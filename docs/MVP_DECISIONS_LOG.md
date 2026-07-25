@@ -2743,3 +2743,35 @@ with repository build access passed. Graphify was refreshed after every code/doc
 Checkpoint `0c25dc1` is pushed to `origin/main`; exact GitHub Actions run 30148178750 passed
 lint in 3m06s and nextest in 9m36s at full SHA
 `0c25dc10a4c8a379a22ae8cecb59d32f8e3aa786`. AF32 and QJS1 are publication-green.
+
+## DL-116 · graph-native concept-sense identity and retry-safe homonym minting (dev + orch, 2026-07-25)
+
+The developer approved the recommended CS1 architecture after two independent Sol planning
+lenses and a byte audit of the live graph/code. The exact corpus `NodeId` is the authoritative
+concept-sense identity. `ConceptSlug` remains the immutable human/path key persisted in
+`NodeCore.name`; equal slug text does not prove equal meaning. Existing
+`__corpus__@concepts/<slug>` nodes are grandfathered byte-for-byte as exact sense IDs. No
+NodeCore identity field, SQL concept table, DDL migration, or eager row rewrite is added.
+
+Backward-compatible slug shorthand resolves the complete live corpus registry and has three
+typed outcomes: zero matches may initialize the grandfathered slug-derived ID; one distinct
+canonical target converges to that exact ID; more than one returns deterministically ordered
+`{sense_id, slug, summary}` candidates and performs no write. Exact selection requires a live
+corpus Concept or a valid single-hop ConceptAlias targeting one live exact sense. Alias
+cycles, dangling/multiple/inconsistent targets, kind/scope mismatch, and retired legacy
+history fail loud. Alias nodes and `alias-of`, `expresses`, refine, and later analogy edges
+target exact sense IDs, never reconstructed slug IDs.
+
+Explicit additional homonyms use opaque
+`__corpus__@concepts/sense/<uuid-v4-simple>` IDs derived from a caller-supplied stable UUIDv4
+mint key. This corrects the initially proposed server-generated UUID: server randomness on
+each retry could duplicate one intended sense. Reusing a mint key intentionally converges;
+distinct keys intentionally create distinct senses. UUIDs are identity material only and are
+never derived from mutable names, summaries, embeddings, or external references.
+
+CS1 dispatch is serial and every RISKY unit is ≤4 files: A identity primitives; B
+cursor-drained resolver/legacy-alias compatibility with real libsql; C batch-preflighted
+sense-safe submit retaining AF32 CAS; D exact-ID E7a refine core; E2 MCP selection/output and
+structured ambiguity compatibility. Exact-ID prefilter/verdict/link conversion is E8 work,
+not a hidden CS1 claim. Storage-backed refine lowering plus transactional
+submit-versus-zero-member-prune exclusion and its real concurrency probe remain E7b.

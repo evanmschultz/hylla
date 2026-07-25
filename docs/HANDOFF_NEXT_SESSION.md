@@ -154,8 +154,12 @@ stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
 - Current one-node-per-slug behavior is bounded pre-CS1. Slug remains immutable, but CS1 must
   establish stable sense identity, sense-targeted aliases/edges, ambiguity behavior, and
   migration before E7b/E7c extend E7a's landed slug-addressed refine core; implementation
-  proof precedes E8's polysemous-corpus claim. Exact schema is a plan-time architectural fork,
-  not pre-approved.
+  proof precedes E8's polysemous-corpus claim. **DL-116 now resolves the plan-time fork:**
+  exact corpus `NodeId` is authoritative; `NodeCore.name` remains the immutable slug; existing
+  `__corpus__@concepts/<slug>` IDs are grandfathered; explicit additional homonyms use opaque
+  IDs derived from caller-stable UUIDv4 mint keys; zero/one/many slug lookup returns typed,
+  deterministically ordered candidates and never guesses; aliases/edges target exact IDs;
+  no DDL, duplicate identity field, concept table, or eager row rewrite is added.
 - QJS1 must fail-loud reject UB5's proven quickjs-ng `memory_bytes` host-crash band before
   G12 until an audited upstream fix closes it. BYO-LSP remains unchanged.
 - DL-114 makes fresh-from-zero dogfood mandatory. PR1 is split now, not at dispatch:
@@ -181,8 +185,9 @@ gate-green. Audited handoff correction `08e7145` and exact replacement run 30140
 pushed/green. The DL-113/DL-114 documentation checkpoint through `e33a2bf` is pushed,
 Graphify-refreshed, quiet-gate green, and exact-SHA CI-green in run 30145271790 as recorded
 above. AF32 and QJS1 are the only feature units started since that checkpoint, with exact
-local evidence recorded above and in DL-115. No
-E4C-1/E7b/E7c/FE3c/EM2B/Q4/Em4f/CS1/PR1a/PR1b/PR1c/WF5C/E8 feature unit has started.
+local evidence recorded above and in DL-115. CS1 architecture/planning is approved under
+DL-116; its production implementation has not started. No
+E4C-1/E7b/E7c/FE3c/EM2B/Q4/Em4f/PR1a/PR1b/PR1c/WF5C/E8 feature unit has started.
 
 The developer approved DL-107's isolated evidence-path recommendation. Commit `b8d73ce`
 routes canonical output to ignored `.hylla/fe3b-evidence` while preserving every runner,
@@ -346,9 +351,11 @@ regression telemetry, with future misses governed by DL-111.
 **NEXT DISPATCH AFTER THIS CHECKPOINT IS GREEN-PUSHED**: E4C-1 (ingest
 embed stage — the 0-embeddings fix, consumes E4C-0's field for reject persistence; see the
 plan-time blockers immediately below) ·
-**CS1 identity/API/migration gate** (before E7b because E7a is
-slug-addressed; exact physical schema is a plan-time fork; implementation/proof also precedes
-E8's polysemous claim)
+**CS1 identity/API/migration gate** (DL-116 graph-native contract approved: exact corpus
+`NodeId`, immutable slug label, grandfathered legacy IDs, retry-safe caller UUIDv4 mint keys,
+typed zero/one/many resolution, no DDL/rewrite; serial A identity → B resolver → C submit →
+D refine core → E2 MCP wire, every dispatch ≤4 files; implementation/proof precedes E7b and
+E8's polysemous claim; E8 owns exact-ID analogy/link)
 → E7b→E7c (refine handler+MCP over the CS1 contract, conform authority and wm-lock update) ·
 FE3c→FE3d (serial on GraphCanvas; FE3b's exact-65,275 live measurement passed under DL-108;
 DL-110/DL-111 preserve the evidence but supersede prospective immutable speed/size gates) ·
@@ -396,7 +403,8 @@ submit-vs-zero-member-prune transaction race found during AF32 review.
 E4C-1 may land through reject-capable wiring, while its split-policy integration waits for
 the EM2B structural core.
 Within-lane arrows are strict serial dependencies. AF32's local CAS implementation satisfies
-one E7b prerequisite; CS1 remains pending and gates E7b. E8 waits for E7c and its other
+one E7b prerequisite; CS1 implementation remains pending under its approved DL-116 contract
+and gates E7b. E8 waits for E7c and its other
 cross-artifact prerequisites, not unrelated lanes; QJS1's local rejection remains a pre-G12
 safety invariant; G12 waits
 for every lane plus E8. Serialize only

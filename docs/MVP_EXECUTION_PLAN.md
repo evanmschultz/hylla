@@ -19,7 +19,7 @@ is retained as design history and must not be used to infer current completion.
 active_units[19]{unit,status,dependency_or_gate}:
   E4C-1,PENDING,"provider/auth + content eligibility ruled DL-101; reject-capable wiring may land before split integration waits for EM2B structural core"
   AF32,LANDED_PUSHED_CI_GREEN,"09cab6d+b7e4876: InitializeContent CAS + independent-libsql simultaneous MISS/blank handler proof; 0c25dc1/run 30148178750 green"
-  CS1,PENDING,"DL-113: stable concept-sense identity/API/migration contract before E7b extends landed slug-addressed E7a; implementation/ambiguity proof before E8 polysemous correctness; exact schema decided at plan time"
+  CS1,PLAN-APPROVED,"DL-116: graph-native exact corpus NodeId identity; immutable slug remains NodeCore.name; legacy slug-derived IDs grandfathered; caller-stable UUIDv4 mint keys make opaque homonym creation retry-safe; zero/one/many slug resolution is typed and never guesses; no DDL/row rewrite; serial <=4-file A/B/C/D/E2 implementation pending; exact-ID analogy/link remains E8"
   E7a,LANDED,"refine core + ConceptAlias + alias-aware resolve"
   E7b,PENDING,"strictly after both AF32 and CS1; DL-115 requires transactional submit-vs-zero-member-prune exclusion + real concurrent probe"
   E7c,PENDING,"strictly after E7b; wm inventory lock + authority funnels"
@@ -52,7 +52,8 @@ E4C-1 reject-capable wiring may proceed; its split-policy integration waits for 
 ChangeSet-producing EM2B structural core;
 E8 starts when E7c and its other named cross-artifact prerequisites are green, without
 waiting for unrelated lanes. AF32's completed CAS now satisfies one E7b prerequisite;
-CS1 remains the unresolved gate. QJS1's pushed implementation satisfies its pre-G12 safety
+CS1's DL-116 architecture is approved, but its implementation remains the unresolved gate.
+QJS1's pushed implementation satisfies its pre-G12 safety
 prerequisite. Known
 integration fences are E4C-1/Q4 (CLI+Cargo), CS1/E7 (concept identity/API), and E7c/EM2B
 (MCP registry); PR1a/PR1b share prompt/document surfaces and are serial, while PR1c waits for
