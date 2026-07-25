@@ -16,7 +16,7 @@ use thiserror::Error;
 
 use crate::Concept;
 use crate::candidate::{CandidateError, ConceptCandidate};
-use crate::sense::{ConceptSenseId, ConceptSenseRef};
+use crate::sense::{ConceptLabelRef, ConceptSenseId};
 use crate::slug::ConceptSlug;
 
 /// The reserved `algo_provenance` value marking a human-curated edge/concept
@@ -210,13 +210,14 @@ fn demote_below(mut edge: Edge, ceiling: f32) -> Edge {
 
 /// Builds a corpus-scope `concept.ConceptAlias` node targeting an exact sense.
 ///
-/// `alias_id` is the exact id of the now-window-closed concept row, re-kinded
-/// and opened at [`REFINE_VERSION`]. The slug is label material only and is
-/// stored solely in `NodeCore.name`; authoritative `content` carries the exact
-/// canonical target id. [`sense_alias_of_edge`] projects the same exact-id
-/// redirect into the traversable graph.
+/// `alias` retains the exact id and immutable persisted name of the
+/// now-window-closed live source row. It is re-kinded and opened at
+/// [`REFINE_VERSION`] without reconstructing either field. Authoritative
+/// `content` carries the exact canonical target id, and
+/// [`sense_alias_of_edge`] projects the same redirect into the traversable
+/// graph.
 pub fn concept_sense_alias_node(
-    alias: &ConceptSenseRef,
+    alias: &ConceptLabelRef,
     canonical_id: &ConceptSenseId,
 ) -> Result<Node, MintError> {
     reject_self_alias(alias.sense_id(), canonical_id)?;
@@ -234,31 +235,6 @@ pub fn concept_sense_alias_node(
         version: SnapshotWindow::open(REFINE_VERSION),
         enrichment: None,
     })
-}
-
-/// Transitional compatibility wrapper for pre-CS1 slug-addressed E7a callers.
-///
-/// Kept crate-private until CS1-D converts refine lowering to exact ids. Its
-/// `content` deliberately remains the legacy canonical slug expected by the
-/// old resolver; exact builders above always store the exact target id.
-#[allow(dead_code)]
-pub(crate) fn concept_alias_node(alias_slug: &ConceptSlug, canonical_slug: &ConceptSlug) -> Node {
-    Node {
-        core: NodeCore {
-            id: ConceptSenseId::legacy(alias_slug)
-                .expect("transitional E7a alias slug is derived and one-segment")
-                .into_node_id(),
-            scope: Scope::Corpus,
-            kind: SmolStr::from("concept.ConceptAlias"),
-            name: SmolStr::from(alias_slug.as_str()),
-            locator: None,
-            content: Some(canonical_slug.as_str().to_owned()),
-            veracity: None,
-            embedding_rejected: false,
-        },
-        version: SnapshotWindow::open(REFINE_VERSION),
-        enrichment: None,
-    }
 }
 
 /// Builds the corpus-scope `alias-of` edge from one exact sense id to another.
@@ -284,29 +260,6 @@ pub fn sense_alias_of_edge(
     })
 }
 
-/// Transitional compatibility wrapper for pre-CS1 slug-addressed E7a callers.
-///
-/// Kept crate-private until CS1-D converts refine lowering to exact ids.
-#[allow(dead_code)]
-pub(crate) fn alias_of_edge(alias_slug: &ConceptSlug, canonical_slug: &ConceptSlug) -> Edge {
-    Edge {
-        from: ConceptSenseId::legacy(alias_slug)
-            .expect("transitional E7a alias slug is derived and one-segment")
-            .into_node_id(),
-        to: ConceptSenseId::legacy(canonical_slug)
-            .expect("transitional E7a canonical slug is derived and one-segment")
-            .into_node_id(),
-        edge_family: EdgeFamily::DependsOn,
-        relation_kind: Some(SmolStr::from(ALIAS_OF)),
-        scope: Scope::Corpus,
-        algo_provenance: SmolStr::from(REFINE_PROVENANCE),
-        confidence: 1.0,
-        confidence_tier: ConfidenceTier::Inferred,
-        veracity: None,
-        version: SnapshotWindow::open(REFINE_VERSION),
-    }
-}
-
 /// Redirects an exact sense id through an optional validated single-hop alias
 /// target.
 pub fn resolve_sense_through_alias(
@@ -319,26 +272,6 @@ pub fn resolve_sense_through_alias(
     } else {
         Ok(sense_id.clone())
     }
-}
-
-/// Redirects a submitted `slug` onto its canonical concept when `slug` is an
-/// alias (SPEC §4.10 node form): `alias_target` is the caller's looked-up
-/// `alias-of` target for `slug` (the canonical slug its `concept.ConceptAlias`
-/// row points at), or `None` when `slug` is itself canonical (no alias row).
-///
-/// Pure — like [`upsert`], it decides over already-looked-up state, never
-/// touches storage. Single-hop by design, and that invariant is ESTABLISHED,
-/// not merely assumed: [`crate::refine::RefineOp::Merge`] re-points every
-/// pre-existing alias of the merged-away slug onto the survivor in the same
-/// plan (`RefineContext::aliases` → `CloseAlias`/`OpenAlias`), so a chain
-/// `a→b` then `b→c` collapses to `a→c` at merge time and no live alias ever
-/// points at another alias — callers never need a transitive walk here.
-#[allow(dead_code)]
-pub(crate) fn resolve_through_alias(
-    slug: &ConceptSlug,
-    alias_target: Option<&ConceptSlug>,
-) -> ConceptSlug {
-    alias_target.cloned().unwrap_or_else(|| slug.clone())
 }
 
 fn reject_self_alias(
@@ -380,7 +313,7 @@ mod tests {
         }
     }
 
-    fn live_sense_ref(sense_id: &ConceptSenseId, slug: &str) -> ConceptSenseRef {
+    fn live_label_ref(sense_id: &ConceptSenseId, slug: &str) -> ConceptLabelRef {
         let node = Node {
             core: NodeCore {
                 id: sense_id.as_node_id().clone(),
@@ -395,7 +328,7 @@ mod tests {
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         };
-        ConceptSenseRef::from_node(&node).unwrap()
+        ConceptLabelRef::from(&crate::ConceptSenseRef::from_node(&node).unwrap())
     }
 
     #[test]
@@ -557,16 +490,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_through_alias_redirects_alias_onto_canonical() {
-        // Acceptance #5: after a Merge(a -> b) leaves an alias, submitting `a`
-        // resolves onto `b`; a non-alias slug resolves to itself.
-        let a = ConceptSlug::derive("Binary Search");
-        let b = ConceptSlug::derive("Bisection Method");
-        assert_eq!(resolve_through_alias(&a, Some(&b)), b);
-        assert_eq!(resolve_through_alias(&a, None), a);
-    }
-
-    #[test]
     fn exact_alias_resolution_never_reconstructs_identity_from_slug() {
         let alias = ConceptSenseId::from_mint_key(
             uuid::Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap(),
@@ -593,7 +516,7 @@ mod tests {
             uuid::Uuid::parse_str("00000000-0000-4000-8000-000000000002").unwrap(),
         )
         .unwrap();
-        let alias = live_sense_ref(&alias_id, "binary-search");
+        let alias = live_label_ref(&alias_id, "binary-search");
         let node = concept_sense_alias_node(&alias, &canonical_id).unwrap();
         assert_eq!(node.core.id, alias_id.clone().into_node_id());
         assert_eq!(node.core.kind.as_str(), "concept.ConceptAlias");
@@ -627,30 +550,13 @@ mod tests {
     }
 
     #[test]
-    fn legacy_alias_wrappers_lower_slugs_to_grandfathered_exact_ids() {
-        let alias = ConceptSlug::derive("Binary Search");
-        let canonical = ConceptSlug::derive("Bisection Method");
-        let alias_id = ConceptSenseId::legacy(&alias).unwrap();
-        let canonical_id = ConceptSenseId::legacy(&canonical).unwrap();
-
-        let node = concept_alias_node(&alias, &canonical);
-        assert_eq!(node.core.id, alias_id.clone().into_node_id());
-        assert_eq!(node.core.name.as_str(), alias.as_str());
-        assert_eq!(node.core.content.as_deref(), Some(canonical.as_str()));
-
-        let edge = alias_of_edge(&alias, &canonical);
-        assert_eq!(edge.from, alias_id.into_node_id());
-        assert_eq!(edge.to, canonical_id.into_node_id());
-    }
-
-    #[test]
     fn exact_alias_builders_reject_self_targets() {
         let sense_id = ConceptSenseId::from_mint_key(
             uuid::Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap(),
         )
         .unwrap();
         let slug = ConceptSlug::derive("Binary Search");
-        let alias = live_sense_ref(&sense_id, slug.as_str());
+        let alias = live_label_ref(&sense_id, slug.as_str());
         let expected = || MintError::AliasSelfTarget {
             sense_id: sense_id.clone(),
         };

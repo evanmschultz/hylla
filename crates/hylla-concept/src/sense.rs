@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use hylla_model::{Node, NodeId, NodeIdBuilder, Scope, corpus_concept_namespace};
+use hylla_model::{Edge, EdgeFamily, Node, NodeId, NodeIdBuilder, Scope, corpus_concept_namespace};
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
 use thiserror::Error;
@@ -264,6 +264,303 @@ impl ConceptSenseRef {
     }
 }
 
+/// Errors validating a persisted graph node as a live concept-alias source.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ConceptAliasRefError {
+    /// Concept aliases are corpus-scoped.
+    #[error("concept alias node {node_id} must have corpus scope")]
+    ScopeMismatch {
+        /// The rejected node id.
+        node_id: NodeId,
+    },
+    /// Only live `concept.ConceptAlias` rows can originate alias operations.
+    #[error("concept alias node {node_id} has kind {actual_kind}, expected concept.ConceptAlias")]
+    KindMismatch {
+        /// The rejected node id.
+        node_id: NodeId,
+        /// The persisted non-alias kind.
+        actual_kind: SmolStr,
+    },
+    /// An alias's immutable slug/name must be one nonempty path segment.
+    #[error("concept alias node {node_id} has invalid one-segment name {name}")]
+    InvalidName {
+        /// The rejected node id.
+        node_id: NodeId,
+        /// The empty or slash-containing persisted name.
+        name: SmolStr,
+    },
+    /// Grandfathered one-segment ids must agree byte-for-byte with the
+    /// persisted immutable name.
+    #[error(
+        "legacy concept alias id segment {id_segment} does not match persisted name {name} on {node_id}"
+    )]
+    LegacyNameMismatch {
+        /// The rejected node id.
+        node_id: NodeId,
+        /// The exact grandfathered id segment.
+        id_segment: SmolStr,
+        /// The immutable persisted name.
+        name: SmolStr,
+    },
+    /// Closed history cannot be used as a live alias source.
+    #[error("concept alias node {node_id} is not live")]
+    NotLive {
+        /// The rejected historical node id.
+        node_id: NodeId,
+    },
+    /// A live alias row must carry its exact canonical target in `content`.
+    #[error("concept alias node {node_id} is missing its exact canonical target")]
+    MissingTarget {
+        /// The malformed alias node.
+        node_id: NodeId,
+    },
+    /// The persisted exact target must equal the separately validated target.
+    #[error(
+        "concept alias node {node_id} targets {content}, expected exact canonical sense {canonical_id}"
+    )]
+    TargetMismatch {
+        /// The malformed alias node.
+        node_id: NodeId,
+        /// The exact persisted content.
+        content: String,
+        /// The expected exact canonical target.
+        canonical_id: ConceptSenseId,
+    },
+    /// The live projection edge must be corpus-scoped.
+    #[error("concept alias edge {from} -> {to} must have corpus scope")]
+    EdgeScopeMismatch {
+        /// Persisted source endpoint.
+        from: NodeId,
+        /// Persisted target endpoint.
+        to: NodeId,
+    },
+    /// Closed edge history cannot support a live alias source.
+    #[error("concept alias edge {from} -> {to} is not live")]
+    EdgeNotLive {
+        /// Persisted source endpoint.
+        from: NodeId,
+        /// Persisted target endpoint.
+        to: NodeId,
+    },
+    /// The projection edge source must equal the alias node id.
+    #[error("concept alias edge source {actual} does not match alias node {expected}")]
+    EdgeSourceMismatch {
+        /// Persisted source endpoint.
+        actual: NodeId,
+        /// Expected alias node id.
+        expected: NodeId,
+    },
+    /// The projection edge target must equal the validated canonical id.
+    #[error("concept alias edge target {actual} does not match canonical sense {expected}")]
+    EdgeTargetMismatch {
+        /// Persisted target endpoint.
+        actual: NodeId,
+        /// Expected canonical id.
+        expected: ConceptSenseId,
+    },
+    /// Alias projections use only the `depends_on` edge family.
+    #[error("concept alias edge has family {actual:?}, expected DependsOn")]
+    EdgeFamilyMismatch {
+        /// Persisted edge family.
+        actual: EdgeFamily,
+    },
+    /// Alias projections use the exact `alias-of` relation kind.
+    #[error("concept alias edge has relation {actual:?}, expected alias-of")]
+    EdgeRelationMismatch {
+        /// Persisted relation kind.
+        actual: Option<SmolStr>,
+    },
+    /// An alias may not redirect to itself.
+    #[error("concept alias sense {sense_id} cannot target itself")]
+    SelfTarget {
+        /// The exact id used as source and target.
+        sense_id: ConceptSenseId,
+    },
+    /// The persisted node id is not a valid exact concept-sense shape.
+    #[error(transparent)]
+    InvalidIdentity(#[from] ConceptSenseIdError),
+}
+
+/// An immutable reference validated from one live persisted concept-alias node.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ConceptAliasRef {
+    sense_id: ConceptSenseId,
+    slug: ConceptSlug,
+    canonical_id: ConceptSenseId,
+}
+
+impl ConceptAliasRef {
+    /// Validates one live corpus alias node and its live `alias-of` projection
+    /// against a validated live canonical concept.
+    pub fn from_live_parts(
+        node: &Node,
+        edge: &Edge,
+        canonical: &ConceptSenseRef,
+    ) -> Result<Self, ConceptAliasRefError> {
+        let node_id = node.core.id.clone();
+        if node.core.scope != Scope::Corpus {
+            return Err(ConceptAliasRefError::ScopeMismatch { node_id });
+        }
+        if node.core.kind.as_str() != "concept.ConceptAlias" {
+            return Err(ConceptAliasRefError::KindMismatch {
+                node_id,
+                actual_kind: node.core.kind.clone(),
+            });
+        }
+        let sense_id = ConceptSenseId::new(node.core.id.clone())?;
+        if node.core.name.is_empty() || node.core.name.contains('/') {
+            return Err(ConceptAliasRefError::InvalidName {
+                node_id,
+                name: node.core.name.clone(),
+            });
+        }
+        if !node.version.is_open() {
+            return Err(ConceptAliasRefError::NotLive { node_id });
+        }
+
+        let relative = sense_id
+            .as_str()
+            .strip_prefix(&format!("{}/", corpus_concept_namespace()))
+            .expect("ConceptSenseId namespace validation");
+        let source_is_legacy = !relative.contains('/');
+        if source_is_legacy && relative != node.core.name.as_str() {
+            return Err(ConceptAliasRefError::LegacyNameMismatch {
+                node_id,
+                id_segment: SmolStr::from(relative),
+                name: node.core.name.clone(),
+            });
+        }
+        if &sense_id == canonical.sense_id() {
+            return Err(ConceptAliasRefError::SelfTarget { sense_id });
+        }
+        if edge.scope != Scope::Corpus {
+            return Err(ConceptAliasRefError::EdgeScopeMismatch {
+                from: edge.from.clone(),
+                to: edge.to.clone(),
+            });
+        }
+        if !edge.version.is_open() {
+            return Err(ConceptAliasRefError::EdgeNotLive {
+                from: edge.from.clone(),
+                to: edge.to.clone(),
+            });
+        }
+        if edge.from != node.core.id {
+            return Err(ConceptAliasRefError::EdgeSourceMismatch {
+                actual: edge.from.clone(),
+                expected: node.core.id.clone(),
+            });
+        }
+        if &edge.to != canonical.sense_id().as_node_id() {
+            return Err(ConceptAliasRefError::EdgeTargetMismatch {
+                actual: edge.to.clone(),
+                expected: canonical.sense_id().clone(),
+            });
+        }
+        if edge.edge_family != EdgeFamily::DependsOn {
+            return Err(ConceptAliasRefError::EdgeFamilyMismatch {
+                actual: edge.edge_family,
+            });
+        }
+        if edge.relation_kind.as_deref() != Some("alias-of") {
+            return Err(ConceptAliasRefError::EdgeRelationMismatch {
+                actual: edge.relation_kind.clone(),
+            });
+        }
+
+        let content =
+            node.core
+                .content
+                .as_deref()
+                .ok_or_else(|| ConceptAliasRefError::MissingTarget {
+                    node_id: node.core.id.clone(),
+                })?;
+        let canonical_id = canonical.sense_id();
+        let legacy_slug_content = source_is_legacy
+            && canonical_id
+                .as_str()
+                .strip_prefix(&format!("{}/", corpus_concept_namespace()))
+                .is_some_and(|relative| {
+                    !relative.contains('/')
+                        && relative == canonical.slug().as_str()
+                        && content == canonical.slug().as_str()
+                });
+        if content != canonical_id.as_str() && !legacy_slug_content {
+            return Err(ConceptAliasRefError::TargetMismatch {
+                node_id,
+                content: content.to_owned(),
+                canonical_id: canonical_id.clone(),
+            });
+        }
+
+        Ok(Self {
+            sense_id,
+            slug: ConceptSlug::from_raw(node.core.name.clone()),
+            canonical_id: canonical_id.clone(),
+        })
+    }
+
+    /// Borrows the authoritative exact alias identity.
+    #[must_use]
+    pub fn sense_id(&self) -> &ConceptSenseId {
+        &self.sense_id
+    }
+
+    /// Borrows the immutable persisted slug/name.
+    #[must_use]
+    pub fn slug(&self) -> &ConceptSlug {
+        &self.slug
+    }
+
+    /// Borrows the validated exact canonical target.
+    #[must_use]
+    pub fn canonical_id(&self) -> &ConceptSenseId {
+        &self.canonical_id
+    }
+}
+
+/// Immutable label material retained while an exact sense changes row kind.
+///
+/// Private fields ensure it can be created only from a validated live concept
+/// or concept-alias reference, never by reconstructing a label from an id.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ConceptLabelRef {
+    sense_id: ConceptSenseId,
+    slug: ConceptSlug,
+}
+
+impl ConceptLabelRef {
+    /// Borrows the authoritative exact identity.
+    #[must_use]
+    pub fn sense_id(&self) -> &ConceptSenseId {
+        &self.sense_id
+    }
+
+    /// Borrows the immutable persisted slug/name.
+    #[must_use]
+    pub fn slug(&self) -> &ConceptSlug {
+        &self.slug
+    }
+}
+
+impl From<&ConceptSenseRef> for ConceptLabelRef {
+    fn from(reference: &ConceptSenseRef) -> Self {
+        Self {
+            sense_id: reference.sense_id().clone(),
+            slug: reference.slug().clone(),
+        }
+    }
+}
+
+impl From<&ConceptAliasRef> for ConceptLabelRef {
+    fn from(reference: &ConceptAliasRef) -> Self {
+        Self {
+            sense_id: reference.sense_id().clone(),
+            slug: reference.slug().clone(),
+        }
+    }
+}
+
 /// A validated caller-stable key for minting one explicit additional sense.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "Uuid", into = "Uuid")]
@@ -443,7 +740,10 @@ impl ConceptSenseMatches {
 
 #[cfg(test)]
 mod tests {
-    use hylla_model::{ArtifactRef, NodeCore, NodeIdBuilder, Snapshot, SnapshotWindow};
+    use hylla_model::{
+        ArtifactRef, ConfidenceTier, Edge, EdgeFamily, NodeCore, NodeIdBuilder, Snapshot,
+        SnapshotWindow,
+    };
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -480,6 +780,38 @@ mod tests {
             },
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
+        }
+    }
+
+    fn alias_node(id: NodeId, name: &str, content: Option<&str>) -> Node {
+        Node {
+            core: NodeCore {
+                id,
+                scope: Scope::Corpus,
+                kind: SmolStr::from("concept.ConceptAlias"),
+                name: SmolStr::from(name),
+                locator: None,
+                content: content.map(str::to_owned),
+                veracity: None,
+                embedding_rejected: false,
+            },
+            version: SnapshotWindow::open(Snapshot::new(1)),
+            enrichment: None,
+        }
+    }
+
+    fn alias_edge(from: &NodeId, to: &NodeId) -> Edge {
+        Edge {
+            from: from.clone(),
+            to: to.clone(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some(SmolStr::from("alias-of")),
+            scope: Scope::Corpus,
+            algo_provenance: SmolStr::from("concept-refine@v1"),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            version: SnapshotWindow::open(Snapshot::new(1)),
         }
     }
 
@@ -599,6 +931,207 @@ mod tests {
             ConceptSenseRef::from_node(&slash_name),
             Err(ConceptSenseRefError::InvalidName { .. })
         ));
+    }
+
+    #[test]
+    fn live_alias_ref_validates_full_exact_row_and_retains_only_typed_label() {
+        let alias_id =
+            ConceptSenseId::from_mint_key(uuid_v4("00000000-0000-4000-8000-000000000001")).unwrap();
+        let canonical_id =
+            ConceptSenseId::from_mint_key(uuid_v4("00000000-0000-4000-8000-000000000002")).unwrap();
+        let canonical_node = concept_node(
+            canonical_id.as_node_id().clone(),
+            "persisted-canonical-label",
+        );
+        let canonical = ConceptSenseRef::from_node(&canonical_node).unwrap();
+        let node = alias_node(
+            alias_id.as_node_id().clone(),
+            "persisted-alias-label",
+            Some(canonical_id.as_str()),
+        );
+        let edge = alias_edge(alias_id.as_node_id(), canonical_id.as_node_id());
+
+        let alias = ConceptAliasRef::from_live_parts(&node, &edge, &canonical).unwrap();
+        assert_eq!(alias.sense_id(), &alias_id);
+        assert_eq!(alias.slug().as_str(), "persisted-alias-label");
+        assert_eq!(alias.canonical_id(), &canonical_id);
+        assert_eq!(
+            ConceptLabelRef::from(&alias),
+            ConceptLabelRef {
+                sense_id: alias_id,
+                slug: ConceptSlug::from_raw("persisted-alias-label"),
+            }
+        );
+        assert_eq!(
+            ConceptLabelRef::from(&canonical),
+            ConceptLabelRef {
+                sense_id: canonical_id,
+                slug: ConceptSlug::from_raw("persisted-canonical-label"),
+            }
+        );
+    }
+
+    #[test]
+    fn live_alias_ref_accepts_only_the_narrow_legacy_slug_content_compatibility() {
+        let legacy_id = ConceptSenseId::new(concept_id("canonical")).unwrap();
+        let legacy_node = concept_node(legacy_id.as_node_id().clone(), "canonical");
+        let legacy = ConceptSenseRef::from_node(&legacy_node).unwrap();
+        let alias_id = ConceptSenseId::new(concept_id("alias")).unwrap();
+        let alias = alias_node(
+            alias_id.as_node_id().clone(),
+            "alias",
+            Some(legacy.slug().as_str()),
+        );
+        let edge = alias_edge(alias_id.as_node_id(), legacy_id.as_node_id());
+        assert!(
+            ConceptAliasRef::from_live_parts(&alias, &edge, &legacy).is_ok(),
+            "grandfathered alias content may carry the matching legacy canonical slug"
+        );
+
+        let opaque_alias_id =
+            ConceptSenseId::from_mint_key(uuid_v4("00000000-0000-4000-8000-000000000008")).unwrap();
+        let opaque_alias = alias_node(
+            opaque_alias_id.as_node_id().clone(),
+            "arbitrary-opaque-label",
+            Some(legacy.slug().as_str()),
+        );
+        let opaque_alias_edge = alias_edge(opaque_alias_id.as_node_id(), legacy_id.as_node_id());
+        assert!(matches!(
+            ConceptAliasRef::from_live_parts(&opaque_alias, &opaque_alias_edge, &legacy),
+            Err(ConceptAliasRefError::TargetMismatch { .. })
+        ));
+
+        let opaque_id =
+            ConceptSenseId::from_mint_key(uuid_v4("00000000-0000-4000-8000-000000000003")).unwrap();
+        let opaque_node = concept_node(opaque_id.as_node_id().clone(), "canonical");
+        let opaque = ConceptSenseRef::from_node(&opaque_node).unwrap();
+        let opaque_edge = alias_edge(alias_id.as_node_id(), opaque_id.as_node_id());
+        assert!(matches!(
+            ConceptAliasRef::from_live_parts(&alias, &opaque_edge, &opaque),
+            Err(ConceptAliasRefError::TargetMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn live_alias_ref_rejects_node_target_and_projection_corruption() {
+        let alias_id =
+            ConceptSenseId::from_mint_key(uuid_v4("00000000-0000-4000-8000-000000000004")).unwrap();
+        let canonical_id =
+            ConceptSenseId::from_mint_key(uuid_v4("00000000-0000-4000-8000-000000000005")).unwrap();
+        let other_id =
+            ConceptSenseId::from_mint_key(uuid_v4("00000000-0000-4000-8000-000000000006")).unwrap();
+        let canonical_node = concept_node(canonical_id.as_node_id().clone(), "canonical");
+        let canonical = ConceptSenseRef::from_node(&canonical_node).unwrap();
+        let valid_node = alias_node(
+            alias_id.as_node_id().clone(),
+            "persisted-alias",
+            Some(canonical_id.as_str()),
+        );
+        let valid_edge = alias_edge(alias_id.as_node_id(), canonical_id.as_node_id());
+
+        let mut wrong_scope_node = valid_node.clone();
+        wrong_scope_node.core.scope =
+            Scope::Artifact(ArtifactRef::new("github.com/me/repo", "main").unwrap());
+        assert!(matches!(
+            ConceptAliasRef::from_live_parts(&wrong_scope_node, &valid_edge, &canonical),
+            Err(ConceptAliasRefError::ScopeMismatch { .. })
+        ));
+        let mut wrong_kind = valid_node.clone();
+        wrong_kind.core.kind = SmolStr::from("concept.Concept");
+        assert!(matches!(
+            ConceptAliasRef::from_live_parts(&wrong_kind, &valid_edge, &canonical),
+            Err(ConceptAliasRefError::KindMismatch { .. })
+        ));
+        let mut invalid_name = valid_node.clone();
+        invalid_name.core.name = SmolStr::from("alias/name");
+        assert!(matches!(
+            ConceptAliasRef::from_live_parts(&invalid_name, &valid_edge, &canonical),
+            Err(ConceptAliasRefError::InvalidName { .. })
+        ));
+        let mut closed_node = valid_node.clone();
+        closed_node.version = closed_node.version.close(Snapshot::new(2)).unwrap();
+        assert!(matches!(
+            ConceptAliasRef::from_live_parts(&closed_node, &valid_edge, &canonical),
+            Err(ConceptAliasRefError::NotLive { .. })
+        ));
+        let legacy_alias_id = ConceptSenseId::new(concept_id("legacy-alias")).unwrap();
+        let legacy_alias = alias_node(
+            legacy_alias_id.as_node_id().clone(),
+            "different-label",
+            Some(canonical_id.as_str()),
+        );
+        let legacy_edge = alias_edge(legacy_alias_id.as_node_id(), canonical_id.as_node_id());
+        assert!(matches!(
+            ConceptAliasRef::from_live_parts(&legacy_alias, &legacy_edge, &canonical),
+            Err(ConceptAliasRefError::LegacyNameMismatch { .. })
+        ));
+
+        let missing = alias_node(alias_id.as_node_id().clone(), "persisted-alias", None);
+        assert!(matches!(
+            ConceptAliasRef::from_live_parts(&missing, &valid_edge, &canonical),
+            Err(ConceptAliasRefError::MissingTarget { .. })
+        ));
+        let mismatched = alias_node(
+            alias_id.as_node_id().clone(),
+            "persisted-alias",
+            Some(other_id.as_str()),
+        );
+        assert!(matches!(
+            ConceptAliasRef::from_live_parts(&mismatched, &valid_edge, &canonical),
+            Err(ConceptAliasRefError::TargetMismatch { .. })
+        ));
+
+        let mut wrong_source = valid_edge.clone();
+        wrong_source.from = other_id.as_node_id().clone();
+        assert!(matches!(
+            ConceptAliasRef::from_live_parts(&valid_node, &wrong_source, &canonical),
+            Err(ConceptAliasRefError::EdgeSourceMismatch { .. })
+        ));
+        let mut wrong_target = valid_edge.clone();
+        wrong_target.to = other_id.as_node_id().clone();
+        assert!(matches!(
+            ConceptAliasRef::from_live_parts(&valid_node, &wrong_target, &canonical),
+            Err(ConceptAliasRefError::EdgeTargetMismatch { .. })
+        ));
+        let mut wrong_family = valid_edge.clone();
+        wrong_family.edge_family = EdgeFamily::Contains;
+        assert!(matches!(
+            ConceptAliasRef::from_live_parts(&valid_node, &wrong_family, &canonical),
+            Err(ConceptAliasRefError::EdgeFamilyMismatch { .. })
+        ));
+        let mut wrong_relation = valid_edge.clone();
+        wrong_relation.relation_kind = Some(SmolStr::from("redirects"));
+        assert!(matches!(
+            ConceptAliasRef::from_live_parts(&valid_node, &wrong_relation, &canonical),
+            Err(ConceptAliasRefError::EdgeRelationMismatch { .. })
+        ));
+        let mut wrong_scope = valid_edge.clone();
+        wrong_scope.scope =
+            Scope::Artifact(ArtifactRef::new("github.com/me/repo", "main").unwrap());
+        assert!(matches!(
+            ConceptAliasRef::from_live_parts(&valid_node, &wrong_scope, &canonical),
+            Err(ConceptAliasRefError::EdgeScopeMismatch { .. })
+        ));
+        let mut closed_edge = valid_edge;
+        closed_edge.version = closed_edge.version.close(Snapshot::new(2)).unwrap();
+        assert!(matches!(
+            ConceptAliasRef::from_live_parts(&valid_node, &closed_edge, &canonical),
+            Err(ConceptAliasRefError::EdgeNotLive { .. })
+        ));
+    }
+
+    #[test]
+    fn live_alias_ref_rejects_self_target_before_content_or_edge_use() {
+        let sense_id =
+            ConceptSenseId::from_mint_key(uuid_v4("00000000-0000-4000-8000-000000000007")).unwrap();
+        let canonical_node = concept_node(sense_id.as_node_id().clone(), "canonical");
+        let canonical = ConceptSenseRef::from_node(&canonical_node).unwrap();
+        let alias = alias_node(sense_id.as_node_id().clone(), "alias", None);
+        let edge = alias_edge(sense_id.as_node_id(), sense_id.as_node_id());
+        assert_eq!(
+            ConceptAliasRef::from_live_parts(&alias, &edge, &canonical),
+            Err(ConceptAliasRefError::SelfTarget { sense_id })
+        );
     }
 
     #[test]

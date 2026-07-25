@@ -23,9 +23,9 @@ pub use mint::{
 };
 pub use refine::{RefineContext, RefineError, RefineIntent, RefineOp};
 pub use sense::{
-    AmbiguousConceptSenses, ConceptSenseCandidate, ConceptSenseId, ConceptSenseIdError,
-    ConceptSenseMatchError, ConceptSenseMatches, ConceptSenseRef, ConceptSenseRefError,
-    SenseMintKey, SenseSelection,
+    AmbiguousConceptSenses, ConceptAliasRef, ConceptAliasRefError, ConceptLabelRef,
+    ConceptSenseCandidate, ConceptSenseId, ConceptSenseIdError, ConceptSenseMatchError,
+    ConceptSenseMatches, ConceptSenseRef, ConceptSenseRefError, SenseMintKey, SenseSelection,
 };
 pub use slug::ConceptSlug;
 
