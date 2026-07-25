@@ -102,16 +102,14 @@ pub struct HookLimits {
     /// a smaller value is rejected fail-loud ([`HookError::Construction`]) because
     /// it crashes quickjs bootstrap.
     ///
-    /// HAZARD (surfaced to orch — NOT fixable in this crate): quickjs-ng 0.15.1
-    /// has an upstream GC-during-OOM null-deref bug that SIGSEGVs the HOST when a
-    /// genuine OOM lands in a narrow mid-range cap band (measured ~[1_970_000,
-    /// 2_040_000]; 1_960_000 + 2_100_000 pass). It reproduces on the native
-    /// `set_memory_limit` path too, so it is independent of [`CapAllocator`] and
-    /// cannot be intercepted from Rust — the crash is inside the engine's C-level
-    /// OOM handler. Since `memory_bytes` is `pub`, an unlucky cap + ordinary hook
-    /// can crash the workflow engine. Real fixes = upstream quickjs-ng patch OR
-    /// out-of-process hook isolation (roadmap); NOT a byte-floor (the band sits in
-    /// the valid range, not at the low end).
+    /// quickjs-ng 0.15.1 has an upstream GC-during-OOM null-deref bug that
+    /// SIGSEGVs the HOST when a genuine OOM lands in the inclusive
+    /// `1_970_000..=2_040_000` cap band
+    /// ([`QUICKJS_NG_0_15_1_UNSAFE_MEMORY_MIN`] through
+    /// [`QUICKJS_NG_0_15_1_UNSAFE_MEMORY_MAX`]). The sole runtime constructor
+    /// rejects that band before allocation with [`HookError::UnsafeMemoryLimit`].
+    /// The temporary rejection can be removed only after an audited upstream
+    /// fix; it is not a byte floor.
     pub memory_bytes: usize,
     /// Max JS stack bytes (`set_max_stack_size`); trip = [`HookError::StackExceeded`].
     pub max_stack_bytes: usize,
@@ -140,6 +138,19 @@ impl Default for HookLimits {
 /// value that fired, so the engine can report WHICH bound was hit.
 #[derive(Debug, Error)]
 pub enum HookError {
+    /// Configured heap cap falls in quickjs-ng 0.15.1's host-crashing OOM band.
+    #[error(
+        "unsafe quickjs-ng 0.15.1 memory limit ({limit} bytes); rejected inclusive band is \
+         {rejected_min}..={rejected_max} bytes"
+    )]
+    UnsafeMemoryLimit {
+        /// The rejected configured `memory_bytes` cap.
+        limit: usize,
+        /// Inclusive lower bound of the rejected cap band.
+        rejected_min: usize,
+        /// Inclusive upper bound of the rejected cap band.
+        rejected_max: usize,
+    },
     /// Heap allocation past [`HookLimits::memory_bytes`].
     #[error("hook exceeded memory limit ({limit} bytes)")]
     MemoryExceeded {
@@ -609,9 +620,21 @@ unsafe impl Allocator for CapAllocator {
 /// caps under 128 KiB cannot complete even a trivial `1+1` hook (measured: 98304
 /// → OOM, 131072 → Ok), so such a cap is unusable by construction. The floor
 /// rejects both classes with a typed [`HookError::Construction`] BEFORE a runtime
-/// is ever built. (Does NOT cover the separate mid-range upstream OOM-GC crash
-/// band — see [`HookLimits::memory_bytes`].)
+/// is ever built. The separate mid-range upstream OOM-GC crash band is rejected
+/// independently; see [`QUICKJS_NG_0_15_1_UNSAFE_MEMORY_MIN`].
 const MIN_MEMORY_BYTES: usize = 128 * 1024;
+
+/// Inclusive lower bound of quickjs-ng 0.15.1's proven host-crashing OOM band.
+///
+/// Temporary safety constraint: remove only after the upstream OOM-GC fix is
+/// audited against the exact endpoint, interior, and neighbor probes below.
+const QUICKJS_NG_0_15_1_UNSAFE_MEMORY_MIN: usize = 1_970_000;
+
+/// Inclusive upper bound of quickjs-ng 0.15.1's proven host-crashing OOM band.
+///
+/// This pairs with [`QUICKJS_NG_0_15_1_UNSAFE_MEMORY_MIN`]; caps outside the
+/// inclusive range retain their existing behavior.
+const QUICKJS_NG_0_15_1_UNSAFE_MEMORY_MAX: usize = 2_040_000;
 
 /// A fully-guardrailed runtime plus its two host-owned trip flags: [`Halt`]
 /// (ops/deadline, written by the interrupt handler) and `oom_hit` (memory,
@@ -624,10 +647,12 @@ type ConfiguredRuntime = (Runtime, Rc<Cell<Halt>>, Rc<Cell<bool>>);
 /// (memory trip), both read by [`HookRuntime::classify`].
 ///
 /// Fail-loud construction (§1.1.28): there is no path to a runtime with a
-/// missing guardrail. The memory cap is enforced by [`CapAllocator`] at the
-/// allocation boundary (NOT native `set_memory_limit`, which would preempt the
-/// allocator and suppress `oom_hit` — see module docs); the interrupt handler
-/// bakes in BOTH the op-tick budget and the wall-clock deadline.
+/// missing guardrail. quickjs-ng 0.15.1's proven host-crashing memory-limit band
+/// is rejected before any allocator/runtime state exists. Every other accepted
+/// memory cap is enforced by [`CapAllocator`] at the allocation boundary (NOT
+/// native `set_memory_limit`, which would preempt the allocator and suppress
+/// `oom_hit` — see module docs); the interrupt handler bakes in BOTH the op-tick
+/// budget and the wall-clock deadline.
 fn configured_runtime(limits: &HookLimits) -> Result<ConfiguredRuntime, HookError> {
     // Fail loud on a sub-floor cap BEFORE any allocation: a too-small
     // `memory_bytes` starves quickjs mid-bootstrap and SIGSEGVs the host (the
@@ -638,6 +663,15 @@ fn configured_runtime(limits: &HookLimits) -> Result<ConfiguredRuntime, HookErro
              a smaller cap starves quickjs mid-init and crashes the host)",
             limits.memory_bytes
         )));
+    }
+    if (QUICKJS_NG_0_15_1_UNSAFE_MEMORY_MIN..=QUICKJS_NG_0_15_1_UNSAFE_MEMORY_MAX)
+        .contains(&limits.memory_bytes)
+    {
+        return Err(HookError::UnsafeMemoryLimit {
+            limit: limits.memory_bytes,
+            rejected_min: QUICKJS_NG_0_15_1_UNSAFE_MEMORY_MIN,
+            rejected_max: QUICKJS_NG_0_15_1_UNSAFE_MEMORY_MAX,
+        });
     }
     let oom_hit = Rc::new(Cell::new(false));
     let alloc = CapAllocator {
@@ -1019,6 +1053,68 @@ mod tests {
             .invoke(HookKind::Predicate, "1 === 1", &json!({}))
             .unwrap(),
             json!(true)
+        );
+    }
+
+    /// CAP 1 (host-safety — quickjs-ng 0.15.1's OOM-GC null dereference):
+    /// reject the exact inclusive crash band before allocator/runtime creation,
+    /// while both adjacent caps and the default remain usable. Completing this
+    /// in-process test proves every probe leaves the host alive.
+    #[test]
+    fn unsafe_memory_limit_band_rejected_not_crash() {
+        for cap in [
+            QUICKJS_NG_0_15_1_UNSAFE_MEMORY_MIN,
+            2_000_000,
+            QUICKJS_NG_0_15_1_UNSAFE_MEMORY_MAX,
+        ] {
+            let err = HookRuntime::new(
+                HookLimits {
+                    memory_bytes: cap,
+                    ..HookLimits::default()
+                },
+                1,
+            )
+            .invoke(HookKind::Predicate, "1 === 1", &json!({}))
+            .expect_err("unsafe cap must be rejected before runtime construction");
+            assert!(
+                matches!(
+                    err,
+                    HookError::UnsafeMemoryLimit {
+                        limit,
+                        rejected_min,
+                        rejected_max,
+                    } if limit == cap
+                        && rejected_min == QUICKJS_NG_0_15_1_UNSAFE_MEMORY_MIN
+                        && rejected_max == QUICKJS_NG_0_15_1_UNSAFE_MEMORY_MAX
+                ),
+                "cap={cap}: expected exact UnsafeMemoryLimit fields, got {err:?}"
+            );
+        }
+
+        for cap in [
+            QUICKJS_NG_0_15_1_UNSAFE_MEMORY_MIN - 1,
+            QUICKJS_NG_0_15_1_UNSAFE_MEMORY_MAX + 1,
+        ] {
+            assert_eq!(
+                HookRuntime::new(
+                    HookLimits {
+                        memory_bytes: cap,
+                        ..HookLimits::default()
+                    },
+                    1,
+                )
+                .invoke(HookKind::Predicate, "1 === 1", &json!({}))
+                .unwrap(),
+                json!(true),
+                "neighbor cap={cap} must remain accepted"
+            );
+        }
+
+        assert_eq!(
+            rt().invoke(HookKind::Predicate, "1 === 1", &json!({}))
+                .unwrap(),
+            json!(true),
+            "default runtime must survive all exact safety probes"
         );
     }
 
