@@ -7,9 +7,10 @@
 > policy; use `AGENTS.md` for Codex or `CLAUDE.md` for Claude Code.
 >
 > Active enrichment/concept status: E4a/E4b/E4C-0 and E6 LANDED; E4C-1 PENDING. E7a LANDED;
-> AF32 decision/probe → E7b → E7c PENDING in strict serial order. E8 PENDING after E7c and its
+> (AF32 decision/probe ∥ CS1 identity/API/migration) → E7b → E7c PENDING. E8 PENDING after E7c and its
 > cross-artifact prerequisites. Parallel peers and final order are
-> `E4C-1` ∥ `AF32→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`.
+> `E4C-1` ∥ `(AF32 ∥ CS1)→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
+> `QJS1`.
 > E4C-1 reject-capable wiring may proceed under DL-101; its split-policy integration waits for
 > the ChangeSet-producing EM2B structural core. E8 starts
 > when E7c and its named prerequisites are green; G12 waits for every lane plus E8 and is the
@@ -63,8 +64,8 @@ prefilter+verdict+per-model thresholds conformant.
 | E4 | §2.1/§6.3.2 | embeddings on content AT NODE CREATION: Storage port embedding write, kill EMBEDDING_DIM=8 placeholder (per-model dim via config), batch-embed at ingest structural-exit | hylla-storage traits.rs, hylla-storage-libsql vector/schema, hylla-ingest pipeline | L | **Task #1 provider ruling** + R2 (code embed input) + R3 (dim/table shape) |
 | E5 | §3 | paper chunk nodes: deterministic paragraph-aligned chunker (500–1000 chars, neighbor overlap), `doc.Chunk` nodes, ids `artifact/file/page/chunk-n` (section segment inserted when section detection lands) | hylla-ingest builder/chunk.rs (new), docload.rs | M | R4 (chunk-param ownership) |
 | E6 | §2.3 | concept EXTRACT phase (agent-driven, §1.1.24): durable concept-summary home; `hylla_concept_extract_ready` feed (artifacts whose frontier is empty); search-first convergence (FTS now, vector after E4) | hylla-model, hylla-storage-libsql, hylla-concept handlers, hylla-mcp | L | R6 (summary home); E4 for vector half |
-| E7 | §2.4 | REFINEMENT phase: per-concept examine w/ members → merge/split/repoint/prune as ChangeSets (registry alias edges preserve one-node-per-slug), concept→concept edges | hylla-concept refine.rs (new) + handlers + MCP tools | L | E6, E1 |
-| E8 | §2.5 | CROSS-ARTIFACT standing pass: corpus-wide, auto third-party-dep concept nodes from shared ImportTarget/lockfile nodes (≥2 artifacts), end-of-ingest hook + schedulable trigger, config surface | hylla-concept cross_artifact.rs (new), trigger plumbing, hylla-config keys | L | E6/E7, R7 (cadence/host), Task #1 |
+| E7 | §2.4 | REFINEMENT phase: per-concept examine w/ members → merge/split/repoint/prune as ChangeSets, concept→concept edges. E7a's landed core is slug-addressed bounded pre-CS1 behavior; E7b/E7c handlers/storage/MCP MUST target stable senses under the CS1 identity/API/migration contract and preserve ambiguity instead of cementing one-node-per-slug. | hylla-concept refine.rs (landed E7a) + handlers + MCP tools | L | E6, E1, **CS1 before E7b/E7c** |
+| E8 | §2.5 | CROSS-ARTIFACT standing pass: corpus-wide, auto third-party-dep concept nodes from shared ImportTarget/lockfile nodes (≥2 artifacts), end-of-ingest hook + schedulable trigger, config surface; polysemous correctness requires implemented/proven CS1 sense identity | hylla-concept cross_artifact.rs (new), trigger plumbing, hylla-config keys | L | E6/E7, CS1, R7 (cadence/host), Task #1 |
 
 ## Track N — libsql-only naming (dev ruling 2026-07-12)
 
