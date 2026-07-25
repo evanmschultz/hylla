@@ -15,8 +15,9 @@ clippy, clean-target standalone `--no-run`, all six foreground partitions (2295/
 coverage 94.73%, and full-CLI size 36.77 MiB / 38 MiB; the slim sidecar remains an honest
 Q4-pending SKIP. The prior
 `214e43e..7f93648` batch attribution was false: several listed units landed before `214e43e`;
-use DL-89..100 plus `git log` for exact unit commits. That statement describes the
-`20ee7e4` baseline; the current FE3b worktree state is recorded below. Gate discipline
+use DL-89..110 plus `git log` for exact unit commits. The FE3b stack through `2463d39`
+is CLEAN, PUSHED, Graphify-refreshed, and CI GREEN in run 30134865586 (lint + nextest);
+its current evidence and the subsequent priority ruling are recorded below. Gate discipline
 (keep): run the §0-GATE **6-partition**
 `--all-features` gate FOREGROUND on a QUIET tree only — concurrent-builder gates false-timeout
 (DL-80 class, seen 3× this session).
@@ -54,8 +55,9 @@ exception is recorded below.
   exact 65,275-declaration view. SWAP to
   `@cosmos.gl/graph@3.3.0` (MIT; not the deprecated `@cosmograph/cosmos`;
   `@cosmograph/react` wrapper CC-BY-NC RULED OUT → imperative). Deck FE3a→FE3d (DL-96).
-  The dependency, FE3a projection, and DL-108 FE3b measurement are locally landed; all six
-  exact samples pass the immutable `<2s` gate.
+  The dependency, FE3a projection, and DL-108 FE3b measurement are pushed and CI-green; all
+  six exact samples passed the then-required `<2s` bar. DL-110 now classifies speed/size
+  thresholds as measured regression signals, not immutable product requirements.
 - **NodeCore field-growth = Default** (MOD1 landed). E4C-0's exhaustive-literal sweep also
   landed; a4ac5ad added 114 field lines. The earlier 138 figure was a planning-time occurrence
   estimate, not the final diff count.
@@ -79,7 +81,7 @@ never continue on Opus alone. Builders return plain text in both runtimes. Histo
 below remain non-executable except where `CLAUDE.md` deliberately restores them under current
 stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
 
-**CURRENT CHECKPOINT (2026-07-24; FE3b GREEN LOCALLY; QUIET GATE GREEN; PUBLICATION PENDING)**:
+**CURRENT CHECKPOINT (2026-07-24; FE3b PUSHED + CI GREEN; DL-110 PRIORITY POLICY RECORDED)**:
 The developer approved DL-107's isolated evidence-path recommendation. Commit `b8d73ce`
 routes canonical output to ignored `.hylla/fe3b-evidence` while preserving every runner,
 fixture, renderer, movement, and strict `<2000ms` guard. At clean `b8d73ce`, a fresh copy of
@@ -109,7 +111,8 @@ mutated. The audit corrected mobile artifact-picker interception, mobile single/
 discrimination, and a stale fixed-page pagination assertion at `9c53a28`. The final headed
 one-worker affected run passed 37 and intentionally skipped 23, with zero failures; it
 excludes only the completed canonical camera test. Typecheck, focused Vitest, and the
-7,126-module production build pass. FE3b is GREEN locally under DL-108; FE3c is unblocked.
+7,126-module production build pass. FE3b is GREEN, pushed, and CI-green under DL-108/109;
+FE3c is unblocked.
 
 Two unrelated app-gate defects found during the audit were repaired separately: `1d6cdb4`
 lazy-loads the Prompts editor so CodeMirror is not eager in the settings entry; `0da9bbf`
@@ -138,7 +141,9 @@ The first coverage invocation did not instrument code because Homebrew Rust 1.97
 the rustup proxy and therefore could not discover rustup's installed `llvm-tools-preview`.
 Putting `/Users/evanschultz/.cargo/bin` first selected the repository toolchain's matched
 rustc/LLVM pair and the exact coverage gate passed. No product or gate relaxation was made.
-Push and fresh-runner CI are still pending at this document's authoring point.
+The FE3b stack through `2463d39` is pushed and fresh-runner CI-green in run 30134865586.
+This document records the subsequent DL-110 priority-policy reconciliation; verify its own
+publication from `git status`/`origin/main` because a commit cannot prospectively name itself.
 
 **HISTORICAL DL-103..107 STOP CHAIN (resolved by DL-108; retained for provenance)**:
 FE3b production and test
@@ -231,8 +236,9 @@ authority selects atomic create-if-absent/CAS; no product/spec byte accepts last
 so that alternative would require a new developer ruling and contract removal; never add a
 second pre-read)
 → E7b→E7c (refine handler+MCP, conform authority and wm-lock update) ·
-FE3c→FE3d (serial on GraphCanvas; FE3b's strict exact-65,275 live prerequisite is green
-under DL-108 and is never relaxed or retroactively reinterpreted) · EM2B (split op) · Q4
+FE3c→FE3d (serial on GraphCanvas; FE3b's exact-65,275 live measurement passed under DL-108;
+DL-110 preserves the evidence but supersedes prospective immutable speed/size gates) ·
+EM2B (split op) · Q4
 (cli feature matrix) · Em4f (settings playwright lock) · E8 (cross-artifact).
 
 **PLAN-TIME RULINGS (approved 2026-07-24; DL-101)**:
@@ -568,9 +574,10 @@ agent with builtin Read/Edit/Write DENIED completes read→edit→commit through
 - dogfood.db embeddings = 0 rows until E4 (Group F); vector search empty on dev corpus.
 - XH2 py/ts/go golden POSITIVE rows SKIP-reported (module normalization partial — AF10);
   cfg-conditional imports emit Extracted pending bage ImportFact.conditional (AF11).
-- Coverage at the current FE3b quiet-tree checkpoint is 94.73%; the six foreground
-  partitions are 2,295 passed / 17 intentional skips and full CLI size is
-  36.77 MiB / 38 MiB. Publication and fresh-runner CI are the remaining checkpoint steps.
+- Coverage at the FE3b quiet-tree checkpoint is 94.73%; the six foreground partitions are
+  2,295 passed / 17 intentional skips and full CLI size is 36.77 MiB / 38 MiB. The stack
+  through `2463d39` is pushed and CI-green in run 30134865586. This document records
+  DL-110's policy-only reconciliation; verify its own publication from Git.
 
 ## 6. RUN IT (works today)
 

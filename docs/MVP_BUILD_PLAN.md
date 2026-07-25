@@ -12,8 +12,10 @@
 > E4C-1 reject-capable wiring may proceed under DL-101; its split-policy integration waits for
 > the ChangeSet-producing EM2B structural core. E8 starts
 > after E7c and named prerequisites; G12 waits for all lanes plus E8 and is the mandatory
-> stop + major handoff. FE3b's strict live exact-65,275 camera prerequisite is green locally
-> under DL-108; the budget remains immutable. Do not dispatch from the old waves below.
+> stop + major handoff. FE3b's live exact-65,275 camera measurement passed under DL-108 and
+> checkpoint `2463d39` is pushed/CI-green. DL-110 makes speed/size targets measured
+> regression signals, not immutable product requirements. Do not dispatch from the old
+> waves below.
 >
 > **HISTORICAL FE3b FINDING+STOP (2026-07-24, DL-103; resolved by DL-108):** local renderer/test commit `a66cd3e`
 > is static/adversarial green, but the real devserver migrates the ruled exact DB on startup
@@ -29,8 +31,10 @@
 > affected-suite launch erased the default Playwright output before complete independent
 > trace/screenshot audit. **RESOLVED by DL-108:** isolated canonical output retained 28/28
 > independently audited artifacts; the exact rerun measured 28.2–37.4ms and the headed
-> affected suite passed 37 with 23 intentional skips. FE3b is green locally and its quiet
-> Rust gate passed 2,295 tests, 94.73% coverage, and 36.77/38 MiB; push/CI are pending.
+> affected suite passed 37 with 23 intentional skips. FE3b is green, pushed, and CI-green;
+> its quiet
+> Rust gate passed 2,295 tests, 94.73% coverage, and 36.77/38 MiB; checkpoint `2463d39`
+> is pushed and CI-green in run 30134865586.
 
 # Orchestrator rulings (2026-07-07, pre-wave-1; historical)
 

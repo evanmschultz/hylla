@@ -85,7 +85,7 @@
 | typescript | 6.0.3 | TS 6.0 line — pinned for the Solid FE; re-verify vs app/ terax toolchain before relying on it |
 | @playwright/test | 1.61.1 | drives a browser, NOT the Tauri WebView (see e2e note) |
 | tauri-driver | 2.0.6 | WebDriver proxy for real Tauri e2e |
-| **@cosmos.gl/graph** | **3.3.0** | **Ruled FE3 renderer; installed and exact-pinned. FE3b proof landed locally under DL-108; the strict gate remains mandatory.** |
+| **@cosmos.gl/graph** | **3.3.0** | **Ruled FE3 renderer; installed and exact-pinned. FE3b proof is pushed/CI-green under DL-108/109; DL-110 retains the measured target as a regression signal, not an immutable product gate.** |
 | sigma | 3.0.3 | Superseded renderer; still installed only until FE3d removes it |
 | graphology | 0.26.0 | Retained semantic graph authority for `toGraphology`/`useFold`; Cosmos consumes its typed-array projection |
 | ~~@cosmograph/cosmos~~ | ~~1.3.0~~ | Deprecated predecessor; ruled out — do not use |
@@ -182,4 +182,4 @@ gix-commit-capability-check wf_84e072c8-f09).
 - **Deps pulled:** @luma.gl/core+engine 9.3.6, d3-zoom/d3-drag, gl-matrix, dompurify. Resolved into app/pnpm-lock.yaml.
 - **Compat:** requires WebGL2. macOS WKWebView OK; Linux WebKitGTK DMABUF flaky on NVIDIA/Wayland → `WEBKIT_DISABLE_DMABUF_RENDERER=1` workaround + fail-loud [role=alert] on init failure.
 - **Size:** current total client JS is 1.68MB gzipped, 123.11kB over the pre-Cosmos 1.56MB limit while Sigma remains installed. FE3d removes Sigma and owns the measured rebaseline; no estimate is accepted as the final delta.
-- **PERF PROVEN LOCALLY (DL-108):** the exact live 65,275-declaration view measured six headed hardware samples at 28.2–37.4ms; 28/28 durable evidence artifacts and the 37-pass / 23-intentional-skip affected suite were independently audited. The strict `<2s` contract remains unchanged.
+- **PERF PROVEN (DL-108; policy clarified DL-110):** the exact live 65,275-declaration view measured six headed hardware samples at 28.2–37.4ms; 28/28 durable evidence artifacts and the 37-pass / 23-intentional-skip affected suite were independently audited. `<2s` remains a measured regression target, not an immutable capability veto.

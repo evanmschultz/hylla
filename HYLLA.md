@@ -166,14 +166,18 @@ Every change is judged against ALL of these, not just "it works":
 - **Correctness**: invariant-locking tests for core subsystems (storage apply/versioning, GDD
   anchors, MCP contract, enrichment gates, slug registry); no behavioral mocks — real libsql,
   real bage, real-data fixtures; env-gated tiers report SKIP, never false PASS.
-- **Performance**: bounded concurrency (limiter/JoinSet), cursor-drained reads, no unbounded
-  fire-and-forget; fast good code beats clever code.
+- **Performance + parallelism**: bounded concurrency (limiter/JoinSet), cursor-drained reads,
+  no unbounded fire-and-forget; useful parallelism and correct end-to-end behavior outrank
+  benchmark vanity. Speed thresholds are measured regression signals, not immutable product
+  requirements (DL-110).
 - **Hardening**: reduced attack surface; capability-scoped sandbox for hooks; fenced untrusted
   content; typed input validation at every parse boundary (SARIF/PDF/MCP/config); no secrets in
   config (env overrides); see `SECURITY.md`.
 - **Size**: small-ish fast binary as a CONSEQUENCE of good YAGNI code — never a gate that
-  blocks needed capability (dev-ruled 2026-07-13: functionality/usability/correctness FIRST,
-  optimize later). Budget (xtask-enforced by landed Q3, adjustable when capability needs it):
+  blocks needed capability (dev-ruled 2026-07-13 and reconfirmed by DL-110:
+  functionality/correctness/security/useful parallelism FIRST, optimize later). Q3 is a
+  fail-loud regression tripwire that forces explicit review/rebaseline, not an immutable
+  product veto. Current measured targets:
   full CLI ≤38 MiB (dev-ruled 2026-07-22, DL-90 — was ≤36 DL-55; measured 36.59 after
   tiktoken + WF-3/wave-1, +headroom for E4/E6-E8/Em2-b), slim sidecar ≤22 MiB (re-baseline
   at Q4); JS bundle keeps terax size-limit budgets — bumping them for the graph-rendering stack
@@ -260,8 +264,10 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   bundle (size-limit bump authorized); never port the old Solid renderer. **Renderer RULED =
   `@cosmos.gl/graph@3.3.0` GPU (DL-95/96). The prior session reported sigma.js missing the
   §9 2s-at-65k camera bar but preserved no raw capture. FE3b therefore re-measured against
-  the live devserver's exact 65,275-declaration view; the strict budget was never relaxed.
-  FE3a and FE3b are locally landed; FE3c→FE3d remains serial on GraphCanvas. DL-103's
+  the live devserver's exact 65,275-declaration view. It passed the then-required bar; DL-110
+  now makes speed/size thresholds measured regression signals rather than immutable product
+  requirements. FE3a and FE3b are pushed and CI-green; FE3c→FE3d remains serial on
+  GraphCanvas. DL-103's
   legacy-fixture migration stop is resolved for reattempt by DL-104's developer-ratified
   versioned post-E4C-0 fixture. DL-105 also resolves Vite 8 selecting `gl-bench`'s UMD
   browser entry by explicitly selecting that dependency's shipped ESM entry. DL-106's
@@ -269,8 +275,9 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   resolved by DL-108's isolated durable path: clean `b8d73ce` retained 28/28 audited
   artifacts and measured six exact live camera samples at 28.2–37.4ms, all strictly under
   2s; the headed affected suite then passed 37 with 23 intentional skips. FE3b is green
-  locally, and its DL-109 quiet-tree gate passed 2,295 tests / 17 intentional skips,
-  94.73% line coverage, and 36.77/38 MiB full-CLI size. Push/CI remain pending;
+  and its DL-109 quiet-tree gate passed 2,295 tests / 17 intentional skips,
+  94.73% line coverage, and 36.77/38 MiB full-CLI size. Commit `2463d39` is pushed and
+  CI-green in run 30134865586;
   FE3c→FE3d remains serial on GraphCanvas.**
 - Keep terax's JS size-limit budgets enforced in `app/` CI.
 

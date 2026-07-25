@@ -2493,3 +2493,22 @@ compiler/LLVM tools, and the unchanged gate passed. `cargo xtask size` passed th
 at **36.77 MiB / 38 MiB** with 1.23 MiB headroom; the ≤22 MiB slim sidecar remains the
 explicit Q4-pending SKIP. This is environment diagnosis, not a product change or waiver.
 FE3b's local checkpoint is gate-green; push and fresh-runner CI remain pending.
+
+## DL-110 · functionality/correctness/security/parallelism outrank speed + size targets (dev, 2026-07-24)
+The developer reconfirmed that “strict” size and speed language is wrong as prospective
+product policy. Priority order is useful functionality, correct end-to-end behavior,
+security, and useful parallelism first; performance and artifact size are engineering
+signals to measure and improve, not immutable requirements that can veto required
+capability.
+
+Keep measurements and fail-loud regression tripwires so regressions cannot disappear
+silently. A miss requires explicit review, diagnosis, and—when the capability is justified—
+an honest measured rebaseline; it is not a waiver and must never be “fixed” by deleting
+functionality, weakening correctness/security, or serializing useful work merely to hit a
+number. FE3b's exact live measurements and the historical stops that produced trustworthy
+evidence remain valid facts. DL-110 only supersedes active/prospective “immutable,” “never
+relax,” and automatic FINDING+STOP policy for speed/size targets.
+
+Publication evidence before this policy-only reconciliation: FE3b checkpoint `2463d39`
+was pushed to `origin/main`; GitHub Actions run 30134865586 passed both lint
+(env-guard/fmt/clippy) and nextest.

@@ -13,9 +13,11 @@
 > E4C-1 reject-capable wiring may proceed under DL-101; its split-policy integration waits for
 > the ChangeSet-producing EM2B structural core. E8 starts
 > when E7c and its named prerequisites are green; G12 waits for every lane plus E8 and is the
-> mandatory stop + major handoff. FE3b's immutable live exact-65,275 camera gate is green
-> locally under DL-108 (six samples 28.2–37.4ms; 28/28 durable artifacts), and its quiet
-> Rust gate is green under DL-109; never relax it. Push/CI remain pending.
+> mandatory stop + major handoff. FE3b's live exact-65,275 camera measurement passed under
+> DL-108 (six samples 28.2–37.4ms; 28/28 durable artifacts), and its quiet Rust gate is
+> green under DL-109. Checkpoint `2463d39` is pushed/CI-green. DL-110 supersedes prospective
+> immutable speed/size wording: these are regression signals subject to explicit
+> review/rebaseline, never a veto over functionality/correctness/security/useful parallelism.
 
 ## 0. Already DONE this session (no unit needed)
 
