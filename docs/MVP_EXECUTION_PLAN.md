@@ -10,7 +10,7 @@
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
 
-## 0-A. Active completion/sequencing overlay (2026-07-24; DL-98..115; AF32/QJS1 local-gate-green)
+## 0-A. Active completion/sequencing overlay (2026-07-24; DL-98..115; AF32/QJS1 pushed/CI-green)
 
 This overlay is the execution authority inside this unit-spec document. Older wave prose below
 is retained as design history and must not be used to infer current completion.
@@ -18,7 +18,7 @@ is retained as design history and must not be used to infer current completion.
 ```toon
 active_units[19]{unit,status,dependency_or_gate}:
   E4C-1,PENDING,"provider/auth + content eligibility ruled DL-101; reject-capable wiring may land before split integration waits for EM2B structural core"
-  AF32,LANDED_LOCAL_GATE_GREEN,"09cab6d+b7e4876: InitializeContent CAS + independent-libsql simultaneous MISS/blank handler proof; checkpoint push/CI pending"
+  AF32,LANDED_PUSHED_CI_GREEN,"09cab6d+b7e4876: InitializeContent CAS + independent-libsql simultaneous MISS/blank handler proof; 0c25dc1/run 30148178750 green"
   CS1,PENDING,"DL-113: stable concept-sense identity/API/migration contract before E7b extends landed slug-addressed E7a; implementation/ambiguity proof before E8 polysemous correctness; exact schema decided at plan time"
   E7a,LANDED,"refine core + ConceptAlias + alias-aware resolve"
   E7b,PENDING,"strictly after both AF32 and CS1; DL-115 requires transactional submit-vs-zero-member-prune exclusion + real concurrent probe"
@@ -34,15 +34,15 @@ active_units[19]{unit,status,dependency_or_gate}:
   PR1b,PENDING,"strictly after PR1a: persisted paper/book/ebook kind + real PDF/EPUB routing and prompt selection; RISKY, <=4 files"
   PR1c,PENDING,"strictly after both PR1a and CS1: sense-safe concept taxonomy/wiring/provenance; RISKY, <=4 files"
   WF5C,PENDING,"Codex MCP lifecycle -> durable audit rows + pinned forbidden-tool inventory + deterministic read-only canary; RISKY, <=4 files; before G12"
-  QJS1,LANDED_LOCAL_GATE_GREEN,"73d5b1b: fail-loud rejects inclusive 1,970,000..=2,040,000 before runtime/allocation; checkpoint push/CI pending; retain until audited upstream closure"
+  QJS1,LANDED_PUSHED_CI_GREEN,"73d5b1b: fail-loud rejects inclusive 1,970,000..=2,040,000 before runtime/allocation; 0c25dc1/run 30148178750 green; retain until audited upstream closure"
   E8,PENDING,"after E7c, CS1, and other named cross-artifact prerequisites"
 ```
 
 Checkpoint publication note: policy commit `4bfce56` is pushed, but its run 30138230310
 failed the real GDD delete/edit race recorded in DL-112. Bounded correction `4a482b6` and
 handoff audit correction `08e7145` are pushed; exact replacement run 30140582072 is green
-(lint 2m32s, test 10m09s). AF32 and QJS1 are now committed and locally quiet-gate-green
-under DL-115; this checkpoint's push and exact-SHA CI are still pending.
+(lint 2m32s, test 10m09s). AF32 and QJS1 are pushed/CI-green under DL-115 at `0c25dc1`;
+exact run 30148178750 passed lint in 3m06s and nextest in 9m36s.
 AF34 retains the unclaimed cross-process/path-alias/crash-atomicity redesign.
 
 Execution lanes:
@@ -52,8 +52,8 @@ E4C-1 reject-capable wiring may proceed; its split-policy integration waits for 
 ChangeSet-producing EM2B structural core;
 E8 starts when E7c and its other named cross-artifact prerequisites are green, without
 waiting for unrelated lanes. AF32's completed CAS now satisfies one E7b prerequisite;
-CS1 remains the unresolved gate. QJS1's local implementation satisfies its pre-G12 safety
-prerequisite once this checkpoint is pushed/CI-green. Known
+CS1 remains the unresolved gate. QJS1's pushed implementation satisfies its pre-G12 safety
+prerequisite. Known
 integration fences are E4C-1/Q4 (CLI+Cargo), CS1/E7 (concept identity/API), and E7c/EM2B
 (MCP registry); PR1a/PR1b share prompt/document surfaces and are serial, while PR1c waits for
 CS1 and shares concept surfaces with E7. Every slice requires file-real planning before

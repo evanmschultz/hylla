@@ -2740,4 +2740,6 @@ reproduced HK8's macOS `_dyld_start` discovery stall and were stopped before aut
 testing. The first env-guard invocation in the quiet gate is also excluded because the
 desktop sandbox denied opening the existing Cargo lock; the unchanged authoritative rerun
 with repository build access passed. Graphify was refreshed after every code/docs commit.
-Push and exact-SHA CI remain pending; this entry makes no publication-green claim.
+Checkpoint `0c25dc1` is pushed to `origin/main`; exact GitHub Actions run 30148178750 passed
+lint in 3m06s and nextest in 9m36s at full SHA
+`0c25dc10a4c8a379a22ae8cecb59d32f8e3aa786`. AF32 and QJS1 are publication-green.

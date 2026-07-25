@@ -7,12 +7,12 @@
 > policy; use `AGENTS.md` for Codex or `CLAUDE.md` for Claude Code.
 >
 > Active enrichment/concept status: E4a/E4b/E4C-0 and E6 LANDED; E4C-1 PENDING. E7a LANDED;
-> AF32 LANDED local-gate-green under DL-115; CS1 identity/API/migration → E7b → E7c PENDING.
+> AF32 LANDED pushed/CI-green under DL-115; CS1 identity/API/migration → E7b → E7c PENDING.
 > E8 PENDING after E7c and its
 > cross-artifact prerequisites. Parallel peers and final order are
 > `E4C-1` ∥ `CS1→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
-> `PR1a→PR1b` ∥ `(PR1a ∥ CS1)→PR1c` ∥ `WF5C`. QJS1 also landed local-gate-green under DL-115;
-> this checkpoint's push/CI remains pending. E1's registry/fence landed, but registry
+> `PR1a→PR1b` ∥ `(PR1a ∥ CS1)→PR1c` ∥ `WF5C`. QJS1 is also pushed/CI-green under DL-115
+> at `0c25dc1`, run 30148178750. E1's registry/fence landed, but registry
 > presence is not production wiring: PR1a adds effective-prompt authority/provenance and
 > non-concept paths; PR1b adds persisted paper/book/ebook kind plus real PDF/EPUB routing;
 > PR1c waits for CS1 and adds sense-safe concept paths. All must precede fresh G12 model calls.
