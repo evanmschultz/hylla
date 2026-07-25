@@ -13,6 +13,11 @@ import type { HyllaClient, TrustKind } from "@/lib/hylla";
 
 import { type TrustPendingAction, useTrustStore } from "./store";
 
+/** Mint an HMR-resistant identity for one enqueue attempt. */
+function mintTrustInstanceId(): string {
+  return `trust-${crypto.randomUUID()}`;
+}
+
 /** Best-effort human message from an unknown throw (no console-only errors). */
 function describe(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -22,7 +27,8 @@ function describe(err: unknown): string {
 export interface GuardRequest {
   /** Live client (Tauri or devserver HTTP) — the trust + action wire. */
   client: HyllaClient;
-  /** Canonical path to trust-check (the repo/dir being ingested). */
+  /** Path string to trust-check. The backend remains the canonical authority;
+   * queue/session dedupe uses exact equality on this supplied value. */
   path: string;
   /** UX classification for the dialog badge. */
   kind: TrustKind;
@@ -80,6 +86,7 @@ export async function guardTrust(req: GuardRequest): Promise<void> {
   // No grant → ask the human (DL-26).
   store.enqueue({
     key: req.path,
+    instanceId: mintTrustInstanceId(),
     path: req.path,
     kind: req.kind,
     warnings: req.warnings ?? [],
@@ -105,8 +112,9 @@ export async function grantFolder(
   action: TrustPendingAction,
 ): Promise<void> {
   await client.trustSet(action.path, action.kind, "trusted");
-  useTrustStore.getState().dequeue(action.key);
-  void action.run();
+  if (useTrustStore.getState().dequeue(action.instanceId)) {
+    void action.run();
+  }
 }
 
 /**
@@ -115,13 +123,14 @@ export async function grantFolder(
  */
 export function grantOnce(action: TrustPendingAction): void {
   const store = useTrustStore.getState();
+  if (!store.dequeue(action.instanceId)) return;
   store.grantOnce(action.path);
-  store.dequeue(action.key);
   void action.run();
 }
 
 /** Deny: pop the head + fire the abort continuation (caller raises the alert). */
 export function denyAction(action: TrustPendingAction): void {
-  useTrustStore.getState().dequeue(action.key);
-  action.onDeny();
+  if (useTrustStore.getState().dequeue(action.instanceId)) {
+    action.onDeny();
+  }
 }

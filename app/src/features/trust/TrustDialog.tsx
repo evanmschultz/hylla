@@ -20,8 +20,6 @@
  * `trustSet` failure (head stays queued, retryable).
  */
 
-import * as React from "react";
-
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -34,8 +32,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { HyllaClient } from "@/lib/hylla";
-
+import * as React from "react";
 import { denyAction, grantFolder, grantOnce } from "./gate";
+import type { TrustPendingAction } from "./store";
 import { useTrustStore } from "./store";
 
 /** Props: the live client (for the persist leg) + the caller's error surface. */
@@ -55,6 +54,30 @@ export function TrustDialog({
   onError,
 }: TrustDialogProps): React.ReactElement {
   const head = useTrustStore((s) => s.queue[0] ?? null);
+  return (
+    <TrustDecision
+      key={head?.instanceId ?? "empty"}
+      head={head}
+      client={client}
+      onError={onError}
+    />
+  );
+}
+
+interface TrustDecisionProps extends TrustDialogProps {
+  head: TrustPendingAction | null;
+}
+
+/**
+ * One queue-head lifetime. The keyed boundary in {@link TrustDialog} makes the
+ * resolving latch and all transient UI state belong to exactly one authority
+ * decision; the next head can never inherit a busy/error/latch value.
+ */
+function TrustDecision({
+  head,
+  client,
+  onError,
+}: TrustDecisionProps): React.ReactElement {
   // `busy` = a decision for THIS head is resolving (async `trustSet`). Drives the
   // `disabled` attr (visual + Radix onClick suppression).
   const [busy, setBusy] = React.useState(false);
@@ -66,14 +89,6 @@ export function TrustDialog({
   // In-dialog persist-failure surface — rendered INSIDE `DialogContent` (above
   // the Radix overlay) so a fail-closed error is never dimmed behind the modal.
   const [persistError, setPersistError] = React.useState<string | null>(null);
-  // Reset transient state when the head identity changes (decision resolved →
-  // next head, or queue drained). Idempotent under StrictMode double-invoke.
-  const headKey = head?.key ?? null;
-  React.useEffect(() => {
-    setBusy(false);
-    resolvingRef.current = false;
-    setPersistError(null);
-  }, [headKey]);
 
   const onFolder = React.useCallback(async () => {
     if (!head || resolvingRef.current) return;
@@ -82,7 +97,7 @@ export function TrustDialog({
     setPersistError(null);
     try {
       await grantFolder(client, head);
-      // Success dequeues the head → the effect above clears the latch on re-render.
+      // Success dequeues the head → its keyed child unmounts.
     } catch (e) {
       // Persist failed — surface loud (in-dialog + launcher) + leave the head
       // queued (retryable); re-enable the controls.

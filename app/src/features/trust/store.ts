@@ -22,9 +22,12 @@ import type { TrustKind } from "@/lib/hylla";
  * grant, or invoked on deny so the caller surfaces an abort `[role="alert"]`.
  */
 export interface TrustPendingAction {
-  /** Idempotency key (the canonical path) — dedupes StrictMode double-enqueue. */
+  /** Exact supplied path key — dedupes identical StrictMode double-enqueues. */
   key: string;
-  /** Canonical path whose trust is decided; rendered VERBATIM in the dialog. */
+  /** Unique per-action identity — authority for head resolution. Unlike `key`,
+   * this is never reused when a path is reset then re-enqueued. */
+  instanceId: string;
+  /** Supplied path whose trust is decided; rendered VERBATIM in the dialog. */
   path: string;
   /** UX classification badge — `hylla_settings::TrustKind` (`dir`/`repo`). */
   kind: TrustKind;
@@ -47,12 +50,9 @@ export interface TrustState {
 
   /** Append a pending action; no-op if one with the same `key` already queued. */
   enqueue: (action: TrustPendingAction) => void;
-  /** Drop the head IFF it still matches `key` (identity-keyed, never blind
-   * slice). WHY: a stale continuation (e.g. deny fired during an in-flight
-   * grant) must not pop a DIFFERENT head — keying makes the pop a no-op once
-   * the intended entry already left, so it can never dequeue an unrelated
-   * decision. */
-  dequeue: (key: string) => void;
+  /** CAS-drop the head IFF its unique action instance matches. Returns whether
+   * authority was consumed; callers may run continuations only on success. */
+  dequeue: (instanceId: string) => boolean;
   /** Record a session-only once-grant for `path`. */
   grantOnce: (path: string) => void;
   /** Drop a session once-grant for `path` — a stored `"denied"` supersedes it
@@ -75,8 +75,15 @@ export const useTrustStore = create<TrustState>((set, get) => ({
         ? s
         : { queue: [...s.queue, action] },
     ),
-  dequeue: (key) =>
-    set((s) => (s.queue[0]?.key === key ? { queue: s.queue.slice(1) } : s)),
+  dequeue: (instanceId) => {
+    let removed = false;
+    set((s) => {
+      if (s.queue[0]?.instanceId !== instanceId) return s;
+      removed = true;
+      return { queue: s.queue.slice(1) };
+    });
+    return removed;
+  },
   grantOnce: (path) =>
     set((s) => ({ onceGrants: { ...s.onceGrants, [path]: true } })),
   revokeOnce: (path) =>

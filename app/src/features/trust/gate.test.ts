@@ -258,4 +258,77 @@ describe("identity-keyed dequeue (stale-continuation race)", () => {
     denyAction(headA);
     expect(useTrustStore.getState().queue.map((q) => q.key)).toEqual(["/b"]);
   });
+
+  it("stale same-path grant cannot consume or run a replacement", async () => {
+    let resolvePersist: (() => void) | undefined;
+    const client = {
+      trustCheck: async () => "unknown" as const,
+      trustSet: () =>
+        new Promise<void>((resolve) => {
+          resolvePersist = resolve;
+        }),
+    } as unknown as HyllaClient;
+    const runA = vi.fn();
+    await guardTrust({
+      client,
+      path: "/same",
+      kind: "repo",
+      run: runA,
+      onDeny: vi.fn(),
+      onError: vi.fn(),
+    });
+    const actionA = useTrustStore.getState().queue[0];
+    const pendingGrant = grantFolder(client, actionA);
+
+    useTrustStore.getState().reset();
+    const runB = vi.fn();
+    await guardTrust({
+      client,
+      path: "/same",
+      kind: "repo",
+      run: runB,
+      onDeny: vi.fn(),
+      onError: vi.fn(),
+    });
+    const actionB = useTrustStore.getState().queue[0];
+    expect(actionB.instanceId).not.toBe(actionA.instanceId);
+
+    resolvePersist?.();
+    await pendingGrant;
+    expect(useTrustStore.getState().queue).toEqual([actionB]);
+    expect(runA).not.toHaveBeenCalled();
+    expect(runB).not.toHaveBeenCalled();
+  });
+
+  it("stale same-path deny cannot consume or deny a replacement", async () => {
+    const { client } = stubClient("unknown");
+    const denyA = vi.fn();
+    await guardTrust({
+      client,
+      path: "/same",
+      kind: "repo",
+      run: vi.fn(),
+      onDeny: denyA,
+      onError: vi.fn(),
+    });
+    const actionA = useTrustStore.getState().queue[0];
+
+    useTrustStore.getState().reset();
+    const denyB = vi.fn();
+    await guardTrust({
+      client,
+      path: "/same",
+      kind: "repo",
+      run: vi.fn(),
+      onDeny: denyB,
+      onError: vi.fn(),
+    });
+    const actionB = useTrustStore.getState().queue[0];
+    expect(actionB.instanceId).not.toBe(actionA.instanceId);
+
+    denyAction(actionA);
+    expect(useTrustStore.getState().queue).toEqual([actionB]);
+    expect(denyA).not.toHaveBeenCalled();
+    expect(denyB).not.toHaveBeenCalled();
+  });
 });
