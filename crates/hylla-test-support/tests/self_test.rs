@@ -970,6 +970,7 @@ impl Storage for InMemoryStorage {
         expect: hylla_storage::CasExpectation,
     ) -> Result<ApplyReport, StorageError> {
         use hylla_storage::CasIntent;
+        use hylla_storage::traits::InitializeContentExpected;
 
         let mut cs = cs;
         cs.validate()?;
@@ -1013,6 +1014,53 @@ impl Storage for InMemoryStorage {
                 id,
                 detail: "apply_cas batch carries multiple rows for one identity".to_string(),
             });
+        }
+
+        if matches!(&expect.intent, CasIntent::InitializeContent { .. }) {
+            if !cs.evict_file_paths.is_empty() {
+                return Err(StorageError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "InitializeContent batch carries evict_file_paths".to_string(),
+                });
+            }
+            if !cs.edges.is_empty() {
+                return Err(StorageError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "InitializeContent batch carries edges".to_string(),
+                });
+            }
+            if cs.nodes.len() != 1 || cs.nodes[0].core.id != expect.node_id {
+                return Err(StorageError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "InitializeContent batch must contain exactly the one CAS-target node"
+                        .to_string(),
+                });
+            }
+            if cs.nodes[0]
+                .core
+                .content
+                .as_deref()
+                .is_none_or(|content| content.trim().is_empty())
+            {
+                return Err(StorageError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "InitializeContent target content must be non-blank".to_string(),
+                });
+            }
+            if cs.nodes[0].version.version_end.is_some() {
+                return Err(StorageError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "InitializeContent target payload must be open".to_string(),
+                });
+            }
+            let start = cs.nodes[0].version.version_start.value();
+            if start >= Snapshot::SCALE && start % Snapshot::SCALE != 0 {
+                return Err(StorageError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "InitializeContent target payload must use a committed version_start"
+                        .to_string(),
+                });
+            }
         }
 
         // Pre-transaction fail-loud guards mirroring the libsql adapter (DL-46.5,
@@ -1150,6 +1198,68 @@ impl Storage for InMemoryStorage {
             Ok(first)
         };
         match &expect.intent {
+            CasIntent::InitializeContent { expected } => {
+                let mut physical_rows = 0_u64;
+                let mut current_open: Option<Node> = None;
+                for stored in inner.rows.iter().filter(|stored| {
+                    stored.node.core.scope == cs_scope && stored.node.core.id == expect.node_id
+                }) {
+                    physical_rows += 1;
+                    if stored.node.version.is_open() {
+                        if current_open.is_some() {
+                            return Err(StorageError::CasDrift {
+                                id: expect.node_id.clone(),
+                                detail: "multiple open rows for identity (corrupt version lineage)"
+                                    .to_string(),
+                            });
+                        }
+                        current_open = Some(stored.node.clone());
+                    }
+                }
+
+                if *expected == InitializeContentExpected::Missing {
+                    if physical_rows != 0 {
+                        return Err(StorageError::CasDrift {
+                            id: expect.node_id.clone(),
+                            detail: format!(
+                                "InitializeContent expected physical absence but found {physical_rows} physical row(s), including closed history"
+                            ),
+                        });
+                    }
+                } else {
+                    let Some(row) = current_open else {
+                        return Err(StorageError::CasDrift {
+                            id: expect.node_id.clone(),
+                            detail: "InitializeContent expected a blank open row but found only closed history or physical absence".to_string(),
+                        });
+                    };
+                    let start = row.version.version_start.value();
+                    if start >= Snapshot::SCALE && start % Snapshot::SCALE != 0 {
+                        return Err(StorageError::CasDrift {
+                            id: expect.node_id.clone(),
+                            detail: "open row is a GDD working band (live edit session)"
+                                .to_string(),
+                        });
+                    }
+                    if row.version.version_start != expect.expected_version_start {
+                        return Err(StorageError::CasDrift {
+                            id: expect.node_id.clone(),
+                            detail: "blank open row version_start drifted".to_string(),
+                        });
+                    }
+                    if row
+                        .core
+                        .content
+                        .as_deref()
+                        .is_some_and(|content| !content.trim().is_empty())
+                    {
+                        return Err(StorageError::CasDrift {
+                            id: expect.node_id.clone(),
+                            detail: "open row already has non-blank content".to_string(),
+                        });
+                    }
+                }
+            }
             CasIntent::Structural {
                 expected_region_hash,
             } => {
@@ -1239,9 +1349,10 @@ impl Storage for InMemoryStorage {
             // same scoped open row the gate validated.
             if let Some(open) = open_row(&inner, &node.core.id)? {
                 node.enrichment = open.enrichment.clone();
+                node.core.embedding_rejected = open.core.embedding_rejected;
                 let keep_caller_veracity = match &expect.intent {
                     CasIntent::VeracityWrite { anchors } => anchors.contains_key(&node.core.id),
-                    CasIntent::Structural { .. } => false,
+                    CasIntent::InitializeContent { .. } | CasIntent::Structural { .. } => false,
                 };
                 if !keep_caller_veracity {
                     node.core.veracity = open.core.veracity;
@@ -1559,6 +1670,225 @@ async fn double_advance_rejects_working_band_candidate() {
     ));
     let head = store.get_artifact(&artifact).await.expect("head survives");
     assert_eq!(head.latest_version, Snapshot::committed(3).expect("c3"));
+}
+
+/// AF32 mirror: InitializeContent accepts a trim-blank open row exactly once,
+/// grafts independently-owned metadata, then rejects a second non-blank writer.
+#[tokio::test]
+async fn double_initialize_content_heals_blank_once_and_grafts_metadata() {
+    use hylla_model::{
+        Enrichment, EnrichmentStatus, NodeCore, NodeIdBuilder, SnapshotWindow,
+        corpus_concept_namespace,
+    };
+    use hylla_storage::traits::InitializeContentExpected;
+    use hylla_storage::{CasExpectation, CasIntent};
+
+    let store = InMemoryStorage::new();
+    let scope = Scope::Corpus;
+    let id = NodeIdBuilder::new(&corpus_concept_namespace())
+        .segment("initialize-content")
+        .build();
+    let version = Snapshot::committed(1).expect("c1");
+    let enrichment = Enrichment {
+        algo_provenance: "summary@test".into(),
+        algo_version: "v1".into(),
+        review_due: false,
+        last_reviewed_at: None,
+        review_pass: 1,
+        status: EnrichmentStatus::Enriched,
+        summary: "existing enrichment".to_string(),
+    };
+    let node = |content: &str| Node {
+        core: NodeCore {
+            id: id.clone(),
+            scope: scope.clone(),
+            kind: "concept.Concept".into(),
+            name: "initialize-content".into(),
+            locator: None,
+            content: Some(content.to_string()),
+            veracity: None,
+            embedding_rejected: false,
+        },
+        version: SnapshotWindow::open(version),
+        enrichment: None,
+    };
+    let changeset = |node| ChangeSet {
+        scope: scope.clone(),
+        evict_file_paths: Vec::new(),
+        nodes: vec![node],
+        edges: Vec::new(),
+    };
+    let expectation = || CasExpectation {
+        node_id: id.clone(),
+        expected_version_start: version,
+        intent: CasIntent::InitializeContent {
+            expected: InitializeContentExpected::Blank,
+        },
+    };
+
+    let mut blank = node(" \n");
+    blank.core.veracity = Some(0.75);
+    blank.core.embedding_rejected = true;
+    blank.enrichment = Some(enrichment.clone());
+    store.apply(changeset(blank)).await.expect("seed blank");
+
+    store
+        .apply_cas(changeset(node("winner")), expectation())
+        .await
+        .expect("blank heal wins");
+    let head = store.get_node(&scope, &id).await.expect("head");
+    assert_eq!(head.core.content.as_deref(), Some("winner"));
+    assert_eq!(head.enrichment, Some(enrichment));
+    assert_eq!(head.core.veracity, Some(0.75));
+    assert!(head.core.embedding_rejected);
+
+    let err = store
+        .apply_cas(changeset(node("loser")), expectation())
+        .await
+        .expect_err("non-blank content rejects a second initializer");
+    assert!(matches!(err, StorageError::CasDrift { .. }), "{err:?}");
+    assert_eq!(
+        store
+            .get_node(&scope, &id)
+            .await
+            .expect("winner survives")
+            .core
+            .content
+            .as_deref(),
+        Some("winner")
+    );
+}
+
+/// AF32 mirror lineage/history parity: Blank anchors the observed open version,
+/// while Missing means no physical row, including closed history.
+#[tokio::test]
+async fn double_initialize_content_enforces_lineage_and_closed_history() {
+    use hylla_model::{NodeCore, NodeIdBuilder, SnapshotWindow, corpus_concept_namespace};
+    use hylla_storage::traits::InitializeContentExpected;
+    use hylla_storage::{CasExpectation, CasIntent};
+
+    let scope = Scope::Corpus;
+    let id = NodeIdBuilder::new(&corpus_concept_namespace())
+        .segment("initialize-lineage")
+        .build();
+    let c1 = Snapshot::committed(1).expect("c1");
+    let c2 = Snapshot::committed(2).expect("c2");
+    let node = |content: &str, version| Node {
+        core: NodeCore {
+            id: id.clone(),
+            scope: scope.clone(),
+            kind: "concept.Concept".into(),
+            name: "initialize-lineage".into(),
+            locator: None,
+            content: Some(content.to_string()),
+            veracity: None,
+            embedding_rejected: false,
+        },
+        version,
+        enrichment: None,
+    };
+    let changeset = |node| ChangeSet {
+        scope: scope.clone(),
+        evict_file_paths: Vec::new(),
+        nodes: vec![node],
+        edges: Vec::new(),
+    };
+    let physical = |store: &InMemoryStorage| {
+        store
+            .inner
+            .lock()
+            .expect("mutex")
+            .rows
+            .iter()
+            .filter(|row| row.node.core.id == id && row.node.core.scope == scope)
+            .map(|row| {
+                (
+                    row.node.version.version_start,
+                    row.node.version.version_end,
+                    row.node.core.content.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let stale = InMemoryStorage::new();
+    stale
+        .apply(changeset(node(" ", SnapshotWindow::open(c1))))
+        .await
+        .expect("blank v1");
+    stale
+        .apply(changeset(node("\n", SnapshotWindow::open(c2))))
+        .await
+        .expect("blank v2");
+    let before = physical(&stale);
+    let err = stale
+        .apply_cas(
+            changeset(node("must not land", SnapshotWindow::open(c2))),
+            CasExpectation {
+                node_id: id.clone(),
+                expected_version_start: c1,
+                intent: CasIntent::InitializeContent {
+                    expected: InitializeContentExpected::Blank,
+                },
+            },
+        )
+        .await
+        .expect_err("stale blank lineage rejects");
+    assert!(matches!(err, StorageError::CasDrift { .. }), "{err:?}");
+    assert_eq!(physical(&stale), before);
+
+    let closed = InMemoryStorage::new();
+    let closed_window = SnapshotWindow::open(c1).close(c2).expect("closed");
+    closed
+        .apply(changeset(node("closed", closed_window)))
+        .await
+        .expect("closed history");
+    let before = physical(&closed);
+    let err = closed
+        .apply_cas(
+            changeset(node("must not reopen", SnapshotWindow::open(c1))),
+            CasExpectation {
+                node_id: id.clone(),
+                expected_version_start: c1,
+                intent: CasIntent::InitializeContent {
+                    expected: InitializeContentExpected::Missing,
+                },
+            },
+        )
+        .await
+        .expect_err("Missing rejects closed history");
+    assert!(matches!(err, StorageError::CasDrift { .. }), "{err:?}");
+    assert_eq!(physical(&closed), before);
+
+    let positive = InMemoryStorage::new();
+    positive
+        .apply(changeset(node("historical", SnapshotWindow::open(c1))))
+        .await
+        .expect("v1");
+    positive
+        .apply(changeset(node(" \n", SnapshotWindow::open(c2))))
+        .await
+        .expect("blank v2");
+    let before = physical(&positive);
+    positive
+        .apply_cas(
+            changeset(node("grounded", SnapshotWindow::open(c2))),
+            CasExpectation {
+                node_id: id.clone(),
+                expected_version_start: c2,
+                intent: CasIntent::InitializeContent {
+                    expected: InitializeContentExpected::Blank,
+                },
+            },
+        )
+        .await
+        .expect("exact later blank lineage heals");
+    let after = physical(&positive);
+    assert_eq!(after.len(), 2, "heal remints no history row");
+    assert_eq!(after[0], before[0], "closed history remains unchanged");
+    assert_eq!(after[1].0, c2);
+    assert_eq!(after[1].1, None);
+    assert_eq!(after[1].2.as_deref(), Some("grounded"));
 }
 
 /// F-D1 M3 (double mirror): a `VeracityWrite` whose batch carries an UNNAMED

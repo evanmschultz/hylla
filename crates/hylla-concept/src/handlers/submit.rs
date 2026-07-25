@@ -7,13 +7,14 @@
 //! This is the storage-backed half `hylla-concept`'s crate doc promises on
 //! top of the pure [`crate::mint`]/[`crate::candidate`] primitives: those
 //! modules decide WHAT to do (create vs. converge), this module does the
-//! actual `Storage::get_node`/`Storage::apply` IO.
+//! actual `Storage::get_node`/`Storage::apply_cas` IO.
 
 use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId,
     NodeIdBuilder, Scope, Snapshot, SnapshotWindow,
 };
-use hylla_storage::{Storage, StorageError};
+use hylla_storage::traits::InitializeContentExpected;
+use hylla_storage::{CasExpectation, CasIntent, Storage, StorageError};
 use smol_str::SmolStr;
 use thiserror::Error;
 
@@ -22,16 +23,17 @@ use crate::candidate::ConceptCandidate;
 use crate::mint::{HUMAN_CURATED_PROVENANCE, MintError, upsert};
 use crate::slug::ConceptSlug;
 
-/// The fixed corpus-scope version every concept node is written at — COMMITTED
-/// band 1 (`1 * SCALE`), the band-encoded equivalent of the old raw `version 1`.
+/// The default corpus-scope version for fresh concept nodes — COMMITTED band 1
+/// (`1 * SCALE`), the band-encoded equivalent of the old raw `version 1`.
 ///
 /// Mirrors the Go MVP's "fixed CorpusVersion" trick
 /// (`docs/RUST_REWRITE_EVALUATION.md` Q2 evidence: "the fixed-version trick
 /// (equal-version upsert is never a forward-only rewind) is subtle and
-/// load-bearing — port it verbatim"): writing every concept node at the SAME
-/// `version_start` means a re-submit of the same slug is an in-place
-/// idempotent upsert in `hylla-storage-libsql`'s `apply()`, never a
-/// forward-only rejection or a spurious new history row.
+/// load-bearing — port it verbatim"): a normal fresh `Missing` initialization
+/// uses this fixed lineage, and later grounded submissions converge without a
+/// node write. A legacy `Blank` heal is the exception: it preserves the exact
+/// open `version_start` observed by the caller, so healing a later lineage is
+/// an in-place update rather than a backward write or history remint.
 ///
 /// **BC1 (DL-18/DL-25): committed-band, never a raw band-0 value.** The old
 /// `Snapshot(1)` was WORKING-looking (`1 % SCALE != 0`, `is_working() == true`),
@@ -46,8 +48,8 @@ use crate::slug::ConceptSlug;
 /// `pub(crate)` so the E6 extract-done marker
 /// ([`crate::handlers::extract_ready`]) writes its per-artifact marker node at
 /// the SAME committed band — single-sourcing the BC1 band across every plain
-/// corpus-scope node this crate mints, so a marker can never drift onto a
-/// working-looking band a GDD/reconcile sweep would destroy.
+/// corpus-scope node this crate freshly mints, so a marker can never drift onto
+/// a working-looking band a GDD/reconcile sweep would destroy.
 pub(crate) const CONCEPT_VERSION: Snapshot = Snapshot(Snapshot::SCALE);
 
 /// The identity namespace concept-node ids are built under — MOVED to
@@ -112,11 +114,9 @@ pub enum SubmitConceptsError {
 /// corpus-scope concept node (SPEC §1.1.18 one-physical-node-per-slug) and
 /// writes artifact-scoped `expresses` edges from `node_ids` to it.
 ///
-/// Each request is applied as two atomic `Storage::apply` batches (a
-/// corpus-scope batch for the concept node, an artifact-scope batch for its
-/// `expresses` edges) rather than one, because a single [`ChangeSet`] never
-/// mixes scopes (SPEC: concept NODES are corpus-scoped, `expresses` EDGES
-/// are artifact-scoped — see `hylla_model::changeset` doc comment).
+/// A missing/blank concept node is initialized through one corpus-scope
+/// `Storage::apply_cas`; `expresses` edges use a separate artifact-scope
+/// `Storage::apply` because a single [`ChangeSet`] never mixes scopes.
 ///
 /// # Errors
 /// - [`SubmitConceptsError::Mint`] if a candidate fails
@@ -143,35 +143,21 @@ pub async fn submit_concepts(
         // `upsert` consumes the candidate — the durable summary home (E6/DL-89,
         // R6 closed) is `NodeCore.content`.
         let candidate_summary = candidate.summary.clone();
-        // C2 (SOL MAJOR) — first-grounded-summary-wins under a read/apply RACE.
-        // This read is taken IMMEDIATELY before the write (no `.await` between it
-        // and `apply`, only synchronous node-building), NOT at the top of the loop
-        // body, so a concurrent creator's grounded summary that landed after any
-        // earlier probe is ADOPTED here rather than clobbered. `upsert` still runs
-        // the pure gate (rejects an empty candidate summary) + the one-node-per-slug
-        // slug-match invariant; its Created/Expressed split is advisory — the
-        // AUTHORITATIVE created flag comes from the post-apply truth check below.
+        // The sole caller pre-read chooses convergence vs InitializeContent.
+        // `upsert` still runs the pure gate (including trim-nonblank summary)
+        // plus the one-node-per-slug slug-match invariant before any write.
         let before = lookup_existing(store, &slug, &concept_id).await?;
-        upsert(before.as_ref(), candidate)?;
-        let existed_before = before.is_some();
-
-        // FIRST-*grounded*-summary-wins (SPEC §4.11.1 phase-1 search-first): a HIT
-        // with a NON-EMPTY stored summary converges onto the existing global node
-        // and PRESERVES its canonical grounded summary. A MISS (`before` is None) OR
-        // a HIT whose stored summary is EMPTY — a legacy pre-E6 row written with
-        // `content: None` (reconstructs to `SmolStr::default()` in `lookup_existing`)
-        // OR C5 (SOL MINOR): a legacy WHITESPACE-only `content: Some("   ")` — is
-        // treated identically: the gate-checked non-empty candidate summary is
-        // persisted, HEALING the empty/blank durable home. The emptiness test is
-        // TRIM-AWARE because `candidate::gate` trims (a whitespace-only summary is
-        // rejected there); a non-trim `is_empty()` would let a blank stored summary
-        // win forever, never healing (C5). A same-artifact re-submit with a real
-        // prior summary reads back its own stored summary here, so the re-write is
-        // byte-identical in-place (still an idempotent upsert at the fixed
-        // `CONCEPT_VERSION` band).
-        let summary_content = before
-            .and_then(|c| (!c.summary.trim().is_empty()).then_some(c.summary))
-            .unwrap_or(candidate_summary);
+        upsert(before.as_ref().map(|existing| &existing.concept), candidate)?;
+        let initialize_expected = match before.as_ref() {
+            None => Some(InitializeContentExpected::Missing),
+            Some(existing) if existing.concept.summary.trim().is_empty() => {
+                Some(InitializeContentExpected::Blank)
+            }
+            Some(_) => None,
+        };
+        let expected_version_start = before
+            .as_ref()
+            .map_or(CONCEPT_VERSION, |existing| existing.version_start);
 
         let concept_node = Node {
             core: NodeCore {
@@ -180,40 +166,60 @@ pub async fn submit_concepts(
                 kind: SmolStr::from("concept.Concept"),
                 name: SmolStr::from(slug.as_str()),
                 locator: None,
-                content: Some(summary_content.to_string()),
+                content: Some(candidate_summary.to_string()),
                 veracity: None,
                 embedding_rejected: false,
             },
-            version: SnapshotWindow::open(CONCEPT_VERSION),
+            // Missing mints at the fixed concept band; Blank heals in place at
+            // the exact open lineage observed by the sole caller lookup.
+            version: SnapshotWindow::open(expected_version_start),
             enrichment: None,
         };
-        store
-            .apply(ChangeSet {
-                scope: Scope::Corpus,
-                evict_file_paths: Vec::new(),
-                nodes: vec![concept_node],
-                edges: Vec::new(),
-            })
-            .await?;
-
-        // C2 (SOL MAJOR) post-apply truth check: report `created=true` only when
-        // this submission actually minted the surviving canonical node. If a
-        // concurrent creator's DIFFERENT non-empty grounded summary is canonical
-        // after our apply (it raced in the narrow window between our `before` read
-        // and this write), we did NOT create the surviving node — report
-        // `created=false` and NEVER re-clobber the stored first-grounded summary.
-        // NOTE: plain `apply` is a blind last-write upsert, so two blind FIRST
-        // writes that both observe a MISS still leave the later summary canonical
-        // (a fully race-free first-grounded-content guarantee needs a CAS upsert,
-        // out of this unit's scope); this check keeps the REPORTED `created` flag
-        // honest and, combined with the pre-write `before` adopt-existing read,
-        // preserves the first grounded summary for the common serialized interleave.
-        let canonical = lookup_existing(store, &slug, &concept_id).await?;
-        let racer_won = matches!(
-            &canonical,
-            Some(c) if !c.summary.trim().is_empty() && c.summary != summary_content
-        );
-        let created = !existed_before && !racer_won;
+        // AF32: the one caller pre-read above selects convergence, expected
+        // physical absence, or expected legacy trim-blank content. The adapter
+        // rechecks that exact state inside BEGIN IMMEDIATE; no concept-local SQL
+        // or second caller pre-read exists.
+        let mut created = false;
+        if let Some(expected) = initialize_expected {
+            let write = store
+                .apply_cas(
+                    ChangeSet {
+                        scope: Scope::Corpus,
+                        evict_file_paths: Vec::new(),
+                        nodes: vec![concept_node],
+                        edges: Vec::new(),
+                    },
+                    CasExpectation {
+                        node_id: concept_id.clone(),
+                        // Blank healing anchors the exact open lineage observed
+                        // by the sole caller pre-read. Missing ignores this field.
+                        expected_version_start,
+                        intent: CasIntent::InitializeContent { expected },
+                    },
+                )
+                .await;
+            match write {
+                Ok(_) => {
+                    // Because the transaction matched the explicit expected
+                    // state, only a successful Missing CAS physically created.
+                    created = expected == InitializeContentExpected::Missing;
+                }
+                Err(err @ StorageError::CasDrift { .. }) => {
+                    // A competing initializer may have won after our one pre-read.
+                    // Converge only when a post-drift truth read proves a grounded
+                    // non-blank summary; a still-missing/blank target propagates
+                    // the original typed drift.
+                    let converged = matches!(
+                        lookup_existing(store, &slug, &concept_id).await,
+                        Ok(Some(existing)) if !existing.concept.summary.trim().is_empty()
+                    );
+                    if !converged {
+                        return Err(err.into());
+                    }
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
 
         let edges: Vec<Edge> = req
             .node_ids
@@ -253,33 +259,43 @@ pub async fn submit_concepts(
     Ok(outcomes)
 }
 
-/// Looks up whether a concept node already exists at `concept_id`, reconstructing
-/// its REAL grounded summary from the durable home (E6/DL-89, R6 closed:
-/// `NodeCore.content`).
+/// A concept reconstructed from storage plus the exact open lineage observed by
+/// the caller's sole lookup. The version anchor is required when
+/// `InitializeContentExpected::Blank` is selected.
+struct ExistingConcept {
+    concept: Concept,
+    version_start: Snapshot,
+}
+
+/// Looks up whether an OPEN concept node exists at `concept_id`, preserving its
+/// `version_start` and reconstructing its REAL grounded summary from the durable
+/// home (E6/DL-89, R6 closed: `NodeCore.content`).
 ///
 /// `slug` is authoritative (it derived `concept_id`, so it is always correct);
 /// `summary` is the stored `content` — the whole point of the durable home is
 /// that a re-read returns the actual grounded prose, never a placeholder. A
-/// legacy pre-E6 concept row (written with `content: None`) reconstructs to an
-/// empty summary, the ONLY non-truthful case; `submit_concepts` treats that
-/// empty reconstruction as a MISS (via a `!stored.is_empty()` filter) and
-/// persists the incoming gate-checked candidate summary, so the empty durable
-/// home is HEALED the next time that slug is submitted with a real summary.
+/// legacy pre-E6 concept row (written with `content: None` or trim-blank
+/// content) reconstructs to a blank summary; `submit_concepts` selects the
+/// explicit `Blank` CAS state and passes this lookup's exact `version_start`.
+/// The adapter heals only if that lineage is still the one open blank row.
 /// `domain` is NOT persisted on the
 /// node (only `summary` has a durable home per the R6 ruling), so it
 /// reconstructs empty — [`crate::mint::upsert`] inspects only `existing.slug`,
-/// and `submit_concepts` reads back only `existing.summary`, so the empty
+/// and `submit_concepts` reads back only `existing.concept.summary`, so the empty
 /// `domain` is never consulted.
 async fn lookup_existing(
     store: &dyn Storage,
     slug: &ConceptSlug,
     concept_id: &NodeId,
-) -> Result<Option<Concept>, StorageError> {
+) -> Result<Option<ExistingConcept>, StorageError> {
     match store.get_node(&Scope::Corpus, concept_id).await {
-        Ok(node) => Ok(Some(Concept {
-            slug: slug.clone(),
-            summary: node.core.content.map(SmolStr::from).unwrap_or_default(),
-            domain: SmolStr::default(),
+        Ok(node) => Ok(Some(ExistingConcept {
+            concept: Concept {
+                slug: slug.clone(),
+                summary: node.core.content.map(SmolStr::from).unwrap_or_default(),
+                domain: SmolStr::default(),
+            },
+            version_start: node.version.version_start,
         })),
         Err(StorageError::NodeNotFound { .. }) => Ok(None),
         Err(e) => Err(e),

@@ -19,6 +19,7 @@ use hylla_model::{
     ApplyReport, ChangeSet, ConfidenceTier, Edge, Enrichment, EnrichmentStatus, Locator, Node,
     NodeId, Scope, Snapshot, SnapshotWindow,
 };
+use hylla_storage::traits::InitializeContentExpected;
 use hylla_storage::{CasExpectation, CasIntent, VeracityAnchor};
 use libsql::{Transaction, TransactionBehavior};
 
@@ -106,10 +107,11 @@ impl LibsqlStorage {
         Ok(report)
     }
 
-    /// The GDD graph-leg compare-and-set write (SPEC §6.7.6.2): applies `cs`
-    /// only if `expect`'s node still matches its open row on BOTH
-    /// `version_start` (monotonic lineage — closes ABA) AND `region_hash`
-    /// (content anchor). The gate ([`cas_gate`]) and the batch write
+    /// The shared compare-and-set write: applies `cs` only when the selected
+    /// [`CasIntent`] gate passes. `InitializeContent` matches its explicit
+    /// expected physical-absence or committed trim-blank state; `Structural`
+    /// uses `version_start` + `region_hash`; `VeracityWrite` uses its per-node
+    /// anchor map. The gate ([`cas_gate`]) and the batch write
     /// ([`write_batch`]) share ONE `BEGIN IMMEDIATE` transaction, so the write
     /// lock the transaction holds forbids any concurrent commit from slipping
     /// between the predicate check and the row mutation (single-writer TOCTOU
@@ -177,6 +179,55 @@ impl LibsqlStorage {
         // branch on for the CAS surface).
         if let Some((id, detail)) = find_duplicate_identity(&cs) {
             return Err(LibsqlError::CasDrift { id, detail });
+        }
+
+        // AF32: InitializeContent is intentionally a one-node, no-side-effect
+        // CAS. Anything else would let a first-content decision smuggle
+        // unrelated or destructive writes through an unanchored batch.
+        if matches!(&expect.intent, CasIntent::InitializeContent { .. }) {
+            if !cs.evict_file_paths.is_empty() {
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "InitializeContent batch carries evict_file_paths".to_string(),
+                });
+            }
+            if !cs.edges.is_empty() {
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "InitializeContent batch carries edges".to_string(),
+                });
+            }
+            if cs.nodes.len() != 1 || cs.nodes[0].core.id != expect.node_id {
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "InitializeContent batch must contain exactly the one CAS-target node"
+                        .to_string(),
+                });
+            }
+            if cs.nodes[0]
+                .core
+                .content
+                .as_deref()
+                .is_none_or(|content| content.trim().is_empty())
+            {
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "InitializeContent target content must be non-blank".to_string(),
+                });
+            }
+            if cs.nodes[0].version.version_end.is_some() {
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "InitializeContent target payload must be open".to_string(),
+                });
+            }
+            if is_gdd_working_band(cs.nodes[0].version.version_start) {
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "InitializeContent target payload must use a committed version_start"
+                        .to_string(),
+                });
+            }
         }
 
         // A VeracityWrite (§14.4) targets a COMMITTED paper root, so — unlike the
@@ -1484,7 +1535,7 @@ async fn graft_open_carryforward(
         // Structural intent) grafts the open row's veracity forward.
         let keep_caller_veracity = match &expect.intent {
             CasIntent::VeracityWrite { anchors } => anchors.contains_key(&node.core.id),
-            CasIntent::Structural { .. } => false,
+            CasIntent::InitializeContent { .. } | CasIntent::Structural { .. } => false,
         };
 
         let mut rows = tx
@@ -1522,6 +1573,10 @@ async fn graft_open_carryforward(
 /// `IMMEDIATE` transaction as the write it gates, dispatching on
 /// [`CasExpectation::intent`]:
 ///
+/// - [`CasIntent::InitializeContent`] — drains every physical row for the target
+///   identity. `Missing` passes only zero rows; `Blank` permits closed history
+///   but requires exactly one committed open trim-blank row at
+///   `expect.expected_version_start`.
 /// - [`CasIntent::Structural`] — gates the SINGLE node `expect.node_id` on BOTH
 ///   `version_start` (§3.1.2 monotonic lineage — closes ABA, since content
 ///   A→B→A restores `region_hash` but never `version_start`) AND the intent's
@@ -1553,6 +1608,81 @@ async fn cas_gate(
     batch_nodes: &[Node],
 ) -> Result<(), LibsqlError> {
     match &expect.intent {
+        CasIntent::InitializeContent { expected } => {
+            let mut rows = tx
+                .query(
+                    "SELECT version_start, version_end, content FROM nodes
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                     ORDER BY version_start",
+                    (scope_kind, artifact_id, branch, expect.node_id.as_str()),
+                )
+                .await?;
+            let mut physical_rows = 0_u64;
+            let mut open_row: Option<(i64, Option<String>)> = None;
+            while let Some(row) = rows.next().await? {
+                physical_rows += 1;
+                let version_end: Option<i64> = row.get(1)?;
+                if version_end.is_none() {
+                    if open_row.is_some() {
+                        return Err(LibsqlError::CasDrift {
+                            id: expect.node_id.clone(),
+                            detail: "multiple open rows for identity (corrupt version lineage)"
+                                .to_string(),
+                        });
+                    }
+                    open_row = Some((row.get(0)?, row.get(2)?));
+                }
+            }
+
+            if *expected == InitializeContentExpected::Missing {
+                return if physical_rows == 0 {
+                    Ok(())
+                } else {
+                    Err(LibsqlError::CasDrift {
+                        id: expect.node_id.clone(),
+                        detail: format!(
+                            "InitializeContent expected physical absence but found {physical_rows} physical row(s), including closed history"
+                        ),
+                    })
+                };
+            }
+
+            let Some((version_start, content)) = open_row else {
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "InitializeContent expected a blank open row but found only closed history or physical absence"
+                        .to_string(),
+                });
+            };
+            if is_gdd_working_band(Snapshot::new(version_start)) {
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: format!(
+                        "open row version_start {version_start} is a GDD working band (live edit session)"
+                    ),
+                });
+            }
+            if version_start != expect.expected_version_start.value() {
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: format!(
+                        "blank open row version_start expected {} but is {} (lineage drift / ABA)",
+                        expect.expected_version_start.value(),
+                        version_start
+                    ),
+                });
+            }
+            if content
+                .as_deref()
+                .is_some_and(|content| !content.trim().is_empty())
+            {
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "open row already has non-blank content".to_string(),
+                });
+            }
+            Ok(())
+        }
         CasIntent::Structural {
             expected_region_hash,
         } => {
@@ -2132,11 +2262,14 @@ async fn close_open_edge_window(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use hylla_model::{
         ArtifactRef, EdgeFamily, Enrichment, EnrichmentStatus, HashHex, NodeCore, NodeIdBuilder,
         Scope, SnapshotWindow, corpus_concept_namespace,
     };
     use pretty_assertions::assert_eq;
+    use tokio::sync::Barrier;
 
     use super::*;
 
@@ -2719,6 +2852,483 @@ mod tests {
             intent: CasIntent::Structural {
                 expected_region_hash: HashHex::parse(region_hex).unwrap(),
             },
+        }
+    }
+
+    fn initialize_id() -> NodeId {
+        NodeIdBuilder::new(&corpus_concept_namespace())
+            .segment("initialize-content")
+            .build()
+    }
+
+    fn initialize_node(content: &str) -> Node {
+        Node {
+            core: NodeCore {
+                id: initialize_id(),
+                scope: Scope::Corpus,
+                kind: "concept.Concept".into(),
+                name: "initialize-content".into(),
+                locator: None,
+                content: Some(content.to_string()),
+                veracity: None,
+                embedding_rejected: false,
+            },
+            version: SnapshotWindow::open(Snapshot::committed(1).unwrap()),
+            enrichment: None,
+        }
+    }
+
+    fn initialize_changeset(content: &str) -> ChangeSet {
+        ChangeSet {
+            scope: Scope::Corpus,
+            evict_file_paths: Vec::new(),
+            nodes: vec![initialize_node(content)],
+            edges: Vec::new(),
+        }
+    }
+
+    fn initialize_expectation(expected: InitializeContentExpected) -> CasExpectation {
+        initialize_expectation_at(expected, Snapshot::committed(1).unwrap())
+    }
+
+    fn initialize_expectation_at(
+        expected: InitializeContentExpected,
+        expected_version_start: Snapshot,
+    ) -> CasExpectation {
+        CasExpectation {
+            node_id: initialize_id(),
+            expected_version_start,
+            intent: CasIntent::InitializeContent { expected },
+        }
+    }
+
+    async fn initialize_physical_rows(
+        storage: &LibsqlStorage,
+    ) -> Vec<(
+        i64,
+        Option<i64>,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<f64>,
+        i64,
+    )> {
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT version_start, version_end, kind, name, content, locator_json,
+                        enrichment_json, veracity, embedding_rejected
+                 FROM nodes WHERE node_id = ?1 ORDER BY version_start",
+                [initialize_id().as_str()],
+            )
+            .await
+            .expect("physical rows");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("next physical row") {
+            out.push((
+                row.get(0).unwrap(),
+                row.get(1).unwrap(),
+                row.get(2).unwrap(),
+                row.get(3).unwrap(),
+                row.get(4).unwrap(),
+                row.get(5).unwrap(),
+                row.get(6).unwrap(),
+                row.get(7).unwrap(),
+                row.get(8).unwrap(),
+            ));
+        }
+        out
+    }
+
+    async fn assert_initialize_race(
+        a: &LibsqlStorage,
+        b: &LibsqlStorage,
+        first_content: &'static str,
+        second_content: &'static str,
+        expected: InitializeContentExpected,
+    ) -> &'static str {
+        let barrier = Arc::new(Barrier::new(2));
+        let first_barrier = Arc::clone(&barrier);
+        let second_barrier = Arc::clone(&barrier);
+        let first = async {
+            first_barrier.wait().await;
+            a.apply_cas(
+                initialize_changeset(first_content),
+                initialize_expectation(expected),
+            )
+            .await
+        };
+        let second = async {
+            second_barrier.wait().await;
+            b.apply_cas(
+                initialize_changeset(second_content),
+                initialize_expectation(expected),
+            )
+            .await
+        };
+        let (first_result, second_result) = tokio::join!(first, second);
+
+        match (first_result, second_result) {
+            (Ok(_), Err(LibsqlError::CasDrift { .. })) => first_content,
+            (Err(LibsqlError::CasDrift { .. }), Ok(_)) => second_content,
+            (first, second) => {
+                panic!("expected exactly one Ok and one CasDrift, got {first:?}, {second:?}")
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn initialize_content_simultaneous_miss_has_exactly_one_winner() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("initialize-miss.db");
+        let a = LibsqlStorage::open_local(&path)
+            .await
+            .expect("open handle a");
+        a.ensure_schema().await.expect("ensure schema");
+        let b = LibsqlStorage::open_local(&path)
+            .await
+            .expect("open handle b");
+
+        let winner = assert_initialize_race(
+            &a,
+            &b,
+            "first grounded content",
+            "second grounded content",
+            InitializeContentExpected::Missing,
+        )
+        .await;
+
+        let mut rows = a
+            .conn
+            .query(
+                "SELECT COUNT(*), MAX(content) FROM nodes WHERE node_id = ?1",
+                [initialize_id().as_str()],
+            )
+            .await
+            .expect("physical-row query");
+        let row = rows.next().await.unwrap().unwrap();
+        assert_eq!(row.get::<i64>(0).unwrap(), 1, "one physical row");
+        assert_eq!(
+            row.get::<String>(1).unwrap(),
+            winner,
+            "durable content belongs to the CAS winner"
+        );
+    }
+
+    #[tokio::test]
+    async fn initialize_content_simultaneous_blank_heal_has_exactly_one_winner_and_grafts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("initialize-blank.db");
+        let a = LibsqlStorage::open_local(&path)
+            .await
+            .expect("open handle a");
+        a.ensure_schema().await.expect("ensure schema");
+        let b = LibsqlStorage::open_local(&path)
+            .await
+            .expect("open handle b");
+
+        let mut blank = initialize_node(" \n\t");
+        blank.core.veracity = Some(0.75);
+        blank.core.embedding_rejected = true;
+        blank.enrichment = Some(Enrichment {
+            algo_provenance: "summary@test".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 2,
+            status: EnrichmentStatus::Enriched,
+            summary: "existing enrichment".to_string(),
+        });
+        let expected_enrichment = blank.enrichment.clone();
+        a.apply(ChangeSet {
+            scope: Scope::Corpus,
+            evict_file_paths: Vec::new(),
+            nodes: vec![blank],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("seed trim-blank row");
+
+        let winner = assert_initialize_race(
+            &a,
+            &b,
+            "first healed content",
+            "second healed content",
+            InitializeContentExpected::Blank,
+        )
+        .await;
+
+        let mut rows = a
+            .conn
+            .query(
+                "SELECT COUNT(*) FROM nodes WHERE node_id = ?1",
+                [initialize_id().as_str()],
+            )
+            .await
+            .expect("physical-row query");
+        assert_eq!(
+            rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+            1,
+            "blank heal updates the one physical row in place"
+        );
+        let head = a
+            .get_node(&Scope::Corpus, &initialize_id())
+            .await
+            .expect("initialized head");
+        assert_eq!(head.core.content.as_deref(), Some(winner));
+        assert_eq!(head.enrichment, expected_enrichment, "enrichment grafted");
+        assert_eq!(head.core.veracity, Some(0.75), "veracity grafted");
+        assert!(head.core.embedding_rejected, "reject flag grafted");
+    }
+
+    #[tokio::test]
+    async fn initialize_content_expected_state_mismatch_rejects_without_writes() {
+        let blank_store = store().await;
+        blank_store
+            .apply(initialize_changeset(" \t"))
+            .await
+            .expect("seed blank");
+        let err = blank_store
+            .apply_cas(
+                initialize_changeset("must not land"),
+                initialize_expectation(InitializeContentExpected::Missing),
+            )
+            .await
+            .expect_err("Missing expectation must reject an existing blank row");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        let blank_head = blank_store
+            .get_node(&Scope::Corpus, &initialize_id())
+            .await
+            .expect("blank survives");
+        assert_eq!(blank_head.core.content.as_deref(), Some(" \t"));
+
+        let missing_store = store().await;
+        let err = missing_store
+            .apply_cas(
+                initialize_changeset("must not mint"),
+                initialize_expectation(InitializeContentExpected::Blank),
+            )
+            .await
+            .expect_err("Blank expectation must reject physical absence");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        let mut rows = missing_store
+            .conn
+            .query(
+                "SELECT COUNT(*) FROM nodes WHERE node_id = ?1",
+                [initialize_id().as_str()],
+            )
+            .await
+            .expect("count");
+        assert_eq!(
+            rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+            0,
+            "mismatched Blank expectation minted nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn initialize_content_blank_rejects_stale_version_lineage_without_writes() {
+        let storage = store().await;
+        storage
+            .apply(initialize_changeset(" \t"))
+            .await
+            .expect("seed blank v1");
+        let mut blank_v2 = initialize_node("\n ");
+        blank_v2.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![blank_v2],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("advance blank lineage to v2");
+        let before = initialize_physical_rows(&storage).await;
+
+        let mut attempted = initialize_node("must not land");
+        attempted.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
+        let err = storage
+            .apply_cas(
+                ChangeSet {
+                    scope: Scope::Corpus,
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![attempted],
+                    edges: Vec::new(),
+                },
+                initialize_expectation_at(
+                    InitializeContentExpected::Blank,
+                    Snapshot::committed(1).unwrap(),
+                ),
+            )
+            .await
+            .expect_err("blank v1 expectation must reject blank v2");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert_eq!(
+            initialize_physical_rows(&storage).await,
+            before,
+            "stale blank lineage reject must alter no physical row bytes"
+        );
+    }
+
+    #[tokio::test]
+    async fn initialize_content_blank_heals_later_open_lineage_with_closed_history_in_place() {
+        let storage = store().await;
+        storage
+            .apply(initialize_changeset("first blank"))
+            .await
+            .expect("seed blank v1");
+
+        let enrichment = Enrichment {
+            algo_provenance: "summary@test".into(),
+            algo_version: "v2".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 3,
+            status: EnrichmentStatus::Enriched,
+            summary: "v2 enrichment".to_string(),
+        };
+        let mut blank_v2 = initialize_node(" \n");
+        blank_v2.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
+        blank_v2.enrichment = Some(enrichment.clone());
+        blank_v2.core.veracity = Some(0.625);
+        blank_v2.core.embedding_rejected = true;
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![blank_v2],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("advance blank lineage to v2");
+        let before = initialize_physical_rows(&storage).await;
+        assert_eq!(before.len(), 2, "closed v1 plus open v2");
+
+        let mut healed = initialize_node("grounded content");
+        healed.version = SnapshotWindow::open(Snapshot::committed(2).unwrap());
+        storage
+            .apply_cas(
+                ChangeSet {
+                    scope: Scope::Corpus,
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![healed],
+                    edges: Vec::new(),
+                },
+                initialize_expectation_at(
+                    InitializeContentExpected::Blank,
+                    Snapshot::committed(2).unwrap(),
+                ),
+            )
+            .await
+            .expect("heal exact blank v2 lineage");
+
+        let after = initialize_physical_rows(&storage).await;
+        assert_eq!(after.len(), 2, "heal remints no history row");
+        assert_eq!(after[0], before[0], "closed v1 bytes remain unchanged");
+        assert_eq!(after[1].0, Snapshot::committed(2).unwrap().value());
+        assert_eq!(after[1].1, None, "v2 remains the sole open row");
+        assert_eq!(after[1].4.as_deref(), Some("grounded content"));
+        let head = storage
+            .get_node(&Scope::Corpus, &initialize_id())
+            .await
+            .expect("healed head");
+        assert_eq!(head.version.version_start, Snapshot::committed(2).unwrap());
+        assert_eq!(head.enrichment, Some(enrichment));
+        assert_eq!(head.core.veracity, Some(0.625));
+        assert!(head.core.embedding_rejected);
+    }
+
+    #[tokio::test]
+    async fn initialize_content_missing_rejects_closed_history_without_reopening() {
+        let storage = store().await;
+        let mut closed = initialize_node("closed history");
+        closed.version = SnapshotWindow::open(Snapshot::committed(1).unwrap())
+            .close(Snapshot::committed(2).unwrap())
+            .expect("closed history window");
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![closed],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed closed history only");
+        let before = initialize_physical_rows(&storage).await;
+        assert_eq!(before.len(), 1);
+        assert!(before[0].1.is_some(), "seed has no open row");
+
+        let err = storage
+            .apply_cas(
+                initialize_changeset("must not reopen"),
+                initialize_expectation(InitializeContentExpected::Missing),
+            )
+            .await
+            .expect_err("Missing must reject physical closed history");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+        assert_eq!(
+            initialize_physical_rows(&storage).await,
+            before,
+            "closed history must remain byte-identical and closed"
+        );
+    }
+
+    #[tokio::test]
+    async fn initialize_content_rejects_working_or_preclosed_payload_without_writes() {
+        let working_store = store().await;
+        let mut working = initialize_node("working payload");
+        working.version =
+            SnapshotWindow::open(Snapshot::new(Snapshot::committed(1).unwrap().value() + 1));
+        let err = working_store
+            .apply_cas(
+                ChangeSet {
+                    scope: Scope::Corpus,
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![working],
+                    edges: Vec::new(),
+                },
+                initialize_expectation(InitializeContentExpected::Missing),
+            )
+            .await
+            .expect_err("working payload must reject");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+
+        let preclosed_store = store().await;
+        let mut preclosed = initialize_node("preclosed payload");
+        preclosed.version = SnapshotWindow::open(Snapshot::committed(1).unwrap())
+            .close(Snapshot::committed(2).unwrap())
+            .expect("valid closed window");
+        let err = preclosed_store
+            .apply_cas(
+                ChangeSet {
+                    scope: Scope::Corpus,
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![preclosed],
+                    edges: Vec::new(),
+                },
+                initialize_expectation(InitializeContentExpected::Missing),
+            )
+            .await
+            .expect_err("preclosed payload must reject");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }), "{err:?}");
+
+        for storage in [&working_store, &preclosed_store] {
+            let mut rows = storage
+                .conn
+                .query(
+                    "SELECT COUNT(*) FROM nodes WHERE node_id = ?1",
+                    [initialize_id().as_str()],
+                )
+                .await
+                .expect("count");
+            assert_eq!(
+                rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
+                0,
+                "invalid payload performed zero writes"
+            );
         }
     }
 

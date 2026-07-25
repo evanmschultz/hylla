@@ -170,7 +170,8 @@ pub struct Activation {
 /// fourth write primitive: `apply` + `apply_cas` + `promote_working` stay THE
 /// write entrypoints, SPEC storage ruling).
 ///
-/// Two writers share `apply_cas` but need OPPOSITE handling of two things:
+/// Three writers share `apply_cas`; the structural/veracity pair need OPPOSITE
+/// handling of two things:
 /// - VERACITY GRAFT. `Structural` (the GDD graph-leg re-ingest) carries NO
 ///   external-fact weight, so [`Storage::apply_cas`] grafts the open row's
 ///   `veracity` forward — a structural batch built from a stale read never
@@ -227,10 +228,29 @@ pub struct Activation {
 /// the edge-veracity graft this clause anticipates becomes a real concern only at
 /// EG1 (eval-gated TrustRank) — the `Wt2c2a-wire` routing stands until then.
 ///
+/// `InitializeContent` is the generic create-or-heal CAS used when exactly one
+/// caller-owned node must acquire its first non-blank content. The adapter gates
+/// the target inside the write transaction against the caller's explicit
+/// [`InitializeContentExpected`] state: `Missing` passes only when NO physical
+/// row exists for the identity (closed history counts as present); `Blank`
+/// passes only exactly one committed open row with `None`/trim-blank content at
+/// `expect.expected_version_start` (closed history may coexist). State or
+/// lineage mismatch, non-blank content, duplicate open rows, or a working-band
+/// open row drifts. Its batch is exactly one open, committed target node with
+/// trim-nonblank content, edge-free and eviction-free.
+///
 /// NOT `Default`/`Copy`: `Structural` carries a `HashHex` anchor (the GDD caller
 /// always has the pre-edit `region_hash`) and `VeracityWrite` a `BTreeMap`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CasIntent {
+    /// Atomically initialize one node's first non-blank content, accepting only
+    /// the explicitly expected missing/blank state.
+    InitializeContent {
+        /// State observed by the caller's sole pre-read. The in-transaction gate
+        /// must match it exactly so a successful `Missing` CAS proves this caller
+        /// physically created the row.
+        expected: InitializeContentExpected,
+    },
     /// GDD structural re-ingest: graft the open row's `veracity` forward; gate
     /// `expect.node_id` on `expect.expected_version_start` + this
     /// `expected_region_hash` (the pre-edit region anchor the file leg resolved
@@ -256,6 +276,20 @@ pub enum CasIntent {
         /// KEPT (authoritative); an unnamed batch node grafts forward.
         anchors: BTreeMap<NodeId, VeracityAnchor>,
     },
+}
+
+/// The precise pre-write state an [`CasIntent::InitializeContent`] caller
+/// observed. Kept explicit so a missing caller cannot silently heal a row that
+/// appeared after its read, and a blank-heal caller cannot silently mint a row
+/// that disappeared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InitializeContentExpected {
+    /// No physical row of any window state existed for this identity.
+    Missing,
+    /// Exactly one committed open row existed at
+    /// [`CasExpectation::expected_version_start`] with `None`/trim-blank content.
+    /// Closed historical rows may coexist.
+    Blank,
 }
 
 /// One node's compare-and-set anchor pair for a [`CasIntent::VeracityWrite`]
@@ -289,15 +323,15 @@ pub struct VeracityAnchor {
 /// the already-landed file edit from its graph projection.
 ///
 /// - `expected_version_start` — the node's monotonic snapshot lineage
-///   (§3.1.2, forward-only §3.1.13). This is what closes ABA: content
-///   A→B→A returns `region_hash` to its original value, but every STRUCTURAL
-///   mutation bumps `version_start`, so a stale expectation can never match a
-///   round-tripped row. (Enrichment submits write in place at the SAME
-///   `version_start` and are invisible to this gate — which is why
-///   [`Storage::apply_cas`] grafts the open row's enrichment inside its own
-///   transaction instead of trusting the batch's.) Consulted ONLY under
-///   [`CasIntent::Structural`]; a [`CasIntent::VeracityWrite`] carries the gated
-///   root's `version_start` PER-NODE inside its `anchors` map instead.
+///   (§3.1.2, forward-only §3.1.13). `Structural` uses it with `region_hash` to
+///   close ABA; `InitializeContent { expected: Blank }` uses it to ensure the
+///   caller heals the exact blank lineage it observed. Enrichment submits write
+///   in place at the SAME `version_start` and are invisible to these gates —
+///   [`Storage::apply_cas`] therefore grafts the open row's enrichment inside
+///   its own transaction instead of trusting the batch's.
+///   `InitializeContent { expected: Missing }` ignores it, while
+///   [`CasIntent::VeracityWrite`] carries each root's version PER-NODE inside
+///   its `anchors` map.
 /// - The content anchor lives in the [`CasIntent`] (DL-46.2):
 ///   `Structural{expected_region_hash}` for a byte-addressable code node,
 ///   `VeracityWrite{anchors}` for the locator-less paper-root path.
@@ -306,14 +340,15 @@ pub struct CasExpectation {
     /// Identity of the node the CAS gates. Under `VeracityWrite` this is the
     /// gated root and MUST also appear as a key in the intent's `anchors` map.
     pub node_id: NodeId,
-    /// The `version_start` the gated node's open row must still carry — the
-    /// `Structural` version anchor. Ignored under `VeracityWrite` (per-node
-    /// version lives in `anchors`).
+    /// The `version_start` the gated node's open row must still carry under
+    /// `Structural` or `InitializeContent { expected: Blank }`. Ignored under
+    /// `InitializeContent { expected: Missing }` and `VeracityWrite` (the latter
+    /// carries per-node versions in `anchors`).
     pub expected_version_start: Snapshot,
     /// What KIND of CAS write this is ([`CasIntent`]) — selects the gate anchor
-    /// (`region_hash` vs per-node `content_hash` map) and whether the open row's
-    /// `veracity` is grafted forward or the caller's is kept. `Structural` = the
-    /// GDD CAS; `VeracityWrite` = the §14.4 external-fact path.
+    /// (first-content state, `region_hash`, or per-node `content_hash` map) and
+    /// whether the open row's `veracity` is grafted forward or the caller's is
+    /// kept.
     pub intent: CasIntent,
 }
 
@@ -1345,8 +1380,18 @@ pub trait Storage: Send + Sync {
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError>;
 
     /// The compare-and-set variant of [`Storage::apply`] (SPEC §6.7.6.2),
-    /// serving TWO writers selected by [`CasExpectation::intent`]:
+    /// serving three writers selected by [`CasExpectation::intent`]:
     ///
+    /// - [`CasIntent::InitializeContent`] — atomically initializes exactly one
+    ///   target node's first non-blank content. The edge-free, eviction-free
+    ///   one-node batch must carry an open committed payload and lands only when
+    ///   its explicit [`InitializeContentExpected`] matches zero physical rows or
+    ///   exactly one committed `None`/trim-blank open row at
+    ///   `expect.expected_version_start` (closed history may coexist only for
+    ///   `Blank`). Existing enrichment, veracity, and `embedding_rejected` are
+    ///   grafted when healing a blank row. State/lineage mismatch, existing
+    ///   non-blank content, duplicate open rows, and working open rows fail with
+    ///   `CasDrift`.
     /// - [`CasIntent::Structural`] — the GDD graph-leg re-ingest. Applies `cs`
     ///   atomically ONLY if `expect.node_id`'s currently-open row still matches
     ///   `expect.expected_version_start` AND the intent's `expected_region_hash`.
