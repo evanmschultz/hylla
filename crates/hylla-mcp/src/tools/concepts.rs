@@ -2330,7 +2330,7 @@ mod tests {
                 thresholds_toml: String::new(),
                 budget: 0,
                 models_toml: String::new(),
-                embed_algo_id: "embed-model".into(),
+                embed_algo_id: "embed_model".into(),
                 run_id: "run-x".into(),
                 resummarize_attempt: 1,
             })
@@ -2344,7 +2344,7 @@ mod tests {
 
     /// A well-formed embedding `models.<algo>` fragment with every guard field.
     fn embed_models_toml() -> String {
-        "[models.embed-model]\nmodel = \"text-embedding-3-small\"\n\
+        "[models.embed_model]\nmodel = \"text-embedding-3-small\"\n\
          max_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nfallback_policy = \"reject\"\n"
             .to_owned()
     }
@@ -2364,9 +2364,9 @@ mod tests {
                 judge_model: "judge-model".into(),
                 thresholds_toml: String::new(),
                 budget: 10,
-                models_toml: "[models.embed-model]\nmodel = \"m\"\ntokenizer = \"cl100k_base\"\n"
+                models_toml: "[models.embed_model]\nmodel = \"m\"\ntokenizer = \"cl100k_base\"\n"
                     .into(),
-                embed_algo_id: "embed-model".into(),
+                embed_algo_id: "embed_model".into(),
                 run_id: "run-x".into(),
                 resummarize_attempt: 1,
             })
@@ -2375,7 +2375,7 @@ mod tests {
         assert!(matches!(
             err,
             ConceptToolError::Config(hylla_config::ConfigError::MissingEmbeddingCap { algo_id })
-                if algo_id == "embed-model"
+                if algo_id == "embed_model"
         ));
     }
 
@@ -2394,9 +2394,9 @@ mod tests {
                 thresholds_toml: String::new(),
                 budget: 10,
                 models_toml:
-                    "[models.embed-model]\nmodel = \"m\"\nmax_input_tokens = 8192\nfallback_policy = \"reject\"\n"
+                    "[models.embed_model]\nmodel = \"m\"\nmax_input_tokens = 8192\nfallback_policy = \"reject\"\n"
                         .into(),
-                embed_algo_id: "embed-model".into(),
+                embed_algo_id: "embed_model".into(),
                 run_id: "run-x".into(),
                 resummarize_attempt: 1,
             })
@@ -2404,7 +2404,7 @@ mod tests {
             .expect_err("a missing tokenizer must fail loud");
         assert!(matches!(
             err,
-            ConceptToolError::MissingTokenizer { algo_id } if algo_id == "embed-model"
+            ConceptToolError::MissingTokenizer { algo_id } if algo_id == "embed_model"
         ));
     }
 
@@ -2439,7 +2439,7 @@ mod tests {
                 thresholds_toml: String::new(),
                 budget: 10,
                 models_toml: embed_models_toml(),
-                embed_algo_id: "embed-model".into(),
+                embed_algo_id: "embed_model".into(),
                 run_id: "run-x".into(),
                 resummarize_attempt: 1,
             })
@@ -2467,7 +2467,7 @@ mod tests {
                 thresholds_toml: String::new(),
                 budget: 10,
                 models_toml: embed_models_toml(),
-                embed_algo_id: "embed-model".into(),
+                embed_algo_id: "embed_model".into(),
                 run_id: "run-x".into(),
                 resummarize_attempt: 1,
             })
@@ -2481,7 +2481,7 @@ mod tests {
                     embed_algo_id,
                     entry_model,
                 } if embed_model == "some-other-model"
-                    && embed_algo_id == "embed-model"
+                    && embed_algo_id == "embed_model"
                     && entry_model == "text-embedding-3-small"
             ),
             "got {err:?}"
@@ -2503,7 +2503,7 @@ mod tests {
                 thresholds_toml: String::new(),
                 budget: 10,
                 models_toml: embed_models_toml(),
-                embed_algo_id: "embed-model".into(),
+                embed_algo_id: "embed_model".into(),
                 run_id: "run-x".into(),
                 resummarize_attempt: 0,
             })
@@ -2552,11 +2552,11 @@ mod tests {
                     .into(),
                 budget: 10,
                 // cap 1, margin 1 → effective cap 0: every summary is over-cap.
-                models_toml: "[models.embed-model]\nmodel = \"text-embedding-3-small\"\n\
+                models_toml: "[models.embed_model]\nmodel = \"text-embedding-3-small\"\n\
                      max_input_tokens = 1\nmargin = 1\ntokenizer = \"cl100k_base\"\n\
                      fallback_policy = \"resummarize\"\n"
                     .into(),
-                embed_algo_id: "embed-model".into(),
+                embed_algo_id: "embed_model".into(),
                 run_id: "run-q1".into(),
                 resummarize_attempt: 1,
             })
