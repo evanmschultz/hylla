@@ -21,12 +21,12 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
 import type { PromptTemplate } from "@/lib/hylla";
+import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import { EditorState } from "@codemirror/state";
+import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, placeholder } from "@codemirror/view";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SectionHeader } from "../components/SectionHeader";
 
 /** The mutable draft — key parts + body; `key` half is immutable once editing. */
@@ -51,9 +51,14 @@ function validate(d: Draft): string | null {
   return null;
 }
 
-/** Stable composite key for React lists / row test ids. */
-function keyOf(node_type: string, action: string): string {
-  return `${node_type}::${action}`;
+/** Collision-proof structural identity for the compound registry key. */
+function identityOf(node_type: string, action: string): string {
+  return JSON.stringify([node_type, action]);
+}
+
+/** Selector-safe, deterministic projection of the structural registry key. */
+function testIdOf(node_type: string, action: string): string {
+  return encodeURIComponent(identityOf(node_type, action));
 }
 
 export function PromptTemplatesSection() {
@@ -63,6 +68,7 @@ export function PromptTemplatesSection() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [isNew, setIsNew] = useState(false);
+  const [newDraftLifetime, setNewDraftLifetime] = useState(0);
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -163,6 +169,7 @@ export function PromptTemplatesSection() {
           size="sm"
           data-testid="prompt-new"
           onClick={() => {
+            setNewDraftLifetime((lifetime) => lifetime + 1);
             setDraft({ ...BLANK });
             setIsNew(true);
             setFormError(null);
@@ -201,58 +208,62 @@ export function PromptTemplatesSection() {
             </Alert>
           </li>
         ) : null}
-        {templates?.map((t) => (
-          <li
-            key={keyOf(t.node_type, t.action)}
-            data-testid={`prompt-row-${keyOf(t.node_type, t.action)}`}
-            className="flex items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card/40 px-4 py-3"
-          >
-            <div className="flex min-w-0 flex-col gap-1">
-              <span className="text-sm font-medium">
-                {t.node_type} <span className="text-muted-foreground">×</span>{" "}
-                {t.action}
-              </span>
-              <span className="truncate text-xs text-muted-foreground">
-                {t.template.split("\n")[0] || "(empty template)"}
-              </span>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              {/* DL-10 M0: /prompt surfaces the settings layer only → always Settings. */}
-              <Badge
-                variant="secondary"
-                data-testid={`prompt-source-${keyOf(t.node_type, t.action)}`}
-                title="Stored in settings.db; Builtin-shadow resolution lands with M0."
-              >
-                Settings
-              </Badge>
-              <Button
-                variant="ghost"
-                size="xs"
-                data-testid={`prompt-edit-${keyOf(t.node_type, t.action)}`}
-                onClick={() => {
-                  setDraft({
-                    node_type: t.node_type,
-                    action: t.action,
-                    template: t.template,
-                  });
-                  setIsNew(false);
-                  setFormError(null);
-                }}
-              >
-                Edit
-              </Button>
-              <Button
-                variant="destructive"
-                size="xs"
-                disabled={busy}
-                data-testid={`prompt-delete-${keyOf(t.node_type, t.action)}`}
-                onClick={() => void remove(t.node_type, t.action)}
-              >
-                Delete
-              </Button>
-            </div>
-          </li>
-        ))}
+        {templates?.map((t) => {
+          const identity = identityOf(t.node_type, t.action);
+          const testId = testIdOf(t.node_type, t.action);
+          return (
+            <li
+              key={identity}
+              data-testid={`prompt-row-${testId}`}
+              className="flex items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card/40 px-4 py-3"
+            >
+              <div className="flex min-w-0 flex-col gap-1">
+                <span className="text-sm font-medium">
+                  {t.node_type} <span className="text-muted-foreground">×</span>{" "}
+                  {t.action}
+                </span>
+                <span className="truncate text-xs text-muted-foreground">
+                  {t.template.split("\n")[0] || "(empty template)"}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                {/* DL-10 M0: /prompt surfaces the settings layer only → always Settings. */}
+                <Badge
+                  variant="secondary"
+                  data-testid={`prompt-source-${testId}`}
+                  title="Stored in settings.db; Builtin-shadow resolution lands with M0."
+                >
+                  Settings
+                </Badge>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  data-testid={`prompt-edit-${testId}`}
+                  onClick={() => {
+                    setDraft({
+                      node_type: t.node_type,
+                      action: t.action,
+                      template: t.template,
+                    });
+                    setIsNew(false);
+                    setFormError(null);
+                  }}
+                >
+                  Edit
+                </Button>
+                <Button
+                  variant="destructive"
+                  size="xs"
+                  disabled={busy}
+                  data-testid={`prompt-delete-${testId}`}
+                  onClick={() => void remove(t.node_type, t.action)}
+                >
+                  Delete
+                </Button>
+              </div>
+            </li>
+          );
+        })}
       </ul>
 
       {draft ? (
@@ -315,7 +326,14 @@ export function PromptTemplatesSection() {
             <Label id="prompt-template-label" className="text-xs">
               Template
             </Label>
+            {/* Identity changes destroy CM history so undo cannot cross templates.
+                A new draft's lifetime stays fixed while its editable key fields change. */}
             <TemplateEditor
+              key={
+                isNew
+                  ? `new:${newDraftLifetime}`
+                  : `existing:${identityOf(draft.node_type, draft.action)}`
+              }
               labelId="prompt-template-label"
               value={draft.template}
               onChange={(v) => set("template", v)}
@@ -373,23 +391,35 @@ function TemplateEditor({
 }) {
   const host = useRef<HTMLDivElement | null>(null);
   const view = useRef<EditorView | null>(null);
+  const labelCompartment = useRef(new Compartment());
+  const committedValueRef = useRef(value);
+  const committedLabelIdRef = useRef(labelId);
   // Keep the latest `onChange` reachable from the (once-built) update listener
-  // without rebuilding the view — avoids tearing down state on every keystroke.
+  // without rebuilding the view. Synchronizing after commit prevents an
+  // abandoned concurrent render from leaking its callback into the live view.
   const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
+  useLayoutEffect(() => {
+    onChangeRef.current = onChange;
+    committedValueRef.current = value;
+    committedLabelIdRef.current = labelId;
+  }, [labelId, onChange, value]);
 
   useEffect(() => {
     if (!host.current) return;
     const v = new EditorView({
       parent: host.current,
       state: EditorState.create({
-        doc: value,
+        doc: committedValueRef.current,
         extensions: [
           lineNumbers(),
           history(),
           keymap.of([...defaultKeymap, ...historyKeymap]),
           // Accessible name for the contenteditable (label can't `htmlFor` it).
-          EditorView.contentAttributes.of({ "aria-labelledby": labelId }),
+          labelCompartment.current.of(
+            EditorView.contentAttributes.of({
+              "aria-labelledby": committedLabelIdRef.current,
+            }),
+          ),
           EditorView.lineWrapping,
           placeholder(
             "Template body — resolved verbatim per node type × action…",
@@ -417,6 +447,17 @@ function TemplateEditor({
     // effect below reconciles external `value` into the doc, so a parent
     // re-render never rebuilds (and refocuses) the editor mid-edit.
   }, []);
+
+  // Keep accessible-name authority current without rebuilding the editor view.
+  useEffect(() => {
+    const v = view.current;
+    if (!v) return;
+    v.dispatch({
+      effects: labelCompartment.current.reconfigure(
+        EditorView.contentAttributes.of({ "aria-labelledby": labelId }),
+      ),
+    });
+  }, [labelId]);
 
   // Reconcile external value → doc, dispatch-only-on-diff (see docstring).
   useEffect(() => {

@@ -140,6 +140,11 @@ function freshNodeType(info: TestInfo): string {
   return `e2e-${info.project.name}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
 }
 
+/** Mirrors the UI's collision-proof compound-key projection for row test ids. */
+function promptTestIdKey(nodeType: string, action: string): string {
+  return encodeURIComponent(JSON.stringify([nodeType, action]));
+}
+
 /** Reads one template's stored bytes straight from the live backend (no DOM). */
 async function backendTemplate(
   page: Page,
@@ -188,7 +193,7 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
 
     const nodeType = freshNodeType(testInfo);
     createdKeys.add(nodeType);
-    const rowKey = `${nodeType}::${ACTION}`;
+    const rowKey = promptTestIdKey(nodeType, ACTION);
     // Byte-exact fixture: leading/trailing spaces + punctuation + a fenced token
     // that must round-trip verbatim (no trim, no fallback substitution).
     const v1 = "Summarize {{node}} — grounded.  <no-fallback>";
@@ -354,7 +359,7 @@ test.describe("prompt templates settings (live devserver, 3 viewports)", () => {
 
     const nodeType = freshNodeType(testInfo);
     createdKeys.add(nodeType);
-    const rowKey = `${nodeType}::${ACTION}`;
+    const rowKey = promptTestIdKey(nodeType, ACTION);
     // Seed one row straight through the live backend, then reload the list.
     await page.request.fetch(`http://${BACKEND}/prompt`, {
       method: "POST",

@@ -184,6 +184,9 @@ function ShortcutRow({
     userBindings !== undefined ? userBindings : shortcut.defaultBindings;
   const isModified = userBindings !== undefined;
   const hasBindings = bindings && bindings.length > 0;
+  const bindingTokens = hasBindings
+    ? withStableTokenKeys(getBindingTokens(bindings[0]))
+    : [];
 
   return (
     <div className="group flex items-center justify-between px-3 py-2.5 transition-colors hover:bg-muted/30">
@@ -196,18 +199,20 @@ function ShortcutRow({
           <Recorder onRecord={onRecord} onCancel={onStopRecording} />
         ) : (
           <>
-            <div
+            <button
+              type="button"
               onClick={onStartRecording}
               className="flex min-w-[100px] cursor-pointer items-center justify-end gap-1"
+              aria-label={`Record shortcut for ${shortcut.label}`}
             >
               {hasBindings ? (
                 <KbdGroup>
-                  {getBindingTokens(bindings[0]).map((t, i) => (
+                  {bindingTokens.map(({ key, token }) => (
                     <Kbd
-                      key={i}
+                      key={key}
                       className="group-hover:bg-accent group-hover:text-accent-foreground transition-colors"
                     >
-                      {t}
+                      {token}
                     </Kbd>
                   ))}
                 </KbdGroup>
@@ -216,7 +221,7 @@ function ShortcutRow({
                   Unassigned
                 </span>
               )}
-            </div>
+            </button>
 
             <div className="flex items-center gap-1">
               {isModified && (
@@ -245,6 +250,18 @@ function ShortcutRow({
       </div>
     </div>
   );
+}
+
+function withStableTokenKeys(tokens: string[]): {
+  key: string;
+  token: string;
+}[] {
+  const occurrences = new Map<string, number>();
+  return tokens.map((token) => {
+    const occurrence = (occurrences.get(token) ?? 0) + 1;
+    occurrences.set(token, occurrence);
+    return { key: `${token}:${occurrence}`, token };
+  });
 }
 
 function Recorder({
