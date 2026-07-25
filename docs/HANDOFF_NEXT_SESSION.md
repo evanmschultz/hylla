@@ -2,11 +2,13 @@
 
 ## 0-NOW. RESUME 2026-07-24 (permanently supersedes the archived remainder)
 
-**STATE**: the optimization-priority policy through `4bfce56` is CLEAN, PUSHED, and
-Graphify-refreshed. Its exact GitHub Actions run 30138230310 was **RED**, not green:
+**STATE**: the GDD remediation and audited handoff through `08e7145` are CLEAN, PUSHED,
+Graphify-refreshed, and exact GitHub Actions run 30140582072 is GREEN (lint 2m32s, test
+10m09s). The preceding optimization-priority policy commit `4bfce56` had exact run
+30138230310 **RED**, not green:
 2,294/2,295 tests passed and
 `hylla-mcp::tools::gdd::tests::tools_gdd_delete_racing_edit_never_diverges` failed with
-`file_present=true node_open=false`. There was no later successful run at audit time.
+`file_present=true node_open=false`.
 Byte-level diagnosis found a real same-`HyllaServer`-instance race: while both legs held the
 shared artifact GDD guard, edit could land disk bytes under bage's exclusive per-file commit
 lock, release that lock, and then lose its graph CAS to delete's close. Delete's final hash
@@ -30,11 +32,10 @@ clippy, clean-target standalone `--no-run`, all six foreground partitions
 line coverage**, and full-CLI **36.77 MiB / 38 MiB goal**; the slim-sidecar measurement
 remains an honest Q4-pending SKIP. A managed-sandbox attempt at partition 1 denied loopback
 binds and was discarded; the unchanged authoritative rerun with local integration-test
-permissions passed 411/411. The handoff-publication commit atop `4a482b6` must become
-repository HEAD; verify `HEAD == origin/main`, Graphify freshness, and its pinned replacement
-CI run rather than trusting this prospective document. The prior
+permissions passed 411/411. The handoff-publication/audit correction through `08e7145`
+reached `origin/main`; exact replacement run 30140582072 passed. The prior
 `214e43e..7f93648` batch attribution was false: several listed units landed before `214e43e`;
-use DL-89..112 plus `git log` for exact unit commits. The FE3b stack through `2463d39`
+use DL-89..113 plus `git log` for exact unit commits. The FE3b stack through `2463d39`
 is CLEAN, PUSHED, Graphify-refreshed, and CI GREEN in run 30134865586 (lint + nextest);
 its current evidence and the subsequent priority ruling are recorded below. Gate discipline
 (keep): run the §0-GATE **6-partition**
@@ -102,14 +103,34 @@ never continue on Opus alone. Builders return plain text in both runtimes. Histo
 below remain non-executable except where `CLAUDE.md` deliberately restores them under current
 stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
 
-**CURRENT CHECKPOINT (2026-07-24; FE3b GREEN; DL-112 GDD CI-RACE REMEDIATION LOCAL-GREEN)**:
+**APPROVED POLICY RECONCILIATION (DL-113 — READ BEFORE DISPATCH):**
+
+- Dependency downgrade is an explicit evidence-backed exception, never a silent response to
+  incompatibility: exact pin, reproduced failure/security evidence, alternatives, advisory/
+  yank status, and revisit trigger go in `docs/DEPENDENCIES.md`.
+- Semantic acceptance uses the real adapter/backend/model. Faithful shared-contract doubles,
+  deterministic fault injection, protocol fixtures, and observation recorders are supporting
+  evidence only. Required product primitives are production-available, never test-only.
+  Explicit developer/CI harnesses may exercise them; product ingest/merge/edit still never
+  runs consumer tests.
+- Current one-node-per-slug behavior is bounded pre-CS1. Slug remains immutable, but CS1 must
+  establish stable sense identity, sense-targeted aliases/edges, ambiguity behavior, and
+  migration before E7b/E7c extend E7a's landed slug-addressed refine core; implementation
+  proof precedes E8's polysemous-corpus claim. Exact schema is a plan-time architectural fork,
+  not pre-approved.
+- QJS1 must fail-loud reject UB5's proven quickjs-ng `memory_bytes` host-crash band before
+  G12 until an audited upstream fix closes it. BYO-LSP remains unchanged.
+
+**CURRENT CHECKPOINT (2026-07-24; FE3b GREEN; DL-112 GDD CI-RACE REMEDIATION CI-GREEN;
+DL-113 POLICY RECONCILIATION IN PUBLICATION)**:
 Policy publication commit `4bfce56` reached `origin/main`, but its exact run 30138230310
 failed only the GDD delete/edit race named in **STATE** above. Do not call that run flaky:
 the failing `file_present=true node_open=false` state was reachable under the old lock
 topology. Commit `4a482b6` closes the bounded same-instance-and-clones race and is locally
-gate-green.
-The replacement push/run is the remaining checkpoint publication step; no E4C-1/E7/FE3c/
-EM2B/Q4/Em4f/E8 feature unit has started.
+gate-green. Audited handoff correction `08e7145` and exact replacement run 30140582072 are
+pushed/green. The DL-113 documentation checkpoint must be quiet-gated, pushed, and verified
+before feature dispatch; no E4C-1/E7b/E7c/FE3c/EM2B/Q4/Em4f/CS1/QJS1/E8 feature unit has
+started.
 
 The developer approved DL-107's isolated evidence-path recommendation. Commit `b8d73ce`
 routes canonical output to ignored `.hylla/fe3b-evidence` while preserving every runner,
@@ -276,12 +297,15 @@ plan-time blockers immediately below) ·
 **AF32 standalone atomic decision/probe gate** (before E7b: existing first-grounded-summary
 authority selects atomic create-if-absent/CAS; no product/spec byte accepts last-commit-writer,
 so that alternative would require a new developer ruling and contract removal; never add a
-second pre-read)
-→ E7b→E7c (refine handler+MCP, conform authority and wm-lock update) ·
+second pre-read) ∥ **CS1 identity/API/migration gate** (before E7b because E7a is
+slug-addressed; exact physical schema is a plan-time fork; implementation/proof also precedes
+E8's polysemous claim)
+→ E7b→E7c (refine handler+MCP over the CS1 contract, conform authority and wm-lock update) ·
 FE3c→FE3d (serial on GraphCanvas; FE3b's exact-65,275 live measurement passed under DL-108;
 DL-110/DL-111 preserve the evidence but supersede prospective immutable speed/size gates) ·
 EM2B (split op) · Q4
-(cli feature matrix) · Em4f (settings playwright lock) · E8 (cross-artifact).
+(cli feature matrix) · Em4f (settings playwright lock) · QJS1 (QuickJS crash-band rejection,
+before G12) · E8 (cross-artifact; after E7c + other named prerequisites).
 
 **PLAN-TIME RULINGS (approved 2026-07-24; DL-101)**:
 - **E4C-1 provider + eligibility.** `hylla-config` owns typed
@@ -309,13 +333,16 @@ EM2B (split op) · Q4
   owns a seam migration that FE3b requires to be green.
 
 **EXECUTION STRUCTURE**: mostly parallel lanes =
-`E4C-1` ∥ `AF32→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`;
+`E4C-1` ∥ `(AF32 ∥ CS1)→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥ `QJS1`;
 E4C-1 may land through reject-capable wiring, while its split-policy integration waits for
 the EM2B structural core.
-Within-lane arrows are strict serial dependencies. E8 waits for E7c and its cross-artifact
-prerequisites, not unrelated lanes; G12 waits for every lane plus E8. Serialize only
+Within-lane arrows are strict serial dependencies. AF32 and CS1 may proceed independently but
+both gate E7b; E8 waits for E7c and its other cross-artifact prerequisites, not unrelated
+lanes; QJS1 is independent but pre-G12; G12 waits
+for every lane plus E8. Serialize only
 integration collisions discovered during file-real planning
-(known likely fences: E4C-1/Q4 CLI+Cargo; E7c/EM2B MCP registry). Every RISKY unit that adds
+(known likely fences: E4C-1/Q4 CLI+Cargo; CS1/E7 concept identity/API; E7c/EM2B MCP registry).
+Every RISKY unit that adds
 a NodeCore field or touches more than four files splits before builder dispatch.
 Then **WF-4 G12 dogfood = MANDATORY STOP + MAJOR HANDOFF** (all above green).
 Anything after G12, including the historical WF-8/Luna plan, is outside current authorization
@@ -363,7 +390,7 @@ Run only after all builders/reviewers are idle and no other Cargo process is act
 > Everything below this marker records earlier sessions. Old START HERE/STANDING DIRECTIVES,
 > model tiers, headless commands, workflow sequencing, and Luna plans MUST NOT be executed
 > directly. Current authority is HYLLA.md + the active runtime file (`AGENTS.md` or
-> `CLAUDE.md`) + §0-NOW/§0-GATE above + DL-98..112. Every archived numeric speed/size veto
+> `CLAUDE.md`) + §0-NOW/§0-GATE above + DL-98..113. Every archived numeric speed/size veto
 > is superseded by DL-110/DL-111; archived measurements remain evidence.
 
 # HANDOFF — next session (2026-07-21c · MAJOR · WF-2/3/5 COMPLETE + WF-6 partial · §0a below = HISTORICAL)

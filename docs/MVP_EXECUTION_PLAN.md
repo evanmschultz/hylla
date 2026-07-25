@@ -10,17 +10,18 @@
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
 
-## 0-A. Active completion/sequencing overlay (2026-07-24; DL-98..112; FE3b pushed/CI-green)
+## 0-A. Active completion/sequencing overlay (2026-07-24; DL-98..113; FE3b pushed/CI-green)
 
 This overlay is the execution authority inside this unit-spec document. Older wave prose below
 is retained as design history and must not be used to infer current completion.
 
 ```toon
-active_units[13]{unit,status,dependency_or_gate}:
+active_units[15]{unit,status,dependency_or_gate}:
   E4C-1,PENDING,"provider/auth + content eligibility ruled DL-101; reject-capable wiring may land before split integration waits for EM2B structural core"
   AF32,PENDING,"atomic create-if-absent/CAS + simultaneous-MISS probe before E7b; existing authority does not accept last-commit-writer"
+  CS1,PENDING,"DL-113: stable concept-sense identity/API/migration contract before E7b extends landed slug-addressed E7a; implementation/ambiguity proof before E8 polysemous correctness; exact schema decided at plan time"
   E7a,LANDED,"refine core + ConceptAlias + alias-aware resolve"
-  E7b,PENDING,"strictly after AF32"
+  E7b,PENDING,"strictly after both AF32 and CS1"
   E7c,PENDING,"strictly after E7b; wm inventory lock + authority funnels"
   FE3a,LANDED,"cosmos projection + verified @cosmos.gl/graph@3.3.0 pin"
   FE3b,LANDED_PUSHED_CI_GREEN,"DL-108/109: isolated durable output; six exact live samples 28.2–37.4ms at 65,275; 28/28 evidence files independently audited; headed affected locks 37 passed / 23 intentional skips; quiet Rust gate 2,295 + 94.73% + 36.77/38 MiB; 2463d39/run 30134865586 green"
@@ -29,21 +30,25 @@ active_units[13]{unit,status,dependency_or_gate}:
   EM2B,PENDING,"atomic branch-pinned split ChangeSet"
   Q4,PENDING,"CLI feature matrix + slim-sidecar rebaseline"
   Em4f,PENDING,"settings Playwright lock against live backend"
-  E8,PENDING,"after E7c and cross-artifact prerequisites"
+  QJS1,PENDING,"DL-113 safety prerequisite before G12: fail-loud reject UB5's proven quickjs-ng memory crash band until audited upstream closure"
+  E8,PENDING,"after E7c, CS1, and other named cross-artifact prerequisites"
 ```
 
 Checkpoint publication note: policy commit `4bfce56` is pushed, but its run 30138230310
-failed the real GDD delete/edit race recorded in DL-112. Bounded correction `4a482b6` is
-locally gate-green (2,296/2,296 tests); its replacement push/run is pending at this
-prospective overlay. No active feature unit in the table started during the remediation.
-AF34 retains the unclaimed cross-process/path-alias/crash-atomicity redesign.
+failed the real GDD delete/edit race recorded in DL-112. Bounded correction `4a482b6` and
+handoff audit correction `08e7145` are pushed; exact replacement run 30140582072 is green
+(lint 2m32s, test 10m09s). No active feature unit in the table started during the remediation
+or DL-113 policy reconciliation. AF34 retains the unclaimed
+cross-process/path-alias/crash-atomicity redesign.
 
 Execution lanes:
-`E4C-1` ∥ `AF32→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`;
+`E4C-1` ∥ `(AF32 ∥ CS1)→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥ `QJS1`;
 E4C-1 reject-capable wiring may proceed; its split-policy integration waits for the
 ChangeSet-producing EM2B structural core;
-E8 starts when E7c and its named cross-artifact prerequisites are green, without waiting for
-unrelated lanes. Known integration fences are E4C-1/Q4 (CLI+Cargo) and E7c/EM2B (MCP registry).
+E8 starts when E7c and its other named cross-artifact prerequisites are green, without
+waiting for unrelated lanes. QJS1 is independent but must be green before G12. Known
+integration fences are E4C-1/Q4 (CLI+Cargo), CS1/E7 (concept identity/API), and E7c/EM2B
+(MCP registry).
 Every RISKY NodeCore-field unit or unit touching more than four files splits at plan time.
 After all lanes and E8 are green: **WF-4 G12 dogfood = mandatory stop + major handoff**.
 

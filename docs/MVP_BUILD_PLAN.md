@@ -8,10 +8,14 @@
 > Codex, `CLAUDE.md` for Claude Code).
 >
 > Current pending execution:
-> `E4C-1` ∥ `AF32→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f`.
+> `E4C-1` ∥ `(AF32 ∥ CS1)→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
+> `QJS1`.
 > E4C-1 reject-capable wiring may proceed under DL-101; its split-policy integration waits for
 > the ChangeSet-producing EM2B structural core. E8 starts
-> after E7c and named prerequisites; G12 waits for all lanes plus E8 and is the mandatory
+> after E7c and named prerequisites; QJS1 is a pre-G12 safety prerequisite. CS1's
+> identity/API/migration contract precedes E7b because E7a's landed refine core is
+> slug-addressed. G12 waits
+> for all lanes plus E8 and is the mandatory
 > stop + major handoff. FE3b's live exact-65,275 camera measurement passed under DL-108 and
 > checkpoint `2463d39` is pushed/CI-green. DL-110/DL-111 make exact speed/size values
 > measured goals and regression telemetry, not MVP acceptance, merge, or capability vetoes.
