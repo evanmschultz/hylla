@@ -26,13 +26,14 @@
 > Em4f live lock). Its quiet gate is green at 2,358 tests / 17 intentional skips,
 > 91.10% line coverage, and 36.93/38 MiB full-CLI telemetry. Checkpoint
 > `961852306bf33e5247f9024d51f894eac7a30a8e` is pushed and exact-SHA CI-green in run
-> 30161306333 (lint 3m47s, nextest 10m01s). The second post-CS1 checkpoint is locally
+> 30161306333 (lint 3m47s, nextest 10m01s). The second post-CS1 checkpoint is
 > committed through `3d67756`: E4C-1A typed provider/model authority, E7b-2A production
 > submit CAS, FE3c-B accessible responsive folding, a canonical MCP algorithm-fixture
 > correction, and a bounded SQLite BUSY/LOCKED retry around Em4f's unchanged atomic
 > insert-if-absent. Its full quiet gate is green at 2,374 tests / 17 intentional skips,
-> 91.19% line coverage, and 36.94/38 MiB full-CLI telemetry. Push and exact-SHA CI remain
-> pending; no green claim is made from its diagnostic partial partitions. Pending
+> 91.19% line coverage, and 36.94/38 MiB full-CLI telemetry. Checkpoint full SHA
+> `8641299dd1c4f593a7e06ea065b19ddb2b094a0f` is pushed and exact-SHA CI-green in run
+> 30171933212 (lint 3m34s, nextest 10m00s). Pending
 > lanes are `E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
 > `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`, with E4C-1
 > staged through reject-capable ingest wiring before its split-policy integration waits on the
@@ -87,7 +88,7 @@
 > DL-115 implements AF32's exact-state `InitializeContent` CAS with real independent-libsql
 > simultaneous-MISS/blank proofs and QJS1's inclusive `1,970,000..=2,040,000` pre-allocation
 > rejection. At DL-118, E7b-1's guarded CAS substrate still lacked production submit/refine
-> callers. DL-119's local E7b-2A now closes production submit-versus-zero-member-prune;
+> callers. DL-119's E7b-2A now closes production submit-versus-zero-member-prune;
 > storage-backed refine remains pending on the multi-scope transaction ruling.
 > DL-116 ratifies CS1's graph-native sense identity: the exact corpus `NodeId` is the
 > authoritative identity, while immutable `NodeCore.name` remains the human/path slug.

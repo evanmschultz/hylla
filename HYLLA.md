@@ -339,7 +339,7 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   FE3c-A's selection-neighborhood styling is pushed/CI-green and real-backend
   functionality-verified; the unchanged 30s cold interaction deadline remains a measured
   miss while longer diagnostic selection/fold proofs pass, governed by DL-111 rather than a
-  capability veto. FE3c-B locally lands the one-owner accessible fold UX across
+  capability veto. FE3c-B lands the one-owner accessible fold UX across
   mobile/exact-768/desktop, including cycle-safe folded-root visibility and renderer
   identity/index/position locks; FE3c-C→FE3d remains serial on GraphCanvas. DL-103's
   legacy-fixture migration stop is resolved for reattempt by DL-104's developer-ratified
@@ -359,9 +359,9 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   receive BUSY/LOCKED before the atomic insert reaches conflict resolution; the storage
   boundary retries only those non-negative primary-code families within a bounded eight-
   execution budget, then fails loud. It never retries unrelated errors or converts a lock
-  into overwrite authority. Local correction `3d67756` has focused, 85/85 package, causal
-  real-lock, and bounded-stress evidence; its current 2,374-test quiet checkpoint gate is
-  green, while push/CI remain pending.
+  into overwrite authority. Correction `3d67756` has focused, 85/85 package, causal
+  real-lock, and bounded-stress evidence; checkpoint `8641299` is pushed/CI-green in run
+  30171933212 after its 2,374-test quiet gate.
   Em4f owns a self-built real
   devserver, per-worker on-disk DB, restart proof, native CORS, and exact child/port cleanup;
   its full mobile/tablet/desktop matrix is 18/18 green. The combined DL-118
@@ -385,7 +385,7 @@ crates[24]{crate,role,invariants_gotchas}:
   hylla-ingest,"structural ingest: surfaces (gh_actions/dockerfile/lockfile), pipeline/runner, tier-2 emission, cross-file import edges (resolve/ + link_imports), retraction pipeline","whole_file_locator single-sourced (U1); E2 = bounded JoinSet parallelism, single-writer apply; forward-only reject typed; dirty-git-tree ingest = typed reject + allow_dirty; run journal → wipe+redo; XH2 fixed point (DL-54): decl-index candidacy DENY-by-default allowlist, spans conservative-by-default (SpanOnly), Transparent wrappers explicit, member-suffix guard on direct AND re-export-hop paths, whole-module imports = file-edge only — false-Extracted decl binds designed out; known-gaps AF10-AF12"
   hylla-doc,"lossless doc ingestion: BlobStore (content-addressed), pdfium page render + per-page text","pdfium = OnceCell global, separate 6.8MiB dylib; paper chunks (E5) = paragraph-aligned 500-1000 chars per R4 config keys"
   hylla-enrich,"ready-NOW per-node feed, child-completeness gate, eligibility policy","ready.rs per-unit dep-set predicate — level NEVER consulted; ineligible-counts-satisfied deadlock guard; R5: frontier widens to {contains,imports}; per-node durable completion — restart re-emits ONLY incomplete (crash-recovery test)"
-  hylla-concept,"concept extract/refine/cross-artifact, analogy prefilter+verdict","CS1 exact corpus NodeId identity + zero/one/many resolve + exact submit/aliases/expresses/pure refine landed; E7b-1 exact ConceptMutation CAS substrate pushed/CI-green; E7b-2A production submit CAS locally committed; atomic storage-backed refine waits for the multi-scope ruling, then E7c MCP; E8 still owns slug-reconstructing analogy/link conversion; corpus sentinel single-sourced (U2); per-model thresholds"
+  hylla-concept,"concept extract/refine/cross-artifact, analogy prefilter+verdict","CS1 exact corpus NodeId identity + zero/one/many resolve + exact submit/aliases/expresses/pure refine landed; E7b-1 exact ConceptMutation CAS substrate pushed/CI-green; E7b-2A production submit CAS pushed/CI-green; atomic storage-backed refine waits for the multi-scope ruling, then E7c MCP; E8 still owns slug-reconstructing analogy/link conversion; corpus sentinel single-sourced (U2); per-model thresholds"
   hylla-llm,"Embedder/ChatModel/AnalogyJudge traits + openai-compat adapter; fence + prompt registry (E1)","client MUST set timeouts (Q5); auth = {auth_mode,key_env_var,base_url}; fence_untrusted() clause-before-fence ⟪HYLLA_DATA⟫; per-type templates, NO generic fallback"
   hylla-search,"FTS/vector/community projections, batched-BFS shortest_path, rerank","SearchHit.score adapter-defined; weighted rerank (veracity·trust·activation+UCB) lands here; activation side-table owned here, NEVER via apply()"
   hylla-findings,"SARIF ingest","serde-typed; validate() before use; AF1 fuzz harness + named corpus + stable smoke landed; sustained campaign remains future evidence"

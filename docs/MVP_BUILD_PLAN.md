@@ -13,22 +13,22 @@
 > FE3c-A, and Em4f committed under DL-118 with the quiet gate green at 2,358
 > tests / 17 intentional skips, 91.10% line coverage, and 36.93/38 MiB full CLI;
 > pushed at `9618523` and exact-SHA CI-green in run 30161306333; DL-119's second
-> post-CS1 code checkpoint is locally committed):
+> post-CS1 checkpoint is pushed/CI-green at `8641299`, run 30171933212):
 > `E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
 > `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`.
-> E4C-1A's typed provider authority/model join is locally committed; reject-capable production
+> E4C-1A's typed provider authority/model join is pushed/CI-green; reject-capable production
 > wiring remains, and split-policy integration waits for an approved ChangeSet-producing EM2B
 > structural core. E8 starts
 > after E7c and named prerequisites; QJS1's crash-band rejection is implemented and remains
 > a pre-G12 invariant. CS1's exact identity/resolve/submit/pure-refine/MCP prerequisite is
 > complete; E7b-1's guarded storage substrate is pushed/CI-green and E7b-2A production submit
-> CAS is locally committed, while storage-backed refine waits for the DL-119 multi-scope
-> transaction ruling. FE3c-A is pushed/CI-green; FE3c-B accessible responsive fold is locally
-> committed, so FE3c-C then FE3d remain serial. Em4f is pushed/CI-green with 18/18 live
-> viewport acceptance; local `3d67756` additionally closes a full-load SQLite BUSY/LOCKED
+> CAS is pushed/CI-green, while storage-backed refine waits for the DL-119 multi-scope
+> transaction ruling. FE3c-A and FE3c-B accessible responsive fold are pushed/CI-green, so
+> FE3c-C then FE3d remain serial. Em4f is pushed/CI-green with 18/18 live
+> viewport acceptance; `3d67756` additionally closes a full-load SQLite BUSY/LOCKED
 > create race with a bounded retry around the unchanged atomic insert. The current checkpoint
 > quiet gate is green at 2,374 tests / 17 intentional skips, 91.19% line coverage, and
-> 36.94/38 MiB full-CLI telemetry; push/CI remain pending. PR1a implements M0 effective-prompt authority/provenance and non-concept
+> 36.94/38 MiB full-CLI telemetry; `8641299` / run 30171933212 is green. PR1a implements M0 effective-prompt authority/provenance and non-concept
 > wiring; PR1b adds persisted paper/book/ebook kind plus real PDF/EPUB routing; PR1c waits for
 > PR1a and wires sense-safe concepts over landed CS1. Registry enumeration is not acceptance. WF5C must
 > normalize Codex MCP lifecycle into durable audit rows and prove the generated

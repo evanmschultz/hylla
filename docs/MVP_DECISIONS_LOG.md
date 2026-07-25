@@ -2885,7 +2885,7 @@ telemetry, not a billing/quota failure or stalled discovery.
 
 ## DL-119 · Provider authority + guarded submit + accessible fold checkpoint (orch + Sol, 2026-07-25)
 
-The second post-CS1 code checkpoint is locally committed as `d9a007c`, `dd15911`,
+The second post-CS1 code checkpoint is committed as `d9a007c`, `dd15911`,
 `d6d178e`, `65e3ef6`, `f09b5c4`, plus the one-line storage contract reconciliation
 `bc9dcdd`, MCP fixture correction `4a7820e`, and settings contention correction `3d67756`.
 Every RISKY production slice was planned at four files or fewer, independently proved and
@@ -2918,7 +2918,7 @@ Recommended ruling: a typed multi-scope concept transaction intent/shape that va
 commits the whole plan atomically. Partial per-scope lowering is rejected. This
 recommendation is **UNRULED and unimplemented**.
 
-FE3c-B locally lands one GraphPage-owned fold state with mutually exclusive native controls:
+FE3c-B lands one GraphPage-owned fold state with mutually exclusive native controls:
 the full-screen mobile inspector below `md`, and the canvas at exact-768 tablet and wider.
 The real-backend mobile/tablet/desktop lock proves keyboard Enter/Space collapse/expand,
 focus and selection retention, folded-root visibility, HUD counts, and equality of Cosmos
@@ -2967,6 +2967,8 @@ all-feature `--no-run`, and six serial foreground partitions
 the slim sidecar is the honest Q4-pending SKIP. App typecheck, 53-file Vitest
 (438 passed / 3 skipped), configured Biome lint (109 warnings, exit 0), and the
 7,126-module production build pass. Whole-tree app format drift remains explicitly
-non-green. The gate-evidence docs commit must receive the same quiet gate before push.
-Push and exact-SHA GitHub Actions are still pending; the checkpoint is not yet
-pushed/CI-green.
+non-green. The gate-evidence docs commit received the same quiet gate before push.
+Checkpoint full SHA `8641299dd1c4f593a7e06ea065b19ddb2b094a0f` is pushed to
+`origin/main`; exact GitHub Actions run 30171933212 is GREEN (lint 3m34s, nextest 10m00s).
+The handoff-publication commit cannot prospectively name its own SHA/run and must be verified
+separately before its publication is called green.

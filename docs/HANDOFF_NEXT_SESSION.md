@@ -1,12 +1,12 @@
-# HANDOFF — next session (2026-07-25 · second post-CS1 checkpoint local-gate green · resume = §0-NOW)
+# HANDOFF — next session (2026-07-25 · second post-CS1 checkpoint pushed/CI-green · resume = §0-NOW)
 
 ## 0-NOW. RESUME 2026-07-25 (permanently supersedes the archived remainder)
 
-**CURRENT STATE**: second post-CS1 code is locally committed through `3d67756`, with audited
-documentation reconciliation at `6fd9200`; the exact bounded commits and honest residuals
+**CURRENT STATE**: the second post-CS1 checkpoint is pushed/CI-green through full SHA
+`8641299dd1c4f593a7e06ea065b19ddb2b094a0f`; the exact bounded commits and honest residuals
 are recorded in the dedicated checkpoint block below and DL-119. Its quiet full gate is
-GREEN on that exact local SHA. Push and exact-SHA GitHub Actions are still pending. Do not
-call this checkpoint pushed/CI-green yet.
+GREEN, and exact-SHA GitHub Actions run 30171933212 is GREEN (lint 3m34s, nextest 10m00s).
+No later feature lane has started.
 
 **HISTORICAL BASELINE**: the GDD remediation and audited handoff through `08e7145` are CLEAN, PUSHED,
 Graphify-refreshed, and exact GitHub Actions run 30140582072 is GREEN (lint 2m32s, test
@@ -431,7 +431,7 @@ six-JSON aggregate without retained trace/screenshot audit; not recommended. Do 
 retry, or dispatch FE3c before the ruling. The then-used `<2000ms` guard is retained as
 regression telemetry, with future misses governed by DL-111.
 
-**SECOND POST-CS1 CHECKPOINT (LOCAL CODE COMMITTED; QUIET GATE/PUSH PENDING)**:
+**SECOND POST-CS1 CHECKPOINT (PUSHED; EXACT-SHA CI GREEN)**:
 
 - `d9a007c` + `dd15911` land E4C-1A's typed provider authority and one-pass full
   algorithm-model/provider resolution. URLs are parsed/typed; provider, wire-model, auth, and
@@ -473,8 +473,8 @@ regression telemetry, with future misses governed by DL-111.
   value wins and the retry returns `false`; the retained collision test separately compares
   the complete pre-existing row, including its timestamp. Focused probes, all 85
   `hylla-settings` tests, and bounded concurrent stress pass. The previously
-  pushed/CI-green Em4f UI/backend surface remains complete; this local correction still
-  awaits the final gate-evidence docs rerun, push, and exact-SHA CI.
+  pushed/CI-green Em4f UI/backend surface remains complete; this correction is included in
+  the pushed/CI-green checkpoint named above.
 
 Every RISKY slice was split at plan time to four production files or fewer and received
 independent proof/falsification plus executable probes. Graphify was refreshed after every
@@ -501,7 +501,13 @@ slim-sidecar measurement still an honest Q4-pending SKIP. App typecheck passes; 
 is 53 files / 438 passed / 3 skipped; configured Biome lint exits 0 with 109 warnings; and
 the production build transforms 7,126 modules. Whole-tree app `format:check` remains the
 documented pre-existing non-green drift and is not claimed. The final gate-evidence
-documentation commit must receive the same quiet gate before push.
+documentation commit received the same quiet gate before push.
+
+Checkpoint `8641299dd1c4f593a7e06ea065b19ddb2b094a0f` is pushed to `origin/main`.
+Exact GitHub Actions run 30171933212 is GREEN: lint completed in 3m34s and nextest in
+10m00s. This handoff-publication commit cannot prospectively name its own SHA/run; verify
+that publication from `git status`, `HEAD`, `origin/main`, Graphify, and the exact replacement
+run before calling the documentation publication green.
 
 **ARCHITECTURE FINDINGS REQUIRING DEVELOPER RULING BEFORE THEIR BUILDERS**:
 

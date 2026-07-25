@@ -7,12 +7,12 @@
 > policy; use `AGENTS.md` for Codex or `CLAUDE.md` for Claude Code.
 >
 > Active enrichment/concept status: E4a/E4b/E4C-0 and E6 LANDED; E4C-1 IN PROGRESS
-> (typed provider authority/model join locally committed; production embed/reject stage pending).
+> (typed provider authority/model join pushed/CI-green; production embed/reject stage pending).
 > E7a LANDED;
 > AF32 LANDED pushed/CI-green under DL-115; CS1 A-E2 pushed/CI-green under DL-117
 > (2,349 tests, 94.81% line coverage, 36.88/38 MiB full CLI; `8a9c4d9`, run 30156346487);
 > E7b-1 LANDED PUSHED/CI-GREEN (`de8b732`; checkpoint `9618523`, run 30161306333);
-> E7b-2A production submit CAS locally committed; storage-backed E7b-2B refine → E7c pending.
+> E7b-2A production submit CAS pushed/CI-green; storage-backed E7b-2B refine → E7c pending.
 > E8 PENDING after E7c and its
 > cross-artifact prerequisites. Parallel peers and final order are
 > `E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
@@ -34,10 +34,11 @@
 > vetoes over functionality/correctness/security/UX/useful parallelism.
 > FE3c-A is pushed/CI-green at `03f53db`; Em4f is pushed/CI-green at `91f6001` with 18/18
 > mobile/tablet/desktop live acceptance and atomic create-only model-setting semantics.
-> Local `3d67756` closes a full-load SQLite BUSY/LOCKED loser path with a bounded retry around
+> `3d67756` closes a full-load SQLite BUSY/LOCKED loser path with a bounded retry around
 > that same atomic insert; its 85/85 settings suite and causal real-lock stress evidence pass,
 > and the current checkpoint quiet gate is green at 2,374 tests / 17 intentional skips,
-> 91.19% line coverage, and 36.94/38 MiB full-CLI telemetry. Push/CI remain pending.
+> 91.19% line coverage, and 36.94/38 MiB full-CLI telemetry. Checkpoint `8641299` is pushed
+> and exact-SHA CI-green in run 30171933212 (lint 3m34s, nextest 10m00s).
 > The combined quiet gate is green at 2,358 tests / 17 intentional skips,
 > 91.10% line coverage, and 36.93/38 MiB full-CLI telemetry; checkpoint `9618523` is
 > pushed and exact-SHA CI-green in run 30161306333 (lint 3m47s, nextest 10m01s).
@@ -85,7 +86,7 @@ prefilter+verdict+per-model thresholds conformant.
 | E4 | §2.1/§6.3.2 | embeddings on content AT NODE CREATION: Storage port embedding write, kill EMBEDDING_DIM=8 placeholder (per-model dim via config), batch-embed at ingest structural-exit | hylla-storage traits.rs, hylla-storage-libsql vector/schema, hylla-ingest pipeline | L | **Task #1 provider ruling** + R2 (code embed input) + R3 (dim/table shape) |
 | E5 | §3 | paper chunk nodes: deterministic paragraph-aligned chunker (500–1000 chars, neighbor overlap), `doc.Chunk` nodes, ids `artifact/file/page/chunk-n` (section segment inserted when section detection lands) | hylla-ingest builder/chunk.rs (new), docload.rs | M | R4 (chunk-param ownership) |
 | E6 | §2.3 | concept EXTRACT phase (agent-driven, §1.1.24): durable concept-summary home; `hylla_concept_extract_ready` feed (artifacts whose frontier is empty); search-first convergence (FTS now, vector after E4) | hylla-model, hylla-storage-libsql, hylla-concept handlers, hylla-mcp | L | R6 (summary home); E4 for vector half |
-| E7 | §2.4 | REFINEMENT phase: per-concept examine w/ members → merge/split/repoint/prune as ChangeSets, concept→concept edges. E7a's pure core was converted by CS1-D to exact-ID typed refs/plans. E7b-1 lands the pushed/CI-green guarded exact-ID CAS substrate; E7b-2A locally routes production submit through a fresh-anchor CAS and proves the real submit-vs-prune race. E7b-2B still owns atomic storage-backed refine lowering after the multi-scope transaction ruling; E7c owns MCP, authority funnels, and inventory lock. | hylla-concept refine.rs (landed exact-ID pure core) + handlers + MCP tools | L | E6, E1; **AF32+CS1+E7b-1 satisfied, E7b-2A local, E7b-2B/E7c pending** |
+| E7 | §2.4 | REFINEMENT phase: per-concept examine w/ members → merge/split/repoint/prune as ChangeSets, concept→concept edges. E7a's pure core was converted by CS1-D to exact-ID typed refs/plans. E7b-1 lands the pushed/CI-green guarded exact-ID CAS substrate; E7b-2A routes production submit through a pushed/CI-green fresh-anchor CAS and proves the real submit-vs-prune race. E7b-2B still owns atomic storage-backed refine lowering after the multi-scope transaction ruling; E7c owns MCP, authority funnels, and inventory lock. | hylla-concept refine.rs (landed exact-ID pure core) + handlers + MCP tools | L | E6, E1; **AF32+CS1+E7b-1+E7b-2A satisfied, E7b-2B/E7c pending** |
 | E8 | §2.5 | CROSS-ARTIFACT standing pass: corpus-wide, auto third-party-dep concept nodes from shared ImportTarget/lockfile nodes (≥2 artifacts), end-of-ingest hook + schedulable trigger, config surface; current analogy `link.rs` still reconstructs endpoints from slugs, so E8 owns exact-ID prefilter/verdict/link conversion before a polysemous cross-artifact claim | hylla-concept cross_artifact.rs (new), trigger plumbing, hylla-config keys | L | E6/E7, landed CS1, R7 (cadence/host), Task #1 |
 
 ## Track N — libsql-only naming (dev ruling 2026-07-12)

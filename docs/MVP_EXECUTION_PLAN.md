@@ -10,7 +10,7 @@
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
 
-## 0-A. Active completion/sequencing overlay (2026-07-25; DL-98..119; second post-CS1 checkpoint local-gate green)
+## 0-A. Active completion/sequencing overlay (2026-07-25; DL-98..119; second post-CS1 checkpoint pushed/CI-green)
 
 This overlay is the execution authority inside this unit-spec document. Older wave prose below
 is retained as design history and must not be used to infer current completion.
@@ -25,11 +25,11 @@ active_units[19]{unit,status,dependency_or_gate}:
   E7c,PENDING,"strictly after E7b; wm inventory lock + authority funnels"
   FE3a,LANDED,"cosmos projection + verified @cosmos.gl/graph@3.3.0 pin"
   FE3b,LANDED_PUSHED_CI_GREEN,"DL-108/109: isolated durable output; six exact live samples 28.2–37.4ms at 65,275; 28/28 evidence files independently audited; headed affected locks 37 passed / 23 intentional skips; quiet Rust gate 2,295 + 94.73% + 36.77/38 MiB; 2463d39/run 30134865586 green"
-  FE3c,IN_PROGRESS,"FE3c-A 03f53db landed selection styling; FE3c-B 65e3ef6+f09b5c4 locally lands one shared accessible fold owner across mobile/exact-768/desktop, renderer identity/index/position locks, HMR-durable DEV identity, and cycle-safe root visibility; FE3c-C search-origin lock remains"
+  FE3c,IN_PROGRESS,"FE3c-A 03f53db landed selection styling; FE3c-B 65e3ef6+f09b5c4 lands one shared accessible fold owner across mobile/exact-768/desktop, renderer identity/index/position locks, HMR-durable DEV identity, and cycle-safe root visibility; FE3c-C search-origin lock remains; checkpoint 8641299/run 30171933212 green"
   FE3d,PENDING,"strictly after FE3c; remove Sigma because Cosmos supersedes it, then measure the actual size delta + explicitly rebaseline the goal (test seam moved to FE3b-B so FE3b can be green)"
   EM2B,PENDING,"atomic branch-pinned split ChangeSet"
   Q4,PENDING,"CLI feature matrix + slim-sidecar rebaseline"
-  Em4f,LANDED_PUSHED_CI_GREEN_WITH_LOCAL_GATE_GREEN_CORRECTION,"91f6001: atomic create-only setting path + explicit edit upsert; self-built per-worker real devserver/on-disk DB/restart/CORS/teardown lock; 18/18 mobile/tablet/desktop live; checkpoint 9618523/run 30161306333 green. Local 3d67756 retries only SQLite BUSY/LOCKED around the same atomic insert after a full-load race; 85/85 + causal lock/stress and current 2,374-test quiet checkpoint gate green; push/CI pending"
+  Em4f,LANDED_PUSHED_CI_GREEN,"91f6001: atomic create-only setting path + explicit edit upsert; self-built per-worker real devserver/on-disk DB/restart/CORS/teardown lock; 18/18 mobile/tablet/desktop live; 3d67756 adds bounded SQLite BUSY/LOCKED retry around the same atomic insert after a full-load race; 85/85 + causal lock/stress; checkpoint 8641299/run 30171933212 green"
   PR1a,PENDING,"DL-114: M0 effective-prompt authority/provenance + non-concept code/document/paper production wiring; RISKY, <=4 files"
   PR1b,PENDING,"strictly after PR1a: persisted paper/book/ebook kind + real PDF/EPUB routing and prompt selection; RISKY, <=4 files"
   PR1c,PENDING,"strictly after PR1a; CS1 prerequisite satisfied: sense-safe concept taxonomy/wiring/provenance; RISKY, <=4 files"
@@ -63,7 +63,7 @@ an approved ChangeSet-producing EM2B structural core. The current recommendation
 optional persisted `SplitState` carried with node time-travel reads, but that is an
 **UNRULED architecture fork**, not completion authority.
 E8 starts when E7c and its other named cross-artifact prerequisites are green, without
-waiting for unrelated lanes. E7b-2A's production submit guard is locally committed; E7b-2B
+waiting for unrelated lanes. E7b-2A's production submit guard is pushed/CI-green; E7b-2B
 must not lower partial per-scope refine writes. Its recommended typed multi-scope concept
 transaction shape is also **UNRULED**.
 QJS1's pushed implementation satisfies its pre-G12 safety
