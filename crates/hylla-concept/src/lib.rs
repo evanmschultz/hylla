@@ -48,8 +48,8 @@ pub mod handlers {
     pub use link::{LinkCorpusError, LinkCorpusOutcome, link_corpus};
     pub use resolve::{ResolveSenseError, ResolveSlugResult, resolve_exact, resolve_slug};
     pub use submit::{
-        SubmitConceptOutcome, SubmitConceptRequest, SubmitConceptsError, corpus_concept_namespace,
-        submit_concepts,
+        SelectedSubmitConceptRequest, SubmitConceptOutcome, SubmitConceptRequest,
+        SubmitConceptsError, corpus_concept_namespace, submit_concepts, submit_selected_concepts,
     };
 }
 

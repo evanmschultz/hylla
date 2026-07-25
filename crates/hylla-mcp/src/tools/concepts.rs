@@ -3,9 +3,9 @@
 //! §4.10, §7).
 //!
 //! `hylla_submit_concepts` is a thin wrapper over
-//! [`hylla_concept::handlers::submit_concepts`] — that function's signature
-//! already takes `&dyn hylla_storage::Storage` directly, so this tool does
-//! only wire-shape translation, no adapter glue.
+//! [`hylla_concept::handlers::submit_selected_concepts`] — that function's
+//! signature already takes `&dyn hylla_storage::Storage` directly, so this
+//! tool does only wire-shape translation, no adapter glue.
 //!
 //! `hylla_link_corpus` wraps [`hylla_concept::handlers::link_corpus`], which
 //! needs a live [`hylla_llm::Embedder`]/[`hylla_llm::AnalogyJudge`] pair and
@@ -33,8 +33,7 @@ pub(crate) enum ConceptToolError {
     /// A storage read/write failed.
     #[error(transparent)]
     Storage(#[from] hylla_storage::StorageError),
-    /// `hylla_submit_concepts`'s handler failed (a mint/gate rejection or a
-    /// storage error).
+    /// `hylla_submit_concepts`'s selected-sense handler failed.
     #[error(transparent)]
     Submit(#[from] hylla_concept::handlers::SubmitConceptsError),
     /// `hylla_link_corpus`'s handler failed (prefilter, judge, or storage).
@@ -92,6 +91,30 @@ pub(crate) enum ConceptToolError {
     /// residue). Typed via the domain model, never a silent `i64` wrap.
     #[error(transparent)]
     SnapshotDerive(hylla_model::ModelError),
+    /// An exact selection carried a malformed or out-of-namespace sense id.
+    #[error("invalid exact concept sense selection: {0}")]
+    InvalidExactSelection(hylla_concept::ConceptSenseIdError),
+    /// A new selection carried a string that was not a UUID.
+    #[error("invalid concept sense mint key `{mint_key}`: {source}")]
+    InvalidMintKeyUuid {
+        /// The rejected caller key.
+        mint_key: String,
+        /// UUID syntax failure.
+        source: uuid::Error,
+    },
+    /// A new selection carried a UUID outside the accepted RFC4122 UUIDv4
+    /// domain.
+    #[error("invalid concept sense mint key: {0}")]
+    InvalidMintKey(hylla_concept::ConceptSenseIdError),
+    /// A submitted source id is not structurally rooted beneath the resolved
+    /// artifact identity.
+    #[error("source node {node_id} is outside resolved artifact {artifact}")]
+    SourceOutsideArtifact {
+        /// Rejected source id.
+        node_id: hylla_model::NodeId,
+        /// Authoritative resolved artifact.
+        artifact: hylla_model::ArtifactRef,
+    },
     /// A caller-supplied bound (`edge_version`, `budget`, `resummarize_attempt`)
     /// was invalid — every such bound in this crate's tools is required and
     /// explicit (SPEC §1.1.22 NO SILENT CAPS).
@@ -129,13 +152,154 @@ impl From<ConceptToolError> for rmcp::ErrorData {
             // tags reach the client exactly as `McpError` defines them
             // (`authority-missing`/`artifact-out-of-scope`/…), never flattened.
             ConceptToolError::Authority(inner) => inner.into(),
+            ConceptToolError::Submit(inner) => submit_error_data(inner),
+            ConceptToolError::SnapshotDerive(error) => rmcp::ErrorData::invalid_params(
+                error.to_string(),
+                Some(serde_json::json!({ "hylla_error": "invalid-edge-version" })),
+            ),
+            ConceptToolError::InvalidExactSelection(error) => rmcp::ErrorData::invalid_params(
+                error.to_string(),
+                Some(serde_json::json!({ "hylla_error": "invalid-concept-sense-id" })),
+            ),
+            ConceptToolError::InvalidMintKeyUuid { mint_key, source } => {
+                rmcp::ErrorData::invalid_params(
+                    format!("invalid concept sense mint key `{mint_key}`: {source}"),
+                    Some(serde_json::json!({ "hylla_error": "invalid-concept-mint-key" })),
+                )
+            }
+            ConceptToolError::InvalidMintKey(error) => rmcp::ErrorData::invalid_params(
+                error.to_string(),
+                Some(serde_json::json!({ "hylla_error": "invalid-concept-mint-key" })),
+            ),
+            ConceptToolError::SourceOutsideArtifact { node_id, artifact } => {
+                rmcp::ErrorData::invalid_params(
+                    format!("source node {node_id} is outside resolved artifact {artifact}"),
+                    Some(serde_json::json!({ "hylla_error": "concept-source-invalid" })),
+                )
+            }
             other => rmcp::ErrorData::internal_error(other.to_string(), None),
         }
     }
 }
 
+fn submit_error_data(error: hylla_concept::handlers::SubmitConceptsError) -> rmcp::ErrorData {
+    use hylla_concept::handlers::{ResolveSenseError, SubmitConceptsError};
+
+    let message = error.to_string();
+    match error {
+        SubmitConceptsError::Ambiguous { slug, candidates } => rmcp::ErrorData::invalid_params(
+            message,
+            Some(serde_json::json!({
+                "hylla_error": "concept-sense-ambiguous",
+                "slug": slug.as_str(),
+                "candidates": candidates.into_vec(),
+            })),
+        ),
+        SubmitConceptsError::Mint(_) => caller_submit_error(message, "concept-candidate-invalid"),
+        SubmitConceptsError::SenseId(_) => caller_submit_error(message, "invalid-concept-sense-id"),
+        SubmitConceptsError::Resolve(ResolveSenseError::ExactNotLive { .. }) => {
+            caller_submit_error(message, "concept-sense-not-live")
+        }
+        SubmitConceptsError::Retired { .. } => {
+            caller_submit_error(message, "concept-sense-retired")
+        }
+        SubmitConceptsError::ExactSlugMismatch { .. } => {
+            caller_submit_error(message, "concept-sense-slug-mismatch")
+        }
+        SubmitConceptsError::MintKeySlugMismatch { .. } => {
+            caller_submit_error(message, "concept-mint-key-slug-mismatch")
+        }
+        SubmitConceptsError::BatchSenseSlugConflict { .. } => {
+            caller_submit_error(message, "concept-batch-sense-conflict")
+        }
+        SubmitConceptsError::RetiredMintKey { .. } => {
+            caller_submit_error(message, "concept-mint-key-retired")
+        }
+        SubmitConceptsError::InvalidSourceNode { .. } => {
+            caller_submit_error(message, "concept-source-invalid")
+        }
+        SubmitConceptsError::SenseRef(_)
+        | SubmitConceptsError::Resolve(_)
+        | SubmitConceptsError::SelectedNodeMismatch { .. }
+        | SubmitConceptsError::Storage(_) => {
+            rmcp::ErrorData::internal_error("concept submission failed", None)
+        }
+    }
+}
+
+fn caller_submit_error(message: String, tag: &'static str) -> rmcp::ErrorData {
+    rmcp::ErrorData::invalid_params(message, Some(serde_json::json!({ "hylla_error": tag })))
+}
+
+/// Caller-selected exact-sense behavior for one concept request.
+///
+/// This is deliberately MCP-local: named variant fields produce an explicit
+/// wire contract while the domain keeps its strongly typed tuple variants.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
+pub enum SenseSelectionParam {
+    /// Resolve by slug, preserving the compatibility behavior.
+    Auto {},
+    /// Select an existing exact canonical sense or valid alias.
+    Exact {
+        /// Exact corpus concept-sense node id.
+        sense_id: String,
+    },
+    /// Mint or converge on the opaque sense derived from a caller-stable key.
+    New {
+        /// Caller-generated RFC4122 UUIDv4, never minted by the server.
+        mint_key: String,
+    },
+}
+
+impl Default for SenseSelectionParam {
+    fn default() -> Self {
+        Self::Auto {}
+    }
+}
+
+fn parse_sense_selection(
+    selection: SenseSelectionParam,
+) -> Result<hylla_concept::SenseSelection, ConceptToolError> {
+    match selection {
+        SenseSelectionParam::Auto {} => Ok(hylla_concept::SenseSelection::Auto),
+        SenseSelectionParam::Exact { sense_id } => {
+            let node_id = super::search::parse_node_id(sense_id);
+            hylla_concept::ConceptSenseId::new(node_id)
+                .map(hylla_concept::SenseSelection::Exact)
+                .map_err(ConceptToolError::InvalidExactSelection)
+        }
+        SenseSelectionParam::New { mint_key } => {
+            let parsed = uuid::Uuid::parse_str(&mint_key)
+                .map_err(|source| ConceptToolError::InvalidMintKeyUuid { mint_key, source })?;
+            hylla_concept::SenseMintKey::new(parsed)
+                .map(hylla_concept::SenseSelection::New)
+                .map_err(ConceptToolError::InvalidMintKey)
+        }
+    }
+}
+
+/// Checks the artifact boundary as `<artifact-ref>/...`, including the slash.
+///
+/// Comparing either the exact artifact root or its delimiter-qualified prefix
+/// prevents `main` from accepting `mainline` and rejects corpus ids while
+/// preserving the model's valid artifact-root node identity. The domain still
+/// performs the authoritative live-source read.
+fn source_id_is_within_artifact(
+    node_id: &hylla_model::NodeId,
+    artifact: &hylla_model::ArtifactRef,
+) -> bool {
+    let root = artifact.to_string();
+    node_id.as_str() == root
+        || node_id
+            .as_str()
+            .strip_prefix(&format!("{root}/"))
+            .is_some_and(|relative| !relative.is_empty())
+}
+
 /// One caller-submitted concept candidate, wire-shaped.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ConceptRequestParam {
     /// Display name this candidate was extracted under.
     pub name: String,
@@ -146,10 +310,15 @@ pub struct ConceptRequestParam {
     pub domain: String,
     /// Node ids, within the submitting artifact, that express this concept.
     pub node_ids: Vec<String>,
+    /// Exact-sense selection. Omission is backward-compatible `auto`; explicit
+    /// `null` is rejected by the non-optional tagged enum.
+    #[serde(default)]
+    pub selection: SenseSelectionParam,
 }
 
 /// Wire params for `hylla_submit_concepts`.
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SubmitConceptsParams {
     /// The artifact submitting these concepts.
     pub artifact_id: String,
@@ -169,6 +338,8 @@ pub struct SubmitConceptsParams {
 pub struct SubmitConceptOutcomeDto {
     /// The concept's stable slug.
     pub slug: String,
+    /// The authoritative exact canonical sense id.
+    pub sense_id: String,
     /// `true` if this submission minted a brand-new physical concept node.
     pub created: bool,
     /// How many `expresses` edges this submission wrote.
@@ -360,7 +531,7 @@ impl HyllaServer {
     /// writes artifact-scoped `expresses` edges (SPEC §1.1.18).
     #[tool(
         name = "hylla_submit_concepts",
-        description = "Submits LLM-judged cross-domain concept links for a node."
+        description = "Submits concepts with auto, exact, or caller-keyed new sense selection and returns each canonical exact sense id."
     )]
     async fn hylla_submit_concepts_tool(
         &self,
@@ -451,32 +622,18 @@ impl HyllaServer {
 
         // Symmetric kind gate (the `Wm` write half, SPEC §1.1.16): the corpus
         // `concept.Concept` node this submission converges/mints (kind minted as
-        // `"concept.Concept"` in `hylla_concept::handlers::submit_concepts`) must be
-        // in scope, raising `out-of-scope-write` rather than silently minting under
-        // a binding that denies the concept kind. The artifact-scoped `expresses`
-        // edge write is already gated by the resolved artifact pin above (binding
-        // artifact wins), so the two gates together close the whole write surface.
+        // `"concept.Concept"` in
+        // `hylla_concept::handlers::submit_selected_concepts`) must be in scope,
+        // raising `out-of-scope-write` rather than silently minting under a binding
+        // that denies the concept kind. The artifact-scoped `expresses` edge write
+        // is already gated by the resolved artifact pin above (binding artifact
+        // wins), so the two gates together close the whole write surface.
         self.scope()
             .check_write("concept.Concept")
             // Route `OutOfScopeWrite` through `Authority`→`ToolError::Scope` so the
             // SPEC-named `out-of-scope-write` tag survives to the wire unflattened
             // (the same path `resolve_authority`/`mark_done` use for typed tags).
             .map_err(|e| ConceptToolError::Authority(e.into()))?;
-
-        let requests: Vec<hylla_concept::handlers::SubmitConceptRequest> = params
-            .concepts
-            .into_iter()
-            .map(|c| hylla_concept::handlers::SubmitConceptRequest {
-                name: c.name.into(),
-                summary: c.summary.into(),
-                domain: c.domain.into(),
-                node_ids: c
-                    .node_ids
-                    .into_iter()
-                    .map(super::search::parse_node_id)
-                    .collect(),
-            })
-            .collect();
 
         // BC1: `edge_version` is a committed ingest-count BAND `N`, encoded as
         // `N*SCALE` — NOT a raw snapshot value. A raw band-0 `Snapshot::new`
@@ -502,7 +659,36 @@ impl HyllaServer {
         )
         .map_err(|e| ConceptToolError::Authority(e.into()))?;
 
-        let outcomes = hylla_concept::handlers::submit_concepts(
+        let requests: Vec<hylla_concept::handlers::SelectedSubmitConceptRequest> = params
+            .concepts
+            .into_iter()
+            .map(|c| {
+                let selection = parse_sense_selection(c.selection)?;
+                let node_ids = c
+                    .node_ids
+                    .into_iter()
+                    .map(super::search::parse_node_id)
+                    .collect::<Vec<_>>();
+                if let Some(node_id) = node_ids
+                    .iter()
+                    .find(|node_id| !source_id_is_within_artifact(node_id, &artifact))
+                {
+                    return Err(ConceptToolError::SourceOutsideArtifact {
+                        node_id: node_id.clone(),
+                        artifact: artifact.clone(),
+                    });
+                }
+                Ok(hylla_concept::handlers::SelectedSubmitConceptRequest {
+                    name: c.name.into(),
+                    summary: c.summary.into(),
+                    domain: c.domain.into(),
+                    node_ids,
+                    selection,
+                })
+            })
+            .collect::<Result<_, _>>()?;
+
+        let outcomes = hylla_concept::handlers::submit_selected_concepts(
             self.storage(),
             &artifact,
             edge_snapshot,
@@ -515,6 +701,7 @@ impl HyllaServer {
                 .into_iter()
                 .map(|o| SubmitConceptOutcomeDto {
                     slug: o.slug.to_string(),
+                    sense_id: o.sense_id.to_string(),
                     created: o.created,
                     expresses_written: o.expresses_written,
                 })
@@ -766,9 +953,11 @@ fn fallback_event_dto(ev: &hylla_llm::FallbackEvent) -> FallbackEventDto {
 mod tests {
     use std::sync::Arc;
 
+    use futures::StreamExt;
     use hylla_model::{
-        ArtifactRef, ChangeSet, Enrichment, EnrichmentStatus, Node, NodeCore, NodeIdBuilder, Scope,
-        Snapshot, SnapshotWindow,
+        ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, Enrichment,
+        EnrichmentStatus, Node, NodeCore, NodeId, NodeIdBuilder, NodeQuery, Scope, Snapshot,
+        SnapshotWindow,
     };
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
@@ -843,6 +1032,537 @@ mod tests {
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
         }
+    }
+
+    fn concept_param(
+        name: &str,
+        node_id: &NodeId,
+        selection: SenseSelectionParam,
+    ) -> ConceptRequestParam {
+        ConceptRequestParam {
+            name: name.into(),
+            summary: format!("A grounded explanation of {name} across domains."),
+            domain: "rust-source".into(),
+            node_ids: vec![node_id.to_string()],
+            selection,
+        }
+    }
+
+    fn submit_params(
+        artifact: &ArtifactRef,
+        edge_version: i64,
+        concepts: Vec<ConceptRequestParam>,
+    ) -> SubmitConceptsParams {
+        SubmitConceptsParams {
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+            edge_version,
+            concepts,
+        }
+    }
+
+    async fn concept_node_count(server: &HyllaServer) -> usize {
+        let mut nodes = server.storage().nodes(NodeQuery {
+            scope: Some(Scope::Corpus),
+            ..Default::default()
+        });
+        let mut count = 0;
+        while let Some(node) = nodes.next().await {
+            if node.expect("concept node read").core.kind.as_str() == "concept.Concept" {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    async fn expresses_edge_count(server: &HyllaServer, artifact: &ArtifactRef) -> usize {
+        let mut edges = server.storage().edges(EdgeQuery {
+            scope: Some(Scope::Artifact(artifact.clone())),
+            kinds: Vec::new(),
+            from: None,
+            to: None,
+            snapshot: None,
+        });
+        let mut count = 0;
+        while let Some(edge) = edges.next().await {
+            if edge.expect("expresses edge read").relation_kind.as_deref() == Some("expresses") {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn selection_wire_modes_are_explicit_and_omission_is_schema_optional_auto() {
+        let omitted: ConceptRequestParam = serde_json::from_value(serde_json::json!({
+            "name": "Closure",
+            "summary": "A grounded explanation of closure.",
+            "domain": "rust-source",
+            "node_ids": ["github.com/me/repo@main/a.rs"]
+        }))
+        .expect("omitted selection defaults to Auto");
+        assert_eq!(omitted.selection, SenseSelectionParam::Auto {});
+
+        let explicit_auto: ConceptRequestParam = serde_json::from_value(serde_json::json!({
+            "name": "Closure",
+            "summary": "A grounded explanation of closure.",
+            "domain": "rust-source",
+            "node_ids": [],
+            "selection": {"mode": "auto"}
+        }))
+        .expect("explicit auto mode");
+        assert_eq!(explicit_auto.selection, SenseSelectionParam::Auto {});
+
+        let exact: ConceptRequestParam = serde_json::from_value(serde_json::json!({
+            "name": "Closure",
+            "summary": "A grounded explanation of closure.",
+            "domain": "rust-source",
+            "node_ids": [],
+            "selection": {
+                "mode": "exact",
+                "sense_id": "__corpus__@concepts/closure"
+            }
+        }))
+        .expect("named exact mode");
+        assert_eq!(
+            exact.selection,
+            SenseSelectionParam::Exact {
+                sense_id: "__corpus__@concepts/closure".into()
+            }
+        );
+
+        let new: ConceptRequestParam = serde_json::from_value(serde_json::json!({
+            "name": "Closure",
+            "summary": "A grounded explanation of closure.",
+            "domain": "rust-source",
+            "node_ids": [],
+            "selection": {
+                "mode": "new",
+                "mint_key": "00000000-0000-4000-8000-000000000001"
+            }
+        }))
+        .expect("named new mode");
+        assert_eq!(
+            new.selection,
+            SenseSelectionParam::New {
+                mint_key: "00000000-0000-4000-8000-000000000001".into()
+            }
+        );
+
+        let schema =
+            serde_json::to_value(schemars::schema_for!(ConceptRequestParam)).expect("schema JSON");
+        let required = schema["required"].as_array().expect("required fields");
+        assert!(
+            !required
+                .iter()
+                .any(|field| field.as_str() == Some("selection")),
+            "selection omission must remain schema-valid Auto"
+        );
+    }
+
+    #[test]
+    fn selection_wire_rejects_null_unknown_mixed_and_extra_fields() {
+        let base = serde_json::json!({
+            "name": "Closure",
+            "summary": "A grounded explanation of closure.",
+            "domain": "rust-source",
+            "node_ids": []
+        });
+        for invalid in [
+            serde_json::Value::Null,
+            serde_json::json!({"mode": "unknown"}),
+            serde_json::json!({
+                "mode": "exact",
+                "sense_id": "__corpus__@concepts/closure",
+                "mint_key": "00000000-0000-4000-8000-000000000001"
+            }),
+            serde_json::json!({"mode": "auto", "extra": true}),
+            serde_json::json!({
+                "mode": "new",
+                "mint_key": "00000000-0000-4000-8000-000000000001",
+                "extra": true
+            }),
+        ] {
+            let mut request = base.clone();
+            request["selection"] = invalid.clone();
+            assert!(
+                serde_json::from_value::<ConceptRequestParam>(request).is_err(),
+                "invalid selection shape must fail: {invalid}"
+            );
+        }
+
+        assert!(
+            serde_json::from_value::<SubmitConceptsParams>(serde_json::json!({
+                "artifact_id": "github.com/me/repo",
+                "branch": "main",
+                "edge_version": 1,
+                "concepts": [],
+                "extra": true
+            }))
+            .is_err(),
+            "outer extras must be rejected"
+        );
+        assert!(
+            serde_json::from_value::<SubmitConceptsParams>(serde_json::json!({
+                "artifact_id": "github.com/me/repo",
+                "branch": "main",
+                "edge_version": 1,
+                "concepts": [{
+                    "name": "Closure",
+                    "summary": "A grounded explanation of closure.",
+                    "domain": "rust-source",
+                    "node_ids": [],
+                    "nested_extra": true
+                }]
+            }))
+            .is_err(),
+            "concept-request extras must be rejected"
+        );
+    }
+
+    #[test]
+    fn malformed_v1_and_nil_mint_keys_are_invalid_params_with_stable_tag() {
+        for mint_key in [
+            "not-a-uuid",
+            "67e55044-10b1-11f0-9a8a-0242ac120002",
+            "00000000-0000-0000-0000-000000000000",
+        ] {
+            let error = parse_sense_selection(SenseSelectionParam::New {
+                mint_key: mint_key.into(),
+            })
+            .expect_err("only RFC4122 UUIDv4 keys are valid");
+            let wire = rmcp::ErrorData::from(error);
+            assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            assert_eq!(
+                wire.data.expect("stable error data")["hylla_error"],
+                "invalid-concept-mint-key"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_outside_and_unknown_exact_selections_are_mcp_invalid_params() {
+        let artifact = artifact();
+        let source = NodeIdBuilder::new(&artifact).segment("source.rs").build();
+        let server = server_seeded(&artifact, vec![seed_node(&artifact, "source.rs", false)]).await;
+        let outside = source.to_string();
+        for sense_id in ["__corpus__@concepts/sense/not-a-uuid".to_owned(), outside] {
+            let error = server
+                .run_submit_concepts(submit_params(
+                    &artifact,
+                    1,
+                    vec![concept_param(
+                        "Exact Failure",
+                        &source,
+                        SenseSelectionParam::Exact { sense_id },
+                    )],
+                ))
+                .await
+                .expect_err("malformed/outside exact id must fail at MCP conversion");
+            assert!(matches!(&error, ConceptToolError::InvalidExactSelection(_)));
+            let wire = rmcp::ErrorData::from(error);
+            assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            let data = wire.data.expect("exact-id tag");
+            assert_eq!(data["hylla_error"], "invalid-concept-sense-id");
+            assert_eq!(data.as_object().expect("tag object").len(), 1);
+        }
+
+        let error = server
+            .run_submit_concepts(submit_params(
+                &artifact,
+                1,
+                vec![concept_param(
+                    "Unknown Exact",
+                    &source,
+                    SenseSelectionParam::Exact {
+                        sense_id: "__corpus__@concepts/no-such-sense".into(),
+                    },
+                )],
+            ))
+            .await
+            .expect_err("well-shaped but non-live exact id must fail");
+        assert!(matches!(
+            &error,
+            ConceptToolError::Submit(hylla_concept::handlers::SubmitConceptsError::Resolve(
+                hylla_concept::handlers::ResolveSenseError::ExactNotLive { .. }
+            ))
+        ));
+        let wire = rmcp::ErrorData::from(error);
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(
+            wire.data.expect("not-live tag")["hylla_error"],
+            "concept-sense-not-live"
+        );
+        assert_eq!(concept_node_count(&server).await, 0);
+        assert_eq!(expresses_edge_count(&server, &artifact).await, 0);
+    }
+
+    #[test]
+    fn submit_caller_faults_are_tagged_while_corruption_and_storage_stay_internal() {
+        use hylla_concept::handlers::{ResolveSenseError, SubmitConceptsError};
+
+        let artifact = artifact();
+        let outside = NodeIdBuilder::new(&artifact).segment("outside").build();
+        let sense_id = hylla_concept::ConceptSenseId::new(super::super::search::parse_node_id(
+            "__corpus__@concepts/closure",
+        ))
+        .unwrap();
+        let other_id = hylla_concept::ConceptSenseId::new(super::super::search::parse_node_id(
+            "__corpus__@concepts/other",
+        ))
+        .unwrap();
+        let slug = hylla_concept::ConceptSlug::from_raw("closure");
+        let invalid_sense_error =
+            hylla_concept::ConceptSenseId::new(outside.clone()).expect_err("outside sense id");
+        let caller_faults = [
+            (
+                SubmitConceptsError::Mint(hylla_concept::mint::MintError::Candidate(
+                    hylla_concept::CandidateError::EmptyName,
+                )),
+                "concept-candidate-invalid",
+            ),
+            (
+                SubmitConceptsError::SenseId(invalid_sense_error),
+                "invalid-concept-sense-id",
+            ),
+            (
+                SubmitConceptsError::Retired {
+                    slug: slug.clone(),
+                    sense_id: sense_id.clone(),
+                },
+                "concept-sense-retired",
+            ),
+            (
+                SubmitConceptsError::ExactSlugMismatch {
+                    slug: slug.clone(),
+                    requested: other_id.clone(),
+                    canonical: sense_id.clone(),
+                },
+                "concept-sense-slug-mismatch",
+            ),
+            (
+                SubmitConceptsError::MintKeySlugMismatch {
+                    sense_id: other_id.clone(),
+                    canonical: sense_id.clone(),
+                    slug: slug.clone(),
+                },
+                "concept-mint-key-slug-mismatch",
+            ),
+            (
+                SubmitConceptsError::BatchSenseSlugConflict {
+                    sense_id: sense_id.clone(),
+                    first_slug: slug.clone(),
+                    second_slug: hylla_concept::ConceptSlug::from_raw("other"),
+                },
+                "concept-batch-sense-conflict",
+            ),
+            (
+                SubmitConceptsError::RetiredMintKey {
+                    sense_id: other_id.clone(),
+                    slug: slug.clone(),
+                },
+                "concept-mint-key-retired",
+            ),
+            (
+                SubmitConceptsError::InvalidSourceNode {
+                    node_id: outside.clone(),
+                    artifact: artifact.clone(),
+                },
+                "concept-source-invalid",
+            ),
+            (
+                SubmitConceptsError::Resolve(ResolveSenseError::ExactNotLive {
+                    sense_id: sense_id.clone(),
+                }),
+                "concept-sense-not-live",
+            ),
+        ];
+        for (error, tag) in caller_faults {
+            let wire = submit_error_data(error);
+            assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            let data = wire.data.expect("caller-fault tag");
+            assert_eq!(data["hylla_error"], tag);
+            assert_eq!(data.as_object().expect("tag object").len(), 1);
+        }
+
+        for error in [
+            SubmitConceptsError::Resolve(ResolveSenseError::AliasEdgeCardinality {
+                alias_id: sense_id.clone(),
+                actual: 2,
+            }),
+            SubmitConceptsError::SelectedNodeMismatch {
+                sense_id: sense_id.clone(),
+                persisted: slug.clone(),
+                expected: hylla_concept::ConceptSlug::from_raw("secret-other"),
+            },
+            SubmitConceptsError::Storage(hylla_storage::StorageError::NodeNotFound {
+                scope: Scope::Corpus,
+                id: sense_id.as_node_id().clone(),
+            }),
+        ] {
+            let wire = submit_error_data(error);
+            assert_eq!(wire.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+            assert_eq!(wire.message, "concept submission failed");
+            assert!(wire.data.is_none());
+        }
+    }
+
+    #[test]
+    fn source_boundary_accepts_root_and_children_without_prefix_collisions() {
+        let artifact = artifact();
+        let root = NodeIdBuilder::new(&artifact).build();
+        let child = NodeIdBuilder::new(&artifact).segment("a.rs").build();
+        let mainline =
+            ArtifactRef::new(artifact.artifact_id.as_str(), "mainline").expect("mainline");
+        let foreign = ArtifactRef::new("github.com/other/repo", "main").expect("foreign");
+        assert!(source_id_is_within_artifact(&root, &artifact));
+        assert!(source_id_is_within_artifact(&child, &artifact));
+        assert!(!source_id_is_within_artifact(
+            &NodeIdBuilder::new(&mainline).segment("a.rs").build(),
+            &artifact
+        ));
+        assert!(!source_id_is_within_artifact(
+            &NodeIdBuilder::new(&foreign).segment("a.rs").build(),
+            &artifact
+        ));
+        assert!(!source_id_is_within_artifact(
+            &super::super::search::parse_node_id("__corpus__@concepts/closure"),
+            &artifact
+        ));
+    }
+
+    #[tokio::test]
+    async fn source_validation_accepts_live_root_and_rejects_missing_or_foreign_without_writes() {
+        let artifact = artifact();
+        let root_id = NodeIdBuilder::new(&artifact).build();
+        let mut root_node = seed_node(&artifact, "placeholder", false);
+        root_node.core.id = root_id.clone();
+        root_node.core.name = "artifact-root".into();
+        let rooted = server_seeded(&artifact, vec![root_node]).await;
+        let success = rooted
+            .run_submit_concepts(submit_params(
+                &artifact,
+                1,
+                vec![concept_param(
+                    "Root Concept",
+                    &root_id,
+                    SenseSelectionParam::Auto {},
+                )],
+            ))
+            .await
+            .expect("the model permits a live artifact-root source");
+        assert_eq!(
+            success.outcomes[0].sense_id,
+            "__corpus__@concepts/root-concept"
+        );
+        assert_eq!(concept_node_count(&rooted).await, 1);
+        assert_eq!(expresses_edge_count(&rooted, &artifact).await, 1);
+
+        let server = server().await;
+        let missing = NodeIdBuilder::new(&artifact).segment("missing.rs").build();
+        let concepts_before = concept_node_count(&server).await;
+        let edges_before = expresses_edge_count(&server, &artifact).await;
+        let missing_error = server
+            .run_submit_concepts(submit_params(
+                &artifact,
+                1,
+                vec![concept_param(
+                    "Missing Source",
+                    &missing,
+                    SenseSelectionParam::Auto {},
+                )],
+            ))
+            .await
+            .expect_err("same-artifact source still must be live");
+        assert!(matches!(
+            &missing_error,
+            ConceptToolError::Submit(
+                hylla_concept::handlers::SubmitConceptsError::InvalidSourceNode { .. }
+            )
+        ));
+        let missing_wire = rmcp::ErrorData::from(missing_error);
+        assert_eq!(missing_wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(
+            missing_wire.data.expect("source tag")["hylla_error"],
+            "concept-source-invalid"
+        );
+        assert_eq!(concept_node_count(&server).await, concepts_before);
+        assert_eq!(expresses_edge_count(&server, &artifact).await, edges_before);
+
+        let foreign = ArtifactRef::new("github.com/other/repo", "main").unwrap();
+        let wrong_branch =
+            ArtifactRef::new(artifact.artifact_id.as_str(), "dev").expect("dev branch");
+        let mainline =
+            ArtifactRef::new(artifact.artifact_id.as_str(), "mainline").expect("mainline");
+        let invalid_sources = [
+            super::super::search::parse_node_id("__corpus__@concepts/closure"),
+            NodeIdBuilder::new(&foreign).segment("f.rs").build(),
+            NodeIdBuilder::new(&wrong_branch).segment("f.rs").build(),
+            NodeIdBuilder::new(&mainline).segment("f.rs").build(),
+        ];
+        for source_id in invalid_sources {
+            let concepts_before = concept_node_count(&server).await;
+            let edges_before = expresses_edge_count(&server, &artifact).await;
+            let error = server
+                .run_submit_concepts(submit_params(
+                    &artifact,
+                    1,
+                    vec![concept_param(
+                        "Boundary Rejected",
+                        &source_id,
+                        SenseSelectionParam::Auto {},
+                    )],
+                ))
+                .await
+                .expect_err("structurally foreign source must be rejected");
+            assert!(matches!(
+                &error,
+                ConceptToolError::SourceOutsideArtifact { .. }
+            ));
+            let wire = rmcp::ErrorData::from(error);
+            assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            let data = wire.data.expect("source tag");
+            assert_eq!(data["hylla_error"], "concept-source-invalid");
+            assert_eq!(
+                data.as_object().expect("tag object").len(),
+                1,
+                "caller-fault data must not leak graph facts"
+            );
+            assert_eq!(concept_node_count(&server).await, concepts_before);
+            assert_eq!(expresses_edge_count(&server, &artifact).await, edges_before);
+        }
+    }
+
+    #[tokio::test]
+    async fn concept_kind_gate_precedes_selection_and_source_parsing() {
+        let artifact = artifact();
+        let mut binding = ScopeBinding::unrestricted();
+        binding.kinds_deny.insert("concept.Concept".to_owned());
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let server = HyllaServer::new(binding, Arc::new(storage));
+        let corpus_source = super::super::search::parse_node_id("__corpus__@concepts/not-a-source");
+        let error = server
+            .run_submit_concepts(submit_params(
+                &artifact,
+                1,
+                vec![concept_param(
+                    "Denied",
+                    &corpus_source,
+                    SenseSelectionParam::New {
+                        mint_key: "not-a-uuid".into(),
+                    },
+                )],
+            ))
+            .await
+            .expect_err("kind denial must win before malformed wire conversion");
+        assert!(matches!(
+            error,
+            ConceptToolError::Authority(super::super::search::ToolError::Scope(
+                crate::McpError::OutOfScopeWrite { .. }
+            ))
+        ));
+        assert_eq!(concept_node_count(&server).await, 0);
     }
 
     #[tokio::test]
@@ -1060,6 +1780,9 @@ mod tests {
                     summary: "A search algorithm over sorted collections.".into(),
                     domain: "rust-source".into(),
                     node_ids: vec![expressing_node.to_string()],
+                    selection: SenseSelectionParam::New {
+                        mint_key: "not-a-uuid".into(),
+                    },
                 }],
             })
             .await
@@ -1121,8 +1844,9 @@ mod tests {
     #[tokio::test]
     async fn hylla_submit_concepts_mints_a_new_concept_and_writes_expresses_edges() {
         let artifact = artifact();
-        let server = server().await;
         let expressing_node = NodeIdBuilder::new(&artifact).segment("bsearch.rs").build();
+        let server =
+            server_seeded(&artifact, vec![seed_node(&artifact, "bsearch.rs", false)]).await;
 
         let out = server
             .run_submit_concepts(SubmitConceptsParams {
@@ -1134,6 +1858,7 @@ mod tests {
                     summary: "A search algorithm over sorted collections.".into(),
                     domain: "rust-source".into(),
                     node_ids: vec![expressing_node.to_string()],
+                    selection: SenseSelectionParam::Auto {},
                 }],
             })
             .await
@@ -1141,8 +1866,191 @@ mod tests {
 
         assert_eq!(out.outcomes.len(), 1);
         assert_eq!(out.outcomes[0].slug, "binary-search");
+        assert_eq!(
+            out.outcomes[0].sense_id,
+            "__corpus__@concepts/binary-search"
+        );
         assert!(out.outcomes[0].created);
         assert_eq!(out.outcomes[0].expresses_written, 1);
+    }
+
+    #[tokio::test]
+    async fn selected_submit_supports_homonyms_atomic_ambiguity_exact_alias_and_retry() {
+        let artifact = artifact();
+        let source_segments = ["new-a", "new-b", "auto", "exact", "alias", "retry"];
+        let server = server_seeded(
+            &artifact,
+            source_segments
+                .iter()
+                .map(|segment| seed_node(&artifact, segment, false))
+                .collect(),
+        )
+        .await;
+        let source = |segment: &str| NodeIdBuilder::new(&artifact).segment(segment).build();
+        let first_key = "00000000-0000-4000-8000-000000000101";
+        let second_key = "00000000-0000-4000-8000-000000000102";
+        let first_id =
+            hylla_concept::ConceptSenseId::from_mint_key(uuid::Uuid::parse_str(first_key).unwrap())
+                .unwrap();
+        let second_id = hylla_concept::ConceptSenseId::from_mint_key(
+            uuid::Uuid::parse_str(second_key).unwrap(),
+        )
+        .unwrap();
+
+        let first = server
+            .run_submit_concepts(submit_params(
+                &artifact,
+                1,
+                vec![concept_param(
+                    "Closure",
+                    &source("new-a"),
+                    SenseSelectionParam::New {
+                        mint_key: first_key.into(),
+                    },
+                )],
+            ))
+            .await
+            .expect("first explicit homonym");
+        let second = server
+            .run_submit_concepts(submit_params(
+                &artifact,
+                1,
+                vec![concept_param(
+                    "Closure",
+                    &source("new-b"),
+                    SenseSelectionParam::New {
+                        mint_key: second_key.into(),
+                    },
+                )],
+            ))
+            .await
+            .expect("second explicit homonym");
+        assert!(first.outcomes[0].created);
+        assert!(second.outcomes[0].created);
+        assert_eq!(first.outcomes[0].sense_id, first_id.as_str());
+        assert_eq!(second.outcomes[0].sense_id, second_id.as_str());
+
+        let concepts_before = concept_node_count(&server).await;
+        let edges_before = expresses_edge_count(&server, &artifact).await;
+        let ambiguous = server
+            .run_submit_concepts(submit_params(
+                &artifact,
+                1,
+                vec![concept_param(
+                    "Closure",
+                    &source("auto"),
+                    SenseSelectionParam::Auto {},
+                )],
+            ))
+            .await
+            .expect_err("Auto must reject two exact homonyms");
+        assert_eq!(concept_node_count(&server).await, concepts_before);
+        assert_eq!(expresses_edge_count(&server, &artifact).await, edges_before);
+
+        let wire = rmcp::ErrorData::from(ambiguous);
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        let data = wire.data.expect("structured ambiguity");
+        assert_eq!(data["hylla_error"], "concept-sense-ambiguous");
+        assert_eq!(data["slug"], "closure");
+        let candidates = data["candidates"].as_array().expect("candidate array");
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0]["sense_id"], first_id.as_str());
+        assert_eq!(candidates[1]["sense_id"], second_id.as_str());
+        for candidate in candidates {
+            let object = candidate.as_object().expect("candidate object");
+            assert_eq!(object.len(), 3);
+            assert!(object.contains_key("sense_id"));
+            assert!(object.contains_key("slug"));
+            assert!(object.contains_key("summary"));
+        }
+
+        let exact = server
+            .run_submit_concepts(submit_params(
+                &artifact,
+                1,
+                vec![concept_param(
+                    "Closure",
+                    &source("exact"),
+                    SenseSelectionParam::Exact {
+                        sense_id: first_id.as_str().into(),
+                    },
+                )],
+            ))
+            .await
+            .expect("exact canonical selection");
+        assert_eq!(exact.outcomes[0].sense_id, first_id.as_str());
+        assert!(!exact.outcomes[0].created);
+
+        let alias_id = hylla_concept::ConceptSenseId::from_mint_key(
+            uuid::Uuid::parse_str("00000000-0000-4000-8000-000000000103").unwrap(),
+        )
+        .unwrap();
+        server
+            .storage()
+            .apply(ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![Node {
+                    core: NodeCore {
+                        id: alias_id.as_node_id().clone(),
+                        scope: Scope::Corpus,
+                        kind: "concept.ConceptAlias".into(),
+                        name: "closure".into(),
+                        locator: None,
+                        content: Some(first_id.as_str().to_owned()),
+                        veracity: None,
+                        embedding_rejected: false,
+                    },
+                    version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
+                    enrichment: None,
+                }],
+                edges: vec![Edge {
+                    from: alias_id.as_node_id().clone(),
+                    to: first_id.as_node_id().clone(),
+                    edge_family: EdgeFamily::DependsOn,
+                    relation_kind: Some("alias-of".into()),
+                    scope: Scope::Corpus,
+                    algo_provenance: "concept-refine@v1".into(),
+                    confidence: 1.0,
+                    confidence_tier: ConfidenceTier::Extracted,
+                    veracity: None,
+                    version: SnapshotWindow::open(Snapshot::committed(2).unwrap()),
+                }],
+            })
+            .await
+            .expect("seed exact alias");
+        let through_alias = server
+            .run_submit_concepts(submit_params(
+                &artifact,
+                1,
+                vec![concept_param(
+                    "Closure",
+                    &source("alias"),
+                    SenseSelectionParam::Exact {
+                        sense_id: alias_id.as_str().into(),
+                    },
+                )],
+            ))
+            .await
+            .expect("exact alias selection");
+        assert_eq!(through_alias.outcomes[0].sense_id, first_id.as_str());
+
+        let retry = server
+            .run_submit_concepts(submit_params(
+                &artifact,
+                1,
+                vec![concept_param(
+                    "Closure",
+                    &source("retry"),
+                    SenseSelectionParam::New {
+                        mint_key: first_key.into(),
+                    },
+                )],
+            ))
+            .await
+            .expect("same caller key retry");
+        assert_eq!(retry.outcomes[0].sense_id, first_id.as_str());
+        assert!(!retry.outcomes[0].created);
     }
 
     #[tokio::test]
@@ -1155,8 +2063,9 @@ mod tests {
         use hylla_model::{EdgeQuery, Scope, Snapshot};
 
         let artifact = artifact();
-        let server = server().await;
         let expressing_node = NodeIdBuilder::new(&artifact).segment("bsearch.rs").build();
+        let server =
+            server_seeded(&artifact, vec![seed_node(&artifact, "bsearch.rs", false)]).await;
 
         server
             .run_submit_concepts(SubmitConceptsParams {
@@ -1168,6 +2077,7 @@ mod tests {
                     summary: "A search algorithm over sorted collections.".into(),
                     domain: "rust-source".into(),
                     node_ids: vec![expressing_node.to_string()],
+                    selection: SenseSelectionParam::Auto {},
                 }],
             })
             .await
@@ -1196,28 +2106,49 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hylla_submit_concepts_rejects_a_negative_edge_version_as_a_typed_snapshot_error() {
-        // Fail-loud: a negative band cannot encode a committed snapshot; the
-        // tool surfaces `SnapshotDerive`, never a coerced/silent value.
+    async fn submit_concepts_edge_band_errors_beat_malformed_selection_and_foreign_source() {
         let artifact = artifact();
         let server = server().await;
-        let node = NodeIdBuilder::new(&artifact).segment("x.rs").build();
+        let foreign_artifact =
+            ArtifactRef::new("github.com/foreign/repo", "main").expect("valid artifact");
+        let foreign_node = NodeIdBuilder::new(&foreign_artifact)
+            .segment("x.rs")
+            .build();
 
-        let err = server
-            .run_submit_concepts(SubmitConceptsParams {
-                artifact_id: artifact.artifact_id.to_string(),
-                branch: artifact.branch.to_string(),
-                edge_version: -1,
-                concepts: vec![ConceptRequestParam {
-                    name: "Binary Search".into(),
-                    summary: "A search algorithm over sorted collections.".into(),
-                    domain: "rust-source".into(),
-                    node_ids: vec![node.to_string()],
-                }],
-            })
-            .await
-            .expect_err("negative edge_version must be rejected");
-        assert!(matches!(err, ConceptToolError::SnapshotDerive(_)));
+        for (edge_version, selection) in [
+            (
+                -1,
+                SenseSelectionParam::Exact {
+                    sense_id: "not-a-sense".into(),
+                },
+            ),
+            (
+                i64::MAX,
+                SenseSelectionParam::New {
+                    mint_key: "not-a-uuid".into(),
+                },
+            ),
+        ] {
+            let concepts_before = concept_node_count(&server).await;
+            let edges_before = expresses_edge_count(&server, &artifact).await;
+            let error = server
+                .run_submit_concepts(submit_params(
+                    &artifact,
+                    edge_version,
+                    vec![concept_param("Collision", &foreign_node, selection)],
+                ))
+                .await
+                .expect_err("invalid edge_version must be rejected");
+            assert!(matches!(&error, ConceptToolError::SnapshotDerive(_)));
+            let wire = rmcp::ErrorData::from(error);
+            assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+            assert_eq!(
+                wire.data.expect("snapshot tag")["hylla_error"],
+                "invalid-edge-version"
+            );
+            assert_eq!(concept_node_count(&server).await, concepts_before);
+            assert_eq!(expresses_edge_count(&server, &artifact).await, edges_before);
+        }
     }
 
     #[tokio::test]
@@ -1251,7 +2182,7 @@ mod tests {
             ScopeBinding::unrestricted().with_authority(Some(binding)),
             Arc::new(storage),
         );
-        let node_id = NodeIdBuilder::new(&artifact).segment("bsearch.rs").build();
+        let node_id = NodeIdBuilder::new(&artifact).segment("f.rs").build();
         let req = |edge_version: i64| SubmitConceptsParams {
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
@@ -1261,6 +2192,7 @@ mod tests {
                 summary: "A search algorithm over sorted collections.".into(),
                 domain: "rust-source".into(),
                 node_ids: vec![node_id.to_string()],
+                selection: SenseSelectionParam::Auto {},
             }],
         };
 
@@ -1271,20 +2203,46 @@ mod tests {
             .expect("a bound submit at the pinned ceiling passes");
         assert!(ok.outcomes[0].created);
 
-        // band == ceiling + 1 → typed refusal (naming both numbers), no mint.
+        let concepts_before = concept_node_count(&server).await;
+        let edges_before = expresses_edge_count(&server, &artifact).await;
+        let foreign_artifact =
+            ArtifactRef::new("github.com/foreign/repo", "main").expect("valid artifact");
+        let foreign_node = NodeIdBuilder::new(&foreign_artifact)
+            .segment("x.rs")
+            .build();
+
+        // The ceiling refusal wins over malformed selection and foreign-source errors.
         let err = server
-            .run_submit_concepts(req(2))
+            .run_submit_concepts(submit_params(
+                &artifact,
+                2,
+                vec![concept_param(
+                    "Collision",
+                    &foreign_node,
+                    SenseSelectionParam::New {
+                        mint_key: "not-a-uuid".into(),
+                    },
+                )],
+            ))
             .await
             .expect_err("a bound submit past the pinned ceiling must be refused");
         assert!(
             matches!(
-                err,
+                &err,
                 ConceptToolError::Authority(super::super::search::ToolError::Scope(
                     crate::McpError::SnapshotBoundExceeded { .. }
                 ))
             ),
             "got {err:?}"
         );
+        let wire = rmcp::ErrorData::from(err);
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert_eq!(
+            wire.data.expect("ceiling tag")["hylla_error"],
+            "snapshot-bound-exceeded"
+        );
+        assert_eq!(concept_node_count(&server).await, concepts_before);
+        assert_eq!(expresses_edge_count(&server, &artifact).await, edges_before);
     }
 
     #[tokio::test]
@@ -1293,8 +2251,9 @@ mod tests {
         // band — a high `edge_version` far above HEAD still mints (the write-band
         // ceiling gate only bites a lagom-bound spawn).
         let artifact = artifact();
-        let server = server().await;
         let node_id = NodeIdBuilder::new(&artifact).segment("bsearch.rs").build();
+        let server =
+            server_seeded(&artifact, vec![seed_node(&artifact, "bsearch.rs", false)]).await;
 
         let out = server
             .run_submit_concepts(SubmitConceptsParams {
@@ -1306,6 +2265,7 @@ mod tests {
                     summary: "A search algorithm over sorted collections.".into(),
                     domain: "rust-source".into(),
                     node_ids: vec![node_id.to_string()],
+                    selection: SenseSelectionParam::Auto {},
                 }],
             })
             .await
@@ -1316,9 +2276,16 @@ mod tests {
     #[tokio::test]
     async fn hylla_submit_concepts_converges_a_second_submission_onto_the_same_slug() {
         let artifact = artifact();
-        let server = server().await;
         let node_a = NodeIdBuilder::new(&artifact).segment("a.rs").build();
         let node_b = NodeIdBuilder::new(&artifact).segment("b.rs").build();
+        let server = server_seeded(
+            &artifact,
+            vec![
+                seed_node(&artifact, "a.rs", false),
+                seed_node(&artifact, "b.rs", false),
+            ],
+        )
+        .await;
 
         let request = |name: &str, node_id: String| SubmitConceptsParams {
             artifact_id: artifact.artifact_id.to_string(),
@@ -1329,6 +2296,7 @@ mod tests {
                 summary: "A search algorithm over sorted collections.".into(),
                 domain: "rust-source".into(),
                 node_ids: vec![node_id],
+                selection: SenseSelectionParam::Auto {},
             }],
         };
 

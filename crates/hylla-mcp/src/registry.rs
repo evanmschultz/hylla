@@ -278,7 +278,7 @@ pub const REGISTRY: &[ToolSpec] = &[
     },
     ToolSpec {
         wire_name: "hylla_submit_concepts",
-        summary: "Submits LLM-judged cross-domain concept links for a node.",
+        summary: "Submits concepts with auto, exact, or caller-keyed new sense selection and returns each canonical exact sense id.",
         category: ToolCategory::Concept,
         mutating: true,
         authority: AuthorityClass::Wm,
