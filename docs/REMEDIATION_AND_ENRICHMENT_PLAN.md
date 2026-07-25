@@ -7,8 +7,8 @@
 > policy; use `AGENTS.md` for Codex or `CLAUDE.md` for Claude Code.
 >
 > Active enrichment/concept status: E4a/E4b/E4C-0 and E6 LANDED; E4C-1 PENDING. E7a LANDED;
-> AF32 LANDED pushed/CI-green under DL-115; CS1 A-E2 locally quiet-gate green under DL-117
-> (2,349 tests, 94.81% line coverage, 36.88/38 MiB full CLI; push/CI pending);
+> AF32 LANDED pushed/CI-green under DL-115; CS1 A-E2 pushed/CI-green under DL-117
+> (2,349 tests, 94.81% line coverage, 36.88/38 MiB full CLI; `8a9c4d9`, run 30156346487);
 > E7b → E7c PENDING.
 > E8 PENDING after E7c and its
 > cross-artifact prerequisites. Parallel peers and final order are

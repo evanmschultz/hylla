@@ -151,8 +151,8 @@ stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
   evidence only. Required product primitives are production-available, never test-only.
   Explicit developer/CI harnesses may exercise them; product ingest/merge/edit still never
   runs consumer tests.
-- The former one-node-per-slug behavior was bounded pre-CS1. **CS1 is now locally
-  quiet-gate green through E2 under DL-116/DL-117, but is not yet pushed/CI-green:** it
+- The former one-node-per-slug behavior was bounded pre-CS1. **CS1 is now pushed/CI-green
+  through E2 under DL-116/DL-117 at checkpoint `8a9c4d9`, run 30156346487:** it
   establishes stable sense identity, exact aliases and
   `expresses`, deterministic ambiguity, exact-ID pure refine, and the MCP selection/output
   contract before E7b/E7c. Exact-ID analogy/link conversion remains E8 and still gates that
@@ -180,7 +180,7 @@ stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
   inventory and read-only enforcement through a deterministic adapter-boundary canary; it
   does not depend on the model attempting nonexistent tools.
 
-**CURRENT CHECKPOINT (2026-07-25; CS1 LOCAL QUIET GATE GREEN, NOT YET PUSHED)**:
+**CURRENT CHECKPOINT (2026-07-25; CS1 PUSHED + EXACT-SHA CI GREEN)**:
 Policy publication commit `4bfce56` reached `origin/main`, but its exact run 30138230310
 failed only the GDD delete/edit race named in **STATE** above. Do not call that run flaky:
 the failing `file_present=true node_open=false` state was reachable under the old lock
@@ -207,9 +207,10 @@ env-guard, fmt, workspace all-target/all-feature clippy, clean-target standalone
 the expected honest Q4-pending SKIP. One restricted-sandbox partition-4 attempt failed only
 because two loopback fixture servers received `PermissionDenied` at bind; the unchanged
 authoritative rerun with local integration-test permissions passed 385/385 and is the result
-counted above. This CS1 checkpoint has not yet been pushed or received exact-SHA CI; do not
-claim either until the evidence is updated. No E4C-1/E7b/E7c/FE3c/EM2B/Q4/Em4f/PR1a/PR1b/
-PR1c/WF5C/E8 feature unit has started.
+counted above. Checkpoint `8a9c4d9` is pushed to `origin/main`; exact GitHub Actions run
+30156346487 is GREEN at full SHA `8a9c4d97265bbf0e852fe8fbfa986feac130b97e`
+(lint 3m23s, nextest 11m24s). No E4C-1/E7b/E7c/FE3c/EM2B/Q4/Em4f/PR1a/PR1b/PR1c/WF5C/E8
+feature unit has started.
 
 The developer approved DL-107's isolated evidence-path recommendation. Commit `b8d73ce`
 routes canonical output to ignored `.hylla/fe3b-evidence` while preserving every runner,
@@ -422,7 +423,7 @@ submit-vs-zero-member-prune transaction race found during AF32 review.
 `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`;
 E4C-1 may land through reject-capable wiring, while its split-policy integration waits for
 the EM2B structural core.
-Within-lane arrows are strict serial dependencies. AF32 and locally gate-green CS1 satisfy
+Within-lane arrows are strict serial dependencies. AF32 and pushed/CI-green CS1 satisfy
 E7b's implementation prerequisites; E7b itself remains pending and must close the
 submit-vs-zero-member-prune race. E8 waits for E7c and its other
 cross-artifact prerequisites, not unrelated lanes; QJS1's landed rejection remains a pre-G12

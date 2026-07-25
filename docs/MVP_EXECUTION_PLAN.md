@@ -10,7 +10,7 @@
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
 
-## 0-A. Active completion/sequencing overlay (2026-07-25; DL-98..117; CS1 local gate green)
+## 0-A. Active completion/sequencing overlay (2026-07-25; DL-98..117; CS1 pushed/CI-green)
 
 This overlay is the execution authority inside this unit-spec document. Older wave prose below
 is retained as design history and must not be used to infer current completion.
@@ -19,7 +19,7 @@ is retained as design history and must not be used to infer current completion.
 active_units[19]{unit,status,dependency_or_gate}:
   E4C-1,PENDING,"provider/auth + content eligibility ruled DL-101; reject-capable wiring may land before split integration waits for EM2B structural core"
   AF32,LANDED_PUSHED_CI_GREEN,"09cab6d+b7e4876: InitializeContent CAS + independent-libsql simultaneous MISS/blank handler proof; 0c25dc1/run 30148178750 green"
-  CS1,LANDED_LOCAL_GATE_GREEN,"4450953..e848422 / DL-116..117: exact corpus NodeId identity; immutable NodeCore.name slug; grandfathered legacy IDs; caller-stable UUIDv4 opaque homonyms; typed zero/one/many resolver; batch-preflighted exact submit; exact alias/expresses and pure refine; strict MCP Auto/Exact/New + canonical sense_id + structured atomic ambiguity; no DDL/row rewrite; exact-ID analogy/link remains E8; quiet gate green at 2,349 tests + 94.81% line coverage + 36.88/38 MiB; push/CI pending"
+  CS1,LANDED_PUSHED_CI_GREEN,"4450953..e848422 / DL-116..117: exact corpus NodeId identity; immutable NodeCore.name slug; grandfathered legacy IDs; caller-stable UUIDv4 opaque homonyms; typed zero/one/many resolver; batch-preflighted exact submit; exact alias/expresses and pure refine; strict MCP Auto/Exact/New + canonical sense_id + structured atomic ambiguity; no DDL/row rewrite; exact-ID analogy/link remains E8; quiet gate green at 2,349 tests + 94.81% line coverage + 36.88/38 MiB; 8a9c4d9/run 30156346487 green"
   E7a,LANDED,"pure refine core + ConceptAlias + alias-aware resolve, converted by CS1-D to exact-ID typed inputs/plans; storage lowering remains E7b"
   E7b,PENDING,"AF32+CS1 prerequisites now satisfied; DL-115 still requires storage-backed lowering with transactional submit-vs-zero-member-prune exclusion + real concurrent probe"
   E7c,PENDING,"strictly after E7b; wm inventory lock + authority funnels"
@@ -43,11 +43,11 @@ failed the real GDD delete/edit race recorded in DL-112. Bounded correction `4a4
 handoff audit correction `08e7145` are pushed; exact replacement run 30140582072 is green
 (lint 2m32s, test 10m09s). AF32 and QJS1 are pushed/CI-green under DL-115 at `0c25dc1`;
 exact run 30148178750 passed lint in 3m06s and nextest in 9m36s.
-CS1's local quiet gate is green: env-guard, fmt, all-target/all-feature clippy,
+CS1's quiet gate is green: env-guard, fmt, all-target/all-feature clippy,
 clean-target standalone all-feature `--no-run`, six serial foreground partitions totaling
 2,349 passing tests with 17 intentional skips, 94.81% line coverage, and 36.88/38 MiB
-full-CLI size; slim sidecar remains the honest Q4-pending SKIP. Push and exact-SHA CI remain
-pending.
+full-CLI size; slim sidecar remains the honest Q4-pending SKIP. Checkpoint `8a9c4d9` is
+pushed and exact-SHA CI-green in run 30156346487 (lint 3m23s, nextest 11m24s).
 AF34 retains the unclaimed cross-process/path-alias/crash-atomicity redesign.
 
 Execution lanes:
@@ -56,7 +56,7 @@ Execution lanes:
 E4C-1 reject-capable wiring may proceed; its split-policy integration waits for the
 ChangeSet-producing EM2B structural core;
 E8 starts when E7c and its other named cross-artifact prerequisites are green, without
-waiting for unrelated lanes. AF32's completed CAS and CS1's locally gate-green A-E2
+waiting for unrelated lanes. AF32's completed CAS and CS1's pushed/CI-green A-E2
 implementation satisfy E7b's entry prerequisites; E7b remains pending.
 QJS1's pushed implementation satisfies its pre-G12 safety
 prerequisite. Known
