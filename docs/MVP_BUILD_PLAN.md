@@ -8,7 +8,8 @@
 > Codex, `CLAUDE.md` for Claude Code).
 >
 > Current pending execution (AF32 and QJS1 pushed/CI-green under DL-115 at
-> `0c25dc1`, run 30148178750; CS1 A-E2 locally committed through `e848422`):
+> `0c25dc1`, run 30148178750; CS1 A-E2 locally quiet-gate green through `e848422`
+> at 2,349 tests, 94.81% line coverage, and 36.88/38 MiB full CLI; push/CI pending):
 > `E4C-1` ∥ `E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
 > `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`.
 > E4C-1 reject-capable wiring may proceed under DL-101; its split-policy integration waits for

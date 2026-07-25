@@ -2776,7 +2776,7 @@ structured ambiguity compatibility. Exact-ID prefilter/verdict/link conversion i
 not a hidden CS1 claim. Storage-backed refine lowering plus transactional
 submit-versus-zero-member-prune exclusion and its real concurrency probe remain E7b.
 
-## DL-117 · CS1 exact-sense chain A-E2 locally complete (orch + Sol HIGH, 2026-07-25)
+## DL-117 · CS1 exact-sense chain A-E2 locally gate-green (orch + Sol HIGH, 2026-07-25)
 
 CS1 is locally committed as `4450953` (ruling), `ae489cf` (UUID dependency), `5ad22d3`
 (identity primitives), `e261710` (cursor-drained resolver), `b388c45` (batch-preflighted
@@ -2808,7 +2808,13 @@ registry 19/19, affected strict clippy/fmt/check, and independent Sol HIGH proof
 falsification with executed real-libsql whole-batch and gate-precedence probes. Graphify was
 refreshed after each commit; live counts are not frozen because subsequent required
 documentation refreshes change the indexed graph.
-Quiet-tree §0-GATE, push, and exact-SHA CI remain pending and are not claimed here.
+The quiet-tree §0-GATE is also green under rustup-first PATH: env-guard, fmt, workspace
+all-target/all-feature clippy, clean-target standalone all-feature `--no-run`, six serial
+foreground partitions totaling 2,349 passing tests with 17 intentional skips, 94.81% line
+coverage, and full CLI 36.88 MiB / 38 MiB goal; slim sidecar remains the honest Q4-pending
+SKIP. A restricted-sandbox partition-4 attempt is excluded because loopback fixture binds
+were denied; its unchanged authoritative rerun passed 385/385. Push and exact-SHA CI remain
+pending and are not claimed here.
 
 Exclusions remain explicit: E7b owns storage-backed refine lowering and transactional
 submit-versus-zero-member-prune exclusion with a real concurrency probe; E7c owns refine MCP

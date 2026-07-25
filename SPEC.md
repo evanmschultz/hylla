@@ -18,7 +18,8 @@
 > `docs/HANDOFF_NEXT_SESSION.md` §0-NOW and `docs/MVP_EXECUTION_PLAN.md` §0-A are the
 > completion/sequencing authorities. AF32 and QJS1 are pushed/CI-green under DL-115 at
 > checkpoint `0c25dc1`, exact run 30148178750. CS1 A-E2 is locally committed through
-> `e848422` under DL-116/DL-117; its quiet gate, push, and CI are not yet claimed. Pending
+> `e848422` under DL-116/DL-117 and its quiet gate is green at 2,349 tests, 94.81% line
+> coverage, and 36.88/38 MiB full-CLI size; push and exact-SHA CI are not yet claimed. Pending
 > lanes are `E4C-1` ∥ `E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
 > `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`, with E4C-1
 > staged through reject-capable ingest wiring before its split-policy integration waits on the
@@ -79,7 +80,7 @@
 > deterministically ordered candidates rather than guessing on many. Landed aliases,
 > `expresses`, and pure refine operations target exact sense IDs. CS1's
 > ≤4-file identity, resolver, submission, refine-core, and MCP compatibility units are
-> locally committed; exact-ID analogy/link conversion remains E8, and transactional
+> locally gate-green; exact-ID analogy/link conversion remains E8, and transactional
 > submit-versus-prune exclusion remains E7b.
 > DL-114 adds split PR1a/b/c because the compiled prompt registry is not yet sufficient dogfood evidence:
 > current production bytes consume only its analogy-judge path, expose no book/ebook/document
