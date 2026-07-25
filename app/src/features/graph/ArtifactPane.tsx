@@ -66,11 +66,12 @@ export default function ArtifactPane(): React.ReactElement {
   const paneRef = React.useRef<HTMLElement | null>(null);
   const observerRef = React.useRef<IntersectionObserver | null>(null);
   const targetRefsRef = React.useRef<Map<Element, ArtifactRef>>(new Map());
+  const requestStatsRef = React.useRef(requestStats);
+  requestStatsRef.current = requestStats;
 
-  // Create the observer only once `graphSettled` (see file doc) — root
-  // identity never changes once created, so ONE observer serves every row for
-  // the rest of the component's lifetime (rows come/go via `observeRow`'s ref
-  // callback, which still registers targets in `targetRefsRef` while gated).
+  // Create one observer per settled interval (see file doc). Rows come/go via
+  // `observeRow`'s ref callback, which still registers targets in
+  // `targetRefsRef` while gated.
   React.useEffect(() => {
     if (!graphSettled) return;
     const observer = new IntersectionObserver(
@@ -78,7 +79,7 @@ export default function ArtifactPane(): React.ReactElement {
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
           const ref = targetRefsRef.current.get(entry.target);
-          if (ref) requestStats(ref);
+          if (ref) requestStatsRef.current(ref);
           observer.unobserve(entry.target); // one-shot: never re-fetch a seen row
         }
       },
@@ -88,8 +89,10 @@ export default function ArtifactPane(): React.ReactElement {
     // Rows that mounted (and registered themselves in `targetRefsRef`) WHILE
     // gated need a retroactive observe() now that the observer exists.
     for (const el of targetRefsRef.current.keys()) observer.observe(el);
-    return () => observer.disconnect();
-    // biome-ignore lint/correctness/useExhaustiveDependencies: `requestStats` is a stable per-mount closure (useArtifacts recreates it each render, but it is idempotent/key-guarded — re-subscribing would only re-arm already-served de-dupe checks, never duplicate a fetch).
+    return () => {
+      observer.disconnect();
+      if (observerRef.current === observer) observerRef.current = null;
+    };
   }, [graphSettled]);
 
   /**
