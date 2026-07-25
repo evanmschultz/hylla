@@ -1,6 +1,10 @@
 import type { GraphNode, GraphView, GraphViewEdge } from "@/lib/hylla";
 import { describe, expect, it, vi } from "vitest";
-import { applySelectionFocus, updateProjection } from "./GraphCanvas";
+import {
+  applySelectionFocus,
+  mintDevRendererGeneration,
+  updateProjection,
+} from "./GraphCanvas";
 import { type CosmosInput, toCosmos, visiblePointIndex } from "./toCosmos";
 import { toGraphology } from "./toGraphology";
 
@@ -235,6 +239,35 @@ describe("toCosmos selection neighborhood styling", () => {
 });
 
 describe("GraphCanvas imperative projection seam", () => {
+  it("keeps renderer generations unique across simulated HMR module lifetimes", () => {
+    const persistedHotData: Record<string, unknown> = {};
+
+    // Each call represents a fresh module evaluation receiving Vite's same
+    // persisted `import.meta.hot.data` object.
+    const firstModuleGeneration = mintDevRendererGeneration(persistedHotData);
+    const secondModuleGeneration = mintDevRendererGeneration(persistedHotData);
+    const thirdModuleGeneration = mintDevRendererGeneration(persistedHotData);
+
+    expect([
+      firstModuleGeneration,
+      secondModuleGeneration,
+      thirdModuleGeneration,
+    ]).toEqual([1, 2, 3]);
+    expect(
+      new Set([
+        firstModuleGeneration,
+        secondModuleGeneration,
+        thirdModuleGeneration,
+      ]).size,
+    ).toBe(3);
+  });
+
+  it("uses a monotonic module fallback without HMR data", () => {
+    const first = mintDevRendererGeneration();
+    const second = mintDevRendererGeneration();
+    expect(second).toBe(first + 1);
+  });
+
   it("updates only style/link setters and never uploads positions", () => {
     const input = toCosmos(toGraphology(sampleView()), new Set(), "c1");
     const cosmos = {

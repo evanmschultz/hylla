@@ -1,7 +1,6 @@
-import { describe, expect, it } from "vitest";
-
-import { toGraphology } from "./toGraphology";
 import type { GraphNode, GraphView, GraphViewEdge } from "@/lib/hylla";
+import { describe, expect, it } from "vitest";
+import { toGraphology } from "./toGraphology";
 import { collectDescendants } from "./useFold";
 
 /**
@@ -16,10 +15,20 @@ import { collectDescendants } from "./useFold";
  */
 
 function node(id: string, hasChildren = false): GraphNode {
-  return { id, name: id, kind: "code.function_item", has_children: hasChildren, enriched: false };
+  return {
+    id,
+    name: id,
+    kind: "code.function_item",
+    has_children: hasChildren,
+    enriched: false,
+  };
 }
 
-function edge(from: string, to: string, family: GraphViewEdge["edge_family"] = "contains"): GraphViewEdge {
+function edge(
+  from: string,
+  to: string,
+  family: GraphViewEdge["edge_family"] = "contains",
+): GraphViewEdge {
   return {
     from,
     to,
@@ -29,7 +38,14 @@ function edge(from: string, to: string, family: GraphViewEdge["edge_family"] = "
 }
 
 function view(nodes: GraphNode[], edges: GraphViewEdge[]): GraphView {
-  return { nodes, edges, node_total: nodes.length, edge_total: edges.length, truncated: false, communities: [] };
+  return {
+    nodes,
+    edges,
+    node_total: nodes.length,
+    edge_total: edges.length,
+    truncated: false,
+    communities: [],
+  };
 }
 
 describe("collectDescendants (fold subtree walk)", () => {
@@ -47,27 +63,64 @@ describe("collectDescendants (fold subtree walk)", () => {
   });
 
   it("ignores non-contains edges (depends_on does not fold)", () => {
-    const g = toGraphology(view([node("a", true), node("b")], [edge("a", "b", "depends_on")]));
+    const g = toGraphology(
+      view([node("a", true), node("b")], [edge("a", "b", "depends_on")]),
+    );
     expect(collectDescendants(g, new Set(["a"])).size).toBe(0);
   });
 
-  it("composes nested folds — inner subtree stays hidden under the outer root", () => {
-    // a ⊃ b ⊃ c. Folding both a and b: hidden = {b,c} (b hidden by a, c by both).
+  it("composes nested and disjoint roots without hiding their own origins", () => {
+    // a ⊃ b ⊃ c and x ⊃ y. Folding a, b, and x hides the union; b is hidden
+    // by the different root a, while outer/disjoint origins a and x stay visible.
     const g = toGraphology(
-      view([node("a", true), node("b", true), node("c")], [edge("a", "b"), edge("b", "c")]),
+      view(
+        [
+          node("a", true),
+          node("b", true),
+          node("c"),
+          node("x", true),
+          node("y"),
+        ],
+        [edge("a", "b"), edge("b", "c"), edge("x", "y")],
+      ),
     );
-    expect([...collectDescendants(g, new Set(["a", "b"]))].sort()).toEqual(["b", "c"]);
+    const hidden = collectDescendants(g, new Set(["a", "b", "x"]));
+    expect([...hidden].sort()).toEqual(["b", "c", "y"]);
+    expect(hidden.has("a")).toBe(false);
+    expect(hidden.has("b")).toBe(true);
+    expect(hidden.has("x")).toBe(false);
   });
 
   it("expand = empty root set ⇒ nothing hidden (restore)", () => {
-    const g = toGraphology(view([node("a", true), node("b")], [edge("a", "b")]));
+    const g = toGraphology(
+      view([node("a", true), node("b")], [edge("a", "b")]),
+    );
     expect(collectDescendants(g, new Set()).size).toBe(0);
   });
 
-  it("terminates on a contains cycle (visited guard)", () => {
-    // a → b → a (malformed contains cycle): must not spin; b hidden, a is root.
-    const g = toGraphology(view([node("a", true), node("b", true)], [edge("a", "b"), edge("b", "a")]));
+  it("a single-root contains cycle terminates without hiding its origin", () => {
+    // a → b → a (malformed contains cycle): b hides, but folded root a stays.
+    const g = toGraphology(
+      view(
+        [node("a", true), node("b", true)],
+        [edge("a", "b"), edge("b", "a")],
+      ),
+    );
     const hidden = collectDescendants(g, new Set(["a"]));
-    expect(hidden.has("b")).toBe(true);
+    expect([...hidden]).toEqual(["b"]);
+    expect(hidden.has("a")).toBe(false);
+  });
+
+  it("multiple folded roots on one cycle may hide each other", () => {
+    // Each per-root traversal excludes only its own origin: a hides via b's
+    // traversal and b hides via a's, so the shared union contains both.
+    const g = toGraphology(
+      view(
+        [node("a", true), node("b", true)],
+        [edge("a", "b"), edge("b", "a")],
+      ),
+    );
+    const hidden = collectDescendants(g, new Set(["a", "b"]));
+    expect([...hidden].sort()).toEqual(["a", "b"]);
   });
 });

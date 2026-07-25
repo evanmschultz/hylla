@@ -28,6 +28,7 @@ const GRAPH_URL = "/graph.html";
  */
 interface CosmosSeam {
   readonly ready: boolean;
+  readonly rendererGeneration: number;
   readonly nodeCount: number;
   readonly hoveredNodeId: string | null;
   readonly focusedNodeId: string | null;
@@ -72,6 +73,7 @@ async function livePointInvariant(
   page: Page,
   id: string,
 ): Promise<{
+  rendererGeneration: number | null;
   nodeCount: number;
   index: number | null;
   position: { x: number; y: number } | null;
@@ -79,6 +81,7 @@ async function livePointInvariant(
   return page.evaluate((nodeId) => {
     const seam = (window as unknown as CosmosWindow).__hyllaCosmos;
     return {
+      rendererGeneration: seam?.rendererGeneration ?? null,
       nodeCount: seam?.nodeCount ?? -1,
       index: seam?.getPointIndex(nodeId) ?? null,
       position: seam?.getPointPosition(nodeId) ?? null,
@@ -498,6 +501,115 @@ test.describe("graph canvas render + nav (live devserver)", () => {
     await page.mouse.dblclick(foldable.sx, foldable.sy);
     await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(0);
     await expect.poll(async () => hudCount(page, "graph-hidden-count")).toBe(0);
+    await expect(
+      page.locator('[role="alert"], [data-tone="error"]'),
+    ).toHaveCount(0);
+    expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
+    expect(pageErrors, pageErrors.join("\n")).toHaveLength(0);
+  });
+
+  test("keyboard fold control collapses and expands the selected subtree", async ({
+    page,
+  }, testInfo) => {
+    // This is a semantic interaction lock, not a camera/fold performance
+    // measurement. The real 65,275-node cold load remains explicit telemetry.
+    test.setTimeout(90_000);
+
+    const consoleErrors: string[] = [];
+    const pageErrors: string[] = [];
+    page.on("console", (message) => {
+      if (message.type() === "error") consoleErrors.push(message.text());
+    });
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+
+    await page.goto(GRAPH_URL);
+    await expect(page.getByTestId("graph-hud")).toBeVisible({
+      timeout: 30_000,
+    });
+    await awaitCosmosReady(page);
+
+    const foldable = await pickSeamNode(page, "foldable");
+    expect(
+      foldable,
+      "the live corpus must expose a Cosmos-picked foldable node",
+    ).not.toBeNull();
+    if (!foldable) return;
+
+    const invariantBefore = await livePointInvariant(page, foldable.id);
+    expect(invariantBefore.rendererGeneration).not.toBeNull();
+    expect(invariantBefore.rendererGeneration).toBeGreaterThan(0);
+    expect(invariantBefore.index).not.toBeNull();
+    expect(invariantBefore.position).not.toBeNull();
+    expect(await hudCount(page, "graph-folded-count")).toBe(0);
+    expect(await hudCount(page, "graph-hidden-count")).toBe(0);
+
+    // Cosmos picking is setup only. All fold/expand input below is keyboard
+    // activation of the viewport-visible native button.
+    await page.mouse.click(foldable.sx, foldable.sy);
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      `selected: ${foldable.id}`,
+      { timeout: 8_000 },
+    );
+    await expect(page.getByTestId("node-detail-panel")).toBeVisible({
+      timeout: 8_000,
+    });
+
+    const canvasAction = page.getByTestId("graph-fold-selected");
+    const panelAction = page.getByTestId("node-detail-fold-selected");
+    const mobile = testInfo.project.name === "mobile-375x667";
+    const visibleAction = mobile ? panelAction : canvasAction;
+    const hiddenAction = mobile ? canvasAction : panelAction;
+    await expect(visibleAction).toBeVisible();
+    await expect(hiddenAction).toBeHidden();
+
+    const collapseByRole = page.getByRole("button", {
+      name: "Collapse selected subtree",
+    });
+    await expect(collapseByRole).toHaveCount(1);
+    await expect(collapseByRole).toBeEnabled();
+    await expect(collapseByRole).toHaveAttribute("aria-pressed", "false");
+    await collapseByRole.focus();
+    await expect(visibleAction).toBeFocused();
+
+    await page.keyboard.press("Enter");
+    await expect(visibleAction).toHaveAttribute("aria-pressed", "true");
+    await expect(visibleAction).toHaveAccessibleName(
+      "Expand selected subtree",
+    );
+    await expect(visibleAction).toBeFocused();
+    await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(1);
+    expect(await hudCount(page, "graph-hidden-count")).toBeGreaterThan(0);
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      `selected: ${foldable.id}`,
+    );
+    expect(await livePointInvariant(page, foldable.id)).toEqual(
+      invariantBefore,
+    );
+    const foldedRootStyle = await page.evaluate(
+      (id) =>
+        (window as unknown as CosmosWindow).__hyllaCosmos?.readSelectionStyle(
+          id,
+        ) ?? null,
+      foldable.id,
+    );
+    expect(foldedRootStyle?.selected.id).toBe(foldable.id);
+    expect(foldedRootStyle?.selected.color[3]).toBe(1);
+
+    await page.keyboard.press("Space");
+    await expect(visibleAction).toHaveAttribute("aria-pressed", "false");
+    await expect(visibleAction).toHaveAccessibleName(
+      "Collapse selected subtree",
+    );
+    await expect(visibleAction).toBeFocused();
+    await expect.poll(async () => hudCount(page, "graph-folded-count")).toBe(0);
+    await expect.poll(async () => hudCount(page, "graph-hidden-count")).toBe(0);
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      `selected: ${foldable.id}`,
+    );
+    expect(await livePointInvariant(page, foldable.id)).toEqual(
+      invariantBefore,
+    );
+
     await expect(
       page.locator('[role="alert"], [data-tone="error"]'),
     ).toHaveCount(0);
