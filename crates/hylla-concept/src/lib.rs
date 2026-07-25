@@ -1,26 +1,32 @@
-//! Cross-domain concept groups: global-per-slug concept nodes, candidate
-//! gating, and provenance-carrying analogy/expresses edge minting (SPEC
-//! §1.1.18, §1.1.21, §4.10, §7).
+//! Cross-domain concept groups: exact graph-native concept-sense identities,
+//! candidate gating, and provenance-carrying analogy/expresses edge minting
+//! (SPEC §1.1.18, §1.1.21, §4.10, §7; DL-116).
 //!
 //! This crate is pure domain logic — no storage IO, no LLM calls. The
 //! embeddings-prefilter + LLM-pairwise-verdict pipeline (SPEC §4.3.2) is a
 //! separate unit (a future `analogy` module); this module provides the
 //! primitives that pipeline and the storage-backed submission handlers build
-//! on: the concept slug (`= concept_id`), candidate gating (rejecting
-//! label-only "summaries"), and the one-physical-node-per-slug upsert
-//! decision + edge-minting-with-provenance building blocks.
+//! on: exact corpus-node sense identities, immutable human/path slugs,
+//! candidate gating (rejecting label-only "summaries"), and compatibility
+//! upsert + edge-minting-with-provenance building blocks.
 
 pub mod candidate;
 pub mod mint;
 pub mod refine;
+pub mod sense;
 pub mod slug;
 
 pub use candidate::{CandidateError, ConceptCandidate};
 pub use mint::{
-    HUMAN_CURATED_PROVENANCE, MintDecision, MintedEdges, REFINE_VERSION, alias_of_edge,
-    concept_alias_node, mint_or_resolve, resolve_through_alias, upsert,
+    HUMAN_CURATED_PROVENANCE, MintedEdges, REFINE_VERSION, concept_sense_alias_node,
+    mint_or_resolve, resolve_sense_through_alias, sense_alias_of_edge,
 };
 pub use refine::{RefineContext, RefineError, RefineIntent, RefineOp};
+pub use sense::{
+    AmbiguousConceptSenses, ConceptSenseCandidate, ConceptSenseId, ConceptSenseIdError,
+    ConceptSenseMatchError, ConceptSenseMatches, ConceptSenseRef, ConceptSenseRefError,
+    SenseMintKey, SenseSelection,
+};
 pub use slug::ConceptSlug;
 
 /// Storage-backed submission handlers: the `Storage`-port-consuming half of
@@ -108,17 +114,15 @@ use smol_str::SmolStr;
 
 /// A corpus-scoped concept node.
 ///
-/// Concepts are the ONE-global-physical-node-per-slug half of the
-/// cross-domain concept-group killer feature (SPEC §1.1.18/§4.10): `slug` is
-/// the exclusive cross-artifact join key, and `summary` is a REQUIRED,
-/// grounded description — never just the concept's display label, since a
-/// label-only "summary" is the degenerate baseline the analogy design
-/// explicitly forbids (SPEC-delta CHANGE, `docs/RUST_REWRITE_EVALUATION.md`).
+/// The exact corpus `NodeId` carried by the graph node is authoritative sense
+/// identity (DL-116). This compatibility domain projection intentionally keeps
+/// only the immutable human/path `slug`; storage-backed CS1 code pairs it with
+/// [`ConceptSenseId`] rather than reconstructing identity from the slug.
+/// `summary` remains REQUIRED and grounded — never just the display label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Concept {
-    /// The stable, corpus-unique identity — doubles as `concept_id`
-    /// (SPEC §1.1.18: "slug on a concept.Concept ... immutable post-first-
-    /// creation ... cross-artifact joins use slug exclusively").
+    /// The immutable human/path label. Equal slug text does not prove equal
+    /// meaning and multiple exact senses may share it.
     pub slug: ConceptSlug,
     /// The grounded, containment-summarized description this concept's
     /// embedding and analogy judgment are computed over. Required: a
@@ -138,8 +142,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn concept_slug_is_the_concept_id() {
-        // SPEC §1.1.18/§7: slug = concept_id, the exclusive join key.
+    fn concept_slug_is_the_immutable_human_key() {
         let c = Concept {
             slug: ConceptSlug::derive("Binary Search"),
             summary: SmolStr::from("A search algorithm over sorted collections."),
