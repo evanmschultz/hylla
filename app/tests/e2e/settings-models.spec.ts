@@ -1,0 +1,879 @@
+import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { createConnection, createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+/**
+ * Em4f: per-algo model settings acceptance against the real hylla-fe-api
+ * devserver and a worker-owned, run-scoped on-disk settings.db. The suite
+ * builds and spawns the exact devserver binary on an ephemeral port, waits for
+ * the live route, and tears down that exact child before removing its temp dir.
+ *
+ * This suite never installs a CORS response shim. Browser fetches cross origin
+ * from Vite to hylla-fe-api and therefore depend on the devserver's native CORS
+ * middleware. The Tauri-shaped bridge only maps invoke arguments to the live
+ * `/model_settings` wire contract. It holds no rows and rewrites no responses.
+ *
+ * Every algorithm id is unique and canonical. Each Playwright worker owns its
+ * port/process/database, so fully-parallel viewport projects cannot collide.
+ */
+
+const SETTINGS_URL = "/settings.html?tab=models";
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const execFileAsync = promisify(execFile);
+const LOG_LIMIT = 64 * 1024;
+
+/** Waits without blocking the Playwright worker event loop. */
+function delay(ms: number): Promise<void> {
+  return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
+}
+
+/** Reserves a currently free loopback port, then releases it for the child. */
+async function freshPort(): Promise<number> {
+  return new Promise((resolvePort, reject) => {
+    const server = createServer();
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        server.close();
+        reject(new Error("ephemeral TCP listener returned no numeric address"));
+        return;
+      }
+      server.close((error) => {
+        if (error) reject(error);
+        else resolvePort(address.port);
+      });
+    });
+  });
+}
+
+/** True only when a TCP listener accepts a connection on the exact child port. */
+async function portIsOpen(port: number): Promise<boolean> {
+  return new Promise((resolveOpen) => {
+    const socket = createConnection({ host: "127.0.0.1", port });
+    const done = (open: boolean) => {
+      socket.destroy();
+      resolveOpen(open);
+    };
+    socket.setTimeout(250);
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+    socket.once("timeout", () => done(false));
+  });
+}
+
+/** Waits for the exact spawned process to exit, never matching by process name. */
+async function waitForExit(
+  child: ChildProcess,
+  timeoutMs: number,
+): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return { code: child.exitCode, signal: child.signalCode };
+  }
+  return new Promise((resolveExit, reject) => {
+    const timer = setTimeout(() => {
+      child.off("exit", onExit);
+      reject(new Error(`child ${child.pid ?? "<unknown>"} did not exit within ${timeoutMs}ms`));
+    }, timeoutMs);
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      clearTimeout(timer);
+      resolveExit({ code, signal });
+    };
+    child.once("exit", onExit);
+  });
+}
+
+/** Builds the current source and resolves Cargo's actual target directory. */
+async function buildDevserver(): Promise<{ executable: string; log: string }> {
+  const cargo = process.env.CARGO ?? "cargo";
+  let buildLog = "";
+  try {
+    const built = await execFileAsync(
+      cargo,
+      ["build", "-p", "hylla-fe-api", "--features", "devserver", "--bin", "devserver"],
+      {
+        cwd: REPO_ROOT,
+        env: process.env,
+        encoding: "utf8",
+        maxBuffer: 10 * 1024 * 1024,
+      },
+    );
+    buildLog += `${built.stdout}${built.stderr}`;
+    const metadata = await execFileAsync(
+      cargo,
+      ["metadata", "--format-version", "1", "--no-deps"],
+      {
+        cwd: REPO_ROOT,
+        env: process.env,
+        encoding: "utf8",
+        maxBuffer: 10 * 1024 * 1024,
+      },
+    );
+    const targetDir = (JSON.parse(metadata.stdout) as { target_directory: string })
+      .target_directory;
+    const executable = join(
+      targetDir,
+      "debug",
+      process.platform === "win32" ? "devserver.exe" : "devserver",
+    );
+    const metadataOnDisk = await stat(executable);
+    if (!metadataOnDisk.isFile()) {
+      throw new Error(`Cargo output is not a regular file: ${executable}`);
+    }
+    return { executable, log: buildLog };
+  } catch (error) {
+    const detail = error as { stdout?: string; stderr?: string };
+    throw new Error(
+      `failed to build real hylla-fe-api devserver\n${buildLog}${detail.stdout ?? ""}${detail.stderr ?? ""}`,
+      { cause: error },
+    );
+  }
+}
+
+/** One worker's exact real-backend process + durable settings database. */
+class RealBackend {
+  readonly origin: string;
+  readonly settingsDb: string;
+  private child: ChildProcess | null = null;
+  private log = "";
+
+  private constructor(
+    private readonly executable: string,
+    readonly runDir: string,
+    readonly port: number,
+    buildLog: string,
+  ) {
+    this.origin = `http://127.0.0.1:${port}`;
+    this.settingsDb = join(runDir, "settings.db");
+    this.appendLog(`[cargo build]\n${buildLog}`);
+  }
+
+  static async create(): Promise<RealBackend> {
+    const built = await buildDevserver();
+    const port = await freshPort();
+    const runDir = await mkdtemp(join(tmpdir(), "hylla-em4f-"));
+    const backend = new RealBackend(built.executable, runDir, port, built.log);
+    try {
+      await backend.start();
+      return backend;
+    } catch (startError) {
+      try {
+        // `stop` targets the exact assigned child and proves the port absent;
+        // only that proof authorizes removal of this exact run directory.
+        await backend.stop({ allowAlreadyExited: true });
+      } catch (stopError) {
+        throw new AggregateError(
+          [startError, stopError],
+          `backend startup failed and exact-child cleanup also failed; preserved ${runDir}`,
+        );
+      }
+      try {
+        await rm(runDir, { recursive: true });
+      } catch (removeError) {
+        throw new AggregateError(
+          [startError, removeError],
+          `backend startup failed and run-directory cleanup also failed: ${runDir}`,
+        );
+      }
+      throw startError;
+    }
+  }
+
+  /** Bounded log tail included in every lifecycle failure. */
+  private appendLog(chunk: string): void {
+    this.log += chunk;
+    if (this.log.length > LOG_LIMIT) {
+      this.log = `[earlier output truncated]\n${this.log.slice(-LOG_LIMIT)}`;
+    }
+  }
+
+  private evidence(message: string): Error {
+    return new Error(`${message}\nbackend=${this.origin}\nsettings_db=${this.settingsDb}\n${this.log}`);
+  }
+
+  /** Starts the exact built binary against this worker's same settings.db. */
+  async start(): Promise<void> {
+    if (this.child) throw this.evidence("backend child is already assigned");
+    this.appendLog(`\n[start ${this.executable}]\n`);
+    const child = spawn(this.executable, ["--settings-db", this.settingsDb], {
+      cwd: REPO_ROOT,
+      env: {
+        ...process.env,
+        HYLLA_FE_API_ADDR: `127.0.0.1:${this.port}`,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    this.child = child;
+    child.stdout?.on("data", (chunk) => this.appendLog(`[stdout] ${String(chunk)}`));
+    child.stderr?.on("data", (chunk) => this.appendLog(`[stderr] ${String(chunk)}`));
+    child.once("error", (error) => this.appendLog(`[spawn error] ${error.stack ?? error.message}\n`));
+
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw this.evidence(
+          `backend exited before readiness (code=${child.exitCode}, signal=${child.signalCode})`,
+        );
+      }
+      let response: Response | undefined;
+      try {
+        response = await fetch(`${this.origin}/model_settings`, {
+          signal: AbortSignal.timeout(500),
+        });
+      } catch {
+        // Not ready yet; child-exit state is checked at the top of every poll.
+      }
+      if (response?.ok) {
+        const dbMetadata = await stat(this.settingsDb);
+        if (!dbMetadata.isFile()) {
+          throw this.evidence(`settings DB is not a regular file: ${this.settingsDb}`);
+        }
+        return;
+      }
+      await delay(50);
+    }
+    throw this.evidence("backend readiness timed out after 30000ms");
+  }
+
+  /**
+   * Terminates this exact child, escalates a stuck child, and proves no listener
+   * remains. Any escalation/unexpected prior exit is reported after cleanup.
+   *
+   * @param opts startup-failure cleanup may accept an already-exited child only
+   * after the exact port is proven absent; ordinary teardown stays fail-loud.
+   */
+  async stop(opts?: { allowAlreadyExited?: boolean }): Promise<void> {
+    const child = this.child;
+    if (!child) {
+      if (await portIsOpen(this.port)) {
+        throw this.evidence("backend child is absent but its port still accepts connections");
+      }
+      return;
+    }
+    this.child = null;
+    if (child.exitCode !== null || child.signalCode !== null) {
+      if (await portIsOpen(this.port)) {
+        throw this.evidence("backend exited unexpectedly but its port remains open");
+      }
+      if (opts?.allowAlreadyExited) return;
+      throw this.evidence(
+        `backend exited before teardown (code=${child.exitCode}, signal=${child.signalCode})`,
+      );
+    }
+
+    let forced = false;
+    if (!child.kill("SIGTERM")) {
+      throw this.evidence(`failed to signal exact backend child pid=${child.pid ?? "<unknown>"}`);
+    }
+    try {
+      await waitForExit(child, 5_000);
+    } catch {
+      forced = true;
+      child.kill("SIGKILL");
+      await waitForExit(child, 5_000);
+    }
+    for (let attempt = 0; attempt < 20 && (await portIsOpen(this.port)); attempt += 1) {
+      await delay(50);
+    }
+    if (await portIsOpen(this.port)) {
+      throw this.evidence(`backend port ${this.port} still accepts connections after child exit`);
+    }
+    if (forced) {
+      throw this.evidence(`backend child pid=${child.pid ?? "<unknown>"} required SIGKILL`);
+    }
+  }
+
+  /** Reopens the same durable database on the same origin. */
+  async restart(): Promise<void> {
+    await this.stop();
+    await this.start();
+  }
+
+  /** Fail-loud exact-child teardown plus exact run-directory cleanup. */
+  async dispose(): Promise<void> {
+    // Preserve the DB/log evidence if exact-child teardown or port-absence
+    // verification fails; only a proven-stopped backend permits removal.
+    await this.stop();
+    await rm(this.runDir, { recursive: true });
+  }
+}
+
+let backend: RealBackend;
+
+interface ModelSetting {
+  model: string;
+  reasoning_effort?: string;
+  max_input_tokens?: number;
+  embedding_dim?: number;
+  tokenizer?: string;
+  fallback_policy?: string;
+  margin?: number;
+}
+
+interface ModelSettingWire {
+  algo_id: string;
+  setting: ModelSetting;
+  updated_at: number;
+}
+
+/** Installs the minimum Tauri shell and proxies only model-setting IPC live. */
+async function installTauriBridge(page: Page): Promise<void> {
+  await page.addInitScript((backend: string) => {
+    const w = window as unknown as {
+      __TAURI_INTERNALS__?: Record<string, unknown>;
+      __TAURI_EVENT_PLUGIN_INTERNALS__?: Record<string, unknown>;
+    };
+    w.__TAURI_INTERNALS__ = w.__TAURI_INTERNALS__ ?? {};
+    w.__TAURI_EVENT_PLUGIN_INTERNALS__ =
+      w.__TAURI_EVENT_PLUGIN_INTERNALS__ ?? {};
+    w.__TAURI_INTERNALS__.metadata = {
+      currentWindow: { label: "settings" },
+      currentWebview: { windowLabel: "settings", label: "settings" },
+    };
+
+    const checked = async (url: string, init?: RequestInit) => {
+      const response = await fetch(url, init);
+      if (!response.ok) {
+        // Tauri IPC command Err values cross as strings, so preserve the live
+        // backend detail exactly rather than wrapping it in an Error object
+        // whose generic transport message would hide the conflict reason.
+        return Promise.reject(`${response.status} ${await response.text()}`);
+      }
+      return response;
+    };
+    const callbacks = new Map<number, (data: unknown) => unknown>();
+
+    w.__TAURI_INTERNALS__.invoke = async (
+      cmd: string,
+      payload?: Record<string, unknown>,
+    ) => {
+      switch (cmd) {
+        case "hylla_model_settings_list":
+          return (await checked(`${backend}/model_settings`)).json();
+        case "hylla_model_settings_upsert": {
+          const createOnly =
+            payload?.createOnly === true ? "?create_only=true" : "";
+          await checked(`${backend}/model_settings${createOnly}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(payload?.setting),
+          });
+          return null;
+        }
+        case "hylla_model_settings_delete": {
+          const algoId = encodeURIComponent(String(payload?.algoId));
+          const response = await fetch(
+            `${backend}/model_settings?algo_id=${algoId}`,
+            { method: "DELETE" },
+          );
+          if (response.status === 404) return false;
+          if (!response.ok) {
+            throw new Error(`${response.status} ${await response.text()}`);
+          }
+          return true;
+        }
+        case "secrets_get_all":
+          return Array.isArray(payload?.accounts)
+            ? payload.accounts.map(() => null)
+            : [];
+        case "secrets_get":
+          return null;
+        case "plugin:store|entries":
+        case "plugin:store|keys":
+        case "plugin:store|values":
+          return [];
+        case "plugin:store|get":
+          return [null, false];
+        case "plugin:store|length":
+          return 0;
+        case "plugin:store|has":
+          return false;
+        default:
+          return null;
+      }
+    };
+    w.__TAURI_INTERNALS__.transformCallback = (
+      cb?: (data: unknown) => unknown,
+      once = false,
+    ) => {
+      const id = Math.floor(Math.random() * 2 ** 31);
+      callbacks.set(id, (data: unknown) => {
+        if (once) callbacks.delete(id);
+        return cb?.(data);
+      });
+      return id;
+    };
+    w.__TAURI_INTERNALS__.unregisterCallback = (id: number) =>
+      callbacks.delete(id);
+    w.__TAURI_INTERNALS__.runCallback = (id: number, data: unknown) =>
+      callbacks.get(id)?.(data);
+    w.__TAURI_INTERNALS__.callbacks = callbacks;
+    w.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener = () => {};
+  }, backend.origin);
+}
+
+/** Collects both console errors and uncaught page errors. */
+function collectPageErrors(page: Page): string[] {
+  const errors: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") {
+      const source = message.location().url || "<console>";
+      errors.push(`${source}: ${message.text()}`);
+    }
+  });
+  page.on("pageerror", (error) => errors.push(error.message));
+  return errors;
+}
+
+/** Only the named model-settings request/status is expected; all else is loud. */
+function unexpectedErrors(
+  errors: string[],
+  expected: RegExp,
+): string[] {
+  return errors.filter(
+    (message) =>
+      !(message.includes("/model_settings") && expected.test(message)),
+  );
+}
+
+/** Canonical, collision-resistant algorithm id for one project and test. */
+function freshAlgoId(info: TestInfo, suffix = ""): string {
+  const project = info.project.name.toLowerCase().replace(/[^a-z0-9]+/g, "_");
+  const random = Math.floor(Math.random() * 1_000_000);
+  const tail = suffix ? `_${suffix}` : "";
+  return `e2e_${project}_${Date.now()}_${random}${tail}`;
+}
+
+/** Opens the real Models settings surface after the Tauri bridge is installed. */
+async function openModels(page: Page): Promise<void> {
+  await page.goto(SETTINGS_URL);
+  await expect(page.getByTestId("algo-models-panel")).toBeVisible({
+    timeout: 30_000,
+  });
+  await expect(page.getByTestId("algo-list")).not.toContainText("Loading", {
+    timeout: 10_000,
+  });
+}
+
+/** Reads one row directly from hylla-fe-api, outside the UI client. */
+async function backendRow(
+  page: Page,
+  algoId: string,
+): Promise<ModelSettingWire | undefined> {
+  const response = await page.request.get(`${backend.origin}/model_settings`);
+  expect(response.ok(), await response.text()).toBe(true);
+  const rows = (await response.json()) as ModelSettingWire[];
+  return rows.find((row) => row.algo_id === algoId);
+}
+
+/** Writes a seed through the real backend. */
+async function backendUpsert(
+  page: Page,
+  algoId: string,
+  setting: ModelSetting,
+): Promise<void> {
+  const response = await page.request.post(`${backend.origin}/model_settings`, {
+    data: { algo_id: algoId, setting, updated_at: 0 },
+  });
+  expect(response.status(), await response.text()).toBe(204);
+}
+
+/** Deletes one row directly; absent is also a clean teardown result. */
+async function backendDelete(page: Page, algoId: string): Promise<void> {
+  const response = await page.request.delete(
+    `${backend.origin}/model_settings?algo_id=${encodeURIComponent(algoId)}`,
+  );
+  expect([204, 404]).toContain(response.status());
+  expect(await backendRow(page, algoId), `teardown row ${algoId} must be absent`).toBeUndefined();
+}
+
+/** Selects one Radix token by its labelled trigger. */
+async function selectToken(
+  page: Page,
+  label: "Reasoning effort" | "Fallback policy",
+  token: string,
+): Promise<void> {
+  await page.getByLabel(label).click();
+  await page.getByRole("option", { name: token, exact: true }).click();
+}
+
+/** Fills every editable field with one complete setting. */
+async function fillSetting(
+  page: Page,
+  algoId: string,
+  setting: Required<ModelSetting>,
+  includeAlgoId: boolean,
+): Promise<void> {
+  if (includeAlgoId) await page.getByLabel("Algo id").fill(algoId);
+  await page.getByLabel("Model", { exact: true }).fill(setting.model);
+  await selectToken(page, "Reasoning effort", setting.reasoning_effort);
+  await selectToken(page, "Fallback policy", setting.fallback_policy);
+  await page
+    .getByLabel("Max input tokens")
+    .fill(String(setting.max_input_tokens));
+  await page.getByLabel("Margin").fill(String(setting.margin));
+  await page.getByLabel("Tokenizer").fill(setting.tokenizer);
+  await page
+    .getByLabel("Embedding dim")
+    .fill(String(setting.embedding_dim));
+}
+
+/** Rows that survived an interrupted assertion, cleaned after the test. */
+const liveRows = new Set<string>();
+
+test.describe("model settings (real hylla-fe-api, isolated settings.db)", () => {
+  test.beforeAll(async () => {
+    // A clean Rust target can legitimately compile for several minutes; this
+    // budget covers build + readiness and cannot weaken individual test limits.
+    test.setTimeout(600_000);
+    backend = await RealBackend.create();
+  });
+
+  test.beforeEach(async ({ page }) => {
+    await installTauriBridge(page);
+  });
+
+  test.afterEach(async ({ page }) => {
+    for (const algoId of liveRows) {
+      await backendDelete(page, algoId);
+    }
+    liveRows.clear();
+  });
+
+  test.afterAll(async () => {
+    test.setTimeout(30_000);
+    if (backend) await backend.dispose();
+  });
+
+  test("create exact fields, reload, edit, delete, and post-delete reload", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectPageErrors(page);
+    const algoId = freshAlgoId(testInfo);
+    liveRows.add(algoId);
+    const first: Required<ModelSetting> = {
+      model: "openai/gpt-5-mini",
+      reasoning_effort: "high",
+      max_input_tokens: 8192,
+      embedding_dim: 1536,
+      tokenizer: "cl100k_base",
+      fallback_policy: "split",
+      margin: 256,
+    };
+    const revised: Required<ModelSetting> = {
+      model: "openai/gpt-5.6",
+      reasoning_effort: "medium",
+      max_input_tokens: 16384,
+      embedding_dim: 3072,
+      tokenizer: "o200k_base",
+      fallback_policy: "reject",
+      margin: 512,
+    };
+
+    await openModels(page);
+    await page.getByTestId("algo-new").click();
+    await fillSetting(page, algoId, first, true);
+    await page.getByTestId("algo-save").click();
+
+    await expect(page.getByTestId(`algo-row-${algoId}`)).toBeVisible({
+      timeout: 10_000,
+    });
+    expect((await backendRow(page, algoId))?.setting).toEqual(first);
+
+    // Persistence evidence requires a real process boundary: reopen the SAME
+    // run-scoped settings.db before claiming the row survives a reload.
+    await backend.restart();
+    await page.reload();
+    await expect(page.getByTestId("algo-models-panel")).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(page.getByTestId(`algo-row-${algoId}`)).toBeVisible({
+      timeout: 10_000,
+    });
+
+    await page.getByTestId(`algo-edit-${algoId}`).click();
+    await expect(page.getByLabel("Algo id")).toBeDisabled();
+    await expect(page.getByLabel("Model", { exact: true })).toHaveValue(
+      first.model,
+    );
+    await fillSetting(page, algoId, revised, false);
+    await page.getByTestId("algo-save").click();
+    await expect(page.getByTestId("algo-form")).toHaveCount(0);
+    expect((await backendRow(page, algoId))?.setting).toEqual(revised);
+
+    await page.getByTestId(`algo-delete-${algoId}`).click();
+    await expect(page.getByTestId(`algo-row-${algoId}`)).toHaveCount(0, {
+      timeout: 10_000,
+    });
+    expect(await backendRow(page, algoId)).toBeUndefined();
+    liveRows.delete(algoId);
+
+    await page.reload();
+    await expect(page.getByTestId("algo-models-panel")).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(page.getByTestId(`algo-row-${algoId}`)).toHaveCount(0);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("new-key collision fails loud without clobbering", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectPageErrors(page);
+    const algoId = freshAlgoId(testInfo);
+    liveRows.add(algoId);
+    const original: ModelSetting = {
+      model: "openai/original",
+      reasoning_effort: "low",
+      max_input_tokens: 4096,
+      fallback_policy: "resummarize",
+      margin: 32,
+    };
+    await openModels(page);
+    await expect(page.getByTestId(`algo-row-${algoId}`)).toHaveCount(0);
+    // Decisive stale-list race: the panel has already loaded absence, then an
+    // out-of-process writer wins the key before this new draft submits.
+    await backendUpsert(page, algoId, original);
+    const originalWire = await backendRow(page, algoId);
+    const originalBytes = JSON.stringify(originalWire);
+
+    let posts = 0;
+    let createOnly: string | null = null;
+    page.on("request", (request) => {
+      if (
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === "/model_settings"
+      ) {
+        posts += 1;
+        createOnly = new URL(request.url()).searchParams.get("create_only");
+      }
+    });
+
+    await page.getByTestId("algo-new").click();
+    await page.getByLabel("Algo id").fill(algoId);
+    await page.getByLabel("Model", { exact: true }).fill("openai/clobber");
+    await page.getByTestId("algo-save").click();
+
+    const alert = page.getByTestId("algo-error");
+    await expect(alert).toBeVisible();
+    await expect(alert).toHaveAttribute("role", "alert");
+    await expect(alert).toHaveAttribute("data-tone", "error");
+    await expect(alert).toContainText(/already exists/i);
+    expect(posts, "stale-list race must make exactly one atomic-create POST").toBe(1);
+    expect(createOnly).toBe("true");
+    expect(JSON.stringify(await backendRow(page, algoId))).toBe(originalBytes);
+    expect(unexpectedErrors(errors, /409|conflict/i), errors.join("\n")).toHaveLength(0);
+  });
+
+  test("backend validation failures are visible and persist zero rows", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectPageErrors(page);
+    await openModels(page);
+    let posts = 0;
+    page.on("request", (request) => {
+      if (
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === "/model_settings"
+      ) {
+        posts += 1;
+      }
+    });
+
+    const cases = [
+      {
+        suffix: "zero_cap",
+        algoId: undefined,
+        alter: async () => page.getByLabel("Max input tokens").fill("0"),
+      },
+      {
+        suffix: "negative_margin",
+        algoId: undefined,
+        alter: async () => page.getByLabel("Margin").fill("-1"),
+      },
+      {
+        suffix: "zero_dim",
+        algoId: undefined,
+        alter: async () => page.getByLabel("Embedding dim").fill("0"),
+      },
+      {
+        suffix: "invalid_id",
+        algoId: "Bad-ID",
+        alter: async () => {},
+      },
+    ];
+
+    for (const invalid of cases) {
+      const algoId = invalid.algoId ?? freshAlgoId(testInfo, invalid.suffix);
+      await page.getByTestId("algo-new").click();
+      await page.getByLabel("Algo id").fill(algoId);
+      await page.getByLabel("Model", { exact: true }).fill("openai/invalid");
+      await invalid.alter();
+      await page.getByTestId("algo-save").click();
+
+      const alert = page.getByTestId("algo-error");
+      await expect(alert).toBeVisible();
+      await expect(alert).toHaveAttribute("role", "alert");
+      await expect(alert).toHaveAttribute("data-tone", "error");
+      expect(await backendRow(page, algoId)).toBeUndefined();
+      await page.getByTestId("algo-cancel").click();
+    }
+
+    expect(posts, "each invalid draft must reach backend validation").toBe(
+      cases.length,
+    );
+    const unexpected = unexpectedErrors(errors, /400|bad request/i);
+    expect(unexpected, unexpected.join("\n")).toHaveLength(0);
+  });
+
+  test("native CORS HTTP client leg round-trips live bytes", async ({
+    page,
+  }, testInfo) => {
+    const errors = collectPageErrors(page);
+    await openModels(page);
+    const algoId = freshAlgoId(testInfo);
+    liveRows.add(algoId);
+    const setting: ModelSetting = {
+      model: "openai/http-leg",
+      reasoning_effort: "xhigh",
+      max_input_tokens: 32768,
+      embedding_dim: 1024,
+      tokenizer: "http_exact",
+      fallback_policy: "resummarize",
+      margin: 128,
+    };
+
+    const result = await page.evaluate(
+      async ({ backendOrigin, id, value }) => {
+        const corsProbe = await fetch(`${backendOrigin}/model_settings`);
+        const clientModule = "/src/lib/hylla/client.ts";
+        const mod = await import(clientModule);
+        const client = mod.createHyllaClient({
+          transport: { kind: "http", baseUrl: backendOrigin },
+        });
+        await client.modelSettingsCreate({
+          algo_id: id,
+          setting: value,
+          updated_at: 0,
+        });
+        const stored = (await client.modelSettingsList()).find(
+          (row: { algo_id: string }) => row.algo_id === id,
+        );
+        await client.modelSettingsDelete(id);
+        const gone = !(await client.modelSettingsList()).some(
+          (row: { algo_id: string }) => row.algo_id === id,
+        );
+        return {
+          corsOk: corsProbe.ok,
+          corsType: corsProbe.type,
+          stored,
+          gone,
+        };
+      },
+      { backendOrigin: backend.origin, id: algoId, value: setting },
+    );
+
+    // A cross-origin browser fetch cannot resolve as a readable `cors`
+    // response unless the live backend's native CORS middleware authorizes it.
+    expect(result.corsOk).toBe(true);
+    expect(result.corsType).toBe("cors");
+    expect(result.stored?.setting).toEqual(setting);
+    expect(result.gone).toBe(true);
+    liveRows.delete(algoId);
+    expect(await backendRow(page, algoId)).toBeUndefined();
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("keyboard, accessibility, and responsive layout remain usable", async ({
+    page,
+  }) => {
+    const errors = collectPageErrors(page);
+    await openModels(page);
+
+    const add = page.getByTestId("algo-new");
+    await add.focus();
+    await expect(add).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("algo-form")).toBeVisible();
+
+    for (const label of [
+      "Algo id",
+      "Model",
+      "Reasoning effort",
+      "Fallback policy",
+      "Max input tokens",
+      "Margin",
+      "Tokenizer",
+      "Embedding dim",
+    ]) {
+      await expect(page.getByLabel(label, { exact: true })).toBeVisible();
+    }
+    await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Save" })).toBeVisible();
+
+    const geometry = await page.getByTestId("algo-form").evaluate((form) => {
+      const rect = form.getBoundingClientRect();
+      return {
+        left: rect.left,
+        right: rect.right,
+        viewport: window.innerWidth,
+        clientWidth: form.clientWidth,
+        scrollWidth: form.scrollWidth,
+      };
+    });
+    expect(geometry.left).toBeGreaterThanOrEqual(0);
+    expect(geometry.right).toBeLessThanOrEqual(geometry.viewport);
+    expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.clientWidth);
+
+    await page.getByLabel("Algo id").focus();
+    const tabOrder = [
+      page.getByLabel("Model", { exact: true }),
+      page.getByLabel("Reasoning effort", { exact: true }),
+      page.getByLabel("Fallback policy", { exact: true }),
+      page.getByLabel("Max input tokens", { exact: true }),
+      page.getByLabel("Margin", { exact: true }),
+      page.getByLabel("Tokenizer", { exact: true }),
+      page.getByLabel("Embedding dim", { exact: true }),
+      page.getByRole("button", { name: "Cancel" }),
+      page.getByRole("button", { name: "Save" }),
+    ];
+    for (const control of tabOrder) {
+      await page.keyboard.press("Tab");
+      await expect(control).toBeFocused();
+    }
+    await page.keyboard.press("Shift+Tab");
+    await expect(page.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("algo-form")).toHaveCount(0);
+    expect(errors, errors.join("\n")).toHaveLength(0);
+  });
+
+  test("backend unavailability renders an alert with no uncaught page error", async ({
+    page,
+  }) => {
+    const errors = collectPageErrors(page);
+    await backend.stop();
+    try {
+      await page.goto(SETTINGS_URL);
+
+      const alert = page.getByTestId("algo-load-error");
+      await expect(alert).toBeVisible({ timeout: 30_000 });
+      await expect(alert).toHaveAttribute("role", "alert");
+      await expect(alert).toHaveAttribute("data-tone", "error");
+      await expect(alert).toContainText(/could not load model settings/i);
+
+      const unexpected = unexpectedErrors(
+        errors,
+        /failed to load resource|err_connection_refused|connectionrefused/i,
+      );
+      expect(unexpected, unexpected.join("\n")).toHaveLength(0);
+    } finally {
+      await backend.start();
+    }
+  });
+});

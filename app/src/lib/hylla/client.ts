@@ -57,9 +57,15 @@ import type {
  * distinct from "no filter" (both-absent = whole-store/corpus there); the Tauri
  * leg keeps the real `Scope` instead, so no fidelity is lost on desktop.
  */
-function scopeToQuery(scope: Scope | null): { artifact_id?: string; branch?: string } {
+function scopeToQuery(scope: Scope | null): {
+  artifact_id?: string;
+  branch?: string;
+} {
   if (scope === null || scope === "Corpus") return {};
-  return { artifact_id: scope.Artifact.artifact_id, branch: scope.Artifact.branch };
+  return {
+    artifact_id: scope.Artifact.artifact_id,
+    branch: scope.Artifact.branch,
+  };
 }
 
 /**
@@ -85,7 +91,10 @@ function parseTrustDecision(raw: unknown): TrustDecision {
 function parseStorableDecision(raw: unknown): StorableTrustDecision {
   const decision = parseTrustDecision(raw);
   if (decision === "unknown") {
-    throw new HyllaClientError("decode", `trust list row carries non-storable "unknown" decision`);
+    throw new HyllaClientError(
+      "decode",
+      `trust list row carries non-storable "unknown" decision`,
+    );
   }
   return decision;
 }
@@ -176,7 +185,11 @@ export interface HyllaClient {
    * path). `decision` is {@link StorableTrustDecision} — the `"unknown"` lookup
    * sentinel is rejected at COMPILE time, never sent to the write route.
    */
-  trustSet(path: string, kind: TrustKind, decision: StorableTrustDecision): Promise<void>;
+  trustSet(
+    path: string,
+    kind: TrustKind,
+    decision: StorableTrustDecision,
+  ): Promise<void>;
   /**
    * Lists trusted/denied paths, normalized to {@link TrustListing}. `limit`
    * bounds the result — honored natively on the Tauri leg; applied as a
@@ -201,7 +214,11 @@ export interface HyllaClient {
    * `template` round-trips byte-exact; there is NO generic fallback on read
    * (HYLLA.md §1) so an unregistered key stays a fail-loud miss, never a default.
    */
-  promptUpsert(nodeType: string, action: string, template: string): Promise<void>;
+  promptUpsert(
+    nodeType: string,
+    action: string,
+    template: string,
+  ): Promise<void>;
   /** Deletes the template for `(node_type, action)` (idempotent from the FE's view). */
   promptDelete(nodeType: string, action: string): Promise<void>;
   /** Every stored per-algo model setting, `algo_id`-keyed + fully drained (§7.7/§5.4). */
@@ -214,6 +231,12 @@ export interface HyllaClient {
    * {@link HyllaClientError}'s message, never swallowed.
    */
   modelSettingsUpsert(setting: ModelSettingWire): Promise<void>;
+  /**
+   * Atomically creates a per-algo model setting. Unlike
+   * {@link modelSettingsUpsert}, an existing `algo_id` fails loud (HTTP 409 /
+   * IPC Err) and preserves the original row byte-for-byte.
+   */
+  modelSettingsCreate(setting: ModelSettingWire): Promise<void>;
   /** Deletes the setting for `algoId` (idempotent from the FE's view). */
   modelSettingsDelete(algoId: string): Promise<void>;
   /**
@@ -263,7 +286,9 @@ class HyllaTransportClient implements HyllaClient {
     const t = this.transport;
     return t.kind === "tauri"
       ? tauriInvoke("hylla_node_detail", { scope, id })
-      : httpRequest(t.baseUrl, "/node", { query: { ...scopeToQuery(scope), id } });
+      : httpRequest(t.baseUrl, "/node", {
+          query: { ...scopeToQuery(scope), id },
+        });
   }
 
   async graphStats(scope: Scope | null): Promise<GraphStats> {
@@ -300,16 +325,26 @@ class HyllaTransportClient implements HyllaClient {
     const t = this.transport;
     if (t.kind === "tauri") {
       // Tauri `hylla_trust_check` returns the BARE decision token (no envelope).
-      return parseTrustDecision(await tauriInvoke<string>("hylla_trust_check", { path }));
+      return parseTrustDecision(
+        await tauriInvoke<string>("hylla_trust_check", { path }),
+      );
     }
     // devserver: `POST /trust_check { path } -> { decision }`; extract + validate.
-    const res = await httpRequest<TrustDecisionEnvelope>(t.baseUrl, "/trust_check", {
-      body: { path },
-    });
+    const res = await httpRequest<TrustDecisionEnvelope>(
+      t.baseUrl,
+      "/trust_check",
+      {
+        body: { path },
+      },
+    );
     return parseTrustDecision(res.decision);
   }
 
-  async trustSet(path: string, kind: TrustKind, decision: StorableTrustDecision): Promise<void> {
+  async trustSet(
+    path: string,
+    kind: TrustKind,
+    decision: StorableTrustDecision,
+  ): Promise<void> {
     const t = this.transport;
     if (t.kind === "tauri") {
       await tauriInvoke("hylla_trust_set", { path, kind, decision });
@@ -379,7 +414,10 @@ class HyllaTransportClient implements HyllaClient {
       return;
     }
     // devserver: `DELETE /harness?prefix=<p>` (204 removed / 404 absent → http err).
-    await httpRequest<null>(t.baseUrl, "/harness", { method: "DELETE", query: { prefix } });
+    await httpRequest<null>(t.baseUrl, "/harness", {
+      method: "DELETE",
+      query: { prefix },
+    });
   }
 
   async promptList(): Promise<PromptTemplate[]> {
@@ -391,7 +429,11 @@ class HyllaTransportClient implements HyllaClient {
       : httpRequest<PromptTemplate[]>(t.baseUrl, "/prompt");
   }
 
-  async promptUpsert(nodeType: string, action: string, template: string): Promise<void> {
+  async promptUpsert(
+    nodeType: string,
+    action: string,
+    template: string,
+  ): Promise<void> {
     const t = this.transport;
     if (t.kind === "tauri") {
       // Tauri `hylla_prompt_upsert` takes the three key/body parts as named args.
@@ -437,6 +479,25 @@ class HyllaTransportClient implements HyllaClient {
     // devserver: `POST /model_settings` with the wire as the body (204 on success;
     // an invalid payload is a fail-loud 400 → typed http error, never swallowed).
     await httpRequest<null>(t.baseUrl, "/model_settings", { body: setting });
+  }
+
+  async modelSettingsCreate(setting: ModelSettingWire): Promise<void> {
+    const t = this.transport;
+    if (t.kind === "tauri") {
+      // camelCase `createOnly` is snake_cased to the Rust command's
+      // `create_only`; true selects SettingsDb::setting_create atomically.
+      await tauriInvoke("hylla_model_settings_upsert", {
+        setting,
+        createOnly: true,
+      });
+      return;
+    }
+    // The HTTP route retains POST/body parity with upsert; only the explicit
+    // query intent changes. Duplicate keys return typed 409 without mutation.
+    await httpRequest<null>(t.baseUrl, "/model_settings", {
+      query: { create_only: "true" },
+      body: setting,
+    });
   }
 
   async modelSettingsDelete(algoId: string): Promise<void> {
@@ -492,9 +553,13 @@ class HyllaTransportClient implements HyllaClient {
  *
  * @param opts optional forced transport (e.g. `{ transport: { kind: "http", baseUrl } }`)
  */
-export function createHyllaClient(opts?: { transport?: Transport }): HyllaClient {
+export function createHyllaClient(opts?: {
+  transport?: Transport;
+}): HyllaClient {
   const transport: Transport =
     opts?.transport ??
-    (isTauriRuntime() ? { kind: "tauri" } : { kind: "http", baseUrl: resolveFeApiUrl() });
+    (isTauriRuntime()
+      ? { kind: "tauri" }
+      : { kind: "http", baseUrl: resolveFeApiUrl() });
   return new HyllaTransportClient(transport);
 }

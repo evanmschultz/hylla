@@ -78,7 +78,8 @@ function toDraft(w: ModelSettingWire): Draft {
 function toWire(d: Draft): ModelSettingWire {
   const setting: AlgoModelSetting = { model: d.model.trim() };
   if (d.reasoning_effort) setting.reasoning_effort = d.reasoning_effort;
-  if (d.max_input_tokens.trim()) setting.max_input_tokens = Number(d.max_input_tokens);
+  if (d.max_input_tokens.trim())
+    setting.max_input_tokens = Number(d.max_input_tokens);
   if (d.embedding_dim.trim()) setting.embedding_dim = Number(d.embedding_dim);
   if (d.tokenizer.trim()) setting.tokenizer = d.tokenizer.trim();
   if (d.fallback_policy) setting.fallback_policy = d.fallback_policy;
@@ -117,7 +118,8 @@ export function AlgoModelsPanel() {
           setLoadError(null);
         }
       } catch (e) {
-        if (!cancelled) setLoadError(e instanceof HyllaClientError ? e.message : String(e));
+        if (!cancelled)
+          setLoadError(e instanceof HyllaClientError ? e.message : String(e));
       }
     })();
     return () => {
@@ -136,11 +138,18 @@ export function AlgoModelsPanel() {
     if (!draft.model.trim()) return setFormError("Model is required.");
     // NEW draft colliding with a stored algo_id would silently clobber — refuse loudly.
     if (isNew && rows?.some((r) => r.algo_id === draft.algo_id.trim())) {
-      return setFormError(`Algo “${draft.algo_id.trim()}” already exists — edit it instead.`);
+      return setFormError(
+        `Algo “${draft.algo_id.trim()}” already exists — edit it instead.`,
+      );
     }
     setBusy(true);
     try {
-      await client.modelSettingsUpsert(toWire(draft));
+      const setting = toWire(draft);
+      if (isNew) {
+        await client.modelSettingsCreate(setting);
+      } else {
+        await client.modelSettingsUpsert(setting);
+      }
       setDraft(null);
       setFormError(null);
       await reload();
@@ -182,7 +191,11 @@ export function AlgoModelsPanel() {
       </div>
 
       {loadError ? (
-        <Alert variant="destructive" data-tone="error" data-testid="algo-load-error">
+        <Alert
+          variant="destructive"
+          data-tone="error"
+          data-testid="algo-load-error"
+        >
           <AlertTitle>Could not load model settings</AlertTitle>
           <AlertDescription>{loadError}</AlertDescription>
         </Alert>
@@ -193,8 +206,12 @@ export function AlgoModelsPanel() {
           <li className="text-xs text-muted-foreground">Loading…</li>
         ) : null}
         {rows?.length === 0 ? (
-          <li className="text-xs text-muted-foreground" data-testid="algo-empty">
-            No per-algo overrides — the enrichment/embedding tiers use their defaults.
+          <li
+            className="text-xs text-muted-foreground"
+            data-testid="algo-empty"
+          >
+            No per-algo overrides — the enrichment/embedding tiers use their
+            defaults.
           </li>
         ) : null}
         {rows?.map((r) => (
@@ -207,8 +224,12 @@ export function AlgoModelsPanel() {
               <span className="text-sm font-medium">{r.algo_id}</span>
               <span className="truncate text-xs text-muted-foreground">
                 {r.setting.model}
-                {r.setting.reasoning_effort ? ` · ${r.setting.reasoning_effort}` : ""}
-                {r.setting.fallback_policy ? ` · ${r.setting.fallback_policy}` : ""}
+                {r.setting.reasoning_effort
+                  ? ` · ${r.setting.reasoning_effort}`
+                  : ""}
+                {r.setting.fallback_policy
+                  ? ` · ${r.setting.fallback_policy}`
+                  : ""}
               </span>
             </div>
             <div className="flex shrink-0 items-center gap-2">
@@ -252,7 +273,11 @@ export function AlgoModelsPanel() {
           </h3>
 
           {formError ? (
-            <Alert variant="destructive" data-tone="error" data-testid="algo-error">
+            <Alert
+              variant="destructive"
+              data-tone="error"
+              data-testid="algo-error"
+            >
               <AlertDescription>{formError}</AlertDescription>
             </Alert>
           ) : null}
@@ -335,7 +360,12 @@ export function AlgoModelsPanel() {
             >
               Cancel
             </Button>
-            <Button type="submit" size="sm" disabled={busy} data-testid="algo-save">
+            <Button
+              type="submit"
+              size="sm"
+              disabled={busy}
+              data-testid="algo-save"
+            >
               {busy ? "Saving…" : "Save"}
             </Button>
           </div>
@@ -346,7 +376,15 @@ export function AlgoModelsPanel() {
 }
 
 /** Labelled field wrapper — keeps the grid rows uniform + wires the accessible name. */
-function Field({ label, id, children }: { label: string; id: string; children: React.ReactNode }) {
+function Field({
+  label,
+  id,
+  children,
+}: {
+  label: string;
+  id: string;
+  children: React.ReactNode;
+}) {
   return (
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={id} className="text-xs">
@@ -374,7 +412,10 @@ function TokenSelect({
   onChange: (v: string) => void;
 }) {
   return (
-    <Select value={value || UNSET} onValueChange={(v) => onChange(v === UNSET ? "" : v)}>
+    <Select
+      value={value || UNSET}
+      onValueChange={(v) => onChange(v === UNSET ? "" : v)}
+    >
       <SelectTrigger id={id}>
         <SelectValue />
       </SelectTrigger>

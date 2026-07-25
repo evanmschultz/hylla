@@ -476,29 +476,51 @@ pub async fn hylla_model_settings_list(
 /// Off-Tauri core of [`hylla_model_settings_upsert`]: validates the payload
 /// against its `algo_id` BEFORE any write (fail-loud — an out-of-domain
 /// `reasoning_effort`/`fallback_policy`, blank model, non-canonical `algo_id`,
-/// or `<= 0` cap / negative margin errors here so NO row lands), then upserts.
+/// or `<= 0` cap / negative margin errors here so NO row lands), then creates
+/// atomically when `create_only` is true or preserves the legacy upsert
+/// behavior otherwise.
 async fn model_settings_upsert_impl(
     settings: &SettingsDb,
     wire: ModelSettingWire,
+    create_only: bool,
 ) -> Result<(), String> {
     wire.setting
         .validate(&wire.algo_id)
         .map_err(|e| e.to_string())?;
     let value = serde_json::to_value(&wire.setting).map_err(|e| e.to_string())?;
-    settings
-        .setting_set(&model_setting_key(&wire.algo_id), &value)
-        .await
-        .map_err(|e| e.to_string())
+    let key = model_setting_key(&wire.algo_id);
+    if create_only {
+        if settings
+            .setting_create(&key, &value)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            Ok(())
+        } else {
+            Err(format!(
+                "model setting for algo_id {:?} already exists",
+                wire.algo_id
+            ))
+        }
+    } else {
+        settings
+            .setting_set(&key, &value)
+            .await
+            .map_err(|e| e.to_string())
+    }
 }
 
-/// Upserts a per-algo model setting (upsert on `algo_id`). Validation runs
-/// before the write, so an invalid payload fails loud with nothing persisted.
+/// Upserts a per-algo model setting (upsert on `algo_id`) by default. Passing
+/// `create_only = Some(true)` requests an atomic create and fails loud if the
+/// row already exists; omitted/`false` remains the backward-compatible upsert.
+/// Validation runs before either write, so an invalid payload persists nothing.
 #[tauri::command]
 pub async fn hylla_model_settings_upsert(
     state: State<'_, HyllaState>,
     setting: ModelSettingWire,
+    create_only: Option<bool>,
 ) -> Result<(), String> {
-    model_settings_upsert_impl(state.settings(), setting).await
+    model_settings_upsert_impl(state.settings(), setting, create_only.unwrap_or(false)).await
 }
 
 /// Off-Tauri core of [`hylla_model_settings_delete`]; `true` iff a row was removed.
@@ -770,6 +792,7 @@ mod tests {
                 setting: s,
                 updated_at: 0,
             },
+            false,
         )
         .await
         .expect("upsert");
@@ -792,6 +815,7 @@ mod tests {
                     setting: bad,
                     updated_at: 0,
                 },
+                false,
             )
             .await
             .is_err(),
@@ -812,6 +836,7 @@ mod tests {
                     setting: model_setting("m"),
                     updated_at: 0,
                 },
+                false,
             )
             .await
             .is_err(),
@@ -831,6 +856,94 @@ mod tests {
             .await
             .expect("list3")
             .is_empty());
+    }
+
+    /// Em4 create-only parity: first create wins; a duplicate is a loud
+    /// conflict and preserves the entire stored row; the legacy upsert path
+    /// can subsequently edit it. Validation still precedes both write modes.
+    #[tokio::test]
+    async fn model_settings_atomic_create_conflict_then_upsert() {
+        let db = db().await;
+        let key = model_setting_key("summary");
+
+        model_settings_upsert_impl(
+            &db,
+            ModelSettingWire {
+                algo_id: "summary".into(),
+                setting: model_setting("openai/original"),
+                updated_at: 0,
+            },
+            true,
+        )
+        .await
+        .expect("atomic create");
+        let original = db
+            .setting_get(&key)
+            .await
+            .expect("read original")
+            .expect("created row");
+
+        let conflict = model_settings_upsert_impl(
+            &db,
+            ModelSettingWire {
+                algo_id: "summary".into(),
+                setting: model_setting("openai/challenger"),
+                updated_at: 0,
+            },
+            true,
+        )
+        .await
+        .expect_err("duplicate create must conflict");
+        assert!(conflict.contains("already exists"), "{conflict}");
+        assert_eq!(
+            db.setting_get(&key)
+                .await
+                .expect("read after conflict")
+                .expect("row remains"),
+            original,
+            "duplicate create changed stored bytes or timestamp"
+        );
+
+        model_settings_upsert_impl(
+            &db,
+            ModelSettingWire {
+                algo_id: "summary".into(),
+                setting: model_setting("openai/edited"),
+                updated_at: 0,
+            },
+            false,
+        )
+        .await
+        .expect("legacy upsert");
+        let edited = db
+            .setting_get(&key)
+            .await
+            .expect("read edited")
+            .expect("row remains");
+        assert_ne!(edited.value, original.value, "upsert did not edit bytes");
+
+        let mut invalid = model_setting("openai/invalid");
+        invalid.fallback_policy = Some("not-a-policy".into());
+        assert!(
+            model_settings_upsert_impl(
+                &db,
+                ModelSettingWire {
+                    algo_id: "embed".into(),
+                    setting: invalid,
+                    updated_at: 0,
+                },
+                true,
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            db.setting_get(&model_setting_key("embed"))
+                .await
+                .expect("read invalid target")
+                .is_none(),
+            "invalid create wrote a row"
+        );
     }
 
     /// S4: a typo'd top-level wire key is a LOUD deserialize error, never

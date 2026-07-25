@@ -519,7 +519,8 @@ async fn main() -> Result<(), BoxError> {
 /// here — this LOCAL type carries that impl. `Bad` = a malformed wire token
 /// (unknown kind/decision/output_mode/auth_mode) → 400; `NotFound` = a
 /// well-formed request whose target row is absent → 404 (never conflated with
-/// `Bad`); distinct from a 500.
+/// `Bad`); `Conflict` = a create-only collision → 409; all distinct from a
+/// 500.
 #[derive(Debug)]
 enum SettingsHttpError {
     /// Caller-supplied wire token outside the known set OR a malformed request
@@ -528,6 +529,8 @@ enum SettingsHttpError {
     /// Well-formed DELETE against an absent row (prefix / prompt key) → 404;
     /// keeps "not found" out of the malformed-`Bad` bucket per REST semantics.
     NotFound(String),
+    /// A valid create-only request targeted an existing row → 409 typed body.
+    Conflict(String),
     /// A typed `hylla-settings` failure; status derived per-variant.
     Settings(SettingsError),
 }
@@ -546,6 +549,7 @@ impl IntoResponse for SettingsHttpError {
         let (status, msg) = match self {
             SettingsHttpError::Bad(m) => (StatusCode::BAD_REQUEST, m),
             SettingsHttpError::NotFound(m) => (StatusCode::NOT_FOUND, m),
+            SettingsHttpError::Conflict(m) => (StatusCode::CONFLICT, m),
             SettingsHttpError::Settings(e) => {
                 let status = match &e {
                     SettingsError::RelativeTrustPath { .. }
@@ -1010,19 +1014,30 @@ async fn fetch_model_settings(
 
 /// Core of `POST /model_settings`: validates the payload against its `algo_id`
 /// BEFORE any write (invalid domain/token/cap/margin or non-canonical `algo_id`
-/// = loud [`SettingsHttpError::Bad`] 400, nothing persisted), then upserts.
+/// = loud [`SettingsHttpError::Bad`] 400, nothing persisted), then creates
+/// atomically when `create_only` is true or preserves the legacy upsert
+/// behavior otherwise.
 async fn store_model_setting(
     settings: &SettingsDb,
     wire: &ModelSettingWire,
+    create_only: bool,
 ) -> Result<(), SettingsHttpError> {
     wire.setting
         .validate(&wire.algo_id)
         .map_err(|e| SettingsHttpError::Bad(e.to_string()))?;
     let value = serde_json::to_value(&wire.setting)
         .map_err(|e| SettingsHttpError::Bad(format!("serialize model setting: {e}")))?;
-    settings
-        .setting_set(&model_setting_key(&wire.algo_id), &value)
-        .await?;
+    let key = model_setting_key(&wire.algo_id);
+    if create_only {
+        if !settings.setting_create(&key, &value).await? {
+            return Err(SettingsHttpError::Conflict(format!(
+                "model setting for algo_id {:?} already exists",
+                wire.algo_id
+            )));
+        }
+    } else {
+        settings.setting_set(&key, &value).await?;
+    }
     Ok(())
 }
 
@@ -1033,9 +1048,18 @@ async fn model_settings_list(
     Ok(Json(fetch_model_settings(&state.settings).await?))
 }
 
-/// `POST /model_settings`: upserts one setting (invalid payload = 400, no row).
+/// Query intent for `POST /model_settings`; absent/false preserves upsert.
+#[derive(Default, Deserialize)]
+struct ModelSettingWriteParams {
+    #[serde(default)]
+    create_only: bool,
+}
+
+/// `POST /model_settings`: upserts by default; `?create_only=true` requests an
+/// atomic create (duplicate = typed 409). Invalid payload = 400 with no row.
 async fn model_settings_upsert(
     State(state): State<AppState>,
+    Query(params): Query<ModelSettingWriteParams>,
     WireJson(wire): WireJson<ModelSettingWire>,
 ) -> Result<StatusCode, SettingsHttpError> {
     // Validate BEFORE taking the write-lock so a malformed payload 400s without
@@ -1045,7 +1069,7 @@ async fn model_settings_upsert(
         .map_err(|e| SettingsHttpError::Bad(e.to_string()))?;
     // ENV-2: serialize settings.db writers.
     let _write = state.write_lock.lock().await;
-    store_model_setting(&state.settings, &wire).await?;
+    store_model_setting(&state.settings, &wire, params.create_only).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1144,8 +1168,8 @@ mod tests {
     }
 
     /// The typed-error → status map: `Bad`/input-rejections = 400, absent-row =
-    /// 404 (delete-miss + `PromptNotFound`), corruption/backend = 500. Locks the
-    /// docstring-vs-behavior contract flagged in D2 cleanup (delete-miss = 404).
+    /// 404 (delete-miss + `PromptNotFound`), create-only collision = 409, and
+    /// corruption/backend = 500. Locks the D2/Em4 transport contract.
     #[test]
     fn error_status_map() {
         let status = |e: SettingsHttpError| e.into_response().status();
@@ -1156,6 +1180,10 @@ mod tests {
         assert_eq!(
             status(SettingsHttpError::NotFound("x".into())),
             StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            status(SettingsHttpError::Conflict("x".into())),
+            StatusCode::CONFLICT
         );
         assert_eq!(
             status(SettingsHttpError::Settings(SettingsError::PromptNotFound {
@@ -1214,6 +1242,7 @@ mod tests {
                 setting: s,
                 updated_at: 0,
             },
+            false,
         )
         .await
         .expect("upsert");
@@ -1236,6 +1265,7 @@ mod tests {
                     setting: bad,
                     updated_at: 0,
                 },
+                false,
             )
             .await,
             Err(SettingsHttpError::Bad(_))
@@ -1255,6 +1285,7 @@ mod tests {
                     setting: model_setting("m"),
                     updated_at: 0,
                 },
+                false,
             )
             .await,
             Err(SettingsHttpError::Bad(_))
@@ -1307,6 +1338,7 @@ mod tests {
                 setting: model_setting("openai/gpt-x"),
                 updated_at: 0,
             },
+            false,
         )
         .await
         .expect("upsert");
@@ -1319,6 +1351,94 @@ mod tests {
             "no row under the old divergent namespace"
         );
         assert_eq!(model_setting_key("summary"), "models.summary");
+    }
+
+    /// Em4 HTTP-core parity: create-only succeeds once, duplicate maps to the
+    /// typed 409 variant without changing the stored row, default upsert still
+    /// edits, and validation rejects before an atomic create can write.
+    #[tokio::test]
+    async fn model_settings_atomic_create_conflict_then_upsert() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let key = model_setting_key("summary");
+
+        store_model_setting(
+            &db,
+            &ModelSettingWire {
+                algo_id: "summary".into(),
+                setting: model_setting("openai/original"),
+                updated_at: 0,
+            },
+            true,
+        )
+        .await
+        .expect("atomic create");
+        let original = db
+            .setting_get(&key)
+            .await
+            .expect("read original")
+            .expect("created row");
+
+        let err = store_model_setting(
+            &db,
+            &ModelSettingWire {
+                algo_id: "summary".into(),
+                setting: model_setting("openai/challenger"),
+                updated_at: 0,
+            },
+            true,
+        )
+        .await
+        .expect_err("duplicate create must conflict");
+        assert_eq!(err.into_response().status(), StatusCode::CONFLICT);
+        assert_eq!(
+            db.setting_get(&key)
+                .await
+                .expect("read after conflict")
+                .expect("row remains"),
+            original,
+            "duplicate create changed stored bytes or timestamp"
+        );
+
+        store_model_setting(
+            &db,
+            &ModelSettingWire {
+                algo_id: "summary".into(),
+                setting: model_setting("openai/edited"),
+                updated_at: 0,
+            },
+            false,
+        )
+        .await
+        .expect("legacy upsert");
+        let edited = db
+            .setting_get(&key)
+            .await
+            .expect("read edited")
+            .expect("row remains");
+        assert_ne!(edited.value, original.value, "upsert did not edit bytes");
+
+        let mut invalid = model_setting("openai/invalid");
+        invalid.fallback_policy = Some("not-a-policy".into());
+        assert!(matches!(
+            store_model_setting(
+                &db,
+                &ModelSettingWire {
+                    algo_id: "embed".into(),
+                    setting: invalid,
+                    updated_at: 0,
+                },
+                true,
+            )
+            .await,
+            Err(SettingsHttpError::Bad(_))
+        ));
+        assert!(
+            db.setting_get(&model_setting_key("embed"))
+                .await
+                .expect("read invalid target")
+                .is_none(),
+            "invalid create wrote a row"
+        );
     }
 
     /// Seeds an [`EventRow`] for the `/workflow_events` core test.

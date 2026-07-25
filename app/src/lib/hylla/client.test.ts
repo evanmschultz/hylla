@@ -27,7 +27,9 @@ describe("serde wire-shape fidelity", () => {
   });
 
   it("Scope::Artifact serializes external-tagged with the ArtifactRef payload", () => {
-    const scope: Scope = { Artifact: { artifact_id: "github.com/me/foo", branch: "main" } };
+    const scope: Scope = {
+      Artifact: { artifact_id: "github.com/me/foo", branch: "main" },
+    };
     expect(JSON.stringify(scope)).toBe(
       '{"Artifact":{"artifact_id":"github.com/me/foo","branch":"main"}}',
     );
@@ -78,7 +80,9 @@ describe("trust decision fail-loud extraction (offline)", () => {
       name: "HyllaClientError",
       kind: "decode",
     });
-    await expect(httpClient.trustCheck("/w")).rejects.toBeInstanceOf(HyllaClientError);
+    await expect(httpClient.trustCheck("/w")).rejects.toBeInstanceOf(
+      HyllaClientError,
+    );
   });
 });
 
@@ -134,7 +138,11 @@ describe("workflowEvents client seam (offline)", () => {
       transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
     });
 
-    const page = await client.workflowEvents({ after: "01HZ", runId: "run-7", limit: 1 });
+    const page = await client.workflowEvents({
+      after: "01HZ",
+      runId: "run-7",
+      limit: 1,
+    });
     expect(captured?.pathname).toBe("/workflow_events");
     expect(captured?.searchParams.get("after")).toBe("01HZ");
     // WHY assert `run_id` not `runId`: the wire is snake_case; a camelCase leak
@@ -168,7 +176,11 @@ describe("workflowEvents client seam (offline)", () => {
     invokeMock.mockResolvedValue({ items: [], truncated: false });
     const client = createHyllaClient({ transport: { kind: "tauri" } });
 
-    const page = await client.workflowEvents({ after: "a", runId: "r", limit: 5 });
+    const page = await client.workflowEvents({
+      after: "a",
+      runId: "r",
+      limit: 5,
+    });
     expect(invokeMock).toHaveBeenCalledWith("hylla_workflow_events", {
       after: "a",
       runId: "r",
@@ -218,10 +230,14 @@ describe("modelSettings client seam (offline)", () => {
     expect(rows).toEqual([wire]);
   });
 
-  it("http upsert POSTs the wire body to /model_settings and resolves on 204", async () => {
-    let captured: { method: string; body: unknown } | undefined;
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
-      captured = { method: init?.method ?? "GET", body: JSON.parse(String(init?.body)) };
+  it("http upsert POSTs the wire body without create_only and resolves on 204", async () => {
+    let captured: { url: URL; method: string; body: unknown } | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      captured = {
+        url: new URL(String(input)),
+        method: init?.method ?? "GET",
+        body: JSON.parse(String(init?.body)),
+      };
       return new Response(null, { status: 204 });
     });
     const client = createHyllaClient({
@@ -231,13 +247,36 @@ describe("modelSettings client seam (offline)", () => {
     await expect(client.modelSettingsUpsert(wire)).resolves.toBeUndefined();
     expect(captured?.method).toBe("POST");
     expect(captured?.body).toEqual(wire);
+    expect(captured?.url.search).toBe("");
+  });
+
+  it("http create POSTs the wire with create_only=true and resolves on 204", async () => {
+    let captured: { url: URL; method: string; body: unknown } | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      captured = {
+        url: new URL(String(input)),
+        method: init?.method ?? "GET",
+        body: JSON.parse(String(init?.body)),
+      };
+      return new Response(null, { status: 204 });
+    });
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+
+    await expect(client.modelSettingsCreate(wire)).resolves.toBeUndefined();
+    expect(captured?.method).toBe("POST");
+    expect(captured?.body).toEqual(wire);
+    expect(captured?.url.pathname).toBe("/model_settings");
+    expect(captured?.url.searchParams.get("create_only")).toBe("true");
   });
 
   it("http upsert surfaces a backend 400 as a typed http error, detail not swallowed", async () => {
     // Fresh Response per call: a Response body stream is single-use, so
     // `mockResolvedValue` would leave the 2nd `.text()` reading empty.
     vi.spyOn(globalThis, "fetch").mockImplementation(
-      async () => new Response('unsupported fallback_policy "nope"', { status: 400 }),
+      async () =>
+        new Response('unsupported fallback_policy "nope"', { status: 400 }),
     );
     const client = createHyllaClient({
       transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
@@ -255,6 +294,31 @@ describe("modelSettings client seam (offline)", () => {
     });
     // Backend detail rides through in the message — surfaced, never swallowed.
     await expect(client.modelSettingsUpsert(bad)).rejects.toThrow(/nope/);
+  });
+
+  it("http create surfaces a backend 409 conflict without retrying as upsert", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(
+        new Response('model setting for algo_id "summary" already exists', {
+          status: 409,
+        }),
+      );
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+
+    await expect(client.modelSettingsCreate(wire)).rejects.toMatchObject({
+      name: "HyllaClientError",
+      kind: "http",
+      status: 409,
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(
+      new URL(String(fetchSpy.mock.calls[0]?.[0])).searchParams.get(
+        "create_only",
+      ),
+    ).toBe("true");
   });
 
   it("http delete sends DELETE /model_settings?algo_id=<id>", async () => {
@@ -294,16 +358,32 @@ describe("modelSettings client seam (offline)", () => {
     const client = createHyllaClient({ transport: { kind: "tauri" } });
 
     const rows = await client.modelSettingsList();
-    expect(invokeMock).toHaveBeenCalledWith("hylla_model_settings_list", undefined);
+    expect(invokeMock).toHaveBeenCalledWith(
+      "hylla_model_settings_list",
+      undefined,
+    );
     expect(rows).toEqual([wire]);
   });
 
-  it("tauri upsert invokes hylla_model_settings_upsert with the wire under `setting`", async () => {
+  it("tauri upsert invokes hylla_model_settings_upsert without createOnly", async () => {
     invokeMock.mockResolvedValue(undefined);
     const client = createHyllaClient({ transport: { kind: "tauri" } });
 
     await client.modelSettingsUpsert(wire);
-    expect(invokeMock).toHaveBeenCalledWith("hylla_model_settings_upsert", { setting: wire });
+    expect(invokeMock).toHaveBeenCalledWith("hylla_model_settings_upsert", {
+      setting: wire,
+    });
+  });
+
+  it("tauri create invokes hylla_model_settings_upsert with createOnly true", async () => {
+    invokeMock.mockResolvedValue(undefined);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+
+    await client.modelSettingsCreate(wire);
+    expect(invokeMock).toHaveBeenCalledWith("hylla_model_settings_upsert", {
+      setting: wire,
+      createOnly: true,
+    });
   });
 
   it("tauri upsert surfaces a backend IPC Err as a typed tauri error, never swallowed", async () => {
@@ -315,6 +395,25 @@ describe("modelSettings client seam (offline)", () => {
       kind: "tauri",
     });
     await expect(client.modelSettingsUpsert(wire)).rejects.toThrow(/nope/);
+  });
+
+  it("tauri create surfaces an atomic conflict IPC Err without retrying as upsert", async () => {
+    invokeMock.mockRejectedValue(
+      'model setting for algo_id "summary" already exists',
+    );
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+    const result = client.modelSettingsCreate(wire);
+
+    await expect(result).rejects.toMatchObject({
+      name: "HyllaClientError",
+      kind: "tauri",
+    });
+    await expect(result).rejects.toThrow(/already exists/);
+    expect(invokeMock).toHaveBeenCalledTimes(1);
+    expect(invokeMock).toHaveBeenLastCalledWith("hylla_model_settings_upsert", {
+      setting: wire,
+      createOnly: true,
+    });
   });
 
   it("tauri delete invokes hylla_model_settings_delete with camelCase algoId (bridge snake_cases)", async () => {
@@ -362,7 +461,11 @@ describe.skipIf(!liveUrl)("HTTP transport vs live devserver", () => {
     // Prefer a real artifact scope; fall back to Corpus if the store is bare.
     const scope: Scope =
       artifacts.length > 0 ? { Artifact: artifacts[0].artifact } : "Corpus";
-    const query: GraphViewQuery = { scope, kinds: [], include_communities: false };
+    const query: GraphViewQuery = {
+      scope,
+      kinds: [],
+      include_communities: false,
+    };
 
     const view = await client.graphView(query);
     expect(Array.isArray(view.nodes)).toBe(true);
@@ -402,7 +505,9 @@ describe.skipIf(!liveUrl)("HTTP transport vs live devserver", () => {
     // Deepest-ancestor-wins: the exact path resolves to what we just stored.
     expect(await client.trustCheck(path)).toBe("trusted");
     // A path with no covering ancestor is `unknown`, never coerced.
-    expect(await client.trustCheck("/no/such/ancestor/anywhere")).toBe("unknown");
+    expect(await client.trustCheck("/no/such/ancestor/anywhere")).toBe(
+      "unknown",
+    );
 
     const listing = await client.trustList();
     expect(typeof listing.truncated).toBe("boolean");

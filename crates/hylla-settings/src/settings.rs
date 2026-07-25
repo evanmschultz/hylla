@@ -23,6 +23,32 @@ pub struct SettingEntry {
 }
 
 impl SettingsDb {
+    /// Creates `key = value` only when the key is absent.
+    ///
+    /// The insert and collision decision are one atomic SQL statement, so
+    /// concurrent creators cannot overwrite each other. Returns `true` for
+    /// the creator that inserted the row and `false` for an existing key.
+    ///
+    /// # Errors
+    /// JSON serialization, timestamp formatting, or driver failures.
+    pub async fn setting_create(&self, key: &str, value: &Json) -> Result<bool, SettingsError> {
+        let value_text = serde_json::to_string(value)?;
+        let now = util::now_rfc3339()?;
+        let affected = self
+            .conn()
+            .execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO NOTHING",
+                [
+                    Value::Text(key.to_string()),
+                    Value::Text(value_text),
+                    Value::Text(now),
+                ],
+            )
+            .await?;
+        Ok(affected > 0)
+    }
+
     /// Upserts `key = value`, stamping `updated_at = now()`.
     ///
     /// # Errors
@@ -115,10 +141,98 @@ fn row_to_setting(row: &Row) -> Result<SettingEntry, SettingsError> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::Arc;
+    use tokio::sync::Barrier;
+
+    fn settings_path(dir: &tempfile::TempDir) -> camino::Utf8PathBuf {
+        camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn simultaneous_creates_have_one_exact_durable_winner() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = settings_path(&dir);
+        let first = SettingsDb::open(&path).await.expect("open first");
+        let second = SettingsDb::open(&path).await.expect("open second");
+        let barrier = Arc::new(Barrier::new(2));
+
+        let first_barrier = Arc::clone(&barrier);
+        let first_task = tokio::spawn(async move {
+            first_barrier.wait().await;
+            let value = json!({"creator": "first"});
+            let inserted = first
+                .setting_create("shared", &value)
+                .await
+                .expect("first create");
+            (inserted, value)
+        });
+        let second_task = tokio::spawn(async move {
+            barrier.wait().await;
+            let value = json!({"creator": "second"});
+            let inserted = second
+                .setting_create("shared", &value)
+                .await
+                .expect("second create");
+            (inserted, value)
+        });
+
+        let (first_result, second_result) =
+            tokio::try_join!(first_task, second_task).expect("join creators");
+        assert_ne!(
+            first_result.0, second_result.0,
+            "exactly one creator must insert"
+        );
+        let winner_value = if first_result.0 {
+            first_result.1
+        } else {
+            second_result.1
+        };
+
+        let reopened = SettingsDb::open(&path).await.expect("reopen");
+        let stored = reopened
+            .setting_get("shared")
+            .await
+            .expect("get winner")
+            .expect("winner row");
+        assert_eq!(stored.value, winner_value);
+        assert_eq!(
+            reopened.setting_list(None).await.expect("list").items.len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn create_collision_preserves_preexisting_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = settings_path(&dir);
+        let db = SettingsDb::open(&path).await.expect("open");
+        assert!(
+            db.setting_create("existing", &json!({"owner": "original"}))
+                .await
+                .expect("seed")
+        );
+        let before = db
+            .setting_get("existing")
+            .await
+            .expect("get before")
+            .expect("existing row");
+
+        assert!(
+            !db.setting_create("existing", &json!({"owner": "challenger"}))
+                .await
+                .expect("colliding create")
+        );
+        assert_eq!(
+            db.setting_get("existing").await.expect("get after"),
+            Some(before)
+        );
+    }
 
     #[tokio::test]
     async fn set_get_roundtrip_and_upsert() {
-        let db = SettingsDb::open_in_memory().await.expect("open");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = settings_path(&dir);
+        let db = SettingsDb::open(&path).await.expect("open");
         let v = json!({ "theme": "dark", "n": 3 });
         db.setting_set("ui", &v).await.expect("set");
         let got = db.setting_get("ui").await.expect("get").expect("some");
