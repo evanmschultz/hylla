@@ -9,15 +9,17 @@
 >
 > Current pending execution (AF32 and QJS1 pushed/CI-green under DL-115 at
 > `0c25dc1`, run 30148178750; CS1 A-E2 pushed/CI-green at `8a9c4d9`, run 30156346487,
-> after 2,349 local tests, 94.81% line coverage, and 36.88/38 MiB full CLI):
-> `E4C-1` ∥ `E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
+> after 2,349 local tests, 94.81% line coverage, and 36.88/38 MiB full CLI; E7b-1,
+> FE3c-A, and Em4f locally committed under DL-118 with publication gate pending):
+> `E4C-1` ∥ `E7b-2→E7c` ∥ `FE3c-B→FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
 > `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`.
 > E4C-1 reject-capable wiring may proceed under DL-101; its split-policy integration waits for
 > the ChangeSet-producing EM2B structural core. E8 starts
 > after E7c and named prerequisites; QJS1's crash-band rejection is implemented and remains
 > a pre-G12 invariant. CS1's exact identity/resolve/submit/pure-refine/MCP prerequisite is
-> locally complete; E7b storage lowering and its submit-vs-prune concurrency proof remain
-> pending. PR1a implements M0 effective-prompt authority/provenance and non-concept
+> locally complete; E7b-1's guarded storage substrate is local, while E7b-2 handler/submit
+> lowering remains pending. FE3c-A is local; accessible fold/search locks and FE3d remain
+> serial. Em4f is local with 18/18 live viewport acceptance. PR1a implements M0 effective-prompt authority/provenance and non-concept
 > wiring; PR1b adds persisted paper/book/ebook kind plus real PDF/EPUB routing; PR1c waits for
 > PR1a and wires sense-safe concepts over landed CS1. Registry enumeration is not acceptance. WF5C must
 > normalize Codex MCP lifecycle into durable audit rows and prove the generated

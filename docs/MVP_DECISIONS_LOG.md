@@ -2821,3 +2821,53 @@ Exclusions remain explicit: E7b owns storage-backed refine lowering and transact
 submit-versus-zero-member-prune exclusion with a real concurrency probe; E7c owns refine MCP
 and inventory/authority conformance; E8 owns the still slug-reconstructing
 analogy/prefilter/verdict/link path; PR1c owns sense-safe production prompts and provenance.
+
+## DL-118 · E7b guarded substrate + FE3c-A + atomic Em4f checkpoint local (orch + Sol HIGH, 2026-07-25)
+
+The first post-CS1 checkpoint is locally committed as `de8b732`, `03f53db`, and `91f6001`.
+Every RISKY implementation slice stayed at four files or fewer; Em4's product correction was
+split storage (one file), backend parity (two files), and client/UI/E2E (four files).
+Independent proof and falsification reviewed each risky path, and every finding below was
+byte-verified before correction.
+
+E7b-1 extends the existing `apply_cas` family with exact `ConceptMutation`; it adds no write
+primitive, DDL, mixed-scope `ChangeSet`, or `NodeCore` field. The transaction gates exact
+live corpus Concepts and expected lineage, deterministic live alias inventories, strictly
+shaped artifact `expresses` batches, global membership-free retirement, complete paired
+alias transitions, strict history advancement, content/edge target equality, and aliases
+targeting no same-batch retirement. Falsification found three accepted-corruption shapes:
+unpaired old/new alias projections, same-start canonical history rewrite, and aliases to a
+retiring target/two-cycle. All now return typed `CasDrift` with zero physical writes, in
+libsql and the faithful contract mirror. Two-handle submit-vs-prune proves serialization only
+for callers using this intent. Production concept submit still writes `expresses` through
+plain `apply`; E7b-2 must convert it and lower storage-backed refine before end-to-end race
+closure is claimed.
+
+FE3c-A projects selected-sense neighborhood styling into Cosmos point/link RGBA arrays:
+selected and immediate neighbors remain legible, unrelated elements dim, incident links
+emphasize, hidden state wins, hidden focus clears, background clear restores neutral style,
+and refresh never resets live GPU positions. Tests spy the exact Cosmos setter set and prove
+zero `setPointPositions`; the DEV seam is absent from production output. At exact 65,275
+nodes, mathematical centers were not trustworthy under overlap. The final seam uses Cosmos
+3.3.0's public sampled current-camera points, then moves the real mouse, consumes the actual
+Cosmos hover winner, and rechecks connected/foldable semantics. Full app unit is 435 passed /
+3 skipped; typecheck, Biome, and production build pass. Cold unchanged-30s interaction runs
+time out before assertions. Diagnostic 90s runs prove selection at 50.7s and same-node
+fold/expand at about 1.1 minutes. Under DL-111 this is explicit load/test telemetry, not a
+capability veto; the already-audited FE3b camera measurement remains separate and green.
+FE3c-B/C remain before FE3d.
+
+Em4f falsification found a real stale-list race: the UI preflight could observe absence,
+another writer could create the key, and unconditional backend upsert would overwrite it.
+The ruling is atomic create-only for a new setting and explicit upsert for edit. The storage
+primitive is one `INSERT ... ON CONFLICT DO NOTHING`; Tauri and HTTP preserve the intent,
+conflict is fail-loud/409 with unchanged bytes, and MCP administrative upsert is unchanged.
+Em4f owns its real current-source Cargo build, per-worker exact child/ephemeral port/on-disk
+DB, same-path restart, native CORS, validation/no-write, stale-list conflict, keyboard and
+responsive behavior, actual backend loss, bounded logs, exact stop/port-absence proof, and
+fail-loud cleanup. Falsification removed a stale-binary override and closed a failed-start
+temp-directory leak. The full live matrix passes 18/18 across mobile/tablet/desktop.
+
+Graphify was refreshed after each code commit. Publication is not yet claimed: the quiet
+workspace gate, docs commit, push, and exact-SHA CI are pending and must be appended before
+this checkpoint becomes publication-green.

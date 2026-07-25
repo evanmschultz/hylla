@@ -20,13 +20,18 @@
 > checkpoint `0c25dc1`, exact run 30148178750. CS1 A-E2 is locally committed through
 > `e848422` under DL-116/DL-117 and its quiet gate is green at 2,349 tests, 94.81% line
 > coverage, and 36.88/38 MiB full-CLI size. Checkpoint `8a9c4d9` is pushed and exact-SHA
-> CI-green in run 30156346487. Pending
-> lanes are `E4C-1` ∥ `E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
+> CI-green in run 30156346487. The next local checkpoint is committed as `de8b732`
+> (E7b-1 exact `ConceptMutation` CAS substrate), `03f53db` (FE3c-A Cosmos
+> selection-neighborhood styling), and `91f6001` (atomic model-setting create semantics +
+> Em4f live lock); publication gate/push/CI remain pending. Pending
+> lanes are `E4C-1` ∥ `E7b-2→E7c` ∥ `FE3c-B→FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
 > `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`, with E4C-1
 > staged through reject-capable ingest wiring before its split-policy integration waits on the
 > ChangeSet-producing EM2B split core. CS1 has established the graph-native identity,
-> resolve, submit, pure-refine, and MCP compatibility prerequisite; E7b storage lowering is
-> now unblocked but remains pending. E8 starts only after E7c and its
+> resolve, submit, pure-refine, and MCP compatibility prerequisite. E7b-1 now provides the
+> guarded storage substrate, but E7b-2 must route both refine lowering and production
+> `expresses` submission through it before the submit-versus-prune race is closed
+> end-to-end. E8 starts only after E7c and its
 > other named cross-artifact prerequisites without waiting for unrelated lanes. QJS1's
 > landed rejection remains a pre-G12 safety invariant. G12 waits for every lane plus E8 and
 > is the mandatory stop + major handoff. FE3b's
@@ -71,8 +76,9 @@
 > and promotes UB5's proven QuickJS host-crash band to QJS1 fail-loud validation before G12.
 > DL-115 implements AF32's exact-state `InitializeContent` CAS with real independent-libsql
 > simultaneous-MISS/blank proofs and QJS1's inclusive `1,970,000..=2,040,000` pre-allocation
-> rejection. E7b must still transactionally close the separately discovered
-> submit-vs-zero-member-prune race.
+> rejection. DL-118 lands E7b-1's guarded CAS substrate; E7b-2 must still route production
+> submit/refine through it to close the separately discovered submit-vs-zero-member-prune race
+> end-to-end.
 > DL-116 ratifies CS1's graph-native sense identity: the exact corpus `NodeId` is the
 > authoritative identity, while immutable `NodeCore.name` remains the human/path slug.
 > Existing `__corpus__@concepts/<slug>` IDs are grandfathered without DDL or row rewrites.
@@ -82,7 +88,7 @@
 > `expresses`, and pure refine operations target exact sense IDs. CS1's
 > ≤4-file identity, resolver, submission, refine-core, and MCP compatibility units are
 > pushed/CI-green; exact-ID analogy/link conversion remains E8, and transactional
-> submit-versus-prune exclusion remains E7b.
+> submit-versus-prune exclusion remains E7b-2.
 > DL-114 adds split PR1a/b/c because the compiled prompt registry is not yet sufficient dogfood evidence:
 > current production bytes consume only its analogy-judge path, expose no book/ebook/document
 > prompt kind, and still phrase concept extraction around a stable slug. G12 therefore waits
@@ -2135,6 +2141,12 @@ Algorithm registry entries carry a `model_keypath: string` field (field shape ow
 - §7 is the canonical cross-ref for the resolution-and-fail-loud behavior.
 
 **Tiering + customization surfaces (AMENDED 2026-07-14, DL-41; sol-QA'd same day).** The `models.<algo_id>` family is the EASY-TIERING mechanism, and its value shape is AMENDED from scalar string to a TABLE: `models.<algo_id>.model` (provider-prefixed identifier — the former scalar's meaning), `models.<algo_id>.reasoning_effort` (normalized domain `low|medium|high|xhigh`, adapter-mapped per provider; provider without effort support + non-default value = typed fail-loud error at config load), and for embedding algos `models.<algo_id>.max_input_tokens` + `.tokenizer` + `.fallback_policy` (§6.3.2/§6.10). A bare scalar at `models.<algo_id>` is REJECTED at config load with a structured migrate-to-table error (fail-loud, no silent coercion). Summaries, concept extraction/refinement, cross-artifact analogy, beyond-codebase edge mapping, and embeddings each resolve independently — which model/effort a given tier uses is the user+orch's call, per corpus, per algorithm.
+
+**Atomic create vs edit (DL-118).** Creating a previously absent `models.<algo_id>` row is
+an atomic insert-if-absent operation. A concurrent winner returns a typed conflict and its
+stored bytes are never overwritten. Editing an existing row is a separate explicit upsert.
+The browser/Tauri clients preserve that distinction (`create` for a new draft, `upsert` for
+edit); a stale UI list is only a UX preflight and is not storage authority.
 
 **Editing surfaces:** these keys are editable through the FE settings UI AND the trusted ORCH surface — the orchestrator-side control plane (same surface class as prompt-template editing), which is a SEPARATE, non-agent-reachable surface: §5.4 stands for the gated agent-facing MCP (config-mutation stays off the agent wire; §5.11 read-only+reload is unchanged). The concrete orch-surface transport + authentication is an owed SPEC §5 amendment unit (plan Em4) — until it lands, FE is the only shipping mutation surface.
 

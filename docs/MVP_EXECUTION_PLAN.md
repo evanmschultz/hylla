@@ -10,7 +10,7 @@
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
 
-## 0-A. Active completion/sequencing overlay (2026-07-25; DL-98..117; CS1 pushed/CI-green)
+## 0-A. Active completion/sequencing overlay (2026-07-25; DL-98..118; first post-CS1 checkpoint local)
 
 This overlay is the execution authority inside this unit-spec document. Older wave prose below
 is retained as design history and must not be used to infer current completion.
@@ -21,15 +21,15 @@ active_units[19]{unit,status,dependency_or_gate}:
   AF32,LANDED_PUSHED_CI_GREEN,"09cab6d+b7e4876: InitializeContent CAS + independent-libsql simultaneous MISS/blank handler proof; 0c25dc1/run 30148178750 green"
   CS1,LANDED_PUSHED_CI_GREEN,"4450953..e848422 / DL-116..117: exact corpus NodeId identity; immutable NodeCore.name slug; grandfathered legacy IDs; caller-stable UUIDv4 opaque homonyms; typed zero/one/many resolver; batch-preflighted exact submit; exact alias/expresses and pure refine; strict MCP Auto/Exact/New + canonical sense_id + structured atomic ambiguity; no DDL/row rewrite; exact-ID analogy/link remains E8; quiet gate green at 2,349 tests + 94.81% line coverage + 36.88/38 MiB; 8a9c4d9/run 30156346487 green"
   E7a,LANDED,"pure refine core + ConceptAlias + alias-aware resolve, converted by CS1-D to exact-ID typed inputs/plans; storage lowering remains E7b"
-  E7b,PENDING,"AF32+CS1 prerequisites now satisfied; DL-115 still requires storage-backed lowering with transactional submit-vs-zero-member-prune exclusion + real concurrent probe"
+  E7b,IN_PROGRESS,"E7b-1 de8b732 locally lands exact ConceptMutation CAS + two-handle race/alias/global-membership substrate; E7b-2 still must lower refine and route production expresses submission through it before end-to-end exclusion is claimed"
   E7c,PENDING,"strictly after E7b; wm inventory lock + authority funnels"
   FE3a,LANDED,"cosmos projection + verified @cosmos.gl/graph@3.3.0 pin"
   FE3b,LANDED_PUSHED_CI_GREEN,"DL-108/109: isolated durable output; six exact live samples 28.2–37.4ms at 65,275; 28/28 evidence files independently audited; headed affected locks 37 passed / 23 intentional skips; quiet Rust gate 2,295 + 94.73% + 36.77/38 MiB; 2463d39/run 30134865586 green"
-  FE3c,PENDING,"strictly after FE3b"
+  FE3c,IN_PROGRESS,"FE3c-A 03f53db locally lands selection-neighborhood point/link styling, hidden-focus safety, zero-position-upload locks, and exact-65,275 live semantic proof; FE3c-B accessible fold UX then FE3c-C search-origin lock remain"
   FE3d,PENDING,"strictly after FE3c; remove Sigma because Cosmos supersedes it, then measure the actual size delta + explicitly rebaseline the goal (test seam moved to FE3b-B so FE3b can be green)"
   EM2B,PENDING,"atomic branch-pinned split ChangeSet"
   Q4,PENDING,"CLI feature matrix + slim-sidecar rebaseline"
-  Em4f,PENDING,"settings Playwright lock against live backend"
+  Em4f,LANDED_LOCAL,"91f6001: atomic create-only setting path + explicit edit upsert; self-built per-worker real devserver/on-disk DB/restart/CORS/teardown lock; 18/18 mobile/tablet/desktop live"
   PR1a,PENDING,"DL-114: M0 effective-prompt authority/provenance + non-concept code/document/paper production wiring; RISKY, <=4 files"
   PR1b,PENDING,"strictly after PR1a: persisted paper/book/ebook kind + real PDF/EPUB routing and prompt selection; RISKY, <=4 files"
   PR1c,PENDING,"strictly after PR1a; CS1 prerequisite satisfied: sense-safe concept taxonomy/wiring/provenance; RISKY, <=4 files"
@@ -51,13 +51,13 @@ pushed and exact-SHA CI-green in run 30156346487 (lint 3m23s, nextest 11m24s).
 AF34 retains the unclaimed cross-process/path-alias/crash-atomicity redesign.
 
 Execution lanes:
-`E4C-1` ∥ `E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
+`E4C-1` ∥ `E7b-2→E7c` ∥ `FE3c-B→FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
 `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`;
 E4C-1 reject-capable wiring may proceed; its split-policy integration waits for the
 ChangeSet-producing EM2B structural core;
 E8 starts when E7c and its other named cross-artifact prerequisites are green, without
 waiting for unrelated lanes. AF32's completed CAS and CS1's pushed/CI-green A-E2
-implementation satisfy E7b's entry prerequisites; E7b remains pending.
+implementation satisfy E7b's entry prerequisites; E7b-1 is local and E7b-2 remains pending.
 QJS1's pushed implementation satisfies its pre-G12 safety
 prerequisite. Known
 integration fences are E4C-1/Q4 (CLI+Cargo) and E7c/EM2B

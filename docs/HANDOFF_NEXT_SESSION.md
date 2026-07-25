@@ -1,6 +1,6 @@
-# HANDOFF — next session (2026-07-24 · Group F waves 1-5 landed · resume = §0-NOW)
+# HANDOFF — next session (2026-07-25 · first post-CS1 checkpoint local · resume = §0-NOW)
 
-## 0-NOW. RESUME 2026-07-24 (permanently supersedes the archived remainder)
+## 0-NOW. RESUME 2026-07-25 (permanently supersedes the archived remainder)
 
 **STATE**: the GDD remediation and audited handoff through `08e7145` are CLEAN, PUSHED,
 Graphify-refreshed, and exact GitHub Actions run 30140582072 is GREEN (lint 2m32s, test
@@ -209,8 +209,40 @@ because two loopback fixture servers received `PermissionDenied` at bind; the un
 authoritative rerun with local integration-test permissions passed 385/385 and is the result
 counted above. Checkpoint `8a9c4d9` is pushed to `origin/main`; exact GitHub Actions run
 30156346487 is GREEN at full SHA `8a9c4d97265bbf0e852fe8fbfa986feac130b97e`
-(lint 3m23s, nextest 11m24s). No E4C-1/E7b/E7c/FE3c/EM2B/Q4/Em4f/PR1a/PR1b/PR1c/WF5C/E8
-feature unit has started.
+(lint 3m23s, nextest 11m24s).
+
+**FIRST POST-CS1 CHECKPOINT (LOCAL; PUBLICATION GATE/PUSH/CI PENDING)**:
+
+- `de8b732` lands E7b-1's exact `ConceptMutation` CAS substrate in four files. It
+  transactionally gates exact live canonical targets/lineage, deterministic alias
+  inventories, global live `expresses` membership, paired alias transitions, same-batch
+  retirement targets, and typed zero-write drift. Independent proof/falsification found and
+  closed unpaired alias retarget, same-start history rewrite, and same-mutation alias-cycle
+  holes. Real-libsql full unit is 292/292; contract/self-test/lifecycle suites pass.
+  **E7b is not complete:** `handlers/submit.rs` still uses plain `apply` for production
+  `expresses`. E7b-2 must route both submit and storage-backed refine lowering through the
+  guard and repeat the real concurrent submit-vs-prune proof before end-to-end closure.
+- `03f53db` lands FE3c-A selection-neighborhood styling: selected + immediate neighbors stay
+  legible, unrelated points/links dim, incident links emphasize, hidden wins over selection,
+  hidden focus clears, and style/fold refresh never uploads seed positions. The DEV seam uses
+  Cosmos 3.3.0's public sampled visible-point map, then trusts only the real mouse hover
+  winner and rechecks its semantic predicate. Full app Vitest is 53 files / 435 passed /
+  3 skipped; typecheck, scoped Biome, and 7,126-module production build pass. Exact
+  65,275-node selection and same-node fold/expand functionality pass with diagnostic
+  `--timeout=90000` (50.7s and ~1.1m). The unchanged 30s cold interaction run misses before
+  assertions and remains explicit load/test telemetry under DL-111, not a hidden pass.
+  FE3c-B accessible fold UX and FE3c-C search-origin highlight lock remain serial before
+  FE3d.
+- `91f6001` closes a real Em4 race discovered by falsification and completes Em4f locally.
+  New model-setting rows use atomic insert-if-absent; edit remains explicit upsert. Tauri and
+  HTTP preserve create-only intent and typed 409/no-write conflict; the UI's stale-list check
+  is UX-only. Em4f always Cargo-builds current source, owns a per-worker real devserver,
+  ephemeral port and on-disk settings DB, proves same-DB restart, native CORS, validation,
+  stale-list conflict, keyboard/responsive behavior, actual backend loss, exact child stop,
+  port absence, and cleanup. The full mobile/tablet/desktop matrix is **18/18** live.
+
+Graphify was explicitly refreshed after all three code commits. No E4C-1/E7b-2/E7c/
+FE3c-B/FE3c-C/FE3d/EM2B/Q4/PR1a/PR1b/PR1c/WF5C/E8 unit has started.
 
 The developer approved DL-107's isolated evidence-path recommendation. Commit `b8d73ce`
 routes canonical output to ignored `.hylla/fe3b-evidence` while preserving every runner,
@@ -244,13 +276,14 @@ discrimination, and a stale fixed-page pagination assertion at `9c53a28`. The fi
 one-worker affected run passed 37 and intentionally skipped 23, with zero failures; it
 excludes only the completed canonical camera test. Typecheck, focused Vitest, and the
 7,126-module production build pass. FE3b is GREEN, pushed, and CI-green under DL-108/109;
-FE3c is unblocked.
+FE3c was unblocked at that checkpoint; DL-118 now lands FE3c-A locally.
 
 Two unrelated app-gate defects found during the audit were repaired separately: `1d6cdb4`
 lazy-loads the Prompts editor so CodeMirror is not eager in the settings entry; `0da9bbf`
 preserves Vitest's default exclusions while excluding Playwright E2E specs. Full app unit
 results are 53 files / 424 passed / 3 skipped; eager-budget is 2/2; live Prompt settings is
-15/15 across mobile/tablet/desktop. This does not complete pending Em4f. Whole-tree
+15/15 across mobile/tablet/desktop. At that earlier checkpoint this did not complete Em4f;
+DL-118 now completes Em4f locally with its own 18/18 live matrix. Whole-tree
 `pnpm run format:check` still reports pre-existing Biome drift in unrelated app files; do
 not claim that check green until reconciled. When run locally, the nested app workflow's
 blocking commands pass through lint (114 configured warnings, exit 0), typecheck, 53-file
@@ -371,16 +404,17 @@ six-JSON aggregate without retained trace/screenshot audit; not recommended. Do 
 retry, or dispatch FE3c before the ruling. The then-used `<2000ms` guard is retained as
 regression telemetry, with future misses governed by DL-111.
 
-**NEXT DISPATCH AFTER THIS CS1 CHECKPOINT IS GREEN-PUSHED**: E4C-1 (ingest
+**NEXT DISPATCH AFTER THIS LOCAL CHECKPOINT IS GREEN-PUSHED**: E4C-1 (ingest
 embed stage — the 0-embeddings fix, consumes E4C-0's field for reject persistence; see the
 plan-time blockers immediately below) ·
-E7b→E7c (storage-backed refine handler then MCP over the landed CS1 contract, including the
-submit-vs-zero-member-prune transaction/concurrency proof, authority funnels, and wm-lock
-update) ·
-FE3c→FE3d (serial on GraphCanvas; FE3b's exact-65,275 live measurement passed under DL-108;
+E7b-2→E7c (storage-backed refine handler + production submit routing over E7b-1, then MCP;
+must close the end-to-end submit-vs-zero-member-prune transaction/concurrency proof,
+authority funnels, and wm-lock update) ·
+FE3c-B→FE3c-C→FE3d (accessible fold UX, search-origin highlight lock, then serial Sigma
+retirement on GraphCanvas; FE3b's exact-65,275 live measurement passed under DL-108;
 DL-110/DL-111 preserve the evidence but supersede prospective immutable speed/size gates) ·
 EM2B (split op) · Q4
-(cli feature matrix) · Em4f (settings playwright lock) · PR1a
+(cli feature matrix) · PR1a
 (M0 effective-prompt authority/provenance + non-concept wiring) → (PR1b
 (persisted paper/book/ebook kind + real PDF/EPUB routing) ∥ PR1c
 (sense-safe concept prompt/wiring over landed CS1)); every RISKY slice is ≤4 files before
@@ -419,12 +453,12 @@ submit-vs-zero-member-prune transaction race found during AF32 review.
   owns a seam migration that FE3b requires to be green.
 
 **EXECUTION STRUCTURE**: mostly parallel lanes =
-`E4C-1` ∥ `E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
+`E4C-1` ∥ `E7b-2→E7c` ∥ `FE3c-B→FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
 `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`;
 E4C-1 may land through reject-capable wiring, while its split-policy integration waits for
 the EM2B structural core.
-Within-lane arrows are strict serial dependencies. AF32 and pushed/CI-green CS1 satisfy
-E7b's implementation prerequisites; E7b itself remains pending and must close the
+Within-lane arrows are strict serial dependencies. AF32, pushed/CI-green CS1, and local
+E7b-1 satisfy E7b-2's implementation prerequisites; E7b-2 must still close the production
 submit-vs-zero-member-prune race. E8 waits for E7c and its other
 cross-artifact prerequisites, not unrelated lanes; QJS1's landed rejection remains a pre-G12
 safety invariant; G12 waits
