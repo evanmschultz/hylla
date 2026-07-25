@@ -59,7 +59,9 @@ describe("httpRequest transport primitive (offline)", () => {
 
   it("POST body infers method and returns null on 204 (harnessUpsert path)", async () => {
     const req = stubFetch(new Response(null, { status: 204 }));
-    const out = await httpRequest<null>(BASE, "/harness", { body: { prefix: "codex" } });
+    const out = await httpRequest<null>(BASE, "/harness", {
+      body: { prefix: "codex" },
+    });
     expect(out).toBeNull();
     const sent = req();
     // body present + no explicit method ⇒ POST JSON.
@@ -79,7 +81,9 @@ describe("httpRequest transport primitive (offline)", () => {
       text: () => Promise.reject(torn),
     } as unknown as Response;
     vi.spyOn(globalThis, "fetch").mockResolvedValue(fake);
-    const err = await httpRequest<unknown>(BASE, "/graph_head").catch((e: unknown) => e);
+    const err = await httpRequest<unknown>(BASE, "/graph_head").catch(
+      (e: unknown) => e,
+    );
     expect(err).toBeInstanceOf(HyllaClientError);
     expect((err as HyllaClientError).kind).toBe("network");
     expect((err as HyllaClientError).message).toContain("body read");
@@ -94,7 +98,9 @@ describe("httpRequest transport primitive (offline)", () => {
     // Positive control for the class fix: with the body fully buffered, only REAL
     // malformed JSON reaches the decode branch — the two failure modes stay distinct.
     stubFetch(new Response("{ not: json", { status: 200 }));
-    const err = await httpRequest<unknown>(BASE, "/graph_head").catch((e: unknown) => e);
+    const err = await httpRequest<unknown>(BASE, "/graph_head").catch(
+      (e: unknown) => e,
+    );
     expect(err).toBeInstanceOf(HyllaClientError);
     expect((err as HyllaClientError).kind).toBe("decode");
     expect((err as HyllaClientError).message).toContain("malformed JSON");
@@ -104,10 +110,20 @@ describe("httpRequest transport primitive (offline)", () => {
     stubFetch(new Response("no such prefix", { status: 404 }));
     // 404 (absent prefix) → fail-loud typed error, never a swallowed no-op.
     await expect(
-      httpRequest<null>(BASE, "/harness", { method: "DELETE", query: { prefix: "ghost" } }),
-    ).rejects.toMatchObject({ name: "HyllaClientError", kind: "http", status: 404 });
+      httpRequest<null>(BASE, "/harness", {
+        method: "DELETE",
+        query: { prefix: "ghost" },
+      }),
+    ).rejects.toMatchObject({
+      name: "HyllaClientError",
+      kind: "http",
+      status: 404,
+    });
     await expect(
-      httpRequest<null>(BASE, "/harness", { method: "DELETE", query: { prefix: "ghost" } }),
+      httpRequest<null>(BASE, "/harness", {
+        method: "DELETE",
+        query: { prefix: "ghost" },
+      }),
     ).rejects.toBeInstanceOf(HyllaClientError);
   });
 });

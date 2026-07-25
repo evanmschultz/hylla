@@ -15,7 +15,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { createHyllaClient, type Cursor, type HyllaClient, type Scope, type SearchHit } from "@/lib/hylla";
+import {
+  createHyllaClient,
+  type Cursor,
+  type HyllaClient,
+  type Scope,
+  type SearchHit,
+} from "@/lib/hylla";
 
 /** Debounce window (ms) between the last keystroke/facet change and the fetch —
  * long enough to coalesce a burst of typing into ONE request, short enough to
@@ -155,7 +161,11 @@ export class SearchRunner {
    * "load more" affordance can be clicked freely without fanning out requests.
    */
   loadMore(): void {
-    if (this.lastParams === null || this.state.nextCursor === null || this.state.loadingMore) {
+    if (
+      this.lastParams === null ||
+      this.state.nextCursor === null ||
+      this.state.loadingMore
+    ) {
       return;
     }
     void this.execute(this.lastParams, this.state.nextCursor, true);
@@ -175,7 +185,11 @@ export class SearchRunner {
    * cursor). Honest-count invariant (SPEC §1.1.22): counts/load-more only ever
    * describe the page currently on screen.
    */
-  private async execute(params: SearchParams, after: Cursor | null, append: boolean): Promise<void> {
+  private async execute(
+    params: SearchParams,
+    after: Cursor | null,
+    append: boolean,
+  ): Promise<void> {
     this.currentAc?.abort();
     const ac = new AbortController();
     this.currentAc = ac;
@@ -183,7 +197,14 @@ export class SearchRunner {
     this.setState(
       append
         ? { loadingMore: true, error: null }
-        : { status: "loading", error: null, hits: [], nextCursor: null, truncated: false, query: "" },
+        : {
+            status: "loading",
+            error: null,
+            hits: [],
+            nextCursor: null,
+            truncated: false,
+            query: "",
+          },
     );
     try {
       const page = await this.client.search({
@@ -258,13 +279,19 @@ export function useSearch(client?: HyllaClient): UseSearch {
   const [state, setState] = useState<SearchState>(IDLE_SEARCH_STATE);
   const runnerRef = useRef<SearchRunner | null>(null);
   if (runnerRef.current === null) {
-    runnerRef.current = new SearchRunner(client ?? createHyllaClient(), setState);
+    runnerRef.current = new SearchRunner(
+      client ?? createHyllaClient(),
+      setState,
+    );
   }
   const runner = runnerRef.current;
 
   useEffect(() => () => runner.dispose(), [runner]);
 
-  const submit = useCallback((params: SearchParams) => runner.submit(params), [runner]);
+  const submit = useCallback(
+    (params: SearchParams) => runner.submit(params),
+    [runner],
+  );
   const loadMore = useCallback(() => runner.loadMore(), [runner]);
 
   return { ...state, submit, loadMore };

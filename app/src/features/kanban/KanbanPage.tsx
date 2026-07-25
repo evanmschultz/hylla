@@ -64,7 +64,9 @@ const COLUMN_LABELS: Record<Column, string> = {
 
 /** Badge variant per run status; `failed` also carries `data-tone="error"` so
  * the error surface is assertable without coupling to the visual variant. */
-function statusVariant(status: RunStatus): "default" | "secondary" | "destructive" | "outline" {
+function statusVariant(
+  status: RunStatus,
+): "default" | "secondary" | "destructive" | "outline" {
   switch (status) {
     case "failed":
       return "destructive";
@@ -93,7 +95,13 @@ function StatusBadge({ status }: { status: RunStatus }): ReactElement {
 
 /** One step card: `data-step-key` = the folded step instance; cards in the
  * `failed` column carry `data-tone="error"` (the "last-event tone" surface). */
-function StepCard({ stepKey, column }: { stepKey: string; column: Column }): ReactElement {
+function StepCard({
+  stepKey,
+  column,
+}: {
+  stepKey: string;
+  column: Column;
+}): ReactElement {
   const failed = column === "failed";
   return (
     <div
@@ -118,19 +126,29 @@ function StepCard({ stepKey, column }: { stepKey: string; column: Column }): Rea
  * @param client optional injected FE seam (tests); defaults to the auto-detected
  *   transport (HTTP devserver in a plain browser, Tauri `invoke` in the shell).
  */
-export default function KanbanPage({ client }: { client?: HyllaClient } = {}): ReactElement {
+export default function KanbanPage({
+  client,
+}: {
+  client?: HyllaClient;
+} = {}): ReactElement {
   const { runs, error, loading, boardFor, events } = useWorkflowEvents(client);
 
   // Newest-first (recency = `lastTsMs`) — the selector lists the freshest run at
   // the top and drives the default selection.
-  const sortedRuns = useMemo(() => [...runs].sort((a, b) => b.lastTsMs - a.lastTsMs), [runs]);
+  const sortedRuns = useMemo(
+    () => [...runs].sort((a, b) => b.lastTsMs - a.lastTsMs),
+    [runs],
+  );
 
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   // Auto-select the newest run when nothing valid is selected (first load, or the
   // prior selection aged out of the window). Idempotent → StrictMode-safe.
   useEffect(() => {
     if (sortedRuns.length === 0) return;
-    if (selectedRunId === null || !sortedRuns.some((r) => r.runId === selectedRunId)) {
+    if (
+      selectedRunId === null ||
+      !sortedRuns.some((r) => r.runId === selectedRunId)
+    ) {
       setSelectedRunId(sortedRuns[0].runId);
     }
   }, [sortedRuns, selectedRunId]);
@@ -165,22 +183,35 @@ export default function KanbanPage({ client }: { client?: HyllaClient } = {}): R
         <h1 className="text-2xl font-semibold tracking-tight">Kanban</h1>
         {sortedRuns.length > 0 && (
           <>
-            <Select value={selectedRunId ?? undefined} onValueChange={setSelectedRunId}>
-              <SelectTrigger aria-label="Select run" className="w-full sm:w-80" data-testid="kanban-run-select">
+            <Select
+              value={selectedRunId ?? undefined}
+              onValueChange={setSelectedRunId}
+            >
+              <SelectTrigger
+                aria-label="Select run"
+                className="w-full sm:w-80"
+                data-testid="kanban-run-select"
+              >
                 <SelectValue placeholder="Select a run" />
               </SelectTrigger>
               <SelectContent>
                 {sortedRuns.map((run) => {
                   const started = startedAtLabel(run.startedTsMs);
                   return (
-                    <SelectItem key={run.runId} value={run.runId} data-run-status={run.status}>
+                    <SelectItem
+                      key={run.runId}
+                      value={run.runId}
+                      data-run-status={run.status}
+                    >
                       <span className="mr-2">{run.workflow ?? run.runId}</span>
                       {run.workflow !== null && (
                         <span className="mr-2 font-mono text-muted-foreground">
                           {shortRunId(run.runId)}
                         </span>
                       )}
-                      <span className="mr-2 text-muted-foreground">{run.status}</span>
+                      <span className="mr-2 text-muted-foreground">
+                        {run.status}
+                      </span>
                       {started !== "" && (
                         <span className="text-muted-foreground">{started}</span>
                       )}
@@ -195,7 +226,11 @@ export default function KanbanPage({ client }: { client?: HyllaClient } = {}): R
       </header>
 
       {error !== null && (
-        <Alert variant="destructive" data-tone="error" data-testid="kanban-error">
+        <Alert
+          variant="destructive"
+          data-tone="error"
+          data-testid="kanban-error"
+        >
           <AlertTitle>Workflow feed unavailable</AlertTitle>
           <AlertDescription>{error} — retrying…</AlertDescription>
         </Alert>
@@ -218,7 +253,10 @@ export default function KanbanPage({ client }: { client?: HyllaClient } = {}): R
       )}
 
       {sortedRuns.length > 0 && (
-        <div className="flex min-h-0 flex-1 flex-col gap-3" data-testid="kanban-board">
+        <div
+          className="flex min-h-0 flex-1 flex-col gap-3"
+          data-testid="kanban-board"
+        >
           {/* Horizontal scroll-snap column strip: one-peek at 375, ~2-visible at
               768, fixed-width all-8-with-overflow at 1280. The strip owns the
               overflow so the page body never grows a horizontal scrollbar. */}
@@ -233,8 +271,13 @@ export default function KanbanPage({ client }: { client?: HyllaClient } = {}): R
                   className="flex w-[78vw] shrink-0 snap-start flex-col gap-2 rounded-lg border bg-card/40 p-2 md:w-[44%] xl:w-56"
                 >
                   <div className="flex items-center justify-between px-1">
-                    <span className="text-sm font-medium">{COLUMN_LABELS[col]}</span>
-                    <Badge variant="outline" data-testid={`kanban-count-${col}`}>
+                    <span className="text-sm font-medium">
+                      {COLUMN_LABELS[col]}
+                    </span>
+                    <Badge
+                      variant="outline"
+                      data-testid={`kanban-count-${col}`}
+                    >
                       {cards.length}
                     </Badge>
                   </div>
@@ -250,7 +293,8 @@ export default function KanbanPage({ client }: { client?: HyllaClient } = {}): R
 
           {!hasCards && (
             <p className="text-muted-foreground" data-testid="kanban-guidance">
-              This run has no placed steps yet — the board fills as lifecycle events arrive.
+              This run has no placed steps yet — the board fills as lifecycle
+              events arrive.
             </p>
           )}
 

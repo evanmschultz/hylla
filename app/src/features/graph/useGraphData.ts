@@ -115,7 +115,11 @@ export function useGraphData(client?: HyllaClient): void {
 
     async function refetchView(): Promise<void> {
       if (scope === null) return;
-      const view = await api.graphView({ scope, kinds: [], include_communities: false });
+      const view = await api.graphView({
+        scope,
+        kinds: [],
+        include_communities: false,
+      });
       if (ac.signal.aborted) return;
       useGraphStore.getState().setView(view);
     }
@@ -142,7 +146,9 @@ export function useGraphData(client?: HyllaClient): void {
       if (urlScope.kind === "override") {
         const target = urlScope.ref;
         const known = artifacts.some(
-          (a) => a.artifact.artifact_id === target.artifact_id && a.artifact.branch === target.branch,
+          (a) =>
+            a.artifact.artifact_id === target.artifact_id &&
+            a.artifact.branch === target.branch,
         );
         if (!known) {
           // Unknown override → fail loud. A missing artifact's graph_head is a
@@ -213,7 +219,8 @@ export function useGraphData(client?: HyllaClient): void {
           await refetchView();
         }
       } catch (err) {
-        if (!ac.signal.aborted) useGraphStore.getState().setError(describeError(err));
+        if (!ac.signal.aborted)
+          useGraphStore.getState().setError(describeError(err));
       } finally {
         inFlight = false;
       }

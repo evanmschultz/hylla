@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { HyllaClient, Page, Scope, SearchHit, SearchQuery } from "@/lib/hylla";
+import type {
+  HyllaClient,
+  Page,
+  Scope,
+  SearchHit,
+  SearchQuery,
+} from "@/lib/hylla";
 
 import { IDLE_SEARCH_STATE, SearchRunner, type SearchState } from "./useSearch";
 
@@ -12,13 +18,19 @@ import { IDLE_SEARCH_STATE, SearchRunner, type SearchState } from "./useSearch";
  * ordering deterministically.
  */
 
-const SCOPE: Scope = { Artifact: { artifact_id: "github.com/me/foo", branch: "main" } };
+const SCOPE: Scope = {
+  Artifact: { artifact_id: "github.com/me/foo", branch: "main" },
+};
 
 function hit(id: string, kind = "code.function_item"): SearchHit {
   return { id, kind, name: id, language: "rust", score: 1 };
 }
 
-function page(items: SearchHit[], next: string | null, truncated: boolean): Page<SearchHit> {
+function page(
+  items: SearchHit[],
+  next: string | null,
+  truncated: boolean,
+): Page<SearchHit> {
   return { items, next_cursor: next, truncated };
 }
 
@@ -208,7 +220,11 @@ describe("SearchRunner mixed-query guard (honest counts, SPEC §1.1.22)", () => 
       });
     });
     let last: SearchState = IDLE_SEARCH_STATE;
-    const runner = new SearchRunner({ search } as unknown as HyllaClient, (s) => (last = s), 250);
+    const runner = new SearchRunner(
+      { search } as unknown as HyllaClient,
+      (s) => (last = s),
+      250,
+    );
 
     runner.submit(params("q1"));
     vi.advanceTimersByTime(250);

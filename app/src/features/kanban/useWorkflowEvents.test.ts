@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { HyllaClient, WorkflowEvent, WorkflowEventPage } from "@/lib/hylla";
+import type {
+  HyllaClient,
+  WorkflowEvent,
+  WorkflowEventPage,
+} from "@/lib/hylla";
 
 import type { WorkflowEventName } from "@/lib/hylla/types";
 
@@ -59,11 +63,20 @@ function stubClient(): {
   const calls: Array<{ after?: string; runId?: string; limit?: number }> = [];
   // ONE queue of resolve/reject pairs shifted together — parallel queues would
   // desync once a call settles (leaving a stale rejecter for a resolved call).
-  const queue: Array<{ resolve: (p: WorkflowEventPage) => void; reject: (e: unknown) => void }> = [];
+  const queue: Array<{
+    resolve: (p: WorkflowEventPage) => void;
+    reject: (e: unknown) => void;
+  }> = [];
   const workflowEvents = vi.fn(
-    async (opts?: { after?: string; runId?: string; limit?: number }): Promise<WorkflowEventPage> => {
+    async (opts?: {
+      after?: string;
+      runId?: string;
+      limit?: number;
+    }): Promise<WorkflowEventPage> => {
       calls.push(opts ?? {});
-      return new Promise<WorkflowEventPage>((resolve, reject) => queue.push({ resolve, reject }));
+      return new Promise<WorkflowEventPage>((resolve, reject) =>
+        queue.push({ resolve, reject }),
+      );
     },
   );
   return {
@@ -174,7 +187,11 @@ describe("WorkflowEventPoller StrictMode double-mount", () => {
   it("a fetch resolving after stop performs no state write (no post-unmount setState)", async () => {
     const { client, resolveNext } = stubClient();
     const states: WorkflowEventsState[] = [];
-    const poller = new WorkflowEventPoller(client, (s) => states.push(s), INTERVAL);
+    const poller = new WorkflowEventPoller(
+      client,
+      (s) => states.push(s),
+      INTERVAL,
+    );
 
     poller.start();
     poller.stop(); // unmount while the first fetch is in flight
@@ -198,8 +215,16 @@ describe("WorkflowEventPoller run-scoped board fold", () => {
     // fold would collide them; run-scoped fold keeps each in its own column.
     resolveNext(
       pageOf([
-        ev("1", { run_id: "a", step_key: "s", name: "step_completed" as WorkflowEventName }),
-        ev("2", { run_id: "b", step_key: "s", name: "step_failed" as WorkflowEventName }),
+        ev("1", {
+          run_id: "a",
+          step_key: "s",
+          name: "step_completed" as WorkflowEventName,
+        }),
+        ev("2", {
+          run_id: "b",
+          step_key: "s",
+          name: "step_failed" as WorkflowEventName,
+        }),
       ]),
     );
     await flush();

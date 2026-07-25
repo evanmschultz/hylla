@@ -164,7 +164,8 @@ export class WorkflowEventPoller {
         more = page.truncated;
       }
     } catch (err) {
-      if (this.running) this.setState({ error: describeError(err), loading: false });
+      if (this.running)
+        this.setState({ error: describeError(err), loading: false });
     } finally {
       this.inFlight = false;
     }
@@ -209,11 +210,20 @@ export interface UseWorkflowEvents extends WorkflowEventsState {
  *   the auto-detected transport.
  * @param intervalMs optional poll cadence override (tests use a short window).
  */
-export function useWorkflowEvents(client?: HyllaClient, intervalMs?: number): UseWorkflowEvents {
-  const [state, setState] = useState<WorkflowEventsState>(INITIAL_WORKFLOW_EVENTS_STATE);
+export function useWorkflowEvents(
+  client?: HyllaClient,
+  intervalMs?: number,
+): UseWorkflowEvents {
+  const [state, setState] = useState<WorkflowEventsState>(
+    INITIAL_WORKFLOW_EVENTS_STATE,
+  );
   const pollerRef = useRef<WorkflowEventPoller | null>(null);
   if (pollerRef.current === null) {
-    pollerRef.current = new WorkflowEventPoller(client ?? createHyllaClient(), setState, intervalMs);
+    pollerRef.current = new WorkflowEventPoller(
+      client ?? createHyllaClient(),
+      setState,
+      intervalMs,
+    );
   }
   const poller = pollerRef.current;
 
@@ -222,7 +232,10 @@ export function useWorkflowEvents(client?: HyllaClient, intervalMs?: number): Us
     return () => poller.stop();
   }, [poller]);
 
-  const boardFor = useCallback((runId: string) => poller.boardFor(runId), [poller]);
+  const boardFor = useCallback(
+    (runId: string) => poller.boardFor(runId),
+    [poller],
+  );
 
   return { ...state, boardFor };
 }

@@ -2,10 +2,17 @@ import { describe, expect, it } from "vitest";
 
 import type { GraphNode, GraphView, GraphViewEdge } from "@/lib/hylla";
 
-import { buildGraphChunked, BUILD_CHUNK_SIZE, toGraphology } from "./toGraphology";
+import {
+  buildGraphChunked,
+  BUILD_CHUNK_SIZE,
+  toGraphology,
+} from "./toGraphology";
 
 /** Minimal slim `GraphNode` fixture (FE2A flat wire) — the fields `toGraphology` reads. */
-function node(id: string, opts: { hasChildren?: boolean; enriched?: boolean; kind?: string } = {}): GraphNode {
+function node(
+  id: string,
+  opts: { hasChildren?: boolean; enriched?: boolean; kind?: string } = {},
+): GraphNode {
   return {
     id,
     name: id,
@@ -15,7 +22,11 @@ function node(id: string, opts: { hasChildren?: boolean; enriched?: boolean; kin
   };
 }
 
-function edge(from: string, to: string, family: GraphViewEdge["edge_family"] = "contains"): GraphViewEdge {
+function edge(
+  from: string,
+  to: string,
+  family: GraphViewEdge["edge_family"] = "contains",
+): GraphViewEdge {
   return {
     from,
     to,
@@ -25,32 +36,53 @@ function edge(from: string, to: string, family: GraphViewEdge["edge_family"] = "
 }
 
 function view(nodes: GraphNode[], edges: GraphViewEdge[]): GraphView {
-  return { nodes, edges, node_total: nodes.length, edge_total: edges.length, truncated: false, communities: [] };
+  return {
+    nodes,
+    edges,
+    node_total: nodes.length,
+    edge_total: edges.length,
+    truncated: false,
+    communities: [],
+  };
 }
 
 describe("toGraphology fold + render attrs", () => {
   it("maps has_children → hasChildren fold-affordance attr", () => {
-    const g = toGraphology(view([node("parent", { hasChildren: true }), node("child")], [edge("parent", "child")]));
+    const g = toGraphology(
+      view(
+        [node("parent", { hasChildren: true }), node("child")],
+        [edge("parent", "child")],
+      ),
+    );
     expect(g.getNodeAttribute("parent", "hasChildren")).toBe(true);
     expect(g.getNodeAttribute("child", "hasChildren")).toBe(false);
   });
 
   it("maps enrichment presence → enriched attr and name → label", () => {
-    const g = toGraphology(view([node("a", { enriched: true }), node("b")], []));
+    const g = toGraphology(
+      view([node("a", { enriched: true }), node("b")], []),
+    );
     expect(g.getNodeAttribute("a", "enriched")).toBe(true);
     expect(g.getNodeAttribute("b", "enriched")).toBe(false);
     expect(g.getNodeAttribute("a", "label")).toBe("a");
   });
 
   it("carries edge family + relation_kind onto edge attrs", () => {
-    const g = toGraphology(view([node("a"), node("b")], [edge("a", "b", "depends_on")]));
+    const g = toGraphology(
+      view([node("a"), node("b")], [edge("a", "b", "depends_on")]),
+    );
     const key = g.edges()[0];
     expect(g.getEdgeAttribute(key, "edgeFamily")).toBe("depends_on");
     expect(g.getEdgeAttribute(key, "relationKind")).toBe("calls");
   });
 
   it("keeps parallel edges of different families (multigraph)", () => {
-    const g = toGraphology(view([node("a"), node("b")], [edge("a", "b", "contains"), edge("a", "b", "depends_on")]));
+    const g = toGraphology(
+      view(
+        [node("a"), node("b")],
+        [edge("a", "b", "contains"), edge("a", "b", "depends_on")],
+      ),
+    );
     expect(g.size).toBe(2);
   });
 
@@ -88,7 +120,9 @@ describe("buildGraphChunked (off-thread corpus build)", () => {
     const nodes: GraphNode[] = [];
     const edges: GraphViewEdge[] = [];
     for (let i = 0; i < count; i += 1) {
-      nodes.push(node(`n${i}`, { hasChildren: i % 2 === 0, enriched: i % 3 === 0 }));
+      nodes.push(
+        node(`n${i}`, { hasChildren: i % 2 === 0, enriched: i % 3 === 0 }),
+      );
       if (i > 0) edges.push(edge(`n${i - 1}`, `n${i}`));
     }
     // Dangling endpoint (kind-filtered out upstream) → a counted drop, both paths.
@@ -102,12 +136,18 @@ describe("buildGraphChunked (off-thread corpus build)", () => {
     const chunked = await buildGraphChunked(v);
     expect(chunked.order).toBe(sync.order);
     expect(chunked.size).toBe(sync.size);
-    expect(chunked.getAttribute("droppedEdges")).toBe(sync.getAttribute("droppedEdges"));
+    expect(chunked.getAttribute("droppedEdges")).toBe(
+      sync.getAttribute("droppedEdges"),
+    );
     expect(chunked.getAttribute("droppedEdges")).toBe(1);
     // Every node's attrs survive the chunk boundaries identically.
     for (const n of chunked.nodes()) {
-      expect(chunked.getNodeAttribute(n, "hasChildren")).toBe(sync.getNodeAttribute(n, "hasChildren"));
-      expect(chunked.getNodeAttribute(n, "enriched")).toBe(sync.getNodeAttribute(n, "enriched"));
+      expect(chunked.getNodeAttribute(n, "hasChildren")).toBe(
+        sync.getNodeAttribute(n, "hasChildren"),
+      );
+      expect(chunked.getNodeAttribute(n, "enriched")).toBe(
+        sync.getNodeAttribute(n, "enriched"),
+      );
     }
   });
 

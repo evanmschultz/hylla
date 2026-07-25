@@ -50,7 +50,10 @@ export interface TrustDialogProps {
  * Renders the pending trust decision, or nothing when the queue is empty.
  * `head` is subscribed narrowly so unrelated store writes don't re-render it.
  */
-export function TrustDialog({ client, onError }: TrustDialogProps): React.ReactElement {
+export function TrustDialog({
+  client,
+  onError,
+}: TrustDialogProps): React.ReactElement {
   const head = useTrustStore((s) => s.queue[0] ?? null);
   // `busy` = a decision for THIS head is resolving (async `trustSet`). Drives the
   // `disabled` attr (visual + Radix onClick suppression).
@@ -151,7 +154,11 @@ export function TrustDialog({ client, onError }: TrustDialogProps): React.ReactE
               </ul>
             )}
             {persistError && (
-              <Alert variant="destructive" data-tone="error" data-testid="trust-persist-error">
+              <Alert
+                variant="destructive"
+                data-tone="error"
+                data-testid="trust-persist-error"
+              >
                 <AlertTitle>Couldn&apos;t save trust</AlertTitle>
                 <AlertDescription>{persistError}</AlertDescription>
               </Alert>
@@ -175,7 +182,11 @@ export function TrustDialog({ client, onError }: TrustDialogProps): React.ReactE
             >
               Trust once
             </Button>
-            <Button onClick={onFolder} disabled={busy} data-testid="trust-folder">
+            <Button
+              onClick={onFolder}
+              disabled={busy}
+              data-testid="trust-folder"
+            >
               Trust folder
             </Button>
           </DialogFooter>

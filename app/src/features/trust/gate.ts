@@ -100,7 +100,10 @@ export async function guardTrust(req: GuardRequest): Promise<void> {
  * caller as a "couldn't save trust" persist failure. `run` self-surfaces its own
  * errors (see {@link GuardRequest.run}) — same fire-and-forget as {@link grantOnce}.
  */
-export async function grantFolder(client: HyllaClient, action: TrustPendingAction): Promise<void> {
+export async function grantFolder(
+  client: HyllaClient,
+  action: TrustPendingAction,
+): Promise<void> {
   await client.trustSet(action.path, action.kind, "trusted");
   useTrustStore.getState().dequeue(action.key);
   void action.run();

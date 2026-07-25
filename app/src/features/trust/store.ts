@@ -70,10 +70,15 @@ export const useTrustStore = create<TrustState>((set, get) => ({
   onceGrants: {},
 
   enqueue: (action) =>
-    set((s) => (s.queue.some((a) => a.key === action.key) ? s : { queue: [...s.queue, action] })),
+    set((s) =>
+      s.queue.some((a) => a.key === action.key)
+        ? s
+        : { queue: [...s.queue, action] },
+    ),
   dequeue: (key) =>
     set((s) => (s.queue[0]?.key === key ? { queue: s.queue.slice(1) } : s)),
-  grantOnce: (path) => set((s) => ({ onceGrants: { ...s.onceGrants, [path]: true } })),
+  grantOnce: (path) =>
+    set((s) => ({ onceGrants: { ...s.onceGrants, [path]: true } })),
   revokeOnce: (path) =>
     set((s) => {
       if (!s.onceGrants[path]) return s;

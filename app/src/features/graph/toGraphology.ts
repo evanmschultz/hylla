@@ -65,7 +65,11 @@ export type HyllaGraph = Graph<
 /** Fresh empty directed multigraph — the ONE construction both builders share
  * (multigraph so parallel `contains`+`depends_on` between a pair both survive). */
 function emptyGraph(): HyllaGraph {
-  return new Graph<GraphNodeAttributes, GraphEdgeAttributes, GraphMetaAttributes>({
+  return new Graph<
+    GraphNodeAttributes,
+    GraphEdgeAttributes,
+    GraphMetaAttributes
+  >({
     type: "directed",
     multi: true,
   });
@@ -129,7 +133,8 @@ export const BUILD_CHUNK_SIZE = 8192;
  * of pure clamp overhead across a many-chunk build).
  */
 function yieldToMain(): Promise<void> {
-  const s = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+  const s = (globalThis as { scheduler?: { yield?: () => Promise<void> } })
+    .scheduler;
   if (typeof s?.yield === "function") return s.yield();
   return new Promise<void>((resolve) => {
     const ch = new MessageChannel();
@@ -164,14 +169,16 @@ export async function buildGraphChunked(
   const graph = emptyGraph();
   const { nodes, edges } = view;
   for (let i = 0; i < nodes.length; i += BUILD_CHUNK_SIZE) {
-    if (signal?.aborted) throw signal.reason ?? new Error("graph build aborted");
+    if (signal?.aborted)
+      throw signal.reason ?? new Error("graph build aborted");
     const end = Math.min(i + BUILD_CHUNK_SIZE, nodes.length);
     for (let j = i; j < end; j += 1) putNode(graph, nodes[j]);
     if (end < nodes.length) await yieldToMain();
   }
   let droppedEdges = 0;
   for (let i = 0; i < edges.length; i += BUILD_CHUNK_SIZE) {
-    if (signal?.aborted) throw signal.reason ?? new Error("graph build aborted");
+    if (signal?.aborted)
+      throw signal.reason ?? new Error("graph build aborted");
     const end = Math.min(i + BUILD_CHUNK_SIZE, edges.length);
     for (let j = i; j < end; j += 1) droppedEdges += putEdge(graph, edges[j]);
     if (end < edges.length) await yieldToMain();

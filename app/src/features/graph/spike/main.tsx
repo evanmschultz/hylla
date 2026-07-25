@@ -17,10 +17,13 @@ import { GraphSpike } from "./GraphSpike";
  */
 const params = new URLSearchParams(window.location.search);
 const n = Number(params.get("n") ?? "10000");
-const engine = /webkit/i.test(navigator.userAgent) && !/chrome/i.test(navigator.userAgent)
-  ? "webkit"
-  : "chromium";
+const engine =
+  /webkit/i.test(navigator.userAgent) && !/chrome/i.test(navigator.userAgent)
+    ? "webkit"
+    : "chromium";
 
-ReactDOM.createRoot(document.getElementById("spike-root") as HTMLElement).render(
+ReactDOM.createRoot(
+  document.getElementById("spike-root") as HTMLElement,
+).render(
   <GraphSpike n={Number.isFinite(n) && n > 0 ? n : 10000} engine={engine} />,
 );

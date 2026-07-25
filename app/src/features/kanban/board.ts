@@ -47,7 +47,9 @@ export type Column = (typeof KANBAN_COLUMNS)[number];
  */
 export class KanbanTaxonomyError extends Error {
   constructor(readonly name_: string) {
-    super(`kanban fold: off-taxonomy event name "${name_}" — no board_column mapping`);
+    super(
+      `kanban fold: off-taxonomy event name "${name_}" — no board_column mapping`,
+    );
     this.name = "KanbanTaxonomyError";
   }
 }
@@ -170,7 +172,9 @@ export interface RunSummary {
  * event is non-terminal / not run-status-bearing. Mirrors the run-lifecycle
  * taxonomy (event.rs golden: run_failed / run_cancelled / workflow_completed).
  */
-function terminalStatus(name: WorkflowEventName): Exclude<RunStatus, "running"> | null {
+function terminalStatus(
+  name: WorkflowEventName,
+): Exclude<RunStatus, "running"> | null {
   switch (name) {
     case "workflow_completed":
       return "completed";

@@ -144,7 +144,10 @@ export function useArtifacts(client?: HyllaClient): {
 
   /** Drains `queueRef` up to `MAX_INFLIGHT_STATS` concurrent fetch-pairs. */
   function pumpQueue(): void {
-    while (inFlightRef.current < MAX_INFLIGHT_STATS && queueRef.current.length > 0) {
+    while (
+      inFlightRef.current < MAX_INFLIGHT_STATS &&
+      queueRef.current.length > 0
+    ) {
       const ref = queueRef.current.shift();
       if (!ref) break;
       inFlightRef.current += 1;
@@ -157,12 +160,18 @@ export function useArtifacts(client?: HyllaClient): {
           if (abortedRef.current) return;
           setRows((prev) =>
             prev.map((r) =>
-              r.ref.artifact_id === ref.artifact_id && r.ref.branch === ref.branch
+              r.ref.artifact_id === ref.artifact_id &&
+              r.ref.branch === ref.branch
                 ? {
                     ...r,
-                    stats: statsResult.status === "fulfilled" ? statsResult.value : r.stats,
+                    stats:
+                      statsResult.status === "fulfilled"
+                        ? statsResult.value
+                        : r.stats,
                     coverage:
-                      coverageResult.status === "fulfilled" ? coverageResult.value : r.coverage,
+                      coverageResult.status === "fulfilled"
+                        ? coverageResult.value
+                        : r.coverage,
                   }
                 : r,
             ),

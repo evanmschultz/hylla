@@ -103,7 +103,9 @@ export const HTTP_BODY_TIMEOUT_MS = 30_000;
  * DOM `window`, so it is safe to call under node.
  */
 export function isTauriRuntime(): boolean {
-  return typeof globalThis !== "undefined" && "__TAURI_INTERNALS__" in globalThis;
+  return (
+    typeof globalThis !== "undefined" && "__TAURI_INTERNALS__" in globalThis
+  );
 }
 
 /**
@@ -115,7 +117,9 @@ export function isTauriRuntime(): boolean {
  */
 export function resolveFeApiUrl(): string {
   const fromEnv = import.meta.env?.VITE_HYLLA_FE_API_URL;
-  return typeof fromEnv === "string" && fromEnv.length > 0 ? fromEnv : DEFAULT_FE_API_URL;
+  return typeof fromEnv === "string" && fromEnv.length > 0
+    ? fromEnv
+    : DEFAULT_FE_API_URL;
 }
 
 /** Query params for an HTTP GET — `undefined` values are dropped, never sent as "". */
@@ -146,7 +150,11 @@ export type HttpQuery = Record<string, string | undefined>;
 export async function httpRequest<T>(
   baseUrl: string,
   path: string,
-  opts?: { query?: HttpQuery; body?: unknown; method?: "GET" | "POST" | "DELETE" },
+  opts?: {
+    query?: HttpQuery;
+    body?: unknown;
+    method?: "GET" | "POST" | "DELETE";
+  },
 ): Promise<T> {
   const url = new URL(path, baseUrl);
   if (opts?.query) {
@@ -172,8 +180,14 @@ export async function httpRequest<T>(
     clearTimeout(timer);
     // Aborted ⇒ the connect deadline tripped (no response); else a real fetch
     // throw (offline / refused). Either way no body arrived → `network` kind.
-    const reason = ac.signal.aborted ? `timed out after ${HTTP_TIMEOUT_MS}ms` : "failed";
-    throw new HyllaClientError("network", `request to ${url.pathname} ${reason}`, { cause });
+    const reason = ac.signal.aborted
+      ? `timed out after ${HTTP_TIMEOUT_MS}ms`
+      : "failed";
+    throw new HyllaClientError(
+      "network",
+      `request to ${url.pathname} ${reason}`,
+      { cause },
+    );
   }
   // Headers arrived: retire the connect deadline, arm the (generous) body budget.
   clearTimeout(timer);
@@ -181,9 +195,13 @@ export async function httpRequest<T>(
   try {
     if (!res.ok) {
       const detail = await res.text().catch(() => "");
-      throw new HyllaClientError("http", `${res.status} ${url.pathname}: ${detail}`, {
-        status: res.status,
-      });
+      throw new HyllaClientError(
+        "http",
+        `${res.status} ${url.pathname}: ${detail}`,
+        {
+          status: res.status,
+        },
+      );
     }
     let text: string;
     try {
@@ -192,8 +210,14 @@ export async function httpRequest<T>(
       // The read was aborted (body budget) or the stream broke — a transport
       // failure, NEVER a decode error (the class fix: a starved body-read must
       // not surface as "malformed JSON").
-      const reason = ac.signal.aborted ? `timed out after ${HTTP_BODY_TIMEOUT_MS}ms` : "failed";
-      throw new HyllaClientError("network", `body read from ${url.pathname} ${reason}`, { cause });
+      const reason = ac.signal.aborted
+        ? `timed out after ${HTTP_BODY_TIMEOUT_MS}ms`
+        : "failed";
+      throw new HyllaClientError(
+        "network",
+        `body read from ${url.pathname} ${reason}`,
+        { cause },
+      );
     }
     // Empty body (204 / harness routes) is a success signal, not JSON.
     if (text === "") return null as T;
@@ -201,7 +225,11 @@ export async function httpRequest<T>(
       return JSON.parse(text) as T;
     } catch (cause) {
       // Buffered string ⇒ this is a REAL syntax error, not a torn stream.
-      throw new HyllaClientError("decode", `malformed JSON from ${url.pathname}`, { cause });
+      throw new HyllaClientError(
+        "decode",
+        `malformed JSON from ${url.pathname}`,
+        { cause },
+      );
     }
   } finally {
     clearTimeout(timer);
@@ -235,7 +263,10 @@ export async function tauriInvoke<T>(
     timer = setTimeout(
       () =>
         reject(
-          new HyllaClientError("tauri", `invoke ${command} timed out after ${timeoutMs}ms`),
+          new HyllaClientError(
+            "tauri",
+            `invoke ${command} timed out after ${timeoutMs}ms`,
+          ),
         ),
       timeoutMs,
     );
@@ -245,7 +276,8 @@ export async function tauriInvoke<T>(
   } catch (cause) {
     // A timeout already IS the typed error — re-raise as-is, never re-wrap.
     if (cause instanceof HyllaClientError) throw cause;
-    const message = typeof cause === "string" ? cause : `invoke ${command} failed`;
+    const message =
+      typeof cause === "string" ? cause : `invoke ${command} failed`;
     throw new HyllaClientError("tauri", message, { cause });
   } finally {
     clearTimeout(timer);

@@ -38,7 +38,14 @@ describe("guardTrust routing", () => {
   it("runs directly when trusted (no dialog enqueued)", async () => {
     const { client } = stubClient("trusted");
     const run = vi.fn();
-    await guardTrust({ client, path: "/r", kind: "repo", run, onDeny: vi.fn(), onError: vi.fn() });
+    await guardTrust({
+      client,
+      path: "/r",
+      kind: "repo",
+      run,
+      onDeny: vi.fn(),
+      onError: vi.fn(),
+    });
     expect(run).toHaveBeenCalledOnce();
     expect(useTrustStore.getState().queue).toHaveLength(0);
   });
@@ -47,7 +54,14 @@ describe("guardTrust routing", () => {
     const { client } = stubClient("denied");
     const run = vi.fn();
     const onDeny = vi.fn();
-    await guardTrust({ client, path: "/r", kind: "repo", run, onDeny, onError: vi.fn() });
+    await guardTrust({
+      client,
+      path: "/r",
+      kind: "repo",
+      run,
+      onDeny,
+      onError: vi.fn(),
+    });
     expect(run).not.toHaveBeenCalled();
     expect(onDeny).toHaveBeenCalledOnce();
   });
@@ -55,7 +69,14 @@ describe("guardTrust routing", () => {
   it("enqueues a dialog when unknown (never runs yet)", async () => {
     const { client } = stubClient("unknown");
     const run = vi.fn();
-    await guardTrust({ client, path: "/r", kind: "repo", run, onDeny: vi.fn(), onError: vi.fn() });
+    await guardTrust({
+      client,
+      path: "/r",
+      kind: "repo",
+      run,
+      onDeny: vi.fn(),
+      onError: vi.fn(),
+    });
     expect(run).not.toHaveBeenCalled();
     expect(useTrustStore.getState().queue).toHaveLength(1);
     expect(useTrustStore.getState().queue[0].path).toBe("/r");
@@ -69,7 +90,14 @@ describe("guardTrust routing", () => {
     } as unknown as HyllaClient;
     const run = vi.fn();
     const onError = vi.fn();
-    await guardTrust({ client, path: "/r", kind: "repo", run, onDeny: vi.fn(), onError });
+    await guardTrust({
+      client,
+      path: "/r",
+      kind: "repo",
+      run,
+      onDeny: vi.fn(),
+      onError,
+    });
     expect(run).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledWith("boom");
   });
@@ -78,7 +106,14 @@ describe("guardTrust routing", () => {
 describe("queue idempotency (StrictMode double-enqueue)", () => {
   it("keeps a single entry for the same path", async () => {
     const { client } = stubClient("unknown");
-    const req = { client, path: "/r", kind: "repo" as const, run: vi.fn(), onDeny: vi.fn(), onError: vi.fn() };
+    const req = {
+      client,
+      path: "/r",
+      kind: "repo" as const,
+      run: vi.fn(),
+      onDeny: vi.fn(),
+      onError: vi.fn(),
+    };
     await guardTrust(req);
     await guardTrust(req);
     expect(useTrustStore.getState().queue).toHaveLength(1);
@@ -89,7 +124,14 @@ describe("grants", () => {
   it("grantFolder persists via trustSet, dequeues, re-dispatches", async () => {
     const { client, sets } = stubClient("unknown");
     const run = vi.fn();
-    await guardTrust({ client, path: "/r", kind: "repo", run, onDeny: vi.fn(), onError: vi.fn() });
+    await guardTrust({
+      client,
+      path: "/r",
+      kind: "repo",
+      run,
+      onDeny: vi.fn(),
+      onError: vi.fn(),
+    });
     await grantFolder(client, useTrustStore.getState().queue[0]);
     expect(sets).toEqual([{ path: "/r", kind: "repo", decision: "trusted" }]);
     expect(run).toHaveBeenCalledOnce();
@@ -99,18 +141,39 @@ describe("grants", () => {
   it("grantOnce is session-only (no trustSet) and re-asks after reset", async () => {
     const { client, sets } = stubClient("unknown");
     const run = vi.fn();
-    await guardTrust({ client, path: "/r", kind: "repo", run, onDeny: vi.fn(), onError: vi.fn() });
+    await guardTrust({
+      client,
+      path: "/r",
+      kind: "repo",
+      run,
+      onDeny: vi.fn(),
+      onError: vi.fn(),
+    });
     grantOnce(useTrustStore.getState().queue[0]);
     expect(sets).toHaveLength(0);
     expect(run).toHaveBeenCalledOnce();
     // Session grant → a second guard on the same path runs directly (no dialog).
-    await guardTrust({ client, path: "/r", kind: "repo", run, onDeny: vi.fn(), onError: vi.fn() });
+    await guardTrust({
+      client,
+      path: "/r",
+      kind: "repo",
+      run,
+      onDeny: vi.fn(),
+      onError: vi.fn(),
+    });
     expect(run).toHaveBeenCalledTimes(2);
     expect(useTrustStore.getState().queue).toHaveLength(0);
 
     // Reload semantics: reset clears the session map → the path is asked again.
     useTrustStore.getState().reset();
-    await guardTrust({ client, path: "/r", kind: "repo", run, onDeny: vi.fn(), onError: vi.fn() });
+    await guardTrust({
+      client,
+      path: "/r",
+      kind: "repo",
+      run,
+      onDeny: vi.fn(),
+      onError: vi.fn(),
+    });
     expect(useTrustStore.getState().queue).toHaveLength(1);
   });
 
@@ -118,7 +181,14 @@ describe("grants", () => {
     // Session once-grant on an unknown path.
     const unk = stubClient("unknown");
     const run = vi.fn();
-    await guardTrust({ client: unk.client, path: "/r", kind: "repo", run, onDeny: vi.fn(), onError: vi.fn() });
+    await guardTrust({
+      client: unk.client,
+      path: "/r",
+      kind: "repo",
+      run,
+      onDeny: vi.fn(),
+      onError: vi.fn(),
+    });
     grantOnce(useTrustStore.getState().queue[0]);
     expect(run).toHaveBeenCalledOnce();
     // The SAME path is later persisted DENIED → the stored deny must win: the
@@ -126,7 +196,14 @@ describe("grants", () => {
     // (regression P4: once-grant-first let the session grant bypass the deny).
     const denied = stubClient("denied");
     const onDeny = vi.fn();
-    await guardTrust({ client: denied.client, path: "/r", kind: "repo", run, onDeny, onError: vi.fn() });
+    await guardTrust({
+      client: denied.client,
+      path: "/r",
+      kind: "repo",
+      run,
+      onDeny,
+      onError: vi.fn(),
+    });
     expect(run).toHaveBeenCalledOnce();
     expect(onDeny).toHaveBeenCalledOnce();
     expect(useTrustStore.getState().isGrantedOnce("/r")).toBe(false);
@@ -135,7 +212,14 @@ describe("grants", () => {
   it("denyAction dequeues + fires the abort continuation", async () => {
     const { client } = stubClient("unknown");
     const onDeny = vi.fn();
-    await guardTrust({ client, path: "/r", kind: "repo", run: vi.fn(), onDeny, onError: vi.fn() });
+    await guardTrust({
+      client,
+      path: "/r",
+      kind: "repo",
+      run: vi.fn(),
+      onDeny,
+      onError: vi.fn(),
+    });
     denyAction(useTrustStore.getState().queue[0]);
     expect(onDeny).toHaveBeenCalledOnce();
     expect(useTrustStore.getState().queue).toHaveLength(0);
@@ -145,8 +229,22 @@ describe("grants", () => {
 describe("identity-keyed dequeue (stale-continuation race)", () => {
   it("a stale continuation never pops a DIFFERENT head", async () => {
     const { client } = stubClient("unknown");
-    const a = { client, path: "/a", kind: "repo" as const, run: vi.fn(), onDeny: vi.fn(), onError: vi.fn() };
-    const b = { client, path: "/b", kind: "repo" as const, run: vi.fn(), onDeny: vi.fn(), onError: vi.fn() };
+    const a = {
+      client,
+      path: "/a",
+      kind: "repo" as const,
+      run: vi.fn(),
+      onDeny: vi.fn(),
+      onError: vi.fn(),
+    };
+    const b = {
+      client,
+      path: "/b",
+      kind: "repo" as const,
+      run: vi.fn(),
+      onDeny: vi.fn(),
+      onError: vi.fn(),
+    };
     await guardTrust(a);
     await guardTrust(b);
     expect(useTrustStore.getState().queue).toHaveLength(2);

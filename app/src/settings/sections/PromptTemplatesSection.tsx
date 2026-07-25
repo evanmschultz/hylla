@@ -88,7 +88,8 @@ export function PromptTemplatesSection() {
           setLoadError(null);
         }
       } catch (e) {
-        if (!cancelled) setLoadError(e instanceof HyllaClientError ? e.message : String(e));
+        if (!cancelled)
+          setLoadError(e instanceof HyllaClientError ? e.message : String(e));
       }
     })();
     return () => {
@@ -115,13 +116,19 @@ export function PromptTemplatesSection() {
       const nt = draft.node_type.trim();
       const act = draft.action.trim();
       if (templates?.some((t) => t.node_type === nt && t.action === act)) {
-        setFormError(`Template “${nt} × ${act}” already exists — edit it instead.`);
+        setFormError(
+          `Template “${nt} × ${act}” already exists — edit it instead.`,
+        );
         return;
       }
     }
     setBusy(true);
     try {
-      await client.promptUpsert(draft.node_type.trim(), draft.action.trim(), draft.template);
+      await client.promptUpsert(
+        draft.node_type.trim(),
+        draft.action.trim(),
+        draft.template,
+      );
       setDraft(null);
       setFormError(null);
       await reload();
@@ -166,7 +173,11 @@ export function PromptTemplatesSection() {
       </div>
 
       {loadError ? (
-        <Alert variant="destructive" data-tone="error" data-testid="prompt-load-error">
+        <Alert
+          variant="destructive"
+          data-tone="error"
+          data-testid="prompt-load-error"
+        >
           <AlertTitle>Could not load prompt templates</AlertTitle>
           <AlertDescription>{loadError}</AlertDescription>
         </Alert>
@@ -183,8 +194,9 @@ export function PromptTemplatesSection() {
             <Alert data-testid="prompt-empty" className="border-border/60">
               <AlertTitle>No templates registered</AlertTitle>
               <AlertDescription>
-                Enrichment resolves prompts strictly by node type × action with no generic
-                fallback — an unregistered key fails loud at run time. Add one to enable it.
+                Enrichment resolves prompts strictly by node type × action with
+                no generic fallback — an unregistered key fails loud at run
+                time. Add one to enable it.
               </AlertDescription>
             </Alert>
           </li>
@@ -197,7 +209,8 @@ export function PromptTemplatesSection() {
           >
             <div className="flex min-w-0 flex-col gap-1">
               <span className="text-sm font-medium">
-                {t.node_type} <span className="text-muted-foreground">×</span> {t.action}
+                {t.node_type} <span className="text-muted-foreground">×</span>{" "}
+                {t.action}
               </span>
               <span className="truncate text-xs text-muted-foreground">
                 {t.template.split("\n")[0] || "(empty template)"}
@@ -217,7 +230,11 @@ export function PromptTemplatesSection() {
                 size="xs"
                 data-testid={`prompt-edit-${keyOf(t.node_type, t.action)}`}
                 onClick={() => {
-                  setDraft({ node_type: t.node_type, action: t.action, template: t.template });
+                  setDraft({
+                    node_type: t.node_type,
+                    action: t.action,
+                    template: t.template,
+                  });
                   setIsNew(false);
                   setFormError(null);
                 }}
@@ -248,11 +265,17 @@ export function PromptTemplatesSection() {
           }}
         >
           <h2 className="text-sm font-semibold">
-            {isNew ? "New template" : `Edit “${draft.node_type} × ${draft.action}”`}
+            {isNew
+              ? "New template"
+              : `Edit “${draft.node_type} × ${draft.action}”`}
           </h2>
 
           {formError ? (
-            <Alert variant="destructive" data-tone="error" data-testid="prompt-error">
+            <Alert
+              variant="destructive"
+              data-tone="error"
+              data-testid="prompt-error"
+            >
               <AlertDescription>{formError}</AlertDescription>
             </Alert>
           ) : null}
@@ -312,7 +335,12 @@ export function PromptTemplatesSection() {
             >
               Cancel
             </Button>
-            <Button type="submit" size="sm" disabled={busy} data-testid="prompt-save">
+            <Button
+              type="submit"
+              size="sm"
+              disabled={busy}
+              data-testid="prompt-save"
+            >
               {busy ? "Saving…" : "Save"}
             </Button>
           </div>
@@ -363,13 +391,18 @@ function TemplateEditor({
           // Accessible name for the contenteditable (label can't `htmlFor` it).
           EditorView.contentAttributes.of({ "aria-labelledby": labelId }),
           EditorView.lineWrapping,
-          placeholder("Template body — resolved verbatim per node type × action…"),
+          placeholder(
+            "Template body — resolved verbatim per node type × action…",
+          ),
           EditorView.updateListener.of((u) => {
             if (u.docChanged) onChangeRef.current(u.state.doc.toString());
           }),
           EditorView.theme({
             "&": { fontSize: "12.5px", borderRadius: "0.75rem" },
-            ".cm-content": { fontFamily: "var(--font-mono, monospace)", minHeight: "8rem" },
+            ".cm-content": {
+              fontFamily: "var(--font-mono, monospace)",
+              minHeight: "8rem",
+            },
             "&.cm-focused": { outline: "none" },
           }),
         ],

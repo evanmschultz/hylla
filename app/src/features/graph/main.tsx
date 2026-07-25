@@ -91,7 +91,9 @@ function GraphFallback(): React.ReactElement {
 // bare, source-less `TypeError` deep in React. An explicit throw names the cause.
 const graphRoot = document.getElementById("graph-root");
 if (!graphRoot) {
-  throw new Error('graph window bootstrap: #graph-root missing from graph.html — cannot mount');
+  throw new Error(
+    "graph window bootstrap: #graph-root missing from graph.html — cannot mount",
+  );
 }
 
 ReactDOM.createRoot(graphRoot).render(

@@ -29,10 +29,7 @@ export interface Fa2Result {
  * Run FA2 in a worker over `graph` for `budgetMs`, then stop.
  * Returns settle state for the FPS probe to gate on.
  */
-export function useFa2Layout(
-  graph: Graph | null,
-  budgetMs: number,
-): Fa2Result {
+export function useFa2Layout(graph: Graph | null, budgetMs: number): Fa2Result {
   const [settled, setSettled] = useState(false);
   const [settleMs, setSettleMs] = useState<number | null>(null);
   const layoutRef = useRef<FA2Layout | null>(null);

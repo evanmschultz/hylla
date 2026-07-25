@@ -26,13 +26,7 @@
         "organizeImports": {
           "level": "on",
           "options": {
-            "groups": [
-              ":NODE:",
-              ["@/**"],
-              ":PACKAGE:",
-              ":ALIAS:",
-              ":PATH:"
-            ]
+            "groups": [":NODE:", ["@/**"], ":PACKAGE:", ":ALIAS:", ":PATH:"]
           }
         }
       }

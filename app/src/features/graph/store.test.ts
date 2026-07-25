@@ -12,16 +12,34 @@ import { useGraphStore } from "./store";
 
 /** Minimal slim `GraphNode` fixture (FE2A flat wire). */
 function node(id: string): GraphNode {
-  return { id, name: id, kind: "code.function_item", has_children: false, enriched: false };
+  return {
+    id,
+    name: id,
+    kind: "code.function_item",
+    has_children: false,
+    enriched: false,
+  };
 }
 
 function view(nodes: GraphNode[]): GraphView {
-  return { nodes, edges: [], node_total: nodes.length, edge_total: 0, truncated: false, communities: [] };
+  return {
+    nodes,
+    edges: [],
+    node_total: nodes.length,
+    edge_total: 0,
+    truncated: false,
+    communities: [],
+  };
 }
 
 describe("useGraphStore setView selection-reconcile", () => {
   beforeEach(() => {
-    useGraphStore.setState({ selection: null, view: null, status: "idle", error: null });
+    useGraphStore.setState({
+      selection: null,
+      view: null,
+      status: "idle",
+      error: null,
+    });
   });
 
   it("keeps a selection still present in the refetched view", () => {

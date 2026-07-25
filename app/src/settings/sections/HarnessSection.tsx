@@ -22,7 +22,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
-import type { HarnessAuthMode, HarnessOutputMode, HarnessProfile } from "@/lib/hylla";
+import type {
+  HarnessAuthMode,
+  HarnessOutputMode,
+  HarnessProfile,
+} from "@/lib/hylla";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { SectionHeader } from "../components/SectionHeader";
 
@@ -116,7 +120,8 @@ export function HarnessSection() {
           setLoadError(null);
         }
       } catch (e) {
-        if (!cancelled) setLoadError(e instanceof HyllaClientError ? e.message : String(e));
+        if (!cancelled)
+          setLoadError(e instanceof HyllaClientError ? e.message : String(e));
       }
     })();
     return () => {
@@ -124,7 +129,10 @@ export function HarnessSection() {
     };
   }, [client]);
 
-  function set<K extends keyof HarnessProfile>(key: K, value: HarnessProfile[K]): void {
+  function set<K extends keyof HarnessProfile>(
+    key: K,
+    value: HarnessProfile[K],
+  ): void {
     setDraft((d) => (d ? { ...d, [key]: value } : d));
   }
 
@@ -183,7 +191,11 @@ export function HarnessSection() {
       </div>
 
       {loadError ? (
-        <Alert variant="destructive" data-tone="error" data-testid="harness-load-error">
+        <Alert
+          variant="destructive"
+          data-tone="error"
+          data-testid="harness-load-error"
+        >
           <AlertTitle>Could not load harness profiles</AlertTitle>
           <AlertDescription>{loadError}</AlertDescription>
         </Alert>
@@ -194,7 +206,9 @@ export function HarnessSection() {
           <li className="text-sm text-muted-foreground">Loading…</li>
         ) : null}
         {profiles?.length === 0 ? (
-          <li className="text-sm text-muted-foreground">No harness profiles yet.</li>
+          <li className="text-sm text-muted-foreground">
+            No harness profiles yet.
+          </li>
         ) : null}
         {profiles?.map((p) => (
           <li
@@ -249,7 +263,11 @@ export function HarnessSection() {
           </h2>
 
           {formError ? (
-            <Alert variant="destructive" data-tone="error" data-testid="harness-error">
+            <Alert
+              variant="destructive"
+              data-tone="error"
+              data-testid="harness-error"
+            >
               <AlertDescription>{formError}</AlertDescription>
             </Alert>
           ) : null}
@@ -295,16 +313,23 @@ export function HarnessSection() {
                 type="number"
                 min={1}
                 data-testid="harness-field-timeout"
-                value={Number.isFinite(draft.timeout_ms) ? draft.timeout_ms : ""}
+                value={
+                  Number.isFinite(draft.timeout_ms) ? draft.timeout_ms : ""
+                }
                 onChange={(e) => set("timeout_ms", e.target.valueAsNumber)}
               />
             </Field>
             <Field label="Output mode" htmlFor="harness-output-mode">
               <Select
                 value={draft.output_mode}
-                onValueChange={(v) => set("output_mode", narrowSelect(OUTPUT_MODES, v))}
+                onValueChange={(v) =>
+                  set("output_mode", narrowSelect(OUTPUT_MODES, v))
+                }
               >
-                <SelectTrigger id="harness-output-mode" data-testid="harness-field-output_mode">
+                <SelectTrigger
+                  id="harness-output-mode"
+                  data-testid="harness-field-output_mode"
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -319,9 +344,14 @@ export function HarnessSection() {
             <Field label="Auth mode" htmlFor="harness-auth-mode">
               <Select
                 value={draft.api_auth_mode}
-                onValueChange={(v) => set("api_auth_mode", narrowSelect(AUTH_MODES, v))}
+                onValueChange={(v) =>
+                  set("api_auth_mode", narrowSelect(AUTH_MODES, v))
+                }
               >
-                <SelectTrigger id="harness-auth-mode" data-testid="harness-field-auth_mode">
+                <SelectTrigger
+                  id="harness-auth-mode"
+                  data-testid="harness-field-auth_mode"
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -340,7 +370,9 @@ export function HarnessSection() {
                   data-testid="harness-field-key_env_var"
                   placeholder="OPENROUTER_API_KEY"
                   value={draft.api_key_env_var ?? ""}
-                  onChange={(e) => set("api_key_env_var", orNull(e.target.value))}
+                  onChange={(e) =>
+                    set("api_key_env_var", orNull(e.target.value))
+                  }
                 />
               </Field>
             ) : null}
@@ -367,7 +399,12 @@ export function HarnessSection() {
             >
               Cancel
             </Button>
-            <Button type="submit" size="sm" disabled={busy} data-testid="harness-save">
+            <Button
+              type="submit"
+              size="sm"
+              disabled={busy}
+              data-testid="harness-save"
+            >
               {busy ? "Saving…" : "Save"}
             </Button>
           </div>

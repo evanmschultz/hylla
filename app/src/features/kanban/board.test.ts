@@ -31,7 +31,12 @@ function stepEvent(
 }
 
 /** Builds a run-level event (no step_key). */
-function runEvent(id: string, name: WorkflowEventName, ts = 0, runId = "r"): WorkflowEvent {
+function runEvent(
+  id: string,
+  name: WorkflowEventName,
+  ts = 0,
+  runId = "r",
+): WorkflowEvent {
   return {
     id,
     ts_ms: ts,
@@ -145,7 +150,9 @@ describe("foldBoard determinism sweep", () => {
       const b2 = foldBoard(evs);
       // Determinism: two folds of the same slice are structurally identical.
       expect(b2.version).toBe(b1.version);
-      expect([...b2.columns.entries()].sort()).toEqual([...b1.columns.entries()].sort());
+      expect([...b2.columns.entries()].sort()).toEqual(
+        [...b1.columns.entries()].sort(),
+      );
       // Version == event count.
       expect(b1.version).toBe(len);
       // Every mapped column value is a valid token (single-column = Map keys).

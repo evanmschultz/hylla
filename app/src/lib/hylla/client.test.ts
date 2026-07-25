@@ -297,13 +297,11 @@ describe("modelSettings client seam (offline)", () => {
   });
 
   it("http create surfaces a backend 409 conflict without retrying as upsert", async () => {
-    const fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValue(
-        new Response('model setting for algo_id "summary" already exists', {
-          status: 409,
-        }),
-      );
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response('model setting for algo_id "summary" already exists', {
+        status: 409,
+      }),
+    );
     const client = createHyllaClient({
       transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
     });

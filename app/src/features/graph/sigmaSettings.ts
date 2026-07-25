@@ -28,10 +28,26 @@ export const SIGMA_CANVAS_STYLE: React.CSSProperties = {
 
 /** 20 perceptually-distinct dark-theme-safe hues, keyed by a `kind` hash. */
 const KIND_PALETTE: readonly string[] = [
-  "#e6194b", "#3cb44b", "#ffe119", "#4363d8", "#f58231",
-  "#911eb4", "#42d4f4", "#f032e6", "#bfef45", "#fabed4",
-  "#469990", "#dcbeff", "#9a6324", "#fffac8", "#800000",
-  "#aaffc3", "#808000", "#ffd8b1", "#000075", "#a9a9a9",
+  "#e6194b",
+  "#3cb44b",
+  "#ffe119",
+  "#4363d8",
+  "#f58231",
+  "#911eb4",
+  "#42d4f4",
+  "#f032e6",
+  "#bfef45",
+  "#fabed4",
+  "#469990",
+  "#dcbeff",
+  "#9a6324",
+  "#fffac8",
+  "#800000",
+  "#aaffc3",
+  "#808000",
+  "#ffd8b1",
+  "#000075",
+  "#a9a9a9",
 ];
 
 /** Selected node accent; related edges; dimmed (out-of-focus) node/edge greys. */
@@ -44,7 +60,8 @@ const DIM_EDGE_COLOR = "#1a1a1a";
  * central registry (YAGNI: a curated legend is a later unit). */
 export function kindColor(kind: string): string {
   let h = 0;
-  for (let i = 0; i < kind.length; i += 1) h = (h * 31 + kind.charCodeAt(i)) | 0;
+  for (let i = 0; i < kind.length; i += 1)
+    h = (h * 31 + kind.charCodeAt(i)) | 0;
   return KIND_PALETTE[Math.abs(h) % KIND_PALETTE.length];
 }
 
@@ -101,7 +118,13 @@ export function reduceNode(
   if (s.hidden.has(key)) return { ...base, hidden: true };
   if (!hasFocus(s)) return base;
   if (key === s.selection) {
-    return { ...base, color: SELECTED_COLOR, highlighted: true, forceLabel: true, zIndex: 2 };
+    return {
+      ...base,
+      color: SELECTED_COLOR,
+      highlighted: true,
+      forceLabel: true,
+      zIndex: 2,
+    };
   }
   if (s.related.has(key) || key === s.hovered) {
     return { ...base, zIndex: 1, forceLabel: key === s.hovered };
@@ -120,7 +143,8 @@ export function reduceEdge(
   s: RenderState,
 ): Partial<EdgeDisplayData> {
   if (!hasFocus(s)) return { ...data, color: DIM_EDGE_COLOR };
-  if (s.relatedEdges.has(key)) return { ...data, color: RELATED_EDGE_COLOR, zIndex: 1 };
+  if (s.relatedEdges.has(key))
+    return { ...data, color: RELATED_EDGE_COLOR, zIndex: 1 };
   return { ...data, color: DIM_EDGE_COLOR, zIndex: 0 };
 }
 

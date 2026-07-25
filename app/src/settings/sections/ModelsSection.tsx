@@ -18,10 +18,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { AlgoModelsPanel } from "@/settings/sections/AlgoModelsPanel";
 import { cn } from "@/lib/utils";
-import {
-  getBindingTokens,
-  SHORTCUTS,
-} from "@/modules/shortcuts/shortcuts";
+import { getBindingTokens, SHORTCUTS } from "@/modules/shortcuts/shortcuts";
 import {
   type CustomEndpoint,
   compatModelIdForEndpoint,
