@@ -9,14 +9,21 @@
 >
 > Current pending execution:
 > `E4C-1` ∥ `(AF32 ∥ CS1)→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
-> `QJS1`.
+> `PR1a→PR1b` ∥ `(PR1a ∥ CS1)→PR1c` ∥ `WF5C` ∥ `QJS1`.
 > E4C-1 reject-capable wiring may proceed under DL-101; its split-policy integration waits for
 > the ChangeSet-producing EM2B structural core. E8 starts
 > after E7c and named prerequisites; QJS1 is a pre-G12 safety prerequisite. CS1's
 > identity/API/migration contract precedes E7b because E7a's landed refine core is
-> slug-addressed. G12 waits
+> slug-addressed. PR1a implements M0 effective-prompt authority/provenance and non-concept
+> wiring; PR1b adds persisted paper/book/ebook kind plus real PDF/EPUB routing; PR1c waits for
+> CS1 and wires sense-safe concepts. Registry enumeration is not acceptance. WF5C must
+> normalize Codex MCP lifecycle into durable audit rows and prove the generated
+> forbidden-tool inventory plus read-only sandbox canary. G12 waits
 > for all lanes plus E8 and is the mandatory
-> stop + major handoff. FE3b's live exact-65,275 camera measurement passed under DL-108 and
+> stop + major handoff. It identity-verifies deletion of the separately named legacy dogfood
+> file, protects FE3b, allocates an isolated empty data root covering corpus, settings, blobs,
+> audit, and GDD WAL, and rebuilds from reproducibly generated real Git history and raw
+> mixed-document sources. FE3b's live exact-65,275 camera measurement passed under DL-108 and
 > checkpoint `2463d39` is pushed/CI-green. DL-110/DL-111 make exact speed/size values
 > measured goals and regression telemetry, not MVP acceptance, merge, or capability vetoes.
 > Do not dispatch from the old waves below.

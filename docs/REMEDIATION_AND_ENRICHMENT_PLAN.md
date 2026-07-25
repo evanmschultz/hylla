@@ -10,7 +10,10 @@
 > (AF32 decision/probe ∥ CS1 identity/API/migration) → E7b → E7c PENDING. E8 PENDING after E7c and its
 > cross-artifact prerequisites. Parallel peers and final order are
 > `E4C-1` ∥ `(AF32 ∥ CS1)→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
-> `QJS1`.
+> `PR1a→PR1b` ∥ `(PR1a ∥ CS1)→PR1c` ∥ `WF5C` ∥ `QJS1`. E1's registry/fence landed, but registry
+> presence is not production wiring: PR1a adds effective-prompt authority/provenance and
+> non-concept paths; PR1b adds persisted paper/book/ebook kind plus real PDF/EPUB routing;
+> PR1c waits for CS1 and adds sense-safe concept paths. All must precede fresh G12 model calls.
 > E4C-1 reject-capable wiring may proceed under DL-101; its split-policy integration waits for
 > the ChangeSet-producing EM2B structural core. E8 starts
 > when E7c and its named prerequisites are green; G12 waits for every lane plus E8 and is the
@@ -58,7 +61,7 @@ prefilter+verdict+per-model thresholds conformant.
 
 | Unit | Ruling pt | Goal | Scope sketch | Size | blocked_by |
 |------|-----------|------|--------------|------|-----------|
-| E1 | §4.1b/§4.2 | prompt template SYSTEM (dev ruling 2026-07-12): registered per-node-type templates — code per BLOCK KIND, papers per level (chunk/section/page/paper), concepts per phase (extract/refine/cross-judge), embed-input + analogy-judge — each type-specific task body; shared `fence_untrusted()` helper (clause-before-fence, ⟪HYLLA_DATA⟫ default); NO generic fallback (missing type = fail-loud); retrofit verdict.rs:168 | hylla-llm/src/{fence.rs,prompts/} (new registry), hylla-concept verdict.rs; consumed by E6/E7/E8 | M | fence-token ruling (soft); block-kind taxonomy = bage node kinds (verify vs bage@main) |
+| E1 | §4.1b/§4.2 | LANDED registry/fence only: registered templates for code block kinds, paper levels, concept phases, embed-input + analogy-judge; shared `fence_untrusted()`; no generic fallback. DL-114 audit: only analogy-judge has a production consumer, no doc/book/ebook kind exists, EPUB reaches a PDF-only loader, every document becomes `doc.Doc`, and concept-extract is pre-CS1 slug language. M0 precedence remains settings row over built-in. PR1a owns effective resolution `{body, source, version/body_hash}`, model/provider + graph provenance, and non-concept wiring; PR1b owns persisted paper/book/ebook kind and real PDF/EPUB routing; PR1c waits for CS1 and owns sense-safe concepts. | hylla-llm prompts/traits, settings prompt store, ingest/doc routing, enrichment/concept consumers | M | **PR1a→PR1b and (PR1a ∥ CS1)→PR1c before G12; each RISKY slice ≤4 files** |
 | E2 | §2.1 | structural phase hyper-parallel: bounded JoinSet over files (today: file-serial for-loop, rayon declared-never-used), single-writer apply, cancellation, deterministic report | hylla-ingest pipeline.rs/runner.rs | M | — |
 | E3 | §2.2 | ready-frontier gates on deps too, not just containment: widen to {contains, imports} (ImportTarget stubs = ineligible ⇒ satisfied, no deadlock) | hylla-enrich handlers/ready.rs, context.rs, policy.rs | S | ruling R5 (edge-kind set / sequencing vs §6.7 dep table) |
 | E4 | §2.1/§6.3.2 | embeddings on content AT NODE CREATION: Storage port embedding write, kill EMBEDDING_DIM=8 placeholder (per-model dim via config), batch-embed at ingest structural-exit | hylla-storage traits.rs, hylla-storage-libsql vector/schema, hylla-ingest pipeline | L | **Task #1 provider ruling** + R2 (code embed input) + R3 (dim/table shape) |

@@ -35,7 +35,7 @@ binds and was discarded; the unchanged authoritative rerun with local integratio
 permissions passed 411/411. The handoff-publication/audit correction through `08e7145`
 reached `origin/main`; exact replacement run 30140582072 passed. The prior
 `214e43e..7f93648` batch attribution was false: several listed units landed before `214e43e`;
-use DL-89..113 plus `git log` for exact unit commits. The FE3b stack through `2463d39`
+use DL-89..114 plus `git log` for exact unit commits. The FE3b stack through `2463d39`
 is CLEAN, PUSHED, Graphify-refreshed, and CI GREEN in run 30134865586 (lint + nextest);
 its current evidence and the subsequent priority ruling are recorded below. Gate discipline
 (keep): run the §0-GATE **6-partition**
@@ -120,6 +120,19 @@ stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
   not pre-approved.
 - QJS1 must fail-loud reject UB5's proven quickjs-ng `memory_bytes` host-crash band before
   G12 until an audited upstream fix closes it. BYO-LSP remains unchanged.
+- DL-114 makes fresh-from-zero dogfood mandatory. PR1 is split now, not at dispatch:
+  PR1a owns M0 effective-prompt authority/provenance and non-concept production wiring; PR1b
+  owns persisted paper/book/ebook kind plus real PDF/EPUB routing; PR1c waits for CS1 and owns
+  sense-safe concept prompts. Immediately before G12, identity-verify deletion of the
+  separately named legacy dogfood file against a reviewed manifest, protect FE3b, and
+  allocate a dedicated `HYLLA_DATA_DIR` whose corpus/settings/blobs/audit/GDD-WAL state is
+  empty. Force MCP ingest to the fresh resolved blob root. Never clone/migrate any old state.
+- WF5C is a new pre-G12 correction to landed WF-5 routing. Codex currently leaves
+  `mcp_tool_call` lifecycle as raw JSONL while durable promotion records only normalized tool
+  events, then removes the run directory. WF5C must normalize Codex MCP calls/results into
+  `audit.db`. G12 proves disabled shell/exec/raw-Git through pinned generated profile/tool
+  inventory and read-only enforcement through a deterministic adapter-boundary canary; it
+  does not depend on the model attempting nonexistent tools.
 
 **CURRENT CHECKPOINT (2026-07-24; FE3b GREEN; DL-112 GDD CI-RACE REMEDIATION CI-GREEN;
 DL-113 POLICY RECONCILIATION IN PUBLICATION)**:
@@ -129,8 +142,8 @@ the failing `file_present=true node_open=false` state was reachable under the ol
 topology. Commit `4a482b6` closes the bounded same-instance-and-clones race and is locally
 gate-green. Audited handoff correction `08e7145` and exact replacement run 30140582072 are
 pushed/green. The DL-113 documentation checkpoint must be quiet-gated, pushed, and verified
-before feature dispatch; no E4C-1/E7b/E7c/FE3c/EM2B/Q4/Em4f/CS1/QJS1/E8 feature unit has
-started.
+before feature dispatch; no E4C-1/E7b/E7c/FE3c/EM2B/Q4/Em4f/CS1/PR1a/PR1b/PR1c/WF5C/QJS1/E8
+feature unit has started.
 
 The developer approved DL-107's isolated evidence-path recommendation. Commit `b8d73ce`
 routes canonical output to ignored `.hylla/fe3b-evidence` while preserving every runner,
@@ -305,7 +318,12 @@ FE3c→FE3d (serial on GraphCanvas; FE3b's exact-65,275 live measurement passed 
 DL-110/DL-111 preserve the evidence but supersede prospective immutable speed/size gates) ·
 EM2B (split op) · Q4
 (cli feature matrix) · Em4f (settings playwright lock) · QJS1 (QuickJS crash-band rejection,
-before G12) · E8 (cross-artifact; after E7c + other named prerequisites).
+before G12) · PR1a (M0 effective-prompt authority/provenance + non-concept wiring) → PR1b
+(persisted paper/book/ebook kind + real PDF/EPUB routing) · PR1c (after PR1a + CS1,
+sense-safe concept wiring); every RISKY slice is ≤4 files before dispatch ·
+WF5C (Codex MCP lifecycle → durable audit + pinned denial inventory + read-only canary;
+RISKY, ≤4 files; before G12) ·
+E8 (cross-artifact; after E7c + other named prerequisites).
 
 **PLAN-TIME RULINGS (approved 2026-07-24; DL-101)**:
 - **E4C-1 provider + eligibility.** `hylla-config` owns typed
@@ -333,7 +351,8 @@ before G12) · E8 (cross-artifact; after E7c + other named prerequisites).
   owns a seam migration that FE3b requires to be green.
 
 **EXECUTION STRUCTURE**: mostly parallel lanes =
-`E4C-1` ∥ `(AF32 ∥ CS1)→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥ `QJS1`;
+`E4C-1` ∥ `(AF32 ∥ CS1)→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
+`PR1a→PR1b` ∥ `(PR1a ∥ CS1)→PR1c` ∥ `WF5C` ∥ `QJS1`;
 E4C-1 may land through reject-capable wiring, while its split-policy integration waits for
 the EM2B structural core.
 Within-lane arrows are strict serial dependencies. AF32 and CS1 may proceed independently but
@@ -345,6 +364,36 @@ integration collisions discovered during file-real planning
 Every RISKY unit that adds
 a NodeCore field or touches more than four files splits before builder dispatch.
 Then **WF-4 G12 dogfood = MANDATORY STOP + MAJOR HANDOFF** (all above green).
+G12 PRE-FLIGHT/RESET is part of that stop workflow, not an earlier destructive action:
+
+1. Audit PR1a/b/c production prompt call paths and pin effective source/body hashes +
+   versions, deterministic settings seeds, model/provider IDs, graph provenance, and expected
+   outputs.
+2. Generate/verify the reproducible disposable real Git fixture repo from a predetermined
+   recipe pinning file bytes/modes, parent topology, object format, author/committer
+   identities, timestamps/timezones, branch refs, and generator version/seed. Assert all
+   expected hashes. Pin ordered clean checkouts/ingests for each branch/commit, snapshot
+   bands, ordinals/raw hashes, and the GDD successor parent/hash plus reingest/query parity.
+3. Hash and inventory every raw paper/book/ebook source with DOI/revision/edition and expected
+   ingest/version facts, persisted document kind, and real PDF/EPUB route.
+4. Quiesce every process and connection touching Hylla state. Match the separately named
+   legacy dogfood file against `docs/fixtures/G12_LEGACY_DOGFOOD_DELETE.json`: canonical +
+   `lstat` identity,
+   regular-file type, device/inode, link count 1, exact bytes, and SHA-256. Reject
+   broad/root/home/workspace/tracked, symlinked, hard-linked, mismatched, or protected
+   targets and compare physical identity with `.hylla/dogfood-fe3b-e4c0.db`. Delete only the
+   exact matched file and separately identity-verified sidecars. Missing/mismatch means stop.
+5. Allocate a new dedicated `HYLLA_DATA_DIR`, explicitly configure `gdd.wal_dir` beneath it,
+   and manifest the resolved root/corpus/settings/blobs/audit/WAL paths and provenance.
+   Require empty fresh state for every surface, point MCP ingest `blob_root` to the exact
+   resolved blob directory, seed only declared settings, and create the current schema. Do
+   not copy old graph rows, settings, blobs, audit rows, or WAL.
+6. Ingest the complete manifest and verify empty-state evidence, counts,
+   version↔git-hash/source, prompt/settings/model, and graph provenance. Pin the generated
+   Codex profile/tool inventory and prove shell/exec/raw-Git absent; run WF5C's deterministic
+   adapter-boundary canary to prove read-only enforcement; require zero forbidden successful
+   mutations and the complete successful GDD-MCP-only read→edit→commit stream in `audit.db`.
+
 Anything after G12, including the historical WF-8/Luna plan, is outside current authorization
 and must be re-ruled; do not run Luna or any post-G12 unit in either runtime.
 
@@ -390,7 +439,7 @@ Run only after all builders/reviewers are idle and no other Cargo process is act
 > Everything below this marker records earlier sessions. Old START HERE/STANDING DIRECTIVES,
 > model tiers, headless commands, workflow sequencing, and Luna plans MUST NOT be executed
 > directly. Current authority is HYLLA.md + the active runtime file (`AGENTS.md` or
-> `CLAUDE.md`) + §0-NOW/§0-GATE above + DL-98..113. Every archived numeric speed/size veto
+> `CLAUDE.md`) + §0-NOW/§0-GATE above + DL-98..114. Every archived numeric speed/size veto
 > is superseded by DL-110/DL-111; archived measurements remain evidence.
 
 # HANDOFF — next session (2026-07-21c · MAJOR · WF-2/3/5 COMPLETE + WF-6 partial · §0a below = HISTORICAL)
@@ -628,20 +677,26 @@ journal.jsonl + tree state before rebuilding anything).
 - **bage PR #38 (v0.8.1-v0.8.4) OPEN on the `occurrence-purity` branch — dev merges when ready**
   (non-blocking; tags already resolve). Future bage lanes (ImportFact.conditional AF11; Group D
   persistent-LSP work) = same flow: branch → PR → merge-commit (NOT squash; tag pushes free).
-- Luna e2e capstone needs codex SUBSCRIPTION auth live in the environment at Group F close
-  (DL-41; auth.json seeding shipped W9-B).
+- The historical Luna e2e capstone is superseded by DL-114. Current G12 uses the Codex
+  adapter/profile only, with its exact route, denial policy, model/provider, and audit
+  evidence pinned; do not run Luna.
 
 ## 4. FULL-DOGFOOD critical path
 
-D3 → D4/G14-C → D5/G13 (hylla_gdd_commit) → G12 (+ codex routing). **G12 = THE proof**: an
-agent with builtin Read/Edit/Write DENIED completes read→edit→commit through GDD MCP alone.
+The current §0-NOW lanes, including PR1a/b/c, WF5C, QJS1, and E8, converge before G12.
+**G12 = THE proof**: pinned generated Codex profile/tool inventory proves forbidden
+write/edit/shell/raw-Git authority absent, the deterministic canary proves read-only
+enforcement, and the agent completes read→edit→commit through GDD MCP alone with the complete
+MCP stream durable in `audit.db`. G12 is the mandatory stop + major handoff.
 
 ## 5. MISSING REAL E2E (honest gaps, carried)
 
 - Full-repo structural self-ingest WORKS (DL-80: 179k nodes / 73k edges). Still missing: G12
   (Group D) · engine-literal live e2e (WG10) indirect · FE Playwright not at corpus scale
   (Group F) · B5 funnel residual (WG8) · AF1 fuzz unrun · no graph-op benchmarks.
-- dogfood.db embeddings = 0 rows until E4 (Group F); vector search empty on dev corpus.
+- The locked legacy `.hylla/dogfood.db` has zero embeddings. E4C-1 is still pending and owns
+  the 0-embeddings fix; do not mutate that legacy file before its identity-verified G12
+  deletion.
 - XH2 py/ts/go golden POSITIVE rows SKIP-reported (module normalization partial — AF10);
   cfg-conditional imports emit Extracted pending bage ImportFact.conditional (AF11).
 - Coverage at the FE3b quiet-tree checkpoint is 94.73%; the six foreground partitions are
@@ -653,9 +708,9 @@ agent with builtin Read/Edit/Write DENIED completes read→edit→commit through
 
 ```bash
 cd /Users/evanschultz/Developer/hylla/hylla/main
-# Full-repo self-ingest → dogfood corpus (DL-80; --allow-dirty when tree is dirty)
-HYLLA_STORAGE__DB_PATH=.hylla/dogfood.db PATH="$HOME/.cargo/bin:$PATH" \
-  cargo run -p hylla-cli -- --json ingest repo --artifact-id hylla --branch main .
+# The former `.hylla/dogfood.db` self-ingest command is intentionally removed: running it
+# would invalidate the locked G12 deletion identity. Use an isolated scratch data root for
+# experiments; never point a write path at either locked dogfood file.
 PATH="$HOME/.cargo/bin:$PATH" cargo run -p hylla-workflow --example kanban_demo -- /tmp/wf-settings.db
 PATH="$HOME/.cargo/bin:$PATH" cargo run -p hylla-fe-api --features devserver --bin devserver -- \
   --db .hylla/dogfood-fe3b-e4c0.db --settings-db /tmp/wf-settings.db  # current schema; DL-104

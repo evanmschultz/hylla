@@ -10,13 +10,13 @@
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
 
-## 0-A. Active completion/sequencing overlay (2026-07-24; DL-98..113; FE3b pushed/CI-green)
+## 0-A. Active completion/sequencing overlay (2026-07-24; DL-98..114; FE3b pushed/CI-green)
 
 This overlay is the execution authority inside this unit-spec document. Older wave prose below
 is retained as design history and must not be used to infer current completion.
 
 ```toon
-active_units[15]{unit,status,dependency_or_gate}:
+active_units[19]{unit,status,dependency_or_gate}:
   E4C-1,PENDING,"provider/auth + content eligibility ruled DL-101; reject-capable wiring may land before split integration waits for EM2B structural core"
   AF32,PENDING,"atomic create-if-absent/CAS + simultaneous-MISS probe before E7b; existing authority does not accept last-commit-writer"
   CS1,PENDING,"DL-113: stable concept-sense identity/API/migration contract before E7b extends landed slug-addressed E7a; implementation/ambiguity proof before E8 polysemous correctness; exact schema decided at plan time"
@@ -30,6 +30,10 @@ active_units[15]{unit,status,dependency_or_gate}:
   EM2B,PENDING,"atomic branch-pinned split ChangeSet"
   Q4,PENDING,"CLI feature matrix + slim-sidecar rebaseline"
   Em4f,PENDING,"settings Playwright lock against live backend"
+  PR1a,PENDING,"DL-114: M0 effective-prompt authority/provenance + non-concept code/document/paper production wiring; RISKY, <=4 files"
+  PR1b,PENDING,"strictly after PR1a: persisted paper/book/ebook kind + real PDF/EPUB routing and prompt selection; RISKY, <=4 files"
+  PR1c,PENDING,"strictly after both PR1a and CS1: sense-safe concept taxonomy/wiring/provenance; RISKY, <=4 files"
+  WF5C,PENDING,"Codex MCP lifecycle -> durable audit rows + pinned forbidden-tool inventory + deterministic read-only canary; RISKY, <=4 files; before G12"
   QJS1,PENDING,"DL-113 safety prerequisite before G12: fail-loud reject UB5's proven quickjs-ng memory crash band until audited upstream closure"
   E8,PENDING,"after E7c, CS1, and other named cross-artifact prerequisites"
 ```
@@ -42,15 +46,22 @@ or DL-113 policy reconciliation. AF34 retains the unclaimed
 cross-process/path-alias/crash-atomicity redesign.
 
 Execution lanes:
-`E4C-1` ∥ `(AF32 ∥ CS1)→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥ `QJS1`;
+`E4C-1` ∥ `(AF32 ∥ CS1)→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
+`PR1a→PR1b` ∥ `(PR1a ∥ CS1)→PR1c` ∥ `WF5C` ∥ `QJS1`;
 E4C-1 reject-capable wiring may proceed; its split-policy integration waits for the
 ChangeSet-producing EM2B structural core;
 E8 starts when E7c and its other named cross-artifact prerequisites are green, without
 waiting for unrelated lanes. QJS1 is independent but must be green before G12. Known
 integration fences are E4C-1/Q4 (CLI+Cargo), CS1/E7 (concept identity/API), and E7c/EM2B
-(MCP registry).
+(MCP registry); PR1a/PR1b share prompt/document surfaces and are serial, while PR1c waits for
+CS1 and shares concept surfaces with E7. Every slice requires file-real planning before
+concurrent dispatch.
 Every RISKY NodeCore-field unit or unit touching more than four files splits at plan time.
-After all lanes and E8 are green: **WF-4 G12 dogfood = mandatory stop + major handoff**.
+After all lanes, PR1a/b/c, WF5C, QJS1, and E8 are green, G12 identity-verifies and deletes the
+separately named legacy dogfood file, protects the FE3b fixture, then allocates a dedicated
+fresh `HYLLA_DATA_DIR` with empty corpus/settings/blobs/audit/GDD-WAL state and explicit MCP
+blob root. It reingests the reproducibly generated, hash-asserted real Git history + raw mixed
+document corpus. **WF-4 G12 dogfood = mandatory stop + major handoff**.
 
 ## 0. Rulings ledger
 
@@ -240,6 +251,17 @@ artifacts reviewed.
   (fs/net/env denied, timeout/memory trip).
 - Fusion: blind eval, naive-vs-bage-fusion precision@budget before bage path promotes.
 - Storage: contract suite stays; weights = real-libsql tests incl. snapshot/version comparison
+- G12 corpus: no cloned/migrated state. Identity-verify the separately named legacy dogfood
+  file and exact sidecars against the reviewed deletion manifest; never infer deletion from
+  an arbitrary corpus override and never delete/reuse the FE3b fixture. Allocate a dedicated
+  `HYLLA_DATA_DIR`; manifest and require empty corpus/settings/blobs/audit/GDD-WAL state and
+  force MCP ingest to the exact fresh blob root. Generate a reproducible real Git repo from a
+  recipe pinning bytes/modes, topology, object format, identities, timestamps/timezones,
+  refs, generator version/seed, predetermined hashes, and ordered clean checkout/ingest
+  expectations; ingest raw hashed paper/book/ebook sources through PR1b's real kind/format
+  routing with DOI/revision/edition labels; pin settings, effective prompt
+  source/body/hash/version, models, and graph/output provenance after PR1a/b/c prove real
+  production call paths.
   predicates (as_of sugar) untouched by activation writes.
 - Crash recovery: kill-mid-run tests for GDD sessions (WAL resume/abandon), ingest (journal
   wipe+redo), enrichment (incomplete-only re-emit) — universal per ruling.
