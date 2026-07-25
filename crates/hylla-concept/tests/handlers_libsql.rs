@@ -2,63 +2,88 @@
 //! `hylla-concept`'s storage-backed handlers (`hylla_submit_concepts`,
 //! `link_corpus`).
 //!
-//! `hylla-storage-libsql` has not yet grown its `impl
-//! hylla_storage::Storage for LibsqlStorage` block (deferred to its own
-//! `search`/`vector` unit — see that crate's `lib.rs` module doc). Until
-//! that lands, [`LibsqlAdapter`] below is the real bridge this test file
-//! needs: every method it implements delegates verbatim to `LibsqlStorage`'s
-//! own already-real, already-unit-tested inherent methods (real libsql, no
-//! invented behavior). The handful of capabilities no adapter anywhere in
-//! the workspace has built yet (`search`, `vector`, `dep_drift`) are left
-//! `unimplemented!()` rather than faked — `hylla-concept`'s handlers never
-//! call them, so this is honest incompleteness, not a behavioral mock of
-//! `Storage`.
+//! `LibsqlStorage` implements `hylla_storage::Storage`. [`LibsqlAdapter`]
+//! remains as a test-local delegating wrapper so these tests can inject the
+//! one-shot post-read barrier required by real independent-connection race
+//! probes while retaining explicit visibility into every delegated method.
+//! Only `search` and `dep_drift` remain `unimplemented!()` in this narrow
+//! wrapper; the handlers exercised here never call them. `vector()` truthfully
+//! returns `None` because these test stores are opened without vector dimension
+//! configuration, while production `LibsqlStorage` does support vectors.
 
 use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
-use hylla_concept::Concept;
 use hylla_concept::analogy::EmbedGuard;
+use hylla_concept::handlers::submit::concept_node_id;
 use hylla_concept::handlers::{SubmitConceptRequest, link_corpus, submit_concepts};
+use hylla_concept::{Concept, ConceptSlug};
 use hylla_config::ThresholdTable;
 use hylla_llm::{
     AnalogyJudge, CL100K_BASE, ConceptCard, Embedder, GuardConfig, LlmError, TokenCounter, Verdict,
 };
 use hylla_model::{
     ArtifactRef, ChangeSet, ConfidenceTier, Cursor, DriftFinding, Edge, EdgeFamily, EdgeQuery,
-    Node, NodeCore, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
-    SnapshotWindow,
+    Enrichment, EnrichmentStatus, Node, NodeCore, NodeId, NodeQuery, Page, Scope, SearchHit,
+    SearchQuery, Snapshot, SnapshotWindow,
 };
 use hylla_storage::{ArtifactMeta, Storage, StorageError, VectorIndex};
 use hylla_storage_libsql::LibsqlStorage;
 use pretty_assertions::assert_eq;
 use smol_str::SmolStr;
+use tokio::sync::Barrier;
 
 /// See module doc: a real, delegating bridge from `LibsqlStorage`'s inherent
 /// methods to the `hylla_storage::Storage` port trait.
-struct LibsqlAdapter(LibsqlStorage);
+struct LibsqlAdapter {
+    storage: LibsqlStorage,
+    first_get_barrier: Option<Arc<Barrier>>,
+    first_get_seen: AtomicBool,
+}
+
+impl LibsqlAdapter {
+    fn new(storage: LibsqlStorage) -> Self {
+        Self {
+            storage,
+            first_get_barrier: None,
+            first_get_seen: AtomicBool::new(false),
+        }
+    }
+
+    /// Test-only seam: pause once, after this adapter's first `get_node` result.
+    /// The handler's post-CAS-drift convergence read proceeds without waiting.
+    fn with_first_get_barrier(storage: LibsqlStorage, barrier: Arc<Barrier>) -> Self {
+        Self {
+            storage,
+            first_get_barrier: Some(barrier),
+            first_get_seen: AtomicBool::new(false),
+        }
+    }
+}
 
 #[async_trait]
 impl Storage for LibsqlAdapter {
     async fn ensure_schema(&self) -> Result<(), StorageError> {
-        self.0.ensure_schema().await.map_err(Into::into)
+        self.storage.ensure_schema().await.map_err(Into::into)
     }
 
     async fn upsert_artifact(&self, r: &ArtifactRef, m: &ArtifactMeta) -> Result<(), StorageError> {
-        self.0.upsert_artifact(r, m).await.map_err(Into::into)
+        self.storage.upsert_artifact(r, m).await.map_err(Into::into)
     }
 
     async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
-        self.0.get_artifact(r).await.map_err(Into::into)
+        self.storage.get_artifact(r).await.map_err(Into::into)
     }
 
     async fn delete_artifact(&self, r: &ArtifactRef) -> Result<(), StorageError> {
-        self.0.delete_artifact(r).await.map_err(Into::into)
+        self.storage.delete_artifact(r).await.map_err(Into::into)
     }
 
     async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
-        self.0.list_artifacts().await.map_err(Into::into)
+        self.storage.list_artifacts().await.map_err(Into::into)
     }
 
     async fn record_snapshot_version(
@@ -66,7 +91,7 @@ impl Storage for LibsqlAdapter {
         r: &ArtifactRef,
         mapping: &hylla_storage::SnapshotVersion,
     ) -> Result<(), StorageError> {
-        self.0
+        self.storage
             .record_snapshot_version(r, mapping)
             .await
             .map_err(Into::into)
@@ -76,11 +101,11 @@ impl Storage for LibsqlAdapter {
         &self,
         r: &ArtifactRef,
     ) -> Result<Vec<hylla_storage::SnapshotVersion>, StorageError> {
-        self.0.snapshot_versions(r).await.map_err(Into::into)
+        self.storage.snapshot_versions(r).await.map_err(Into::into)
     }
 
     async fn apply(&self, cs: ChangeSet) -> Result<hylla_model::ApplyReport, StorageError> {
-        self.0.apply(cs).await.map_err(Into::into)
+        self.storage.apply(cs).await.map_err(Into::into)
     }
 
     async fn apply_cas(
@@ -88,16 +113,22 @@ impl Storage for LibsqlAdapter {
         cs: ChangeSet,
         expect: hylla_storage::CasExpectation,
     ) -> Result<hylla_model::ApplyReport, StorageError> {
-        self.0.apply_cas(cs, expect).await.map_err(Into::into)
+        self.storage.apply_cas(cs, expect).await.map_err(Into::into)
     }
 
     async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, StorageError> {
-        self.0.get_node(scope, id).await.map_err(Into::into)
+        let result = self.storage.get_node(scope, id).await.map_err(Into::into);
+        if let Some(barrier) = &self.first_get_barrier
+            && !self.first_get_seen.swap(true, Ordering::AcqRel)
+        {
+            barrier.wait().await;
+        }
+        result
     }
 
     fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, StorageError>> {
         use futures::StreamExt;
-        Box::pin(self.0.nodes(q).map(|r| r.map_err(Into::into)))
+        Box::pin(self.storage.nodes(q).map(|r| r.map_err(Into::into)))
     }
 
     async fn nodes_page(
@@ -106,12 +137,15 @@ impl Storage for LibsqlAdapter {
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Node>, StorageError> {
-        self.0.nodes_page(q, limit, after).await.map_err(Into::into)
+        self.storage
+            .nodes_page(q, limit, after)
+            .await
+            .map_err(Into::into)
     }
 
     fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, StorageError>> {
         use futures::StreamExt;
-        Box::pin(self.0.edges(q).map(|r| r.map_err(Into::into)))
+        Box::pin(self.storage.edges(q).map(|r| r.map_err(Into::into)))
     }
 
     async fn edges_page(
@@ -120,7 +154,10 @@ impl Storage for LibsqlAdapter {
         limit: NonZeroU32,
         after: Option<Cursor>,
     ) -> Result<Page<Edge>, StorageError> {
-        self.0.edges_page(q, limit, after).await.map_err(Into::into)
+        self.storage
+            .edges_page(q, limit, after)
+            .await
+            .map_err(Into::into)
     }
 
     async fn dep_drift(&self, _r: &ArtifactRef) -> Result<Vec<DriftFinding>, StorageError> {
@@ -137,12 +174,12 @@ impl Storage for LibsqlAdapter {
     ) -> Result<hylla_storage::GraphHead, StorageError> {
         // Real delegation to the inherent libsql aggregate; error mapped into
         // the trait's `StorageError` like every other read here.
-        self.0.graph_head(scope).await.map_err(Into::into)
+        self.storage.graph_head(scope).await.map_err(Into::into)
     }
 
     fn vector(&self) -> Option<&dyn VectorIndex> {
-        // Truthful: this bridge backs no vector index (no unit has built
-        // LibsqlStorage's FTS5/vector capability yet).
+        // Truthful for these test stores: they are opened without vector
+        // dimension configuration. Production LibsqlStorage supports vectors.
         None
     }
 }
@@ -152,7 +189,7 @@ async fn store() -> LibsqlAdapter {
         .await
         .expect("open in-memory");
     s.ensure_schema().await.expect("ensure_schema");
-    LibsqlAdapter(s)
+    LibsqlAdapter::new(s)
 }
 
 fn artifact(id: &str) -> ArtifactRef {
@@ -172,6 +209,208 @@ fn request(name: &str, summary: &str, domain: &str, node_ids: Vec<NodeId>) -> Su
         domain: SmolStr::from(domain),
         node_ids,
     }
+}
+
+async fn assert_two_expresses_edges(
+    store: &LibsqlAdapter,
+    concept_id: &NodeId,
+    first_source: &NodeId,
+    second_source: &NodeId,
+) {
+    let edges: Vec<_> = futures::StreamExt::collect::<Vec<_>>(store.edges(EdgeQuery {
+        to: Some(concept_id.clone()),
+        kinds: vec![SmolStr::from("expresses")],
+        ..Default::default()
+    }))
+    .await
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()
+    .expect("read expresses edges");
+    assert_eq!(edges.len(), 2, "both submissions persist expresses edges");
+    assert!(edges.iter().any(|edge| edge.from == *first_source));
+    assert!(edges.iter().any(|edge| edge.from == *second_source));
+    assert!(edges.iter().all(|edge| edge.to == *concept_id));
+}
+
+/// AF32-B handler acceptance: independent libsql handles both observe physical
+/// MISS before either can initialize. Exactly one Missing CAS creates; the
+/// loser post-drift reads the winner without re-entering the one-shot barrier.
+#[tokio::test]
+async fn simultaneous_missing_submissions_have_one_actual_created_winner() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("handler-miss.db");
+    let first_storage = LibsqlStorage::open_local(&path).await.expect("open first");
+    first_storage.ensure_schema().await.expect("schema");
+    let second_storage = LibsqlStorage::open_local(&path).await.expect("open second");
+    let barrier = Arc::new(Barrier::new(2));
+    let first = LibsqlAdapter::with_first_get_barrier(first_storage, Arc::clone(&barrier));
+    let second = LibsqlAdapter::with_first_get_barrier(second_storage, Arc::clone(&barrier));
+
+    let first_artifact = artifact("github.com/me/race-miss-a");
+    let second_artifact = artifact("github.com/me/race-miss-b");
+    let first_source = node_id_in(&first_artifact, "search.rs");
+    let second_source = node_id_in(&second_artifact, "bisect.rs");
+    const FIRST: &str = "First distinct grounded summary.";
+    const SECOND: &str = "Second distinct grounded summary.";
+
+    let first_submit = submit_concepts(
+        &first,
+        &first_artifact,
+        Snapshot::new(1),
+        vec![request(
+            "Binary Search",
+            FIRST,
+            "rust-source",
+            vec![first_source.clone()],
+        )],
+    );
+    let second_submit = submit_concepts(
+        &second,
+        &second_artifact,
+        Snapshot::new(1),
+        vec![request(
+            "binary search",
+            SECOND,
+            "paper-pdf",
+            vec![second_source.clone()],
+        )],
+    );
+    let (first_outcome, second_outcome) = tokio::join!(first_submit, second_submit);
+    let first_outcome = first_outcome.expect("first submit");
+    let second_outcome = second_outcome.expect("second submit");
+    let created = [first_outcome[0].created, second_outcome[0].created];
+    assert_eq!(
+        created.into_iter().filter(|created| *created).count(),
+        1,
+        "exactly one successful Missing CAS reports actual creation"
+    );
+    let winning_summary = if first_outcome[0].created {
+        FIRST
+    } else {
+        SECOND
+    };
+
+    let concepts: Vec<_> = futures::StreamExt::collect::<Vec<_>>(first.nodes(NodeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from("concept.Concept")],
+        ..Default::default()
+    }))
+    .await
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()
+    .expect("read concepts");
+    assert_eq!(concepts.len(), 1, "one physical open concept node");
+    assert_eq!(
+        concepts[0].core.content.as_deref(),
+        Some(winning_summary),
+        "durable summary belongs to the actual created winner"
+    );
+    assert_two_expresses_edges(&first, &concepts[0].core.id, &first_source, &second_source).await;
+}
+
+/// AF32-B blank-heal acceptance: independent handles both observe the same
+/// trim-blank row before either can heal it. One grounded summary becomes
+/// canonical, both calls converge, and independently-owned metadata survives.
+#[tokio::test]
+async fn simultaneous_blank_submissions_converge_on_one_grounded_winner() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("handler-blank.db");
+    let first_storage = LibsqlStorage::open_local(&path).await.expect("open first");
+    first_storage.ensure_schema().await.expect("schema");
+
+    let slug = ConceptSlug::derive("Binary Search");
+    let concept_id = concept_node_id(&slug);
+    let enrichment = Enrichment {
+        algo_provenance: "summary@test".into(),
+        algo_version: "v1".into(),
+        review_due: false,
+        last_reviewed_at: None,
+        review_pass: 4,
+        status: EnrichmentStatus::Enriched,
+        summary: "existing enrichment".to_string(),
+    };
+    first_storage
+        .apply(ChangeSet {
+            scope: Scope::Corpus,
+            evict_file_paths: Vec::new(),
+            nodes: vec![Node {
+                core: NodeCore {
+                    id: concept_id.clone(),
+                    scope: Scope::Corpus,
+                    kind: SmolStr::from("concept.Concept"),
+                    name: SmolStr::from(slug.as_str()),
+                    locator: None,
+                    content: Some(" \n\t".to_string()),
+                    veracity: Some(0.75),
+                    embedding_rejected: true,
+                },
+                version: SnapshotWindow::open(Snapshot::committed(1).expect("c1")),
+                enrichment: Some(enrichment.clone()),
+            }],
+            edges: Vec::new(),
+        })
+        .await
+        .expect("seed legacy blank");
+
+    let second_storage = LibsqlStorage::open_local(&path).await.expect("open second");
+    let barrier = Arc::new(Barrier::new(2));
+    let first = LibsqlAdapter::with_first_get_barrier(first_storage, Arc::clone(&barrier));
+    let second = LibsqlAdapter::with_first_get_barrier(second_storage, Arc::clone(&barrier));
+    let first_artifact = artifact("github.com/me/race-blank-a");
+    let second_artifact = artifact("github.com/me/race-blank-b");
+    let first_source = node_id_in(&first_artifact, "search.rs");
+    let second_source = node_id_in(&second_artifact, "bisect.rs");
+    const FIRST: &str = "First grounded blank-heal summary.";
+    const SECOND: &str = "Second grounded blank-heal summary.";
+
+    let (first_outcome, second_outcome) = tokio::join!(
+        submit_concepts(
+            &first,
+            &first_artifact,
+            Snapshot::new(1),
+            vec![request(
+                "Binary Search",
+                FIRST,
+                "rust-source",
+                vec![first_source.clone()],
+            )],
+        ),
+        submit_concepts(
+            &second,
+            &second_artifact,
+            Snapshot::new(1),
+            vec![request(
+                "binary search",
+                SECOND,
+                "paper-pdf",
+                vec![second_source.clone()],
+            )],
+        )
+    );
+    let first_outcome = first_outcome.expect("first submit");
+    let second_outcome = second_outcome.expect("second submit");
+    assert!(!first_outcome[0].created);
+    assert!(!second_outcome[0].created);
+
+    let concepts: Vec<_> = futures::StreamExt::collect::<Vec<_>>(first.nodes(NodeQuery {
+        scope: Some(Scope::Corpus),
+        kinds: vec![SmolStr::from("concept.Concept")],
+        ..Default::default()
+    }))
+    .await
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()
+    .expect("read concepts");
+    assert_eq!(concepts.len(), 1, "one physical open concept node");
+    let canonical = concepts[0].core.content.as_deref();
+    assert!(
+        canonical == Some(FIRST) || canonical == Some(SECOND),
+        "one grounded contender is canonical, got {canonical:?}"
+    );
+    assert_eq!(concepts[0].enrichment, Some(enrichment));
+    assert_eq!(concepts[0].core.veracity, Some(0.75));
+    assert!(concepts[0].core.embedding_rejected);
+    assert_two_expresses_edges(&first, &concept_id, &first_source, &second_source).await;
 }
 
 /// The acceptance test this unit exists for: two DIFFERENT artifacts submit
