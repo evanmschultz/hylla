@@ -42,6 +42,7 @@ import type {
 } from "ai";
 import { memo, useCallback, useMemo } from "react";
 import { AiToolApproval } from "./AiToolApproval";
+import { stripUserContextBlocks, type ContextChip } from "./contextChipModel";
 
 function CommandSnippet({ name }: { name: string }) {
   const meta = SLASH_COMMANDS[name];
@@ -72,48 +73,6 @@ function CommandSnippet({ name }: { name: string }) {
 
 type AnyToolPart = ToolUIPart | DynamicToolUIPart;
 
-type ContextChip =
-  | { kind: "selection"; source: "terminal" | "editor"; lines: number }
-  | { kind: "file"; name: string; lines: number }
-  | { kind: "snippet"; name: string };
-
-const SELECTION_RE =
-  /<selection\s+source="(terminal|editor)">\n?([\s\S]*?)\n?<\/selection>/g;
-const FILE_RE = /<file\s+name="([^"]+)"[^>]*>\n?([\s\S]*?)\n?<\/file>/g;
-const SNIPPET_RE = /<snippet\s+name="([^"]+)">\n?[\s\S]*?\n?<\/snippet>/g;
-
-function countLines(s: string): number {
-  if (!s) return 0;
-  const trimmed = s.replace(/\n+$/, "");
-  if (!trimmed) return 0;
-  return trimmed.split("\n").length;
-}
-
-function stripUserContextBlocks(text: string): {
-  text: string;
-  chips: ContextChip[];
-} {
-  const chips: ContextChip[] = [];
-  let out = text;
-  out = out.replace(SELECTION_RE, (_m, source: string, body: string) => {
-    chips.push({
-      kind: "selection",
-      source: source === "editor" ? "editor" : "terminal",
-      lines: countLines(body),
-    });
-    return "";
-  });
-  out = out.replace(FILE_RE, (_m, name: string, body: string) => {
-    chips.push({ kind: "file", name, lines: countLines(body) });
-    return "";
-  });
-  out = out.replace(SNIPPET_RE, (_m, name: string) => {
-    chips.push({ kind: "snippet", name });
-    return "";
-  });
-  return { text: out.trim(), chips };
-}
-
 const ContextChips = memo(function ContextChips({
   chips,
 }: {
@@ -121,9 +80,9 @@ const ContextChips = memo(function ContextChips({
 }) {
   return (
     <div className="mb-1 flex flex-wrap gap-1">
-      {chips.map((c, i) => (
+      {chips.map((c) => (
         <span
-          key={i}
+          key={c.key}
           className="inline-flex items-center gap-1 rounded-md border border-border/50 bg-card/60 px-1.5 py-0.5 text-[10.5px] text-muted-foreground"
         >
           {chipIcon(c)}
