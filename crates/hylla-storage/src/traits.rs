@@ -13,7 +13,7 @@
 //! store: &dyn Storage, ...)`, the FE API, the MCP tool handlers) needs
 //! `&dyn Storage`, not a generic parameter.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::NonZeroU32;
 
 use async_trait::async_trait;
@@ -170,7 +170,7 @@ pub struct Activation {
 /// fourth write primitive: `apply` + `apply_cas` + `promote_working` stay THE
 /// write entrypoints, SPEC storage ruling).
 ///
-/// Three writers share `apply_cas`; the structural/veracity pair need OPPOSITE
+/// Four writers share `apply_cas`; the structural/veracity pair need OPPOSITE
 /// handling of two things:
 /// - VERACITY GRAFT. `Structural` (the GDD graph-leg re-ingest) carries NO
 ///   external-fact weight, so [`Storage::apply_cas`] grafts the open row's
@@ -239,6 +239,22 @@ pub struct Activation {
 /// open row drifts. Its batch is exactly one open, committed target node with
 /// trim-nonblank content, edge-free and eviction-free.
 ///
+/// `ConceptMutation` is the cross-scope concept-coordination substrate. Its
+/// anchors name exact live corpus `concept.Concept` identities and the precise
+/// open lineage + live alias inventory the caller observed. An artifact-scoped
+/// batch is strictly node-free/eviction-free and contains only
+/// `depends_on/expresses` edges whose target is anchored. A corpus-scoped batch
+/// may mutate only anchored concepts and their expected aliases. Alias-node
+/// content is the exact anchored target id and is paired with its `alias-of`
+/// projection: canonical replacement strictly advances the concept lineage;
+/// retarget closes every old live projection and opens exactly one matching new
+/// projection; close-only mutation closes the node and every projection at the
+/// same version. Every retired concept must have ZERO live `expresses` edges
+/// across ALL artifact scopes in the same transaction. Operations that opt into
+/// this intent therefore serialize membership writes and zero-member retirement
+/// on the adapter write lock. Wiring plain submission callers into this
+/// substrate is separate caller work.
+///
 /// NOT `Default`/`Copy`: `Structural` carries a `HashHex` anchor (the GDD caller
 /// always has the pre-edit `region_hash`) and `VeracityWrite` a `BTreeMap`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,6 +292,29 @@ pub enum CasIntent {
         /// KEPT (authoritative); an unnamed batch node grafts forward.
         anchors: BTreeMap<NodeId, VeracityAnchor>,
     },
+    /// Exact concept membership/refinement write.
+    ConceptMutation {
+        /// Every exact canonical concept this mutation relies on, paired with
+        /// its expected live lineage and alias inventory.
+        anchors: BTreeMap<NodeId, ConceptMutationAnchor>,
+        /// Anchored canonical concepts this call retires. Each must have zero
+        /// live `expresses` membership globally when the transaction runs.
+        retirements: BTreeSet<NodeId>,
+    },
+}
+
+/// One exact canonical concept's transactional pre-write state for
+/// [`CasIntent::ConceptMutation`].
+///
+/// Alias inventory is a [`BTreeSet`] so equality is deterministic and duplicate
+/// caller entries are unrepresentable. It contains the exact source ids of all
+/// live corpus `depends_on/alias-of` edges targeting this canonical concept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConceptMutationAnchor {
+    /// The live corpus concept row's exact open `version_start`.
+    pub expected_version_start: Snapshot,
+    /// Exact live alias-source ids observed targeting the concept.
+    pub expected_aliases: BTreeSet<NodeId>,
 }
 
 /// The precise pre-write state an [`CasIntent::InitializeContent`] caller
@@ -337,18 +376,18 @@ pub struct VeracityAnchor {
 ///   `VeracityWrite{anchors}` for the locator-less paper-root path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CasExpectation {
-    /// Identity of the node the CAS gates. Under `VeracityWrite` this is the
-    /// gated root and MUST also appear as a key in the intent's `anchors` map.
+    /// Identity of the primary node the CAS gates. Under `VeracityWrite` and
+    /// `ConceptMutation` this MUST appear in the intent's `anchors` map.
     pub node_id: NodeId,
     /// The `version_start` the gated node's open row must still carry under
     /// `Structural` or `InitializeContent { expected: Blank }`. Ignored under
-    /// `InitializeContent { expected: Missing }` and `VeracityWrite` (the latter
-    /// carries per-node versions in `anchors`).
+    /// `InitializeContent { expected: Missing }`, `VeracityWrite`, and
+    /// `ConceptMutation` (the latter two carry per-node versions in `anchors`).
     pub expected_version_start: Snapshot,
     /// What KIND of CAS write this is ([`CasIntent`]) — selects the gate anchor
-    /// (first-content state, `region_hash`, or per-node `content_hash` map) and
-    /// whether the open row's `veracity` is grafted forward or the caller's is
-    /// kept.
+    /// (first-content state, `region_hash`, per-node `content_hash`, or exact
+    /// concept-lineage/alias maps) and whether the open row's `veracity` is
+    /// grafted forward or the caller's is kept.
     pub intent: CasIntent,
 }
 
@@ -1380,7 +1419,7 @@ pub trait Storage: Send + Sync {
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError>;
 
     /// The compare-and-set variant of [`Storage::apply`] (SPEC §6.7.6.2),
-    /// serving three writers selected by [`CasExpectation::intent`]:
+    /// serving four writers selected by [`CasExpectation::intent`]:
     ///
     /// - [`CasIntent::InitializeContent`] — atomically initializes exactly one
     ///   target node's first non-blank content. The edge-free, eviction-free
@@ -1411,6 +1450,17 @@ pub trait Storage: Send + Sync {
     ///   A working-band snapshot in `cs` is REJECTED (a committed paper-root
     ///   write, MAJOR-2). Retry idempotency is a caller read-check-skip, never a
     ///   re-issued same-version write.
+    /// - [`CasIntent::ConceptMutation`] — anchors exact live corpus
+    ///   `concept.Concept` targets on open lineage + exact live alias inventory.
+    ///   Artifact-scoped calls are eviction-free, node-free,
+    ///   `depends_on/expresses`-edge-only, and every edge target must be
+    ///   anchored. Corpus-scoped calls may touch only anchored concepts and
+    ///   their expected aliases; no live/open alias may target a concept retiring
+    ///   in the same mutation (closed alias rows may pair a coordinated close).
+    ///   Every id in `retirements` must be anchored and have zero live
+    ///   `expresses` edges across the entire database, not merely the
+    ///   `ChangeSet.scope`. These guarantees apply to callers using this intent;
+    ///   plain `apply` submission call sites are outside this CAS substrate.
     ///
     /// KNOWN WINDOWS (AF7 (f)/(g), trait-doc'd this unit per DL-60 fork 5 — NOT
     /// closed here, no live caller hits them): a `Structural` CAS gates the SINGLE
@@ -1430,7 +1480,8 @@ pub trait Storage: Send + Sync {
     /// would orphan an already-landed file edit. Adapters retry a bounded number
     /// of times on transient lock contention, each on a fresh transaction.
     ///
-    /// `cs` must contain the node identified by `expect.node_id`.
+    /// Except for artifact-scoped `ConceptMutation` membership batches, `cs`
+    /// must contain the node identified by `expect.node_id`.
     ///
     /// Enrichment channel: `hylla_submit_summary` writes enrichment IN PLACE at
     /// an unchanged `version_start`, invisible to the gate. Adapters therefore
@@ -1442,7 +1493,9 @@ pub trait Storage: Send + Sync {
     /// - [`StorageError::CasDrift`] — an anchored node has no open row, drifted
     ///   its `version_start`/`region_hash`/`content_hash`, has multiple open rows
     ///   (corrupt lineage), a `VeracityWrite` batch row failed to ADVANCE past
-    ///   its anchor (DL-46.3), or `cs` omits `expect.node_id`.
+    ///   its anchor (DL-46.3), a concept target/alias inventory/membership
+    ///   precondition drifted, or a non-membership `cs` omits
+    ///   `expect.node_id`.
     /// - [`StorageError::WorkingBandApply`] — a `VeracityWrite` batch minted a
     ///   node/edge at a GDD working-band snapshot (MAJOR-2).
     /// - Every error [`Storage::apply`] can raise (validation, scope, forward-

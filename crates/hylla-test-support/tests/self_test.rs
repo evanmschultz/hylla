@@ -10,7 +10,7 @@
 //! `InMemoryStorage` ever cheated (e.g. hard-coded `truncated: false`), the
 //! suite would catch it exactly the way it must catch a real adapter bug.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::NonZeroU32;
 use std::sync::Mutex;
 
@@ -172,6 +172,403 @@ fn working_band_node_end_offender(cs: &ChangeSet) -> Option<NodeId> {
         .iter()
         .find(|n| n.version.version_end.is_some_and(is_wb))
         .map(|n| n.core.id.clone())
+}
+
+/// Faithful mirror of the adapter's concept-CAS vocabulary guard. State
+/// predicates run later under the single [`Inner`] lock.
+fn validate_concept_mutation_batch(
+    cs: &ChangeSet,
+    gated_id: &NodeId,
+    anchors: &BTreeMap<NodeId, hylla_storage::traits::ConceptMutationAnchor>,
+    retirements: &BTreeSet<NodeId>,
+) -> Result<(), StorageError> {
+    let drift = |id: NodeId, detail: &str| StorageError::CasDrift {
+        id,
+        detail: detail.to_string(),
+    };
+    if anchors.is_empty() {
+        return Err(drift(
+            gated_id.clone(),
+            "ConceptMutation anchors map is empty",
+        ));
+    }
+    if !anchors.contains_key(gated_id) {
+        return Err(drift(
+            gated_id.clone(),
+            "ConceptMutation anchors map omits the gated node_id",
+        ));
+    }
+    if let Some(id) = retirements.iter().find(|id| !anchors.contains_key(*id)) {
+        return Err(drift(
+            id.clone(),
+            "ConceptMutation retirement is not an anchored exact concept",
+        ));
+    }
+    if !cs.evict_file_paths.is_empty() {
+        return Err(drift(
+            gated_id.clone(),
+            "ConceptMutation batch carries evict_file_paths",
+        ));
+    }
+    if let Some(snapshot) =
+        cs.nodes
+            .iter()
+            .flat_map(|n| std::iter::once(n.version.version_start).chain(n.version.version_end))
+            .chain(cs.edges.iter().flat_map(|e| {
+                std::iter::once(e.version.version_start).chain(e.version.version_end)
+            }))
+            .find(|snapshot| {
+                snapshot.value() >= Snapshot::SCALE && snapshot.value() % Snapshot::SCALE != 0
+            })
+    {
+        return Err(drift(
+            gated_id.clone(),
+            &format!(
+                "ConceptMutation batch carries GDD working-band snapshot {}",
+                snapshot.value()
+            ),
+        ));
+    }
+    if cs.nodes.is_empty() && cs.edges.is_empty() {
+        return Err(drift(gated_id.clone(), "ConceptMutation batch is empty"));
+    }
+
+    match &cs.scope {
+        Scope::Artifact(_) => {
+            if !retirements.is_empty() {
+                return Err(drift(
+                    gated_id.clone(),
+                    "artifact-scoped ConceptMutation cannot retire corpus concepts",
+                ));
+            }
+            if !cs.nodes.is_empty() {
+                return Err(drift(
+                    gated_id.clone(),
+                    "artifact-scoped ConceptMutation must be edge-only",
+                ));
+            }
+            for edge in &cs.edges {
+                if edge.edge_family != EdgeFamily::DependsOn
+                    || edge.relation_kind.as_deref() != Some("expresses")
+                {
+                    return Err(drift(
+                        edge.from.clone(),
+                        "artifact-scoped ConceptMutation may carry only depends_on/expresses edges",
+                    ));
+                }
+                if !anchors.contains_key(&edge.to) {
+                    return Err(drift(
+                        edge.to.clone(),
+                        "expresses edge targets an unanchored exact concept",
+                    ));
+                }
+            }
+        }
+        Scope::Corpus => {
+            let mut alias_owners = BTreeMap::<NodeId, NodeId>::new();
+            for (target, anchor) in anchors {
+                for alias in &anchor.expected_aliases {
+                    if let Some(first) = alias_owners.insert(alias.clone(), target.clone())
+                        && first != *target
+                    {
+                        return Err(drift(
+                            alias.clone(),
+                            "one expected live alias appears under multiple anchored targets",
+                        ));
+                    }
+                }
+            }
+            let expected_aliases = alias_owners.keys().cloned().collect::<BTreeSet<_>>();
+            for node in &cs.nodes {
+                let retired = retirements.contains(&node.core.id);
+                let expected_alias = expected_aliases.contains(&node.core.id);
+                if node.core.kind.as_str() == "concept.ConceptAlias"
+                    && node.version.version_end.is_none()
+                    && retirements
+                        .iter()
+                        .any(|target| node.core.content.as_deref() == Some(target.as_str()))
+                {
+                    return Err(drift(
+                        node.core.id.clone(),
+                        "open concept alias cannot target a concept retiring in the same mutation",
+                    ));
+                }
+                if !retired && !expected_alias {
+                    return Err(drift(
+                        node.core.id.clone(),
+                        "corpus ConceptMutation carries an unanchored concept/alias node",
+                    ));
+                }
+                if retired {
+                    let closes_concept = node.core.kind.as_str() == "concept.Concept"
+                        && node.version.version_end.is_some();
+                    let replaces_with_alias = node.core.kind.as_str() == "concept.ConceptAlias"
+                        && node.version.version_end.is_none();
+                    if !closes_concept && !replaces_with_alias {
+                        return Err(drift(
+                            node.core.id.clone(),
+                            "retirement row must close concept.Concept or replace it with an open concept.ConceptAlias",
+                        ));
+                    }
+                    if replaces_with_alias {
+                        let anchor = anchors
+                            .get(&node.core.id)
+                            .expect("retirement subset was validated");
+                        if node.version.version_start <= anchor.expected_version_start {
+                            return Err(drift(
+                                node.core.id.clone(),
+                                "canonical-to-alias replacement must advance version_start past the concept anchor",
+                            ));
+                        }
+                    }
+                } else if node.core.kind.as_str() != "concept.ConceptAlias" {
+                    return Err(drift(
+                        node.core.id.clone(),
+                        "expected alias mutation must carry concept.ConceptAlias",
+                    ));
+                }
+            }
+            for retirement in retirements {
+                if !cs.nodes.iter().any(|node| &node.core.id == retirement) {
+                    return Err(drift(
+                        retirement.clone(),
+                        "ConceptMutation retirement has no matching corpus node mutation",
+                    ));
+                }
+            }
+            let allowed_alias_sources = expected_aliases
+                .into_iter()
+                .chain(retirements.iter().cloned())
+                .collect::<BTreeSet<_>>();
+            let batch_alias_nodes = cs
+                .nodes
+                .iter()
+                .filter(|node| node.core.kind.as_str() == "concept.ConceptAlias")
+                .map(|node| node.core.id.clone())
+                .collect::<BTreeSet<_>>();
+            for retirement in retirements {
+                let anchor = anchors
+                    .get(retirement)
+                    .expect("retirement subset was validated");
+                if let Some(unpaired) = anchor
+                    .expected_aliases
+                    .iter()
+                    .find(|alias| !batch_alias_nodes.contains(*alias))
+                {
+                    return Err(drift(
+                        unpaired.clone(),
+                        "retiring a concept requires a paired mutation for every expected live alias",
+                    ));
+                }
+            }
+            for edge in &cs.edges {
+                if edge.edge_family != EdgeFamily::DependsOn
+                    || edge.relation_kind.as_deref() != Some("alias-of")
+                {
+                    return Err(drift(
+                        edge.from.clone(),
+                        "corpus ConceptMutation may carry only depends_on/alias-of edges",
+                    ));
+                }
+                if !allowed_alias_sources.contains(&edge.from)
+                    || !batch_alias_nodes.contains(&edge.from)
+                    || !anchors.contains_key(&edge.to)
+                {
+                    return Err(drift(
+                        edge.from.clone(),
+                        "alias-of edge endpoints are outside the anchored concept/alias inventory or lack a paired alias node",
+                    ));
+                }
+                if edge.version.version_end.is_none() && retirements.contains(&edge.to) {
+                    return Err(drift(
+                        edge.from.clone(),
+                        "open alias-of edge cannot target a concept retiring in the same mutation",
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// In-lock mirror of libsql's exact alias-node/projection transition gate.
+fn validate_alias_transitions_locked(
+    inner: &Inner,
+    anchors: &BTreeMap<NodeId, hylla_storage::traits::ConceptMutationAnchor>,
+    retirements: &BTreeSet<NodeId>,
+    batch_nodes: &[Node],
+    batch_edges: &[Edge],
+) -> Result<(), StorageError> {
+    let drift = |id: NodeId, detail: &str| StorageError::CasDrift {
+        id,
+        detail: detail.to_string(),
+    };
+    let mut old_targets = BTreeMap::<NodeId, NodeId>::new();
+    for (target, anchor) in anchors {
+        for alias in &anchor.expected_aliases {
+            if let Some(first) = old_targets.insert(alias.clone(), target.clone())
+                && first != *target
+            {
+                return Err(drift(
+                    alias.clone(),
+                    "one expected live alias appears under multiple anchored targets",
+                ));
+            }
+        }
+    }
+
+    for node in batch_nodes
+        .iter()
+        .filter(|node| node.core.kind.as_str() == "concept.ConceptAlias")
+    {
+        let source = &node.core.id;
+        let Some(target) = node.core.content.as_deref().and_then(|content| {
+            anchors
+                .keys()
+                .find(|candidate| candidate.as_str() == content)
+        }) else {
+            return Err(drift(
+                source.clone(),
+                "concept.ConceptAlias content must equal one exact anchored target id",
+            ));
+        };
+        if source == target {
+            return Err(drift(
+                source.clone(),
+                "concept.ConceptAlias cannot target itself",
+            ));
+        }
+        if node.version.version_end.is_none() && retirements.contains(target) {
+            return Err(drift(
+                source.clone(),
+                "open concept alias cannot target a concept retiring in the same mutation",
+            ));
+        }
+        let open_batch = batch_edges
+            .iter()
+            .filter(|edge| edge.from == *source && edge.version.version_end.is_none())
+            .collect::<Vec<_>>();
+        let closed_batch = batch_edges
+            .iter()
+            .filter(|edge| edge.from == *source && edge.version.version_end.is_some())
+            .collect::<Vec<_>>();
+        let live = inner
+            .edges
+            .iter()
+            .filter(|stored| {
+                stored.edge.version.is_open()
+                    && stored.edge.scope == Scope::Corpus
+                    && stored.edge.from == *source
+                    && stored.edge.edge_family == EdgeFamily::DependsOn
+                    && stored.edge.relation_kind.as_deref() == Some("alias-of")
+            })
+            .map(|stored| (stored.edge.to.clone(), stored.edge.version.version_start))
+            .collect::<Vec<_>>();
+
+        if retirements.contains(source) {
+            let anchor = anchors
+                .get(source)
+                .expect("retirement subset was validated");
+            if node.version.version_start <= anchor.expected_version_start {
+                return Err(drift(
+                    source.clone(),
+                    "canonical-to-alias replacement must advance version_start past the concept anchor",
+                ));
+            }
+            if !live.is_empty() || !closed_batch.is_empty() {
+                return Err(drift(
+                    source.clone(),
+                    "canonical-to-alias replacement cannot carry or inherit an old alias projection",
+                ));
+            }
+            if open_batch.len() != 1
+                || open_batch[0].to != *target
+                || open_batch[0].version.version_start != node.version.version_start
+            {
+                return Err(drift(
+                    source.clone(),
+                    "canonical-to-alias replacement must open exactly one paired alias-of projection at the replacement version",
+                ));
+            }
+            continue;
+        }
+
+        let Some(old_target) = old_targets.get(source) else {
+            return Err(drift(
+                source.clone(),
+                "alias mutation source is absent from the expected live alias inventory",
+            ));
+        };
+        let mut current_matches = inner.rows.iter().filter(|stored| {
+            stored.node.version.is_open()
+                && stored.node.core.scope == Scope::Corpus
+                && stored.node.core.id == *source
+        });
+        let Some(current) = current_matches.next().map(|stored| &stored.node) else {
+            return Err(drift(source.clone(), "no open row for exact corpus alias"));
+        };
+        if current_matches.next().is_some() {
+            return Err(drift(
+                source.clone(),
+                "multiple open rows for alias identity",
+            ));
+        }
+        if current.core.kind.as_str() != "concept.ConceptAlias"
+            || current.core.content.as_deref() != Some(old_target.as_str())
+        {
+            return Err(drift(
+                source.clone(),
+                "live alias node kind/content does not match its expected anchored target",
+            ));
+        }
+        let every_live_closed_once = closed_batch.len() == live.len()
+            && live.iter().all(|(to, start)| {
+                closed_batch
+                    .iter()
+                    .filter(|edge| edge.to == *to && edge.version.version_start == *start)
+                    .count()
+                    == 1
+            })
+            && closed_batch.iter().all(|edge| {
+                live.iter()
+                    .any(|(to, start)| edge.to == *to && edge.version.version_start == *start)
+            });
+        if !every_live_closed_once {
+            return Err(drift(
+                source.clone(),
+                "alias retarget/close must close every old live alias-of projection exactly once",
+            ));
+        }
+
+        if let Some(node_end) = node.version.version_end {
+            if node.version.version_start != current.version.version_start
+                || target != old_target
+                || !open_batch.is_empty()
+                || closed_batch
+                    .iter()
+                    .any(|edge| edge.version.version_end != Some(node_end))
+            {
+                return Err(drift(
+                    source.clone(),
+                    "close-only alias mutation must pair the exact live alias node and every old projection at one close version",
+                ));
+            }
+        } else if node.version.version_start <= current.version.version_start
+            || target == old_target
+            || open_batch.len() != 1
+            || open_batch[0].to != *target
+            || open_batch[0].version.version_start != node.version.version_start
+            || closed_batch
+                .iter()
+                .any(|edge| edge.version.version_end != Some(node.version.version_start))
+        {
+            return Err(drift(
+                source.clone(),
+                "alias retarget must advance the alias node, close every old projection at that version, and open exactly one projection matching node content",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// MIRROR of the adapter's `INGEST_OWNED_OUTBOUND_KINDS` (apply.rs) — the
@@ -1125,6 +1522,13 @@ impl Storage for InMemoryStorage {
                 }
             }
         }
+        if let CasIntent::ConceptMutation {
+            anchors,
+            retirements,
+        } = &expect.intent
+        {
+            validate_concept_mutation_batch(&cs, &expect.node_id, anchors, retirements)?;
+        }
         // AF7(c) + W11-5e (DL-77): the Structural arm exempts working-band node
         // OPENs (legit GDD first-edit mint) but rejects two illegal input classes,
         // in the SAME ORDER as the adapter (apply.rs:246-247) so the compound
@@ -1157,7 +1561,9 @@ impl Storage for InMemoryStorage {
         }
 
         // (c) batch-must-contain-gated-node (both intents).
-        if !cs.nodes.iter().any(|n| n.core.id == expect.node_id) {
+        if !matches!(&expect.intent, CasIntent::ConceptMutation { .. })
+            && !cs.nodes.iter().any(|n| n.core.id == expect.node_id)
+        {
             return Err(StorageError::CasDrift {
                 id: expect.node_id.clone(),
                 detail: "changeset does not contain the CAS-expected node".to_string(),
@@ -1182,21 +1588,24 @@ impl Storage for InMemoryStorage {
         // second open row for one identity is corrupt lineage, LOUD like the
         // adapter, never a CAS against an arbitrary one).
         let cs_scope = cs.scope.clone();
-        let open_row = |inner: &Inner, id: &NodeId| -> Result<Option<Node>, StorageError> {
-            let mut matches = inner.rows.iter().filter(|row| {
-                row.node.version.is_open()
-                    && row.node.core.scope == cs_scope
-                    && &row.node.core.id == id
-            });
-            let first = matches.next().map(|row| row.node.clone());
-            if first.is_some() && matches.next().is_some() {
-                return Err(StorageError::CasDrift {
-                    id: id.clone(),
-                    detail: "multiple open rows for identity (corrupt version lineage)".to_string(),
+        let open_row_in =
+            |inner: &Inner, scope: &Scope, id: &NodeId| -> Result<Option<Node>, StorageError> {
+                let mut matches = inner.rows.iter().filter(|row| {
+                    row.node.version.is_open()
+                        && &row.node.core.scope == scope
+                        && &row.node.core.id == id
                 });
-            }
-            Ok(first)
-        };
+                let first = matches.next().map(|row| row.node.clone());
+                if first.is_some() && matches.next().is_some() {
+                    return Err(StorageError::CasDrift {
+                        id: id.clone(),
+                        detail: "multiple open rows for identity (corrupt version lineage)"
+                            .to_string(),
+                    });
+                }
+                Ok(first)
+            };
+        let open_row = |inner: &Inner, id: &NodeId| open_row_in(inner, &cs_scope, id);
         match &expect.intent {
             CasIntent::InitializeContent { expected } => {
                 let mut physical_rows = 0_u64;
@@ -1337,6 +1746,72 @@ impl Storage for InMemoryStorage {
                     }
                 }
             }
+            CasIntent::ConceptMutation {
+                anchors,
+                retirements,
+            } => {
+                for (id, anchor) in anchors {
+                    let Some(row) = open_row_in(&inner, &Scope::Corpus, id)? else {
+                        return Err(StorageError::CasDrift {
+                            id: id.clone(),
+                            detail: "no open row for exact corpus concept".to_string(),
+                        });
+                    };
+                    if row.core.kind.as_str() != "concept.Concept" {
+                        return Err(StorageError::CasDrift {
+                            id: id.clone(),
+                            detail: "exact concept target is not concept.Concept".to_string(),
+                        });
+                    }
+                    if row.version.version_start != anchor.expected_version_start {
+                        return Err(StorageError::CasDrift {
+                            id: id.clone(),
+                            detail: "concept version_start drifted".to_string(),
+                        });
+                    }
+                    let actual_aliases = inner
+                        .edges
+                        .iter()
+                        .filter(|stored| {
+                            stored.edge.version.is_open()
+                                && stored.edge.scope == Scope::Corpus
+                                && stored.edge.to == *id
+                                && stored.edge.edge_family == EdgeFamily::DependsOn
+                                && stored.edge.relation_kind.as_deref() == Some("alias-of")
+                        })
+                        .map(|stored| stored.edge.from.clone())
+                        .collect::<BTreeSet<_>>();
+                    if actual_aliases != anchor.expected_aliases {
+                        return Err(StorageError::CasDrift {
+                            id: id.clone(),
+                            detail: "live alias inventory drifted".to_string(),
+                        });
+                    }
+                }
+                validate_alias_transitions_locked(
+                    &inner,
+                    anchors,
+                    retirements,
+                    &cs.nodes,
+                    &cs.edges,
+                )?;
+                for id in retirements {
+                    if let Some(member) = inner.edges.iter().find_map(|stored| {
+                        (stored.edge.version.is_open()
+                            && stored.edge.to == *id
+                            && stored.edge.edge_family == EdgeFamily::DependsOn
+                            && stored.edge.relation_kind.as_deref() == Some("expresses"))
+                        .then(|| stored.edge.from.clone())
+                    }) {
+                        return Err(StorageError::CasDrift {
+                            id: id.clone(),
+                            detail: format!(
+                                "cannot retire concept with live expresses membership from {member}"
+                            ),
+                        });
+                    }
+                }
+            }
         }
 
         // Same-transaction graft (trait contract): a concurrent in-place summary
@@ -1352,7 +1827,9 @@ impl Storage for InMemoryStorage {
                 node.core.embedding_rejected = open.core.embedding_rejected;
                 let keep_caller_veracity = match &expect.intent {
                     CasIntent::VeracityWrite { anchors } => anchors.contains_key(&node.core.id),
-                    CasIntent::InitializeContent { .. } | CasIntent::Structural { .. } => false,
+                    CasIntent::InitializeContent { .. }
+                    | CasIntent::Structural { .. }
+                    | CasIntent::ConceptMutation { .. } => false,
                 };
                 if !keep_caller_veracity {
                     node.core.veracity = open.core.veracity;

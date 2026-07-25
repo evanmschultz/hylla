@@ -9,18 +9,21 @@
 //! (via `mk_fresh_store`) so a failure in one check can never contaminate
 //! another's fixture data.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
 use std::num::NonZeroU32;
 
 use futures::StreamExt;
 use hylla_model::{
-    ArtifactRef, ChangeSetError, ConfidenceTier, Cursor, Edge, EdgeError, EdgeFamily, EdgeQuery,
-    HashHex, ModelError, Node, NodeError, NodeId, NodeQuery, ReleaseStamp, Scope, SearchQuery,
-    Snapshot, SnapshotPredicate, SnapshotWindow,
+    ArtifactRef, ChangeSet, ChangeSetError, ConfidenceTier, Cursor, Edge, EdgeError, EdgeFamily,
+    EdgeQuery, HashHex, ModelError, Node, NodeCore, NodeError, NodeId, NodeIdBuilder, NodeQuery,
+    ReleaseStamp, Scope, SearchQuery, Snapshot, SnapshotPredicate, SnapshotWindow,
+    corpus_concept_namespace,
 };
 use hylla_storage::error::WorkingEdgeConflict;
-use hylla_storage::traits::{WorkingEdgeClose, WorkingEdgeOpen, edge_content_fingerprint};
+use hylla_storage::traits::{
+    ConceptMutationAnchor, WorkingEdgeClose, WorkingEdgeOpen, edge_content_fingerprint,
+};
 use hylla_storage::{
     CasExpectation, CasIntent, PromoteWorking, SnapshotVersion, Storage, StorageError,
     VeracityAnchor, WorkingAdvance, WorkingAdvanceConflict, WorkingClose, WorkingSetOp,
@@ -68,6 +71,15 @@ where
     working_band_hidden_from_ranges_visible_to_exact_at(&mk_fresh_store).await;
     snapshot_version_mapping_roundtrip_and_conflict(&mk_fresh_store).await;
     node_veracity_round_trips_through_the_port(&mk_fresh_store).await;
+    concept_mutation_global_membership_blocks_retirement_through_the_port(&mk_fresh_store).await;
+    concept_mutation_alias_inventory_drift_rejects_through_the_port(&mk_fresh_store).await;
+    concept_mutation_unpaired_retarget_rejects_through_the_port(&mk_fresh_store).await;
+    concept_mutation_same_start_canonical_replacement_rejects_through_the_port(&mk_fresh_store)
+        .await;
+    concept_mutation_paired_retarget_succeeds_through_the_port(&mk_fresh_store).await;
+    concept_mutation_same_batch_alias_cycle_rejects_through_the_port(&mk_fresh_store).await;
+    concept_mutation_retarget_to_retiring_concept_rejects_through_the_port(&mk_fresh_store).await;
+    concept_mutation_smuggling_rejects_through_the_port(&mk_fresh_store).await;
     veracity_write_cas_through_the_port(&mk_fresh_store).await;
     multi_paper_veracity_batch_through_the_port(&mk_fresh_store).await;
     veracity_write_rejects_working_band_through_the_port(&mk_fresh_store).await;
@@ -127,6 +139,845 @@ where
     structural_cas_compound_working_end_node_and_edge_is_casdrift_through_the_port(&mk_fresh_store)
         .await;
     search_and_vector_recall_smoke(&mk_fresh_store).await;
+}
+
+fn contract_concept_node(segment: &str, version: Snapshot) -> Node {
+    Node {
+        core: NodeCore {
+            id: NodeIdBuilder::new(&corpus_concept_namespace())
+                .segment(segment)
+                .build(),
+            scope: Scope::Corpus,
+            kind: "concept.Concept".into(),
+            name: segment.into(),
+            locator: None,
+            content: Some(format!("grounded {segment}")),
+            veracity: None,
+            embedding_rejected: false,
+        },
+        version: SnapshotWindow::open(version),
+        enrichment: None,
+    }
+}
+
+fn contract_expresses(scope: Scope, from: NodeId, to: NodeId, version: Snapshot) -> Edge {
+    Edge {
+        from,
+        to,
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("expresses".into()),
+        scope,
+        algo_provenance: "human-curated".into(),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(version),
+    }
+}
+
+fn concept_mutation_expectation(
+    id: &NodeId,
+    version: Snapshot,
+    aliases: BTreeSet<NodeId>,
+    retire: bool,
+) -> CasExpectation {
+    let mut anchors = BTreeMap::new();
+    anchors.insert(
+        id.clone(),
+        ConceptMutationAnchor {
+            expected_version_start: version,
+            expected_aliases: aliases,
+        },
+    );
+    CasExpectation {
+        node_id: id.clone(),
+        expected_version_start: version,
+        intent: CasIntent::ConceptMutation {
+            anchors,
+            retirements: retire.then(|| id.clone()).into_iter().collect(),
+        },
+    }
+}
+
+fn concept_mutation_multi_expectation(
+    gated_id: &NodeId,
+    entries: Vec<(NodeId, Snapshot, BTreeSet<NodeId>)>,
+    retirements: BTreeSet<NodeId>,
+) -> CasExpectation {
+    let expected_version_start = entries
+        .iter()
+        .find_map(|(id, version, _)| (id == gated_id).then_some(*version))
+        .expect("gated concept must be anchored");
+    let anchors = entries
+        .into_iter()
+        .map(|(id, expected_version_start, expected_aliases)| {
+            (
+                id,
+                ConceptMutationAnchor {
+                    expected_version_start,
+                    expected_aliases,
+                },
+            )
+        })
+        .collect();
+    CasExpectation {
+        node_id: gated_id.clone(),
+        expected_version_start,
+        intent: CasIntent::ConceptMutation {
+            anchors,
+            retirements,
+        },
+    }
+}
+
+fn contract_alias_node(
+    segment: &str,
+    target: &NodeId,
+    version: Snapshot,
+    end: Option<Snapshot>,
+) -> Node {
+    let mut node = contract_concept_node(segment, version);
+    node.core.kind = "concept.ConceptAlias".into();
+    node.core.content = Some(target.as_str().to_string());
+    node.version = SnapshotWindow {
+        version_start: version,
+        version_end: end,
+    };
+    node
+}
+
+fn contract_alias_edge(from: NodeId, to: NodeId, version: Snapshot, end: Option<Snapshot>) -> Edge {
+    Edge {
+        from,
+        to,
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("alias-of".into()),
+        scope: Scope::Corpus,
+        algo_provenance: "concept-refine@v1".into(),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow {
+            version_start: version,
+            version_end: end,
+        },
+    }
+}
+
+/// Concept-CAS port invariant: an artifact-scoped, edge-only `expresses`
+/// submission gates an exact live corpus concept, and a later corpus retirement
+/// sees that membership even when it lives under a DIFFERENT artifact scope.
+/// The retirement fails as typed `CasDrift` with zero writes.
+async fn concept_mutation_global_membership_blocks_retirement_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let version = Snapshot::committed(1).expect("c1");
+    let close_at = Snapshot::committed(2).expect("c2");
+    let concept = contract_concept_node("global-membership-target", version);
+    let concept_id = concept.core.id.clone();
+    store
+        .apply(make_changeset(Scope::Corpus, vec![concept.clone()]))
+        .await
+        .expect("seed exact corpus concept");
+
+    let other_artifact = ArtifactRef::new("github.com/me/other", "release").expect("artifact");
+    let other_scope = Scope::Artifact(other_artifact.clone());
+    let source = make_node(&other_artifact, "cross-artifact-member", version.value());
+    store
+        .apply(make_changeset(other_scope.clone(), vec![source.clone()]))
+        .await
+        .expect("seed source in another artifact");
+    let edge = contract_expresses(
+        other_scope.clone(),
+        source.core.id.clone(),
+        concept_id.clone(),
+        version,
+    );
+    store
+        .apply_cas(
+            ChangeSet {
+                scope: other_scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: Vec::new(),
+                edges: vec![edge],
+            },
+            concept_mutation_expectation(&concept_id, version, BTreeSet::new(), false),
+        )
+        .await
+        .expect("exact-target membership CAS lands");
+
+    let mut close = concept;
+    close.version = SnapshotWindow::open(version)
+        .close(close_at)
+        .expect("close concept");
+    let err = store
+        .apply_cas(
+            make_changeset(Scope::Corpus, vec![close]),
+            concept_mutation_expectation(&concept_id, version, BTreeSet::new(), true),
+        )
+        .await
+        .expect_err("global live membership must block corpus retirement");
+    assert!(
+        matches!(err, StorageError::CasDrift { ref id, .. } if id == &concept_id),
+        "global membership drift must be typed CasDrift naming the concept, got {err:?}"
+    );
+    assert!(
+        store.get_node(&Scope::Corpus, &concept_id).await.is_ok(),
+        "rejected retirement leaves the concept live"
+    );
+    let live_edges = store
+        .edges(EdgeQuery {
+            scope: Some(other_scope),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>()
+        .await;
+    assert_eq!(
+        live_edges.len(),
+        1,
+        "rejected retirement leaves the cross-artifact membership live"
+    );
+}
+
+/// Concept-CAS port invariant: alias inventory is set-equal, not count-only.
+/// A stale empty inventory rejects with zero writes; the exact inventory then
+/// permits one corpus batch to close the alias node/edge and retire the target.
+async fn concept_mutation_alias_inventory_drift_rejects_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let version = Snapshot::committed(1).expect("c1");
+    let close_at = Snapshot::committed(2).expect("c2");
+    let concept = contract_concept_node("alias-inventory-target", version);
+    let concept_id = concept.core.id.clone();
+    let mut alias = contract_concept_node("alias-inventory-source", version);
+    alias.core.kind = "concept.ConceptAlias".into();
+    alias.core.content = Some(concept_id.as_str().to_string());
+    let alias_id = alias.core.id.clone();
+    let alias_edge = Edge {
+        from: alias_id.clone(),
+        to: concept_id.clone(),
+        edge_family: EdgeFamily::DependsOn,
+        relation_kind: Some("alias-of".into()),
+        scope: Scope::Corpus,
+        algo_provenance: "concept-refine@v1".into(),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(version),
+    };
+    let mut seed = make_changeset(Scope::Corpus, vec![concept.clone(), alias.clone()]);
+    seed.edges.push(alias_edge.clone());
+    store.apply(seed).await.expect("seed concept + live alias");
+
+    let mut close_concept = concept.clone();
+    close_concept.version = SnapshotWindow::open(version)
+        .close(close_at)
+        .expect("close target");
+    let stale = store
+        .apply_cas(
+            make_changeset(Scope::Corpus, vec![close_concept.clone()]),
+            concept_mutation_expectation(&concept_id, version, BTreeSet::new(), true),
+        )
+        .await
+        .expect_err("stale alias inventory must reject");
+    assert!(
+        matches!(stale, StorageError::CasDrift { .. }),
+        "alias drift is typed CasDrift, got {stale:?}"
+    );
+    assert!(store.get_node(&Scope::Corpus, &concept_id).await.is_ok());
+    assert!(store.get_node(&Scope::Corpus, &alias_id).await.is_ok());
+
+    alias.version = SnapshotWindow::open(version)
+        .close(close_at)
+        .expect("close alias node");
+    let mut close_alias_edge = alias_edge;
+    close_alias_edge.version = SnapshotWindow::open(version)
+        .close(close_at)
+        .expect("close alias edge");
+    let mut close_batch = make_changeset(Scope::Corpus, vec![close_concept, alias]);
+    close_batch.edges.push(close_alias_edge);
+    store
+        .apply_cas(
+            close_batch,
+            concept_mutation_expectation(
+                &concept_id,
+                version,
+                [alias_id.clone()].into_iter().collect(),
+                true,
+            ),
+        )
+        .await
+        .expect("exact alias inventory permits coordinated close");
+    assert!(
+        matches!(
+            store.get_node(&Scope::Corpus, &concept_id).await,
+            Err(StorageError::NodeNotFound { .. })
+        ),
+        "retired target is absent at HEAD"
+    );
+    assert!(
+        matches!(
+            store.get_node(&Scope::Corpus, &alias_id).await,
+            Err(StorageError::NodeNotFound { .. })
+        ),
+        "closed alias is absent at HEAD"
+    );
+}
+
+async fn seed_alias_transition_fixture(
+    store: &dyn Storage,
+    version: Snapshot,
+    suffix: &str,
+) -> (Node, Node, Node, Edge) {
+    let a = contract_concept_node(&format!("{suffix}-a"), version);
+    let b = contract_concept_node(&format!("{suffix}-b"), version);
+    let alias = contract_alias_node(&format!("{suffix}-x"), &a.core.id, version, None);
+    let edge = contract_alias_edge(alias.core.id.clone(), a.core.id.clone(), version, None);
+    let mut seed = make_changeset(Scope::Corpus, vec![a.clone(), b.clone(), alias.clone()]);
+    seed.edges.push(edge.clone());
+    store.apply(seed).await.expect("seed A/B + X->A");
+    (a, b, alias, edge)
+}
+
+/// A retarget that opens `X→B` without closing the live `X→A` projection must
+/// fail atomically; neither alias-node content nor the old projection changes.
+async fn concept_mutation_unpaired_retarget_rejects_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let c1 = Snapshot::committed(1).expect("c1");
+    let c2 = Snapshot::committed(2).expect("c2");
+    let (a, b, alias, _) = seed_alias_transition_fixture(store, c1, "unpaired").await;
+    let alias_id = alias.core.id.clone();
+    let retarget = contract_alias_node("unpaired-x", &b.core.id, c2, None);
+    let err = store
+        .apply_cas(
+            ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![retarget],
+                edges: vec![contract_alias_edge(
+                    alias_id.clone(),
+                    b.core.id.clone(),
+                    c2,
+                    None,
+                )],
+            },
+            concept_mutation_multi_expectation(
+                &a.core.id,
+                vec![
+                    (
+                        a.core.id.clone(),
+                        c1,
+                        [alias_id.clone()].into_iter().collect(),
+                    ),
+                    (b.core.id.clone(), c1, BTreeSet::new()),
+                ],
+                BTreeSet::new(),
+            ),
+        )
+        .await
+        .expect_err("unpaired X->B must not leave live X->A");
+    assert!(
+        matches!(err, StorageError::CasDrift { ref id, .. } if id == &alias_id),
+        "unpaired retarget is typed CasDrift naming X, got {err:?}"
+    );
+    let head = store
+        .get_node(&Scope::Corpus, &alias_id)
+        .await
+        .expect("old alias survives");
+    assert_eq!(head.core.content.as_deref(), Some(a.core.id.as_str()));
+    let live = store
+        .edges(EdgeQuery {
+            scope: Some(Scope::Corpus),
+            ..Default::default()
+        })
+        .map(|row| row.expect("edge"))
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .filter(|edge| edge.from == alias_id && edge.relation_kind.as_deref() == Some("alias-of"))
+        .collect::<Vec<_>>();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].to, a.core.id);
+}
+
+/// Replacing canonical A with alias A→B at A's SAME `version_start` would
+/// rewrite history in place. It must fail with A's concept row/history intact.
+async fn concept_mutation_same_start_canonical_replacement_rejects_through_the_port<S, F, Fut>(
+    mk: &F,
+) where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let c1 = Snapshot::committed(1).expect("c1");
+    let a = contract_concept_node("same-start-a", c1);
+    let b = contract_concept_node("same-start-b", c1);
+    store
+        .apply(make_changeset(Scope::Corpus, vec![a.clone(), b.clone()]))
+        .await
+        .expect("seed canonical A/B");
+    let mut replacement = contract_alias_node("same-start-a", &b.core.id, c1, None);
+    replacement.core.id = a.core.id.clone();
+    let err = store
+        .apply_cas(
+            ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![replacement],
+                edges: vec![contract_alias_edge(
+                    a.core.id.clone(),
+                    b.core.id.clone(),
+                    c1,
+                    None,
+                )],
+            },
+            concept_mutation_multi_expectation(
+                &a.core.id,
+                vec![
+                    (a.core.id.clone(), c1, BTreeSet::new()),
+                    (b.core.id.clone(), c1, BTreeSet::new()),
+                ],
+                [a.core.id.clone()].into_iter().collect(),
+            ),
+        )
+        .await
+        .expect_err("same-start canonical replacement must reject");
+    assert!(
+        matches!(err, StorageError::CasDrift { ref id, .. } if id == &a.core.id),
+        "same-start replacement is typed CasDrift naming A, got {err:?}"
+    );
+    let head = store
+        .get_node(&Scope::Corpus, &a.core.id)
+        .await
+        .expect("canonical history survives");
+    assert_eq!(head.core.kind.as_str(), "concept.Concept");
+    assert_eq!(head.version.version_start, c1);
+    assert!(
+        store
+            .edges(EdgeQuery {
+                scope: Some(Scope::Corpus),
+                ..Default::default()
+            })
+            .next()
+            .await
+            .is_none(),
+        "rejected replacement writes no alias projection"
+    );
+}
+
+/// Proper X:A→B retarget closes exact live X→A and opens one X→B while the
+/// alias node advances with content equal to B's exact anchored id.
+async fn concept_mutation_paired_retarget_succeeds_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let c1 = Snapshot::committed(1).expect("c1");
+    let c2 = Snapshot::committed(2).expect("c2");
+    let (a, b, alias, old_edge) = seed_alias_transition_fixture(store, c1, "paired").await;
+    let alias_id = alias.core.id.clone();
+    let mut close_old = old_edge;
+    close_old.version = SnapshotWindow::open(c1).close(c2).expect("close old");
+    store
+        .apply_cas(
+            ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![contract_alias_node("paired-x", &b.core.id, c2, None)],
+                edges: vec![
+                    close_old,
+                    contract_alias_edge(alias_id.clone(), b.core.id.clone(), c2, None),
+                ],
+            },
+            concept_mutation_multi_expectation(
+                &a.core.id,
+                vec![
+                    (
+                        a.core.id.clone(),
+                        c1,
+                        [alias_id.clone()].into_iter().collect(),
+                    ),
+                    (b.core.id.clone(), c1, BTreeSet::new()),
+                ],
+                BTreeSet::new(),
+            ),
+        )
+        .await
+        .expect("paired retarget lands");
+    let head = store
+        .get_node(&Scope::Corpus, &alias_id)
+        .await
+        .expect("retargeted alias");
+    assert_eq!(head.core.content.as_deref(), Some(b.core.id.as_str()));
+    assert_eq!(head.version.version_start, c2);
+    let live = store
+        .edges(EdgeQuery {
+            scope: Some(Scope::Corpus),
+            ..Default::default()
+        })
+        .map(|row| row.expect("edge"))
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .filter(|edge| edge.from == alias_id && edge.relation_kind.as_deref() == Some("alias-of"))
+        .collect::<Vec<_>>();
+    assert_eq!(live.len(), 1, "exactly one live alias-of projection");
+    assert_eq!(live[0].to, b.core.id);
+}
+
+/// Replacing canonical A and B with A→B and B→A aliases in one mutation would
+/// create a same-batch alias cycle whose every target is simultaneously
+/// retiring. The closed batch vocabulary rejects it before either history
+/// changes.
+async fn concept_mutation_same_batch_alias_cycle_rejects_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let c1 = Snapshot::committed(1).expect("c1");
+    let c2 = Snapshot::committed(2).expect("c2");
+    let a = contract_concept_node("cycle-a", c1);
+    let b = contract_concept_node("cycle-b", c1);
+    store
+        .apply(make_changeset(Scope::Corpus, vec![a.clone(), b.clone()]))
+        .await
+        .expect("seed canonical A/B");
+    let before = store
+        .graph_head(Some(Scope::Corpus))
+        .await
+        .expect("head before cycle");
+
+    let err = store
+        .apply_cas(
+            ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![
+                    contract_alias_node("cycle-a", &b.core.id, c2, None),
+                    contract_alias_node("cycle-b", &a.core.id, c2, None),
+                ],
+                edges: vec![
+                    contract_alias_edge(a.core.id.clone(), b.core.id.clone(), c2, None),
+                    contract_alias_edge(b.core.id.clone(), a.core.id.clone(), c2, None),
+                ],
+            },
+            concept_mutation_multi_expectation(
+                &a.core.id,
+                vec![
+                    (a.core.id.clone(), c1, BTreeSet::new()),
+                    (b.core.id.clone(), c1, BTreeSet::new()),
+                ],
+                [a.core.id.clone(), b.core.id.clone()].into_iter().collect(),
+            ),
+        )
+        .await
+        .expect_err("same-batch A→B/B→A cycle must reject");
+    assert!(
+        matches!(err, StorageError::CasDrift { .. }),
+        "cycle rejection is typed CasDrift, got {err:?}"
+    );
+    assert_eq!(
+        store
+            .graph_head(Some(Scope::Corpus))
+            .await
+            .expect("head after cycle"),
+        before,
+        "cycle rejection changes no live graph state"
+    );
+    for concept in [&a, &b] {
+        let head = store
+            .get_node(&Scope::Corpus, &concept.core.id)
+            .await
+            .expect("canonical survives");
+        assert_eq!(head.core.kind.as_str(), "concept.Concept");
+        assert_eq!(head.version.version_start, c1);
+    }
+    assert!(
+        store
+            .edges(EdgeQuery {
+                scope: Some(Scope::Corpus),
+                ..Default::default()
+            })
+            .next()
+            .await
+            .is_none(),
+        "cycle rejection writes no alias projection"
+    );
+}
+
+/// Retargeting live alias X from A to B while B retires in the SAME mutation
+/// would leave a live alias projection ending at an absent canonical target.
+/// It must drift atomically, preserving X→A and B's canonical history.
+async fn concept_mutation_retarget_to_retiring_concept_rejects_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let c1 = Snapshot::committed(1).expect("c1");
+    let c2 = Snapshot::committed(2).expect("c2");
+    let (a, b, alias, mut old_edge) =
+        seed_alias_transition_fixture(store, c1, "retiring-target").await;
+    let alias_id = alias.core.id.clone();
+    let before = store
+        .graph_head(Some(Scope::Corpus))
+        .await
+        .expect("head before retiring-target attempt");
+    old_edge.version = SnapshotWindow::open(c1).close(c2).expect("close old");
+    let mut close_b = b.clone();
+    close_b.version = SnapshotWindow::open(c1).close(c2).expect("close B");
+
+    let err = store
+        .apply_cas(
+            ChangeSet {
+                scope: Scope::Corpus,
+                evict_file_paths: Vec::new(),
+                nodes: vec![
+                    contract_alias_node("retiring-target-x", &b.core.id, c2, None),
+                    close_b,
+                ],
+                edges: vec![
+                    old_edge,
+                    contract_alias_edge(alias_id.clone(), b.core.id.clone(), c2, None),
+                ],
+            },
+            concept_mutation_multi_expectation(
+                &a.core.id,
+                vec![
+                    (
+                        a.core.id.clone(),
+                        c1,
+                        [alias_id.clone()].into_iter().collect(),
+                    ),
+                    (b.core.id.clone(), c1, BTreeSet::new()),
+                ],
+                [b.core.id.clone()].into_iter().collect(),
+            ),
+        )
+        .await
+        .expect_err("X→B while B retires must reject");
+    assert!(
+        matches!(err, StorageError::CasDrift { ref id, .. } if id == &alias_id),
+        "retiring-target rejection is typed CasDrift naming X, got {err:?}"
+    );
+    assert_eq!(
+        store
+            .graph_head(Some(Scope::Corpus))
+            .await
+            .expect("head after retiring-target attempt"),
+        before,
+        "retiring-target rejection changes no live graph state"
+    );
+    let alias_head = store
+        .get_node(&Scope::Corpus, &alias_id)
+        .await
+        .expect("old alias survives");
+    assert_eq!(alias_head.core.content.as_deref(), Some(a.core.id.as_str()));
+    let b_head = store
+        .get_node(&Scope::Corpus, &b.core.id)
+        .await
+        .expect("B survives");
+    assert_eq!(b_head.core.kind.as_str(), "concept.Concept");
+    assert_eq!(b_head.version.version_start, c1);
+    let live = store
+        .edges(EdgeQuery {
+            scope: Some(Scope::Corpus),
+            ..Default::default()
+        })
+        .map(|row| row.expect("edge"))
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .filter(|edge| edge.from == alias_id && edge.relation_kind.as_deref() == Some("alias-of"))
+        .collect::<Vec<_>>();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].to, a.core.id);
+}
+
+/// Concept-CAS port invariant: a valid exact-target `expresses` edge cannot
+/// smuggle an unrelated node through the same artifact ChangeSet. The guard
+/// rejects before the transaction writes either item.
+async fn concept_mutation_smuggling_rejects_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let version = Snapshot::committed(1).expect("c1");
+    let concept = contract_concept_node("smuggling-target", version);
+    let concept_id = concept.core.id.clone();
+    store
+        .apply(make_changeset(Scope::Corpus, vec![concept]))
+        .await
+        .expect("seed concept");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let source = make_node(&artifact, "smuggling-source", version.value());
+    store
+        .apply(make_changeset(scope.clone(), vec![source.clone()]))
+        .await
+        .expect("seed source");
+    let smuggled = make_node(&artifact, "smuggled-node", close_version(version).value());
+    let smuggled_id = smuggled.core.id.clone();
+    let valid_edge = contract_expresses(
+        scope.clone(),
+        source.core.id.clone(),
+        concept_id.clone(),
+        version,
+    );
+    let err = store
+        .apply_cas(
+            ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![smuggled],
+                edges: vec![valid_edge.clone()],
+            },
+            concept_mutation_expectation(&concept_id, version, BTreeSet::new(), false),
+        )
+        .await
+        .expect_err("artifact concept CAS must reject node smuggling");
+    assert!(
+        matches!(err, StorageError::CasDrift { .. }),
+        "smuggling reject is typed CasDrift, got {err:?}"
+    );
+    assert!(
+        matches!(
+            store.get_node(&scope, &smuggled_id).await,
+            Err(StorageError::NodeNotFound { .. })
+        ),
+        "smuggled node was not written"
+    );
+
+    let unanchored = contract_concept_node("unanchored-target", version).core.id;
+    let mut wrong_target = valid_edge.clone();
+    wrong_target.to = unanchored;
+    let err = store
+        .apply_cas(
+            ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: Vec::new(),
+                edges: vec![wrong_target],
+            },
+            concept_mutation_expectation(&concept_id, version, BTreeSet::new(), false),
+        )
+        .await
+        .expect_err("expresses target must be an anchor subset");
+    assert!(
+        matches!(err, StorageError::CasDrift { .. }),
+        "unanchored-target smuggling is typed CasDrift, got {err:?}"
+    );
+
+    let mut wrong_kind = valid_edge.clone();
+    wrong_kind.relation_kind = Some("imports".into());
+    let err = store
+        .apply_cas(
+            ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: Vec::new(),
+                edges: vec![wrong_kind],
+            },
+            concept_mutation_expectation(&concept_id, version, BTreeSet::new(), false),
+        )
+        .await
+        .expect_err("artifact concept CAS must reject non-expresses edges");
+    assert!(
+        matches!(err, StorageError::CasDrift { .. }),
+        "edge-kind smuggling is typed CasDrift, got {err:?}"
+    );
+
+    let err = store
+        .apply_cas(
+            ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: vec!["src/lib.rs".into()],
+                nodes: Vec::new(),
+                edges: vec![valid_edge.clone()],
+            },
+            concept_mutation_expectation(&concept_id, version, BTreeSet::new(), false),
+        )
+        .await
+        .expect_err("artifact concept CAS must reject eviction smuggling");
+    assert!(
+        matches!(err, StorageError::CasDrift { .. }),
+        "eviction smuggling is typed CasDrift, got {err:?}"
+    );
+
+    let advanced = contract_concept_node("smuggling-target", close_version(version));
+    store
+        .apply(make_changeset(Scope::Corpus, vec![advanced]))
+        .await
+        .expect("advance exact concept lineage");
+    let err = store
+        .apply_cas(
+            ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: Vec::new(),
+                edges: vec![valid_edge],
+            },
+            concept_mutation_expectation(&concept_id, version, BTreeSet::new(), false),
+        )
+        .await
+        .expect_err("stale exact concept lineage must reject");
+    assert!(
+        matches!(err, StorageError::CasDrift { ref id, .. } if id == &concept_id),
+        "lineage drift is typed CasDrift naming the exact concept, got {err:?}"
+    );
+
+    assert!(
+        store
+            .edges(EdgeQuery {
+                scope: Some(scope),
+                ..Default::default()
+            })
+            .next()
+            .await
+            .is_none(),
+        "companion expresses edge was not written"
+    );
+}
+
+fn close_version(version: Snapshot) -> Snapshot {
+    Snapshot::committed(version.band() + 1).expect("next committed snapshot")
 }
 
 /// Weighted-graph port invariant (DL-33 OQ1): a node's `veracity` — a durable
