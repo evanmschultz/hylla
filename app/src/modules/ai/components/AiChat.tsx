@@ -326,6 +326,54 @@ const RenderedMessage = memo(function RenderedMessage({
   onApproval: (id: string, approved: boolean) => void;
   streaming: boolean;
 }) {
+  if (message.role === "user") {
+    return <RenderedUserMessage message={message} />;
+  }
+
+  return (
+    <RenderedNonUserMessage
+      message={message}
+      onApproval={onApproval}
+      streaming={streaming}
+    />
+  );
+});
+
+function RenderedUserMessage({ message }: { message: UIMessage }) {
+  const rawText = message.parts
+    .filter((p): p is { type: "text"; text: string } => p.type === "text")
+    .map((p) => p.text)
+    .join("\n");
+
+  const cmdMatch = rawText.match(TERAX_CMD_RE);
+  const commandName = cmdMatch?.[1] ?? null;
+  const withoutCmd = cmdMatch ? rawText.slice(cmdMatch[0].length) : rawText;
+  const stripped = stripUserContextBlocks(withoutCmd);
+
+  return (
+    <Message from="user">
+      <MessageContent>
+        {commandName ? <CommandSnippet name={commandName} /> : null}
+        {stripped.chips.length > 0 ? (
+          <ContextChips chips={stripped.chips} />
+        ) : null}
+        {stripped.text ? (
+          <p className="whitespace-pre-wrap wrap-break-word">{stripped.text}</p>
+        ) : null}
+      </MessageContent>
+    </Message>
+  );
+}
+
+function RenderedNonUserMessage({
+  message,
+  onApproval,
+  streaming,
+}: {
+  message: UIMessage;
+  onApproval: (id: string, approved: boolean) => void;
+  streaming: boolean;
+}) {
   // Index of the trailing text part — only that one is "live" mid-stream.
   // Earlier text parts (separated by tool calls) are already finalized.
   let lastTextIdx = -1;
@@ -334,33 +382,6 @@ const RenderedMessage = memo(function RenderedMessage({
       lastTextIdx = i;
       break;
     }
-  }
-  if (message.role === "user") {
-    const rawText = message.parts
-      .filter((p): p is { type: "text"; text: string } => p.type === "text")
-      .map((p) => p.text)
-      .join("\n");
-
-    const cmdMatch = rawText.match(TERAX_CMD_RE);
-    const commandName = cmdMatch?.[1] ?? null;
-    const withoutCmd = cmdMatch ? rawText.slice(cmdMatch[0].length) : rawText;
-    const stripped = stripUserContextBlocks(withoutCmd);
-
-    return (
-      <Message from="user">
-        <MessageContent>
-          {commandName ? <CommandSnippet name={commandName} /> : null}
-          {stripped.chips.length > 0 ? (
-            <ContextChips chips={stripped.chips} />
-          ) : null}
-          {stripped.text ? (
-            <p className="whitespace-pre-wrap wrap-break-word">
-              {stripped.text}
-            </p>
-          ) : null}
-        </MessageContent>
-      </Message>
-    );
   }
 
   const groups = useMemo(
@@ -405,7 +426,7 @@ const RenderedMessage = memo(function RenderedMessage({
       </MessageContent>
     </Message>
   );
-});
+}
 
 type Group =
   | { kind: "single"; part: AnyPart; idx: number; key: string }
