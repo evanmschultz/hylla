@@ -1,7 +1,13 @@
-import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { currentWorkspaceEnv } from "@/modules/workspace";
 import { usePreferencesStore } from "@/modules/settings/preferences";
+import { currentWorkspaceEnv } from "@/modules/workspace";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { listenFsChanged, watchAdd, watchRemove } from "./watch";
 
 export type DirEntry = {
@@ -96,37 +102,50 @@ export function useFileTree(rootPath: string | null, options?: Options) {
   const expandedRef = useRef(expanded);
   const nodesRef = useRef(nodes);
   const watchedRef = useRef<Set<string>>(new Set());
+  const rootPathRef = useRef(rootPath);
+  const rootEpochRef = useRef(0);
+  const requestGenerationsRef = useRef<Map<string, number>>(new Map());
+  const inFlightGenerationsRef = useRef<Map<string, number>>(new Map());
+  const previousPreferencesRef = useRef({ showHidden, gitDecorations });
+  const previousPreferenceRootRef = useRef(rootPath);
 
-  useEffect(() => {
+  // Callbacks intentionally stay stable while reading the latest render through
+  // refs. Synchronize after commit but before passive effects so callbacks never
+  // observe an abandoned concurrent render or the previous committed snapshot.
+  useLayoutEffect(() => {
     showHiddenRef.current = showHidden;
-  }, [showHidden]);
-
-  useEffect(() => {
     gitDecorationsRef.current = gitDecorations;
-  }, [gitDecorations]);
-
-  useEffect(() => {
     expandedRef.current = expanded;
-  }, [expanded]);
-
-  useEffect(() => {
     nodesRef.current = nodes;
-  }, [nodes]);
+  }, [showHidden, gitDecorations, expanded, nodes]);
 
-  const addWatch = useCallback((path: string) => {
-    if (watchedRef.current.has(path)) return;
-    watchedRef.current.add(path);
-    watchAdd([path]);
-  }, []);
-
-  const removeWatch = useCallback((path: string) => {
-    if (!watchedRef.current.delete(path)) return;
-    watchRemove([path]);
-  }, []);
+  // Invalidate the old root at commit time. Passive effects may run after an
+  // already-resolved directory promise, so waiting for the root-fetch effect
+  // would leave a window where stale work could still update the new tree.
+  useLayoutEffect(() => {
+    rootPathRef.current = rootPath;
+    rootEpochRef.current += 1;
+    requestGenerationsRef.current.clear();
+    inFlightGenerationsRef.current.clear();
+    nodesRef.current = {};
+  }, [rootPath]);
 
   const fetchChildren = useCallback(async (path: string) => {
+    const requestRoot = rootPathRef.current;
+    const requestEpoch = rootEpochRef.current;
+    const requestGeneration =
+      (requestGenerationsRef.current.get(path) ?? 0) + 1;
+    requestGenerationsRef.current.set(path, requestGeneration);
+    inFlightGenerationsRef.current.set(path, requestGeneration);
+    const isCurrentRequest = () =>
+      rootPathRef.current === requestRoot &&
+      rootEpochRef.current === requestEpoch &&
+      requestGenerationsRef.current.get(path) === requestGeneration;
+
     if (nodesRef.current[path]?.status !== "loaded") {
-      setNodes((s) => ({ ...s, [path]: { status: "loading" } }));
+      setNodes((s) =>
+        isCurrentRequest() ? { ...s, [path]: { status: "loading" } } : s,
+      );
     }
     try {
       const entries = await invoke<DirEntry[]>("fs_read_dir", {
@@ -135,6 +154,7 @@ export function useFileTree(rootPath: string | null, options?: Options) {
         gitDecorations: gitDecorationsRef.current,
         workspace: currentWorkspaceEnv(),
       });
+      if (!isCurrentRequest()) return;
 
       const prev = nodesRef.current[path];
       if (prev?.status === "loaded" && sameDirListing(prev.entries, entries)) {
@@ -163,6 +183,7 @@ export function useFileTree(rootPath: string | null, options?: Options) {
       }
 
       setNodes((s) => {
+        if (!isCurrentRequest()) return s;
         const next: TreeState = {};
         for (const [k, v] of Object.entries(s)) if (!dead.has(k)) next[k] = v;
         next[path] = { status: "loaded", entries };
@@ -171,26 +192,49 @@ export function useFileTree(rootPath: string | null, options?: Options) {
 
       if (dead.size > 0) {
         setExpanded((c) => {
+          if (!isCurrentRequest()) return c;
           let changed = false;
           const n = new Set(c);
           for (const d of dead) if (n.delete(d)) changed = true;
           return changed ? n : c;
         });
-        const toUnwatch: string[] = [];
-        for (const d of dead)
-          if (watchedRef.current.delete(d)) toUnwatch.push(d);
-        watchRemove(toUnwatch);
       }
     } catch (e) {
-      setNodes((s) => ({
-        ...s,
-        [path]: { status: "error", message: String(e) },
-      }));
+      if (!isCurrentRequest()) return;
+      setNodes((s) =>
+        isCurrentRequest()
+          ? {
+              ...s,
+              [path]: { status: "error", message: String(e) },
+            }
+          : s,
+      );
+    } finally {
+      if (
+        isCurrentRequest() &&
+        inFlightGenerationsRef.current.get(path) === requestGeneration
+      ) {
+        inFlightGenerationsRef.current.delete(path);
+      }
     }
   }, []);
 
-  // Root change → restore the cached expansion for this root, re-scope watches,
-  // and persist the outgoing root's expansion on the way out.
+  /** Re-list directories that are loaded or have a read in flight. Including
+   * the explicit in-flight map handles a preference change before React commits
+   * that request's loading state. Starting a new generation makes the old
+   * preference read unable to publish. */
+  const refetchVisible = useCallback(() => {
+    const paths = new Set(inFlightGenerationsRef.current.keys());
+    for (const [path, state] of Object.entries(nodesRef.current)) {
+      if (state.status === "loaded" || state.status === "loading") {
+        paths.add(path);
+      }
+    }
+    for (const path of paths) void fetchChildren(path);
+  }, [fetchChildren]);
+
+  // Root change → restore the cached expansion for this root and persist the
+  // outgoing root's expansion on the way out.
   useEffect(() => {
     if (!rootPath) {
       setNodes({});
@@ -205,27 +249,56 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     const restored = recallExpansion(rootPath);
     setExpanded(new Set(restored));
     setNodes({});
-    // Sync the ref synchronously: nodesRef only updates after the next render,
-    // so without this a fast (cached) fetchChildren below would read the stale
-    // pre-clear "loaded" node, hit the sameDirListing early-return, and skip
-    // re-populating — leaving a valid root with an empty tree when rootPath
-    // changes rapidly (e.g. switching folders in quick succession).
-    nodesRef.current = {};
 
-    const toWatch = [rootPath, ...restored];
     void fetchChildren(rootPath);
     for (const d of restored) void fetchChildren(d);
-    for (const p of toWatch) watchedRef.current.add(p);
-    watchAdd(toWatch);
 
     return () => {
       rememberExpansion(rootPath, expandedRef.current);
-      if (watchedRef.current.size > 0) {
-        watchRemove([...watchedRef.current]);
-        watchedRef.current.clear();
-      }
     };
   }, [rootPath, fetchChildren]);
+
+  // The committed root and expansion set are the only watch authority. Keeping
+  // reconciliation in a post-commit effect prevents a deferred state updater,
+  // stale fetch generation, or abandoned render from changing external watch
+  // ownership independently of the tree the user can actually see.
+  useEffect(() => {
+    const desired = new Set<string>();
+    if (rootPath) {
+      desired.add(rootPath);
+      for (const path of expanded) {
+        if (isUnder(path, rootPath)) desired.add(path);
+      }
+    }
+
+    const toRemove: string[] = [];
+    for (const path of watchedRef.current) {
+      if (!desired.has(path)) {
+        watchedRef.current.delete(path);
+        toRemove.push(path);
+      }
+    }
+
+    const toAdd: string[] = [];
+    for (const path of desired) {
+      if (!watchedRef.current.has(path)) {
+        watchedRef.current.add(path);
+        toAdd.push(path);
+      }
+    }
+
+    watchRemove(toRemove);
+    watchAdd(toAdd);
+  }, [rootPath, expanded]);
+
+  useEffect(
+    () => () => {
+      const watched = [...watchedRef.current];
+      watchedRef.current.clear();
+      watchRemove(watched);
+    },
+    [],
+  );
 
   useEffect(() => {
     let alive = true;
@@ -250,16 +323,22 @@ export function useFileTree(rootPath: string | null, options?: Options) {
   }, [fetchChildren]);
 
   useEffect(() => {
-    if (!rootPath) return;
-    const loadedPaths = Object.entries(nodes)
-      .filter(([, state]) => state.status === "loaded")
-      .map(([path]) => path);
-    for (const path of loadedPaths) void fetchChildren(path);
-    // Re-list loaded directories when visibility or git-decoration prefs change.
-    // `nodes` is intentionally omitted so ordinary tree edits don't refetch
-    // every expanded directory.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showHidden, gitDecorations, rootPath, fetchChildren]);
+    const previous = previousPreferencesRef.current;
+    const changed =
+      previous.showHidden !== showHidden ||
+      previous.gitDecorations !== gitDecorations;
+    const rootChanged = previousPreferenceRootRef.current !== rootPath;
+    previousPreferencesRef.current = { showHidden, gitDecorations };
+    previousPreferenceRootRef.current = rootPath;
+
+    // Layout synchronization makes these preferences authoritative before this
+    // passive effect. Skip the initial/root-only effect so the root restoration
+    // reads remain exactly once; only an actual preference change supersedes
+    // loaded and in-flight generations.
+    showHiddenRef.current = showHidden;
+    gitDecorationsRef.current = gitDecorations;
+    if (rootPath && changed && !rootChanged) refetchVisible();
+  }, [showHidden, gitDecorations, rootPath, refetchVisible]);
 
   const toggle = useCallback(
     (path: string) => {
@@ -269,18 +348,16 @@ export function useFileTree(rootPath: string | null, options?: Options) {
           next.delete(path);
           return next;
         });
-        removeWatch(path);
       } else {
         setExpanded((curr) => {
           const next = new Set(curr);
           next.add(path);
           return next;
         });
-        addWatch(path);
         void fetchChildren(path);
       }
     },
-    [fetchChildren, addWatch, removeWatch],
+    [fetchChildren],
   );
 
   const expand = useCallback(
@@ -291,10 +368,9 @@ export function useFileTree(rootPath: string | null, options?: Options) {
         next.add(path);
         return next;
       });
-      addWatch(path);
       void fetchChildren(path);
     },
-    [fetchChildren, addWatch],
+    [fetchChildren],
   );
 
   const refresh = useCallback(
@@ -318,14 +394,10 @@ export function useFileTree(rootPath: string | null, options?: Options) {
           next.add(parentPath);
           return next;
         });
-        addWatch(parentPath);
       }
-      setNodes((curr) => {
-        if (!curr[parentPath]) void fetchChildren(parentPath);
-        return curr;
-      });
+      if (!nodesRef.current[parentPath]) void fetchChildren(parentPath);
     },
-    [rootPath, fetchChildren, addWatch],
+    [rootPath, fetchChildren],
   );
 
   const cancelCreate = useCallback(() => setPendingCreate(null), []);
@@ -333,6 +405,11 @@ export function useFileTree(rootPath: string | null, options?: Options) {
   const commitCreate = useCallback(
     async (name: string) => {
       if (!pendingCreate) return;
+      const mutationRoot = rootPathRef.current;
+      const mutationEpoch = rootEpochRef.current;
+      const isCurrentMutation = () =>
+        rootPathRef.current === mutationRoot &&
+        rootEpochRef.current === mutationEpoch;
       const trimmed = name.trim();
       if (!trimmed) {
         setPendingCreate(null);
@@ -343,11 +420,12 @@ export function useFileTree(rootPath: string | null, options?: Options) {
         pendingCreate.kind === "dir" ? "fs_create_dir" : "fs_create_file";
       try {
         await invoke(cmd, { path, workspace: currentWorkspaceEnv() });
+        if (!isCurrentMutation()) return;
         await fetchChildren(pendingCreate.parentPath);
       } catch (e) {
-        console.error(`${cmd} failed:`, e);
+        if (isCurrentMutation()) console.error(`${cmd} failed:`, e);
       } finally {
-        setPendingCreate(null);
+        if (isCurrentMutation()) setPendingCreate(null);
       }
     },
     [pendingCreate, fetchChildren],
@@ -363,6 +441,11 @@ export function useFileTree(rootPath: string | null, options?: Options) {
   const commitRename = useCallback(
     async (newName: string) => {
       if (!renaming) return;
+      const mutationRoot = rootPathRef.current;
+      const mutationEpoch = rootEpochRef.current;
+      const isCurrentMutation = () =>
+        rootPathRef.current === mutationRoot &&
+        rootEpochRef.current === mutationEpoch;
       const trimmed = newName.trim();
       const parent = dirname(renaming);
       const oldName = renaming.slice(parent === "/" ? 1 : parent.length + 1);
@@ -377,12 +460,13 @@ export function useFileTree(rootPath: string | null, options?: Options) {
           to,
           workspace: currentWorkspaceEnv(),
         });
+        if (!isCurrentMutation()) return;
         options?.onPathRenamed?.(renaming, to);
         await fetchChildren(parent);
       } catch (e) {
-        console.error("fs_rename failed:", e);
+        if (isCurrentMutation()) console.error("fs_rename failed:", e);
       } finally {
-        setRenaming(null);
+        if (isCurrentMutation()) setRenaming(null);
       }
     },
     [renaming, fetchChildren, options],
@@ -390,12 +474,18 @@ export function useFileTree(rootPath: string | null, options?: Options) {
 
   const deletePath = useCallback(
     async (path: string) => {
+      const mutationRoot = rootPathRef.current;
+      const mutationEpoch = rootEpochRef.current;
+      const isCurrentMutation = () =>
+        rootPathRef.current === mutationRoot &&
+        rootEpochRef.current === mutationEpoch;
       try {
         await invoke("fs_delete", { path, workspace: currentWorkspaceEnv() });
+        if (!isCurrentMutation()) return;
         options?.onPathDeleted?.(path);
         await fetchChildren(dirname(path));
       } catch (e) {
-        console.error("fs_delete failed:", e);
+        if (isCurrentMutation()) console.error("fs_delete failed:", e);
       }
     },
     [fetchChildren, options],
@@ -403,6 +493,11 @@ export function useFileTree(rootPath: string | null, options?: Options) {
 
   const movePath = useCallback(
     async (from: string, toDir: string) => {
+      const mutationRoot = rootPathRef.current;
+      const mutationEpoch = rootEpochRef.current;
+      const isCurrentMutation = () =>
+        rootPathRef.current === mutationRoot &&
+        rootEpochRef.current === mutationEpoch;
       const name = from.slice(from.lastIndexOf("/") + 1);
       const to = joinPath(toDir, name);
       if (to === from) return;
@@ -420,10 +515,11 @@ export function useFileTree(rootPath: string | null, options?: Options) {
           to,
           workspace: currentWorkspaceEnv(),
         });
+        if (!isCurrentMutation()) return;
         options?.onPathRenamed?.(from, to);
         await Promise.all([fetchChildren(dirname(from)), fetchChildren(toDir)]);
       } catch (e) {
-        console.error("fs_rename (move) failed:", e);
+        if (isCurrentMutation()) console.error("fs_rename (move) failed:", e);
       }
     },
     [fetchChildren, options],

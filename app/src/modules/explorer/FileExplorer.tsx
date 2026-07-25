@@ -6,6 +6,10 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu";
+import { cn } from "@/lib/utils";
+import type { GitStatusSnapshot } from "@/modules/ai/lib/native";
+import { usePreferencesStore } from "@/modules/settings/preferences";
+import { useGlobalShortcuts } from "@/modules/shortcuts";
 import {
   FileAddIcon,
   Folder01Icon,
@@ -14,36 +18,33 @@ import {
   Search01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import {
   forwardRef,
   memo,
   useCallback,
   useEffect,
+  useId,
   useImperativeHandle,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { cn } from "@/lib/utils";
 import { ExplorerSearch, type ExplorerSearchHandle } from "./ExplorerSearch";
-import { EntryRow, PendingRow, StatusRow, type RowActions } from "./TreeRow";
 import { InlineInput } from "./InlineInput";
 import {
   copyToClipboard,
   relativePath,
   revealInFinder,
 } from "./lib/contextActions";
+import type { GitStatusCode } from "./lib/gitStatusUtils";
 import { fileIconUrl, folderIconUrl } from "./lib/iconResolver";
 import { COMPACT_CONTENT, COMPACT_ITEM } from "./lib/menuItemClass";
 import { useExplorerDnd } from "./lib/useExplorerDnd";
 import { useExplorerFileDrop } from "./lib/useExplorerFileDrop";
-import { useFileTree } from "./lib/useFileTree";
+import { joinPath, useFileTree } from "./lib/useFileTree";
 import { useGitStatus } from "./lib/useGitStatus";
-import type { GitStatusCode } from "./lib/gitStatusUtils";
-import { useGlobalShortcuts } from "@/modules/shortcuts";
-import { usePreferencesStore } from "@/modules/settings/preferences";
-import type { GitStatusSnapshot } from "@/modules/ai/lib/native";
+import { EntryRow, PendingRow, type RowActions, StatusRow } from "./TreeRow";
 
 export type FileExplorerHandle = {
   focus: () => void;
@@ -80,6 +81,7 @@ type Row =
       path: string;
       name: string;
       isDir: boolean;
+      isExpanded: boolean;
       depth: number;
       gitignored: boolean;
       gitStatusCode: GitStatusCode | null;
@@ -108,20 +110,23 @@ function parentOf(path: string, fallback: string): string {
 
 function buildRows(
   rootPath: string,
-  tree: ReturnType<typeof useFileTree>,
+  nodes: ReturnType<typeof useFileTree>["nodes"],
+  expandedPaths: ReturnType<typeof useFileTree>["expanded"],
+  renaming: ReturnType<typeof useFileTree>["renaming"],
+  pendingCreate: ReturnType<typeof useFileTree>["pendingCreate"],
   lookup: (path: string) => GitStatusCode | null,
 ): { rows: Row[]; entryIndexByPath: Map<string, number> } {
   const rows: Row[] = [];
   const entryIndexByPath = new Map<string, number>();
 
   const walk = (parent: string, depth: number, parentIgnored: boolean) => {
-    const node = tree.nodes[parent];
+    const node = nodes[parent];
     if (node?.status !== "loaded") return;
     for (const entry of node.entries) {
-      const path = tree.joinPath(parent, entry.name);
+      const path = joinPath(parent, entry.name);
       const isDir = entry.kind === "dir";
-      const expanded = isDir && tree.expanded.has(path);
-      const isRenaming = tree.renaming === path;
+      const expanded = isDir && expandedPaths.has(path);
+      const isRenaming = renaming === path;
       const gitignored = parentIgnored || entry.gitignored;
       const gitStatusCode = gitignored ? null : lookup(path);
       if (isRenaming) {
@@ -131,6 +136,7 @@ function buildRows(
           path,
           name: entry.name,
           isDir,
+          isExpanded: expanded,
           depth,
           gitignored,
           gitStatusCode,
@@ -150,13 +156,13 @@ function buildRows(
         });
       }
       if (isDir && expanded) {
-        const child = tree.nodes[path];
-        if (tree.pendingCreate?.parentPath === path) {
+        const child = nodes[path];
+        if (pendingCreate?.parentPath === path) {
           rows.push({
             kind: "pending",
             key: `pending:${path}`,
             depth: depth + 1,
-            pendingKind: tree.pendingCreate.kind,
+            pendingKind: pendingCreate.kind,
           });
         }
         if (child?.status === "loading") {
@@ -213,6 +219,11 @@ export const FileExplorer = memo(
     const searchRef = useRef<ExplorerSearchHandle>(null);
     const containerRef = useRef<HTMLDivElement>(null);
     const scrollRef = useRef<HTMLDivElement>(null);
+    const treeId = useId();
+    const treeItemId = useCallback(
+      (path: string) => `${treeId}-item-${encodeURIComponent(path)}`,
+      [treeId],
+    );
 
     const { rows, entryIndexByPath } = useMemo(() => {
       if (!rootPath)
@@ -220,10 +231,14 @@ export const FileExplorer = memo(
           rows: [] as Row[],
           entryIndexByPath: new Map<string, number>(),
         };
-      return buildRows(rootPath, tree, lookupGitStatus);
-      // `tree` is intentionally omitted: its identity changes every render, but
-      // the listed fields are the only inputs buildRows actually reads.
-      // eslint-disable-next-line react-hooks/exhaustive-deps
+      return buildRows(
+        rootPath,
+        tree.nodes,
+        tree.expanded,
+        tree.renaming,
+        tree.pendingCreate,
+        lookupGitStatus,
+      );
     }, [
       rootPath,
       tree.nodes,
@@ -298,12 +313,30 @@ export const FileExplorer = memo(
       }
     }, [entryIndexByPath, selectedPath]);
 
+    const selectedRowIndex =
+      selectedPath !== null ? entryIndexByPath.get(selectedPath) : undefined;
+    const rangeExtractor = useCallback(
+      (range: Parameters<typeof defaultRangeExtractor>[0]) => {
+        const indexes = defaultRangeExtractor(range);
+        if (
+          selectedRowIndex === undefined ||
+          indexes.includes(selectedRowIndex)
+        ) {
+          return indexes;
+        }
+        indexes.push(selectedRowIndex);
+        indexes.sort((a, b) => a - b);
+        return indexes;
+      },
+      [selectedRowIndex],
+    );
     const virtualizer = useVirtualizer({
       count: rows.length,
       getScrollElement: () => scrollRef.current,
       estimateSize: () => ROW_HEIGHT,
       overscan: OVERSCAN,
       getItemKey: (index) => rows[index]?.key ?? index,
+      rangeExtractor,
     });
 
     const scrollEntryIntoView = useCallback(
@@ -333,7 +366,7 @@ export const FileExplorer = memo(
       ref,
       () => ({
         focus: () => {
-          containerRef.current?.focus();
+          scrollRef.current?.focus();
           if (!selectedPath && entryPaths.length > 0) {
             const first = entryPaths[0];
             setSelectedPath(first);
@@ -397,11 +430,13 @@ export const FileExplorer = memo(
       if (entryPaths.length === 0) return;
 
       const currentIdx = selectedPath ? entryPaths.indexOf(selectedPath) : -1;
-      const move = (next: number) => {
-        const clamped = Math.max(0, Math.min(entryPaths.length - 1, next));
-        const path = entryPaths[clamped];
+      const selectAndReveal = (path: string) => {
         setSelectedPath(path);
         requestAnimationFrame(() => scrollEntryIntoView(path));
+      };
+      const move = (next: number) => {
+        const clamped = Math.max(0, Math.min(entryPaths.length - 1, next));
+        selectAndReveal(entryPaths[clamped]);
       };
 
       switch (e.key) {
@@ -423,7 +458,22 @@ export const FileExplorer = memo(
           if (row.kind !== "entry") break;
           if (row.isDir) {
             if (!row.isExpanded) tree.toggle(row.path);
-            else move(currentIdx + 1);
+            else {
+              const nextPath = entryPaths[currentIdx + 1];
+              const nextRowIndex =
+                nextPath !== undefined
+                  ? entryIndexByPath.get(nextPath)
+                  : undefined;
+              const nextRow =
+                nextRowIndex !== undefined ? rows[nextRowIndex] : undefined;
+              if (
+                nextRow?.kind === "entry" &&
+                nextRow.depth === row.depth + 1 &&
+                parentOf(nextRow.path, rootPath) === row.path
+              ) {
+                selectAndReveal(nextRow.path);
+              }
+            }
           }
           break;
         }
@@ -438,8 +488,10 @@ export const FileExplorer = memo(
           if (row.isDir && row.isExpanded) {
             tree.toggle(row.path);
           } else {
-            const parent = row.path.slice(0, row.path.lastIndexOf("/"));
-            if (parent && parent !== rootPath) setSelectedPath(parent);
+            const parent = parentOf(row.path, rootPath);
+            if (parent !== rootPath && entryIndexByPath.has(parent)) {
+              selectAndReveal(parent);
+            }
           }
           break;
         }
@@ -464,10 +516,11 @@ export const FileExplorer = memo(
         case "rename": {
           return (
             <EntryRow
+              treeItemId={treeItemId(row.path)}
               path={row.path}
               name={row.name}
               isDir={row.isDir}
-              isExpanded={row.kind === "entry" ? row.isExpanded : false}
+              isExpanded={row.isExpanded}
               depth={row.depth}
               actions={rowActions}
               renameInProgress={renameInProgress}
@@ -502,12 +555,7 @@ export const FileExplorer = memo(
     };
 
     return (
-      <div
-        ref={containerRef}
-        className="flex h-full flex-col outline-none"
-        tabIndex={0}
-        onKeyDown={handleKeyDown}
-      >
+      <div ref={containerRef} className="flex h-full flex-col outline-none">
         <div className="flex h-8 shrink-0 items-center gap-1 border-b border-border/60 px-2">
           <span
             className="flex flex-1 items-center truncate text-xs font-medium text-foreground/80"
@@ -583,6 +631,14 @@ export const FileExplorer = memo(
             <ContextMenuTrigger asChild>
               <div
                 ref={scrollRef}
+                role="tree"
+                aria-label="File explorer"
+                aria-activedescendant={
+                  selectedRowIndex !== undefined && selectedPath
+                    ? treeItemId(selectedPath)
+                    : undefined
+                }
+                tabIndex={0}
                 data-explorer-drop=""
                 className={cn(
                   "min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable]",
@@ -591,6 +647,7 @@ export const FileExplorer = memo(
                 )}
                 onPointerDown={dnd.onPointerDown}
                 onClickCapture={dnd.onClickCapture}
+                onKeyDown={handleKeyDown}
                 onContextMenuCapture={(e) => {
                   const el = (e.target as HTMLElement).closest<HTMLElement>(
                     "[data-fs-path]",
@@ -610,6 +667,7 @@ export const FileExplorer = memo(
               >
                 {pendingAtRoot ? (
                   <div
+                    role="none"
                     className="flex h-6 w-full min-w-0 items-center gap-2 px-1.5 text-[13px]"
                     style={{ paddingLeft: 6 }}
                   >
@@ -634,17 +692,24 @@ export const FileExplorer = memo(
                   </div>
                 ) : null}
                 {root?.status === "loading" && (
-                  <div className="px-3 py-2 text-[11px] text-muted-foreground">
+                  <div
+                    role="status"
+                    className="px-3 py-2 text-[11px] text-muted-foreground"
+                  >
                     Loading…
                   </div>
                 )}
                 {root?.status === "error" && (
-                  <div className="px-3 py-2 text-[11px] text-destructive">
+                  <div
+                    role="alert"
+                    className="px-3 py-2 text-[11px] text-destructive"
+                  >
                     {root.message}
                   </div>
                 )}
                 {root?.status === "loaded" ? (
                   <div
+                    role="none"
                     style={{
                       height: virtualizer.getTotalSize(),
                       position: "relative",
@@ -657,6 +722,7 @@ export const FileExplorer = memo(
                       return (
                         <div
                           key={virtualRow.key}
+                          role="none"
                           data-virtual-row-index={virtualRow.index}
                           style={{
                             position: "absolute",
