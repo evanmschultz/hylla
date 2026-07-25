@@ -30,8 +30,9 @@
 > committed through `3d67756`: E4C-1A typed provider/model authority, E7b-2A production
 > submit CAS, FE3c-B accessible responsive folding, a canonical MCP algorithm-fixture
 > correction, and a bounded SQLite BUSY/LOCKED retry around Em4f's unchanged atomic
-> insert-if-absent. Its full quiet gate, push, and exact-SHA CI are pending; no green claim is
-> made from its diagnostic partial partitions. Pending
+> insert-if-absent. Its full quiet gate is green at 2,374 tests / 17 intentional skips,
+> 91.19% line coverage, and 36.94/38 MiB full-CLI telemetry. Push and exact-SHA CI remain
+> pending; no green claim is made from its diagnostic partial partitions. Pending
 > lanes are `E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
 > `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`, with E4C-1
 > staged through reject-capable ingest wiring before its split-policy integration waits on the

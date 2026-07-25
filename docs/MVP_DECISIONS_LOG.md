@@ -2959,6 +2959,14 @@ so fragment provenance travels with time-travel node reads. The alternative is a
 split-provenance record. This recommendation is **UNRULED and unimplemented**; no NodeCore
 field was added in this checkpoint.
 
-The quiet full gate must restart from env-guard after `3d67756`; push and exact-SHA GitHub
-Actions are still pending at the time of this local decision entry. None may be inferred
-from the diagnostic partial runs, and the checkpoint is not yet pushed/CI-green.
+The authoritative restart is GREEN at audited documentation SHA `6fd9200`: rustup-first
+env-guard/fmt, clean-target workspace all-target/all-feature Clippy, clean-target standalone
+all-feature `--no-run`, and six serial foreground partitions
+425 + 408 + 396 + 389 + 381 + 375 = **2,374 passed** with 17 intentional skips. Coverage is
+**90.12% regions / 91.19% lines**; full CLI telemetry is **36.94 MiB / 38 MiB goal**, and
+the slim sidecar is the honest Q4-pending SKIP. App typecheck, 53-file Vitest
+(438 passed / 3 skipped), configured Biome lint (109 warnings, exit 0), and the
+7,126-module production build pass. Whole-tree app format drift remains explicitly
+non-green. The gate-evidence docs commit must receive the same quiet gate before push.
+Push and exact-SHA GitHub Actions are still pending; the checkpoint is not yet
+pushed/CI-green.

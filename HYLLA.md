@@ -360,7 +360,8 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   boundary retries only those non-negative primary-code families within a bounded eight-
   execution budget, then fails loud. It never retries unrelated errors or converts a lock
   into overwrite authority. Local correction `3d67756` has focused, 85/85 package, causal
-  real-lock, and bounded-stress evidence; its current checkpoint gate/push remains pending.
+  real-lock, and bounded-stress evidence; its current 2,374-test quiet checkpoint gate is
+  green, while push/CI remain pending.
   Em4f owns a self-built real
   devserver, per-worker on-disk DB, restart proof, native CORS, and exact child/port cleanup;
   its full mobile/tablet/desktop matrix is 18/18 green. The combined DL-118

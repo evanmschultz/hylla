@@ -36,7 +36,8 @@
 > mobile/tablet/desktop live acceptance and atomic create-only model-setting semantics.
 > Local `3d67756` closes a full-load SQLite BUSY/LOCKED loser path with a bounded retry around
 > that same atomic insert; its 85/85 settings suite and causal real-lock stress evidence pass,
-> while the current checkpoint quiet gate/push remains pending.
+> and the current checkpoint quiet gate is green at 2,374 tests / 17 intentional skips,
+> 91.19% line coverage, and 36.94/38 MiB full-CLI telemetry. Push/CI remain pending.
 > The combined quiet gate is green at 2,358 tests / 17 intentional skips,
 > 91.10% line coverage, and 36.93/38 MiB full-CLI telemetry; checkpoint `9618523` is
 > pushed and exact-SHA CI-green in run 30161306333 (lint 3m47s, nextest 10m01s).

@@ -10,7 +10,7 @@
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
 
-## 0-A. Active completion/sequencing overlay (2026-07-25; DL-98..119; second post-CS1 checkpoint locally committed)
+## 0-A. Active completion/sequencing overlay (2026-07-25; DL-98..119; second post-CS1 checkpoint local-gate green)
 
 This overlay is the execution authority inside this unit-spec document. Older wave prose below
 is retained as design history and must not be used to infer current completion.
@@ -29,7 +29,7 @@ active_units[19]{unit,status,dependency_or_gate}:
   FE3d,PENDING,"strictly after FE3c; remove Sigma because Cosmos supersedes it, then measure the actual size delta + explicitly rebaseline the goal (test seam moved to FE3b-B so FE3b can be green)"
   EM2B,PENDING,"atomic branch-pinned split ChangeSet"
   Q4,PENDING,"CLI feature matrix + slim-sidecar rebaseline"
-  Em4f,LANDED_PUSHED_CI_GREEN_WITH_LOCAL_CORRECTION,"91f6001: atomic create-only setting path + explicit edit upsert; self-built per-worker real devserver/on-disk DB/restart/CORS/teardown lock; 18/18 mobile/tablet/desktop live; checkpoint 9618523/run 30161306333 green. Local 3d67756 retries only SQLite BUSY/LOCKED around the same atomic insert after a full-load race; 85/85 + causal lock/stress green, current checkpoint gate/push pending"
+  Em4f,LANDED_PUSHED_CI_GREEN_WITH_LOCAL_GATE_GREEN_CORRECTION,"91f6001: atomic create-only setting path + explicit edit upsert; self-built per-worker real devserver/on-disk DB/restart/CORS/teardown lock; 18/18 mobile/tablet/desktop live; checkpoint 9618523/run 30161306333 green. Local 3d67756 retries only SQLite BUSY/LOCKED around the same atomic insert after a full-load race; 85/85 + causal lock/stress and current 2,374-test quiet checkpoint gate green; push/CI pending"
   PR1a,PENDING,"DL-114: M0 effective-prompt authority/provenance + non-concept code/document/paper production wiring; RISKY, <=4 files"
   PR1b,PENDING,"strictly after PR1a: persisted paper/book/ebook kind + real PDF/EPUB routing and prompt selection; RISKY, <=4 files"
   PR1c,PENDING,"strictly after PR1a; CS1 prerequisite satisfied: sense-safe concept taxonomy/wiring/provenance; RISKY, <=4 files"

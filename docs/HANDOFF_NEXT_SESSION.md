@@ -1,11 +1,12 @@
-# HANDOFF — next session (2026-07-25 · second post-CS1 checkpoint local · resume = §0-NOW)
+# HANDOFF — next session (2026-07-25 · second post-CS1 checkpoint local-gate green · resume = §0-NOW)
 
 ## 0-NOW. RESUME 2026-07-25 (permanently supersedes the archived remainder)
 
-**CURRENT STATE**: second post-CS1 code is locally committed through `3d67756`; the exact
-bounded commits and honest residuals are recorded in the dedicated checkpoint block below
-and DL-119. Its documentation reconciliation, quiet full gate, push, and exact-SHA GitHub
-Actions result are still pending. Do not call this checkpoint pushed/CI-green yet.
+**CURRENT STATE**: second post-CS1 code is locally committed through `3d67756`, with audited
+documentation reconciliation at `6fd9200`; the exact bounded commits and honest residuals
+are recorded in the dedicated checkpoint block below and DL-119. Its quiet full gate is
+GREEN on that exact local SHA. Push and exact-SHA GitHub Actions are still pending. Do not
+call this checkpoint pushed/CI-green yet.
 
 **HISTORICAL BASELINE**: the GDD remediation and audited handoff through `08e7145` are CLEAN, PUSHED,
 Graphify-refreshed, and exact GitHub Actions run 30140582072 is GREEN (lint 2m32s, test
@@ -473,7 +474,7 @@ regression telemetry, with future misses governed by DL-111.
   the complete pre-existing row, including its timestamp. Focused probes, all 85
   `hylla-settings` tests, and bounded concurrent stress pass. The previously
   pushed/CI-green Em4f UI/backend surface remains complete; this local correction still
-  awaits the current checkpoint gate/push.
+  awaits the final gate-evidence docs rerun, push, and exact-SHA CI.
 
 Every RISKY slice was split at plan time to four production files or fewer and received
 independent proof/falsification plus executable probes. Graphify was refreshed after every
@@ -488,8 +489,19 @@ found the invalid `embed-model` algorithm fixture above (423/424); `4a7820e` clo
 After that correction, the restarted partition 1 passed 424/424. Partition 2 then
 reproduced `simultaneous_creates_have_one_exact_durable_winner` failing with a real
 `SqliteFailure(5, "database is locked")` twice under full load (407/408), while its isolated
-run passed. `3d67756` closes that scheduler-dependent defect. The complete gate must now
-restart from env-guard and run all six partitions before push.
+run passed. `3d67756` closes that scheduler-dependent defect, which required the complete
+gate to restart from env-guard and run all six partitions before push.
+
+That authoritative restart is GREEN at audited documentation SHA `6fd9200`: rustup-first
+env-guard and fmt; clean-target workspace all-target/all-feature Clippy; clean-target
+standalone all-feature `--no-run` with terminal discovery; six serial foreground partitions
+425 + 408 + 396 + 389 + 381 + 375 = **2,374 passed** with 17 intentional skips; **90.12%
+region / 91.19% line coverage**; and full CLI **36.94 MiB / 38 MiB goal** with the
+slim-sidecar measurement still an honest Q4-pending SKIP. App typecheck passes; full Vitest
+is 53 files / 438 passed / 3 skipped; configured Biome lint exits 0 with 109 warnings; and
+the production build transforms 7,126 modules. Whole-tree app `format:check` remains the
+documented pre-existing non-green drift and is not claimed. The final gate-evidence
+documentation commit must receive the same quiet gate before push.
 
 **ARCHITECTURE FINDINGS REQUIRING DEVELOPER RULING BEFORE THEIR BUILDERS**:
 
