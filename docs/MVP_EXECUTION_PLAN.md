@@ -10,7 +10,7 @@
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
 
-## 0-A. Active completion/sequencing overlay (2026-07-25; DL-98..118; first post-CS1 checkpoint local)
+## 0-A. Active completion/sequencing overlay (2026-07-25; DL-98..118; first post-CS1 checkpoint local + quiet-gate green)
 
 This overlay is the execution authority inside this unit-spec document. Older wave prose below
 is retained as design history and must not be used to infer current completion.

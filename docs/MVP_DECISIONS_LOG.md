@@ -2868,6 +2868,13 @@ responsive behavior, actual backend loss, bounded logs, exact stop/port-absence 
 fail-loud cleanup. Falsification removed a stale-binary override and closed a failed-start
 temp-directory leak. The full live matrix passes 18/18 across mobile/tablet/desktop.
 
-Graphify was refreshed after each code commit. Publication is not yet claimed: the quiet
-workspace gate, docs commit, push, and exact-SHA CI are pending and must be appended before
-this checkpoint becomes publication-green.
+Graphify was refreshed after each code commit and after the local-status docs commit
+`9a955ab`. The exact quiet workspace gate is green: env-guard; fmt; clean-target
+all-target/all-feature Clippy; brand-new-target standalone all-feature `--no-run`; six
+foreground partitions totaling 2,358 passed with 17 intentional skips; 91.10% line
+coverage; full CLI 36.93 MiB / 38 MiB goal; full app unit 435 passed / 3 skipped; typecheck;
+Biome lint exit 0 with 112 configured warnings; 7,126-module production build; and the
+real-backend Em4f viewport matrix 18/18. The saturated-default-target Clippy stall and a
+sandbox-only Vite temp-cache denial are excluded non-results; unchanged authoritative
+reruns passed. Publication is not yet claimed: push and exact-SHA CI are pending and must
+be appended before this checkpoint becomes publication-green.

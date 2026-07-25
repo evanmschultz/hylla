@@ -211,7 +211,7 @@ counted above. Checkpoint `8a9c4d9` is pushed to `origin/main`; exact GitHub Act
 30156346487 is GREEN at full SHA `8a9c4d97265bbf0e852fe8fbfa986feac130b97e`
 (lint 3m23s, nextest 11m24s).
 
-**FIRST POST-CS1 CHECKPOINT (LOCAL; PUBLICATION GATE/PUSH/CI PENDING)**:
+**FIRST POST-CS1 CHECKPOINT (LOCAL; QUIET GATE GREEN; PUSH/CI PENDING)**:
 
 - `de8b732` lands E7b-1's exact `ConceptMutation` CAS substrate in four files. It
   transactionally gates exact live canonical targets/lineage, deterministic alias
@@ -243,6 +243,19 @@ counted above. Checkpoint `8a9c4d9` is pushed to `origin/main`; exact GitHub Act
 
 Graphify was explicitly refreshed after all three code commits. No E4C-1/E7b-2/E7c/
 FE3c-B/FE3c-C/FE3d/EM2B/Q4/PR1a/PR1b/PR1c/WF5C/E8 unit has started.
+
+The exact combined quiet gate at `9a955ab` is GREEN under rustup-first PATH: env-guard;
+fmt; workspace all-target/all-feature Clippy; brand-new-target standalone all-feature
+`--no-run`; all six foreground partitions
+(422 + 407 + 393 + 386 + 378 + 372 = **2,358 passed**, 17 intentional skips);
+**91.10% line coverage**; and full CLI **36.93 MiB / 38 MiB goal**. The slim sidecar remains
+the honest Q4-pending SKIP. Full app Vitest is 53 files / 435 passed / 3 skipped; typecheck
+passes; Biome lint exits 0 with 112 configured warnings; the production build transforms
+7,126 modules; and the real-backend Em4f matrix passes 18/18. The default-target Clippy
+attempt is excluded: four unchanged Rust children sat at 0% CPU for more than six minutes
+in the already documented saturated cache. The unchanged clean-target rerun completed in
+39.40s. A sandbox-only Vite temp-cache write denial is also excluded; the unchanged
+authorized unit rerun passed. No excluded result contributes to the green claim.
 
 The developer approved DL-107's isolated evidence-path recommendation. Commit `b8d73ce`
 routes canonical output to ignored `.hylla/fe3b-evidence` while preserving every runner,

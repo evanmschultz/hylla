@@ -23,7 +23,9 @@
 > CI-green in run 30156346487. The next local checkpoint is committed as `de8b732`
 > (E7b-1 exact `ConceptMutation` CAS substrate), `03f53db` (FE3c-A Cosmos
 > selection-neighborhood styling), and `91f6001` (atomic model-setting create semantics +
-> Em4f live lock); publication gate/push/CI remain pending. Pending
+> Em4f live lock). Its quiet gate is green at 2,358 tests / 17 intentional skips,
+> 91.10% line coverage, and 36.93/38 MiB full-CLI telemetry; push/exact-SHA CI remain
+> pending. Pending
 > lanes are `E4C-1` ∥ `E7b-2→E7c` ∥ `FE3c-B→FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
 > `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`, with E4C-1
 > staged through reject-capable ingest wiring before its split-policy integration waits on the

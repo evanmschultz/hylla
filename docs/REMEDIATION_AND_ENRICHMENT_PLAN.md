@@ -30,6 +30,8 @@
 > vetoes over functionality/correctness/security/UX/useful parallelism.
 > FE3c-A is local at `03f53db`; Em4f is local at `91f6001` with 18/18
 > mobile/tablet/desktop live acceptance and atomic create-only model-setting semantics.
+> The combined local quiet gate is green at 2,358 tests / 17 intentional skips,
+> 91.10% line coverage, and 36.93/38 MiB full-CLI telemetry; push/exact-SHA CI are pending.
 
 ## 0. Already DONE this session (no unit needed)
 

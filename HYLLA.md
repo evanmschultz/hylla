@@ -353,7 +353,9 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   (settings DB → Tauri/HTTP → client/UI); edit retains explicit upsert. A stale UI list is
   only a UX preflight and can never authorize overwrite. Em4f owns a self-built real
   devserver, per-worker on-disk DB, restart proof, native CORS, and exact child/port cleanup;
-  its full mobile/tablet/desktop matrix is 18/18 locally green.
+  its full mobile/tablet/desktop matrix is 18/18 locally green. The combined DL-118
+  checkpoint quiet gate is also green at 2,358 tests / 17 intentional skips, 91.10% line
+  coverage, and 36.93/38 MiB full-CLI telemetry; push/exact-SHA CI remain pending.
 - Keep terax's JS size-limit values measured locally as regression tripwires. The nested
   `app/.github/workflows/ci.yml` is reference/local workflow configuration and is not loaded
   by root GitHub Actions; root hosted CI currently does not run `pnpm size`. Any miss follows
