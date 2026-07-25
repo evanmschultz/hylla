@@ -17,7 +17,7 @@
 > **Active implementation checkpoint (2026-07-24; non-product execution overlay):**
 > `docs/HANDOFF_NEXT_SESSION.md` §0-NOW and `docs/MVP_EXECUTION_PLAN.md` §0-A are the
 > completion/sequencing authorities. AF32 and QJS1 landed locally under DL-115; their
-> checkpoint quiet gate, push, and exact-SHA CI remain pending. Pending lanes are
+> checkpoint quiet gate is green, while push and exact-SHA CI remain pending. Pending lanes are
 > `E4C-1` ∥ `CS1→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
 > `PR1a→PR1b` ∥ `(PR1a ∥ CS1)→PR1c` ∥ `WF5C`, with E4C-1
 > staged through reject-capable ingest wiring before its split-policy integration waits on the

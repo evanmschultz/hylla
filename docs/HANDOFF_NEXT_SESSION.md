@@ -57,13 +57,18 @@ all-feature `--no-run`, and six foreground partitions
 is the expected honest Q4-pending SKIP.
 
 The next bounded feature checkpoint is now committed locally: AF32 core `09cab6d`, AF32-B
-handler race evidence `b7e4876`, and QJS1 `73d5b1b`. Parent-focused evidence is GREEN:
+handler race evidence `b7e4876`, and QJS1 `73d5b1b`. Parent evidence is GREEN:
 AF32 storage 7/7, storage-double self-test 7/7, real-libsql handler 11/11; QJS1 focused 1/1
 and full `hylla-workflow` 211/211 with one intentional skip; affected all-target/all-feature
 clippy and fmt pass. Graphify was refreshed after every commit and reports 13,826 nodes /
-36,701 edges. The quiet workspace gate, documentation commit, push, and exact-SHA CI are
-still pending and must precede any next feature dispatch. Do not call this checkpoint
-pushed or CI-green yet.
+36,701 edges. The quiet workspace gate is GREEN under rustup-first PATH: env-guard, fmt,
+workspace all-target/all-feature clippy, clean-target standalone `--no-run`, six foreground
+partitions 414 + 399 + 385 + 378 + 370 + 362 = **2,308 passed** with 17 intentional skips,
+**94.75% regions / 95.47% lines** coverage, and full CLI **36.77 MiB / 38 MiB goal**.
+The slim sidecar remains the honest Q4-pending SKIP. The first env-guard invocation was a
+sandbox-only denial opening the existing Cargo lock and is excluded; the unchanged
+authoritative invocation with repository build access passed before all other gate legs.
+Push and exact-SHA CI remain pending and must precede any next feature dispatch.
 
 Two local non-results are explicitly excluded. Codex's updated shell placed Homebrew Rust
 1.97.1 before rustup; that run exposed the mismatch when coverage could not see rustup's
@@ -165,8 +170,8 @@ stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
   inventory and read-only enforcement through a deterministic adapter-boundary canary; it
   does not depend on the model attempting nonexistent tools.
 
-**CURRENT CHECKPOINT (2026-07-24; AF32 + QJS1 COMMITTED/FOCUSED-GREEN; QUIET GATE,
-PUSH, AND CI PENDING)**:
+**CURRENT CHECKPOINT (2026-07-24; AF32 + QJS1 LOCAL QUIET-GATE GREEN; PUSH AND CI
+PENDING)**:
 Policy publication commit `4bfce56` reached `origin/main`, but its exact run 30138230310
 failed only the GDD delete/edit race named in **STATE** above. Do not call that run flaky:
 the failing `file_present=true node_open=false` state was reachable under the old lock
@@ -355,8 +360,8 @@ WF5C (Codex MCP lifecycle → durable audit + pinned denial inventory + read-onl
 RISKY, ≤4 files; before G12) ·
 E8 (cross-artifact; after E7c + other named prerequisites).
 AF32 and QJS1 are complete locally under DL-115 and have left the pending execution lanes;
-their checkpoint publication remains pending until it is quiet-gated, pushed, and exact-SHA
-CI-green. E7b planning must include the
+their checkpoint publication remains pending until it is pushed and exact-SHA CI-green.
+E7b planning must include the
 submit-vs-zero-member-prune transaction race found during AF32 review.
 
 **PLAN-TIME RULINGS (approved 2026-07-24; DL-101)**:

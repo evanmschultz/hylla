@@ -7,8 +7,8 @@
 > `docs/MVP_EXECUTION_PLAN.md` §0-A + `HYLLA.md` + the active runtime file (`AGENTS.md` for
 > Codex, `CLAUDE.md` for Claude Code).
 >
-> Current pending execution (AF32 and QJS1 landed local-green under DL-115; checkpoint
-> push/CI pending):
+> Current pending execution (AF32 and QJS1 landed local-gate-green under DL-115;
+> checkpoint push/CI pending):
 > `E4C-1` ∥ `CS1→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
 > `PR1a→PR1b` ∥ `(PR1a ∥ CS1)→PR1c` ∥ `WF5C`.
 > E4C-1 reject-capable wiring may proceed under DL-101; its split-policy integration waits for

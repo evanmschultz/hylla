@@ -2729,8 +2729,15 @@ HIGH reviews confirmed the sole constructor path, pre-allocation ordering, exact
 
 Parent evidence: fmt; AF32 storage 7/7, test-support 7/7, and handler 11/11; QJS1 focused
 1/1 and full workflow 211/211 with one intentional skip; and affected all-target/all-feature
-clippy all pass under rustup-first PATH in a separate target. An accidentally launched
+clippy all pass under rustup-first PATH in a separate target. The quiet workspace gate is
+also green: env-guard, fmt, all-target/all-feature workspace clippy, clean-target terminal
+standalone discovery, six foreground partitions
+414+399+385+378+370+362 = 2,308/2,308 with 17 intentional skips, 94.75% region / 95.47%
+line coverage, and full CLI 36.77 MiB / current 38 MiB goal; the Q4 slim sidecar is the
+honest pending SKIP. An accidentally launched
 Homebrew/default-target run is excluded: compilation completed but its six `--list` children
 reproduced HK8's macOS `_dyld_start` discovery stall and were stopped before authoritative
-testing. Graphify was refreshed after all three code commits. Quiet workspace gate, docs
-commit, push, and exact-SHA CI remain pending; this entry makes no publication-green claim.
+testing. The first env-guard invocation in the quiet gate is also excluded because the
+desktop sandbox denied opening the existing Cargo lock; the unchanged authoritative rerun
+with repository build access passed. Graphify was refreshed after every code/docs commit.
+Push and exact-SHA CI remain pending; this entry makes no publication-green claim.
