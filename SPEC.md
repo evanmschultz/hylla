@@ -46,7 +46,8 @@
 > is unblocked. Its quiet-tree gate passed 2,295 tests / 17 intentional skips, 94.73%
 > line coverage, and 36.77/38 MiB full-CLI size. Checkpoint `2463d39` is pushed and
 > fresh-runner CI-green in run 30134865586.
-> The later policy publication run 30138230310 exposed a real same-process GDD
+> The later policy publication run 30138230310 exposed a real same-`HyllaServer`-instance-
+> and-clones GDD
 > DeleteFile/EditRegion race (`file_present=true node_open=false`). DL-112's bounded fix is
 > code commit `4a482b6`: delete takes the existing artifact/branch guard exclusively while
 > ordinary file legs remain shared. It is locally gate-green at 2,296/2,296 tests and does

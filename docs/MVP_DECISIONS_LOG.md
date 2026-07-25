@@ -2550,20 +2550,22 @@ failed only
 `hylla-mcp::tools::gdd::tests::tools_gdd_delete_racing_edit_never_diverges`, observing
 `file_present=true node_open=false`. Byte audit proved a real race, not a flaky assertion:
 DeleteFile checked the old file hash and closed the graph, while EditRegion could land disk
-bytes under its per-file lock, then lose its graph CAS to the close. Delete's final hash
-recheck rejected the unlink, stranding live bytes behind a closed node.
+bytes under bage's exclusive per-file commit lock, release that lock, then lose its graph CAS
+to the close. Delete's final hash recheck rejected the unlink, stranding live bytes behind a
+closed node.
 
 Developer approved the recommended bounded fix. Commit `4a482b6` makes DeleteFile take the
 existing per-`(artifact_id, branch)` GDD RwLock EXCLUSIVELY before entering its body and hold
 it through graph-close→hash-rechecked-unlink. EditRegion/CreateFile/MoveFile retain SHARED
 guards, preserving edit↔edit conflict detection and useful different-artifact parallelism.
-No read→write upgrade exists. Accepted cost: one delete serializes unrelated GDD operations
-for the same artifact/branch for its whole body; correctness outranks that coarse local
-parallelism at this checkpoint.
+No read→write upgrade exists. Accepted cost: one delete serializes other lock-participating
+mutating GDD operations for the same artifact/branch for its whole body; read-only operations
+do not take this lock. Correctness outranks that coarse local parallelism at this checkpoint.
 
-The claim boundary is explicit: this fixes one `HyllaServer` process and its clones only.
-Canonical/symlink/case path aliases, independently spawned servers, external writers, and
-crash-atomic graph+filesystem dual writes are not fixed. A canonical path-lock redesign was
+The claim boundary is explicit: this fixes one `HyllaServer` instance and its clones only.
+Canonical/symlink/case path aliases, independently constructed servers (in one process or
+multiple), external writers, and crash-atomic graph+filesystem dual writes are not fixed. A
+canonical path-lock redesign was
 rejected for this checkpoint because nonexistent creates, two-path moves, alias identity,
 map lifetime, cross-process ownership, and durable recovery remain unresolved; AF34 records
 that design lane.

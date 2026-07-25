@@ -345,12 +345,13 @@ pub struct HyllaServer {
     /// conflicts (a plain Mutex would serialize edits too, silently turning a
     /// would-be conflict-reject into last-writer-wins).
     /// Keyed so distinct artifacts stay parallel; `Arc` so every per-connection
-    /// `Clone` shares ONE lock map. INVARIANT (SCOPE: this `HyllaServer` process
+    /// `Clone` shares ONE lock map. INVARIANT (SCOPE: this `HyllaServer` instance
     /// and its per-connection clones — the ratified deployment is ONE stdio
     /// `hylla serve` per spawned agent, §14.1): no edit for one (artifact, branch)
     /// executes during that pair's commit critical section. This is an IN-PROCESS
-    /// guard only — it does NOT serialize a SEPARATE `hylla serve` process editing
-    /// the same (artifact, branch), whose disjoint lock map could land an open
+    /// guard only — it does NOT serialize an independently constructed
+    /// `HyllaServer` (in this process or another) editing the same
+    /// (artifact, branch), whose disjoint lock map could land an open
     /// working row between this process's scan and `promote_working` (which
     /// re-stamps every open band row unconditionally — no session-ownership
     /// predicate at the storage layer). Cross-process concurrency on one

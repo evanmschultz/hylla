@@ -7,15 +7,17 @@ Graphify-refreshed. Its exact GitHub Actions run 30138230310 was **RED**, not gr
 2,294/2,295 tests passed and
 `hylla-mcp::tools::gdd::tests::tools_gdd_delete_racing_edit_never_diverges` failed with
 `file_present=true node_open=false`. There was no later successful run at audit time.
-Byte-level diagnosis found a real same-process race: delete closed the graph before its
-hash-rechecked unlink, while edit could land disk bytes under only the shared file lock and
-then lose its graph CAS, leaving a present file behind a closed node.
+Byte-level diagnosis found a real same-`HyllaServer`-instance race: while both legs held the
+shared artifact GDD guard, edit could land disk bytes under bage's exclusive per-file commit
+lock, release that lock, and then lose its graph CAS to delete's close. Delete's final hash
+recheck then refused the unlink, leaving a present file behind a closed node.
 
 The bounded correction is code commit `4a482b6`: `DeleteFile` takes the existing
 per-`(artifact_id, branch)` GDD RwLock exclusively for its whole graph-close→unlink body;
 edit/create/move retain shared guards, so edit↔edit conflict semantics and
-different-artifact parallelism remain. The scope is deliberately one `HyllaServer` process
-and its clones. Canonical path aliases, external/cross-process writers, and crash-atomic
+different-artifact parallelism remain. The scope is deliberately one `HyllaServer` instance
+and its clones. Canonical path aliases, independently constructed servers,
+external/cross-process writers, and crash-atomic
 graph+filesystem dual writes are **not** claimed fixed; they are routed as AF34/DL-112.
 Two independent Sol HIGH byte reviews and an arbitration pass approved this bounded fix.
 The affected package passes 411/411, including a deterministic delete-waits-behind-shared-
@@ -104,7 +106,8 @@ stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
 Policy publication commit `4bfce56` reached `origin/main`, but its exact run 30138230310
 failed only the GDD delete/edit race named in **STATE** above. Do not call that run flaky:
 the failing `file_present=true node_open=false` state was reachable under the old lock
-topology. Commit `4a482b6` closes the bounded same-process race and is locally gate-green.
+topology. Commit `4a482b6` closes the bounded same-instance-and-clones race and is locally
+gate-green.
 The replacement push/run is the remaining checkpoint publication step; no E4C-1/E7/FE3c/
 EM2B/Q4/Em4f/E8 feature unit has started.
 
