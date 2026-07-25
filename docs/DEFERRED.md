@@ -68,7 +68,7 @@ upstream[5]{id,what,workaround,fix_signal}:
   UB2,"claude CLAUDE_CONFIG_DIR undocumented + local .claude leak (anthropics/claude-code#3833)","isolation via --bare -p --settings --mcp-config (+API key; bare skips OAuth)","documented config-root override"
   UB3,"omp auto-inherits ~/.claude+~/.codex MCP config on first run","harness wrapper seeds clean profile BEFORE first run; isolation e2e regression test","upstream opt-out flag"
   UB4,"claude CLI + OpenRouter base_url: unsupported/unknown","claude default profile = subscription/Anthropic only; OpenRouter via omp/codex profiles","upstream support"
-  UB5,"quickjs-ng 0.15.1 SIGSEGV during GC-under-OOM in memory_bytes band ~[1.97M,2.04M] → host crash (rquickjs in-process) — DL-34","HookLimits default 8 MiB is outside the band + 128 KiB floor; consider band-reject in HookLimits validation","quickjs-ng GC/OOM fix release"
+  UB5,"quickjs-ng 0.15.1 SIGSEGV during GC-under-OOM in memory_bytes band ~[1,970,000,2,040,000] bytes → host crash (rquickjs in-process) — DL-34/DL-113","QJS1 is pulled into MVP before G12: fail-loud reject the proven band; default 8 MiB remains outside it; full upstream closure stays deferred","audited quickjs-ng GC/OOM fix release"
 ```
 
 ## Ruled deferrals — additional (DL-25)
@@ -458,3 +458,18 @@ identity, deterministic multi-path ordering, cross-process ownership/liveness, a
 recovery protocol (journal/WAL or equivalent) with executed crash proofs. This is adjacent to
 AF-GDD-EXTERNAL-WRITER-TOCTOU, AF26, and AF27; no current MVP claim depends on those broader
 properties.
+
+## AF35 · slug-only concept identity collapses homonyms/polysemy (routed to CS1, DL-113, 2026-07-24)
+The current registry converges one physical concept node per slug. That is valid only when the
+slug is unambiguous: equal normalized labels do not prove equal meaning. On a polysemous corpus,
+the current shape can silently merge distinguishable senses, mis-target aliases, and fabricate
+cross-artifact convergence.
+
+This is not deferred past the active MVP chain. CS1's identity/API/migration contract must
+land before E7b/E7c extend the landed slug-addressed refine core, and its implementation/proof
+must land before E8 may claim polysemous-corpus correctness. Its design must establish stable
+sense identity under an immutable human/path slug, make aliases and concept edges target a sense, return or request
+disambiguation for ambiguous slug-only lookups, and specify migration/compatibility for
+existing unambiguous concepts. The exact field/table/ID encoding is intentionally unresolved
+until CS1 plan-time design and adversarial proof; do not smuggle a schema choice in through a
+test fixture or compatibility adapter.

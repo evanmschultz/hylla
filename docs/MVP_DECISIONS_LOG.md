@@ -565,11 +565,13 @@ attacks = 0 misclassifications; author degenerate throws at generous cap stay Sc
 over-classification). 59/59 tests incl all 10 §1.1.28 cap tests. NIT fixed: audit-facing
 Script.message renders what the AUTHOR threw (host-side render_thrown_value, no JS ToString
 re-entrancy under a hit cap) not Rust Debug wrapper leakage.
-UPSTREAM HAZARD (UB5, tracked, non-blocking): quickjs-ng 0.15.1 can SIGSEGV during GC-under-OOM in a
-narrow memory_bytes band ~[1.97M, 2.04M]; quickjs is in-process so a segfault crashes the host.
+UPSTREAM HAZARD (UB5, originally tracked as non-blocking; DL-113 later promotes the band to
+QJS1 pre-G12 safety work): quickjs-ng 0.15.1 can SIGSEGV during GC-under-OOM in a
+narrow `memory_bytes` band ~[1,970,000, 2,040,000] bytes; quickjs is in-process so a segfault
+crashes the host.
 DEFAULT memory_bytes = 8 MiB is SAFE (well outside the band) + 128 KiB hard floor; risk only if an
-author explicitly sets a cap in that band. Documented on the field; consider band-reject in
-HookLimits validation later.
+author explicitly sets a cap in that band. The old “consider later” disposition is superseded:
+QJS1 must fail-loud reject the proven band before G12 until an audited upstream fix closes UB5.
 
 ## DL-35 · MAST audit evidence-check reframed to bias-UNKNOWN (dissolves the shell-lexer whack-a-mole)
 Engine wave-3-fix: AUDrange PASS (c2fd10d — audit.db pct [0,1] fail-loud CHECK, kills the 100x
@@ -2577,5 +2579,47 @@ test; focused edit↔edit invariant; `hylla-mcp --all-features` 411/411; workspa
 env-guard/fmt/clippy/standalone discovery; six foreground partitions
 411+398+384+375+368+360 = 2,296/2,296 with 17 intentional skips; 95.47% line coverage; and
 full CLI 36.77 MiB / current 38 MiB goal with the Q4 slim-sidecar measurement honestly
-skipped. The publication commit must be pushed and its exact replacement CI run pinned
-before this checkpoint is called CI-green.
+skipped. The subsequent audited handoff `08e7145` is pushed and exact replacement run
+30140582072 passed; the bounded remediation checkpoint is CI-green.
+
+## DL-113 · dependency/test policy reconciliation + concept-sense and QuickJS safety gates (dev, 2026-07-24)
+The developer approved the recommended reconciliation after the policy audit. Functionality,
+correctness, security, usable UX, and useful parallelism remain the priorities; this ruling
+removes accidental absolutism without allowing silent substitutions or weaker acceptance.
+
+**Dependencies.** Latest stable older than 72 hours remains the default selection. Fixing or
+patching the current dependency is preferred. A temporary downgrade is allowed only by an
+explicit developer/orchestrator ruling backed by reproduced failure or security evidence.
+Never downgrade silently. Record the exact pin, the evidence, alternatives attempted,
+advisory/yank status, and a dated or event-based revisit trigger in `DEPENDENCIES.md`.
+
+**Tests and doubles.** Semantic acceptance uses the real adapter, backend, or configured model
+whose behavior is being claimed. Storage acceptance uses real embedded libsql; model-quality,
+enrichment, analogy, and embedding acceptance use the ruled real model/API. A faithful port
+contract double is allowed as supporting evidence only when the same shared contract suite
+proves parity with the real implementation. Deterministic fault injection, protocol fixture
+servers, and observation recorders are allowed for failures, timeouts, retries, malformed
+responses, ordering, and wire contracts; they are never sole acceptance evidence for real
+backend/service/model semantics. Product primitives are production-available and never
+test-only. An explicitly invoked developer/CI harness or isolated probe may exercise those
+production surfaces, but Hylla product ingest/merge/edit operations still never run consumer
+test suites.
+
+**Concept identity.** The shipped one-physical-node-per-slug registry is a bounded pre-CS1
+implementation. Slug remains immutable as a human/path key but is not sufficient semantic
+identity for homonyms or polysemy. `CS1` must establish the identity/API/migration contract
+before E7b/E7c extend E7a's landed slug-addressed refine core, and is required before E8 may
+claim polysemous-corpus correctness. CS1 must establish stable sense identity, sense-targeted
+aliases and concept edges, ambiguity return/disambiguation, and migration/compatibility for
+existing unambiguous concepts. The exact physical schema is deliberately not pre-ratified.
+
+**QuickJS safety.** UB5's reproduced quickjs-ng GC-under-OOM host-crash band around
+`memory_bytes ∈ [1,970,000, 2,040,000]` bytes is a hard safety boundary, not a speed/size target.
+`QJS1` must add fail-loud validation for that band before G12, retained until an audited
+upstream fix closes UB5.
+
+BYO-LSP remains unchanged: no alternative correctness/security contract was approved.
+Execution becomes
+`E4C-1 ∥ (AF32 ∥ CS1)→E7b→E7c ∥ FE3c→FE3d ∥ EM2B ∥ Q4 ∥ Em4f ∥ QJS1`;
+E8 waits for E7c and its other named prerequisites; G12 waits for QJS1, every other lane,
+and E8, then remains the mandatory stop + major handoff.

@@ -33,8 +33,13 @@ Decided, load-bearing every wave:
   and prevent-before-it-happens findings (e.g. resource opened, never released), never verdicts.
 - **Concept mapping = cross-domain concept groups**: embeddings PREFILTER + LLM pairwise
   VERDICT (both, never slug-match) over ENFORCED bottom-up summaries grounded in ALL containment
-  children. ONE global concept node per slug at corpus scope. Per-model thresholds, never
-  universal constants.
+  children. The current registry converges one global concept node per slug at corpus scope,
+  but slug alone is not a sufficient semantic identity for homonyms/polysemy. DL-113/CS1 is
+  required before E7b/E7c extend the landed slug-addressed refine core and before E8 may
+  claim correctness on polysemous corpora: immutable slug remains a
+  human/path key while a stable sense identity distinguishes meanings, aliases target a sense,
+  and ambiguous lookup returns/disambiguates multiple senses rather than collapsing them.
+  Per-model thresholds, never universal constants.
 - **Summary enforcement**: `hylla_enrichment_context` + `hylla_submit_summary` +
   `hylla_enrichment_ready` (ready-NOW per-node feed, never level batches), containment-scoped
   child-completeness gate. Enrichment agent-driven by default (§1.1.24); MCP sampling = optional
@@ -151,13 +156,17 @@ cargo check --locked -q          # quick sanity
 cargo nextest run -p <crate>     # focused tests
 ```
 
-**Dependency policy:** absolute latest STABLE of every dep **that is >72h old** (younger =
-supply-chain/fresh-regression window → take previous stable, note pending bump); `latest`
-buggy → fix root cause, never downgrade; `[patch]`/git-rev = vuln-fix/forks only; verified
-pins + sources in `docs/DEPENDENCIES.md`; audit before each wave. Orch may `cargo add`/`update`;
-agents NEVER (surface to orch). **NEVER assume a "latest" version** — verify the concrete
-artifact (release date, yanked flag, RUSTSEC advisory-db) and record the verification + date in
-DEPENDENCIES.md; registry resolution alone ≠ verification.
+**Dependency policy:** latest STABLE of every dep **that is >72h old** is the default
+(younger = supply-chain/fresh-regression window → take previous stable, note pending bump).
+If latest is buggy, incompatible with required functionality, or less safe, root-cause
+repair or a narrowly verified patch is preferred; an evidence-backed temporary downgrade is
+allowed only by an explicit developer/orchestrator ruling. Never downgrade silently. Record
+the exact pin, observed failure/security evidence, rejected alternatives, advisory/yank
+status, and a dated or event-based re-evaluation trigger in `docs/DEPENDENCIES.md`.
+`[patch]`/git-rev remains for verified vulnerability fixes/forks only. Audit before each wave. Orch may
+`cargo add`/`update`; agents NEVER (surface to orch). **NEVER assume a "latest" version** —
+verify the concrete artifact (release date, yanked flag, RUSTSEC advisory-db) and record the
+verification + date; registry resolution alone ≠ verification.
 
 ## 3. Quality bar — production-grade or it does not ship
 
@@ -182,14 +191,20 @@ or reliability reason. Other files may record targets and evidence but may not o
 paragraph.
 
 - **Correctness**: invariant-locking tests for core subsystems (storage apply/versioning, GDD
-  anchors, MCP contract, enrichment gates, slug registry); no behavioral mocks — real libsql,
-  real bage, real-data fixtures; env-gated tiers report SKIP, never false PASS.
+  anchors, MCP contract, enrichment gates, concept registry). Acceptance and semantic claims
+  require real libsql, real bage, real-data fixtures, and real configured models where model
+  behavior is the subject. Supporting tests may use faithful port doubles locked by the
+  shared contract suite, deterministic fault injection, protocol fixture servers, and
+  observation-only recorders; none may be the sole evidence for real-adapter/model semantics.
+  Env-gated tiers report SKIP, never false PASS.
 - **Performance + parallelism**: bounded concurrency (limiter/JoinSet), cursor-drained reads,
   no unbounded fire-and-forget; pursue responsive behavior and preserve useful parallelism,
   while applying the DL-111 product-priority rule to exact numeric targets.
 - **Hardening**: reduced attack surface; capability-scoped sandbox for hooks; fenced untrusted
   content; typed input validation at every parse boundary (SARIF/PDF/MCP/config); no secrets in
-  config (env overrides); see `SECURITY.md`.
+  config (env overrides); see `SECURITY.md`. Known host-crash bands are safety constraints,
+  not optimization targets: QJS1 must fail-loud reject quickjs-ng's proven `memory_bytes`
+  crash band until an audited upstream fix removes it.
 - **Size**: small-ish fast binary as a CONSEQUENCE of good YAGNI code — never a gate that
   blocks needed capability (dev-ruled 2026-07-13 and clarified by DL-110/DL-111). Q3 and the
   client checks are measurement tripwires that may hold a checkpoint red pending explicit
@@ -260,10 +275,16 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   variants, never string-match; never swallow (`let _ =` needs why-comment).
 - Concurrency: bounded (tokio + limiter/JoinSet); every task cancellable; cleanup on drop;
   `Send`+`Sync` explicit. Outbound HTTP clients ALWAYS set timeout + connect_timeout.
-- Tests: co-located `#[cfg(test)]` + `tests/`; nextest. Storage paths = real embedded libsql +
-  real bage + real-data fixtures — NO behavioral mock/fake/stub. LLM seam opt-in/env-gated:
-  chat/judge = local openai-compat or cheap real API; embeddings = OpenAI API (DL-41, never
-  Ollama for OUR dev/tests).
+- Tests: co-located `#[cfg(test)]` + `tests/`; nextest. Product primitives and behavior MUST
+  live in production modules, never only behind `cfg(test)` or a test-only alternate
+  implementation. Authorized isolated probe harnesses/test orchestration may exercise the
+  production surface and inject deterministic faults, but cannot substitute for it. Storage
+  semantics run against real embedded libsql + real bage + real-data fixtures; faithful
+  contract doubles/recorders may support narrower unit assertions under the correctness
+  taxonomy above. LLM-quality/semantic acceptance uses a real configured openai-compat model;
+  deterministic HTTP fixtures may test wire decoding, timeouts, and error mapping without
+  claiming model behavior. OUR canonical embedding/dev-corpus evidence uses the OpenAI API
+  (DL-41).
 - Docstrings MANDATORY, dense (rustdoc; TSDoc in app/): telegraphic, why > what. Missing OR
   verbose-narrative = QA finding.
 - No silent caps anywhere. Reference lookups (Context7/docs.rs) before unfamiliar APIs and
@@ -312,7 +333,7 @@ crates[24]{crate,role,invariants_gotchas}:
   hylla-ingest,"structural ingest: surfaces (gh_actions/dockerfile/lockfile), pipeline/runner, tier-2 emission, cross-file import edges (resolve/ + link_imports), retraction pipeline","whole_file_locator single-sourced (U1); E2 = bounded JoinSet parallelism, single-writer apply; forward-only reject typed; dirty-git-tree ingest = typed reject + allow_dirty; run journal → wipe+redo; XH2 fixed point (DL-54): decl-index candidacy DENY-by-default allowlist, spans conservative-by-default (SpanOnly), Transparent wrappers explicit, member-suffix guard on direct AND re-export-hop paths, whole-module imports = file-edge only — false-Extracted decl binds designed out; known-gaps AF10-AF12"
   hylla-doc,"lossless doc ingestion: BlobStore (content-addressed), pdfium page render + per-page text","pdfium = OnceCell global, separate 6.8MiB dylib; paper chunks (E5) = paragraph-aligned 500-1000 chars per R4 config keys"
   hylla-enrich,"ready-NOW per-node feed, child-completeness gate, eligibility policy","ready.rs per-unit dep-set predicate — level NEVER consulted; ineligible-counts-satisfied deadlock guard; R5: frontier widens to {contains,imports}; per-node durable completion — restart re-emits ONLY incomplete (crash-recovery test)"
-  hylla-concept,"concept extract/refine/cross-artifact, analogy prefilter+verdict","ONE concept node per slug at corpus scope; corpus sentinel single-sourced (U2); per-model thresholds"
+  hylla-concept,"concept extract/refine/cross-artifact, analogy prefilter+verdict","current one-node-per-slug registry is bounded pre-CS1; sense identity/API/migration contract gates E7b/E7c and polysemous proof gates E8; corpus sentinel single-sourced (U2); per-model thresholds"
   hylla-llm,"Embedder/ChatModel/AnalogyJudge traits + openai-compat adapter; fence + prompt registry (E1)","client MUST set timeouts (Q5); auth = {auth_mode,key_env_var,base_url}; fence_untrusted() clause-before-fence ⟪HYLLA_DATA⟫; per-type templates, NO generic fallback"
   hylla-search,"FTS/vector/community projections, batched-BFS shortest_path, rerank","SearchHit.score adapter-defined; weighted rerank (veracity·trust·activation+UCB) lands here; activation side-table owned here, NEVER via apply()"
   hylla-findings,"SARIF ingest","serde-typed; validate() before use; AF1 fuzz harness + named corpus + stable smoke landed; sustained campaign remains future evidence"
@@ -322,10 +343,10 @@ crates[24]{crate,role,invariants_gotchas}:
   hylla-mcp,"rmcp stdio server, tool registry, skills, generated docs","registry↔router bidirectional parity (U5); wire names hylla_skill_*; hylla_gdd_commit = sole commit surface (MVP, Phase A); view.rs let _ writeln needs why-comments (Q6)"
   hylla-cli,"clap bin `hylla`, typed Report seam, --json","db default .hylla/db.sqlite3 relative cwd (until persistence lane); feature matrix llm/doc/serve/gdd = Q4; Unix-timestamp default snapshot (cmd/ingest.rs) KILLED per ruling → ingest-count semantics, Phase A code fix"
   hylla-fe-api,"FE contract crate","U7: sync ingest_start (fake-async deleted); storage adapter dep belongs in devserver bin ONLY (task #8); typed FeError (U8)"
-  hylla-test-support,"real-data fixtures, shared harnesses, storage port contract suite + InMemoryStorage port double","NO behavioral mocks by construction; double must stay a FAITHFUL port mirror (DL-43 M4)"
+  hylla-test-support,"real-data fixtures, shared harnesses, storage port contract suite + InMemoryStorage port double","acceptance semantics stay real-adapter; double stays a FAITHFUL port mirror through the shared contract suite (DL-43 M4); deterministic faults/recorders support but never replace acceptance"
   hylla-settings,"settings.db (settings, harness tuples, prompt templates, workflow defs, trusted_paths)","migrate.rs versioned schema; trust.rs trust_set/revoke/list/check (NFC + case-fold rules per DL-14)"
   hylla-harness,"harness runner: 10-field tuple, isolated RunDir spawns, lagom gate","own tmp dir + settings + MCP config per spawn, no parent inheritance (§14.1); orphan reap = libc::killpg (CI2); secrets = names persist, values spawn-time-only"
-  hylla-workflow,"DAG engine + rquickjs hooks + fusion (naive/bage) + kanban events + MAST audit agent","HookLimits 8MiB default (UB5 quickjs band); schemars schema = generated artifact only, serde+validate() = runtime gate (DL-42)"
+  hylla-workflow,"DAG engine + rquickjs hooks + fusion (naive/bage) + kanban events + MAST audit agent","HookLimits 8MiB default; QJS1 must fail-loud reject UB5's proven quickjs host-crash band until audited upstream closure; schemars schema = generated artifact only, serde+validate() = runtime gate (DL-42)"
   hylla-audit,"audit.db store: agent tool-call streams, per workflow/agent/run query","third db; retention default 30d settable, 'forever' allowed (OQ7); rundir transcript promotes on completion before GC"
   hylla-blob-fs,"content-addressed BlobStore filesystem impl","split out of hylla-doc; lossless doc bytes"
   hylla-skill,"graph-pull/graph-nav primitive (Sk1 rename landed)","wire names hylla_skill_run/hylla_skill_list; types SkillDef/SkillResult, BUILTIN_SKILLS; findings + suggested_next + UNKNOWNS, never verdicts"
