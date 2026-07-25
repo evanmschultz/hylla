@@ -473,3 +473,10 @@ disambiguation for ambiguous slug-only lookups, and specify migration/compatibil
 existing unambiguous concepts. The exact field/table/ID encoding is intentionally unresolved
 until CS1 plan-time design and adversarial proof; do not smuggle a schema choice in through a
 test fixture or compatibility adapter.
+
+**Resolution update (DL-116/DL-117, 2026-07-25):** CS1 A-E2 resolves the identity, complete
+zero/one/many lookup, exact/alias submit, `expresses`, pure-refine, and MCP portions of this
+finding with exact corpus `NodeId`, grandfathered legacy IDs, caller-stable UUIDv4 opaque
+homonyms, and no DDL/eager rewrite. AF35 is not fully closed: current analogy
+prefilter/verdict/link still reconstructs endpoints from slugs. That residual remains OPEN
+and is routed to E8; E7b/E7c separately own storage-backed refine/concurrency and refine MCP.

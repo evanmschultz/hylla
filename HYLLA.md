@@ -33,12 +33,13 @@ Decided, load-bearing every wave:
   and prevent-before-it-happens findings (e.g. resource opened, never released), never verdicts.
 - **Concept mapping = cross-domain concept groups**: embeddings PREFILTER + LLM pairwise
   VERDICT (both, never slug-match) over ENFORCED bottom-up summaries grounded in ALL containment
-  children. The current registry converges one global concept node per slug at corpus scope,
-  but slug alone is not a sufficient semantic identity for homonyms/polysemy. DL-113/CS1 is
-  required before E7b/E7c extend the landed slug-addressed refine core and before E8 may
-  claim correctness on polysemous corpora: immutable slug remains a
-  human/path key while a stable sense identity distinguishes meanings, aliases target a sense,
-  and ambiguous lookup returns/disambiguates multiple senses rather than collapsing them.
+  children. CS1 A-E2 implements graph-native exact sense identity: exact corpus `NodeId` is
+  authoritative; immutable slug remains a human/path key; legacy slug-derived IDs are
+  grandfathered; caller-stable UUIDv4 keys mint retry-safe opaque homonyms; zero/one/many
+  lookup never guesses; aliases, `expresses`, and pure-refine plans target exact senses; MCP
+  Auto/Exact/New returns canonical `sense_id`. E7b/E7c still own storage-backed refine and
+  MCP, and E8 still owns the currently slug-reconstructing analogy prefilter/verdict/link path
+  before cross-artifact polysemous correctness may be claimed.
   Per-model thresholds, never universal constants.
 - **Summary enforcement**: `hylla_enrichment_context` + `hylla_submit_summary` +
   `hylla_enrichment_ready` (ready-NOW per-node feed, never level batches), containment-scoped
@@ -358,7 +359,7 @@ crates[24]{crate,role,invariants_gotchas}:
   hylla-ingest,"structural ingest: surfaces (gh_actions/dockerfile/lockfile), pipeline/runner, tier-2 emission, cross-file import edges (resolve/ + link_imports), retraction pipeline","whole_file_locator single-sourced (U1); E2 = bounded JoinSet parallelism, single-writer apply; forward-only reject typed; dirty-git-tree ingest = typed reject + allow_dirty; run journal → wipe+redo; XH2 fixed point (DL-54): decl-index candidacy DENY-by-default allowlist, spans conservative-by-default (SpanOnly), Transparent wrappers explicit, member-suffix guard on direct AND re-export-hop paths, whole-module imports = file-edge only — false-Extracted decl binds designed out; known-gaps AF10-AF12"
   hylla-doc,"lossless doc ingestion: BlobStore (content-addressed), pdfium page render + per-page text","pdfium = OnceCell global, separate 6.8MiB dylib; paper chunks (E5) = paragraph-aligned 500-1000 chars per R4 config keys"
   hylla-enrich,"ready-NOW per-node feed, child-completeness gate, eligibility policy","ready.rs per-unit dep-set predicate — level NEVER consulted; ineligible-counts-satisfied deadlock guard; R5: frontier widens to {contains,imports}; per-node durable completion — restart re-emits ONLY incomplete (crash-recovery test)"
-  hylla-concept,"concept extract/refine/cross-artifact, analogy prefilter+verdict","current one-node-per-slug registry is bounded pre-CS1; sense identity/API/migration contract gates E7b/E7c and polysemous proof gates E8; corpus sentinel single-sourced (U2); per-model thresholds"
+  hylla-concept,"concept extract/refine/cross-artifact, analogy prefilter+verdict","CS1 exact corpus NodeId identity + zero/one/many resolve + exact submit/aliases/expresses/pure refine landed; E7b/E7c storage+MCP pending; E8 still owns slug-reconstructing analogy/link conversion; corpus sentinel single-sourced (U2); per-model thresholds"
   hylla-llm,"Embedder/ChatModel/AnalogyJudge traits + openai-compat adapter; fence + prompt registry (E1)","client MUST set timeouts (Q5); auth = {auth_mode,key_env_var,base_url}; fence_untrusted() clause-before-fence ⟪HYLLA_DATA⟫; per-type templates, NO generic fallback"
   hylla-search,"FTS/vector/community projections, batched-BFS shortest_path, rerank","SearchHit.score adapter-defined; weighted rerank (veracity·trust·activation+UCB) lands here; activation side-table owned here, NEVER via apply()"
   hylla-findings,"SARIF ingest","serde-typed; validate() before use; AF1 fuzz harness + named corpus + stable smoke landed; sustained campaign remains future evidence"

@@ -8,17 +8,17 @@
 > Codex, `CLAUDE.md` for Claude Code).
 >
 > Current pending execution (AF32 and QJS1 pushed/CI-green under DL-115 at
-> `0c25dc1`, run 30148178750):
-> `E4C-1` ∥ `CS1→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
-> `PR1a→PR1b` ∥ `(PR1a ∥ CS1)→PR1c` ∥ `WF5C`.
+> `0c25dc1`, run 30148178750; CS1 A-E2 locally committed through `e848422`):
+> `E4C-1` ∥ `E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
+> `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`.
 > E4C-1 reject-capable wiring may proceed under DL-101; its split-policy integration waits for
 > the ChangeSet-producing EM2B structural core. E8 starts
 > after E7c and named prerequisites; QJS1's crash-band rejection is implemented and remains
-> a pre-G12 invariant. CS1's
-> identity/API/migration contract precedes E7b because E7a's landed refine core is
-> slug-addressed. PR1a implements M0 effective-prompt authority/provenance and non-concept
+> a pre-G12 invariant. CS1's exact identity/resolve/submit/pure-refine/MCP prerequisite is
+> locally complete; E7b storage lowering and its submit-vs-prune concurrency proof remain
+> pending. PR1a implements M0 effective-prompt authority/provenance and non-concept
 > wiring; PR1b adds persisted paper/book/ebook kind plus real PDF/EPUB routing; PR1c waits for
-> CS1 and wires sense-safe concepts. Registry enumeration is not acceptance. WF5C must
+> PR1a and wires sense-safe concepts over landed CS1. Registry enumeration is not acceptance. WF5C must
 > normalize Codex MCP lifecycle into durable audit rows and prove the generated
 > forbidden-tool inventory plus read-only sandbox canary. G12 waits
 > for all lanes plus E8 and is the mandatory

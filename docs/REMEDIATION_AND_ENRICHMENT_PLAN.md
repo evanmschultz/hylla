@@ -7,15 +7,17 @@
 > policy; use `AGENTS.md` for Codex or `CLAUDE.md` for Claude Code.
 >
 > Active enrichment/concept status: E4a/E4b/E4C-0 and E6 LANDED; E4C-1 PENDING. E7a LANDED;
-> AF32 LANDED pushed/CI-green under DL-115; CS1 identity/API/migration → E7b → E7c PENDING.
+> AF32 LANDED pushed/CI-green under DL-115; CS1 A-E2 locally committed under DL-117;
+> E7b → E7c PENDING.
 > E8 PENDING after E7c and its
 > cross-artifact prerequisites. Parallel peers and final order are
-> `E4C-1` ∥ `CS1→E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
-> `PR1a→PR1b` ∥ `(PR1a ∥ CS1)→PR1c` ∥ `WF5C`. QJS1 is also pushed/CI-green under DL-115
+> `E4C-1` ∥ `E7b→E7c` ∥ `FE3c→FE3d` ∥ `EM2B` ∥ `Q4` ∥ `Em4f` ∥
+> `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C`. QJS1 is also pushed/CI-green under DL-115
 > at `0c25dc1`, run 30148178750. E1's registry/fence landed, but registry
 > presence is not production wiring: PR1a adds effective-prompt authority/provenance and
 > non-concept paths; PR1b adds persisted paper/book/ebook kind plus real PDF/EPUB routing;
-> PR1c waits for CS1 and adds sense-safe concept paths. All must precede fresh G12 model calls.
+> PR1c now waits only for PR1a and adds sense-safe concept prompt paths over landed CS1. All
+> must precede fresh G12 model calls.
 > E4C-1 reject-capable wiring may proceed under DL-101; its split-policy integration waits for
 > the ChangeSet-producing EM2B structural core. E8 starts
 > when E7c and its named prerequisites are green; G12 waits for every lane plus E8 and is the
@@ -63,14 +65,14 @@ prefilter+verdict+per-model thresholds conformant.
 
 | Unit | Ruling pt | Goal | Scope sketch | Size | blocked_by |
 |------|-----------|------|--------------|------|-----------|
-| E1 | §4.1b/§4.2 | LANDED registry/fence only: registered templates for code block kinds, paper levels, concept phases, embed-input + analogy-judge; shared `fence_untrusted()`; no generic fallback. DL-114 audit: only analogy-judge has a production consumer, no doc/book/ebook kind exists, EPUB reaches a PDF-only loader, every document becomes `doc.Doc`, and concept-extract is pre-CS1 slug language. M0 precedence remains settings row over built-in. PR1a owns effective resolution `{body, source, version/body_hash}`, model/provider + graph provenance, and non-concept wiring; PR1b owns persisted paper/book/ebook kind and real PDF/EPUB routing; PR1c waits for CS1 and owns sense-safe concepts. | hylla-llm prompts/traits, settings prompt store, ingest/doc routing, enrichment/concept consumers | M | **PR1a→PR1b and (PR1a ∥ CS1)→PR1c before G12; each RISKY slice ≤4 files** |
+| E1 | §4.1b/§4.2 | LANDED registry/fence only: registered templates for code block kinds, paper levels, concept phases, embed-input + analogy-judge; shared `fence_untrusted()`; no generic fallback. DL-114 audit: only analogy-judge has a production consumer, no doc/book/ebook kind exists, EPUB reaches a PDF-only loader, every document becomes `doc.Doc`, and concept-extract prompt text remains pre-CS1 slug language. M0 precedence remains settings row over built-in. PR1a owns effective resolution `{body, source, version/body_hash}`, model/provider + graph provenance, and non-concept wiring; PR1b owns persisted paper/book/ebook kind and real PDF/EPUB routing; PR1c follows PR1a and owns sense-safe concepts over landed CS1. | hylla-llm prompts/traits, settings prompt store, ingest/doc routing, enrichment/concept consumers | M | **PR1a→(PR1b ∥ PR1c) before G12; each RISKY slice ≤4 files** |
 | E2 | §2.1 | structural phase hyper-parallel: bounded JoinSet over files (today: file-serial for-loop, rayon declared-never-used), single-writer apply, cancellation, deterministic report | hylla-ingest pipeline.rs/runner.rs | M | — |
 | E3 | §2.2 | ready-frontier gates on deps too, not just containment: widen to {contains, imports} (ImportTarget stubs = ineligible ⇒ satisfied, no deadlock) | hylla-enrich handlers/ready.rs, context.rs, policy.rs | S | ruling R5 (edge-kind set / sequencing vs §6.7 dep table) |
 | E4 | §2.1/§6.3.2 | embeddings on content AT NODE CREATION: Storage port embedding write, kill EMBEDDING_DIM=8 placeholder (per-model dim via config), batch-embed at ingest structural-exit | hylla-storage traits.rs, hylla-storage-libsql vector/schema, hylla-ingest pipeline | L | **Task #1 provider ruling** + R2 (code embed input) + R3 (dim/table shape) |
 | E5 | §3 | paper chunk nodes: deterministic paragraph-aligned chunker (500–1000 chars, neighbor overlap), `doc.Chunk` nodes, ids `artifact/file/page/chunk-n` (section segment inserted when section detection lands) | hylla-ingest builder/chunk.rs (new), docload.rs | M | R4 (chunk-param ownership) |
 | E6 | §2.3 | concept EXTRACT phase (agent-driven, §1.1.24): durable concept-summary home; `hylla_concept_extract_ready` feed (artifacts whose frontier is empty); search-first convergence (FTS now, vector after E4) | hylla-model, hylla-storage-libsql, hylla-concept handlers, hylla-mcp | L | R6 (summary home); E4 for vector half |
-| E7 | §2.4 | REFINEMENT phase: per-concept examine w/ members → merge/split/repoint/prune as ChangeSets, concept→concept edges. E7a's landed core is slug-addressed bounded pre-CS1 behavior; E7b/E7c handlers/storage/MCP MUST target stable senses under the CS1 identity/API/migration contract and preserve ambiguity instead of cementing one-node-per-slug. | hylla-concept refine.rs (landed E7a) + handlers + MCP tools | L | E6, E1, **CS1 before E7b/E7c** |
-| E8 | §2.5 | CROSS-ARTIFACT standing pass: corpus-wide, auto third-party-dep concept nodes from shared ImportTarget/lockfile nodes (≥2 artifacts), end-of-ingest hook + schedulable trigger, config surface; polysemous correctness requires implemented/proven CS1 sense identity | hylla-concept cross_artifact.rs (new), trigger plumbing, hylla-config keys | L | E6/E7, CS1, R7 (cadence/host), Task #1 |
+| E7 | §2.4 | REFINEMENT phase: per-concept examine w/ members → merge/split/repoint/prune as ChangeSets, concept→concept edges. E7a's pure core was converted by CS1-D to exact-ID typed refs/plans. E7b still owns storage lowering plus transactional submit-vs-zero-member-prune exclusion and a real concurrent probe; E7c owns MCP, authority funnels, and inventory lock. | hylla-concept refine.rs (landed exact-ID pure core) + handlers + MCP tools | L | E6, E1; **AF32+CS1 prerequisites satisfied, E7b/E7c pending** |
+| E8 | §2.5 | CROSS-ARTIFACT standing pass: corpus-wide, auto third-party-dep concept nodes from shared ImportTarget/lockfile nodes (≥2 artifacts), end-of-ingest hook + schedulable trigger, config surface; current analogy `link.rs` still reconstructs endpoints from slugs, so E8 owns exact-ID prefilter/verdict/link conversion before a polysemous cross-artifact claim | hylla-concept cross_artifact.rs (new), trigger plumbing, hylla-config keys | L | E6/E7, landed CS1, R7 (cadence/host), Task #1 |
 
 ## Track N — libsql-only naming (dev ruling 2026-07-12)
 
