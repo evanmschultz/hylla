@@ -110,11 +110,13 @@ export const GraphRail = memo(function GraphRail({
   const overflow = row.laneCount > visible;
 
   return (
+    // biome-ignore lint/a11y/noSvgWithoutTitle: This rail is decorative and aria-hidden; a title would add an unwanted native hover tooltip.
     <svg
       width={width}
       height={rowHeight}
       viewBox={`0 0 ${width} ${rowHeight}`}
       aria-hidden
+      focusable="false"
       className="shrink-0 overflow-visible"
     >
       {row.topEdges.map((e) => renderTopEdge(e, midY))}
