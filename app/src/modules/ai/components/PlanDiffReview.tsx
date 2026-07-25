@@ -32,6 +32,42 @@ function diffStats(
   return { added, removed };
 }
 
+type DiffLine = {
+  kind: "add" | "del" | "ctx";
+  text: string;
+  key: string;
+};
+
+export function diffPreviewLines(
+  original: string,
+  proposed: string,
+): DiffLine[] {
+  const a = original.split("\n");
+  const b = proposed.split("\n");
+  const setA = new Set(a);
+  const setB = new Set(b);
+  const occurrences = new Map<string, number>();
+  const lines: DiffLine[] = [];
+
+  const pushLine = (kind: DiffLine["kind"], text: string) => {
+    const identity = JSON.stringify([kind, text]);
+    const occurrence = (occurrences.get(identity) ?? 0) + 1;
+    occurrences.set(identity, occurrence);
+    lines.push({
+      kind,
+      text,
+      key: JSON.stringify([kind, text, occurrence]),
+    });
+  };
+
+  // First pass: removed (in a, not in b).
+  for (const line of a) if (!setB.has(line)) pushLine("del", line);
+  // Then: added (in b, not in a).
+  for (const line of b) if (!setA.has(line)) pushLine("add", line);
+
+  return lines;
+}
+
 export function PlanDiffReview() {
   const queue = usePlanStore((s) => s.queue);
   const removeOne = usePlanStore((s) => s.removeOne);
@@ -197,16 +233,7 @@ function UnifiedDiffPreview({
 }) {
   // Coarse line-level diff (LCS-lite via set membership). For real diffs
   // we'd reach for a library; this is good enough for at-a-glance review.
-  const a = original.split("\n");
-  const b = proposed.split("\n");
-  const setA = new Set(a);
-  const setB = new Set(b);
-
-  const lines: Array<{ kind: "add" | "del" | "ctx"; text: string }> = [];
-  // First pass: removed (in a, not in b).
-  for (const l of a) if (!setB.has(l)) lines.push({ kind: "del", text: l });
-  // Then: added (in b, not in a).
-  for (const l of b) if (!setA.has(l)) lines.push({ kind: "add", text: l });
+  const lines = diffPreviewLines(original, proposed);
 
   if (lines.length === 0) {
     return (
@@ -223,9 +250,9 @@ function UnifiedDiffPreview({
   return (
     <div className="overflow-hidden rounded border border-border/40 font-mono text-[11px] leading-relaxed">
       <div className="max-h-72 overflow-auto">
-        {shown.map((l, i) => (
+        {shown.map((l) => (
           <div
-            key={i}
+            key={l.key}
             className={cn(
               "flex whitespace-pre",
               l.kind === "add"
