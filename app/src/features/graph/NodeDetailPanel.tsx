@@ -6,18 +6,16 @@
  * without a second round trip through `GraphCanvas`.
  *
  * Responsive shape (CSS-first, no JS breakpoint branching): `fixed inset-0`
- * full-screen overlay + backdrop below `md`, `md:static md:w-80` docked
- * sidebar (in-flow, no backdrop, canvas stays interactive beside it) at
- * `md`+ — GraphPage lays out `<main>`(canvas, `flex-1`) + this panel as flex
- * siblings so the dock claims real width instead of overlapping the canvas.
+ * full-screen overlay + backdrop below `md`, `md:static md:w-80` inside
+ * GraphPage's absolute right-side wrapper at `md`+. The mobile panel exposes
+ * the shared selected-node fold action because it occludes GraphCanvas; the
+ * duplicate canvas action is display-none below `md`.
  *
  * Lifecycle mirrors {@link useGraphData}: an `AbortController` per selection
  * gates post-await store writes (StrictMode double-mount safe — an aborted
  * fetch from a throwaway mount can never land). `scope === null` (pre-
  * bootstrap) or `selection === null` (nothing picked) both render nothing.
  */
-
-import * as React from "react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Spinner } from "@/components/ui/spinner";
@@ -28,8 +26,9 @@ import {
   type NodeDetail,
   type NodeId,
 } from "@/lib/hylla";
-
+import * as React from "react";
 import { useGraphStore } from "./store";
+import { type SelectedFoldControl, selectedFoldLabel } from "./useFold";
 
 /** Best-effort human message from an unknown throw (no console-only errors). */
 function describeError(err: unknown): string {
@@ -64,6 +63,8 @@ function EdgeRow({ edge, self, onSelect }: EdgeRowProps): React.ReactElement {
 export interface NodeDetailPanelProps {
   /** Injected client (tests pin an HTTP transport); defaults to auto-detect. */
   client?: HyllaClient;
+  /** GraphPage-owned action shared with GraphCanvas's mutually exclusive control. */
+  selectedFold: SelectedFoldControl;
 }
 
 /**
@@ -72,13 +73,18 @@ export interface NodeDetailPanelProps {
  * wide, so it does not belong in the shared store per the store's own
  * single-writer doc).
  */
-export function NodeDetailPanel({ client }: NodeDetailPanelProps): React.ReactElement | null {
+export function NodeDetailPanel({
+  client,
+  selectedFold,
+}: NodeDetailPanelProps): React.ReactElement | null {
   const selection = useGraphStore((s) => s.selection);
   const scope = useGraphStore((s) => s.scope);
   const select = useGraphStore((s) => s.select);
 
   const [detail, setDetail] = React.useState<NodeDetail | null>(null);
-  const [status, setStatus] = React.useState<"loading" | "ready" | "error">("loading");
+  const [status, setStatus] = React.useState<"loading" | "ready" | "error">(
+    "loading",
+  );
   const [error, setError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
@@ -132,8 +138,7 @@ export function NodeDetailPanel({ client }: NodeDetailPanelProps): React.ReactEl
         aria-hidden="true"
         onClick={() => select(null)}
       />
-      <div
-        role="region"
+      <section
         aria-label="Node detail"
         data-testid="node-detail-panel"
         className="fixed inset-y-0 right-0 z-50 flex w-full flex-col gap-3 overflow-y-auto border-l bg-popover p-4 text-sm shadow-xl md:static md:z-auto md:w-80 md:shrink-0 md:shadow-none"
@@ -149,9 +154,24 @@ export function NodeDetailPanel({ client }: NodeDetailPanelProps): React.ReactEl
             Close
           </button>
         </div>
+        <button
+          type="button"
+          onClick={selectedFold.toggle}
+          disabled={!selectedFold.canFold}
+          aria-pressed={selectedFold.isFolded}
+          aria-label={selectedFoldLabel(selectedFold.isFolded)}
+          className="self-start rounded px-2 py-1 text-xs hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-60 md:hidden"
+          data-testid="node-detail-fold-selected"
+        >
+          {selectedFoldLabel(selectedFold.isFolded)}
+        </button>
 
         {status === "loading" && (
-          <div role="status" aria-label="Loading node detail" className="flex justify-center p-4">
+          <div
+            role="status"
+            aria-label="Loading node detail"
+            className="flex justify-center p-4"
+          >
             <Spinner className="size-5" />
           </div>
         )}
@@ -159,7 +179,9 @@ export function NodeDetailPanel({ client }: NodeDetailPanelProps): React.ReactEl
         {status === "error" && (
           <Alert variant="destructive" data-tone="error" className="mt-1">
             <AlertTitle>Node unavailable</AlertTitle>
-            <AlertDescription>{error ?? "Failed to load node detail."}</AlertDescription>
+            <AlertDescription>
+              {error ?? "Failed to load node detail."}
+            </AlertDescription>
           </Alert>
         )}
 
@@ -167,7 +189,10 @@ export function NodeDetailPanel({ client }: NodeDetailPanelProps): React.ReactEl
           <>
             <div>
               <p className="text-xs text-muted-foreground">id</p>
-              <p className="break-all font-mono text-xs" data-testid="node-detail-id">
+              <p
+                className="break-all font-mono text-xs"
+                data-testid="node-detail-id"
+              >
                 {detail.node.core.id}
               </p>
             </div>
@@ -182,7 +207,9 @@ export function NodeDetailPanel({ client }: NodeDetailPanelProps): React.ReactEl
             <div>
               <p className="text-xs text-muted-foreground">summary</p>
               <p data-testid="node-detail-summary-state">
-                {detail.node.enrichment?.summary ? detail.node.enrichment.summary : "not yet enriched"}
+                {detail.node.enrichment?.summary
+                  ? detail.node.enrichment.summary
+                  : "not yet enriched"}
               </p>
             </div>
             <div>
@@ -217,7 +244,7 @@ export function NodeDetailPanel({ client }: NodeDetailPanelProps): React.ReactEl
             </div>
           </>
         )}
-      </div>
+      </section>
     </>
   );
 }

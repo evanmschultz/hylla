@@ -13,7 +13,11 @@ import { SearchPane } from "./SearchPane";
 import { useGraphStore } from "./store";
 import { type CosmosInput, toCosmos, visiblePointIndex } from "./toCosmos";
 import type { HyllaGraph } from "./toGraphology";
-import { useFold } from "./useFold";
+import {
+  type FoldControls,
+  type SelectedFoldControl,
+  selectedFoldLabel,
+} from "./useFold";
 
 const SETTLE_BUDGET_MS = 4000;
 const FOCUS_DURATION_MS = 500;
@@ -24,6 +28,32 @@ const CLICK_DISCRIMINATION_MS = 500;
 const MOBILE_DETAIL_QUERY = "(max-width: 767px)";
 /** Bounds real-mouse verification after Cosmos GPU-samples visible/topmost points. */
 const DEV_PICK_CANDIDATE_LIMIT = 12;
+const DEV_RENDERER_GENERATION_KEY = "__hyllaNextRendererGeneration";
+let nextModuleRendererGeneration = 1;
+
+/**
+ * Mints a DEV renderer identity. Vite preserves `import.meta.hot.data` while it
+ * re-evaluates this module, so HMR replacements cannot reuse a prior generation;
+ * runtimes without HMR use the ordinary module-lifetime sequence.
+ */
+export function mintDevRendererGeneration(
+  hotData?: Record<string, unknown>,
+): number {
+  if (hotData !== undefined) {
+    const persisted = hotData[DEV_RENDERER_GENERATION_KEY];
+    const generation =
+      typeof persisted === "number" &&
+      Number.isSafeInteger(persisted) &&
+      persisted > 0
+        ? persisted
+        : 1;
+    hotData[DEV_RENDERER_GENERATION_KEY] = generation + 1;
+    return generation;
+  }
+  const generation = nextModuleRendererGeneration;
+  nextModuleRendererGeneration += 1;
+  return generation;
+}
 
 interface CameraState {
   x: number;
@@ -68,6 +98,8 @@ interface SelectionStyleProbe {
 
 interface HyllaCosmosSeam {
   readonly ready: boolean;
+  /** Changes iff this module successfully constructs a replacement renderer. */
+  readonly rendererGeneration: number;
   readonly nodeCount: number;
   readonly hoveredNodeId: string | null;
   /** Semantic ID whose index Cosmos most recently accepted as focused. */
@@ -90,6 +122,10 @@ type CosmosWindow = Window & { __hyllaCosmos?: HyllaCosmosSeam };
 
 export interface GraphCanvasProps {
   graph: HyllaGraph;
+  /** GraphPage-owned view state shared with the responsive inspector action. */
+  fold: FoldControls;
+  /** Selected-node fold action; the canvas renders its md+ control only. */
+  selectedFold: SelectedFoldControl;
   onReady: () => void;
 }
 
@@ -142,6 +178,8 @@ function colorAt(colors: Float32Array, index: number): Rgba | null {
 
 export function GraphCanvas({
   graph,
+  fold,
+  selectedFold,
   onReady,
 }: GraphCanvasProps): React.ReactElement {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -159,10 +197,10 @@ export function GraphCanvas({
   const probeRaf2Ref = useRef<number | null>(null);
   const projectionReadyRef = useRef(false);
   const initiallyLoadedInputRef = useRef<CosmosInput | null>(null);
+  const devRendererGenerationRef = useRef<number | null>(null);
 
   const select = useGraphStore((state) => state.select);
   const selection = useGraphStore((state) => state.selection);
-  const fold = useFold(graph);
   const input = useMemo(
     () => toCosmos(graph, fold.hidden, selection),
     [graph, fold.hidden, selection],
@@ -293,6 +331,11 @@ export function GraphCanvas({
         .setError(`Failed to initialize graph renderer: ${message}`);
       return;
     }
+    if (import.meta.env.DEV) {
+      devRendererGenerationRef.current = mintDevRendererGeneration(
+        import.meta.hot?.data,
+      );
+    }
 
     // Cosmos installs D3's native dblclick zoom on its child canvas. A native
     // host capture listener blocks that separate event before the canvas target
@@ -372,6 +415,7 @@ export function GraphCanvas({
           .setError(`Failed to stop graph renderer during cleanup: ${message}`);
       } finally {
         if (cosmosRef.current === cosmos) cosmosRef.current = null;
+        devRendererGenerationRef.current = null;
         cosmos.destroy();
       }
     };
@@ -490,6 +534,9 @@ export function GraphCanvas({
     const seam: HyllaCosmosSeam = {
       get ready() {
         return projectionReadyRef.current;
+      },
+      get rendererGeneration() {
+        return devRendererGenerationRef.current ?? -1;
       },
       get nodeCount() {
         return cosmosRef.current?.graph.pointsNumber ?? 0;
@@ -734,6 +781,17 @@ export function GraphCanvas({
           data-testid="graph-refine-layout"
         >
           {refining ? "Refining layout…" : "Refine layout"}
+        </button>
+        <button
+          type="button"
+          onClick={selectedFold.toggle}
+          disabled={!selectedFold.canFold}
+          aria-pressed={selectedFold.isFolded}
+          aria-label={selectedFoldLabel(selectedFold.isFolded)}
+          className="pointer-events-auto hidden self-start rounded-md bg-black/60 px-3 py-1 text-neutral-200 hover:bg-black/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white disabled:opacity-60 md:block"
+          data-testid="graph-fold-selected"
+        >
+          {selectedFoldLabel(selectedFold.isFolded)}
         </button>
       </div>
     </>

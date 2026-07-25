@@ -11,6 +11,7 @@ import { GraphCanvas } from "./GraphCanvas";
 import { NodeDetailPanel } from "./NodeDetailPanel";
 import { useGraphStore } from "./store";
 import { buildGraphChunked, type HyllaGraph } from "./toGraphology";
+import { type SelectedFoldControl, useFold } from "./useFold";
 import { useGraphData } from "./useGraphData";
 
 /** Trailing path segment → artifact id (basename); trailing slashes stripped. */
@@ -128,10 +129,10 @@ function IngestLauncher(): React.ReactElement {
  * cosmos.gl renderer ({@link GraphCanvas}) in the ready state; FE1b's summary
  * testids are retained sr-only so the data-layer acceptance stays assertable
  * alongside the live canvas (no second visible HUD — GraphCanvas owns that).
- * FE1d mounts {@link NodeDetailPanel} as a flex sibling of the canvas `<main>`
- * (not inside it) so its `md:` docked width claims real layout space instead
- * of overlapping the canvas — see that component's doc for the responsive
- * overlay/dock shape.
+ * GraphBody owns the single fold state for each built graph and passes one
+ * selected-node action to both responsive surfaces: GraphCanvas renders it at
+ * `md`+, while NodeDetailPanel renders it below `md`, where that full-screen
+ * inspector would otherwise occlude the canvas control.
  *
  * NEVER a blank canvas: `empty` → an explicit "ingest first" affordance,
  * `error` → a `[role="alert"]`/`[data-tone="error"]` surface, `loading` → a
@@ -147,6 +148,7 @@ function GraphBody(): React.ReactElement {
   const error = useGraphStore((s) => s.error);
   const revision = useGraphStore((s) => s.revision);
   const scope = useGraphStore((s) => s.scope);
+  const selection = useGraphStore((s) => s.selection);
   const [rendererReady, setRendererReady] = React.useState(false);
   const markRendererReady = React.useCallback(() => setRendererReady(true), []);
 
@@ -162,6 +164,7 @@ function GraphBody(): React.ReactElement {
   // The AbortController cancels a superseded build (new view, or StrictMode's
   // throwaway mount) so a stale graph is never handed to the renderer.
   const [graph, setGraph] = React.useState<HyllaGraph | null>(null);
+  const fold = useFold(graph);
   React.useEffect(() => {
     if (!view) {
       setGraph(null);
@@ -184,6 +187,22 @@ function GraphBody(): React.ReactElement {
       });
     return () => ac.abort();
   }, [view]);
+
+  const toggleSelectedFold = React.useCallback(() => {
+    if (selection !== null) fold.toggle(selection);
+  }, [fold.toggle, selection]);
+  const selectedFold = React.useMemo<SelectedFoldControl>(() => {
+    const canFold =
+      graph !== null &&
+      selection !== null &&
+      graph.hasNode(selection) &&
+      graph.getNodeAttribute(selection, "hasChildren");
+    return {
+      canFold,
+      isFolded: fold.isFolded(selection),
+      toggle: toggleSelectedFold,
+    };
+  }, [fold.isFolded, graph, selection, toggleSelectedFold]);
   // Rendered edge count can be < wire `edge_total`: edges whose endpoint was
   // kind-filtered out of the view are dropped + COUNTED (never silent, §1.1.22).
   // Surface both so the summary can't overstate what the model actually holds.
@@ -263,7 +282,13 @@ function GraphBody(): React.ReactElement {
       >
         {/* Revision-keyed ownership guarantees destroy(old) before creating the
             replacement cosmos.gl renderer for a head-delta graph instance. */}
-        <GraphCanvas key={revision} graph={graph} onReady={markRendererReady} />
+        <GraphCanvas
+          key={revision}
+          graph={graph}
+          fold={fold}
+          selectedFold={selectedFold}
+          onReady={markRendererReady}
+        />
         {/* FE1b data-layer acceptance testids retained sr-only (screen-reader +
             Playwright assertable) — the visible HUD lives in GraphCanvas. */}
         <div className="sr-only" data-testid="graph-data-panel">
@@ -299,9 +324,9 @@ function GraphBody(): React.ReactElement {
           viewport height, `md:overflow-y-auto` scrolls the overflowing panel
           in place. Single scrollbar (panel height==content → no inner scroll).
           `<md` unaffected: wrapper is class-less there, panel escapes via
-          `fixed`. Panel component untouched (out of FE1cX allowlist). */}
+          `fixed`. */}
       <div className="md:absolute md:inset-y-0 md:right-0 md:z-30 md:overflow-y-auto">
-        <NodeDetailPanel />
+        <NodeDetailPanel selectedFold={selectedFold} />
       </div>
     </div>
   );
