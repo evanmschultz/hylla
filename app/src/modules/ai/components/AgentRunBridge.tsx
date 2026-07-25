@@ -1,15 +1,15 @@
-import { useChat, type UIMessage } from "@ai-sdk/react";
+import { type UIMessage, useChat } from "@ai-sdk/react";
 import type { ToolUIPart, UIMessagePart } from "ai";
 import { useEffect, useMemo, useRef } from "react";
 import { native } from "../lib/native";
 import { checkReadable } from "../lib/security";
-import { resolvePath } from "../tools/tools";
+import { getOrCreateChat } from "../store/chatRuntime";
 import {
+  type AgentRunStatus,
   flushPersist,
   useChatStore,
-  type AgentRunStatus,
 } from "../store/chatStore";
-import { getOrCreateChat } from "../store/chatRuntime";
+import { resolvePath } from "../tools/tools";
 
 /**
  * Headless bridge that mirrors chat lifecycle into the store, so the status
@@ -40,7 +40,9 @@ export type AgentRunBridgeProps = {
 export function AgentRunBridge(props: AgentRunBridgeProps) {
   const sessionId = useChatStore((s) => s.activeSessionId);
   if (!sessionId) return null;
-  return <Bridge sessionId={sessionId} {...props} />;
+  // A session switch is an identity change, not a state update. Remount the
+  // bridge so no approval/diff ref or async effect can leak into the new chat.
+  return <Bridge key={sessionId} sessionId={sessionId} {...props} />;
 }
 
 type BridgeProps = { sessionId: string } & AgentRunBridgeProps;
@@ -120,13 +122,19 @@ function Bridge({ sessionId, openAiDiffTab, closeAiDiffTab }: BridgeProps) {
 
   // ---- AI diff tab management ----------------------------------------------
   // We track which approvalIds have already opened a tab so re-renders don't
-  // open duplicates. Reset when the session changes.
+  // open duplicates. The keyed Bridge lifetime scopes these refs to one session.
   const openedRef = useRef<Set<string>>(new Set());
   const fileMutationFingerprintRef = useRef<string>("");
+
+  // StrictMode replays effects without remounting the component. Release any
+  // reservations from the cancelled first setup before the diff effect runs
+  // again; the keyed Bridge still provides the real session boundary.
   useEffect(() => {
-    openedRef.current = new Set();
-    fileMutationFingerprintRef.current = "";
-  }, [sessionId]);
+    return () => {
+      openedRef.current.clear();
+      fileMutationFingerprintRef.current = "";
+    };
+  }, []);
 
   // Cheap fingerprint of file-mutation tool parts only. The diff-tab effect
   // is the most expensive thing on the streaming path, so we skip it when
@@ -200,12 +208,14 @@ function Bridge({ sessionId, openAiDiffTab, closeAiDiffTab }: BridgeProps) {
     if (pending.length === 0) return;
 
     let cancelled = false;
+    const claimed = new Set<string>();
     void (async () => {
       const cwd = useChatStore.getState().live.getCwd();
       for (const p of pending) {
         if (cancelled) return;
         // Mark as opened up-front so a re-render mid-await doesn't double-open.
         openedRef.current.add(p.approvalId);
+        claimed.add(p.approvalId);
         let abs: string;
         try {
           abs = resolvePath(p.path, cwd);
@@ -222,6 +232,8 @@ function Bridge({ sessionId, openAiDiffTab, closeAiDiffTab }: BridgeProps) {
           if (!r.ok) {
             // Edit precondition failed (string not found / not unique).
             // Skip opening the tab; the approval modal will surface the error.
+            claimed.delete(p.approvalId);
+            openedRef.current.delete(p.approvalId);
             continue;
           }
           proposed = r.content;
@@ -233,11 +245,18 @@ function Bridge({ sessionId, openAiDiffTab, closeAiDiffTab }: BridgeProps) {
           approvalId: p.approvalId,
           isNewFile: original.isNewFile,
         });
+        claimed.delete(p.approvalId);
       }
     })();
 
     return () => {
       cancelled = true;
+      for (const approvalId of claimed) {
+        openedRef.current.delete(approvalId);
+      }
+      if (fileMutationFingerprintRef.current === fileMutationFingerprint) {
+        fileMutationFingerprintRef.current = "";
+      }
     };
   }, [messages, fileMutationFingerprint, openAiDiffTab, closeAiDiffTab]);
 
