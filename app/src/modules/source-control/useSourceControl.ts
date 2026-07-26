@@ -1,10 +1,23 @@
-import {
-  native,
-  type GitRepoInfo,
-  type GitStatusSnapshot,
+import type {
+  GitPanelSnapshot,
+  GitPushResult,
+  GitRepoInfo,
+  GitStatusSnapshot,
 } from "@/modules/ai/lib/native";
-import { useWorkspaceEnvStore, workspaceScopeKey } from "@/modules/workspace";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useWorkspaceEnvStore,
+  type WorkspaceEnv,
+  workspaceScopeKey,
+} from "@/modules/workspace";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 const AUTO_FETCH_THROTTLE_MS = 5 * 60_000;
 const AUTO_FETCH_LRU_LIMIT = 16;
@@ -26,7 +39,13 @@ export type SourceControlRemoteActionResult = {
   blocked?: "diverged" | "missing-upstream" | "no-repo";
 };
 
+export type SourceControlWorkspaceSnapshot = Readonly<{
+  env: WorkspaceEnv;
+  key: string;
+}>;
+
 export type SourceControlSummary = {
+  workspace: SourceControlWorkspaceSnapshot;
   repo: GitRepoInfo | null;
   status: GitStatusSnapshot | null;
   changedCount: number;
@@ -56,6 +75,7 @@ export type SourceControlRemoteIndicator = {
 };
 
 type SourceControlSummaryState = {
+  workspace: SourceControlWorkspaceSnapshot;
   repo: GitRepoInfo | null;
   status: GitStatusSnapshot | null;
   hasRepo: boolean;
@@ -64,6 +84,29 @@ type SourceControlSummaryState = {
   busyAction: SourceControlRemoteAction | null;
   lastRemoteError: string | null;
 };
+
+type RefreshRequest = Readonly<{
+  id: number;
+  workspace: SourceControlWorkspaceSnapshot;
+}>;
+
+/** Invoke a Git command against the operation's immutable workspace snapshot. */
+function invokeGit<T>(
+  command: string,
+  workspace: SourceControlWorkspaceSnapshot,
+  args: Record<string, unknown>,
+): Promise<T> {
+  return invoke<T>(command, { ...args, workspace: workspace.env });
+}
+
+/** True only while a refresh still owns both request and workspace identity. */
+function isCurrentRefresh(
+  request: RefreshRequest,
+  requestId: number,
+  workspace: SourceControlWorkspaceSnapshot,
+): boolean {
+  return request.id === requestId && request.workspace === workspace;
+}
 
 function normalizeError(error: unknown): string {
   if (typeof error === "string") return error;
@@ -155,8 +198,15 @@ export function useSourceControl(
   enabled: boolean = true,
 ): SourceControlSummary {
   const workspaceEnv = useWorkspaceEnvStore((s) => s.env);
-  const workspaceKey = workspaceScopeKey(workspaceEnv);
+  const workspace = useMemo<SourceControlWorkspaceSnapshot>(
+    () => ({
+      env: workspaceEnv,
+      key: workspaceScopeKey(workspaceEnv),
+    }),
+    [workspaceEnv],
+  );
   const [state, setState] = useState<SourceControlSummaryState>({
+    workspace,
     repo: null,
     status: null,
     hasRepo: false,
@@ -166,14 +216,16 @@ export function useSourceControl(
     lastRemoteError: null,
   });
   const stateRef = useRef(state);
+  const workspaceRef = useRef(workspace);
   const requestIdRef = useRef(0);
+  const remoteRequestIdRef = useRef(0);
   const inflightRef = useRef<Promise<void> | null>(null);
   const inflightModeRef = useRef<SourceControlRefreshMode>("never");
   const autoFetchByRepoRef = useRef(new Map<string, number>());
   const enabledRef = useRef(enabled);
   const lastRefreshAtRef = useRef(0);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     stateRef.current = state;
   }, [state]);
 
@@ -181,12 +233,15 @@ export function useSourceControl(
     enabledRef.current = enabled;
   }, [enabled]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    workspaceRef.current = workspace;
     requestIdRef.current++;
+    remoteRequestIdRef.current++;
     inflightRef.current = null;
     inflightModeRef.current = "never";
     autoFetchByRepoRef.current.clear();
     setState({
+      workspace,
       repo: null,
       status: null,
       hasRepo: false,
@@ -195,7 +250,7 @@ export function useSourceControl(
       busyAction: null,
       lastRemoteError: null,
     });
-  }, [workspaceKey]);
+  }, [workspace]);
 
   const applyStatus = useCallback(
     (updater: (status: GitStatusSnapshot) => GitStatusSnapshot) => {
@@ -212,10 +267,16 @@ export function useSourceControl(
   const doRefresh = useCallback(
     async (remoteMode: SourceControlRefreshMode): Promise<void> => {
       if (!enabledRef.current) return;
-      const requestId = ++requestIdRef.current;
+      const request: RefreshRequest = {
+        id: ++requestIdRef.current,
+        workspace: workspaceRef.current,
+      };
+      const requestIsCurrent = () =>
+        isCurrentRefresh(request, requestIdRef.current, workspaceRef.current);
 
       if (!contextPath) {
         setState({
+          workspace: request.workspace,
           repo: null,
           status: null,
           hasRepo: false,
@@ -247,8 +308,12 @@ export function useSourceControl(
         if (reusableRoot) {
           try {
             repo = stateRef.current.repo ?? null;
-            status = await native.gitStatus(reusableRoot);
-            if (requestId !== requestIdRef.current) return;
+            status = await invokeGit<GitStatusSnapshot>(
+              "git_status",
+              request.workspace,
+              { repoRoot: reusableRoot },
+            );
+            if (!requestIsCurrent()) return;
             if (!repo || repo.repoRoot !== reusableRoot) {
               repo = {
                 repoRoot: reusableRoot,
@@ -258,8 +323,13 @@ export function useSourceControl(
               };
             }
           } catch {
-            const snapshot = await native.gitPanelSnapshot(contextPath);
-            if (requestId !== requestIdRef.current) return;
+            if (!requestIsCurrent()) return;
+            const snapshot = await invokeGit<GitPanelSnapshot>(
+              "git_panel_snapshot",
+              request.workspace,
+              { cwd: contextPath },
+            );
+            if (!requestIsCurrent()) return;
             if (!snapshot.repo) {
               setState((current) => ({
                 ...current,
@@ -275,8 +345,12 @@ export function useSourceControl(
             status = snapshot.status ?? null;
           }
         } else {
-          const snapshot = await native.gitPanelSnapshot(contextPath);
-          if (requestId !== requestIdRef.current) return;
+          const snapshot = await invokeGit<GitPanelSnapshot>(
+            "git_panel_snapshot",
+            request.workspace,
+            { cwd: contextPath },
+          );
+          if (!requestIsCurrent()) return;
           if (!snapshot.repo) {
             setState((current) => ({
               ...current,
@@ -305,28 +379,38 @@ export function useSourceControl(
         }
 
         let nextRemoteError = stateRef.current.lastRemoteError;
+        const autoFetchKey = `${request.workspace.key}:${repo.repoRoot}`;
         const shouldAutoFetch =
           repo.upstream &&
           remoteMode !== "never" &&
           (remoteMode === "always" ||
-            Date.now() - (autoFetchByRepoRef.current.get(repo.repoRoot) ?? 0) >=
+            Date.now() - (autoFetchByRepoRef.current.get(autoFetchKey) ?? 0) >=
               AUTO_FETCH_THROTTLE_MS);
 
         if (shouldAutoFetch) {
           try {
-            await native.gitFetch(repo.repoRoot);
-            touchAutoFetch(autoFetchByRepoRef.current, repo.repoRoot);
+            await invokeGit<void>("git_fetch", request.workspace, {
+              repoRoot: repo.repoRoot,
+            });
+            if (!requestIsCurrent()) return;
+            touchAutoFetch(autoFetchByRepoRef.current, autoFetchKey);
             nextRemoteError = null;
-            if (requestId !== requestIdRef.current) return;
-            status = await native.gitStatus(repo.repoRoot);
-            if (requestId !== requestIdRef.current) return;
+            status = await invokeGit<GitStatusSnapshot>(
+              "git_status",
+              request.workspace,
+              { repoRoot: repo.repoRoot },
+            );
+            if (!requestIsCurrent()) return;
           } catch (error) {
+            if (!requestIsCurrent()) return;
             nextRemoteError = normalizeError(error);
           }
         }
 
+        if (!requestIsCurrent()) return;
         setState((current) => ({
           ...current,
+          workspace: request.workspace,
           repo,
           status,
           hasRepo: true,
@@ -335,9 +419,10 @@ export function useSourceControl(
           lastRemoteError: nextRemoteError,
         }));
       } catch (error) {
-        if (requestId !== requestIdRef.current) return;
+        if (!requestIsCurrent()) return;
         setState((current) => ({
           ...current,
+          workspace: request.workspace,
           repo: null,
           hasRepo: false,
           status: null,
@@ -345,10 +430,12 @@ export function useSourceControl(
           localError: normalizeError(error),
         }));
       } finally {
-        lastRefreshAtRef.current = Date.now();
+        if (requestIsCurrent()) {
+          lastRefreshAtRef.current = Date.now();
+        }
       }
     },
-    [contextPath, workspaceKey],
+    [contextPath],
   );
 
   const refresh = useCallback(
@@ -392,29 +479,56 @@ export function useSourceControl(
         return { ok: false, action: null, blocked: "diverged" };
       }
 
+      const workspaceSnapshot = workspaceRef.current;
+      const remoteRequestId = ++remoteRequestIdRef.current;
+      const requestIsCurrent = () =>
+        remoteRequestId === remoteRequestIdRef.current &&
+        workspaceSnapshot === workspaceRef.current;
       setState((current) => ({ ...current, busyAction: action }));
 
       try {
         if (action === "fetch") {
-          await native.gitFetch(repo.repoRoot);
-          touchAutoFetch(autoFetchByRepoRef.current, repo.repoRoot);
+          await invokeGit<void>("git_fetch", workspaceSnapshot, {
+            repoRoot: repo.repoRoot,
+          });
+          if (!requestIsCurrent()) return { ok: false, action };
+          touchAutoFetch(
+            autoFetchByRepoRef.current,
+            `${workspaceSnapshot.key}:${repo.repoRoot}`,
+          );
         } else if (action === "pull") {
-          await native.gitFetch(repo.repoRoot);
-          touchAutoFetch(autoFetchByRepoRef.current, repo.repoRoot);
-          await native.gitPullFfOnly(repo.repoRoot);
+          await invokeGit<void>("git_fetch", workspaceSnapshot, {
+            repoRoot: repo.repoRoot,
+          });
+          if (!requestIsCurrent()) return { ok: false, action };
+          touchAutoFetch(
+            autoFetchByRepoRef.current,
+            `${workspaceSnapshot.key}:${repo.repoRoot}`,
+          );
+          await invokeGit<void>("git_pull_ff_only", workspaceSnapshot, {
+            repoRoot: repo.repoRoot,
+          });
         } else {
-          await native.gitPush(repo.repoRoot);
+          await invokeGit<GitPushResult>("git_push", workspaceSnapshot, {
+            repoRoot: repo.repoRoot,
+          });
         }
+        if (!requestIsCurrent()) return { ok: false, action };
         setState((current) => ({ ...current, lastRemoteError: null }));
         await refresh({ remote: "never" });
+        if (!requestIsCurrent()) return { ok: false, action };
         return { ok: true, action };
       } catch (error) {
         const message = normalizeError(error);
+        if (!requestIsCurrent()) return { ok: false, action };
         setState((current) => ({ ...current, lastRemoteError: message }));
         await refresh({ remote: "never" }).catch(() => {});
+        if (!requestIsCurrent()) return { ok: false, action };
         return { ok: false, action, error: message };
       } finally {
-        setState((current) => ({ ...current, busyAction: null }));
+        if (requestIsCurrent()) {
+          setState((current) => ({ ...current, busyAction: null }));
+        }
       }
     },
     [refresh],
@@ -423,7 +537,9 @@ export function useSourceControl(
   useEffect(() => {
     if (!enabled) {
       requestIdRef.current++;
+      remoteRequestIdRef.current++;
       setState({
+        workspace: workspaceRef.current,
         repo: null,
         status: null,
         hasRepo: false,
@@ -434,8 +550,10 @@ export function useSourceControl(
       });
       return;
     }
+    const scheduledWorkspace = workspace;
     setState((current) => ({ ...current, lastRemoteError: null }));
     const run = () => {
+      if (scheduledWorkspace !== workspaceRef.current) return;
       const root = stateRef.current.repo?.repoRoot;
       const sameRepo =
         !!root &&
@@ -460,7 +578,7 @@ export function useSourceControl(
         window.clearTimeout(idle as number);
       }
     };
-  }, [refresh, contextPath, enabled, workspaceKey]);
+  }, [refresh, contextPath, enabled, workspace]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -481,23 +599,26 @@ export function useSourceControl(
     };
   }, [refresh, enabled]);
 
-  return useMemo<SourceControlSummary>(
-    () => ({
-      repo: state.repo,
-      status: state.status,
-      changedCount: state.status?.changedFiles.length ?? 0,
-      upstream: state.status?.upstream ?? state.repo?.upstream ?? null,
-      ahead: state.status?.ahead ?? 0,
-      behind: state.status?.behind ?? 0,
-      hasRepo: state.hasRepo,
-      isLoading: state.isLoading,
-      localError: state.localError,
-      busyAction: state.busyAction,
-      lastRemoteError: state.lastRemoteError,
+  return useMemo<SourceControlSummary>(() => {
+    const authorityMatches = state.workspace.key === workspace.key;
+    const repo = authorityMatches ? state.repo : null;
+    const status = authorityMatches ? state.status : null;
+    return {
+      workspace,
+      repo,
+      status,
+      changedCount: status?.changedFiles.length ?? 0,
+      upstream: status?.upstream ?? repo?.upstream ?? null,
+      ahead: status?.ahead ?? 0,
+      behind: status?.behind ?? 0,
+      hasRepo: authorityMatches && state.hasRepo,
+      isLoading: authorityMatches && state.isLoading,
+      localError: authorityMatches ? state.localError : null,
+      busyAction: authorityMatches ? state.busyAction : null,
+      lastRemoteError: authorityMatches ? state.lastRemoteError : null,
       applyStatus,
       refresh,
       runRemoteAction,
-    }),
-    [state, applyStatus, refresh, runRemoteAction],
-  );
+    };
+  }, [state, workspace, applyStatus, refresh, runRemoteAction]);
 }

@@ -27,7 +27,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
-import { toast } from "sonner";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Tooltip,
@@ -37,7 +36,10 @@ import {
 } from "@/components/ui/tooltip";
 import { IS_MAC } from "@/lib/platform";
 import { cn } from "@/lib/utils";
-import { type GitBranchEntry, native } from "@/modules/ai/lib/native";
+import type {
+  GitBranchEntry,
+  GitBranchListResult,
+} from "@/modules/ai/lib/native";
 import {
   copyToClipboard,
   revealInFinder,
@@ -65,22 +67,29 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
+import { invoke } from "@tauri-apps/api/core";
 import {
+  type CSSProperties,
+  type KeyboardEvent,
   memo,
+  type ReactNode,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
-  type ReactNode,
 } from "react";
-import type { SourceControlSummary } from "./useSourceControl";
+import { toast } from "sonner";
+import type {
+  SourceControlSummary,
+  SourceControlWorkspaceSnapshot,
+} from "./useSourceControl";
 import {
-  useSourceControlPanel,
   type CheckState,
   type SourceControlFileEntry,
+  useSourceControlPanel,
 } from "./useSourceControlPanel";
 
 type Props = {
@@ -102,13 +111,11 @@ const SOURCE_CONTROL_TOOLTIP_CLASS =
   "border border-border/70 bg-zinc-950 text-zinc-100 shadow-lg shadow-black/30 dark:border-border/60 dark:bg-zinc-950 dark:text-zinc-100";
 
 const ROW_HEIGHTS = {
-  banner: 32,
   header: 30,
   entry: 30,
 } as const;
 
 type RowDescriptor =
-  | { kind: "banner-diverged"; key: string }
   | { kind: "list-header"; key: string; count: number }
   | { kind: "entry"; key: string; entry: SourceControlFileEntry };
 
@@ -157,28 +164,55 @@ function checkboxValue(state: CheckState): boolean | "indeterminate" {
   return false;
 }
 
+/** Mint one stable, DOM-safe id from a source-control row's structural key. */
+function sourceControlRowId(key: string): string {
+  return `scm-row-${encodeURIComponent(key)}`;
+}
+
 function BranchDropdown({
   repoRoot,
   repoLabel,
+  workspace,
   onNavigateToPath,
   onRefresh,
 }: {
   repoRoot: string | null;
   repoLabel: string;
+  workspace: SourceControlWorkspaceSnapshot;
   onNavigateToPath?: (path: string) => void;
   onRefresh: () => void;
 }) {
+  const context = useMemo(
+    () => (repoRoot ? { repoRoot, workspace } : null),
+    [repoRoot, workspace],
+  );
   const [open, setOpen] = useState(false);
   const [branches, setBranches] = useState<GitBranchEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [checkingOut, setCheckingOut] = useState(false);
+  const contextRef = useRef(context);
   const requestRef = useRef(0);
+  const checkoutRequestRef = useRef(0);
   const checkoutInFlight = useRef(false);
+
+  useLayoutEffect(() => {
+    contextRef.current = context;
+    requestRef.current++;
+    checkoutRequestRef.current++;
+    checkoutInFlight.current = false;
+    setBranches([]);
+    setError(null);
+    setLoading(false);
+    setCheckingOut(false);
+    if (!context) setOpen(false);
+  }, [context]);
 
   const loadBranches = useCallback(async () => {
     const id = ++requestRef.current;
-    if (!repoRoot) {
+    const requestContext = contextRef.current;
+    if (requestContext !== context) return;
+    if (!requestContext) {
       setBranches([]);
       setError(null);
       setLoading(false);
@@ -187,19 +221,24 @@ function BranchDropdown({
     setLoading(true);
     setError(null);
     try {
-      const result = await native.gitListBranches(repoRoot);
-      if (id !== requestRef.current) return;
+      const result = await invoke<GitBranchListResult>("git_list_branches", {
+        repoRoot: requestContext.repoRoot,
+        workspace: requestContext.workspace.env,
+      });
+      if (id !== requestRef.current || requestContext !== contextRef.current)
+        return;
       setBranches(result.branches);
     } catch (e) {
-      if (id !== requestRef.current) return;
+      if (id !== requestRef.current || requestContext !== contextRef.current)
+        return;
       setError(String(e));
       setBranches([]);
     } finally {
-      if (id === requestRef.current) {
+      if (id === requestRef.current && requestContext === contextRef.current) {
         setLoading(false);
       }
     }
-  }, [repoRoot]);
+  }, [context]);
 
   useEffect(() => {
     if (open) {
@@ -209,22 +248,35 @@ function BranchDropdown({
 
   const handleCheckout = useCallback(
     async (branch: string) => {
-      if (!repoRoot || checkoutInFlight.current) return;
+      const requestContext = contextRef.current;
+      if (!requestContext || checkoutInFlight.current) return;
+      const id = ++checkoutRequestRef.current;
+      const requestIsCurrent = () =>
+        id === checkoutRequestRef.current &&
+        requestContext === contextRef.current;
       checkoutInFlight.current = true;
       setCheckingOut(true);
       try {
-        await native.gitCheckoutBranch(repoRoot, branch);
+        await invoke<void>("git_checkout_branch", {
+          repoRoot: requestContext.repoRoot,
+          branch,
+          workspace: requestContext.workspace.env,
+        });
+        if (!requestIsCurrent()) return;
         setBranches([]);
         setOpen(false);
         onRefresh();
       } catch (e) {
+        if (!requestIsCurrent()) return;
         toast.error(String(e));
       } finally {
-        checkoutInFlight.current = false;
-        setCheckingOut(false);
+        if (requestIsCurrent()) {
+          checkoutInFlight.current = false;
+          setCheckingOut(false);
+        }
       }
     },
-    [repoRoot, onRefresh],
+    [onRefresh],
   );
 
   const localBranches = useMemo(
@@ -353,7 +405,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
   const refreshAnimationRef = useRef<number | null>(null);
   const [refreshAnimating, setRefreshAnimating] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLTableElement>(null);
   const [focusedRowKey, setFocusedRowKey] = useState<string | null>(null);
 
   useEffect(() => {
@@ -459,9 +511,6 @@ export const SourceControlPanel = memo(function SourceControlPanel({
 
   const rows = useMemo<RowDescriptor[]>(() => {
     const result: RowDescriptor[] = [];
-    if (isDiverged) {
-      result.push({ kind: "banner-diverged", key: "banner-diverged" });
-    }
     if (changedCount > 0) {
       result.push({
         kind: "list-header",
@@ -473,7 +522,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
       }
     }
     return result;
-  }, [changedCount, isDiverged, scm.fileEntries]);
+  }, [changedCount, scm.fileEntries]);
 
   const rowKeyToIndex = useMemo(() => {
     const map = new Map<string, number>();
@@ -503,8 +552,6 @@ export const SourceControlPanel = memo(function SourceControlPanel({
       const row = rows[index];
       if (!row) return ROW_HEIGHTS.entry;
       switch (row.kind) {
-        case "banner-diverged":
-          return ROW_HEIGHTS.banner;
         case "list-header":
           return ROW_HEIGHTS.header;
         case "entry":
@@ -514,12 +561,29 @@ export const SourceControlPanel = memo(function SourceControlPanel({
     [rows],
   );
 
+  const focusedRowIndex =
+    focusedRowKey === null ? undefined : rowKeyToIndex.get(focusedRowKey);
+  const activeRowKey = focusedRowIndex === undefined ? null : focusedRowKey;
+  const rangeExtractor = useCallback(
+    (range: Parameters<typeof defaultRangeExtractor>[0]) => {
+      const indexes = defaultRangeExtractor(range);
+      if (focusedRowIndex === undefined || indexes.includes(focusedRowIndex)) {
+        return indexes;
+      }
+      indexes.push(focusedRowIndex);
+      indexes.sort((a, b) => a - b);
+      return indexes;
+    },
+    [focusedRowIndex],
+  );
+
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize,
     overscan: 12,
     getItemKey: (index) => rows[index]?.key ?? index,
+    rangeExtractor,
   });
 
   const moveFocus = useCallback(
@@ -542,6 +606,21 @@ export const SourceControlPanel = memo(function SourceControlPanel({
     [focusableIndices, focusedRowKey, rowKeyToIndex, rows, virtualizer],
   );
 
+  const moveFocusToBoundary = useCallback(
+    (boundary: "first" | "last") => {
+      const targetRowIndex =
+        boundary === "first"
+          ? focusableIndices[0]
+          : focusableIndices[focusableIndices.length - 1];
+      if (targetRowIndex === undefined) return;
+      const target = rows[targetRowIndex];
+      if (!target) return;
+      setFocusedRowKey(target.key);
+      virtualizer.scrollToIndex(targetRowIndex, { align: "auto" });
+    },
+    [focusableIndices, rows, virtualizer],
+  );
+
   const focusedEntry = useCallback((): SourceControlFileEntry | null => {
     if (!focusedRowKey) return null;
     const index = rowKeyToIndex.get(focusedRowKey);
@@ -551,7 +630,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
   }, [focusedRowKey, rowKeyToIndex, rows]);
 
   const handlePanelKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLDivElement>) => {
+    (event: KeyboardEvent<HTMLTableElement>) => {
       const target = event.target as HTMLElement | null;
       if (
         target &&
@@ -575,6 +654,14 @@ export const SourceControlPanel = memo(function SourceControlPanel({
         case "ArrowUp":
           event.preventDefault();
           moveFocus(-1);
+          break;
+        case "Home":
+          event.preventDefault();
+          moveFocusToBoundary("first");
+          break;
+        case "End":
+          event.preventDefault();
+          moveFocusToBoundary("last");
           break;
         case "Enter": {
           const entry = focusedEntry();
@@ -607,7 +694,7 @@ export const SourceControlPanel = memo(function SourceControlPanel({
         }
       }
     },
-    [focusedEntry, handleRefresh, moveFocus, scm],
+    [focusedEntry, handleRefresh, moveFocus, moveFocusToBoundary, scm],
   );
 
   if (!open) return null;
@@ -621,8 +708,9 @@ export const SourceControlPanel = memo(function SourceControlPanel({
         <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-3 pb-2.5 pt-3">
           <div className="flex min-w-0 items-center gap-1.5">
             <BranchDropdown
-              repoRoot={scm.repo?.repoRoot ?? null}
+              repoRoot={sourceControl.repo?.repoRoot ?? null}
               repoLabel={repoLabel}
+              workspace={sourceControl.workspace}
               onNavigateToPath={onNavigateToPath}
               onRefresh={handleRefresh}
             />
@@ -903,48 +991,72 @@ export const SourceControlPanel = memo(function SourceControlPanel({
               <CommitFeedback feedback={footerFeedback} />
             </div>
 
+            {isDiverged ? <DivergedBanner /> : null}
+
             {scm.allClean ? (
               <CleanTreeHint repoLabel={repoLabel} />
             ) : (
-              <div
-                ref={containerRef}
-                tabIndex={0}
-                role="listbox"
-                aria-label="Changed files"
-                aria-activedescendant={
-                  focusedRowKey ? `scm-row-${focusedRowKey}` : undefined
-                }
-                onKeyDown={handlePanelKeyDown}
-                className="relative min-h-0 flex-1 outline-none focus-visible:ring-1 focus-visible:ring-primary/30"
-              >
+              <div className="relative min-h-0 flex-1">
+                <span id="source-control-grid-help" className="sr-only">
+                  Use Up and Down arrows, Home, or End to choose a file. Press
+                  Enter to open its diff, Space or S to stage or unstage it, and
+                  D to discard unstaged changes.
+                </span>
                 <div
                   ref={scrollRef}
                   className="h-full overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable]"
                 >
-                  <div
+                  <table
+                    ref={containerRef}
+                    tabIndex={0}
+                    // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: WAI-ARIA grid intentionally upgrades this focusable virtualized table to a composite widget.
+                    role="grid"
+                    aria-label="Changed files"
+                    aria-describedby="source-control-grid-help"
+                    aria-colcount={3}
+                    aria-rowcount={changedCount + 1}
+                    aria-activedescendant={
+                      activeRowKey
+                        ? sourceControlRowId(activeRowKey)
+                        : undefined
+                    }
+                    onFocus={(event) => {
+                      if (
+                        event.target === event.currentTarget &&
+                        focusedRowKey === null
+                      ) {
+                        moveFocusToBoundary("first");
+                      }
+                    }}
+                    onKeyDown={handlePanelKeyDown}
+                    className="w-full table-fixed border-collapse outline-none focus-visible:ring-1 focus-visible:ring-primary/30"
                     style={{
                       height: virtualizer.getTotalSize(),
-                      position: "relative",
-                      width: "100%",
                     }}
                   >
-                    {virtualizer.getVirtualItems().map((virtualRow) => {
-                      const row = rows[virtualRow.index];
-                      if (!row) return null;
-                      return (
-                        <div
-                          key={virtualRow.key}
-                          style={{
-                            position: "absolute",
-                            top: 0,
-                            left: 0,
-                            width: "100%",
-                            height: virtualRow.size,
-                            transform: `translateY(${virtualRow.start}px)`,
-                          }}
-                        >
+                    <tbody className="relative block size-full">
+                      {virtualizer.getVirtualItems().map((virtualRow) => {
+                        const row = rows[virtualRow.index];
+                        if (!row) return null;
+                        return (
                           <RowRenderer
+                            key={virtualRow.key}
                             row={row}
+                            style={{
+                              position: "absolute",
+                              top: 0,
+                              left: 0,
+                              width: "100%",
+                              height: virtualRow.size,
+                              transform: `translateY(${virtualRow.start}px)`,
+                            }}
+                            ariaRowIndex={
+                              row.kind === "list-header"
+                                ? 1
+                                : row.kind === "entry"
+                                  ? virtualRow.index + 1
+                                  : undefined
+                            }
                             focused={focusedRowKey === row.key}
                             selectedPath={scm.selected?.path ?? null}
                             actionBusy={scm.actionBusy}
@@ -957,10 +1069,10 @@ export const SourceControlPanel = memo(function SourceControlPanel({
                             onDiscardFile={scm.requestDiscardFile}
                             onOpenFile={onOpenFile}
                           />
-                        </div>
-                      );
-                    })}
-                  </div>
+                        );
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               </div>
             )}
@@ -1043,6 +1155,8 @@ function CleanTreeHint({ repoLabel }: { repoLabel: string }) {
 
 type RowRendererProps = {
   row: RowDescriptor;
+  style: CSSProperties;
+  ariaRowIndex?: number;
   focused: boolean;
   selectedPath: string | null;
   actionBusy: string | null;
@@ -1059,8 +1173,6 @@ type RowRendererProps = {
 const RowRenderer = memo(function RowRenderer(props: RowRendererProps) {
   const { row } = props;
   switch (row.kind) {
-    case "banner-diverged":
-      return <DivergedBanner />;
     case "list-header":
       return <ListHeader {...props} row={row} />;
     case "entry":
@@ -1070,25 +1182,29 @@ const RowRenderer = memo(function RowRenderer(props: RowRendererProps) {
 
 function DivergedBanner() {
   return (
-    <div className="mx-2 mt-1 flex h-7 items-center gap-1.5 rounded-md border border-border/60 bg-foreground/[0.04] px-2 text-[10.5px] leading-none text-muted-foreground">
-      <HugeiconsIcon
-        icon={Alert02Icon}
-        size={11}
-        strokeWidth={1.9}
-        className="shrink-0"
-      />
-      <span className="min-w-0 flex-1 truncate">
-        <span className="font-medium text-foreground/85">
-          Diverged from upstream
+    <div className="flex h-8 shrink-0 items-center">
+      <div className="mx-2 flex h-7 w-[calc(100%-1rem)] items-center gap-1.5 rounded-md border border-border/60 bg-foreground/[0.04] px-2 text-[10.5px] leading-none text-muted-foreground">
+        <HugeiconsIcon
+          icon={Alert02Icon}
+          size={11}
+          strokeWidth={1.9}
+          className="shrink-0"
+        />
+        <span className="min-w-0 flex-1 truncate">
+          <span className="font-medium text-foreground/85">
+            Diverged from upstream
+          </span>
+          <span className="ml-1 opacity-75">— resolve in terminal</span>
         </span>
-        <span className="ml-1 opacity-75">— resolve in terminal</span>
-      </span>
+      </div>
     </div>
   );
 }
 
 function ListHeader({
   row,
+  style,
+  ariaRowIndex,
   actionBusy,
   headerCheckState,
   onToggleAll,
@@ -1096,14 +1212,24 @@ function ListHeader({
   row: Extract<RowDescriptor, { kind: "list-header" }>;
 }) {
   return (
-    <div className="flex h-7 items-center gap-2 px-3">
-      <span className="text-[10.5px] font-semibold uppercase tracking-[0.16em] text-muted-foreground/85">
-        Changes
-      </span>
-      <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 px-1 text-[9.5px] font-semibold tabular-nums text-muted-foreground">
-        {row.count}
-      </span>
-      <label className="ml-auto flex shrink-0 cursor-pointer select-none items-center gap-1.5 text-[10.5px] font-medium text-muted-foreground hover:text-foreground">
+    <tr
+      style={style}
+      aria-rowindex={ariaRowIndex}
+      className="flex h-7 items-center gap-2 px-3"
+    >
+      <th scope="col" className="flex min-w-0 items-center gap-2">
+        <span className="text-[10.5px] font-semibold uppercase tracking-[0.16em] text-muted-foreground/85">
+          Changes
+        </span>
+        <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full border border-border/60 px-1 text-[9.5px] font-semibold tabular-nums text-muted-foreground">
+          {row.count}
+        </span>
+      </th>
+      <th
+        scope="col"
+        colSpan={2}
+        className="ml-auto flex shrink-0 select-none items-center gap-1.5 text-[10.5px] font-medium text-muted-foreground hover:text-foreground"
+      >
         <span>All</span>
         <Checkbox
           aria-label="Stage all changes"
@@ -1112,13 +1238,15 @@ function ListHeader({
           onCheckedChange={() => void onToggleAll()}
           className="size-3.5"
         />
-      </label>
-    </div>
+      </th>
+    </tr>
   );
 }
 
 const EntryRow = memo(function EntryRow({
   row,
+  style,
+  ariaRowIndex,
   focused,
   selectedPath,
   actionBusy,
@@ -1152,11 +1280,12 @@ const EntryRow = memo(function EntryRow({
   return (
     <ContextMenu>
       <ContextMenuTrigger asChild>
-        <div
-          id={`scm-row-${row.key}`}
+        <tr
+          style={style}
+          id={sourceControlRowId(row.key)}
           data-focused={focused || undefined}
           data-selected={isSelected || undefined}
-          role="option"
+          aria-rowindex={ariaRowIndex}
           aria-selected={isSelected}
           onMouseDown={() => onFocusRow(row.key)}
           className={cn(
@@ -1168,51 +1297,53 @@ const EntryRow = memo(function EntryRow({
                 : "hover:bg-accent/30",
           )}
         >
-          <span
-            className={cn(
-              "pointer-events-none absolute inset-y-1 left-0 w-[2px] rounded-full transition-opacity",
-              statusAccent(entry.statusCode),
-              isSelected || focused
-                ? "opacity-100"
-                : "opacity-55 group-hover:opacity-95",
-            )}
-            aria-hidden
-          />
-          <button
-            type="button"
-            onClick={() => {
-              onFocusRow(row.key);
-              void onSelectFile(entry);
-            }}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
-          >
-            {iconUrl ? (
-              <img src={iconUrl} alt="" className="size-4 shrink-0" />
-            ) : (
-              <span className="size-4 shrink-0" />
-            )}
-            <div className="flex min-w-0 flex-1 items-baseline gap-1.5 leading-none">
-              <span
-                className={cn(
-                  "truncate text-[12px] leading-tight",
-                  isSelected || focused
-                    ? "font-semibold text-foreground"
-                    : "font-medium text-foreground/95",
-                  pathLabel ? "max-w-[58%] shrink-0" : "min-w-0 flex-1",
-                )}
-              >
-                {fileName}
-              </span>
-              {pathLabel ? (
-                <span className="min-w-0 flex-1 truncate text-[10.5px] leading-tight text-muted-foreground/75">
-                  {pathLabel}
+          <td className="relative flex min-w-0 flex-1">
+            <span
+              className={cn(
+                "pointer-events-none absolute inset-y-1 left-0 w-[2px] rounded-full transition-opacity",
+                statusAccent(entry.statusCode),
+                isSelected || focused
+                  ? "opacity-100"
+                  : "opacity-55 group-hover:opacity-95",
+              )}
+              aria-hidden
+            />
+            <button
+              type="button"
+              onClick={() => {
+                onFocusRow(row.key);
+                void onSelectFile(entry);
+              }}
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+            >
+              {iconUrl ? (
+                <img src={iconUrl} alt="" className="size-4 shrink-0" />
+              ) : (
+                <span className="size-4 shrink-0" />
+              )}
+              <div className="flex min-w-0 flex-1 items-baseline gap-1.5 leading-none">
+                <span
+                  className={cn(
+                    "truncate text-[12px] leading-tight",
+                    isSelected || focused
+                      ? "font-semibold text-foreground"
+                      : "font-medium text-foreground/95",
+                    pathLabel ? "max-w-[58%] shrink-0" : "min-w-0 flex-1",
+                  )}
+                >
+                  {fileName}
                 </span>
-              ) : null}
-            </div>
-          </button>
+                {pathLabel ? (
+                  <span className="min-w-0 flex-1 truncate text-[10.5px] leading-tight text-muted-foreground/75">
+                    {pathLabel}
+                  </span>
+                ) : null}
+              </div>
+            </button>
+          </td>
 
-          {showDiscard ? (
-            <div className="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100 data-[focused=true]:opacity-100 data-[selected=true]:opacity-100">
+          <td className="flex w-6 shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100 data-[focused=true]:opacity-100 data-[selected=true]:opacity-100">
+            {showDiscard ? (
               <IconActionButton
                 label={`Discard ${entry.path}`}
                 disabled={disabled}
@@ -1229,10 +1360,10 @@ const EntryRow = memo(function EntryRow({
                   />
                 )}
               </IconActionButton>
-            </div>
-          ) : null}
+            ) : null}
+          </td>
 
-          <span className="flex size-5 shrink-0 items-center justify-center">
+          <td className="flex size-5 shrink-0 items-center justify-center">
             {isStageBusy ? (
               <Spinner className="size-3" />
             ) : (
@@ -1244,8 +1375,8 @@ const EntryRow = memo(function EntryRow({
                 className="size-3.5"
               />
             )}
-          </span>
-        </div>
+          </td>
+        </tr>
       </ContextMenuTrigger>
 
       <ContextMenuContent className={COMPACT_CONTENT}>
