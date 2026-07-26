@@ -3508,6 +3508,7 @@ dependencies = [
  "async-trait",
  "futures",
  "hylla-config",
+ "hylla-enrich",
  "hylla-llm",
  "hylla-model",
  "hylla-storage",
@@ -3517,6 +3518,7 @@ dependencies = [
  "thiserror 2.0.18",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -3530,6 +3532,7 @@ dependencies = [
  "thiserror 2.0.18",
  "toml 1.1.2+spec-1.1.0",
  "tracing",
+ "url",
 ]
 
 [[package]]
@@ -3634,6 +3637,7 @@ dependencies = [
  "hylla-blob-fs",
  "hylla-deps",
  "hylla-doc",
+ "hylla-llm",
  "hylla-model",
  "hylla-storage",
  "ignore",
@@ -7839,6 +7843,7 @@ dependencies = [
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2 0.11.0",
  "shared_child",
  "tauri",
  "tauri-build",
