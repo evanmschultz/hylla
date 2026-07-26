@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::modules::fs::file::{with_rename_fence, with_resolved_paths_locked};
-use crate::modules::workspace::{WorkspaceEnv, resolve_path};
+use crate::modules::workspace::{resolve_path, WorkspaceEnv};
 
 /// Creates a new empty file. Fails if the file already exists.
 #[tauri::command]
@@ -363,7 +363,7 @@ mod tests {
         with_write_fence, write_file_sync, write_file_sync_under_fence,
     };
     use std::io::Write;
-    use std::sync::{Arc, Barrier, mpsc};
+    use std::sync::{mpsc, Arc, Barrier};
     use std::time::Duration;
 
     fn s(p: std::path::PathBuf) -> String {
@@ -758,12 +758,10 @@ mod tests {
         fs_rename(s(source_link.clone()), s(moved_link.clone()), None)
             .expect("rename dangling source link");
         assert!(std::fs::symlink_metadata(&source_link).is_err());
-        assert!(
-            std::fs::symlink_metadata(&moved_link)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        assert!(std::fs::symlink_metadata(&moved_link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
 
         let source = dir.path().join("source.txt");
         let dangling_target = dir.path().join("dangling-target");
@@ -772,12 +770,10 @@ mod tests {
         let error = fs_rename(s(source.clone()), s(dangling_target.clone()), None).unwrap_err();
         assert!(error.contains("already exists"), "got: {error}");
         assert_eq!(std::fs::read(&source).unwrap(), b"payload");
-        assert!(
-            std::fs::symlink_metadata(&dangling_target)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        assert!(std::fs::symlink_metadata(&dangling_target)
+            .unwrap()
+            .file_type()
+            .is_symlink());
     }
 
     #[test]
@@ -990,12 +986,10 @@ mod tests {
         let error = publish_staged_copy(&payload, &target).unwrap_err();
 
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
-        assert!(
-            std::fs::symlink_metadata(&target)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        assert!(std::fs::symlink_metadata(&target)
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert_eq!(std::fs::read(&outside).unwrap(), b"external");
         assert_eq!(std::fs::read(&payload).unwrap(), b"copied");
     }

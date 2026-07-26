@@ -1,14 +1,14 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use notify::{Config, ErrorKind, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
 use crate::modules::fs::to_canon;
-use crate::modules::workspace::{WorkspaceEnv, WorkspaceRegistry, resolve_path};
+use crate::modules::workspace::{resolve_path, WorkspaceEnv, WorkspaceRegistry};
 
 // Quiet-gap before a batch flushes; MAX_WINDOW caps latency under a long stream.
 const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -684,15 +684,13 @@ fn count_authority_leases(leases: &LeaseState, authority: &LeaseAuthority) -> us
 }
 
 fn count_authority_identities(leases: &LeaseState, authority: &LeaseAuthority) -> usize {
-    count_authority_leases(leases, authority)
-        .checked_add(
-            leases
-                .released_by_lease
-                .keys()
-                .filter(|(candidate, _)| candidate == authority)
-                .count(),
-        )
-        .unwrap_or(usize::MAX)
+    count_authority_leases(leases, authority).saturating_add(
+        leases
+            .released_by_lease
+            .keys()
+            .filter(|(candidate, _)| candidate == authority)
+            .count(),
+    )
 }
 
 fn count_window_identities(leases: &LeaseState, window: &str) -> usize {
@@ -701,22 +699,20 @@ fn count_window_identities(leases: &LeaseState, window: &str) -> usize {
         .values()
         .filter(|record| record.authority.window == window)
         .count()
-        .checked_add(
+        .saturating_add(
             leases
                 .released_by_lease
                 .keys()
                 .filter(|(authority, _)| authority.window == window)
                 .count(),
         )
-        .unwrap_or(usize::MAX)
 }
 
 fn total_lease_identities(leases: &LeaseState) -> usize {
     leases
         .by_lease
         .len()
-        .checked_add(leases.released_by_lease.len())
-        .unwrap_or(usize::MAX)
+        .saturating_add(leases.released_by_lease.len())
 }
 
 fn count_unknown_cancellations(
@@ -1174,6 +1170,8 @@ fn mixes_close_owner<T>(
 }
 
 #[tauri::command]
+// Tauri injects four framework parameters in addition to the wire arguments.
+#[allow(clippy::too_many_arguments)]
 pub fn fs_watch_add(
     paths: Option<Vec<String>>,
     owner: Option<String>,
@@ -1277,6 +1275,8 @@ pub fn fs_watch_add(
 }
 
 #[tauri::command]
+// Tauri injects three framework parameters in addition to the wire arguments.
+#[allow(clippy::too_many_arguments)]
 pub fn fs_watch_remove(
     paths: Option<Vec<String>>,
     owner: Option<String>,
@@ -2093,10 +2093,9 @@ mod tests {
                 }
             },
         );
-        watcher.absent_remove.extend([
-            released_path.clone(),
-            closed_path.clone(),
-        ]);
+        watcher
+            .absent_remove
+            .extend([released_path.clone(), closed_path.clone()]);
 
         let released = release_leases(
             &mut watcher,
@@ -2139,16 +2138,12 @@ mod tests {
         let failed = close_lease_authority(&mut watcher, &mut owners, &mut leases, &authority);
         assert_eq!(failed[0].status, WatchLeaseStatus::Retryable);
         assert!(leases.by_lease.contains_key(LEASE_A));
-        assert!(
-            leases
-                .by_request
-                .contains_key(&(authority.clone(), REQUEST_A.to_owned()))
-        );
-        assert!(
-            leases
-                .released_by_lease
-                .contains_key(&(authority.clone(), LEASE_B.to_owned()))
-        );
+        assert!(leases
+            .by_request
+            .contains_key(&(authority.clone(), REQUEST_A.to_owned())));
+        assert!(leases
+            .released_by_lease
+            .contains_key(&(authority.clone(), LEASE_B.to_owned())));
 
         watcher.fail_remove.clear();
         let retried = close_lease_authority(&mut watcher, &mut owners, &mut leases, &authority);
@@ -2234,11 +2229,9 @@ mod tests {
             ],
             |_| PreparedLeasePath::Canonical(canonical.clone()),
         );
-        assert!(
-            outcomes
-                .iter()
-                .all(|outcome| outcome.status == WatchLeaseStatus::Accepted)
-        );
+        assert!(outcomes
+            .iter()
+            .all(|outcome| outcome.status == WatchLeaseStatus::Accepted));
         assert_eq!(watcher.add_calls, vec![canonical.clone()]);
 
         let first = release_leases(
@@ -2290,11 +2283,9 @@ mod tests {
             |_| panic!("oversized batches must not touch the watcher"),
         );
         assert_eq!(outcomes.len(), MAX_LEASE_BATCH + 1);
-        assert!(
-            outcomes
-                .iter()
-                .all(|outcome| outcome.status == WatchLeaseStatus::Terminal)
-        );
+        assert!(outcomes
+            .iter()
+            .all(|outcome| outcome.status == WatchLeaseStatus::Terminal));
         assert!(watcher.add_calls.is_empty());
     }
 
@@ -2332,12 +2323,10 @@ mod tests {
             vec![release(LEASE_A)],
         );
         assert_eq!(first[0].status, WatchLeaseStatus::Accepted);
-        assert!(
-            first[0]
-                .message
-                .as_deref()
-                .is_some_and(|message| message.contains("cancelled"))
-        );
+        assert!(first[0]
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("cancelled")));
         let duplicate = release_leases(
             &mut watcher,
             &mut owners,
@@ -2380,11 +2369,9 @@ mod tests {
             );
             assert_eq!(outcome[0].status, WatchLeaseStatus::Accepted);
         }
-        assert!(
-            leases
-                .released_by_lease
-                .contains_key(&(first_authority.clone(), first_lease.to_owned()))
-        );
+        assert!(leases
+            .released_by_lease
+            .contains_key(&(first_authority.clone(), first_lease.to_owned())));
         assert_eq!(
             count_unknown_cancellations(&leases, Some(&first_authority), None),
             MAX_UNKNOWN_CANCELLATIONS_PER_OWNER

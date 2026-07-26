@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use tauri::Emitter;
 use tempfile::NamedTempFile;
 
-use crate::modules::workspace::{WorkspaceEnv, resolve_path};
+use crate::modules::workspace::{resolve_path, WorkspaceEnv};
 
 const MAX_READ_BYTES: u64 = 10 * 1024 * 1024; // 10 MB
 /// Ceiling for explicit "open anyway"; mirrored as FORCE_READ_LIMIT in useDocument.ts.
@@ -465,7 +465,7 @@ pub async fn fs_stat(path: String, workspace: Option<WorkspaceEnv>) -> Result<Fi
 mod tests {
     use super::*;
     use std::io;
-    use std::sync::{Arc, Barrier, mpsc};
+    use std::sync::{mpsc, Arc, Barrier};
     use std::time::Duration;
 
     struct RepeatedByteReader {
@@ -493,7 +493,7 @@ mod tests {
     impl Read for FailingReader {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
             if self.returned_chunk {
-                return Err(io::Error::new(io::ErrorKind::Other, "synthetic failure"));
+                return Err(io::Error::other("synthetic failure"));
             }
             self.returned_chunk = true;
             buffer[..4].copy_from_slice(b"data");
@@ -802,12 +802,10 @@ mod tests {
 
         write_file_sync(&link, b"new", true).expect("editor symlink write");
 
-        assert!(
-            std::fs::symlink_metadata(&link)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
         assert_eq!(std::fs::read(&referent).unwrap(), b"new");
         assert_eq!(std::fs::read(&link).unwrap(), b"new");
     }

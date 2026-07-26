@@ -924,19 +924,17 @@ mod tests {
 
         let mut invalid = model_setting("openai/invalid");
         invalid.fallback_policy = Some("not-a-policy".into());
-        assert!(
-            model_settings_upsert_impl(
-                &db,
-                ModelSettingWire {
-                    algo_id: "embed".into(),
-                    setting: invalid,
-                    updated_at: 0,
-                },
-                true,
-            )
-            .await
-            .is_err()
-        );
+        assert!(model_settings_upsert_impl(
+            &db,
+            ModelSettingWire {
+                algo_id: "embed".into(),
+                setting: invalid,
+                updated_at: 0,
+            },
+            true,
+        )
+        .await
+        .is_err());
         assert!(
             db.setting_get(&model_setting_key("embed"))
                 .await
