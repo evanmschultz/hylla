@@ -128,6 +128,7 @@ pub struct ThemeMutationRequest {
 pub enum ThemeMutationOperation {
     Select { theme_id: String },
     Upsert { record: Value },
+    Delete { theme_id: String },
     RepairIds,
 }
 
@@ -1199,6 +1200,9 @@ fn validate_mutation_envelope(request: &ThemeMutationRequest) -> Result<(), Stri
         ThemeMutationOperation::Select { theme_id } if theme_id.len() > 64 => {
             return Err("selected theme id exceeds 64 bytes".to_owned());
         }
+        ThemeMutationOperation::Delete { theme_id } if theme_id.len() > 64 => {
+            return Err("deleted theme id exceeds 64 bytes".to_owned());
+        }
         ThemeMutationOperation::Upsert { record } => {
             let bytes = serde_json::to_vec(record).map_err(|error| error.to_string())?;
             if bytes.len() as u64 > MAX_STATE_BYTES {
@@ -1207,7 +1211,9 @@ fn validate_mutation_envelope(request: &ThemeMutationRequest) -> Result<(), Stri
                 ));
             }
         }
-        ThemeMutationOperation::Select { .. } | ThemeMutationOperation::RepairIds => {}
+        ThemeMutationOperation::Select { .. }
+        | ThemeMutationOperation::Delete { .. }
+        | ThemeMutationOperation::RepairIds => {}
     }
     Ok(())
 }
@@ -1379,6 +1385,38 @@ fn apply_mutation_operation(
                 true
             };
             Ok((changed, Vec::new()))
+        }
+        ThemeMutationOperation::Delete { theme_id } => {
+            if !safe_theme_id(theme_id) {
+                return Err("deleted theme id is invalid".to_owned());
+            }
+            if BUILTIN_THEME_IDS.contains(&theme_id.as_str()) {
+                return Err(format!(
+                    "theme id \"{theme_id}\" is reserved by a built-in theme"
+                ));
+            }
+            let matching: Vec<_> = document
+                .records
+                .iter()
+                .enumerate()
+                .filter_map(|(index, record)| {
+                    (record.get("id").and_then(Value::as_str) == Some(theme_id.as_str()))
+                        .then_some(index)
+                })
+                .collect();
+            if matching.len() > 1 {
+                return Err(format!(
+                    "theme id \"{theme_id}\" has duplicate records; repair ids first"
+                ));
+            }
+            let Some(index) = matching.first().copied() else {
+                return Ok((false, Vec::new()));
+            };
+            document.records.remove(index);
+            if document.selected_theme_id == *theme_id {
+                document.selected_theme_id = DEFAULT_THEME_ID.to_owned();
+            }
+            Ok((true, Vec::new()))
         }
         ThemeMutationOperation::RepairIds => {
             let repairs = repair_theme_ids(&mut document.records)?;
@@ -1901,6 +1939,203 @@ mod tests {
     }
 
     #[test]
+    fn delete_selected_is_atomic_replayable_and_cas_guarded() {
+        let temp = TempDir::new().unwrap();
+        let paths = AuthorityPaths::new(temp.path().to_path_buf());
+        let process_lock = Arc::new(Mutex::new(()));
+        snapshot_locked(&paths).unwrap();
+        let upsert = request(
+            90,
+            1,
+            ThemeMutationOperation::Upsert {
+                record: theme("delete-selected"),
+            },
+        );
+        assert!(matches!(
+            mutate(&paths, &process_lock, &upsert),
+            ThemeMutationResponse::Committed { revision: 2, .. }
+        ));
+        let stale_delete = request(
+            91,
+            1,
+            ThemeMutationOperation::Delete {
+                theme_id: "delete-selected".to_owned(),
+            },
+        );
+        assert!(matches!(
+            mutate(&paths, &process_lock, &stale_delete),
+            ThemeMutationResponse::Conflict {
+                expected_revision: 1,
+                current_revision: 2,
+                ..
+            }
+        ));
+        let select = request(
+            92,
+            2,
+            ThemeMutationOperation::Select {
+                theme_id: "delete-selected".to_owned(),
+            },
+        );
+        assert!(matches!(
+            mutate(&paths, &process_lock, &select),
+            ThemeMutationResponse::Committed { revision: 3, .. }
+        ));
+        let delete = request(
+            93,
+            3,
+            ThemeMutationOperation::Delete {
+                theme_id: "delete-selected".to_owned(),
+            },
+        );
+        assert!(matches!(
+            mutate(&paths, &process_lock, &delete),
+            ThemeMutationResponse::Committed {
+                revision: 4,
+                snapshot:
+                    ThemeAuthoritySnapshot {
+                        selected_theme_id,
+                        records,
+                        ..
+                    },
+                ..
+            } if selected_theme_id == DEFAULT_THEME_ID && records.is_empty()
+        ));
+        let persisted = load_document(&paths).unwrap().unwrap();
+        assert_eq!(persisted.revision, 4);
+        assert_eq!(persisted.selected_theme_id, DEFAULT_THEME_ID);
+        assert!(persisted.records.is_empty());
+        assert!(matches!(
+            mutate(&paths, &process_lock, &delete),
+            ThemeMutationResponse::Replayed {
+                revision: 4,
+                original_outcome: ThemeReceiptOutcome::Committed,
+                snapshot: ThemeAuthoritySnapshot { revision: 4, .. },
+                ..
+            }
+        ));
+        let mismatch = ThemeMutationRequest {
+            request_id: delete.request_id.clone(),
+            expected_revision: delete.expected_revision,
+            operation: ThemeMutationOperation::Delete {
+                theme_id: "other-theme".to_owned(),
+            },
+        };
+        assert!(matches!(
+            mutate(&paths, &process_lock, &mismatch),
+            ThemeMutationResponse::Rejected { .. }
+        ));
+        assert_eq!(load_document(&paths).unwrap().unwrap(), persisted);
+    }
+
+    #[test]
+    fn delete_missing_publishes_an_unchanged_receipt() {
+        let temp = TempDir::new().unwrap();
+        let paths = AuthorityPaths::new(temp.path().to_path_buf());
+        let process_lock = Arc::new(Mutex::new(()));
+        snapshot_locked(&paths).unwrap();
+        let delete = request(
+            94,
+            1,
+            ThemeMutationOperation::Delete {
+                theme_id: "missing-theme".to_owned(),
+            },
+        );
+
+        assert!(matches!(
+            mutate(&paths, &process_lock, &delete),
+            ThemeMutationResponse::Unchanged {
+                revision: 2,
+                snapshot: ThemeAuthoritySnapshot { records, .. },
+                ..
+            } if records.is_empty()
+        ));
+        let persisted = load_document(&paths).unwrap().unwrap();
+        assert_eq!(persisted.mutation_receipts.len(), 1);
+        assert_eq!(
+            persisted.mutation_receipts[0].outcome,
+            ThemeReceiptOutcome::Unchanged
+        );
+        assert!(matches!(
+            mutate(&paths, &process_lock, &delete),
+            ThemeMutationResponse::Replayed {
+                revision: 2,
+                original_outcome: ThemeReceiptOutcome::Unchanged,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn delete_rejects_builtin_unsafe_overlong_and_duplicate_ids() {
+        let temp = TempDir::new().unwrap();
+        let paths = AuthorityPaths::new(temp.path().to_path_buf());
+        let process_lock = Arc::new(Mutex::new(()));
+        persist_document(
+            &paths,
+            &document(1, vec![theme("duplicate"), theme("duplicate")]),
+        )
+        .unwrap();
+        for (sequence, theme_id) in [
+            (95, "claude".to_owned()),
+            (96, "../bad".to_owned()),
+            (97, "x".repeat(65)),
+        ] {
+            assert!(matches!(
+                mutate(
+                    &paths,
+                    &process_lock,
+                    &request(sequence, 1, ThemeMutationOperation::Delete { theme_id })
+                ),
+                ThemeMutationResponse::Rejected { .. }
+            ));
+        }
+        let duplicate = request(
+            98,
+            1,
+            ThemeMutationOperation::Delete {
+                theme_id: "duplicate".to_owned(),
+            },
+        );
+        let ThemeMutationResponse::Rejected { message, .. } =
+            mutate(&paths, &process_lock, &duplicate)
+        else {
+            panic!("duplicate delete must reject");
+        };
+        assert!(message.contains("repair ids first"));
+        let persisted = load_document(&paths).unwrap().unwrap();
+        assert_eq!(persisted.revision, 1);
+        assert_eq!(persisted.records.len(), 2);
+    }
+
+    #[test]
+    fn delete_operates_at_the_record_capacity_boundary() {
+        let temp = TempDir::new().unwrap();
+        let paths = AuthorityPaths::new(temp.path().to_path_buf());
+        let process_lock = Arc::new(Mutex::new(()));
+        let records = (0..MAX_RECORDS)
+            .map(|index| theme(&format!("capacity-{index}")))
+            .collect();
+        persist_document(&paths, &document(1, records)).unwrap();
+        let delete = request(
+            99,
+            1,
+            ThemeMutationOperation::Delete {
+                theme_id: format!("capacity-{}", MAX_RECORDS - 1),
+            },
+        );
+
+        assert!(matches!(
+            mutate(&paths, &process_lock, &delete),
+            ThemeMutationResponse::Committed {
+                revision: 2,
+                snapshot: ThemeAuthoritySnapshot { records, .. },
+                ..
+            } if records.len() == MAX_RECORDS - 1
+        ));
+    }
+
+    #[test]
     fn repair_ids_is_stable_ordered_and_collision_safe() {
         let temp = TempDir::new().unwrap();
         let paths = AuthorityPaths::new(temp.path().to_path_buf());
@@ -2220,6 +2455,13 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&operation).unwrap(),
             serde_json::json!({"kind":"select","themeId":"claude"})
+        );
+        let delete = ThemeMutationOperation::Delete {
+            theme_id: "custom-theme".to_owned(),
+        };
+        assert_eq!(
+            serde_json::to_value(&delete).unwrap(),
+            serde_json::json!({"kind":"delete","themeId":"custom-theme"})
         );
         let response = ThemeMutationResponse::Conflict {
             request_id: request(70, 1, ThemeMutationOperation::RepairIds).request_id,
