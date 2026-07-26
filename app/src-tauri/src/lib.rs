@@ -220,6 +220,7 @@ pub fn run() {
             fs::watch::fs_watch_add,
             fs::watch::fs_watch_remove,
             theme::theme_authority_snapshot,
+            theme::theme_authority_mutate,
             lsp::lsp_detect,
             lsp::lsp_host_pid,
             lsp::lsp_resolve_root,
