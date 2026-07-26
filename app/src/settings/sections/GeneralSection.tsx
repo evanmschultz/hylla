@@ -179,6 +179,8 @@ export function GeneralSection() {
           </div>
           <Slider
             value={[zoomLevel]}
+            thumbAriaLabels={["UI zoom level"]}
+            thumbAriaValueTexts={[`${Math.round(zoomLevel * 100)}%`]}
             min={ZOOM_MIN}
             max={ZOOM_MAX}
             step={ZOOM_STEP}
