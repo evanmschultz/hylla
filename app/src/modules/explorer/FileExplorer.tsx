@@ -63,7 +63,8 @@ type Props = {
   gitStatus?: GitStatusSnapshot | null;
 };
 
-type Row =
+/** One rendered row in the flattened, virtualized explorer tree. */
+export type ExplorerRow =
   | {
       kind: "entry";
       key: string;
@@ -108,6 +109,118 @@ function parentOf(path: string, fallback: string): string {
   return i > 0 ? path.slice(0, i) : fallback;
 }
 
+/** Stable DOM identity joining the owning tree and exact filesystem path. */
+export function explorerTreeItemId(treeId: string, path: string): string {
+  return `${treeId}-item-${encodeURIComponent(path)}`;
+}
+
+/** Keep the active descendant mounted even when it is outside the viewport. */
+export function includeExplorerActiveIndex(
+  indexes: number[],
+  selectedRowIndex: number | undefined,
+): number[] {
+  if (selectedRowIndex === undefined || indexes.includes(selectedRowIndex)) {
+    return indexes;
+  }
+  indexes.push(selectedRowIndex);
+  indexes.sort((a, b) => a - b);
+  return indexes;
+}
+
+/** Pure result for one horizontal tree-navigation key. */
+export type ExplorerHorizontalNavigation =
+  | { type: "select"; path: string }
+  | { type: "toggle"; path: string }
+  | { type: "none" };
+
+/** Resolve WAI-ARIA left/right navigation against the visible tree only. */
+export function resolveExplorerHorizontalNavigation(
+  key: "ArrowLeft" | "ArrowRight",
+  selectedPath: string | null,
+  rootPath: string,
+  entryPaths: readonly string[],
+  rows: readonly ExplorerRow[],
+  entryIndexByPath: ReadonlyMap<string, number>,
+): ExplorerHorizontalNavigation {
+  if (selectedPath === null) return { type: "none" };
+  const currentIdx = entryPaths.indexOf(selectedPath);
+  if (currentIdx < 0) return { type: "none" };
+  const rowIndex = entryIndexByPath.get(selectedPath);
+  const row = rowIndex !== undefined ? rows[rowIndex] : undefined;
+  if (row?.kind !== "entry") return { type: "none" };
+
+  if (key === "ArrowRight") {
+    if (!row.isDir) return { type: "none" };
+    if (!row.isExpanded) return { type: "toggle", path: row.path };
+
+    const nextPath = entryPaths[currentIdx + 1];
+    const nextRowIndex =
+      nextPath !== undefined ? entryIndexByPath.get(nextPath) : undefined;
+    const nextRow = nextRowIndex !== undefined ? rows[nextRowIndex] : undefined;
+    if (
+      nextRow?.kind === "entry" &&
+      nextRow.depth === row.depth + 1 &&
+      parentOf(nextRow.path, rootPath) === row.path
+    ) {
+      return { type: "select", path: nextRow.path };
+    }
+    return { type: "none" };
+  }
+
+  if (row.isDir && row.isExpanded) {
+    return { type: "toggle", path: row.path };
+  }
+  const parent = parentOf(row.path, rootPath);
+  if (parent !== rootPath && entryIndexByPath.has(parent)) {
+    return { type: "select", path: parent };
+  }
+  return { type: "none" };
+}
+
+/** Whether focus on a tree descendant should return to the composite tree. */
+export function shouldReturnExplorerFocusToTree(target: {
+  tagName: string;
+  isContentEditable: boolean;
+}): boolean {
+  return (
+    target.tagName !== "INPUT" &&
+    target.tagName !== "TEXTAREA" &&
+    !target.isContentEditable
+  );
+}
+
+/** Decide whether one active-file transition must republish tree selection. */
+export function resolveExplorerActiveSync(
+  activePath: string | null | undefined,
+  activePathIsVisible: boolean,
+  selectedPath: string | null,
+  lastSyncedPath: string | null,
+): {
+  lastSyncedPath: string | null;
+  selectPath: string | null;
+  revealPath: string | null;
+} {
+  if (!activePath || !activePathIsVisible) {
+    return {
+      lastSyncedPath: null,
+      selectPath: null,
+      revealPath: null,
+    };
+  }
+  if (activePath === lastSyncedPath) {
+    return {
+      lastSyncedPath,
+      selectPath: null,
+      revealPath: null,
+    };
+  }
+  return {
+    lastSyncedPath: activePath,
+    selectPath: selectedPath === activePath ? null : activePath,
+    revealPath: activePath,
+  };
+}
+
 function buildRows(
   rootPath: string,
   nodes: ReturnType<typeof useFileTree>["nodes"],
@@ -115,8 +228,8 @@ function buildRows(
   renaming: ReturnType<typeof useFileTree>["renaming"],
   pendingCreate: ReturnType<typeof useFileTree>["pendingCreate"],
   lookup: (path: string) => GitStatusCode | null,
-): { rows: Row[]; entryIndexByPath: Map<string, number> } {
-  const rows: Row[] = [];
+): { rows: ExplorerRow[]; entryIndexByPath: Map<string, number> } {
+  const rows: ExplorerRow[] = [];
   const entryIndexByPath = new Map<string, number>();
 
   const walk = (parent: string, depth: number, parentIgnored: boolean) => {
@@ -221,14 +334,14 @@ export const FileExplorer = memo(
     const scrollRef = useRef<HTMLDivElement>(null);
     const treeId = useId();
     const treeItemId = useCallback(
-      (path: string) => `${treeId}-item-${encodeURIComponent(path)}`,
+      (path: string) => explorerTreeItemId(treeId, path),
       [treeId],
     );
 
     const { rows, entryIndexByPath } = useMemo(() => {
       if (!rootPath)
         return {
-          rows: [] as Row[],
+          rows: [] as ExplorerRow[],
           entryIndexByPath: new Map<string, number>(),
         };
       return buildRows(
@@ -317,16 +430,10 @@ export const FileExplorer = memo(
       selectedPath !== null ? entryIndexByPath.get(selectedPath) : undefined;
     const rangeExtractor = useCallback(
       (range: Parameters<typeof defaultRangeExtractor>[0]) => {
-        const indexes = defaultRangeExtractor(range);
-        if (
-          selectedRowIndex === undefined ||
-          indexes.includes(selectedRowIndex)
-        ) {
-          return indexes;
-        }
-        indexes.push(selectedRowIndex);
-        indexes.sort((a, b) => a - b);
-        return indexes;
+        return includeExplorerActiveIndex(
+          defaultRangeExtractor(range),
+          selectedRowIndex,
+        );
       },
       [selectedRowIndex],
     );
@@ -349,18 +456,42 @@ export const FileExplorer = memo(
     );
 
     const lastSyncedActivePathRef = useRef<string | null>(null);
+    const pendingActiveRevealPathRef = useRef<string | null>(null);
     useEffect(() => {
+      const decision = resolveExplorerActiveSync(
+        activeFilePath,
+        activeFilePath ? entryIndexByPath.has(activeFilePath) : false,
+        selectedPath,
+        lastSyncedActivePathRef.current,
+      );
+      lastSyncedActivePathRef.current = decision.lastSyncedPath;
+      if (decision.lastSyncedPath === null) {
+        pendingActiveRevealPathRef.current = null;
+      }
+      if (decision.revealPath) {
+        pendingActiveRevealPathRef.current = decision.revealPath;
+      }
+      if (decision.selectPath) setSelectedPath(decision.selectPath);
+    }, [activeFilePath, entryIndexByPath, selectedPath]);
+
+    useEffect(() => {
+      const revealPath = pendingActiveRevealPathRef.current;
       if (
-        !activeFilePath ||
-        activeFilePath === lastSyncedActivePathRef.current
+        !revealPath ||
+        activeFilePath !== revealPath ||
+        selectedPath !== revealPath ||
+        !entryIndexByPath.has(revealPath)
       ) {
         return;
       }
-      if (!entryIndexByPath.has(activeFilePath)) return;
-      lastSyncedActivePathRef.current = activeFilePath;
-      setSelectedPath(activeFilePath);
-      requestAnimationFrame(() => scrollEntryIntoView(activeFilePath));
-    }, [activeFilePath, entryIndexByPath, scrollEntryIntoView]);
+      const frame = requestAnimationFrame(() => {
+        if (pendingActiveRevealPathRef.current === revealPath) {
+          pendingActiveRevealPathRef.current = null;
+        }
+        scrollEntryIntoView(revealPath);
+      });
+      return () => cancelAnimationFrame(frame);
+    }, [activeFilePath, entryIndexByPath, scrollEntryIntoView, selectedPath]);
 
     useImperativeHandle(
       ref,
@@ -451,47 +582,36 @@ export const FileExplorer = memo(
         case "ArrowRight": {
           if (currentIdx < 0) return;
           e.preventDefault();
-          const path = entryPaths[currentIdx];
-          const idx = entryIndexByPath.get(path);
-          if (idx === undefined) break;
-          const row = rows[idx];
-          if (row.kind !== "entry") break;
-          if (row.isDir) {
-            if (!row.isExpanded) tree.toggle(row.path);
-            else {
-              const nextPath = entryPaths[currentIdx + 1];
-              const nextRowIndex =
-                nextPath !== undefined
-                  ? entryIndexByPath.get(nextPath)
-                  : undefined;
-              const nextRow =
-                nextRowIndex !== undefined ? rows[nextRowIndex] : undefined;
-              if (
-                nextRow?.kind === "entry" &&
-                nextRow.depth === row.depth + 1 &&
-                parentOf(nextRow.path, rootPath) === row.path
-              ) {
-                selectAndReveal(nextRow.path);
-              }
-            }
+          const action = resolveExplorerHorizontalNavigation(
+            "ArrowRight",
+            selectedPath,
+            rootPath,
+            entryPaths,
+            rows,
+            entryIndexByPath,
+          );
+          if (action.type === "toggle") {
+            tree.toggle(action.path);
+          } else if (action.type === "select") {
+            selectAndReveal(action.path);
           }
           break;
         }
         case "ArrowLeft": {
           if (currentIdx < 0) return;
           e.preventDefault();
-          const path = entryPaths[currentIdx];
-          const idx = entryIndexByPath.get(path);
-          if (idx === undefined) break;
-          const row = rows[idx];
-          if (row.kind !== "entry") break;
-          if (row.isDir && row.isExpanded) {
-            tree.toggle(row.path);
-          } else {
-            const parent = parentOf(row.path, rootPath);
-            if (parent !== rootPath && entryIndexByPath.has(parent)) {
-              selectAndReveal(parent);
-            }
+          const action = resolveExplorerHorizontalNavigation(
+            "ArrowLeft",
+            selectedPath,
+            rootPath,
+            entryPaths,
+            rows,
+            entryIndexByPath,
+          );
+          if (action.type === "toggle") {
+            tree.toggle(action.path);
+          } else if (action.type === "select") {
+            selectAndReveal(action.path);
           }
           break;
         }
@@ -510,7 +630,7 @@ export const FileExplorer = memo(
       }
     };
 
-    const renderRow = (row: Row) => {
+    const renderRow = (row: ExplorerRow) => {
       switch (row.kind) {
         case "entry":
         case "rename": {
@@ -648,6 +768,14 @@ export const FileExplorer = memo(
                 onPointerDown={dnd.onPointerDown}
                 onClickCapture={dnd.onClickCapture}
                 onKeyDown={handleKeyDown}
+                onFocusCapture={(event) => {
+                  if (
+                    event.target !== event.currentTarget &&
+                    shouldReturnExplorerFocusToTree(event.target as HTMLElement)
+                  ) {
+                    event.currentTarget.focus({ preventScroll: true });
+                  }
+                }}
                 onContextMenuCapture={(e) => {
                   const el = (e.target as HTMLElement).closest<HTMLElement>(
                     "[data-fs-path]",

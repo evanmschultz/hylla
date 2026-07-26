@@ -1,3 +1,8 @@
+import {
+  currentWorkspaceScopeKey,
+  useWorkspaceEnvStore,
+  workspaceScopeKey,
+} from "@/modules/workspace";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import {
   useCallback,
@@ -28,11 +33,162 @@ function isPathInRoot(path: string, root: string): boolean {
   );
 }
 
+/** Require the nearest drop surface to be the exact delegated owner. */
+export function isExactExplorerSurface(
+  ownerSurface: unknown,
+  nearestSurface: unknown,
+): boolean {
+  return ownerSurface === nearestSurface;
+}
+
+type ExplorerDropTargetInput = {
+  root: string;
+  source: string;
+  ownerSurface: unknown;
+  hitSurface: unknown;
+  hitPath: string | null;
+  hitPathOwned: boolean;
+  isDir: (path: string) => boolean | undefined;
+};
+
+/** Resolve a path-fenced drop directory owned by one explorer surface. */
+export function resolveExplorerDropTarget({
+  root,
+  source,
+  ownerSurface,
+  hitSurface,
+  hitPath,
+  hitPathOwned,
+  isDir,
+}: ExplorerDropTargetInput): string | null {
+  if (!isExactExplorerSurface(ownerSurface, hitSurface)) return null;
+
+  let target: string | null = null;
+  if (hitPath === null) {
+    target = root;
+  } else if (hitPathOwned && isPathInRoot(hitPath, root)) {
+    const candidate = isDir(hitPath) ? hitPath : parentDir(hitPath);
+    if (isPathInRoot(candidate, root)) target = candidate;
+  }
+
+  if (
+    target === null ||
+    target === source ||
+    target.startsWith(`${source}/`) ||
+    parentDir(source) === target
+  ) {
+    return null;
+  }
+  return target;
+}
+
+/** Immutable authority captured when one pointer begins an explorer drag. */
+export type ExplorerDragSession = {
+  pointerId: number;
+  root: string;
+  workspaceKey: string;
+  source: string;
+  active: boolean;
+  target: string | null;
+};
+
+type ExplorerDragEvent =
+  | {
+      type: "move";
+      pointerId: number;
+      distance: number;
+      target: string | null;
+    }
+  | {
+      type: "finish";
+      pointerId: number;
+      commit: boolean;
+      currentRoot: string;
+      currentWorkspaceKey: string;
+    }
+  | { type: "root-change" };
+
+/** State transition plus the only authorized move side effect. */
+export type ExplorerDragTransition = {
+  session: ExplorerDragSession | null;
+  cleanup: boolean;
+  suppressClick: boolean;
+  move: { from: string; toDir: string } | null;
+};
+
+/** Advance one owner-pointer drag without granting foreign cleanup authority. */
+export function transitionExplorerDrag(
+  session: ExplorerDragSession | null,
+  event: ExplorerDragEvent,
+): ExplorerDragTransition {
+  if (session === null) {
+    return {
+      session: null,
+      cleanup: false,
+      suppressClick: false,
+      move: null,
+    };
+  }
+
+  if (event.type === "root-change") {
+    return {
+      session: null,
+      cleanup: true,
+      suppressClick: session.active,
+      move: null,
+    };
+  }
+
+  if (event.pointerId !== session.pointerId) {
+    return {
+      session,
+      cleanup: false,
+      suppressClick: false,
+      move: null,
+    };
+  }
+
+  if (event.type === "move") {
+    if (!session.active && event.distance < THRESHOLD) {
+      return {
+        session,
+        cleanup: false,
+        suppressClick: false,
+        move: null,
+      };
+    }
+    return {
+      session: { ...session, active: true, target: event.target },
+      cleanup: false,
+      suppressClick: false,
+      move: null,
+    };
+  }
+
+  const move =
+    event.commit &&
+    session.active &&
+    event.currentRoot === session.root &&
+    event.currentWorkspaceKey === session.workspaceKey &&
+    session.target !== null
+      ? { from: session.source, toDir: session.target }
+      : null;
+  return {
+    session: null,
+    cleanup: true,
+    suppressClick: session.active,
+    move,
+  };
+}
+
 // Pointer-based, delegated on the container (no per-row handlers); sidesteps
 // native HTML5 DnD which Tauri intercepts when dragDropEnabled is on. The ghost
 // follows the cursor via direct DOM writes, so dragging re-renders only when the
 // drop target changes, not on every move.
 export function useExplorerDnd({ rootPath, isDir, onMove }: Options) {
+  const workspaceKey = useWorkspaceEnvStore((state) =>
+    workspaceScopeKey(state.env),
+  );
   const [dragLabel, setDragLabel] = useState<string | null>(null);
   const [dropTargetDir, setDropTargetDir] = useState<string | null>(null);
 
@@ -41,14 +197,19 @@ export function useExplorerDnd({ rootPath, isDir, onMove }: Options) {
   const dropTargetRef = useRef<string | null>(null);
   const suppressClickRef = useRef(false);
   const cleanupRef = useRef<(() => void) | null>(null);
-  const optsRef = useRef({ rootPath, isDir, onMove });
+  const optsRef = useRef({ rootPath, workspaceKey, isDir, onMove });
 
   // Keep the delegated handlers stable without exposing an abandoned render's
   // root or callbacks to pointer events from the committed tree.
   useLayoutEffect(() => {
-    if (optsRef.current.rootPath !== rootPath) cleanupRef.current?.();
-    optsRef.current = { rootPath, isDir, onMove };
-  }, [rootPath, isDir, onMove]);
+    if (
+      optsRef.current.rootPath !== rootPath ||
+      optsRef.current.workspaceKey !== workspaceKey
+    ) {
+      cleanupRef.current?.();
+    }
+    optsRef.current = { rootPath, workspaceKey, isDir, onMove };
+  }, [rootPath, workspaceKey, isDir, onMove]);
 
   const placeGhost = useCallback((x: number, y: number) => {
     lastPosRef.current = { x, y };
@@ -77,23 +238,35 @@ export function useExplorerDnd({ rootPath, isDir, onMove }: Options) {
       );
       if (!el || !dragSurface.contains(el)) return;
       const sourceSurface = el.closest<HTMLElement>("[data-explorer-drop]");
-      if (sourceSurface !== dragSurface) return;
+      if (!isExactExplorerSurface(dragSurface, sourceSurface)) return;
       const source = el.getAttribute("data-fs-path");
       const dragRoot = optsRef.current.rootPath;
       if (!source || !isPathInRoot(source, dragRoot)) return;
       const name = source.slice(source.lastIndexOf("/") + 1);
       const sx = e.clientX;
       const sy = e.clientY;
-      let active = false;
+      let session: ExplorerDragSession | null = {
+        pointerId: e.pointerId,
+        root: dragRoot,
+        workspaceKey: optsRef.current.workspaceKey,
+        source,
+        active: false,
+        target: null,
+      };
 
       const move = (ev: PointerEvent) => {
-        if (optsRef.current.rootPath !== dragRoot) {
+        if (
+          optsRef.current.rootPath !== dragRoot ||
+          currentWorkspaceScopeKey() !== session?.workspaceKey
+        ) {
           end(false);
           return;
         }
-        if (!active) {
-          if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < THRESHOLD) return;
-          active = true;
+        if (session === null || ev.pointerId !== session.pointerId) return;
+        const wasActive = session.active;
+        const distance = Math.hypot(ev.clientX - sx, ev.clientY - sy);
+        if (!wasActive && distance < THRESHOLD) return;
+        if (!wasActive) {
           lastPosRef.current = { x: ev.clientX, y: ev.clientY };
           setDragLabel(name);
         }
@@ -103,28 +276,24 @@ export function useExplorerDnd({ rootPath, isDir, onMove }: Options) {
           hit?.closest<HTMLElement>("[data-explorer-drop]") ?? null;
         const hitPathElement =
           hit?.closest<HTMLElement>("[data-fs-path]") ?? null;
-        const hitPath =
-          hitPathElement !== null && dragSurface.contains(hitPathElement)
-            ? hitPathElement.getAttribute("data-fs-path")
-            : null;
-        let target: string | null = null;
-        if (hitSurface === dragSurface) {
-          if (hitPath === null) {
-            target = dragRoot;
-          } else if (isPathInRoot(hitPath, dragRoot)) {
-            const candidate = optsRef.current.isDir(hitPath)
-              ? hitPath
-              : parentDir(hitPath);
-            if (isPathInRoot(candidate, dragRoot)) target = candidate;
-          }
-        }
-        const valid =
-          target !== null &&
-          target !== source &&
-          !target.startsWith(`${source}/`) &&
-          parentDir(source) !== target
-            ? target
-            : null;
+        const hitPath = hitPathElement?.getAttribute("data-fs-path") ?? null;
+        const valid = resolveExplorerDropTarget({
+          root: dragRoot,
+          source,
+          ownerSurface: dragSurface,
+          hitSurface,
+          hitPath,
+          hitPathOwned:
+            hitPathElement !== null && dragSurface.contains(hitPathElement),
+          isDir: optsRef.current.isDir,
+        });
+        const transition = transitionExplorerDrag(session, {
+          type: "move",
+          pointerId: ev.pointerId,
+          distance,
+          target: valid,
+        });
+        session = transition.session;
         if (dropTargetRef.current !== valid) {
           dropTargetRef.current = valid;
           setDropTargetDir(valid);
@@ -136,15 +305,26 @@ export function useExplorerDnd({ rootPath, isDir, onMove }: Options) {
         window.removeEventListener("pointercancel", cancel);
         cleanupRef.current = null;
       };
-      const end = (commit: boolean) => {
+      const end = (commit: boolean, pointerId?: number) => {
+        const transition = transitionExplorerDrag(
+          session,
+          pointerId === undefined
+            ? { type: "root-change" }
+            : {
+                type: "finish",
+                pointerId,
+                commit,
+                currentRoot: optsRef.current.rootPath,
+                currentWorkspaceKey: currentWorkspaceScopeKey(),
+              },
+        );
+        session = transition.session;
+        if (!transition.cleanup) return;
         detach();
-        const target = dropTargetRef.current;
-        const canCommit =
-          commit && optsRef.current.rootPath === dragRoot && target !== null;
-        if (active && canCommit) {
-          optsRef.current.onMove(source, target);
+        if (transition.move) {
+          optsRef.current.onMove(transition.move.from, transition.move.toDir);
         }
-        if (active) {
+        if (transition.suppressClick) {
           suppressClickRef.current = true;
           setTimeout(() => {
             suppressClickRef.current = false;
@@ -154,12 +334,12 @@ export function useExplorerDnd({ rootPath, isDir, onMove }: Options) {
         setDragLabel(null);
         setDropTargetDir(null);
       };
-      const up = () => end(true);
-      const cancel = () => end(false);
+      const up = (ev: PointerEvent) => end(true, ev.pointerId);
+      const cancel = (ev: PointerEvent) => end(false, ev.pointerId);
       window.addEventListener("pointermove", move);
       window.addEventListener("pointerup", up);
       window.addEventListener("pointercancel", cancel);
-      cleanupRef.current = cancel;
+      cleanupRef.current = () => end(false);
     },
     [placeGhost],
   );
