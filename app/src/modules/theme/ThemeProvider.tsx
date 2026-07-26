@@ -1,12 +1,4 @@
 import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useState,
-} from "react";
-import {
   DEFAULT_THEME_ID,
   loadPreferences,
   onPreferencesChange,
@@ -14,6 +6,14 @@ import {
   setThemeId as persistThemeId,
   type ThemePref,
 } from "@/modules/settings/store";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react";
 import { applyTheme, clearTheme } from "./applyTheme";
 import { listCustomThemes, onCustomThemesChange } from "./customThemes";
 import { SurfaceLayer } from "./SurfaceLayer";
@@ -32,6 +32,8 @@ type ThemeProviderState = {
   mode: ThemePref;
   resolvedMode: "dark" | "light";
   themeId: string;
+  /** Theme currently applied to the document, including transient previews. */
+  effectiveThemeId: string;
   customThemes: Theme[];
   setMode: (mode: ThemePref) => void;
   setThemeId: (id: string) => void;
@@ -150,14 +152,14 @@ export function ThemeProvider({
     root.classList.add(resolvedMode);
   }, [resolvedMode]);
 
-  const effectiveId = previewId ?? themeId;
+  const effectiveThemeId = previewId ?? themeId;
   useEffect(() => {
-    if (effectiveId === DEFAULT_THEME_ID) {
+    if (effectiveThemeId === DEFAULT_THEME_ID) {
       clearTheme();
       return;
     }
-    applyTheme(resolveTheme(effectiveId, customThemes), resolvedMode);
-  }, [effectiveId, resolvedMode, customThemes]);
+    applyTheme(resolveTheme(effectiveThemeId, customThemes), resolvedMode);
+  }, [effectiveThemeId, resolvedMode, customThemes]);
 
   const setMode = useCallback((next: ThemePref) => {
     setModeState(next);
@@ -181,6 +183,7 @@ export function ThemeProvider({
       mode,
       resolvedMode,
       themeId,
+      effectiveThemeId,
       customThemes,
       setMode,
       setThemeId,
@@ -190,6 +193,7 @@ export function ThemeProvider({
       mode,
       resolvedMode,
       themeId,
+      effectiveThemeId,
       customThemes,
       setMode,
       setThemeId,

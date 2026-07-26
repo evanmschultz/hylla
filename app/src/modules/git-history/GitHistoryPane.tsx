@@ -8,11 +8,12 @@ import { Spinner } from "@/components/ui/spinner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import {
-  native,
   type GitCommitFileChange,
   type GitLogEntry,
+  native,
 } from "@/modules/ai/lib/native";
 import { fileIconUrl } from "@/modules/explorer/lib/iconResolver";
+import { useWorkspaceEnvStore, workspaceScopeKey } from "@/modules/workspace";
 import {
   Copy01Icon,
   File02Icon,
@@ -23,21 +24,22 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   memo,
+  type ReactNode,
   useCallback,
   useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import { GraphRail, MAX_VISIBLE_LANES, railWidth } from "./GraphRail";
 import {
   EMPTY_GRAPH_STATE,
-  layoutGraph,
   type GraphRow,
   type GraphState,
+  layoutGraph,
 } from "./lib/graph";
 import {
   commitWebUrl,
@@ -83,6 +85,36 @@ type FilesEntry =
   | { state: "loading" }
   | { state: "loaded"; files: GitCommitFileChange[] }
   | { state: "error"; error: string };
+
+type RepoAuthority = {
+  generation: number;
+  repoRoot: string;
+  workspaceScope: string;
+};
+
+function setFilesCacheEntry(
+  cache: Map<string, FilesEntry>,
+  sha: string,
+  entry: FilesEntry,
+): void {
+  cache.delete(sha);
+  cache.set(sha, entry);
+  while (cache.size > FILES_CACHE_LIMIT) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+  }
+}
+
+function canStartPagination(
+  status: LoadStatus,
+  endReached: boolean,
+  inflight: boolean,
+  retry: boolean,
+): boolean {
+  if (inflight || endReached) return false;
+  return retry ? status === "error" : status === "idle";
+}
 
 function basename(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
@@ -199,6 +231,9 @@ export function GitHistoryPane({
   const [error, setError] = useState<string | null>(null);
   const [endReached, setEndReached] = useState(false);
   const [searchInput, setSearchInput] = useState("");
+  const workspaceEnv = useWorkspaceEnvStore((s) => s.env);
+  const workspaceScope = workspaceScopeKey(workspaceEnv);
+  const authorityKey = JSON.stringify([workspaceScope, repoRoot]);
   const deferredSearch = useDeferredValue(searchInput.trim());
   // Require at least 2 characters before filtering to avoid noisy single-char
   // matches and pointless full-list scans on every keystroke.
@@ -220,12 +255,42 @@ export function GitHistoryPane({
   } | null>(null);
   const [remoteWeb, setRemoteWeb] = useState<RemoteWebInfo | null>(null);
   const filesCacheRef = useRef(new Map<string, FilesEntry>());
-  const [filesTick, setFilesTick] = useState(0);
-  const bumpFiles = useCallback(() => setFilesTick((n) => n + 1), []);
+  const [filesSnapshot, setFilesSnapshot] = useState(() => ({
+    authorityKey,
+    entries: new Map<string, FilesEntry>(),
+  }));
+  const bumpFiles = useCallback(
+    (key: string) =>
+      setFilesSnapshot({
+        authorityKey: key,
+        entries: new Map(filesCacheRef.current),
+      }),
+    [],
+  );
 
   const requestIdRef = useRef(0);
-  const inflightMoreRef = useRef(false);
-  const filesInflightRef = useRef(new Set<string>());
+  const moreRequestIdRef = useRef(0);
+  const inflightMoreRef = useRef<{
+    authorityGeneration: number;
+    requestId: number;
+  } | null>(null);
+  const filesEpochRef = useRef(0);
+  const filesRequestIdRef = useRef(0);
+  const filesInflightRef = useRef(
+    new Map<
+      string,
+      {
+        authorityGeneration: number;
+        filesEpoch: number;
+        requestId: number;
+      }
+    >(),
+  );
+  const authorityRef = useRef<RepoAuthority>({
+    generation: 0,
+    repoRoot,
+    workspaceScope,
+  });
   const scrollRef = useRef<HTMLDivElement>(null);
   const graphCacheRef = useRef<{
     rows: GraphRow[];
@@ -242,6 +307,39 @@ export function GitHistoryPane({
     len: 0,
     maxLaneCount: 1,
   });
+
+  useLayoutEffect(() => {
+    authorityRef.current = {
+      generation: authorityRef.current.generation + 1,
+      repoRoot,
+      workspaceScope,
+    };
+    requestIdRef.current += 1;
+    moreRequestIdRef.current += 1;
+    inflightMoreRef.current = null;
+    filesEpochRef.current += 1;
+    filesInflightRef.current.clear();
+    filesCacheRef.current.clear();
+    setFilesSnapshot({
+      authorityKey,
+      entries: new Map(),
+    });
+    setCommits([]);
+    setLoadStatus("initial");
+    setError(null);
+    setEndReached(false);
+    setOpenAnchor(null);
+    setRemoteWeb(null);
+  }, [authorityKey, repoRoot, workspaceScope]);
+
+  const isCurrentAuthority = useCallback((authority: RepoAuthority) => {
+    const current = authorityRef.current;
+    return (
+      current.generation === authority.generation &&
+      current.repoRoot === authority.repoRoot &&
+      current.workspaceScope === authority.workspaceScope
+    );
+  }, []);
 
   const { graphByCommit, maxLaneCount } = useMemo(() => {
     const cache = graphCacheRef.current;
@@ -315,60 +413,127 @@ export function GitHistoryPane({
   });
 
   const loadInitial = useCallback(async () => {
+    const authority = authorityRef.current;
+    if (
+      authority.repoRoot !== repoRoot ||
+      authority.workspaceScope !== workspaceScope
+    )
+      return;
     const requestId = ++requestIdRef.current;
+    moreRequestIdRef.current += 1;
+    inflightMoreRef.current = null;
+    const isCurrentRequest = () =>
+      isCurrentAuthority(authority) && requestIdRef.current === requestId;
     setLoadStatus("initial");
     setError(null);
     setEndReached(false);
     try {
       const entries = await native.gitLog(repoRoot, { limit: PAGE_SIZE });
-      if (requestId !== requestIdRef.current) return;
-      setCommits(entries);
-      setLoadStatus("idle");
-      if (entries.length < PAGE_SIZE) setEndReached(true);
+      if (!isCurrentRequest()) return;
+      setCommits((current) => (isCurrentRequest() ? entries : current));
+      setLoadStatus((current) => (isCurrentRequest() ? "idle" : current));
+      setEndReached((current) =>
+        isCurrentRequest() ? entries.length < PAGE_SIZE : current,
+      );
     } catch (err) {
-      if (requestId !== requestIdRef.current) return;
-      setError(normalizeError(err));
-      setLoadStatus("error");
+      if (!isCurrentRequest()) return;
+      setError((current) =>
+        isCurrentRequest() ? normalizeError(err) : current,
+      );
+      setLoadStatus((current) => (isCurrentRequest() ? "error" : current));
     }
-  }, [repoRoot]);
+  }, [isCurrentAuthority, repoRoot, workspaceScope]);
 
-  const loadMore = useCallback(async () => {
-    if (inflightMoreRef.current || endReached) return;
-    if (loadStatus !== "idle") return;
-    const last = commits[commits.length - 1];
-    if (!last) return;
-    inflightMoreRef.current = true;
-    setLoadStatus("more");
-    try {
-      const entries = await native.gitLog(repoRoot, {
-        limit: PAGE_SIZE,
-        beforeSha: last.sha,
-      });
-      setCommits((prev) => {
-        const seen = new Set(prev.map((c) => c.sha));
-        const merged = [...prev];
-        for (const e of entries) if (!seen.has(e.sha)) merged.push(e);
-        return merged;
-      });
-      if (entries.length < PAGE_SIZE) setEndReached(true);
-      setLoadStatus("idle");
-    } catch (err) {
-      setError(normalizeError(err));
-      setLoadStatus("error");
-    } finally {
-      inflightMoreRef.current = false;
-    }
-  }, [commits, endReached, loadStatus, repoRoot]);
+  const loadMore = useCallback(
+    async ({ retry = false }: { retry?: boolean } = {}) => {
+      if (
+        !canStartPagination(
+          loadStatus,
+          endReached,
+          inflightMoreRef.current !== null,
+          retry,
+        )
+      )
+        return;
+      const last = commits[commits.length - 1];
+      if (!last) return;
+      const authority = authorityRef.current;
+      if (
+        authority.repoRoot !== repoRoot ||
+        authority.workspaceScope !== workspaceScope
+      )
+        return;
+      const requestId = ++moreRequestIdRef.current;
+      const token = {
+        authorityGeneration: authority.generation,
+        requestId,
+      };
+      inflightMoreRef.current = token;
+      // Publication authority intentionally outlives the admission token:
+      // React may defer functional updaters until after `finally` has released
+      // the in-flight slot. A newer pagination/root request invalidates the
+      // monotonic request id or repository authority instead.
+      const canPublish = () =>
+        isCurrentAuthority(authority) && moreRequestIdRef.current === requestId;
+      const ownsAdmission = () => {
+        const inflight = inflightMoreRef.current;
+        return (
+          canPublish() &&
+          inflight?.authorityGeneration === token.authorityGeneration &&
+          inflight.requestId === token.requestId
+        );
+      };
+      setLoadStatus("more");
+      setError(null);
+      try {
+        const entries = await native.gitLog(repoRoot, {
+          limit: PAGE_SIZE,
+          beforeSha: last.sha,
+        });
+        if (!ownsAdmission()) return;
+        setCommits((prev) => {
+          if (!canPublish()) return prev;
+          const seen = new Set(prev.map((c) => c.sha));
+          const merged = [...prev];
+          for (const e of entries) if (!seen.has(e.sha)) merged.push(e);
+          return merged;
+        });
+        setEndReached((current) =>
+          canPublish() && entries.length < PAGE_SIZE ? true : current,
+        );
+        setLoadStatus((current) => (canPublish() ? "idle" : current));
+      } catch (err) {
+        if (!ownsAdmission()) return;
+        setError((current) => (canPublish() ? normalizeError(err) : current));
+        setLoadStatus((current) => (canPublish() ? "error" : current));
+      } finally {
+        const inflight = inflightMoreRef.current;
+        if (
+          inflight?.authorityGeneration === token.authorityGeneration &&
+          inflight.requestId === token.requestId
+        ) {
+          inflightMoreRef.current = null;
+        }
+      }
+    },
+    [
+      commits,
+      endReached,
+      isCurrentAuthority,
+      loadStatus,
+      repoRoot,
+      workspaceScope,
+    ],
+  );
 
   useEffect(() => {
-    filesInflightRef.current.clear();
-    filesCacheRef.current.clear();
-    bumpFiles();
-    setCommits([]);
-    setOpenAnchor(null);
+    bumpFiles(authorityKey);
     void loadInitial();
-  }, [bumpFiles, loadInitial]);
+  }, [authorityKey, bumpFiles, loadInitial]);
 
+  // workspaceScope deliberately invalidates the native call because the
+  // workspace environment is read indirectly inside native.gitRemoteUrl.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: workspaceScope is an indirect native-call authority input.
   useEffect(() => {
     let cancelled = false;
     native
@@ -384,7 +549,7 @@ export function GitHistoryPane({
     return () => {
       cancelled = true;
     };
-  }, [repoRoot]);
+  }, [repoRoot, workspaceScope]);
 
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -416,38 +581,85 @@ export function GitHistoryPane({
   }, [commits.length, activeSearch, endReached, loadMore, loadStatus]);
 
   const handleRefresh = useCallback(() => {
+    const authority = authorityRef.current;
+    if (
+      authority.repoRoot !== repoRoot ||
+      authority.workspaceScope !== workspaceScope
+    )
+      return;
+    filesEpochRef.current += 1;
     filesInflightRef.current.clear();
     filesCacheRef.current.clear();
-    bumpFiles();
+    bumpFiles(authorityKey);
     void loadInitial();
-  }, [bumpFiles, loadInitial]);
+  }, [authorityKey, bumpFiles, loadInitial, repoRoot, workspaceScope]);
 
   const fetchFiles = useCallback(
     async (sha: string) => {
-      if (filesInflightRef.current.has(sha)) return;
+      const authority = authorityRef.current;
+      if (
+        authority.repoRoot !== repoRoot ||
+        authority.workspaceScope !== workspaceScope
+      )
+        return;
       const cache = filesCacheRef.current;
       const existing = cache.get(sha);
-      if (existing && existing.state !== "error") return;
-      filesInflightRef.current.add(sha);
-      cache.set(sha, { state: "loading" });
-      bumpFiles();
+      if (filesInflightRef.current.has(sha)) {
+        if (existing) {
+          setFilesCacheEntry(cache, sha, existing);
+          bumpFiles(authorityKey);
+        }
+        return;
+      }
+      if (existing && existing.state !== "error") {
+        setFilesCacheEntry(cache, sha, existing);
+        bumpFiles(authorityKey);
+        return;
+      }
+      const filesEpoch = filesEpochRef.current;
+      const requestId = ++filesRequestIdRef.current;
+      const token = {
+        authorityGeneration: authority.generation,
+        filesEpoch,
+        requestId,
+      };
+      filesInflightRef.current.set(sha, token);
+      const ownsRequest = () => {
+        const inflight = filesInflightRef.current.get(sha);
+        return (
+          isCurrentAuthority(authority) &&
+          filesEpochRef.current === filesEpoch &&
+          inflight?.authorityGeneration === token.authorityGeneration &&
+          inflight.filesEpoch === token.filesEpoch &&
+          inflight.requestId === token.requestId
+        );
+      };
+      setFilesCacheEntry(cache, sha, { state: "loading" });
+      bumpFiles(authorityKey);
       try {
         const files = await native.gitCommitFiles(repoRoot, sha);
-        cache.set(sha, { state: "loaded", files });
-        while (cache.size > FILES_CACHE_LIMIT) {
-          const oldest = cache.keys().next().value;
-          if (oldest === undefined || oldest === sha) break;
-          cache.delete(oldest);
-        }
-        bumpFiles();
+        if (!ownsRequest()) return;
+        setFilesCacheEntry(cache, sha, { state: "loaded", files });
+        bumpFiles(authorityKey);
       } catch (err) {
-        cache.set(sha, { state: "error", error: normalizeError(err) });
-        bumpFiles();
+        if (!ownsRequest()) return;
+        setFilesCacheEntry(cache, sha, {
+          state: "error",
+          error: normalizeError(err),
+        });
+        bumpFiles(authorityKey);
       } finally {
-        filesInflightRef.current.delete(sha);
+        const inflight = filesInflightRef.current.get(sha);
+        if (
+          inflight?.authorityGeneration === token.authorityGeneration &&
+          inflight.filesEpoch === token.filesEpoch &&
+          inflight.requestId === token.requestId
+        ) {
+          filesInflightRef.current.delete(sha);
+        }
       }
     },
-    [repoRoot],
+    [authorityKey, bumpFiles, isCurrentAuthority, repoRoot, workspaceScope],
   );
 
   const handleRowClick = useCallback(
@@ -476,10 +688,11 @@ export function GitHistoryPane({
 
   const closePopover = useCallback(() => setOpenAnchor(null), []);
 
-  const openFilesEntry = useMemo(() => {
-    if (!openAnchor) return null;
-    return filesCacheRef.current.get(openAnchor.sha) ?? null;
-  }, [openAnchor, filesTick]);
+  const openFilesEntry = openAnchor
+    ? filesSnapshot.authorityKey === authorityKey
+      ? (filesSnapshot.entries.get(openAnchor.sha) ?? null)
+      : null
+    : null;
 
   const handleFileOpen = useCallback(
     (commit: GitLogEntry, file: GitCommitFileChange) => {
@@ -609,7 +822,7 @@ export function GitHistoryPane({
                     size="xs"
                     variant="ghost"
                     className="h-6 cursor-pointer text-[11px]"
-                    onClick={() => void loadMore()}
+                    onClick={() => void loadMore({ retry: true })}
                   >
                     Retry
                   </Button>

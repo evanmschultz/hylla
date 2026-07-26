@@ -53,7 +53,7 @@ export const TerminalPane = memo(
   ) {
     const containerRef = useRef<HTMLDivElement>(null);
     const downYRef = useRef<number | null>(null);
-    const { resolvedMode, themeId, customThemes } = useTheme();
+    const { resolvedMode, effectiveThemeId, customThemes } = useTheme();
 
     const session = useTerminalSession({
       leafId,
@@ -67,11 +67,14 @@ export const TerminalPane = memo(
       onCwd: (c) => onCwd?.(leafId, c),
     });
 
+    // Theme identity inputs deliberately invalidate this effect: applyTheme
+    // reads their resulting CSS variables indirectly rather than as arguments.
+    // biome-ignore lint/correctness/useExhaustiveDependencies: resolvedMode, effectiveThemeId, and customThemes are indirect CSS-variable invalidation signals.
     useEffect(() => {
       // Defer one frame so CSS-variable token resolution sees the new class.
       const id = requestAnimationFrame(() => session.applyTheme());
       return () => cancelAnimationFrame(id);
-    }, [resolvedMode, themeId, customThemes, session]);
+    }, [resolvedMode, effectiveThemeId, customThemes, session]);
 
     useImperativeHandle(
       ref,

@@ -32,13 +32,16 @@ export function PaneTreeView(props: Props) {
     const focused = node.id === activeLeafId;
     const b = getBundle(node.id);
     return (
+      // This boundary is not itself an interactive control. It observes
+      // descendant pointer/focus capture solely to synchronize pane ownership;
+      // assigning an ARIA role would misrepresent the terminal subtree.
       <div
-        onMouseDownCapture={() => {
+        onPointerDownCapture={() => {
           if (!focused) onFocusLeaf(node.id);
         }}
         // Catches focus from Tab, programmatic focus, or any path that
-        // skips mousedown — keeps activeLeafId in sync with DOM focus.
-        onFocus={() => {
+        // skips pointerdown — keeps activeLeafId in sync with DOM focus.
+        onFocusCapture={() => {
           if (!focused) onFocusLeaf(node.id);
         }}
         data-pane-leaf={node.id}
