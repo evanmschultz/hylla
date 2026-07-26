@@ -1,5 +1,9 @@
 import { usePreferencesStore } from "@/modules/settings/preferences";
-import { currentWorkspaceEnv } from "@/modules/workspace";
+import {
+  useWorkspaceEnvStore,
+  type WorkspaceEnv,
+  workspaceScopeKey,
+} from "@/modules/workspace";
 import { invoke } from "@tauri-apps/api/core";
 import {
   useCallback,
@@ -8,7 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { listenFsChanged, watchAdd, watchRemove } from "./watch";
+import { listenFsChanged, WatchLeaseSession } from "./watch";
 
 export type DirEntry = {
   name: string;
@@ -67,6 +71,367 @@ function isUnder(key: string, root: string): boolean {
   return key === root || key.startsWith(`${root}/`);
 }
 
+function cloneWorkspace(workspace: WorkspaceEnv): WorkspaceEnv {
+  return workspace.kind === "wsl"
+    ? { kind: "wsl", distro: workspace.distro }
+    : { kind: "local" };
+}
+
+export type ExplorerWatchSession = Pick<
+  WatchLeaseSession<string>,
+  "close" | "reconcile"
+>;
+
+export type ExplorerWatchSessionFactory = (
+  workspace: WorkspaceEnv,
+) => ExplorerWatchSession;
+
+type WatchTarget = {
+  root: string;
+  workspace: WorkspaceEnv;
+  workspaceKey: string;
+  paths: string[];
+};
+
+type CurrentWatchSession = {
+  root: string;
+  workspaceKey: string;
+  session: ExplorerWatchSession;
+  closePromise: Promise<void> | null;
+  reconciledTarget: WatchTarget | null;
+};
+
+function watchPaths(root: string, expanded: ReadonlySet<string>): string[] {
+  const paths = [root];
+  for (const path of expanded) {
+    if (path !== root && isUnder(path, root)) paths.push(path);
+  }
+  return paths;
+}
+
+/**
+ * Serializes the Explorer's session lifecycle without letting a superseded
+ * root or workspace publish watch ownership after its replacement.
+ */
+export class ExplorerWatchAuthority {
+  private target: WatchTarget | null = null;
+  private current: CurrentWatchSession | null = null;
+  private worker: Promise<void> | null = null;
+  private workVersion = 0;
+
+  constructor(
+    private readonly createSession: ExplorerWatchSessionFactory = (workspace) =>
+      new WatchLeaseSession(workspace),
+  ) {}
+
+  update(
+    root: string | null,
+    expanded: ReadonlySet<string>,
+    workspace: WorkspaceEnv,
+  ): Promise<void> {
+    const workspaceSnapshot = cloneWorkspace(workspace);
+    this.target = root
+      ? {
+          root,
+          workspace: workspaceSnapshot,
+          workspaceKey: workspaceScopeKey(workspaceSnapshot),
+          paths: watchPaths(root, expanded),
+        }
+      : null;
+    this.workVersion += 1;
+    if (this.current && !this.currentMatchesTarget()) {
+      void this.beginClose(this.current).catch(() => undefined);
+    }
+    return this.ensureWorker();
+  }
+
+  close(): Promise<void> {
+    this.target = null;
+    this.workVersion += 1;
+    if (this.current) {
+      void this.beginClose(this.current).catch(() => undefined);
+    }
+    return this.ensureWorker();
+  }
+
+  private currentMatchesTarget(): boolean {
+    return (
+      this.current !== null &&
+      this.target !== null &&
+      this.current.closePromise === null &&
+      this.current.root === this.target.root &&
+      this.current.workspaceKey === this.target.workspaceKey
+    );
+  }
+
+  private ensureWorker(): Promise<void> {
+    if (!this.worker) this.worker = this.runWorker();
+    return this.worker;
+  }
+
+  private beginClose(current: CurrentWatchSession): Promise<void> {
+    if (!current.closePromise) current.closePromise = current.session.close();
+    return current.closePromise;
+  }
+
+  private async runWorker(): Promise<void> {
+    try {
+      for (;;) {
+        const version = this.workVersion;
+        await this.drainOnce();
+        if (version !== this.workVersion) continue;
+        this.worker = null;
+        return;
+      }
+    } catch (error) {
+      this.worker = null;
+      throw error;
+    }
+  }
+
+  private async drainOnce(): Promise<void> {
+    if (this.current && !this.currentMatchesTarget()) {
+      const previous = this.current;
+      this.current = null;
+      await this.beginClose(previous);
+    }
+
+    const target = this.target;
+    if (!target) return;
+
+    if (!this.current) {
+      this.current = {
+        root: target.root,
+        workspaceKey: target.workspaceKey,
+        session: this.createSession(cloneWorkspace(target.workspace)),
+        closePromise: null,
+        reconciledTarget: null,
+      };
+    }
+    const current = this.current;
+    if (current.reconciledTarget === target) return;
+    await current.session.reconcile(target.paths);
+    if (this.current === current && this.target === target) {
+      current.reconciledTarget = target;
+    }
+  }
+}
+
+export type ExplorerFsListenerHandle = {
+  ready: Promise<void>;
+  isCurrent: () => boolean;
+};
+
+export type ExplorerFsListen = (
+  callback: (paths: string[]) => void,
+) => Promise<() => void>;
+
+type ExplorerFsListenerRegistration = {
+  closed: boolean;
+  ready: boolean;
+  unlisten: (() => void) | null;
+};
+
+/**
+ * Owns exactly one event listener and invalidates callbacks from registrations
+ * that resolve after cleanup or Strict effect replay.
+ */
+export class ExplorerFsListenerAuthority {
+  private current: ExplorerFsListenerRegistration | null = null;
+
+  constructor(private readonly listen: ExplorerFsListen = listenFsChanged) {}
+
+  open(callback: (paths: string[]) => void): ExplorerFsListenerHandle {
+    this.close();
+    const registration: ExplorerFsListenerRegistration = {
+      closed: false,
+      ready: false,
+      unlisten: null,
+    };
+    this.current = registration;
+    const ready = this.listen((paths) => {
+      if (
+        this.current === registration &&
+        !registration.closed &&
+        registration.ready
+      ) {
+        callback(paths);
+      }
+    }).then((unlisten) => {
+      if (this.current === registration && !registration.closed) {
+        registration.unlisten = unlisten;
+        registration.ready = true;
+      } else {
+        unlisten();
+      }
+    });
+    return {
+      ready,
+      isCurrent: () => this.current === registration && !registration.closed,
+    };
+  }
+
+  close(): void {
+    const registration = this.current;
+    if (!registration) return;
+    this.current = null;
+    registration.closed = true;
+    registration.unlisten?.();
+    registration.unlisten = null;
+  }
+}
+
+export function explorerChangedDirectories(
+  paths: readonly string[],
+  isLoadedOrInFlight: (path: string) => boolean,
+): Set<string> {
+  const directories = new Set<string>();
+  for (const path of paths) {
+    const parent = dirname(path);
+    if (isLoadedOrInFlight(parent)) directories.add(parent);
+    if (isLoadedOrInFlight(path)) directories.add(path);
+  }
+  return directories;
+}
+
+export async function runExplorerReadBarrier({
+  listener,
+  isCurrent,
+  reconcile,
+  read,
+}: {
+  listener: ExplorerFsListenerHandle;
+  isCurrent: () => boolean;
+  reconcile: () => Promise<void>;
+  read: () => Promise<void>;
+}): Promise<void> {
+  await listener.ready;
+  if (!isCurrent()) return;
+  await reconcile();
+  if (!isCurrent()) return;
+  await read();
+}
+
+type ExplorerReadTarget = {
+  scope: number;
+  run: () => Promise<void>;
+};
+
+type ExplorerReadState = {
+  scope: number;
+  dirty: boolean;
+  next: ExplorerReadTarget | null;
+  worker: Promise<void>;
+};
+
+/**
+ * Coalesces every path to one active read and at most one dirty follow-up.
+ */
+export class ExplorerReadAuthority<Path> {
+  private readonly states = new Map<Path, ExplorerReadState>();
+
+  request(path: Path, scope: number, run: () => Promise<void>): Promise<void> {
+    const current = this.states.get(path);
+    if (current) {
+      if (current.scope !== scope) {
+        current.next = { scope, run };
+      }
+      return current.worker;
+    }
+
+    const state: ExplorerReadState = {
+      scope,
+      dirty: false,
+      next: null,
+      worker: Promise.resolve(),
+    };
+    this.states.set(path, state);
+    state.worker = this.drain(path, state, { scope, run });
+    return state.worker;
+  }
+
+  markDirty(path: Path, scope: number): Promise<void> | null {
+    const state = this.states.get(path);
+    if (!state || state.scope !== scope) return null;
+    state.dirty = true;
+    return state.worker;
+  }
+
+  isActive(path: Path): boolean {
+    return this.states.has(path);
+  }
+
+  clear(): void {
+    for (const state of this.states.values()) {
+      state.dirty = false;
+      state.next = null;
+    }
+  }
+
+  private async drain(
+    path: Path,
+    state: ExplorerReadState,
+    initial: ExplorerReadTarget,
+  ): Promise<void> {
+    let target: ExplorerReadTarget | null = initial;
+    try {
+      while (target) {
+        state.scope = target.scope;
+        state.dirty = false;
+        state.next = null;
+        await target.run();
+        target = state.next ?? (state.dirty ? target : null);
+      }
+    } finally {
+      if (this.states.get(path) === state) this.states.delete(path);
+    }
+  }
+}
+
+export class ExplorerReadRequirementAuthority<Path> {
+  private readonly required = new Map<Path, number>();
+
+  add(path: Path, scope: number): void {
+    this.required.set(path, scope);
+  }
+
+  delete(path: Path, scope: number): boolean {
+    if (this.required.get(path) !== scope) return false;
+    return this.required.delete(path);
+  }
+
+  paths(scope: number): Path[] {
+    const paths: Path[] = [];
+    for (const [path, requiredScope] of this.required) {
+      if (requiredScope === scope) paths.push(path);
+    }
+    return paths;
+  }
+
+  clear(): void {
+    this.required.clear();
+  }
+}
+
+export type ExplorerRequestAuthority = {
+  root: string | null;
+  epoch: number;
+  generation: number;
+};
+
+export function isExplorerRequestCurrent(
+  request: ExplorerRequestAuthority,
+  currentRoot: string | null,
+  currentEpoch: number,
+  currentGeneration: number | undefined,
+): boolean {
+  return (
+    currentRoot === request.root &&
+    currentEpoch === request.epoch &&
+    currentGeneration === request.generation
+  );
+}
+
 // mtime/size are ignored on purpose: the tree never renders them, so a watcher
 // refetch that only bumps mtime (saving a file) must not count as a change.
 function sameDirListing(a: DirEntry[], b: DirEntry[]): boolean {
@@ -92,8 +457,11 @@ export function useFileTree(rootPath: string | null, options?: Options) {
   const showHiddenRef = useRef(showHidden);
   const gitDecorations = usePreferencesStore((s) => s.explorerGitDecorations);
   const gitDecorationsRef = useRef(gitDecorations);
+  const workspace = useWorkspaceEnvStore((s) => s.env);
+  const workspaceRef = useRef(cloneWorkspace(workspace));
   const [nodes, setNodes] = useState<TreeState>({});
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [error, setError] = useState<string | null>(null);
   const [pendingCreate, setPendingCreate] = useState<PendingCreate | null>(
     null,
   );
@@ -101,7 +469,38 @@ export function useFileTree(rootPath: string | null, options?: Options) {
 
   const expandedRef = useRef(expanded);
   const nodesRef = useRef(nodes);
-  const watchedRef = useRef<Set<string>>(new Set());
+  const watchAuthorityRef = useRef<ExplorerWatchAuthority | null>(null);
+  if (!watchAuthorityRef.current) {
+    watchAuthorityRef.current = new ExplorerWatchAuthority();
+  }
+  const watchAuthority = watchAuthorityRef.current;
+  const fsListenerAuthorityRef = useRef<ExplorerFsListenerAuthority | null>(
+    null,
+  );
+  if (!fsListenerAuthorityRef.current) {
+    fsListenerAuthorityRef.current = new ExplorerFsListenerAuthority();
+  }
+  const fsListenerAuthority = fsListenerAuthorityRef.current;
+  const fsListenerHandleRef = useRef<ExplorerFsListenerHandle | null>(null);
+  const readAuthorityRef = useRef<ExplorerReadAuthority<string> | null>(null);
+  if (!readAuthorityRef.current) {
+    readAuthorityRef.current = new ExplorerReadAuthority();
+  }
+  const readAuthority = readAuthorityRef.current;
+  const readRequirementsRef = useRef<ExplorerReadRequirementAuthority<string>>(
+    new ExplorerReadRequirementAuthority(),
+  );
+  const readRequirements = readRequirementsRef.current;
+  const watchMountedRef = useRef(false);
+  const watchFailureRef = useRef<{
+    root: string | null;
+    epoch: number;
+    message: string;
+  } | null>(null);
+  const watchFailureReporterRef = useRef<
+    (failure: unknown, root: string | null, epoch: number) => void
+  >(() => undefined);
+  const skipExpansionWatchRef = useRef(false);
   const rootPathRef = useRef(rootPath);
   const rootEpochRef = useRef(0);
   const requestGenerationsRef = useRef<Map<string, number>>(new Map());
@@ -124,25 +523,61 @@ export function useFileTree(rootPath: string | null, options?: Options) {
   // would leave a window where stale work could still update the new tree.
   useLayoutEffect(() => {
     rootPathRef.current = rootPath;
+    workspaceRef.current = cloneWorkspace(workspace);
     rootEpochRef.current += 1;
     requestGenerationsRef.current.clear();
     inFlightGenerationsRef.current.clear();
+    readAuthority.clear();
+    readRequirements.clear();
+    watchFailureRef.current = null;
     nodesRef.current = {};
-  }, [rootPath]);
+    setError(null);
+  }, [rootPath, workspace, readAuthority, readRequirements]);
 
-  const fetchChildren = useCallback(async (path: string) => {
+  const withReadRequirements = useCallback(
+    (paths: ReadonlySet<string>, scope: number): Set<string> => {
+      const watched = new Set(paths);
+      for (const path of readRequirements.paths(scope)) watched.add(path);
+      return watched;
+    },
+    [readRequirements],
+  );
+
+  const readChildrenAttempt = useCallback(async (path: string) => {
     const requestRoot = rootPathRef.current;
     const requestEpoch = rootEpochRef.current;
+    const requestWorkspace = cloneWorkspace(workspaceRef.current);
     const requestGeneration =
       (requestGenerationsRef.current.get(path) ?? 0) + 1;
     requestGenerationsRef.current.set(path, requestGeneration);
     inFlightGenerationsRef.current.set(path, requestGeneration);
-    const isCurrentRequest = () =>
-      rootPathRef.current === requestRoot &&
-      rootEpochRef.current === requestEpoch &&
-      requestGenerationsRef.current.get(path) === requestGeneration;
+    const requestAuthority = {
+      root: requestRoot,
+      epoch: requestEpoch,
+      generation: requestGeneration,
+    };
+    const isCurrentRequest = () => {
+      const failure = watchFailureRef.current;
+      return (
+        (!failure ||
+          failure.root !== requestRoot ||
+          failure.epoch !== requestEpoch) &&
+        isExplorerRequestCurrent(
+          requestAuthority,
+          rootPathRef.current,
+          rootEpochRef.current,
+          requestGenerationsRef.current.get(path),
+        )
+      );
+    };
 
     if (nodesRef.current[path]?.status !== "loaded") {
+      if (isCurrentRequest()) {
+        nodesRef.current = {
+          ...nodesRef.current,
+          [path]: { status: "loading" },
+        };
+      }
       setNodes((s) =>
         isCurrentRequest() ? { ...s, [path]: { status: "loading" } } : s,
       );
@@ -152,7 +587,7 @@ export function useFileTree(rootPath: string | null, options?: Options) {
         path,
         showHidden: showHiddenRef.current,
         gitDecorations: gitDecorationsRef.current,
-        workspace: currentWorkspaceEnv(),
+        workspace: requestWorkspace,
       });
       if (!isCurrentRequest()) return;
 
@@ -175,20 +610,24 @@ export function useFileTree(rootPath: string | null, options?: Options) {
         const candidates = new Set<string>([
           ...Object.keys(nodesRef.current),
           ...expandedRef.current,
-          ...watchedRef.current,
         ]);
         for (const k of candidates) {
           if (removedRoots.some((r) => isUnder(k, r))) dead.add(k);
         }
       }
 
-      setNodes((s) => {
-        if (!isCurrentRequest()) return s;
+      const withListing = (current: TreeState): TreeState => {
         const next: TreeState = {};
-        for (const [k, v] of Object.entries(s)) if (!dead.has(k)) next[k] = v;
+        for (const [key, value] of Object.entries(current)) {
+          if (!dead.has(key)) next[key] = value;
+        }
         next[path] = { status: "loaded", entries };
         return next;
-      });
+      };
+      nodesRef.current = withListing(nodesRef.current);
+      setNodes((current) =>
+        isCurrentRequest() ? withListing(current) : current,
+      );
 
       if (dead.size > 0) {
         setExpanded((c) => {
@@ -201,11 +640,19 @@ export function useFileTree(rootPath: string | null, options?: Options) {
       }
     } catch (e) {
       if (!isCurrentRequest()) return;
+      const failureState: ChildrenState = {
+        status: "error",
+        message: String(e),
+      };
+      nodesRef.current = {
+        ...nodesRef.current,
+        [path]: failureState,
+      };
       setNodes((s) =>
         isCurrentRequest()
           ? {
               ...s,
-              [path]: { status: "error", message: String(e) },
+              [path]: failureState,
             }
           : s,
       );
@@ -218,6 +665,95 @@ export function useFileTree(rootPath: string | null, options?: Options) {
       }
     }
   }, []);
+
+  const fetchChildren = useCallback(
+    (path: string): Promise<void> => {
+      const requestRoot = rootPathRef.current;
+      const requestEpoch = rootEpochRef.current;
+      if (
+        !requestRoot ||
+        !isUnder(path, requestRoot) ||
+        watchFailureRef.current
+      ) {
+        return Promise.resolve();
+      }
+
+      const active = inFlightGenerationsRef.current.has(path)
+        ? readAuthority.markDirty(path, requestEpoch)
+        : null;
+      if (active) {
+        const generation = (requestGenerationsRef.current.get(path) ?? 0) + 1;
+        requestGenerationsRef.current.set(path, generation);
+        return active;
+      }
+
+      const listenerHandle = fsListenerHandleRef.current;
+      const workspaceSnapshot = cloneWorkspace(workspaceRef.current);
+      const scopeIsCurrent = () =>
+        listenerHandle?.isCurrent() === true &&
+        rootPathRef.current === requestRoot &&
+        rootEpochRef.current === requestEpoch &&
+        !watchFailureRef.current;
+      if (!listenerHandle) {
+        watchFailureReporterRef.current(
+          new Error("filesystem event listener was not initialized"),
+          requestRoot,
+          requestEpoch,
+        );
+        return Promise.resolve();
+      }
+
+      readRequirements.add(path, requestEpoch);
+      return readAuthority
+        .request(path, requestEpoch, () =>
+          runExplorerReadBarrier({
+            listener: listenerHandle,
+            isCurrent: scopeIsCurrent,
+            reconcile: async () => {
+              await watchAuthority.update(
+                requestRoot,
+                withReadRequirements(expandedRef.current, requestEpoch),
+                workspaceSnapshot,
+              );
+            },
+            read: () => readChildrenAttempt(path),
+          }),
+        )
+        .catch((failure) => {
+          if (listenerHandle.isCurrent()) {
+            watchFailureReporterRef.current(failure, requestRoot, requestEpoch);
+          }
+        })
+        .finally(async () => {
+          if (!readRequirements.delete(path, requestEpoch)) return;
+          if (!scopeIsCurrent()) return;
+          try {
+            await listenerHandle.ready;
+            if (!scopeIsCurrent()) return;
+            await watchAuthority.update(
+              requestRoot,
+              withReadRequirements(expandedRef.current, requestEpoch),
+              workspaceSnapshot,
+            );
+          } catch (failure) {
+            if (listenerHandle.isCurrent()) {
+              watchFailureReporterRef.current(
+                failure,
+                requestRoot,
+                requestEpoch,
+              );
+            }
+          }
+        });
+    },
+    [
+      readAuthority,
+      readChildrenAttempt,
+      readRequirements,
+      watchAuthority,
+      withReadRequirements,
+    ],
+  );
 
   /** Re-list directories that are loaded or have a read in flight. Including
    * the explicit in-flight map handles a preference change before React commits
@@ -233,94 +769,239 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     for (const path of paths) void fetchChildren(path);
   }, [fetchChildren]);
 
-  // Root change → restore the cached expansion for this root and persist the
-  // outgoing root's expansion on the way out.
+  const handleFsChanged = useCallback(
+    (paths: string[]) => {
+      const directories = explorerChangedDirectories(paths, (path) => {
+        return (
+          nodesRef.current[path]?.status === "loaded" ||
+          inFlightGenerationsRef.current.has(path)
+        );
+      });
+      for (const path of directories) void fetchChildren(path);
+    },
+    [fetchChildren],
+  );
+
+  const reportWatchFailure = useCallback(
+    (failure: unknown, requestRoot: string | null, requestEpoch: number) => {
+      if (
+        !watchMountedRef.current ||
+        rootPathRef.current !== requestRoot ||
+        rootEpochRef.current !== requestEpoch
+      ) {
+        return;
+      }
+      const message =
+        failure instanceof Error
+          ? failure.message
+          : `filesystem watch failed: ${String(failure)}`;
+      watchFailureRef.current = {
+        root: requestRoot,
+        epoch: requestEpoch,
+        message,
+      };
+      for (const [path, generation] of requestGenerationsRef.current) {
+        requestGenerationsRef.current.set(path, generation + 1);
+      }
+      inFlightGenerationsRef.current.clear();
+      readAuthority.clear();
+      readRequirements.clear();
+      setError(message);
+      if (requestRoot) {
+        setNodes((current) => ({
+          ...current,
+          [requestRoot]: { status: "error", message },
+        }));
+      }
+    },
+    [readAuthority, readRequirements],
+  );
+  watchFailureReporterRef.current = reportWatchFailure;
+
   useEffect(() => {
+    watchMountedRef.current = true;
+    const listenerHandle = fsListenerAuthority.open(handleFsChanged);
+    fsListenerHandleRef.current = listenerHandle;
+    return () => {
+      watchMountedRef.current = false;
+      rootEpochRef.current += 1;
+      requestGenerationsRef.current.clear();
+      inFlightGenerationsRef.current.clear();
+      readAuthority.clear();
+      readRequirements.clear();
+      if (fsListenerHandleRef.current === listenerHandle) {
+        fsListenerHandleRef.current = null;
+      }
+      fsListenerAuthority.close();
+      void watchAuthority.close().catch((failure) => {
+        console.error("filesystem watch cleanup failed:", failure);
+      });
+    };
+  }, [
+    fsListenerAuthority,
+    handleFsChanged,
+    readAuthority,
+    readRequirements,
+    watchAuthority,
+  ]);
+
+  // Root/workspace changes rotate the immutable owner. Reads begin only after
+  // the root and restored expansions have acknowledged their watch leases.
+  useEffect(() => {
+    const requestEpoch = rootEpochRef.current;
+    const workspaceSnapshot = cloneWorkspace(workspace);
+    const listenerHandle = fsListenerHandleRef.current;
+    const scopeIsCurrent = () =>
+      listenerHandle?.isCurrent() === true &&
+      rootPathRef.current === rootPath &&
+      rootEpochRef.current === requestEpoch;
+    skipExpansionWatchRef.current = true;
     if (!rootPath) {
       setNodes({});
-      setExpanded(new Set());
+      const emptyExpanded = new Set<string>();
+      expandedRef.current = emptyExpanded;
+      setExpanded(emptyExpanded);
       setPendingCreate(null);
       setRenaming(null);
+      if (!listenerHandle) {
+        reportWatchFailure(
+          new Error("filesystem event listener was not initialized"),
+          rootPath,
+          requestEpoch,
+        );
+        return;
+      }
+      void listenerHandle.ready
+        .then(() =>
+          scopeIsCurrent()
+            ? watchAuthority.update(null, new Set<string>(), workspaceSnapshot)
+            : undefined,
+        )
+        .catch((failure) => {
+          if (listenerHandle.isCurrent()) {
+            reportWatchFailure(failure, rootPath, requestEpoch);
+          }
+        });
       return;
     }
     setPendingCreate(null);
     setRenaming(null);
 
     const restored = recallExpansion(rootPath);
-    setExpanded(new Set(restored));
+    const restoredSet = new Set(restored);
+    expandedRef.current = restoredSet;
+    setExpanded(restoredSet);
     setNodes({});
 
-    void fetchChildren(rootPath);
-    for (const d of restored) void fetchChildren(d);
+    if (!listenerHandle) {
+      reportWatchFailure(
+        new Error("filesystem event listener was not initialized"),
+        rootPath,
+        requestEpoch,
+      );
+      return;
+    }
+
+    void listenerHandle.ready
+      .then(() =>
+        scopeIsCurrent()
+          ? watchAuthority
+              .update(
+                rootPath,
+                withReadRequirements(restoredSet, requestEpoch),
+                workspaceSnapshot,
+              )
+              .then(() => true)
+          : false,
+      )
+      .then(() => {
+        if (!scopeIsCurrent() || watchFailureRef.current) {
+          return;
+        }
+        void fetchChildren(rootPath);
+        for (const path of restored) void fetchChildren(path);
+      })
+      .catch((failure) => {
+        if (listenerHandle.isCurrent()) {
+          reportWatchFailure(failure, rootPath, requestEpoch);
+        }
+      });
 
     return () => {
       rememberExpansion(rootPath, expandedRef.current);
     };
-  }, [rootPath, fetchChildren]);
+  }, [
+    rootPath,
+    workspace,
+    fetchChildren,
+    reportWatchFailure,
+    watchAuthority,
+    withReadRequirements,
+  ]);
 
-  // The committed root and expansion set are the only watch authority. Keeping
-  // reconciliation in a post-commit effect prevents a deferred state updater,
-  // stale fetch generation, or abandoned render from changing external watch
-  // ownership independently of the tree the user can actually see.
+  // Expansion reads follow their lease acknowledgement. The first effect for a
+  // new scope is skipped because the root lifecycle already reconciled the
+  // restored expansion snapshot.
   useEffect(() => {
-    const desired = new Set<string>();
-    if (rootPath) {
-      desired.add(rootPath);
-      for (const path of expanded) {
-        if (isUnder(path, rootPath)) desired.add(path);
-      }
+    if (skipExpansionWatchRef.current) {
+      skipExpansionWatchRef.current = false;
+      return;
     }
-
-    const toRemove: string[] = [];
-    for (const path of watchedRef.current) {
-      if (!desired.has(path)) {
-        watchedRef.current.delete(path);
-        toRemove.push(path);
-      }
+    if (!rootPath) return;
+    const requestEpoch = rootEpochRef.current;
+    const listenerHandle = fsListenerHandleRef.current;
+    if (!listenerHandle) {
+      reportWatchFailure(
+        new Error("filesystem event listener was not initialized"),
+        rootPath,
+        requestEpoch,
+      );
+      return;
     }
-
-    const toAdd: string[] = [];
-    for (const path of desired) {
-      if (!watchedRef.current.has(path)) {
-        watchedRef.current.add(path);
-        toAdd.push(path);
-      }
-    }
-
-    watchRemove(toRemove);
-    watchAdd(toAdd);
-  }, [rootPath, expanded]);
-
-  useEffect(
-    () => () => {
-      const watched = [...watchedRef.current];
-      watchedRef.current.clear();
-      watchRemove(watched);
-    },
-    [],
-  );
-
-  useEffect(() => {
-    let alive = true;
-    let unlisten: (() => void) | undefined;
-    void listenFsChanged((paths) => {
-      const current = nodesRef.current;
-      const dirs = new Set<string>();
-      for (const p of paths) {
-        const parent = dirname(p);
-        if (current[parent]?.status === "loaded") dirs.add(parent);
-        if (current[p]?.status === "loaded") dirs.add(p);
-      }
-      for (const d of dirs) void fetchChildren(d);
-    }).then((un) => {
-      if (alive) unlisten = un;
-      else un();
-    });
-    return () => {
-      alive = false;
-      unlisten?.();
-    };
-  }, [fetchChildren]);
+    const scopeIsCurrent = () =>
+      listenerHandle.isCurrent() &&
+      rootPathRef.current === rootPath &&
+      rootEpochRef.current === requestEpoch;
+    void listenerHandle.ready
+      .then(() =>
+        scopeIsCurrent()
+          ? watchAuthority
+              .update(
+                rootPath,
+                withReadRequirements(expanded, requestEpoch),
+                cloneWorkspace(workspace),
+              )
+              .then(() => true)
+          : false,
+      )
+      .then(() => {
+        if (!scopeIsCurrent() || watchFailureRef.current) {
+          return;
+        }
+        for (const path of expanded) {
+          if (
+            isUnder(path, rootPath) &&
+            !nodesRef.current[path] &&
+            !inFlightGenerationsRef.current.has(path)
+          ) {
+            void fetchChildren(path);
+          }
+        }
+      })
+      .catch((failure) => {
+        if (listenerHandle.isCurrent()) {
+          reportWatchFailure(failure, rootPath, requestEpoch);
+        }
+      });
+  }, [
+    rootPath,
+    expanded,
+    workspace,
+    fetchChildren,
+    reportWatchFailure,
+    watchAuthority,
+    withReadRequirements,
+  ]);
 
   useEffect(() => {
     const previous = previousPreferencesRef.current;
@@ -340,38 +1021,30 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     if (rootPath && changed && !rootChanged) refetchVisible();
   }, [showHidden, gitDecorations, rootPath, refetchVisible]);
 
-  const toggle = useCallback(
-    (path: string) => {
-      if (expandedRef.current.has(path)) {
-        setExpanded((curr) => {
-          const next = new Set(curr);
-          next.delete(path);
-          return next;
-        });
-      } else {
-        setExpanded((curr) => {
-          const next = new Set(curr);
-          next.add(path);
-          return next;
-        });
-        void fetchChildren(path);
-      }
-    },
-    [fetchChildren],
-  );
-
-  const expand = useCallback(
-    (path: string) => {
-      if (expandedRef.current.has(path)) return;
+  const toggle = useCallback((path: string) => {
+    if (expandedRef.current.has(path)) {
+      setExpanded((curr) => {
+        const next = new Set(curr);
+        next.delete(path);
+        return next;
+      });
+    } else {
       setExpanded((curr) => {
         const next = new Set(curr);
         next.add(path);
         return next;
       });
-      void fetchChildren(path);
-    },
-    [fetchChildren],
-  );
+    }
+  }, []);
+
+  const expand = useCallback((path: string) => {
+    if (expandedRef.current.has(path)) return;
+    setExpanded((curr) => {
+      const next = new Set(curr);
+      next.add(path);
+      return next;
+    });
+  }, []);
 
   const refresh = useCallback(
     (path: string) => {
@@ -388,14 +1061,19 @@ export function useFileTree(rootPath: string | null, options?: Options) {
       setPendingCreate({ parentPath, kind });
       // Ensure the parent is expanded so the input row is visible.
       if (rootPath && parentPath !== rootPath) {
+        const alreadyExpanded = expandedRef.current.has(parentPath);
         setExpanded((curr) => {
           if (curr.has(parentPath)) return curr;
           const next = new Set(curr);
           next.add(parentPath);
           return next;
         });
+        if (alreadyExpanded && !nodesRef.current[parentPath]) {
+          void fetchChildren(parentPath);
+        }
+      } else if (!nodesRef.current[parentPath]) {
+        void fetchChildren(parentPath);
       }
-      if (!nodesRef.current[parentPath]) void fetchChildren(parentPath);
     },
     [rootPath, fetchChildren],
   );
@@ -407,6 +1085,7 @@ export function useFileTree(rootPath: string | null, options?: Options) {
       if (!pendingCreate) return;
       const mutationRoot = rootPathRef.current;
       const mutationEpoch = rootEpochRef.current;
+      const mutationWorkspace = cloneWorkspace(workspaceRef.current);
       const isCurrentMutation = () =>
         rootPathRef.current === mutationRoot &&
         rootEpochRef.current === mutationEpoch;
@@ -419,7 +1098,7 @@ export function useFileTree(rootPath: string | null, options?: Options) {
       const cmd =
         pendingCreate.kind === "dir" ? "fs_create_dir" : "fs_create_file";
       try {
-        await invoke(cmd, { path, workspace: currentWorkspaceEnv() });
+        await invoke(cmd, { path, workspace: mutationWorkspace });
         if (!isCurrentMutation()) return;
         await fetchChildren(pendingCreate.parentPath);
       } catch (e) {
@@ -443,6 +1122,7 @@ export function useFileTree(rootPath: string | null, options?: Options) {
       if (!renaming) return;
       const mutationRoot = rootPathRef.current;
       const mutationEpoch = rootEpochRef.current;
+      const mutationWorkspace = cloneWorkspace(workspaceRef.current);
       const isCurrentMutation = () =>
         rootPathRef.current === mutationRoot &&
         rootEpochRef.current === mutationEpoch;
@@ -458,7 +1138,7 @@ export function useFileTree(rootPath: string | null, options?: Options) {
         await invoke("fs_rename", {
           from: renaming,
           to,
-          workspace: currentWorkspaceEnv(),
+          workspace: mutationWorkspace,
         });
         if (!isCurrentMutation()) return;
         options?.onPathRenamed?.(renaming, to);
@@ -476,11 +1156,12 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     async (path: string) => {
       const mutationRoot = rootPathRef.current;
       const mutationEpoch = rootEpochRef.current;
+      const mutationWorkspace = cloneWorkspace(workspaceRef.current);
       const isCurrentMutation = () =>
         rootPathRef.current === mutationRoot &&
         rootEpochRef.current === mutationEpoch;
       try {
-        await invoke("fs_delete", { path, workspace: currentWorkspaceEnv() });
+        await invoke("fs_delete", { path, workspace: mutationWorkspace });
         if (!isCurrentMutation()) return;
         options?.onPathDeleted?.(path);
         await fetchChildren(dirname(path));
@@ -495,6 +1176,7 @@ export function useFileTree(rootPath: string | null, options?: Options) {
     async (from: string, toDir: string) => {
       const mutationRoot = rootPathRef.current;
       const mutationEpoch = rootEpochRef.current;
+      const mutationWorkspace = cloneWorkspace(workspaceRef.current);
       const isCurrentMutation = () =>
         rootPathRef.current === mutationRoot &&
         rootEpochRef.current === mutationEpoch;
@@ -513,7 +1195,7 @@ export function useFileTree(rootPath: string | null, options?: Options) {
         await invoke("fs_rename", {
           from,
           to,
-          workspace: currentWorkspaceEnv(),
+          workspace: mutationWorkspace,
         });
         if (!isCurrentMutation()) return;
         options?.onPathRenamed?.(from, to);
@@ -528,6 +1210,7 @@ export function useFileTree(rootPath: string | null, options?: Options) {
   return {
     nodes,
     expanded,
+    error,
     pendingCreate,
     renaming,
     toggle,
