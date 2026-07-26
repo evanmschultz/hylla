@@ -1,16 +1,16 @@
 import {
-  native,
-  type GitChangedFile,
-  type GitDiscardEntry,
-  type GitRepoInfo,
-  type GitStatusSnapshot,
-} from "@/modules/ai/lib/native";
-import { useChatStore } from "@/modules/ai/store/chatStore";
-import {
   modelSupportsTemperature,
   providerNeedsKey,
   resolveModel,
 } from "@/modules/ai/config";
+import {
+  type GitChangedFile,
+  type GitDiscardEntry,
+  type GitRepoInfo,
+  type GitStatusSnapshot,
+  native,
+} from "@/modules/ai/lib/native";
+import { useChatStore } from "@/modules/ai/store/chatStore";
 import {
   invalidateDiff,
   invalidateRepoDiffs,

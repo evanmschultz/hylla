@@ -1,6 +1,5 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-
 import { GraphRail } from "./GraphRail";
 import type { GraphRow } from "./lib/graph";
 

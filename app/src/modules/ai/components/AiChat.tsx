@@ -20,8 +20,8 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
+import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-import { HugeiconsIcon } from "@hugeicons/react";
 import {
   ArrowRight01Icon,
   CodeIcon,
@@ -29,10 +29,7 @@ import {
   HashtagIcon,
   TerminalIcon,
 } from "@hugeicons/core-free-icons";
-import { SLASH_COMMANDS, TERAX_CMD_RE } from "../lib/slashCommands";
-import { Spinner } from "@/components/ui/spinner";
-import { useChatStore } from "../store/chatStore";
-import { sendMessage } from "../store/chatRuntime";
+import { HugeiconsIcon } from "@hugeicons/react";
 import type {
   ChatStatus,
   DynamicToolUIPart,
@@ -41,8 +38,11 @@ import type {
   UIMessagePart,
 } from "ai";
 import { memo, useCallback, useMemo } from "react";
+import { SLASH_COMMANDS, TERAX_CMD_RE } from "../lib/slashCommands";
+import { sendMessage } from "../store/chatRuntime";
+import { useChatStore } from "../store/chatStore";
 import { AiToolApproval } from "./AiToolApproval";
-import { stripUserContextBlocks, type ContextChip } from "./contextChipModel";
+import { type ContextChip, stripUserContextBlocks } from "./contextChipModel";
 
 function CommandSnippet({ name }: { name: string }) {
   const meta = SLASH_COMMANDS[name];

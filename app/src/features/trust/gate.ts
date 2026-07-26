@@ -10,7 +10,6 @@
  */
 
 import type { HyllaClient, TrustKind } from "@/lib/hylla";
-
 import { type TrustPendingAction, useTrustStore } from "./store";
 
 /** Mint an HMR-resistant identity for one enqueue attempt. */

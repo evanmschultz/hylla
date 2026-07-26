@@ -21,12 +21,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
 import type {
   HarnessAuthMode,
   HarnessOutputMode,
   HarnessProfile,
 } from "@/lib/hylla";
+import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { SectionHeader } from "../components/SectionHeader";
 

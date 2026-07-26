@@ -12,9 +12,8 @@
  * same path.
  */
 
-import { create } from "zustand";
-
 import type { TrustKind } from "@/lib/hylla";
+import { create } from "zustand";
 
 /**
  * One trust decision the user must make before its guarded action may run.

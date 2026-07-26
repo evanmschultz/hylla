@@ -1,8 +1,8 @@
 import type {
+  TerminalPalette,
   Theme,
   ThemeColors,
   ThemeVariant,
-  TerminalPalette,
 } from "./types";
 
 export type ValidationResult =

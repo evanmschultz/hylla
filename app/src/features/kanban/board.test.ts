@@ -1,13 +1,13 @@
-import { describe, expect, it } from "vitest";
-import { WORKFLOW_EVENT_NAMES } from "@/lib/hylla/types";
 import type { WorkflowEvent, WorkflowEventName } from "@/lib/hylla/types";
+import { WORKFLOW_EVENT_NAMES } from "@/lib/hylla/types";
+import { describe, expect, it } from "vitest";
 import {
   boardColumn,
+  type Column,
   deriveRuns,
   foldBoard,
   KANBAN_COLUMNS,
   KanbanTaxonomyError,
-  type Column,
 } from "./board";
 
 /** Builds a step-targeted event (id order == insertion == emission order). */

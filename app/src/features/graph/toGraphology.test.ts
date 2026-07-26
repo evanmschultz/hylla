@@ -1,10 +1,8 @@
-import { describe, expect, it } from "vitest";
-
 import type { GraphNode, GraphView, GraphViewEdge } from "@/lib/hylla";
-
+import { describe, expect, it } from "vitest";
 import {
-  buildGraphChunked,
   BUILD_CHUNK_SIZE,
+  buildGraphChunked,
   toGraphology,
 } from "./toGraphology";
 

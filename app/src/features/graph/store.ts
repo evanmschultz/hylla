@@ -6,9 +6,8 @@
  * `getState()` writes are idempotent), the effects/polling live in the hook.
  */
 
-import { create } from "zustand";
-
 import type { GraphHead, GraphView, NodeId, Scope } from "@/lib/hylla";
+import { create } from "zustand";
 
 /**
  * Lifecycle of the graph data. `empty` is DISTINCT from `ready`: an empty

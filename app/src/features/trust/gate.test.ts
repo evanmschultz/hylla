@@ -1,7 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
 import type { HyllaClient, TrustDecision } from "@/lib/hylla";
-
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { denyAction, grantFolder, grantOnce, guardTrust } from "./gate";
 import { useTrustStore } from "./store";
 

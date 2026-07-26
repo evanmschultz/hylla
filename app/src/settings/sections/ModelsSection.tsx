@@ -16,9 +16,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { AlgoModelsPanel } from "@/settings/sections/AlgoModelsPanel";
 import { cn } from "@/lib/utils";
-import { getBindingTokens, SHORTCUTS } from "@/modules/shortcuts/shortcuts";
 import {
   type CustomEndpoint,
   compatModelIdForEndpoint,
@@ -74,6 +72,8 @@ import {
   setSttProvider,
   setWhispercppBaseURL,
 } from "@/modules/settings/store";
+import { getBindingTokens, SHORTCUTS } from "@/modules/shortcuts/shortcuts";
+import { AlgoModelsPanel } from "@/settings/sections/AlgoModelsPanel";
 import {
   Add01Icon,
   ArrowDown01Icon,

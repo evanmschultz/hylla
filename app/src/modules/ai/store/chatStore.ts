@@ -5,29 +5,29 @@ import {
   endpointIdFromCompatModel,
   getModel,
   isCompatModelId,
-  providerNeedsKey,
   type ModelId,
   type ProviderId,
+  providerNeedsKey,
 } from "../config";
-import { useTodosStore } from "./todoStore";
 import type { AgentUsage } from "../lib/agent";
 import {
+  type CustomEndpointKeys,
   EMPTY_PROVIDER_KEYS,
   type ProviderKeys,
-  type CustomEndpointKeys,
 } from "../lib/keyring";
+import { pushRecentModel } from "../lib/modelPrefs";
 import {
   deleteSessionData,
   deriveTitle,
   loadAll,
   loadMessages,
   newSessionId,
+  type SessionMeta,
   saveActiveId,
   saveMessages,
   saveSessionsList,
-  type SessionMeta,
 } from "../lib/sessions";
-import { pushRecentModel } from "../lib/modelPrefs";
+import { useTodosStore } from "./todoStore";
 
 export type Live = {
   getCwd: () => string | null;

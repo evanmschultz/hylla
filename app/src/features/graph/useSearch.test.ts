@@ -1,5 +1,3 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
 import type {
   HyllaClient,
   Page,
@@ -7,7 +5,7 @@ import type {
   SearchHit,
   SearchQuery,
 } from "@/lib/hylla";
-
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IDLE_SEARCH_STATE, SearchRunner, type SearchState } from "./useSearch";
 
 /**

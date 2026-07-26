@@ -1,10 +1,10 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  httpRequest,
   HTTP_BODY_TIMEOUT_MS,
   HTTP_TIMEOUT_MS,
   HyllaClientError,
+  httpRequest,
   tauriInvoke,
 } from "./transport";
 

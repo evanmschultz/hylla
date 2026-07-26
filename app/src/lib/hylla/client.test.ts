@@ -1,12 +1,12 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHyllaClient } from "./client";
 import { HyllaClientError } from "./transport";
 import {
-  WORKFLOW_EVENT_NAMES,
   type GraphViewQuery,
   type ModelSettingWire,
   type Scope,
+  WORKFLOW_EVENT_NAMES,
 } from "./types";
 
 // Mock the Tauri IPC bridge so the forced-`tauri` transport arm is exercisable

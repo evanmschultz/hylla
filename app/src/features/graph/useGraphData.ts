@@ -27,8 +27,6 @@
  * is discarded — dev-only double-fetch, never a duplicate steady-state chain.)
  */
 
-import { useEffect } from "react";
-
 import {
   type ArtifactRef,
   createHyllaClient,
@@ -36,7 +34,7 @@ import {
   type HyllaClient,
   type Scope,
 } from "@/lib/hylla";
-
+import { useEffect } from "react";
 import { useGraphStore } from "./store";
 
 /** Poll cadence for the cheap growth marker (F1). ~2s per the acceptance. */

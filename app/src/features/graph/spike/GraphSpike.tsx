@@ -1,11 +1,11 @@
 import "@react-sigma/core/lib/style.css";
 
 import { SigmaContainer, useLoadGraph, useSigma } from "@react-sigma/core";
-import type { Settings } from "sigma/settings";
-import { EdgeArrowProgram } from "sigma/rendering";
 import { useEffect, useMemo } from "react";
-import { COMMUNITY_COLORS, generateSpikeGraph } from "./generateGraph";
+import { EdgeArrowProgram } from "sigma/rendering";
+import type { Settings } from "sigma/settings";
 import { runFpsProbe } from "./fpsProbe";
+import { COMMUNITY_COLORS, generateSpikeGraph } from "./generateGraph";
 import { useFa2Layout } from "./useFa2Layout";
 
 /** FA2 settle wall-clock budget (ms) before the FPS probe fires. */

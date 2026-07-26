@@ -3,8 +3,8 @@ import { create } from "zustand";
 import {
   loadSnippets,
   newSnippetId,
-  saveSnippets,
   type Snippet,
+  saveSnippets,
 } from "../lib/snippets";
 
 const CHANGED_EVENT = "terax://ai-snippets-changed";

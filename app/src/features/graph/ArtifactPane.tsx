@@ -23,16 +23,14 @@
  * timeouts under full test-suite concurrency).
  */
 
-import * as React from "react";
-
-import { Progress } from "@/components/ui/progress";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
 import { Spinner } from "@/components/ui/spinner";
 import type { ArtifactRef } from "@/lib/hylla";
-
-import { useArtifacts } from "./useArtifacts";
+import * as React from "react";
 import { useGraphStore } from "./store";
+import { useArtifacts } from "./useArtifacts";
 
 /** True iff `ref` is the currently active graph scope's artifact. */
 function isActiveArtifact(

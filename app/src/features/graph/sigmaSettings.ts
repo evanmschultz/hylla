@@ -15,7 +15,6 @@
 import { EdgeArrowProgram, NodeCircleProgram } from "sigma/rendering";
 import type { Settings } from "sigma/settings";
 import type { EdgeDisplayData, NodeDisplayData } from "sigma/types";
-
 import type { GraphEdgeAttributes, GraphNodeAttributes } from "./toGraphology";
 
 /** Full-viewport dark canvas — fills the graph window at every breakpoint

@@ -1,16 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  type CustomEndpoint,
   compatModelIdForEndpoint,
   endpointIdFromCompatModel,
   getModelContextLimit,
   isCompatModelId,
+  MODEL_PRICING,
   migrateLegacyCompatEndpoint,
   modelKeepsReasoning,
   modelSupportsTemperature,
   modelUsesReasoningTokens,
-  MODEL_PRICING,
   resolveModel,
-  type CustomEndpoint,
 } from "./config";
 
 const endpoint: CustomEndpoint = {

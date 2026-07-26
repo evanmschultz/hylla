@@ -16,9 +16,8 @@
  * `core`/`enrichment`.
  */
 
-import Graph from "graphology";
-
 import type { EdgeFamily, GraphView } from "@/lib/hylla";
+import Graph from "graphology";
 
 /**
  * Per-node render attributes. A `type` (not `interface`) so it satisfies

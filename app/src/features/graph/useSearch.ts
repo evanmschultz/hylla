@@ -13,15 +13,14 @@
  * returned it.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
-
 import {
-  createHyllaClient,
   type Cursor,
+  createHyllaClient,
   type HyllaClient,
   type Scope,
   type SearchHit,
 } from "@/lib/hylla";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 /** Debounce window (ms) between the last keystroke/facet change and the fetch —
  * long enough to coalesce a burst of typing into ONE request, short enough to

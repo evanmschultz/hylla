@@ -16,8 +16,8 @@
  * surfaces as one failing FE test, never a silent unhandled event.
  */
 
-import { WORKFLOW_EVENT_NAMES } from "@/lib/hylla/types";
 import type { WorkflowEvent, WorkflowEventName } from "@/lib/hylla/types";
+import { WORKFLOW_EVENT_NAMES } from "@/lib/hylla/types";
 
 /**
  * The eight kanban columns (DL-10 OQ6) — byte-exact snake_case wire tokens in

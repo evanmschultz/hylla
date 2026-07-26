@@ -25,8 +25,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
 import type { AlgoModelSetting, ModelSettingWire } from "@/lib/hylla";
+import { createHyllaClient, HyllaClientError } from "@/lib/hylla";
 import { useEffect, useMemo, useState } from "react";
 
 /** Closed effort domain (mirrors `ReasoningEffort::from_normalized`); `""` = unset. */

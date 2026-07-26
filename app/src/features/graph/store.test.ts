@@ -1,6 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
-
 import type { GraphNode, GraphView } from "@/lib/hylla";
+import { beforeEach, describe, expect, it } from "vitest";
 import { useGraphStore } from "./store";
 
 /**

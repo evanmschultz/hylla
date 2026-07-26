@@ -26,8 +26,6 @@
  * externally-driven scope changes is a follow-up unit.
  */
 
-import { useEffect, useRef, useState } from "react";
-
 import {
   type ArtifactRef,
   createHyllaClient,
@@ -36,7 +34,7 @@ import {
   type HyllaClient,
   type Scope,
 } from "@/lib/hylla";
-
+import { useEffect, useRef, useState } from "react";
 import { useGraphStore } from "./store";
 
 /** One artifact-picker row: identity + best-effort stats/coverage. */
