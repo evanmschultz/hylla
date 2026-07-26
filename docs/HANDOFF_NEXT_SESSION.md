@@ -1,13 +1,76 @@
-# HANDOFF — next session (2026-07-25 · second post-CS1 checkpoint pushed/CI-green · resume = §0-NOW)
+# HANDOFF — next session (2026-07-26 · local checkpoint candidate; publication pending · resume = §0-NOW)
 
-## 0-NOW. RESUME 2026-07-25 (permanently supersedes the archived remainder)
+## 0-NOW. RESUME 2026-07-26 (permanently supersedes the archived remainder)
 
-**CURRENT STATE**: the second post-CS1 checkpoint and its audited publication are pushed and
-CI-green through full SHA `d84660b8d8d9f62a0a64f7a5812d0209a4a2f432`; the exact bounded
-commits and honest residuals are recorded in the dedicated checkpoint block below and DL-119.
-Its repeated quiet full gate is GREEN, and exact-SHA GitHub Actions run 30172616201 is GREEN
-(lint 2m44s, nextest 10m09s). `HEAD == origin/main` and the worktree was clean at publication
-verification. No later feature lane has started.
+**CURRENT PUBLICATION STATE**: the last pushed and exact-SHA-verified checkpoint remains full
+SHA `d84660b8d8d9f62a0a64f7a5812d0209a4a2f432`; GitHub Actions run 30172616201 is GREEN
+(lint 2m44s, nextest 10m09s). The worktree has since advanced by 38 local commits through
+candidate HEAD `a42a5a83f5a428fabce1b8df6d999fd20226c925`. That candidate is **not yet
+quiet-gate-green, pushed, or CI-verified**. Do not transfer the earlier SHA/run's publication
+status to any later commit.
+
+**LOCAL CHECKPOINT CANDIDATE THROUGH `a42a5a83` (BYTE-AUDITED; NOT PUBLISHED)**:
+
+- FEQ1 is **not implemented in committed candidate `a42a5a83`**. `ec0940ce` expands
+  `format:check` to the app root and the bounded semantic/lint follow-ups through
+  `dd5b9ba8` retain behavior-specific tests, but a clean detached checkout using the same
+  Biome binary reports `lint ./src` = 409 files with **8 warnings**, all in committed
+  `ThemesSection.tsx`; `format .` = 410 files clean. The shared dirty tree reports 410 lint
+  files and 411 format files with zero diagnostics only because uncommitted
+  `ExplorerAuthority.test.tsx` adds one lint/format input and uncommitted
+  `ThemesSection.tsx` fixes the eight warnings. FEQ1 therefore remains pending the planned
+  two-file Theme consumer closeout (`ThemeProvider.tsx` + `ThemesSection.tsx`), its review,
+  commit, quiet gate, and publication.
+- The committed app filesystem/editor authority is bounded to the Tauri app surface.
+  `d0b0a682` establishes exact, replay-safe filesystem-watch lease ownership;
+  `c00a60b2` makes editor reads/writes SHA-256-versioned and conditionally published under
+  app-owned process-local path/namespace fencing, while app create/rename/copy/delete
+  preserve no-clobber and causal ordering. `1ee75427` adds the `fs2` dependency later
+  consumed by the theme authority's cooperating cross-process advisory lock; it does not
+  make ordinary app filesystem mutation locks cross-process. This does **not** claim GDD
+  graph+disk crash atomicity, hostile external-writer exclusion, or completion of any
+  original backend pending unit.
+- `54004326` adds the strict frontend `WatchLeaseSession`; `3dbf07ed` integrates it into
+  production `useFileTree` with listener-before-read ordering, root/workspace epoch fencing,
+  bounded dirty follow-up reads, and coalesced read-required lease ownership. The committed
+  primitive/integration tests are present. The direct `FileExplorer`/DnD consumer slice is
+  still WIP and is not in the checkpoint candidate.
+- `3f210543` + `5d14a8e` + `233b13bb` + `5ce725ab` establish the local Tauri custom-theme
+  authority: immutable revision publications, fail-closed bounded migration/validation,
+  cross-process advisory locking with identity checks, optimistic CAS, durable replay
+  receipts, select/upsert/delete/repair mutations, and post-publication versioned events.
+  `a42a5a83` replaces the legacy custom-theme client store/event write path with a strict
+  replay-safe Tauri client and preserves exact delete/restore records. `ThemeProvider` now
+  reaches that client for list/event reads transitively, but its final conflict/authorization
+  projection and the Settings select/delete/restore consumer flow remain WIP and are not in
+  the checkpoint candidate; therefore neither the theme UI nor the frontend is claimed
+  complete. The
+  Windows-specific no-follow identity and directory-namespace flush branches were
+  byte-reviewed and statically covered only; no Windows target/runtime probe ran locally.
+- `542e2b2` installs exact project-owned logo sources copied from the bare orchestration
+  repository into `app/assets/brand/`, records their provenance, and derives the web/Tauri
+  icon family. No third-party Apache artwork claim is made.
+- Graphify was refreshed after every local commit. Immediately before this documentation
+  reconciliation it reported **14,750 nodes / 39,802 edges / 631 communities**. This docs
+  change will alter indexed counts; refresh Graphify again after its commit.
+- Before this documentation reconciliation, exactly five product working-tree paths were
+  deliberately outside this candidate:
+  `app/src/modules/explorer/ExplorerAuthority.test.tsx`,
+  `app/src/modules/explorer/FileExplorer.tsx`,
+  `app/src/modules/explorer/lib/useExplorerDnd.ts`,
+  `app/src/modules/theme/ThemeProvider.tsx`, and
+  `app/src/settings/sections/ThemesSection.tsx`. Preserve them. They are **NOT DONE**, not
+  content-staged, not committed, and not evidence for this checkpoint. The four current
+  governance-doc edits are the separate checkpoint reconciliation, not product WIP.
+
+The original pending product chain remains
+`E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
+`PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `E8`. FEQ1 remains pending until the two-file Theme
+consumer closeout lands, the resulting candidate passes the quiet §0-GATE, is pushed, and
+receives exact-SHA CI green. Before resuming that
+chain, finish and independently verify the two local frontend consumer slices above or
+explicitly rule them into a later checkpoint. **Hylla is not frontend-complete or
+MVP-feature-complete.**
 
 **HISTORICAL BASELINE**: the GDD remediation and audited handoff through `08e7145` are CLEAN, PUSHED,
 Graphify-refreshed, and exact GitHub Actions run 30140582072 is GREEN (lint 2m32s, test
@@ -537,9 +600,12 @@ EM2B (split op) · Q4
 dispatch ·
 WF5C (Codex MCP lifecycle → durable audit + pinned denial inventory + read-only canary;
 RISKY, ≤4 files; before G12) ·
-FEQ1 (eliminate all configured frontend lint warnings and app-root Biome format drift;
-split behavior-sensitive hook/a11y repairs from mechanical format-only batches; no blanket
-suppression or unsafe bulk fix) ·
+FEQ1 (not complete in committed `a42a5a83`: clean-checkout lint has eight
+`ThemesSection.tsx` warnings; the uncommitted two-file Theme consumer closeout currently
+restores zero and still requires review + commit + §0-GATE + publication) ·
+frontend authority consumer closeout (the five explicitly uncommitted paths in the current
+state block: FileExplorer/DnD + ThemeProvider/Settings; no completion claim until separately
+reviewed, committed, gated, and published) ·
 E8 (cross-artifact; after E7c + other named prerequisites).
 AF32 and QJS1 are complete under DL-115 and have left the pending execution lanes;
 their checkpoint publication is exact-SHA CI-green at `0c25dc1`/run 30148178750.
@@ -571,9 +637,11 @@ two-handle race lock; storage-backed refine remains separate.
   Cosmos proof. FE3d retains dependency removal + measured size re-baselining; it no longer
   owns a seam migration that FE3b requires to be green.
 
-**EXECUTION STRUCTURE**: mostly parallel lanes =
+**EXECUTION STRUCTURE**: after publication of the current local candidate and explicit
+closeout of its two remaining frontend consumer slices, the original mostly parallel lanes
+remain =
 `E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
-`PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `FEQ1`;
+`PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `E8`;
 E4C-1B may land through reject-capable wiring, while its split-policy integration waits for
 the approved EM2B structural core.
 Within-lane arrows are strict serial dependencies. E7b-2A's production submit race is closed;
@@ -637,6 +705,11 @@ the old target state via a fresh-target exit-0 A/B; compile/partitions/CI alone 
 substitute for terminal local `--no-run`.
 
 ## 0-GATE. CURRENT QUIET-TREE PRE-PUSH GATE
+
+The candidate through `a42a5a83` has **not** completed this gate. Its five preserved WIP
+paths also mean the active worktree is not quiet; run the authoritative gate from an exact
+clean candidate checkout only after every builder/reviewer is idle. Record results here
+before any push, then pin the GitHub Actions run to the pushed full SHA.
 
 Run only after all builders/reviewers are idle and no other Cargo process is active:
 

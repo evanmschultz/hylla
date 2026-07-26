@@ -14,7 +14,7 @@
 > /para-2), not page-only nodes; chunk-overlap policy decided from
 > `docs/research/PAPER_PARSING_RESEARCH.md` (open questions tracked there).
 
-> **Active implementation checkpoint (2026-07-25; non-product execution overlay):**
+> **Active implementation checkpoint (2026-07-26; non-product execution overlay):**
 > `docs/HANDOFF_NEXT_SESSION.md` §0-NOW and `docs/MVP_EXECUTION_PLAN.md` §0-A are the
 > completion/sequencing authorities. AF32 and QJS1 are pushed/CI-green under DL-115 at
 > checkpoint `0c25dc1`, exact run 30148178750. CS1 A-E2 is locally committed through
@@ -35,9 +35,29 @@
 > `8641299dd1c4f593a7e06ea065b19ddb2b094a0f` is pushed and exact-SHA CI-green in run
 > 30171933212 (lint 3m34s, nextest 10m00s). Its audited publication is pushed through
 > `d84660b8d8d9f62a0a64f7a5812d0209a4a2f432`; exact-SHA run 30172616201 is GREEN
-> (lint 2m44s, nextest 10m09s). Pending
-> lanes are `E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
-> `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `FEQ1`, with E4C-1
+> (lint 2m44s, nextest 10m09s). That remains the last pushed publication. A later
+> 38-commit local candidate exists through
+> `a42a5a83f5a428fabce1b8df6d999fd20226c925`, but it is not yet quiet-gate-green,
+> pushed, or exact-SHA CI-verified. FEQ1 is not implemented in that committed candidate:
+> an executed clean detached checkout with the same Biome binary reports `lint ./src` =
+> 409 files with eight warnings, all in committed `ThemesSection.tsx`, while `format .` =
+> 410 files clean. The shared dirty tree's 410/411 zero-diagnostic result depends on
+> uncommitted `ExplorerAuthority.test.tsx` for the extra file and uncommitted
+> `ThemesSection.tsx` for all warning repairs. FEQ1 therefore remains pending the two-file
+> Theme consumer closeout, review, commit, gate, and publication. The candidate does contain bounded
+> Tauri filesystem/editor mutation authority, replay-safe Explorer watch leases plus
+> production `useFileTree` integration, durable custom-theme backend authority plus its
+> strict client, and canonical project-owned app branding. Five product working-tree consumer
+> paths remain outside that candidate: `ExplorerAuthority.test.tsx`, `FileExplorer.tsx`,
+> `useExplorerDnd.ts`, `ThemeProvider.tsx`, and `ThemesSection.tsx`. Consequently the
+> direct FileExplorer/DnD consumer slice and final ThemeProvider conflict/authorization plus
+> Settings select/delete/restore consumer closeout are not done;
+> neither frontend completion nor MVP completion is claimed. Graphify immediately before
+> the documentation reconciliation was 14,750 nodes / 39,802 edges / 631 communities;
+> documentation commits require a new refresh.
+> Pending original product lanes are
+> `E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
+> `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `E8`, with E4C-1
 > staged through reject-capable ingest wiring before its split-policy integration waits on the
 > ChangeSet-producing EM2B split core. CS1 has established the graph-native identity,
 > resolve, submit, pure-refine, and MCP compatibility prerequisite. E7b-1 now provides the

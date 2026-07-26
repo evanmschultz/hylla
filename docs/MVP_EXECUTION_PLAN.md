@@ -10,13 +10,13 @@
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
 
-## 0-A. Active completion/sequencing overlay (2026-07-25; DL-98..120; second post-CS1 checkpoint pushed/CI-green)
+## 0-A. Active completion/sequencing overlay (2026-07-26; DL-98..121; local candidate publication pending)
 
 This overlay is the execution authority inside this unit-spec document. Older wave prose below
 is retained as design history and must not be used to infer current completion.
 
 ```toon
-active_units[20]{unit,status,dependency_or_gate}:
+active_units[24]{unit,status,dependency_or_gate}:
   E4C-1,IN_PROGRESS,"d9a007c+dd15911 land typed provider authority + one-pass full model/provider resolution with provenance and no secret read; production eligibility/guard/reject persistence/vector upsert remain; split integration waits for the now-approved EM2B SplitState structural core"
   AF32,LANDED_PUSHED_CI_GREEN,"09cab6d+b7e4876: InitializeContent CAS + independent-libsql simultaneous MISS/blank handler proof; 0c25dc1/run 30148178750 green"
   CS1,LANDED_PUSHED_CI_GREEN,"4450953..e848422 / DL-116..117: exact corpus NodeId identity; immutable NodeCore.name slug; grandfathered legacy IDs; caller-stable UUIDv4 opaque homonyms; typed zero/one/many resolver; batch-preflighted exact submit; exact alias/expresses and pure refine; strict MCP Auto/Exact/New + canonical sense_id + structured atomic ambiguity; no DDL/row rewrite; exact-ID analogy/link remains E8; quiet gate green at 2,349 tests + 94.81% line coverage + 36.88/38 MiB; 8a9c4d9/run 30156346487 green"
@@ -34,7 +34,11 @@ active_units[20]{unit,status,dependency_or_gate}:
   PR1b,PENDING,"strictly after PR1a: persisted paper/book/ebook kind + real PDF/EPUB routing and prompt selection; RISKY, <=4 files"
   PR1c,PENDING,"strictly after PR1a; CS1 prerequisite satisfied: sense-safe concept taxonomy/wiring/provenance; RISKY, <=4 files"
   WF5C,PENDING,"Codex MCP lifecycle -> durable audit rows + pinned forbidden-tool inventory + deterministic read-only canary; RISKY, <=4 files; before G12"
-  FEQ1,PENDING,"zero configured Biome lint warnings + zero app-root format drift; expand format:check from ./src to . so config drift cannot false-pass; split semantic hook/a11y repairs from mechanical formatting; no blanket suppression/unsafe bulk fix"
+  FEQ1,IN_PROGRESS_UNCOMMITTED_FIX,"ec0940ce..dd5b9ba8 establish app-root format coverage plus bounded semantic/mechanical repair, but clean detached a42a5a83 with the same Biome binary reports lint ./src = 409 files + 8 warnings, all in committed ThemesSection.tsx; format . = 410 clean; dirty-tree 410/411 zero depends on uncommitted ExplorerAuthority.test.tsx file count and ThemesSection fixes; pending two-file Theme consumer review/commit/gate/publication"
+  APP_FS_AUTH,LOCAL_CANDIDATE_NOT_PUBLISHED,"d0b0a682+c00a60b2: bounded Tauri filesystem-watch lease authority and SHA-versioned editor/file mutation causality under process-local app locks; no ordinary mutation cross-process, GDD graph+disk crash-atomic, or hostile-external-writer claim"
+  APP_EXPLORER_AUTH,PARTIAL_LOCAL_CANDIDATE,"54004326+3dbf07ed land replay-safe frontend watch session and production useFileTree barrier/read/lease integration; FileExplorer.tsx + useExplorerDnd.ts + ExplorerAuthority.test.tsx remain uncommitted WIP, so direct consumer closeout is pending"
+  APP_THEME_AUTH,PARTIAL_LOCAL_CANDIDATE,"3f210543+5d14a8e+233b13bb+5ce725ab+a42a5a83 land durable Tauri authority and strict replay-safe customThemes client; final ThemeProvider conflict/authorization plus Settings select/delete/restore consumers remain uncommitted WIP; Windows-specific durability branches are static-only locally"
+  APP_BRAND,LOCAL_CANDIDATE_NOT_PUBLISHED,"542e2b2 installs exact project-owned bare-repository SVG sources under app/assets/brand and derives web/Tauri icons with provenance"
   QJS1,LANDED_PUSHED_CI_GREEN,"73d5b1b: fail-loud rejects inclusive 1,970,000..=2,040,000 before runtime/allocation; 0c25dc1/run 30148178750 green; retain until audited upstream closure"
   E8,PENDING,"after E7c and other named cross-artifact prerequisites; still owns exact-ID analogy/prefilter/verdict/link conversion"
 ```
@@ -56,9 +60,22 @@ intentional skips, 91.10% line coverage, 36.93/38 MiB full-CLI telemetry, full a
 unit/type/lint/build, and the 18/18 real-backend Em4f viewport matrix.
 AF34 retains the unclaimed cross-process/path-alias/crash-atomicity redesign.
 
-Current execution lanes after DL-120:
+Publication boundary after DL-121: the last pushed exact-SHA checkpoint remains
+`d84660b8d8d9f62a0a64f7a5812d0209a4a2f432` / run 30172616201. The 38-commit
+local candidate through `a42a5a83f5a428fabce1b8df6d999fd20226c925` has no quiet-gate,
+push, or hosted-CI claim yet. Its only uncommitted product/code paths before this separate
+documentation reconciliation are the five named
+APP_EXPLORER_AUTH/APP_THEME_AUTH consumer files; neither the frontend nor MVP is complete.
+Graphify immediately before the docs reconciliation was 14,750 nodes / 39,802 edges /
+631 communities; refresh after the docs commit.
+
+Current original product lanes after DL-120:
 `E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
-`PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `FEQ1`;
+`PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `E8`;
+FEQ1 is not complete in committed `a42a5a83`; its eight clean-checkout warnings are repaired
+only in the uncommitted two-file Theme consumer closeout. That closeout and the Explorer
+consumer slice must be reviewed, committed, gated, and published before this checkpoint is
+described as frontend-complete.
 E4C-1B reject-capable production wiring may proceed; its split-policy integration waits for
 the approved ChangeSet-producing EM2B structural core: a typed optional persisted
 `SplitState` carried with node time-travel reads. The architecture is ruled; implementation

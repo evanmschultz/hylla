@@ -2994,3 +2994,64 @@ script scans only `./src` and reports 128 diagnostics across 128 distinct files;
 to app-root coverage and must reach zero configured warnings and zero format drift without
 blanket suppressions or unsafe bulk fixes. Behavior-sensitive hook/a11y repairs are split
 from mechanical formatting and retain focused tests plus the full frontend gate.
+
+## DL-121 · Local frontend-authority checkpoint candidate; publication and consumer closeout pending (orch, 2026-07-26)
+
+The last published authority remains full SHA
+`d84660b8d8d9f62a0a64f7a5812d0209a4a2f432`, exact GitHub Actions run 30172616201
+GREEN. The worktree has advanced 38 local commits to
+`a42a5a83f5a428fabce1b8df6d999fd20226c925`. This entry records a **candidate**, not a
+green checkpoint: no post-candidate quiet workspace gate, push, or exact-SHA hosted CI has
+completed. Earlier gate/run evidence is not inherited.
+
+FEQ1 is **not implemented in committed candidate `a42a5a83`**. App-root formatting commit
+`ec0940ce` and the bounded semantic/mechanical lint/import reconciliation through
+`dd5b9ba8` materially reduce the baseline without blanket suppression, but an executed clean
+detached-checkout probe using the same Biome binary reports `lint ./src` = 409 files with
+eight warnings, all in committed `ThemesSection.tsx`; `format .` = 410 files clean. The
+shared dirty tree's 410 lint / 411 format files and zero diagnostics are not candidate
+evidence: uncommitted `ExplorerAuthority.test.tsx` contributes the extra file and
+uncommitted `ThemesSection.tsx` repairs/masks all eight warnings. FEQ1 remains pending the
+separately planned two-file Theme consumer closeout (`ThemeProvider.tsx` and
+`ThemesSection.tsx`), independent review, commit, quiet gate, push, and exact-SHA CI.
+
+The remaining candidate claims are deliberately bounded:
+
+- `d0b0a682` and `c00a60b2` establish app-local exact filesystem-watch lease ownership plus
+  SHA-256-versioned editor/file mutation ordering under process-local app path/namespace
+  locks. `1ee75427` adds `fs2`, later consumed by the theme authority's cooperating
+  cross-process advisory lock; it does not make ordinary app filesystem mutation locks
+  cross-process. These commits do not establish GDD graph+disk crash atomicity or exclude
+  hostile external writers.
+- `54004326` adds a strict replay-safe frontend watch-lease session, and `3dbf07ed`
+  integrates listener readiness, watch acknowledgement, epoch fencing, bounded dirty
+  follow-up reads, and coalesced read-required ownership into production `useFileTree`.
+- `3f210543`, `5d14a8e`, `233b13bb`, and `5ce725ab` establish a durable bounded Tauri
+  custom-theme authority with immutable revisions, optimistic CAS, replay receipts,
+  select/upsert/delete/repair, and versioned post-publication events. `a42a5a83` cuts the
+  custom-theme client off the legacy store/event write path and strictly validates/replays
+  the Tauri contract while retaining exact deletion records for lossless CAS restore.
+  Windows-specific no-follow identity and directory-namespace flush branches were
+  byte-reviewed/static only; no local Windows target/runtime probe supports a stronger claim.
+- `542e2b2` stores exact project-owned bare-repository SVG sources in `app/assets/brand`,
+  records provenance, and derives the web/Tauri icon family.
+
+Five product working-tree paths remain deliberately outside the candidate:
+`app/src/modules/explorer/ExplorerAuthority.test.tsx`,
+`app/src/modules/explorer/FileExplorer.tsx`,
+`app/src/modules/explorer/lib/useExplorerDnd.ts`,
+`app/src/modules/theme/ThemeProvider.tsx`, and
+`app/src/settings/sections/ThemesSection.tsx`. Their content is not staged or committed;
+the four current governance-doc edits are a separate reconciliation. Therefore
+the direct FileExplorer/DnD consumer slice and ThemeProvider/Settings UI cutover are **not
+done**. The committed provider already reaches the new client for list/event reads; what
+remains is its conflict/authorization projection plus the Settings select/delete/restore
+flow. Neither frontend completion nor MVP feature completion is claimed.
+
+Graphify was refreshed after every local commit. Immediately before this docs reconciliation
+it reported 14,750 nodes / 39,802 edges / 631 communities; documentation changes alter the
+indexed graph, so the orchestrator must refresh it after the docs commit. The original
+pending product sequence remains
+`E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
+`PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `E8`. G12 remains the mandatory stop and major
+handoff after every prerequisite is green; nothing in this candidate advances past it.
