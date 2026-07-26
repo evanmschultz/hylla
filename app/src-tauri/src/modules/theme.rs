@@ -290,9 +290,13 @@ fn persist_document(
     validate_document(document, document.revision)?;
     ensure_state_dir(&paths.state_dir)?;
     let (directory_entries, _) = scan_state_dir(&paths.state_dir)?;
-    if directory_entries >= MAX_STATE_DIR_ENTRIES {
+    // `tempfile::persist_noclobber` may fall back to hard-linking the target
+    // before unlinking the temporary name. Reserve both directory entries so
+    // an interruption between those operations cannot exceed the scan cap.
+    let publication_limit = MAX_STATE_DIR_ENTRIES - 1;
+    if directory_entries >= publication_limit {
         return Err(format!(
-            "theme authority cannot publish with {MAX_STATE_DIR_ENTRIES} existing directory entries"
+            "theme authority cannot publish with {publication_limit} or more existing directory entries"
         ));
     }
     let bytes = serde_json::to_vec_pretty(document).map_err(|error| error.to_string())?;
@@ -932,7 +936,7 @@ mod tests {
     fn publication_respects_the_state_directory_entry_boundary() {
         let full = TempDir::new().unwrap();
         let full_paths = AuthorityPaths::new(full.path().to_path_buf());
-        fill_state_dir(&full_paths, MAX_STATE_DIR_ENTRIES);
+        fill_state_dir(&full_paths, MAX_STATE_DIR_ENTRIES - 1);
         let document = ThemeAuthorityDocument {
             schema_version: SCHEMA_VERSION,
             revision: 1,
@@ -946,7 +950,7 @@ mod tests {
             .contains("cannot publish"));
         assert_eq!(
             fs::read_dir(&full_paths.state_dir).unwrap().count(),
-            MAX_STATE_DIR_ENTRIES
+            MAX_STATE_DIR_ENTRIES - 1
         );
         assert!(!full_paths
             .state_dir
@@ -957,21 +961,44 @@ mod tests {
             .contains("cannot publish"));
         assert_eq!(
             fs::read_dir(&full_paths.state_dir).unwrap().count(),
-            MAX_STATE_DIR_ENTRIES
+            MAX_STATE_DIR_ENTRIES - 1
         );
 
         let available = TempDir::new().unwrap();
         let available_paths = AuthorityPaths::new(available.path().to_path_buf());
-        fill_state_dir(&available_paths, MAX_STATE_DIR_ENTRIES - 1);
+        fill_state_dir(&available_paths, MAX_STATE_DIR_ENTRIES - 2);
         persist_document(&available_paths, &document).unwrap();
         assert_eq!(
             fs::read_dir(&available_paths.state_dir).unwrap().count(),
-            MAX_STATE_DIR_ENTRIES
+            MAX_STATE_DIR_ENTRIES - 1
         );
         assert!(available_paths
             .state_dir
             .join(state_filename(document.revision))
             .exists());
+
+        let interrupted = TempDir::new().unwrap();
+        let interrupted_paths = AuthorityPaths::new(interrupted.path().to_path_buf());
+        fill_state_dir(&interrupted_paths, MAX_STATE_DIR_ENTRIES - 2);
+        fs::write(
+            interrupted_paths
+                .state_dir
+                .join(state_filename(document.revision)),
+            serde_json::to_vec(&document).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            interrupted_paths
+                .state_dir
+                .join(".theme-state-tmp-hardlink-interrupted.tmp"),
+            serde_json::to_vec(&document).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_dir(&interrupted_paths.state_dir).unwrap().count(),
+            MAX_STATE_DIR_ENTRIES
+        );
+        assert_eq!(load_document(&interrupted_paths).unwrap(), Some(document));
     }
 
     #[test]
