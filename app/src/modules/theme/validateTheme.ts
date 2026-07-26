@@ -40,6 +40,16 @@ const COLOR_KEYS: readonly (keyof ThemeColors)[] = [
 ];
 
 const ID_RE = /^[a-z0-9][a-z0-9-]{1,63}$/;
+const RUST_WHITESPACE =
+  "\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000";
+const RUST_LEADING_WHITESPACE_RE = new RegExp(`^[${RUST_WHITESPACE}]+`, "u");
+const RUST_TRAILING_WHITESPACE_RE = new RegExp(`[${RUST_WHITESPACE}]+$`, "u");
+
+function trimRustWhitespace(value: string): string {
+  return value
+    .replace(RUST_LEADING_WHITESPACE_RE, "")
+    .replace(RUST_TRAILING_WHITESPACE_RE, "");
+}
 
 function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -116,7 +126,11 @@ export function validateTheme(raw: unknown): ValidationResult {
   if (!isStr(raw.id) || !ID_RE.test(raw.id)) {
     return { ok: false, error: "id must be a kebab-case string (a-z, 0-9, -)" };
   }
-  if (!isStr(raw.name) || raw.name.trim().length === 0) {
+  if (!isStr(raw.name)) {
+    return { ok: false, error: "name must be a non-empty string" };
+  }
+  const name = trimRustWhitespace(raw.name);
+  if (name.length === 0) {
     return { ok: false, error: "name must be a non-empty string" };
   }
   if (!isObj(raw.variants))
@@ -140,7 +154,7 @@ export function validateTheme(raw: unknown): ValidationResult {
   }
   const theme: Theme = {
     id: raw.id,
-    name: raw.name.trim(),
+    name,
     variants,
   };
   if (isStr(raw.author)) theme.author = raw.author;
