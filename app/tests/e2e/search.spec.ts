@@ -6,20 +6,21 @@ import { expect, test, type Page } from "@playwright/test";
  * HYLLA.md §9). Drives the real `/graph.html` Cosmos canvas + the mounted
  * {@link SearchPane} against http://127.0.0.1:4952.
  *
- * Scope is deep-linked to the `hylla-fixture/hylla-model@main` artifact (~3.8k
- * nodes) so the decl-level view + scoped search hit a KNOWN-populated graph
- * deterministically and light enough under three parallel viewport projects.
+ * Scope is deep-linked to the canonical `hylla@main` artifact, whose tracked
+ * manifest locks the exact 65,275-declaration view, so the decl-level view +
+ * scoped search hit the same KNOWN-populated graph in every viewport project.
  * The devserver's native `dev_cors` layer owns ACAO; no test-side response
  * re-serving or header injection remains.
  *
  * Membership is proved from the live `graph_view` product response; the narrow
- * DEV `window.__hyllaCosmos` seam exposes only readiness, camera data, and a
- * derived point screen position. Search focus therefore proves the real
- * capability without leaking renderer methods.
+ * DEV `window.__hyllaCosmos` seam exposes only readiness, camera/style samples,
+ * stable semantic indices, and a derived point screen position. Search focus
+ * therefore proves the real capability without leaking renderer methods.
  *
  * Acceptance:
- *  (1) a query returns hits; clicking a hit that is on-canvas selects it (store)
- *      AND flies the camera to it (`k` → GraphCanvas `FOCUS_SCALE`);
+ *  (1) a query returns hits; clicking an on-canvas hit selects the exact NodeId,
+ *      locks its neighborhood style through camera settlement, AND flies the
+ *      camera to it (`k` → GraphCanvas `FOCUS_SCALE`);
  *  (2) a truncated page shows load-more w/ honest counts (grows on click); a
  *      drained page shows none;
  *  (3) a backend error surfaces `[role="alert"]`/`[data-tone="error"]`; an empty
@@ -27,12 +28,14 @@ import { expect, test, type Page } from "@playwright/test";
  *  (4) 3 viewports (config projects), 0 console errors.
  */
 
-const GRAPH_URL = "/graph.html?artifact_id=hylla-fixture%2Fhylla-model&branch=main";
+const GRAPH_URL = "/graph.html?artifact_id=hylla&branch=main";
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 const SEARCH_ARTIFACT = {
-  artifact_id: "hylla-fixture/hylla-model",
+  artifact_id: "hylla",
   branch: "main",
 };
+const CANONICAL_NODE_TOTAL = 65_275;
+const CANONICAL_EDGE_TOTAL = 72_896;
 /** Current GraphCanvas product focus target (`FOCUS_SCALE`). */
 const FOCUS_SCALE = 3;
 
@@ -40,8 +43,20 @@ const FOCUS_SCALE = 3;
 interface CosmosSeam {
   readonly ready: boolean;
   readonly nodeCount: number;
+  readonly focusedNodeId: string | null;
   getCamera(): { x: number; y: number; k: number };
+  getPointIndex(id: string): number | null;
   getPointScreenPosition(id: string): { x: number; y: number } | null;
+  readSelectionStyle(id: string): {
+    pointColorCount: number;
+    linkCount: number;
+    linkColorCount: number;
+    selected: { id: string; index: number; color: number[] };
+    neighbor: { id: string; index: number; color: number[] } | null;
+    unrelated: { id: string; index: number; color: number[] } | null;
+    incidentLink: { index: number; color: number[] } | null;
+    unrelatedLink: { index: number; color: number[] } | null;
+  } | null;
 }
 type CosmosWindow = Window & { __hyllaCosmos?: CosmosSeam };
 
@@ -74,11 +89,16 @@ async function typeQuery(page: Page, q: string): Promise<void> {
 }
 
 test.describe("FE2 search pane vs live corpus", () => {
+  test.beforeEach(() => {
+    // Whole canonical-corpus setup/search/screenshot orchestration only; the
+    // camera-focus polls below remain independently capped at 3 seconds.
+    test.setTimeout(180_000);
+  });
+
   test("query returns hits; clicking an on-canvas hit selects + focuses it", async ({
     page,
     request,
   }, testInfo) => {
-    test.setTimeout(90_000);
     const errors = trackConsoleErrors(page);
     await bootGraph(page);
     if (testInfo.project.name === "mobile-375x667") {
@@ -87,7 +107,7 @@ test.describe("FE2 search pane vs live corpus", () => {
     }
 
     await typeQuery(page, "Snapshot");
-    await expect(page.getByTestId("search-results")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("search-results")).toBeVisible({ timeout: 30_000 });
     const hitCount = await page.getByTestId("search-hit").count();
     expect(hitCount).toBeGreaterThan(0);
 
@@ -110,13 +130,51 @@ test.describe("FE2 search pane vs live corpus", () => {
     ).toBe(true);
     const view = (await viewResponse.json()) as {
       nodes: { id: string }[];
+      edges: unknown[];
       node_total: number;
+      edge_total: number;
     };
-    expect(view.nodes).toHaveLength(view.node_total);
+    expect(view.node_total).toBe(CANONICAL_NODE_TOTAL);
+    expect(view.nodes).toHaveLength(CANONICAL_NODE_TOTAL);
+    expect(view.edge_total).toBe(CANONICAL_EDGE_TOTAL);
+    expect(view.edges).toHaveLength(CANONICAL_EDGE_TOTAL);
     const viewIds = new Set(view.nodes.map((node) => node.id));
-    const onCanvas = hitIds.find((id) => viewIds.has(id)) ?? null;
-    expect(onCanvas, "at least one hit must be on-canvas to prove focus").toBeTruthy();
-    const targetId = onCanvas as string;
+    const onCanvas = hitIds.filter((id) => viewIds.has(id));
+    expect(
+      onCanvas.length,
+      "at least one hit must be on-canvas to prove focus",
+    ).toBeGreaterThan(0);
+    // FE3c-C needs a live, product-proven search hit whose rendered neighborhood
+    // can lock every selection-style relation. The DEV seam chooses only among
+    // ids already established as members by graph_view above; it is not a
+    // substitute membership authority.
+    const targetId = await page.evaluate((candidateIds) => {
+      const seam = (window as unknown as CosmosWindow).__hyllaCosmos;
+      return (
+        candidateIds.find((id) => {
+          const style = seam?.readSelectionStyle(id) ?? null;
+          return (
+            style !== null &&
+            style.neighbor !== null &&
+            style.unrelated !== null &&
+            style.incidentLink !== null &&
+            style.unrelatedLink !== null
+          );
+        }) ?? null
+      );
+    }, onCanvas);
+    expect(
+      targetId,
+      "an on-canvas search hit must expose neighbor/unrelated point and link samples",
+    ).not.toBeNull();
+    if (targetId === null) {
+      throw new Error("no style-complete on-canvas search hit");
+    }
+    const expectedIndex = view.nodes.findIndex((node) => node.id === targetId);
+    expect(
+      expectedIndex,
+      "the selected NodeId must retain its authoritative graph_view index",
+    ).toBeGreaterThanOrEqual(0);
 
     const cameraBefore = await page.evaluate(
       () =>
@@ -127,11 +185,91 @@ test.describe("FE2 search pane vs live corpus", () => {
         },
     );
 
-    await page.locator(`[data-testid="search-hit"][data-node-id="${targetId}"]`).click();
+    await page
+      .locator(`[data-testid="search-hit"][data-node-id="${targetId}"]`)
+      .click();
 
     // Selection recorded in the store (surfaced in the canvas HUD).
-    await expect(page.getByTestId("graph-selection")).toContainText(targetId);
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      `selected: ${targetId}`,
+    );
     await expect(page.getByTestId("search-offcanvas")).toHaveCount(0);
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            () =>
+              (window as unknown as CosmosWindow).__hyllaCosmos
+                ?.focusedNodeId ?? null,
+          ),
+        { timeout: 8000 },
+      )
+      .toBe(targetId);
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            (id) =>
+              (
+                window as unknown as CosmosWindow
+              ).__hyllaCosmos?.readSelectionStyle(id)?.unrelated?.color[3] ??
+              -1,
+            targetId,
+          ),
+        { timeout: 8000 },
+      )
+      .toBeCloseTo(0.12);
+
+    // Selection styling must converge independently of the camera animation:
+    // exact semantic id/index, full typed-array cardinality, and the complete
+    // selected-neighborhood alpha/link relations all lock before camera checks.
+    const styleBeforeCameraSettle = await page.evaluate((id) => {
+      const seam = (window as unknown as CosmosWindow).__hyllaCosmos;
+      return {
+        focusedNodeId: seam?.focusedNodeId ?? null,
+        nodeCount: seam?.nodeCount ?? -1,
+        pointIndex: seam?.getPointIndex(id) ?? null,
+        style: seam?.readSelectionStyle(id) ?? null,
+      };
+    }, targetId);
+    expect(styleBeforeCameraSettle.focusedNodeId).toBe(targetId);
+    expect(styleBeforeCameraSettle.pointIndex).not.toBeNull();
+    expect(styleBeforeCameraSettle.nodeCount).toBe(CANONICAL_NODE_TOTAL);
+    expect(styleBeforeCameraSettle.pointIndex).toBe(expectedIndex);
+    expect(styleBeforeCameraSettle.style).not.toBeNull();
+    expect(styleBeforeCameraSettle.style?.selected.id).toBe(targetId);
+    expect(styleBeforeCameraSettle.style?.selected.index).toBe(expectedIndex);
+    expect(styleBeforeCameraSettle.style?.selected.index).toBe(
+      styleBeforeCameraSettle.pointIndex,
+    );
+    expect(styleBeforeCameraSettle.style?.pointColorCount).toBe(
+      CANONICAL_NODE_TOTAL * 4,
+    );
+    expect(styleBeforeCameraSettle.style?.pointColorCount).toBe(
+      styleBeforeCameraSettle.nodeCount * 4,
+    );
+    expect(styleBeforeCameraSettle.style?.linkColorCount).toBe(
+      (styleBeforeCameraSettle.style?.linkCount ?? 0) * 4,
+    );
+    expect(styleBeforeCameraSettle.style?.selected.color[0]).toBeCloseTo(0.35);
+    expect(styleBeforeCameraSettle.style?.selected.color[1]).toBeCloseTo(0.72);
+    expect(styleBeforeCameraSettle.style?.selected.color[2]).toBeCloseTo(1);
+    expect(styleBeforeCameraSettle.style?.selected.color[3]).toBe(1);
+    expect(styleBeforeCameraSettle.style?.neighbor?.color[3]).toBe(1);
+    expect(styleBeforeCameraSettle.style?.unrelated?.color[3]).toBeCloseTo(
+      0.12,
+    );
+    expect(styleBeforeCameraSettle.style?.incidentLink?.color[3]).toBeCloseTo(
+      0.95,
+    );
+    expect(styleBeforeCameraSettle.style?.unrelatedLink?.color[3]).toBeCloseTo(
+      0.07,
+    );
+    expect(
+      styleBeforeCameraSettle.style?.incidentLink?.color[3] ?? 0,
+    ).toBeGreaterThan(
+      styleBeforeCameraSettle.style?.unrelatedLink?.color[3] ?? 1,
+    );
 
     // GraphCanvas calls Cosmos `zoomToPointByIndex` with FOCUS_SCALE=3 and a
     // 500ms duration. Poll the data-only camera transform through completion.
@@ -186,8 +324,24 @@ test.describe("FE2 search pane vs live corpus", () => {
     if (!targetPosition) throw new Error("focused point position is unavailable");
     expect(Math.abs(targetPosition.x - center.x)).toBeLessThanOrEqual(2);
     expect(Math.abs(targetPosition.y - center.y)).toBeLessThanOrEqual(2);
-    await expect(page.getByTestId("graph-selection")).toContainText(targetId);
+    await expect(page.getByTestId("graph-selection")).toHaveText(
+      `selected: ${targetId}`,
+    );
     await expect(page.getByTestId("search-offcanvas")).toHaveCount(0);
+
+    // Camera settlement must not clear, retarget, or neutralize the search-
+    // originated selection. The sampled styles and typed-array cardinalities
+    // remain byte-for-byte stable across the focus animation.
+    const styleAfterCameraSettle = await page.evaluate((id) => {
+      const seam = (window as unknown as CosmosWindow).__hyllaCosmos;
+      return {
+        focusedNodeId: seam?.focusedNodeId ?? null,
+        nodeCount: seam?.nodeCount ?? -1,
+        pointIndex: seam?.getPointIndex(id) ?? null,
+        style: seam?.readSelectionStyle(id) ?? null,
+      };
+    }, targetId);
+    expect(styleAfterCameraSettle).toEqual(styleBeforeCameraSettle);
 
     const cameraAfter = await page.evaluate(
       () =>
@@ -223,8 +377,9 @@ test.describe("FE2 search pane vs live corpus", () => {
     expect(firstCount).toBe(20);
     const loadMore = page.getByTestId("search-load-more");
     await expect(loadMore).toBeVisible();
+    await expect(loadMore).toBeEnabled();
 
-    await loadMore.click();
+    await loadMore.press("Enter");
     await expect
       .poll(() => page.getByTestId("search-hit").count(), { timeout: 10_000 })
       .toBeGreaterThan(firstCount);
@@ -234,19 +389,16 @@ test.describe("FE2 search pane vs live corpus", () => {
       fullPage: true,
     });
 
-    // Drained: cursor-walk that exact active query to exhaustion. Corpus growth
-    // may add pages, so cardinality is discovered from the real continuation
-    // contract rather than frozen in this test.
-    while ((await loadMore.count()) > 0) {
-      const before = await page.getByTestId("search-hit").count();
-      await loadMore.click();
-      await expect
-        .poll(() => page.getByTestId("search-hit").count(), {
-          timeout: 10_000,
-        })
-        .toBeGreaterThan(before);
-    }
-    await expect(page.getByTestId("search-count")).toContainText("(all)");
+    // Drained: a deterministic canonical nonempty query fits on one page, so it
+    // proves the no-continuation state without scanning an unbounded broad query.
+    await typeQuery(page, "PromoteDivergence");
+    await expect(page.getByTestId("search-count")).toContainText("(all)", {
+      timeout: 30_000,
+    });
+    await expect(page.getByTestId("search-results")).toBeVisible();
+    const drainedCount = await page.getByTestId("search-hit").count();
+    expect(drainedCount).toBeGreaterThan(0);
+    expect(drainedCount).toBeLessThan(20);
     await expect(page.getByTestId("search-load-more")).toHaveCount(0);
 
     const alerts = await page.locator('[role="alert"],[data-tone="error"]').count();
@@ -258,8 +410,10 @@ test.describe("FE2 search pane vs live corpus", () => {
     const errors = trackConsoleErrors(page);
     await bootGraph(page);
 
-    await typeQuery(page, "zz9qxnonsensetokenxyz");
-    await expect(page.getByTestId("search-empty")).toBeVisible({ timeout: 10_000 });
+    // Compose at runtime so the exact token is absent from this self-ingested source.
+    const emptyQuery = ["zz9qx", "runtime", "never", "token"].join("");
+    await typeQuery(page, emptyQuery);
+    await expect(page.getByTestId("search-empty")).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId("search-results")).toHaveCount(0);
     await expect(page.getByTestId("search-load-more")).toHaveCount(0);
 
