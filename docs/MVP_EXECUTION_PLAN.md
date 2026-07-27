@@ -10,7 +10,7 @@
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
 
-## 0-A. Active completion/sequencing overlay (2026-07-26; DL-98..124; frontend-authority checkpoint CI green)
+## 0-A. Active completion/sequencing overlay (2026-07-26; DL-98..125; first bounded wave local green)
 
 This overlay is the execution authority inside this unit-spec document. Older wave prose below
 is retained as design history and must not be used to infer current completion.
@@ -25,7 +25,7 @@ active_units[28]{unit,status,dependency_or_gate}:
   E7c,PENDING,"strictly after E7b; wm inventory lock + authority funnels"
   FE3a,LANDED,"cosmos projection + verified @cosmos.gl/graph@3.3.0 pin"
   FE3b,LANDED_PUSHED_CI_GREEN,"DL-108/109: isolated durable output; six exact live samples 28.2–37.4ms at 65,275; 28/28 evidence files independently audited; headed affected locks 37 passed / 23 intentional skips; quiet Rust gate 2,295 + 94.73% + 36.77/38 MiB; 2463d39/run 30134865586 green"
-  FE3c,IN_PROGRESS,"FE3c-A 03f53db landed selection styling; FE3c-B 65e3ef6+f09b5c4 lands one shared accessible fold owner across mobile/exact-768/desktop, renderer identity/index/position locks, HMR-durable DEV identity, and cycle-safe root visibility; FE3c-C search-origin lock remains; checkpoint 8641299/run 30171933212 green"
+  FE3c,LANDED_LOCAL_GREEN,"FE3c-A/B landed previously; FE3c-C 16aefb58 locks canonical hylla@main 65,275/72,896 identity, exact NodeId/index + selected/neighborhood/link RGBA, camera focus, bounded continuation/drained/empty/error search behavior; live search.spec 12/12 across mobile/exact-768/desktop; canonical DB hash unchanged; push/CI pending"
   FE3d,PENDING,"strictly after FE3c; remove Sigma because Cosmos supersedes it, then measure the actual size delta + explicitly rebaseline the goal (test seam moved to FE3b-B so FE3b can be green)"
   EM2B,PENDING,"atomic branch-pinned split ChangeSet"
   Q4,PENDING,"CLI feature matrix + slim-sidecar rebaseline"
@@ -41,9 +41,9 @@ active_units[28]{unit,status,dependency_or_gate}:
   APP_BRAND,LANDED_PUSHED_CI_GREEN,"542e2b2 installs exact bare-repository-sourced SVGs commissioned by the developer and owned by Hylla, Inc. under app/assets/brand and derives active web/Tauri icons with provenance; repository/app use is owner-authorized; commissioned artist identity and separate trademark registration/status are unrecorded; b8d4d41/run 30230251487 green"
   QJS1,LANDED_PUSHED_CI_GREEN,"73d5b1b: fail-loud rejects inclusive 1,970,000..=2,040,000 before runtime/allocation; 0c25dc1/run 30148178750 green; retain until audited upstream closure"
   E8,PENDING,"after pending E7c; E6/CS1/R7 workflow hosting/provider authority landed; serialize behind E4C-1/Q4 on hylla-cli/src/cmd/ingest.rs; current link path remains caller-authored, slug-reconstructing, authless, without check_write, and has no standing trigger; E8 owns exact-ID/provider-authorized prefilter/verdict/link conversion plus write funnel"
-  WFAUTH,PENDING,"GDD lagom route is fail-closed but unusable: serve lacks non-hollow session identity, workflow spawn does not materialize request authority into upstream argv, pair-shaped WgS schemas fail the triple overlay compiler, and gdd-editor inventory is stale; WFAUTH-1→2→3 then G12b projection parity"
-  NCA,PENDING,"native Codex audit: NCA-1 durable live-run/call lifecycle → NCA-2 transport-neutral HyllaServer call interceptor → NCA-3 serve audit identity/stdio lifecycle → NCA-4 loud stale-session reporting; no new DDL; pending intent is fail-loud crash evidence"
-  MCPR,PENDING,"project .codex Hylla researcher server is portable, dedicated-state, lagom-grounded, and restart-pending; current hylla_search records bounded activation telemetry despite mutating:false/read-only labels, so MCPR-1 adds a lagom-fixed no-reinforce mode before any strict read-only canary claim"
+  WFAUTH,IN_PROGRESS,"WFAUTH-1 465009b3 locally green: serve binds exact session/shadow identity and fails partial/hollow authority before startup; WFAUTH-2 upstream argv materialization → WFAUTH-3 pair-shaped pinning → G12b projection parity remain; push/CI pending"
+  NCA,IN_PROGRESS,"NCA-1 cc62e715 locally green: no-DDL durable Running/Pending lifecycle, BEGIN IMMEDIATE gapless sequence allocation, exact finalization, typed malformed-state rejection, orphan-promotion compatibility; NCA-2 interceptor → NCA-3 serve/stdio lifecycle → NCA-4 stale-session reporting remain; push/CI pending"
+  MCPR,LANDED_LOCAL_GREEN,"MCPR-1 c3ab86c9 pins and hides hylla_search.reinforce=false for the researcher while preserving production default-on behavior; source tests 18/18 and live configured release lagom validation/adversarial pin/zero-activation probes pass; push/CI pending"
   GPAR,IN_PROGRESS,"stats/shortest-path/god-nodes/community membership/FTS cursor are landed; GPAR-PRE owns real community summaries, raw graph-nav work bound, token-budget contract, post-E4 production hybrid query/blend, and later nav shape; G12-GPAR-PROOF runs inside the mandatory G12 stop on its fresh corpus, never as a prerequisite to creating that corpus"
 ```
 
@@ -76,22 +76,24 @@ typecheck, 412-file zero-diagnostic lint, 413-file zero-drift format, and produc
 Startup goals passed; total client JS measured 1.70 MB gzip, 144.38 kB above the 1.56 MB
 goal, with Sigma removal/remeasurement still owned by FE3d. Numeric size/speed values
 remain goals under HYLLA.md §3/DL-111. Graphify was refreshed after every checkpoint
-commit; immediately after native MCP config commit `4b04686d`, it reports 14,789 nodes /
-39,916 edges / 630 communities. This governance reconciliation and all later commits
-require their own Graphify refresh; the final checkpoint requires a quiet gate, push, and
-exact-SHA hosted-CI proof.
+commit. After first-wave NCA-1 commit `cc62e715`, it reports 14,836 nodes / 40,141 valid
+edges / 629 communities, zero missing/dangling/exact-duplicate edges, and three retained
+self-loops. This governance reconciliation requires its own post-commit Graphify refresh;
+the grouped checkpoint still requires a quiet gate, push, and exact-SHA hosted-CI proof.
 
-Current product lanes after the DL-124 pre-dispatch byte audit:
+Current product lanes after the DL-125 first-wave local checkpoint:
 `E4C-1B0→E4C-1B1E→E4C-1B1R` ∥ `E7b-2B1→E7b-2B2→E7c` ∥
-`FE3c-C→FE3d` ∥ `WFAUTH-1→WFAUTH-2→WFAUTH-3→G12b` ∥
-`NCA-1→NCA-2→NCA-3→NCA-4` ∥ `MCPR-1` ∥ `GPAR-PRE` ∥
+`FE3d` ∥ `WFAUTH-2→WFAUTH-3→G12b` ∥
+`NCA-2→NCA-3→NCA-4` ∥ `GPAR-PRE` ∥
 `EM2B→E4C-1B2` ∥ `Q4` ∥
 `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `E8`;
 FEQ1 and the bounded Explorer/Theme/branding authority checkpoint are pushed and exact-SHA
-CI-green through `b8d4d41`. FE3c-C→FE3d and the other listed product lanes remain, so
-neither frontend completion nor MVP completion is claimed. The first bounded builder wave is
-`FE3c-C` ∥ `WFAUTH-1` ∥ `NCA-1` ∥ `MCPR-1`; `E4C-1B0` follows WFAUTH-1 because both touch
-`crates/hylla-cli/src/cmd/serve.rs`. Later waves do not inherit green status.
+CI-green through `b8d4d41`. FE3c-C, WFAUTH-1, NCA-1, and MCPR-1 are locally committed and
+focused/adversarial-green but are not yet published or exact-SHA CI-green. FE3d and the
+other listed product lanes remain, so neither frontend completion nor MVP completion is
+claimed. Do not dispatch the next wave until this grouped checkpoint is published, CI is
+green, and the developer resumes after the required handback. Later waves do not inherit
+green status.
 E4C-1B reject-capable production wiring cannot precede the config-aware vector-schema
 bootstrap or the explicit eligibility correction; its split-policy integration waits for
 the approved ChangeSet-producing EM2B structural core: a typed optional persisted
@@ -102,9 +104,10 @@ WF5C/G12 route. Native development MCP is configured through trusted `.codex/con
 and becomes visible only after a Codex restart/new task; the running task cannot hot-load it.
 Native calls must be audited at the Hylla MCP server boundary so root and inherited built-in
 subagents produce durable rows without pretending the headless adapter was exercised.
-The capped chain is NCA-1 live audit lifecycle, NCA-2 central `call_tool` interceptor,
-NCA-3 serve identity/stdio-EOF lifecycle, then NCA-4 loud stale-session reporting; the
-existing schema carries pending intent, so no new DDL is required.
+NCA-1's no-DDL live audit lifecycle is locally landed. The remaining capped chain is NCA-2
+central `call_tool` interceptor, NCA-3 serve identity/stdio-EOF lifecycle, then NCA-4 loud
+stale-session reporting; the existing schema carries pending intent, so no new DDL is
+required.
 Graphify runtime/skill drift is locally repaired at 0.9.11; product parity remains pending
 the explicit GPAR slices and a same-source, same-fresh-corpus bake-off at G12.
 E8 starts after pending E7c; its other named prerequisites—E6, CS1, R7 workflow hosting,

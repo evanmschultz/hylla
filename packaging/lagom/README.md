@@ -15,9 +15,9 @@ surface per agent role:
 
 | Projection | Role | Keeps | Drops |
 |---|---|---|---|
-| [`researcher.toml`](./researcher.toml) | non-authoring exploration (search activation telemetry until MCPR-1) | search/nav/node/analytics/skill tools | `hylla_ingest`, `hylla_graph_edit`, `hylla_shadow_*`, `hylla_submit_summary`, `hylla_submit_concepts` |
+| [`researcher.toml`](./researcher.toml) | strictly non-mutating exploration (`hylla_search.reinforce=false` is pinned and hidden) | search/nav/node/analytics/skill tools | activation telemetry, `hylla_ingest`, `hylla_graph_edit`, `hylla_shadow_*`, `hylla_submit_summary`, `hylla_submit_concepts` |
 | [`enrichment.toml`](./enrichment.toml) | the agent-driven enrichment fleet | the enrichment trio (`hylla_enrichment_context`/`hylla_submit_summary`/`hylla_enrichment_ready`) + `hylla_search` + `hylla_node_full` | everything else |
-| [`gdd-editor.toml`](./gdd-editor.toml) | the GDD edit leg | `hylla_graph_edit` (the single file-first two-phase edit tool), `hylla_shadow_copy`/`hylla_shadow_diff`/`hylla_shadow_merge`, `hylla_search`, `hylla_graph_nav` | `hylla_ingest`, `hylla_submit_concepts` |
+| [`gdd-editor.toml`](./gdd-editor.toml) | **non-operational legacy projection pending WFAUTH-2/3 + G12b** | legacy `hylla_graph_edit`, shadow copy/diff/merge, search/nav | current mode-2 edit tools, `hylla_gdd_commit`/`abandon`/`resume`, and correct spawned serve authority |
 
 Each file is a **sealed allowlist**: `default-presence = "drop"` means every
 `hylla_*` wire name lagom's spawn-time drift probe discovers on the upstream
@@ -78,9 +78,13 @@ for a worked example wiring `researcher.toml`:
 }
 ```
 
-Swap `researcher.toml` for `enrichment.toml` or `gdd-editor.toml` to bind a
-different role. Add `"--audit", "<path>.jsonl", "--run-id", "<id>"` before
-the trailing `--` for a refirable JSONL trace (`lagom refire`).
+Swap `researcher.toml` for `enrichment.toml` to bind the currently supported
+enrichment role. **Do not wire `gdd-editor.toml` yet:** it is a fail-closed
+legacy inventory that omits current edit/commit/resume/abandon tools and the
+spawned server still lacks WFAUTH-2/3 authority materialization/pinning. G12b
+will replace it with a live-registry-derived lock before dogfood. Add
+`"--audit", "<path>.jsonl", "--run-id", "<id>"` before the trailing `--` for
+a refirable JSONL trace (`lagom refire`).
 
 ## Caveats specific to wrapping Hylla's rmcp stdio server
 

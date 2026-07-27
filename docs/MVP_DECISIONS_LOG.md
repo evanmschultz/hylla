@@ -3253,3 +3253,42 @@ Each unit is independently RISKY and file-capped. Later waves do not inherit its
 The quiet workspace gate
 runs only after all builders/reviewers stop. G12 remains the mandatory stop and major
 handoff; nothing here authorizes work beyond it.
+
+## DL-125 · First bounded wave lands locally with live canonical and sealed-MCP proof (orch + Sol HIGH, 2026-07-26)
+
+The audit-planned first wave is committed locally and independently proof/falsification
+reviewed: FE3c-C `16aefb58`, WFAUTH-1 `465009b3`, MCPR-1 `c3ab86c9`, and NCA-1
+`cc62e715`. Publication remains pending; none inherits the prior checkpoint's CI status.
+
+FE3c-C runs against the byte-verified canonical `hylla@main` fixture and locks exact
+65,275-node/72,896-edge response identity, authoritative response-order→Cosmos index,
+selected/neighborhood/link RGBA, camera center/scale, responsive panes, continuation,
+nonempty drained, runtime-composed self-ingest-safe empty, and error behavior. The complete
+live suite passed 12/12 across mobile, exact-768 tablet, and desktop in 9.3 minutes.
+The devserver was stopped and the fixture remained exactly 283,066,368 bytes, one link,
+SHA-256 `c452637f571235357050cb167d71722f5a82fd0e9a0de1ffcbff55c1bb2be4c0`,
+with no sidecars. Whole-suite/search waits are orchestration telemetry under DL-111;
+the independent camera focus budgets remain unchanged.
+
+WFAUTH-1 adds exact `--session-id`/`--shadow-id` serve binding, preserves nonblank bytes,
+normalizes blank axes only, and rejects identity-without-authority or a hollow bound
+identity before config/storage startup. Exact serve tests passed 10/10 and downstream
+shadow-pair equality passed.
+
+MCPR-1 preserves production `hylla_search` reinforcement by default while allowing an
+explicit false. The researcher projection pins and hides false; source tests passed 18/18,
+the rebuilt configured release server passed live lagom validation, an adversarial caller
+override was replaced by the pin, and isolated activation state remained zero.
+
+NCA-1 adds no DDL. Existing columns encode Running and the unambiguous Pending tuple
+`("", -1, false)`; historical orphan/no-result `("", 0, false)` remains a finished,
+promotable record. Every mutation uses a fresh connection plus `BEGIN IMMEDIATE`; sequence
+allocation is locked and gapless; finalization is single-winner; crashes remain queryable;
+malformed rows and malformed promotion inputs fail before SQL. Audit tests passed 22/22,
+the exact harness orphan regression passed, and real two-handle concurrency/collision
+probes passed. NCA-2 still owns the central router interceptor.
+
+Graphify was refreshed after every commit. After `cc62e715` it reports 14,836 nodes,
+40,141 valid edges, 629 communities, zero missing/dangling/exact-duplicate edges, and
+three self-loops. The complete quiet six-partition gate, push, hosted exact-SHA CI watch,
+and required checkpoint handback remain before any next-wave dispatch.

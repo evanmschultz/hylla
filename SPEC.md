@@ -59,15 +59,19 @@
 > and Sigma-specific source still present pending FE3d. DL-111 makes that honest
 > optimization telemetry rather than a
 > capability/correctness/security/UX/parallelism veto. This closes the bounded published
-> authority/FEQ1 checkpoint only; FE3c-C→FE3d and the other pending lanes remain, so neither
+> authority/FEQ1 checkpoint only; at that publication boundary FE3c-C→FE3d and the other
+> pending lanes remained, so neither
 > frontend completion nor MVP completion is claimed. Graphify was refreshed after every
-> checkpoint commit; immediately after native MCP config commit `4b04686d`, it reports
-> 14,789 nodes / 39,916 edges / 630 communities. This governance reconciliation and later commits
-> require a new refresh.
-> Pending original product lanes are
+> commit in the first bounded local wave. After NCA-1 commit `cc62e715`, it reports
+> 14,836 nodes / 40,141 valid edges / 629 communities, zero
+> missing/dangling/exact-duplicate edges, and three retained self-loops. This documentation
+> reconciliation requires its own post-commit refresh.
+> The first bounded local wave landed as FE3c-C `16aefb58`, WFAUTH-1 `465009b3`,
+> MCPR-1 `c3ab86c9`, and NCA-1 `cc62e715`; focused/adversarial/live evidence is green,
+> but push and exact-SHA CI remain pending. Pending original product lanes are
 > `E4C-1B0→E4C-1B1E→E4C-1B1R` ∥ `E7b-2B1→E7b-2B2→E7c` ∥
-> `FE3c-C→FE3d` ∥ `WFAUTH-1→WFAUTH-2→WFAUTH-3→G12b` ∥
-> `NCA-1→NCA-2→NCA-3→NCA-4` ∥ `MCPR-1` ∥ `GPAR-PRE` ∥
+> `FE3d` ∥ `WFAUTH-2→WFAUTH-3→G12b` ∥
+> `NCA-2→NCA-3→NCA-4` ∥ `GPAR-PRE` ∥
 > `EM2B→E4C-1B2` ∥ `Q4` ∥
 > `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `E8`, with E4C-1
 > staged through config-aware vector-schema bootstrap, explicit eligibility, and

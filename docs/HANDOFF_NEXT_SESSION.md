@@ -1,4 +1,4 @@
-# HANDOFF — next session (2026-07-26 · frontend-authority checkpoint pushed + CI green · resume = §0-NOW)
+# HANDOFF — next session (2026-07-26 · first bounded wave locally green, push gate pending · resume = §0-NOW)
 
 ## 0-NOW. RESUME 2026-07-26 (permanently supersedes the archived remainder)
 
@@ -11,12 +11,14 @@ foreground partitions totaling 2,374 tests, 95.47% line / 94.81% region coverage
 36.94/38 MiB full-CLI goal, and the complete frontend gate. Do not transfer this SHA/run's
 publication status to any later commit.
 
-**LOCAL POST-PUBLICATION STATE**: brand-rights commit `c1d83aba`, Graphify-parity-doc
-commit `2b877946`, and native researcher MCP config commit `4b04686d` exist after
-`b8d4d41`; the current governance reconciliation is a later local candidate. None inherits
-`b8d4d41`'s push/CI status.
-Graphify refresh, the complete quiet gate, push, and exact-SHA hosted CI are still required
-for the final grouped checkpoint.
+**LOCAL POST-PUBLICATION STATE**: the first-wave code tip is
+`cc62e715a4b5a45930c314512873fcce01a5581e`, after eight unpublished governance/config/code
+commits. This handoff reconciliation is necessarily a later local commit. The first bounded
+wave is committed as
+FE3c-C `16aefb58`, WFAUTH-1 `465009b3`, MCPR-1 `c3ab86c9`, and NCA-1 `cc62e715`.
+Every unit is independently proof/falsification-reviewed and focused-green; Graphify was
+refreshed after every commit. None inherits `b8d4d41`'s push/CI status. The complete quiet
+six-partition gate, this handoff commit, push, and exact-SHA hosted CI are still required.
 
 **PUBLISHED FRONTEND-AUTHORITY CHECKPOINT THROUGH `b8d4d41c` (BYTE-AUDITED, LOCALLY
 GATED, PUSHED, AND EXACT-SHA CI-GREEN)**:
@@ -62,26 +64,27 @@ GATED, PUSHED, AND EXACT-SHA CI-GREEN)**:
   this repository and application. The commissioned artist's identity and any separate
   trademark registration/status are not recorded here; Apache-2.0 is not asserted as a
   public third-party artwork license.
-- Graphify was refreshed after every commit. Immediately after native MCP config commit
-  `4b04686d`, it reports **14,789 nodes / 39,916 edges / 630 communities**. This
-  governance reconciliation changes indexed documentation and therefore requires another
-  refresh after its commit.
+- At the published boundary, Graphify was refreshed after every commit. Immediately after
+  native MCP config commit `4b04686d`, it reported **14,789 nodes / 39,916 edges /
+  630 communities**. The later local wave has its own current count below and does not
+  inherit this historical graph snapshot.
 - The published checkpoint is clean and committed. This closes the bounded
   Explorer/Theme/branding/FEQ1 checkpoint, not the remaining frontend graph-renderer lane
   or the MVP.
 
 The audited pending product chain is now
 `E4C-1B0→E4C-1B1E→E4C-1B1R` ∥ `E7b-2B1→E7b-2B2→E7c` ∥
-`FE3c-C→FE3d` ∥ `WFAUTH-1→WFAUTH-2→WFAUTH-3→G12b` ∥
-`NCA-1→NCA-2→NCA-3→NCA-4` ∥ `MCPR-1` ∥ `GPAR-PRE` ∥
+`FE3d` ∥ `WFAUTH-2→WFAUTH-3→G12b` ∥
+`NCA-2→NCA-3→NCA-4` ∥ `GPAR-PRE` ∥
 `EM2B→E4C-1B2` ∥ `Q4` ∥
 `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `E8`. FEQ1 and the bounded frontend-authority
 checkpoint are complete and published. **Hylla is not frontend-complete or
-MVP-feature-complete.** The first bounded builder wave is
-`FE3c-C` ∥ `WFAUTH-1` ∥ `NCA-1` ∥ `MCPR-1`; `E4C-1B0` follows WFAUTH-1 because both touch
-`crates/hylla-cli/src/cmd/serve.rs`. E4C split integration remains after EM2B, E7c remains
-serial after E7b-2B, and FE3d remains serial after FE3c-C. Later waves do not inherit the
-first wave's green evidence. After every listed prerequisite is green, **WF-4 G12 dogfood
+MVP-feature-complete.** The first bounded builder wave is locally complete; do not start
+the next wave until this grouped checkpoint is pushed, exact-SHA CI is green, and the
+developer resumes after the required handback. `E4C-1B0` is now unblocked by WFAUTH-1.
+E4C split integration remains after EM2B, E7c remains serial after E7b-2B, and FE3d remains
+serial after FE3c-C. Later waves do not inherit the first wave's green evidence. After
+every listed prerequisite is green, **WF-4 G12 dogfood
 is the mandatory stop + major handoff**; do not advance beyond it.
 
 **DL-124 PRE-DISPATCH FINDINGS (BYTE-VERIFIED; DO NOT PAPER OVER):**
@@ -109,11 +112,13 @@ is the mandatory stop + major handoff**; do not advance beyond it.
   `.codex/config.toml` and requires a restart/new task; it cannot hot-load a server into the
   current task. Built-in subagents inherit the parent MCP configuration. The configured
   `hylla_researcher` projection uses only `.hylla/codex-researcher` state and is grounded
-  against the live registry, but it is accurately **non-authoring**, not yet strictly
-  read-only: `hylla_search` records bounded activation telemetry. `MCPR-1` must add a
-  lagom-fixed no-reinforce mode before the strict read-only canary claim.
-- The current lagom GDD-editor route is fail-closed but unusable: `hylla serve` receives no
-  non-hollow session identity, workflow spawning does not materialize request authority
+  against the live registry. MCPR-1 is landed locally: lagom pins and hides
+  `hylla_search.reinforce=false`; adversarial caller override still produced zero activation
+  rows. The configured current release server validates live. Restart/new-task inheritance
+  and WF5C's generated-profile canary remain pending.
+- The current lagom GDD-editor route remains fail-closed and unusable. WFAUTH-1 is landed
+  locally: `hylla serve` now binds exact session/shadow identity and rejects partial/hollow
+  authority before config/storage startup. Workflow spawning still does not materialize request authority
   into upstream argv, pair-shaped WgS schemas fail the triple overlay compiler, and
   `packaging/lagom/gdd-editor.toml` omits live edit/commit/resume/abandon tools. Repair
   serially through WFAUTH-1/2/3 and a registry-derived G12b inventory lock.
@@ -123,14 +128,17 @@ is the mandatory stop + major handoff**; do not advance beyond it.
   dispatch, finish the row after the exact router result, and leave crashes visibly
   running/pending. Server-side audit cannot prove absence of Codex built-in shell/file/git;
   the generated Codex profile/tool inventory and read-only canary remain separate mandatory
-  evidence. Implement serially as NCA-1 live audit transitions, NCA-2 central interceptor,
+  evidence. NCA-1 is landed locally with no DDL: exact Running/Pending sentinels,
+  crash-visible reopen, transactional gapless sequence allocation, single-winner
+  finalization, malformed-state rejection, and legacy orphan-promotion compatibility.
+  Continue serially with NCA-2 central interceptor,
   NCA-3 serve identity/stdio lifecycle, and NCA-4 loud stale-session reporting. The existing
   audit schema can represent pending intent; no new DDL is required.
 - Graphify runtime and Codex skill are now both 0.9.11; an executed bounded query emits no
-  mismatch warning. Graph integrity is 14,789 nodes / 39,916 valid edges, zero
-  missing/dangling/exact-duplicate edges, and three retained self-loops. The 27 zero-node
-  JSON files are Graphify's intentional arbitrary-data noise-control policy, not an
-  extraction failure.
+  mismatch warning. After `cc62e715`, graph integrity is 14,836 nodes / 40,141 valid edges,
+  zero missing/dangling/exact-duplicate edges, and three retained self-loops. The 27
+  zero-node JSON files are Graphify's intentional arbitrary-data noise-control policy, not
+  an extraction failure.
 - Full Graphify product parity is **not** yet proven. Stats, shortest path, bounded-result god
   nodes, community membership, FTS cursor pagination, and authority pinning are landed.
   Remaining GPAR slices are: concept summaries instead of slugs; a raw graph-nav work bound;
