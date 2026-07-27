@@ -34,11 +34,14 @@ SHA-256 was stable at
 
 ## Authorization and rights record
 
-The developer explicitly authorized use of these bare-repository source assets
-for the Hylla brand and active application icons on 2026-07-26.
+The developer commissioned these assets, owns them through Hylla, Inc., and
+explicitly authorized their inclusion and use for the Hylla brand and active
+application icons on 2026-07-26.
 
-- Creator: unknown.
-- Copyright owner and copyright status: unknown.
-- Trademark owner and trademark status: unknown.
-- Artwork license: unknown. The repository's Apache-2.0 software license is
-  not asserted here as the license for this artwork.
+- Commissioned artist: identity not recorded in this repository.
+- Artwork owner: Hylla, Inc.
+- Repository/app authorization: proprietary Hylla, Inc. brand artwork,
+  authorized by its owner for this project and the Hylla application.
+- Trademark registration/status: not separately established by this record.
+- The repository's Apache-2.0 software license is not asserted as a public
+  third-party license for this artwork.
