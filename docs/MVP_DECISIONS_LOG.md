@@ -3292,3 +3292,29 @@ Graphify was refreshed after every commit. After `cc62e715` it reports 14,836 no
 40,141 valid edges, 629 communities, zero missing/dangling/exact-duplicate edges, and
 three self-loops. The complete quiet six-partition gate, push, hosted exact-SHA CI watch,
 and required checkpoint handback remain before any next-wave dispatch.
+
+## DL-126 · First-wave documentation candidate completes the quiet gate (orch, 2026-07-26)
+
+Documentation candidate `8af499eaee0b2ae7d20663da38758f1fc6e09273` is locally
+gate-green. Env-guard and fmt passed. The default target reproduced HK8: two unchanged
+`hylla-doc` Clippy children slept at 0% CPU for roughly nine minutes while
+`target/debug/deps` was saturated at link count 65,535 and 28,979,200 directory-index
+bytes. That non-authoritative attempt was stopped. The identical workspace
+all-target/all-feature Clippy gate passed in 38.10s from a fresh target.
+
+A second brand-new target compiled standalone all-feature nextest in 1m59s, completed
+discovery, and exited 0. Six serial foreground partitions passed
+427 + 410 + 398 + 392 + 383 + 377 = 2,387 tests with 17 intentional skips and zero
+failures. Instrumented coverage repeated 2,387/2,387 and measured 90.20% regions / 91.31%
+lines. Full CLI is 36.94/38 MiB; slim sidecar remains an explicit Q4-pending SKIP.
+
+Frontend is green at 64 files / 652 passed / 3 intentional skips, typecheck, 412-file
+zero-diagnostic lint, 413-file zero-drift format, and a 7,127-module production build.
+Startup size telemetry passes at main 346.19/540, graph 199.26/620, and kanban
+199.20/250 kB gzip. Total client JS remains 1.70 MB gzip, 144.38 kB over the 1.56 MB
+optimization goal while Sigma remains pending FE3d; DL-111 makes this an explicit
+optimization finding, not a capability/correctness/security/UX/parallelism veto.
+
+This evidence reconciliation is necessarily a later documentation SHA and must receive the
+same cached quiet gate before push. Push, exact-SHA hosted CI, and the required checkpoint
+handback remain; no next-wave dispatch is authorized.

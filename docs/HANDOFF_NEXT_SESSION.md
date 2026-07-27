@@ -18,7 +18,8 @@ wave is committed as
 FE3c-C `16aefb58`, WFAUTH-1 `465009b3`, MCPR-1 `c3ab86c9`, and NCA-1 `cc62e715`.
 Every unit is independently proof/falsification-reviewed and focused-green; Graphify was
 refreshed after every commit. None inherits `b8d4d41`'s push/CI status. The complete quiet
-six-partition gate, this handoff commit, push, and exact-SHA hosted CI are still required.
+gate is green at documentation candidate `8af499ea`; this later evidence reconciliation
+must receive the same cached quiet gate before push. Exact-SHA hosted CI is still required.
 
 **PUBLISHED FRONTEND-AUTHORITY CHECKPOINT THROUGH `b8d4d41c` (BYTE-AUDITED, LOCALLY
 GATED, PUSHED, AND EXACT-SHA CI-GREEN)**:
@@ -785,17 +786,26 @@ substitute for terminal local `--no-run`.
 
 ## 0-GATE. CURRENT QUIET-TREE PRE-PUSH GATE
 
-The exact clean code candidate `e3e72635783c9cb717fe17cb597f220b3fe815d6` completed this
-gate GREEN under rustup-first PATH. Evidence: env-guard and fmt passed; workspace
-all-target/all-feature clippy with `-D warnings` passed; rustup `cargo`/`rustc` 1.97.0 and
-nextest 0.9.140 were used; standalone all-feature nextest `--no-run` completed discovery
-and exited 0 from fresh `CARGO_TARGET_DIR=/private/tmp/hylla-checkpoint-e3e72635` (the old
-saturated default-target failure did not reproduce). Six foreground serial partitions
-passed **425 + 408 + 396 + 389 + 381 + 375 = 2,374 tests**. Coverage measured **94.81%
-regions / 95.47% lines**. Full CLI measured **36.94 MiB / 38 MiB goal**; slim-sidecar
-measurement remains an honest Q4-pending SKIP. Frontend gates passed: **64 files, 652 tests
-passed + 3 intentional skips**, typecheck, **412-file zero-diagnostic lint**,
-**413-file zero-drift format check**, and production build.
+Documentation candidate `8af499eaee0b2ae7d20663da38758f1fc6e09273` completed the
+full gate GREEN under rustup-first PATH. Env-guard and fmt passed. The first default-target
+workspace Clippy attempt was stopped and excluded after two unchanged `hylla-doc` children
+slept at 0% CPU for roughly nine minutes; `target/debug/deps` remains the known saturated
+HK8 cache (`nlink=65,535`, `size_bytes=28,979,200`). The authoritative identical
+all-target/all-feature Clippy rerun with `-D warnings` used fresh
+`CARGO_TARGET_DIR=/private/tmp/hylla-clippy-wave1.XWj0Hu`, completed in 38.10s, and passed.
+Standalone all-feature nextest `--no-run` used a second brand-new target
+`/private/tmp/hylla-nextest-wave1.Uo5p1S`, compiled in 1m59s, completed discovery, and
+exited 0. Six foreground serial partitions against that clean compiled target passed
+**427 + 410 + 398 + 392 + 383 + 377 = 2,387 tests** with **17 intentional skips** and
+zero failures. Coverage repeated all 2,387 passes and measured **90.20% regions / 91.31%
+lines**. Full CLI measured **36.94 MiB / 38 MiB goal**; slim-sidecar measurement remains
+an honest Q4-pending SKIP.
+
+Frontend gates passed: **64 files, 652 tests passed + 3 intentional skips**, typecheck,
+**412-file zero-diagnostic lint**, **413-file zero-drift format check**, and a 7,127-module
+production build. FE3c-C's complete canonical live `search.spec.ts` suite had already passed
+12/12 across mobile, exact-768 tablet, and desktop on unchanged code commit `16aefb58`;
+the fixture hash remained unchanged and the devserver was stopped.
 
 Frontend size telemetry passed the startup goals (main **346.19/540 kB gzip**, graph
 **199.26/620 kB**, kanban **199.20/250 kB**) and measured total client JS at **1.70 MB gzip,
@@ -805,20 +815,24 @@ Per HYLLA.md §3 / DL-111, these numeric size/speed values are measured goals an
 telemetry, not immutable capability/correctness/security/UX/parallelism vetoes. The miss is
 recorded, not papered over; FE3d still owns Sigma removal and explicit remeasurement.
 
-This documentation reconciliation creates a later SHA than the code candidate. Therefore
-the final docs SHA has **not** inherited this gate and must repeat the complete sequence
-below on a quiet tree before push, then pin GitHub Actions to the pushed full SHA.
+This gate-evidence reconciliation creates a later SHA than `8af499ea`. Therefore its final
+docs SHA has **not** inherited the gate and must repeat the complete sequence below on the
+same quiet tree before push, then pin GitHub Actions to the pushed full SHA.
 
 Run only after all builders/reviewers are idle and no other Cargo process is active:
 
-1. `cargo xtask env-guard`, `cargo fmt --all -- --check`, and
-   `cargo clippy --all-targets --all-features --workspace -- -D warnings`.
-2. `cargo nextest run --workspace --all-features --no-run`. HK8: the old default target stalls
-   discovery; the verified clean target
-   `CARGO_TARGET_DIR=/private/tmp/hylla-nextest-norun-dl100` exits 0. Use the clean target (or
-   rotate/rebuild the old one only with approval) and require terminal exit 0.
-3. Foreground, serially for N=1..6:
-   `cargo nextest run --workspace --all-features --partition count:N/6 --test-threads=8 --no-fail-fast`
+1. Run `cargo xtask env-guard` and `cargo fmt --all -- --check`. Run Clippy only with an
+   explicit fresh or already verified clean target, never the saturated default:
+   `CARGO_TARGET_DIR=/private/tmp/hylla-clippy-wave1.XWj0Hu cargo clippy
+   --all-targets --all-features --workspace -- -D warnings` for this checkpoint.
+2. Run standalone discovery with a second explicit fresh/verified clean target:
+   `CARGO_TARGET_DIR=/private/tmp/hylla-nextest-wave1.Uo5p1S cargo nextest run
+   --workspace --all-features --no-run`, and require terminal exit 0. Allocate a new
+   `mktemp -d` target if either recorded directory is unavailable; do not silently fall
+   back to the HK8-saturated default.
+3. Foreground, serially for N=1..6, reusing the clean compiled nextest target:
+   `CARGO_TARGET_DIR=/private/tmp/hylla-nextest-wave1.Uo5p1S cargo nextest run
+   --workspace --all-features --partition count:N/6 --test-threads=8 --no-fail-fast`
 4. `cargo xtask coverage` and `cargo xtask size`; a reported SKIP is not a false pass.
 5. Run any affected non-Rust gates. The orchestrator
    commits, runs `graphify update .` after every commit, refreshes this handoff after every
