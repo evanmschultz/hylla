@@ -96,6 +96,23 @@ store, enrichment + concepts + analogy end to end).
 
 ## 3. Graphify parity scorecard (v2 acceptance criteria)
 
+> **Current implementation overlay (2026-07-26; supersedes this section for status, not
+> design intent):** the read-side analytics named below are substantially implemented with
+> artifact/branch/snapshot authority: graph stats, directed shortest path, bounded-result
+> god nodes, concept-community membership, FTS search, cursor pagination, and graph
+> navigation. Full parity is **not yet proven**. Production `hylla_search` is FTS/ranking
+> only despite stale “hybrid” descriptions; query-vector generation and keyword/vector
+> blending have no production caller. The token-budget helper is not wired to the MCP
+> contract. Community output returns the concept slug instead of the already-persisted
+> concept summary. Graph navigation has a depth limit but no raw-node/breadth work bound
+> and can grow explosively on cyclic high-fanout graphs. The historical bake-off is not a
+> current acceptance test because it compared different, stale corpora. Current parity
+> requires capped fixes plus a tracked blind bake-off against the same source bytes and
+> the fresh G12 corpus; useful-answer/noise-budget parity is the criterion, not identical
+> extraction. Graphify 0.9.11 intentionally skips 27 arbitrary/fixture JSON files as
+> data-noise control, whereas Hylla's broader lossless-ingest policy is a deliberate
+> improvement only if the bake-off proves default results suppress carrier noise.
+
 Hylla is AHEAD of graphify on: MCP write/ingest path, enforced hierarchical
 summaries, cross-domain concept groups + analogy edges (graphify has nothing
 cross-corpus), vuln drift JOIN, debriefs (bounded-BFS GraphGroup +

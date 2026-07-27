@@ -1,5 +1,21 @@
 # D5 — graphify vs Hylla bake-off (LESSONS §3 scorecard)
 
+> **Historical evidence only — not current parity proof (2026-07-26 correction).**
+> This run compared a stale 302-node planning-doc Graphify graph with a different old
+> 95,820-node Hylla dogfood database, so its unqualified winner/loser conclusions cannot
+> establish current same-corpus parity. The three recorded defects were corrected:
+> multi-word FTS uses OR phrases; MCP search accepts and threads pagination cursors; and
+> default god-node ranking excludes structural/data carriers. The paired skiplist excludes
+> `graphify-out`/`.hylla` generated-state noise, though the historical `.icns` extension
+> itself is not skiplisted. Material current gaps remain: production search is not actually
+> hybrid, the search token-budget helper is not wired to `hylla_search`/MCP, community
+> summaries return slugs, graph navigation lacks a raw breadth/work bound, and there is no
+> tracked executable current bake-off.
+> Preserve the raw observations below as dated evidence. The acceptance replacement is a
+> blind, machine-recorded Graphify-vs-Hylla run over the same source bytes and fresh G12
+> corpus, with frozen questions/anchors/forbidden noise, exact tool parameters and budgets,
+> raw JSON, version and corpus identities, and explicit truncation/latency/result counts.
+
 Ran 2026-07-07 against:
 - **graphify** (`mcp__graphify__*`) over `graphify-out/graph.json` in this repo — per `CLAUDE.md`,
   this is the **docs-era graph** (planning docs, personas, dependency digests), NOT the live Rust
