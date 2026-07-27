@@ -3480,3 +3480,64 @@ future researcher/GDD/workflow/orchestrator checkpoint records exact definition 
 token estimator, per-tool outliers, hidden-pin clarity, unused-tool ratio, retries/errors,
 result bytes, and avoidable round trips without injecting raw streams into parent context.
 This governance amendment claims no own commit, push, local gate, or future CI result.
+
+## DL-131 · E4C-1B0 resolves CLI vector width before schema bootstrap (dev + orch, 2026-07-27)
+
+The approved E4C-1B0 builder boundary was three production files:
+`crates/hylla-cli/src/cmd/common.rs`, `serve.rs`, and `ingest.rs`. The accepted implementation
+changes only `common.rs` and `ingest.rs`; parent, Sol HIGH, and Opus 5 HIGH byte-review found
+that `serve.rs` already preserves WFAUTH ordering and obtains the new behavior through the
+unchanged `common::open_storage` signature. This is a two-production-file RISKY unit, not a
+waiver of the four-file cap.
+
+One CLI `Cascade` now resolves both `DataDirs` and the `models.embed_content` embedding
+dimension before any corpus open. `open_corpus_storage_at_dim` configures the provenance-
+bearing nonzero dimension before the fully-qualified `Storage::ensure_schema` call. Ingest
+reuses the exact resolved directories for its blob store; serve keeps authority validation
+before storage and retains one settings handle for trust plus server settings. The former
+dimension-less public corpus opener is gone, and a structural test locks the definition plus
+exactly two non-test callers.
+
+Known-key absence is not silently treated as a configured model: the CLI opens honestly
+vectorless and emits one temporally accurate diagnostic naming all eight probes and stating
+that CLI startup does not consult settings.db model rows. Any known key routes through
+`resolve_algo_model` and `require_embedding_dim`, preserving typed bare-scalar,
+missing-model, missing-dimension, and invalid-dimension errors. Provider resolution,
+credentials, and network access remain outside B0. Because `Cascade` cannot enumerate a
+prefix, empty or unknown-only model tables remain indistinguishable from true absence; this
+is registered as `Em5K`, a typed prefix/key-presence follow-up. The ruled
+defaults<TOML<settings.db<env consumer cascade remains `Em5C`, and the remaining
+Tauri/devserver dimension-first openers are `E4C-1B0F`. None is claimed by B0.
+
+Focused evidence is green before checkpoint publication: 21/21 `cmd::common` tests from a
+fresh target, a fresh-target `hylla-cli` build, `cargo fmt --all -- --check`, and
+`git diff --check`. Tests include a real libsql vector port `top_k`, exact width/provenance,
+typed error downcasts, one-diagnostic capture, width-A reopen at width-B with the original
+schema retained, missing-dimension no-create, ambient-env guards, and the call-site lock.
+Executed CLI probes independently query `sqlite_master`: width 8 creates
+`F32_BLOB(8)`; width 16 reopening that corpus fails with typed existing/configured context
+and leaves no `F32_BLOB(16)`; missing dimension creates neither corpus file nor parent
+directory. Built-in Sol HIGH falsification and headless Opus 5 HIGH proof return final PASS
+after byte-verified corrections. The full quiet gate, commit, Graphify refresh, push, and
+exact-SHA hosted CI remain pending and are not predicted here.
+
+Every delegate stream was audited chronologically under HYLLA.md §5. Accepted headless
+plan/build/fix/proof streams have matched call/results and exact file/tool scopes; a builder
+summary's edit count was inaccurate, so the raw stream—not the claim—controlled acceptance.
+An earlier builder dispatch is rejected because exposed Bash executed harmless but
+unallowlisted read commands. Removing Bash entirely from edit profiles is the enforced fix.
+Built-in Sol's session transcript plus lifecycle hooks reconcile all 66 function calls and
+results across falsification/recheck with only read-side allowlisted shell and exact MCP
+discovery. No accepted delegate used Git, web, Agent, an unallowlisted mutation, or an
+out-of-scope edit.
+
+Claude Code 2.1.220 exposes MCP schemas lazily in `-p`: a single batched `ToolSearch` must
+load the literal Graphify/researcher names, and no `WaitForMcpServers` tool exists. The
+accepted canary is exactly discovery→Graphify→researcher, three calls/results, zero errors.
+This adds one necessary discovery round trip but avoids eager full-schema context injection;
+batching avoids three further calls. The sealed researcher baseline remains ten tools,
+11,836 serialized definition bytes (~2,959 tokens by the rough four-bytes/token estimate).
+The final proof used both loaded MCP tools; the broader proof loaded four and used two,
+recording 50% unused surface. Raw multi-megabyte streams remain ignored durable artifacts,
+not orchestrator-context payloads. This does not widen `hylla_researcher` or accelerate the
+separately gated `hylla_orchestrator` authority ruled in DL-130.

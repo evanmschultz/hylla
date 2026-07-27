@@ -19,19 +19,30 @@ was clean. This proves publication of that documentation closeout only. Any comm
 this paragraph is a later documentation candidate: it may cite the parent evidence above,
 but cannot cite or inherit its own future push/CI result.
 
-**CURRENT GOVERNANCE/MCP AMENDMENT (UNCOMMITTED; NO OWN CI CLAIM)**: the current task
-byte-verified `HEAD ==` local `origin/main ==` remote `refs/heads/main == ec0fb28d`, the
-eight intentional tracked governance/config changes split into two four-file units plus
-ignored `.claude/settings.local.json`, and bare-root local config without restoring or
-repointing anything. Parent discovery exposes exactly the ten lagom-sealed researcher tools;
-normal and adversarial `reinforce=true` calls left zero activation rows and unchanged
-corpus/settings database SHA-256 values. A built-in Sol HIGH canary functionally inherited
-and called the same exact ten tools plus Graphify, but this running Codex task has no
-lifecycle hooks and therefore cannot promote that canary into the developer's newer
-complete-per-tool-stream audit standard. Graphify 0.9.11 reports 14,840 nodes, 40,145 edges,
-624 communities, zero missing/dangling/exact-duplicate/collapsed edges, and three self-loops.
-None of this amendment inherits or predicts its future commit, push, local gate, or hosted
-CI result.
+**PUBLISHED GOVERNANCE/MCP AMENDMENT**: full SHA
+`ecde969872f6d7a49697633ed5432a2c5ac53d97` is pushed to `origin/main`; exact GitHub
+Actions run 30296772889 is GREEN. That checkpoint publishes the complete-agent-call audit
+rule, distinct future orchestrator authority, stable bare-root researcher configuration,
+and the Graphify 0.9.11 alignment recorded by DL-128..130. Its live researcher proof
+exposed exactly ten lagom-sealed tools; normal and adversarial `reinforce=true` calls left
+zero activation rows and unchanged corpus/settings database SHA-256 values. The current
+E4C-1B0 product candidate is later uncommitted work and inherits none of that SHA's
+product, local-gate, push, or CI status.
+
+**CURRENT E4C-1B0 PRODUCT CANDIDATE (UNCOMMITTED; NO OWN CI CLAIM)**: only
+`crates/hylla-cli/src/cmd/common.rs` and `crates/hylla-cli/src/cmd/ingest.rs` contain
+production changes; the approved third builder file, `serve.rs`, was byte-reviewed and
+needed no edit. One shared CLI cascade now resolves `DataDirs` and the
+`models.embed_content` dimension before opening the corpus; the dimension is configured
+before fully-qualified `Storage::ensure_schema`, and both CLI corpus-opening call sites
+use that authority. True known-key absence remains honestly vectorless and emits one
+explicit diagnostic; partial/bare/invalid model entries fail as typed config errors.
+Focused `hylla-cli` common tests pass 21/21, a fresh-target CLI build passes, and real CLI
+probes prove `F32_BLOB(8)` creation, typed width-8-versus-16 reopen failure without rewrite,
+and missing dimension failure before corpus file/directory creation. Built-in Sol HIGH
+falsification and headless Opus 5 HIGH proof both return final PASS after corrections.
+The full quiet §0-GATE, commit, Graphify refresh, push, and exact-SHA hosted CI remain;
+this paragraph does not inherit or predict any of them.
 
 **PUBLISHED FIRST-WAVE STATE**: the bounded wave is committed as
 FE3c-C `16aefb58`, WFAUTH-1 `465009b3`, MCPR-1 `c3ab86c9`, and NCA-1 `cc62e715`.
@@ -94,15 +105,17 @@ GATED, PUSHED, AND EXACT-SHA CI-GREEN)**:
   or the MVP.
 
 The audited pending product chain is now
-`E4C-1B0→E4C-1B1E→E4C-1B1R` ∥ `E7b-2B1→E7b-2B2→E7c` ∥
+`E4C-1B0(local candidate)→E4C-1B0F→E4C-1B1E→E4C-1B1R` ∥
+`E7b-2B1→E7b-2B2→E7c` ∥
 `FE3d` ∥ `WFAUTH-2→WFAUTH-3→G12b` ∥
 `NCA-2→NCA-3→NCA-4` ∥ `GPAR-PRE` ∥
 `EM2B→E4C-1B2` ∥ `Q4` ∥
-`PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `E8`. FEQ1 and the bounded frontend-authority
+`PR1a→(PR1b ∥ PR1c)` ∥ `Em5C` ∥ `Em5K` ∥ `WF5C` ∥ `E8`. FEQ1 and the bounded frontend-authority
 checkpoint are complete and published. **Hylla is not frontend-complete or
 MVP-feature-complete.** The first bounded builder wave is published and exact-SHA
 CI-green; do not dispatch the next wave until the developer resumes after this required
-handback. `E4C-1B0` is now unblocked by WFAUTH-1.
+handback. `E4C-1B0` was unblocked by WFAUTH-1 and is now a local candidate awaiting this
+checkpoint's full gate and publication.
 E4C split integration remains after EM2B, E7c remains serial after E7b-2B, and FE3d remains
 serial after FE3c-C. Later waves do not inherit the first wave's green evidence. After
 every listed prerequisite is green, **WF-4 G12 dogfood
@@ -118,6 +131,12 @@ is the mandatory stop + major handoff**; do not advance beyond it.
   either workstream, but legitimate contentless document roots remain bottom-up
   summarizable. Target-ineligible summary submissions must fail loud. `E4C-1B1R` then owns
   vector-or-persisted-reject plus typed fallback events; split stays `E4C-1B2` after EM2B.
+  E4C-1B0's final plan intentionally excludes three separately registered follow-ups:
+  `E4C-1B0F` applies dimension-first opening to the Tauri/devserver corpus openers;
+  `Em5C` lands the general settings.db-aware consumer cascade instead of inventing one in
+  the CLI; and `Em5K` adds typed prefix/key presence so empty or unknown-only
+  `models.embed_content` tables cannot masquerade as true absence. These are explicit
+  pending units, not claims supplied by the B0 candidate.
 - Storage-backed refine still has only the pure exact-ID compiler. The approved atomic
   multi-scope transaction is split into `E7b-2B1` storage primitive and `E7b-2B2`
   handler/lowering, followed serially by E7c MCP/inventory/authority funnels.
@@ -225,6 +244,30 @@ is the mandatory stop + major handoff**; do not advance beyond it.
   researcher/GDD/workflow/orchestrator profiles must log exact schema bytes/token estimate,
   per-tool outliers, hidden-pin clarity, unused-tool ratio, retries/errors, result bytes,
   and avoidable round trips without injecting raw streams into the orchestrator context.
+- Claude Code 2.1.220's headless MCP schemas are deferred: putting MCP names in
+  `--tools`/`--allowedTools` does not make them immediately callable. One batched
+  `ToolSearch` must load the exact Graphify/researcher tools; after that, the accepted
+  canary made exactly one discovery call, one Graphify query, and one
+  `hylla_search @LATEST` call, with three matched results and no errors. There is no
+  exposed `WaitForMcpServers` tool. Batching discovery avoids three extra round trips and
+  keeps full schemas out of initial model context; omitting discovery produces a confusing
+  zero-MCP surface. The first builder dispatch is rejected even though its six shell reads
+  were harmless: exposing Bash let commands outside the exact dispatch contract execute
+  despite command-pattern restrictions. Accepted edit dispatches therefore removed Bash
+  from the tool surface entirely.
+- The accepted E4C-1B0 headless streams are mechanically complete and retained under the
+  ignored `.claude/headless-audits/` directory: final plan QA 39/39 calls/results with
+  zero errors; builder 37/37, compile correction 9/9, formatter correction 6/6, and final
+  correction 18/18 with zero errors; final proof 24/24 with one allowed wrong-path Grep
+  error that was recovered. Raw streams, not inaccurate builder self-counts, controlled
+  acceptance. The final proof loaded and used both requested MCP tools (zero unused);
+  the broader first proof loaded four and used two (50% unused), showing why exact
+  projections matter. The accepted raw headless streams total several megabytes, so they
+  remain durable artifacts rather than parent-context payload. Built-in Sol's full session
+  transcript and lifecycle hook rows reconcile 66/66 function calls/results across initial
+  falsification plus the follow-up; every shell call was read-only and allowlisted, and
+  both turns used exact Graphify/researcher discovery. No accepted delegate attempted Git,
+  web, Agent, unallowlisted mutation, or an out-of-scope file edit.
 - Graphify runtime and Codex skill are now both 0.9.11; an executed bounded query emits no
   mismatch warning. After `cc62e715`, graph integrity is 14,836 nodes / 40,141 valid edges,
   zero missing/dangling/exact-duplicate edges, and three retained self-loops. The 27

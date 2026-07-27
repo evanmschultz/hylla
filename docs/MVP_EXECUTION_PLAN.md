@@ -10,14 +10,17 @@
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
 
-## 0-A. Active completion/sequencing overlay (2026-07-26; DL-98..127; first bounded wave CI green)
+## 0-A. Active completion/sequencing overlay (2026-07-27; DL-98..131; E4C-1B0 local candidate)
 
 This overlay is the execution authority inside this unit-spec document. Older wave prose below
 is retained as design history and must not be used to infer current completion.
 
 ```toon
-active_units[28]{unit,status,dependency_or_gate}:
-  E4C-1,IN_PROGRESS,"d9a007c+dd15911 land typed provider authority + one-pass full model/provider resolution with provenance and no secret read; E4C-1B0 must resolve vector dimension before shared schema creation/reopen; E4C-1B1E fixes explicit embedding/enrichment eligibility without excluding contentless doc roots; E4C-1B1R lands reject-capable production embed/events; split integration remains E4C-1B2 after EM2B"
+active_units[31]{unit,status,dependency_or_gate}:
+  E4C-1,IN_PROGRESS,"d9a007c+dd15911 land typed provider authority + one-pass full model/provider resolution with provenance and no secret read; E4C-1B0 is implemented locally and focused-green: one CLI cascade resolves data dirs plus models.embed_content width before shared schema creation/reopen, with wrong-width and missing-dimension probes; full gate/publication remain; E4C-1B1E fixes explicit embedding/enrichment eligibility without excluding contentless doc roots; E4C-1B1R lands reject-capable production embed/events; split integration remains E4C-1B2 after EM2B"
+  E4C-1B0F,PENDING,"bounded follow-up for the remaining Tauri and devserver corpus openers: resolve the same model width before Storage::ensure_schema and preserve each surface's existing path/settings authority; no provider/auth/network work; required before those surfaces can claim vector-capable E4C bootstrap"
+  Em5C,PENDING,"general settings-aware consumer cascade: define and wire the ruled defaults<TOML<settings.db<env precedence for model consumers without letting E4C-1B0 invent a private settings overlay; preserve provenance and fail-loud shadowing; separately capped because the settings consumer substrate is not landed"
+  Em5K,PENDING,"hylla-config prefix/key-enumeration or equivalent typed presence API so an empty or unknown-only models.embed_content table cannot be mistaken for true absence; fail loud on unknown model leaves; required before full model-config acceptance, separately capped from the two-file E4C-1B0 bootstrap"
   AF32,LANDED_PUSHED_CI_GREEN,"09cab6d+b7e4876: InitializeContent CAS + independent-libsql simultaneous MISS/blank handler proof; 0c25dc1/run 30148178750 green"
   CS1,LANDED_PUSHED_CI_GREEN,"4450953..e848422 / DL-116..117: exact corpus NodeId identity; immutable NodeCore.name slug; grandfathered legacy IDs; caller-stable UUIDv4 opaque homonyms; typed zero/one/many resolver; batch-preflighted exact submit; exact alias/expresses and pure refine; strict MCP Auto/Exact/New + canonical sense_id + structured atomic ambiguity; no DDL/row rewrite; exact-ID analogy/link remains E8; quiet gate green at 2,349 tests + 94.81% line coverage + 36.88/38 MiB; 8a9c4d9/run 30156346487 green"
   E7a,LANDED,"pure refine core + ConceptAlias + alias-aware resolve, converted by CS1-D to exact-ID typed inputs/plans; storage lowering remains E7b"

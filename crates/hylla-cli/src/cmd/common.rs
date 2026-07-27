@@ -18,11 +18,14 @@
 //! underlying typed error (still reachable via `anyhow::Error::downcast_ref`
 //! for anything that needs to branch on it, e.g. this module's own tests).
 
+use std::num::NonZeroU32;
+
 use anyhow::Context;
 use camino::Utf8Path;
 use hylla_config::{
-    Cascade, DataDirs, Layer, PathProvenance, ResolvedPath, WEIGHTS_DEFAULTS_TOML, WeightsConfig,
-    resolve_data_dirs, resolve_git_identity, resolve_weights_config,
+    Cascade, DataDirs, Layer, PathProvenance, Resolved, ResolvedPath, WEIGHTS_DEFAULTS_TOML,
+    WeightsConfig, resolve_algo_model, resolve_data_dirs, resolve_git_identity,
+    resolve_weights_config,
 };
 use hylla_mcp::{CommitIdentity, TrustGate};
 use hylla_settings::SettingsDb;
@@ -157,20 +160,124 @@ pub async fn open_trust_gate(config_path: Option<&Utf8Path>) -> anyhow::Result<T
 /// Resolves the full [`DataDirs`] set (corpus db, settings db, blob root)
 /// from `config_path`'s cascade, feeding NO Tauri base (`None`) — the CLI is
 /// the non-Tauri edge, so the root is an explicit `data_dir`/`HYLLA_DATA_DIR`
-/// override or the platform default (SPEC §14.3). Every subcommand routes
-/// its locations through this one call, so `serve`/`ingest`/`skill`/
-/// `config show` can never disagree about where state lives.
+/// override or the platform default (SPEC §14.3). The settings-db/`config show`
+/// callers route their locations through this one call; the corpus-opening
+/// callers use [`resolve_dirs_and_embedding_dim`], which resolves the SAME
+/// `resolve_data_dirs` off one cascade alongside the vector width — so the
+/// corpus opener and ingest cannot disagree about where state lives.
 pub fn resolve_dirs(config_path: Option<&Utf8Path>) -> anyhow::Result<DataDirs> {
     let cascade = build_cascade(config_path)?;
     resolve_data_dirs(&cascade, None).context("resolve hylla data directories")
 }
 
-/// Opens a [`LibsqlStorage`] against an already-resolved corpus-db path,
-/// creating the schema if this is a fresh database. The `:memory:` sentinel
-/// ([`PathProvenance::Memory`]) opens the no-Docker in-process tier; any
-/// other value opens (creating if absent) that on-disk path, first ensuring
-/// its parent directory exists.
-pub async fn open_corpus_storage(corpus: &ResolvedPath) -> anyhow::Result<LibsqlStorage> {
+/// The ONE algorithm id whose configured vector width bootstraps the corpus
+/// index. Content embeddings are the only algo the CLI opens storage for.
+const EMBED_CONTENT_ALGO: &str = "embed_content";
+
+/// The EXACT eight cascade probes [`resolve_embed_content_dim`] uses to decide
+/// whether `models.embed_content` is configured AT ALL: the BARE key (so a
+/// legacy scalar routes into `resolve_algo_model`'s loud migrate error rather
+/// than being read as absence) plus all seven leaves that entry can carry.
+const EMBED_CONTENT_PROBE_KEYS: [&str; 8] = [
+    "models.embed_content",
+    "models.embed_content.model",
+    "models.embed_content.reasoning_effort",
+    "models.embed_content.max_input_tokens",
+    "models.embed_content.embedding_dim",
+    "models.embed_content.tokenizer",
+    "models.embed_content.fallback_policy",
+    "models.embed_content.margin",
+];
+
+/// Resolves the corpus vector width from an INJECTED cascade: `Some` = a
+/// configured `models.embed_content.embedding_dim` (value + provenance, kept
+/// because E4C-1B1E/R consume it), `None` = genuinely unconfigured ⇒ the corpus
+/// opens honestly vector-less.
+///
+/// AUTHORITY: the cascade alone — built-in defaults < optional `--config` TOML
+/// < environment. **settings.db rows are NOT consulted** — the settings-aware
+/// consumer cascade remains pending under DL-89 — so a width persisted only in
+/// settings.db is invisible here today.
+///
+/// SCOPE: width ONLY. This deliberately does NOT call `resolve_provider_model`
+/// — no provider, auth, secret, or network lookup happens at bootstrap. A later
+/// provider resolution against the same model id can still fail loud; opening a
+/// vector index at a configured width never claims otherwise.
+///
+/// Absence is decided by probing the eight `EMBED_CONTENT_PROBE_KEYS`. Any
+/// hit means "configured", so the entry then goes through the config authority's
+/// own fail-loud path ([`resolve_algo_model`] +
+/// `ModelEntry::require_embedding_dim`) and its typed `ConfigError` survives
+/// under `anyhow::Context` — a partial/bare/dimension-less entry is a loud
+/// error, never a silent downgrade to vector-less.
+///
+/// CURRENT LIMITS (both because [`Cascade`] cannot ENUMERATE keys, only probe
+/// exact ones; a key-enumeration/prefix-presence API is the separately
+/// registered out-of-cap follow-up, NOT fixed here): an EMPTY
+/// `[models.embed_content]` table flattens to no leaf and is indistinguishable
+/// from absence, and an entry carrying ONLY unrecognized leaves is likewise
+/// invisible. Both currently open vector-less instead of failing loud on the
+/// operator's typo.
+pub fn resolve_embed_content_dim(
+    cascade: &Cascade,
+) -> anyhow::Result<Option<Resolved<NonZeroU32>>> {
+    let configured = EMBED_CONTENT_PROBE_KEYS
+        .iter()
+        .any(|key| cascade.resolve_raw(key).is_ok());
+    if !configured {
+        // Stderr-safe diagnostic (tracing, never `eprintln`, never a failure):
+        // vector-less is a legitimate state, so this REPORTS rather than caps
+        // silently (§1.1.22).
+        tracing::info!(
+            "hylla: no models.embed_content model/dimension key resolved from the CLI cascade (probed models.embed_content plus model, reasoning_effort, max_input_tokens, embedding_dim, tokenizer, fallback_policy, margin); settings.db model rows are not consulted by CLI startup; vector capability will not be configured"
+        );
+        return Ok(None);
+    }
+    let entry = resolve_algo_model(cascade, EMBED_CONTENT_ALGO)
+        .context("resolve models.embed_content for the corpus vector width")?;
+    let dim = entry
+        .require_embedding_dim(EMBED_CONTENT_ALGO)
+        .context("require models.embed_content.embedding_dim for the corpus vector width")?;
+    Ok(Some(dim.clone()))
+}
+
+/// Resolves BOTH the [`DataDirs`] set and the corpus vector width from ONE
+/// shared [`Cascade`], WITHOUT opening storage.
+///
+/// Single-sourced so `serve`/`skill`/`retraction` (via [`open_storage`]) and
+/// `ingest` (which also needs `blobs`) resolve the identical locations AND the
+/// identical width from the identical layer stack — two independently-built
+/// cascades could disagree after an env change mid-run. Resolving before any
+/// open is what makes the bootstrap dimension-FIRST: a missing/invalid width
+/// fails loud before a corpus parent directory or file is created.
+pub fn resolve_dirs_and_embedding_dim(
+    config_path: Option<&Utf8Path>,
+) -> anyhow::Result<(DataDirs, Option<Resolved<NonZeroU32>>)> {
+    let cascade = build_cascade(config_path)?;
+    let dirs = resolve_data_dirs(&cascade, None).context("resolve hylla data directories")?;
+    let embedding_dim = resolve_embed_content_dim(&cascade)?;
+    Ok((dirs, embedding_dim))
+}
+
+/// Opens a [`LibsqlStorage`] against an already-resolved corpus-db path AT an
+/// already-resolved vector width, creating the schema if this is a fresh
+/// database. The `:memory:` sentinel ([`PathProvenance::Memory`]) opens the
+/// no-Docker in-process tier; any other value opens (creating if absent) that
+/// on-disk path, first ensuring its parent directory exists.
+///
+/// DIMENSION-FIRST: `embedding_dim` is configured BEFORE `ensure_schema`
+/// renders the `F32_BLOB(n)` DDL, so the index is built at the operator's width
+/// (never a hardcoded constant, DL-88/89) and reopening a corpus at the WRONG
+/// width fails loud (`LibsqlError::VectorDimMismatch`) before `node_embeddings`
+/// could be rewritten. `None` = honestly vector-less: no `node_embeddings`
+/// table, `Storage::vector` probes `None`. The width arrives ALREADY resolved
+/// (see [`resolve_dirs_and_embedding_dim`]) so this fn creates nothing on a
+/// config that could not produce one; its provenance rides along for the
+/// fail-loud message.
+pub async fn open_corpus_storage_at_dim(
+    corpus: &ResolvedPath,
+    embedding_dim: Option<&Resolved<NonZeroU32>>,
+) -> anyhow::Result<LibsqlStorage> {
     let storage = if corpus.provenance == PathProvenance::Memory {
         LibsqlStorage::open_in_memory()
             .await
@@ -186,6 +293,20 @@ pub async fn open_corpus_storage(corpus: &ResolvedPath) -> anyhow::Result<Libsql
             .await
             .with_context(|| format!("open libsql storage at {}", corpus.path))?
     };
+    // Width BEFORE schema: `ensure_vector_schema` (run by `ensure_schema`
+    // below) renders `F32_BLOB(dim)` from the configured width, so configuring
+    // after it would leave the store in the typed configure-after-ensure
+    // footgun state instead of a built index.
+    if let Some(dim) = embedding_dim {
+        storage
+            .configure_embedding_dim(dim.value)
+            .with_context(|| {
+                format!(
+                    "configure corpus vector width {} (from {}) before schema",
+                    dim.value, dim.provenance
+                )
+            })?;
+    }
     // Fully-qualified `Storage::ensure_schema` (not `storage.ensure_schema()`)
     // so this always resolves to the `hylla_storage::Storage` trait method
     // rather than risking a future inherent method of the same name on a
@@ -195,52 +316,540 @@ pub async fn open_corpus_storage(corpus: &ResolvedPath) -> anyhow::Result<Libsql
     // full history). `LibsqlStorage`'s own inherent `ensure_schema` now runs
     // the identical DDL, so this is defense-in-depth rather than the sole
     // fix.
-    Storage::ensure_schema(&storage)
-        .await
-        .context("ensure storage schema")?;
+    //
+    // The context carries the CONFIGURED width + its exact provenance: the
+    // width-mismatch reject surfaces from inside `ensure_schema`, so without
+    // it the operator sees which corpus disagreed but not which layer supplied
+    // the width they are being rejected for.
+    match embedding_dim {
+        Some(dim) => Storage::ensure_schema(&storage).await.with_context(|| {
+            format!(
+                "ensure storage schema at corpus vector width {} (from {})",
+                dim.value, dim.provenance
+            )
+        })?,
+        None => Storage::ensure_schema(&storage)
+            .await
+            .context("ensure storage schema (no configured vector width)")?,
+    }
     Ok(storage)
 }
 
 /// Convenience for subcommands that need only the corpus store (`serve`,
-/// `skill`): resolves [`DataDirs`] from `config_path` and opens its
-/// corpus db. `ingest` instead calls [`resolve_dirs`] +
-/// [`open_corpus_storage`] directly so it can also reach `blobs`.
+/// `skill`, `retraction`): resolves [`DataDirs`] + the vector width from ONE
+/// cascade and opens the corpus db at that width. `ingest` instead calls
+/// [`resolve_dirs_and_embedding_dim`] + [`open_corpus_storage_at_dim`] directly
+/// so it can also reach `blobs` off the SAME resolved set. Public signature
+/// unchanged, so every existing caller inherits the dimension-first behavior.
 pub async fn open_storage(config_path: Option<&Utf8Path>) -> anyhow::Result<LibsqlStorage> {
-    let dirs = resolve_dirs(config_path)?;
-    open_corpus_storage(&dirs.corpus_db).await
+    let (dirs, embedding_dim) = resolve_dirs_and_embedding_dim(config_path)?;
+    open_corpus_storage_at_dim(&dirs.corpus_db, embedding_dim.as_ref()).await
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use hylla_config::Provenance;
+    use hylla_storage_libsql::LibsqlError;
+
     use super::*;
+
+    /// The EXACT vectorless diagnostic payload [`resolve_embed_content_dim`]
+    /// emits. Asserted verbatim so the message can never drift into a vaguer
+    /// claim than the probe set it actually consulted (§1.1.22).
+    const VECTORLESS_DIAGNOSTIC: &str = "hylla: no models.embed_content model/dimension key resolved from the CLI cascade (probed models.embed_content plus model, reasoning_effort, max_input_tokens, embedding_dim, tokenizer, fallback_policy, margin); settings.db model rows are not consulted by CLI startup; vector capability will not be configured";
+
+    /// The EXACT env names that could break a real-cascade test's hermeticity:
+    /// the eight `models.embed_content` leaves (a false "absent" width) PLUS
+    /// the two path overrides that would redirect the corpus/settings db out of
+    /// the test's sandbox and into ambient state. Asserted unset rather than
+    /// forced — no test ever mutates the process env.
+    const HERMETIC_ENV_NAMES: [&str; 10] = [
+        "HYLLA_MODELS__EMBED_CONTENT",
+        "HYLLA_MODELS__EMBED_CONTENT__MODEL",
+        "HYLLA_MODELS__EMBED_CONTENT__REASONING_EFFORT",
+        "HYLLA_MODELS__EMBED_CONTENT__MAX_INPUT_TOKENS",
+        "HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM",
+        "HYLLA_MODELS__EMBED_CONTENT__TOKENIZER",
+        "HYLLA_MODELS__EMBED_CONTENT__FALLBACK_POLICY",
+        "HYLLA_MODELS__EMBED_CONTENT__MARGIN",
+        "HYLLA_DATA_DIR",
+        "HYLLA_STORAGE__DB_PATH",
+    ];
+
+    fn assert_hermetic_env_unset() {
+        for name in HERMETIC_ENV_NAMES {
+            assert!(
+                std::env::var_os(name).is_none(),
+                "{name} must be unset for this test to be hermetic"
+            );
+        }
+    }
+
+    /// Writes a `hylla.toml` pinning BOTH `data_dir` and `storage.db_path` into
+    /// the sandbox (never the platform app_data_dir, never cwd), then appends
+    /// `extra` verbatim.
+    fn write_pinned_config(
+        dir: &std::path::Path,
+        db_path: &std::path::Path,
+        extra: &str,
+    ) -> camino::Utf8PathBuf {
+        let path = camino::Utf8PathBuf::from_path_buf(dir.join("hylla.toml")).unwrap();
+        std::fs::write(
+            &path,
+            format!(
+                "data_dir = {:?}\n[storage]\ndb_path = {:?}\n{extra}",
+                dir.join("state").to_str().expect("utf8 tempdir path"),
+                db_path.to_str().expect("utf8 tempdir path"),
+            ),
+        )
+        .unwrap();
+        path
+    }
+
+    /// CORROBORATING ONLY, never authoritative: a raw byte scan of the db file
+    /// (plus its WAL) for `needle`. `sqlite_master` stores schema text
+    /// verbatim, but a substring hit cannot prove the declaration is LIVE
+    /// rather than superseded/journal residue. The load-bearing proof that a
+    /// rejected reopen left width A intact is reopening at width A through
+    /// `verify_on_disk_width`; these assertions only corroborate it.
+    fn on_disk_schema_declares(db_path: &std::path::Path, needle: &str) -> bool {
+        let mut bytes = std::fs::read(db_path).expect("corpus db file exists");
+        let mut wal = db_path.as_os_str().to_owned();
+        wal.push("-wal");
+        if let Ok(extra) = std::fs::read(std::path::PathBuf::from(wal)) {
+            bytes.extend_from_slice(&extra);
+        }
+        bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+    }
+
+    /// A cascade with real keys but NOT one of the eight `models.embed_content`
+    /// probes.
+    fn unrelated_cascade() -> Cascade {
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults("[storage]\nbackend = \"libsql\"\n").unwrap());
+        cascade
+    }
+
+    fn cascade_from_toml(toml: &str) -> Cascade {
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(toml).unwrap());
+        cascade
+    }
+
+    fn config_error(err: &anyhow::Error) -> &hylla_config::ConfigError {
+        err.downcast_ref::<hylla_config::ConfigError>()
+            .expect("typed ConfigError survives anyhow context")
+    }
+
+    /// TRUE eight-key absence (a hand-built cascade, no process env involved)
+    /// resolves to `None` — vectorless is a legitimate, non-error state.
+    #[test]
+    fn embed_content_absent_from_all_eight_probes_resolves_to_none() {
+        let dim = resolve_embed_content_dim(&unrelated_cascade()).expect("absence is not an error");
+        assert!(dim.is_none(), "no probe hit ⇒ vectorless, got {dim:?}");
+    }
+
+    /// A complete model + dimension resolves the exact width AND its exact
+    /// provenance (retained for E4C-1B1E/R).
+    #[test]
+    fn complete_model_and_dimension_resolve_value_and_exact_provenance() {
+        let cascade = cascade_from_toml(
+            "[models.embed_content]\nmodel = \"openai/text-embedding-3-small\"\nembedding_dim = 8\n",
+        );
+        let dim = resolve_embed_content_dim(&cascade)
+            .expect("a complete entry resolves")
+            .expect("a configured width is Some");
+        assert_eq!(dim.value, NonZeroU32::new(8).unwrap());
+        assert_eq!(dim.provenance, Provenance::Default);
+    }
+
+    /// A MORE-SPECIFIC injected layer wins through the standard cascade
+    /// precedence — proved with `Layer::from_pairs`, never a process-env
+    /// mutation.
+    #[test]
+    fn a_more_specific_injected_layer_wins_for_the_width() {
+        let mut cascade = cascade_from_toml(
+            "[models.embed_content]\nmodel = \"openai/text-embedding-3-small\"\nembedding_dim = 8\n",
+        );
+        cascade.push(Layer::from_pairs(
+            vec![(
+                "HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM".to_owned(),
+                "16".to_owned(),
+            )]
+            .into_iter(),
+        ));
+
+        let dim = resolve_embed_content_dim(&cascade)
+            .expect("resolves")
+            .expect("configured");
+        assert_eq!(dim.value, NonZeroU32::new(16).unwrap());
+        assert_eq!(
+            dim.provenance,
+            Provenance::Env("HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM".to_owned()),
+            "the winning layer's provenance is what is retained"
+        );
+    }
+
+    /// A legacy BARE scalar is a loud typed migrate error — never read as the
+    /// `.model` leaf, never collapsed into absence.
+    #[test]
+    fn bare_scalar_model_fails_with_a_downcastable_config_error() {
+        let cascade = cascade_from_toml("[models]\nembed_content = \"openai/legacy\"\n");
+        let err = resolve_embed_content_dim(&cascade).expect_err("bare scalar rejected");
+        assert!(
+            matches!(
+                config_error(&err),
+                hylla_config::ConfigError::BareScalarModel { .. }
+            ),
+            "got {:?}",
+            config_error(&err)
+        );
+    }
+
+    /// A PARTIAL entry (a dimension leaf but no `model`) is a loud typed
+    /// `MissingKey` — a probe hit means "configured", so absence of the
+    /// mandatory leaf can never silently degrade to vectorless.
+    #[test]
+    fn partial_entry_missing_model_fails_with_a_downcastable_config_error() {
+        let cascade = cascade_from_toml("[models.embed_content]\nembedding_dim = 8\n");
+        let err = resolve_embed_content_dim(&cascade).expect_err("missing model rejected");
+        assert!(
+            matches!(config_error(&err), hylla_config::ConfigError::MissingKey(key)
+                if key.as_str() == "models.embed_content.model"),
+            "got {:?}",
+            config_error(&err)
+        );
+    }
+
+    /// A configured model with NO `embedding_dim` is the typed
+    /// `MissingEmbeddingDim` — never a guessed default width.
+    #[test]
+    fn configured_model_without_dimension_fails_with_a_downcastable_config_error() {
+        let cascade = cascade_from_toml(
+            "[models.embed_content]\nmodel = \"openai/text-embedding-3-small\"\n",
+        );
+        let err = resolve_embed_content_dim(&cascade).expect_err("missing dimension rejected");
+        assert!(
+            matches!(
+                config_error(&err),
+                hylla_config::ConfigError::MissingEmbeddingDim { algo_id } if algo_id.as_str() == "embed_content"
+            ),
+            "got {:?}",
+            config_error(&err)
+        );
+    }
+
+    /// An out-of-domain width (`0`) is the typed `InvalidEmbeddingDim`, raised
+    /// in the config authority — never a silent clamp to a usable width.
+    #[test]
+    fn invalid_dimension_fails_with_a_downcastable_config_error() {
+        let cascade = cascade_from_toml(
+            "[models.embed_content]\nmodel = \"openai/text-embedding-3-small\"\nembedding_dim = 0\n",
+        );
+        let err = resolve_embed_content_dim(&cascade).expect_err("dim 0 rejected");
+        assert!(
+            matches!(
+                config_error(&err),
+                hylla_config::ConfigError::InvalidEmbeddingDim { value, .. } if *value == 0
+            ),
+            "got {:?}",
+            config_error(&err)
+        );
+    }
+
+    /// The vectorless path emits EXACTLY ONE `tracing` diagnostic carrying the
+    /// three facts it is allowed to state — captured off a real subscriber
+    /// (stderr-safe: never `eprintln`, never a failure).
+    #[test]
+    fn vectorless_bootstrap_emits_exactly_one_diagnostic() {
+        #[derive(Clone)]
+        struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for CaptureWriter {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.0
+                    .lock()
+                    .expect("capture buffer")
+                    .extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CaptureWriter {
+            type Writer = Self;
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        let buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(CaptureWriter(Arc::clone(&buf)))
+            .with_ansi(false)
+            .finish();
+        let cascade = unrelated_cascade();
+        let dim =
+            tracing::subscriber::with_default(subscriber, || resolve_embed_content_dim(&cascade))
+                .expect("absence is not an error");
+        assert!(dim.is_none());
+
+        let out = String::from_utf8(buf.lock().expect("capture buffer").clone()).unwrap();
+        assert_eq!(
+            out.lines().count(),
+            1,
+            "exactly one diagnostic, got: {out:?}"
+        );
+        // Exact payload; only tracing's own timestamp/level/target framing may
+        // surround it.
+        assert!(
+            out.contains(VECTORLESS_DIAGNOSTIC),
+            "diagnostic carries the exact provable payload: {out:?}"
+        );
+    }
+
+    /// Dimension-FIRST bootstrap at width A: the corpus opens with a live
+    /// vector capability at exactly A, the on-disk schema declares
+    /// `F32_BLOB(A)`, and an empty-index `top_k` at width A succeeds.
+    #[tokio::test]
+    async fn configured_width_opens_a_real_vector_index_at_that_width() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("nested").join("db.sqlite3");
+        let config = write_pinned_config(
+            dir.path(),
+            &db_path,
+            "[models.embed_content]\nmodel = \"openai/text-embedding-3-small\"\nembedding_dim = 8\n",
+        );
+
+        let storage = open_storage(Some(&config))
+            .await
+            .expect("dimension-first bootstrap opens the corpus");
+        let index = Storage::vector(&storage).expect("a configured width backs a vector index");
+        assert_eq!(index.dim(), NonZeroU32::new(8).unwrap());
+        let probe = vec![0.0_f32; 8];
+        let hits = index
+            .top_k(&probe, NonZeroU32::new(1).unwrap(), None)
+            .await
+            .expect("an empty index answers a width-A query");
+        assert!(hits.is_empty(), "a fresh index holds no embeddings");
+        assert!(
+            on_disk_schema_declares(&db_path, "F32_BLOB(8)"),
+            "the on-disk sqlite_master schema declares the configured width"
+        );
+    }
+
+    /// A width-A corpus reopened under width B fails LOUD with the two-hop
+    /// `StorageError::Backend` → `LibsqlError::VectorDimMismatch` chain BEFORE
+    /// `node_embeddings` is rewritten: the on-disk schema still declares A and
+    /// a fresh width-A open still succeeds.
+    #[tokio::test]
+    async fn width_a_corpus_reopened_at_width_b_fails_typed_and_keeps_width_a() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("db.sqlite3");
+        let entry = |dim: u32| {
+            format!(
+                "[models.embed_content]\nmodel = \"openai/text-embedding-3-small\"\nembedding_dim = {dim}\n"
+            )
+        };
+        let dir_a = tempfile::tempdir().unwrap();
+        let dir_b = tempfile::tempdir().unwrap();
+        let config_a = write_pinned_config(dir_a.path(), &db_path, &entry(8));
+        let config_b = write_pinned_config(dir_b.path(), &db_path, &entry(16));
+
+        drop(
+            open_storage(Some(&config_a))
+                .await
+                .expect("width-A corpus created"),
+        );
+
+        // Explicit match, not `expect_err`: the success type `LibsqlStorage` is
+        // deliberately not `Debug` (an open db handle has no meaningful debug
+        // rendering), so the failure path is asserted without demanding one.
+        let err = match open_storage(Some(&config_b)).await {
+            Err(err) => err,
+            Ok(_) => panic!("a width-B reopen of a width-A corpus is refused"),
+        };
+        let storage_err = err
+            .downcast_ref::<hylla_storage::StorageError>()
+            .expect("typed StorageError survives anyhow context");
+        let hylla_storage::StorageError::Backend(source) = storage_err else {
+            panic!("expected an opaque Backend wrapper, got {storage_err:?}");
+        };
+        let libsql_err = source
+            .downcast_ref::<LibsqlError>()
+            .expect("the adapter's typed cause survives the Backend box");
+        assert!(
+            matches!(
+                libsql_err,
+                LibsqlError::VectorDimMismatch {
+                    existing: 8,
+                    configured: 16
+                }
+            ),
+            "got {libsql_err:?}"
+        );
+        // The typed cause names the two widths; the anyhow context names WHICH
+        // config layer supplied the rejected one.
+        let rendered = format!("{err:#}");
+        assert!(
+            rendered.contains(&format!("file:{config_b}")),
+            "the schema-failure context carries width-B's exact provenance: {rendered}"
+        );
+
+        assert!(
+            on_disk_schema_declares(&db_path, "F32_BLOB(8)"),
+            "node_embeddings was NOT rebuilt at the rejected width"
+        );
+        assert!(
+            !on_disk_schema_declares(&db_path, "F32_BLOB(16)"),
+            "the rejected width was never rendered"
+        );
+        let reopened = open_storage(Some(&config_a))
+            .await
+            .expect("the width-A corpus is still usable");
+        assert_eq!(
+            Storage::vector(&reopened).expect("vector capability").dim(),
+            NonZeroU32::new(8).unwrap()
+        );
+    }
+
+    /// A configured model with NO width fails BEFORE any corpus parent/file is
+    /// created — dimension resolution precedes storage creation.
+    #[tokio::test]
+    async fn missing_dimension_fails_before_creating_the_corpus_file() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("nested").join("db.sqlite3");
+        let config = write_pinned_config(
+            dir.path(),
+            &db_path,
+            "[models.embed_content]\nmodel = \"openai/text-embedding-3-small\"\n",
+        );
+
+        // Explicit match rather than `expect_err`: `LibsqlStorage` is not
+        // `Debug` (see the width-mismatch test).
+        let err = match open_storage(Some(&config)).await {
+            Err(err) => err,
+            Ok(_) => panic!("a configured model without a width is refused"),
+        };
+        assert!(
+            matches!(
+                config_error(&err),
+                hylla_config::ConfigError::MissingEmbeddingDim { .. }
+            ),
+            "got {:?}",
+            config_error(&err)
+        );
+        assert!(!db_path.exists(), "no corpus file was created");
+        assert!(
+            !db_path.parent().unwrap().exists(),
+            "no corpus parent directory was created"
+        );
+    }
+
+    /// Structural lock: [`open_corpus_storage_at_dim`] is the ONLY corpus
+    /// opener and has exactly TWO non-test callers in this crate —
+    /// [`open_storage`] and `cmd::ingest`. A third (or a resurrected
+    /// dimension-less opener) would reintroduce a vectorless bootstrap path.
+    #[test]
+    fn replacement_opener_has_exactly_two_non_test_callers() {
+        // At most ONE split point per file: a second `#[cfg(test)]` module
+        // would put real production code AFTER the cut, where this scan can no
+        // longer see a resurrected opener call site.
+        fn production_half(src: &str) -> &str {
+            assert!(
+                src.matches("\n#[cfg(test)]").count() <= 1,
+                "a second #[cfg(test)] split point would hide production code from this scan"
+            );
+            src.split("\n#[cfg(test)]").next().unwrap_or(src)
+        }
+        fn walk(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+            for entry in std::fs::read_dir(dir).expect("read hylla-cli src dir") {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    out.push((
+                        path.display().to_string(),
+                        std::fs::read_to_string(&path).expect("read source file"),
+                    ));
+                }
+            }
+        }
+
+        let src_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut sources = Vec::new();
+        walk(&src_root, &mut sources);
+        assert!(sources.len() > 1, "the source walk found real files");
+
+        let mut sites: Vec<&str> = Vec::new();
+        for (path, src) in &sources {
+            let hits = production_half(src)
+                .matches("open_corpus_storage_at_dim(")
+                .count();
+            sites.extend(std::iter::repeat_n(path.as_str(), hits));
+        }
+        assert_eq!(
+            sites.len(),
+            3,
+            "the definition plus exactly two production call sites: {sites:?}"
+        );
+        assert_eq!(
+            sites.iter().filter(|p| p.ends_with("common.rs")).count(),
+            2,
+            "common.rs holds the definition and the open_storage call: {sites:?}"
+        );
+        assert_eq!(
+            sites.iter().filter(|p| p.ends_with("ingest.rs")).count(),
+            1,
+            "ingest.rs is the only other production caller: {sites:?}"
+        );
+        assert!(
+            sources
+                .iter()
+                .all(|(_, src)| !production_half(src).contains("open_corpus_storage(")),
+            "no dimension-less public opener survives"
+        );
+    }
 
     #[tokio::test]
     async fn opens_an_in_memory_storage_when_db_path_is_the_memory_sentinel() {
+        assert_hermetic_env_unset();
         let dir = tempfile::tempdir().unwrap();
         let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(&path, "[storage]\ndb_path = \":memory:\"\n").unwrap();
+        // Both `data_dir` and `storage.db_path` pinned into the sandbox: the
+        // sentinel keeps the corpus off disk, `data_dir` keeps every other
+        // resolved location out of the platform app_data_dir.
+        std::fs::write(
+            &path,
+            format!(
+                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n",
+                dir.path().join("state").to_str().unwrap()
+            ),
+        )
+        .unwrap();
 
         // Opening + ensure_schema succeeding is the load-bearing proof: an
         // in-memory db was created and its schema initialized.
-        open_storage(Some(&path))
+        let storage = open_storage(Some(&path))
             .await
             .expect("open in-memory storage");
+        assert!(
+            Storage::vector(&storage).is_none(),
+            "no configured width ⇒ honestly vector-less"
+        );
     }
 
     #[tokio::test]
     async fn opens_an_on_disk_storage_creating_its_parent_directory() {
+        assert_hermetic_env_unset();
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("nested").join("db.sqlite3");
-        let config_path =
-            camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();
-        std::fs::write(
-            &config_path,
-            format!(
-                "[storage]\ndb_path = {:?}\n",
-                db_path.to_str().expect("utf8 tempdir path")
-            ),
-        )
-        .unwrap();
+        let config_path = write_pinned_config(dir.path(), &db_path, "");
 
         open_storage(Some(&config_path))
             .await
@@ -348,6 +957,7 @@ mod tests {
     /// not a fabricated parallel store.
     #[tokio::test]
     async fn open_trust_gate_opens_real_settings_db_creating_parent() {
+        assert_hermetic_env_unset();
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("nested").join("state");
         let config = camino::Utf8PathBuf::from_path_buf(dir.path().join("hylla.toml")).unwrap();

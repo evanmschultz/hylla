@@ -160,9 +160,13 @@ pub async fn run(
 
     // Locations resolve through the app_data_dir model (SPEC §14.3): corpus db
     // + blob root come from the resolved data-dir set, never a cwd-relative
-    // `.hylla/…` path.
-    let dirs = common::resolve_dirs(config_path)?;
-    let storage = common::open_corpus_storage(&dirs.corpus_db).await?;
+    // `.hylla/…` path. The SAME cascade also resolves the corpus vector width
+    // (dimension-FIRST): a missing/invalid `models.embed_content.embedding_dim`
+    // fails loud here, before any corpus file exists, and the blob root below
+    // reuses this exact resolved set rather than rebuilding a second cascade.
+    let (dirs, embedding_dim) = common::resolve_dirs_and_embedding_dim(config_path)?;
+    let storage =
+        common::open_corpus_storage_at_dim(&dirs.corpus_db, embedding_dim.as_ref()).await?;
     let artifact = ArtifactRef::new(args.artifact_id, args.branch)
         .context("construct ArtifactRef from --artifact-id/--branch")?;
 
