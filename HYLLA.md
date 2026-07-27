@@ -225,11 +225,13 @@ paragraph.
   first prove that every required code/document/paper/book/ebook/concept prompt is current,
   sense-safe where applicable, and consumed by a production call path; registry presence
   alone is not acceptance. Persist settings seeds, effective prompt source/body hash/version,
-  model/provider IDs, and output provenance in the G12 evidence manifest. WF5C must first
-  normalize Codex MCP call/result lifecycle into durable audit rows and lock denial evidence:
-  pinned generated profile/tool inventory proves shell/exec/raw-Git surfaces absent, a
-  deterministic canary proves read-only sandbox enforcement, and acceptance requires zero
-  forbidden successful mutations plus the complete successful GDD-MCP call stream.
+  model/provider IDs, and output provenance in the G12 evidence manifest. NCA-2/3/4 must
+  first make every native Hylla MCP call/result lifecycle durable at the server boundary;
+  WF5C then locks the generated profile/inventory and composes denial + canary + durable-row
+  evidence. This applies to direct GDD and every other Hylla workflow/agent path. Pinned
+  inventory proves shell/exec/raw-Git surfaces absent, a deterministic canary proves
+  read-only sandbox enforcement, and acceptance requires zero forbidden successful
+  mutations plus the complete successful GDD-MCP call stream.
 - **Performance + parallelism**: bounded concurrency (limiter/JoinSet), cursor-drained reads,
   no unbounded fire-and-forget; pursue responsive behavior and preserve useful parallelism,
   while applying the DL-111 product-priority rule to exact numeric targets.
@@ -274,11 +276,36 @@ every report/verdict/closing comment. No filler, no restating, no hedging.
   "pass" is not authoritative: parent verifies real bytes, diffs, and named test/probe output;
   missing required edits/tests = did not happen → re-dispatch. Zero graphify-first calls =
   process violation. Builders return plain text; do not give them output schemas (K5).
+- **ORCHESTRATOR FULL TOOL-CALL AUDIT (HARD RULE):** before accepting ANY delegated result,
+  the orchestrator audits EVERY chronological tool call and result made by the delegate,
+  including built-in runtime subagents, CLI/headless agents, Hylla-MCP-spawned agents,
+  direct GDD, and every other Hylla workflow. Reconcile the actual stream against the
+  dispatch's exact available/allowed/denied tools, file scope, requested work, claimed
+  edits/tests/probes, real bytes/diffs, and error/retry outcomes. Prove the required work
+  happened, each claim has evidence, no extra work happened, and no forbidden or
+  unallowlisted tool was even attempted. A denied attempt outside the allowlist still fails
+  the dispatch; a forbidden successful call is an immediate stop and security finding.
+  Agent summaries and self-reported `Tools Used` sections are only claims to check, never
+  the audit source. A missing, truncated, unparseable, unobservable, or unmatched
+  call/result stream fails closed: the verdict supplies no acceptance evidence and the
+  workflow stops or is re-dispatched through an auditable profile.
+- Audit evidence is runtime-specific but the invariant is not. Headless streams stay as
+  durable JSONL outside model context and are mechanically reduced; built-in runtime
+  hooks/transcripts require a proved coverage canary and exclusion of unobservable tool
+  paths; Hylla MCP uses NCA's server-boundary `audit.db` rows plus WF5C inventory/denial
+  evidence. The parent byte-verifies the compact audit against real files and state before
+  relying on it.
 - RISKY units require the active runtime file's independent lenses plus an executed probe.
   Byte-verify every external-lens finding before acting. Split at PLAN time if the unit adds a
   NodeCore field or touches more than four files.
 - Research spawns at every tier include tool-call-per-claim / quote-actual / verify-existence /
   block-not-invent / self-audit clauses.
+- MCP/profile ergonomics are acceptance telemetry: record tool count, serialized definition
+  bytes and an explicitly labeled token estimate, per-tool outliers, duplicated authority
+  prose, hidden/pinned-argument clarity, unused-tool ratio, retries/errors, result bytes,
+  and avoidable round trips for researcher, GDD, workflow, and orchestrator projections.
+  Keep raw schemas/streams in durable artifacts and only bounded reports in orchestrator
+  context. Token waste or confusing contracts become named findings, never silent overhead.
 
 ## 6. Git — orchestrator-only (HARD RULE)
 
@@ -442,6 +469,12 @@ Active sequencing = `docs/HANDOFF_NEXT_SESSION.md` §0-NOW; unit specs/tracks =
   parallel branches. Confirm `pwd` before edits/tests/commits. Worktree completion
   (fetch/pull/merge/rebase/push/remove/branch -d) = consent-gated. rust-analyzer targets active
   worktree — resync after switching.
+- Codex-orchestrated headless Claude during MVP DEVELOPMENT may run `-p` without `--bare`
+  solely to load the repository's `CLAUDE.md`, settings, hooks, and skills under the exact
+  tool/deny/stream-audit controls in `AGENTS.md`. This never changes Hylla PRODUCT
+  orchestration: every Hylla-initiated agent still runs in a harness RunDir, receives only
+  lagom-pinned authority, never uses the real repo cwd, and performs GDD mutation only
+  through the authorized Hylla MCP surface.
 
 ## 13. Recovery after session restart
 

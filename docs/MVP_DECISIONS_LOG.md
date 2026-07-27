@@ -3334,3 +3334,149 @@ E8, GPAR-PRE, or G12 completion.
 This CI closeout reconciliation is necessarily a later documentation SHA. It must receive
 the same cached quiet gate, a push, and its own exact-SHA hosted CI before the required
 checkpoint handback. No next-wave dispatch is authorized.
+
+## DL-128 · Codex orchestration uses explicit Sol/Opus role separation (dev, 2026-07-27)
+
+The developer supersedes DL-98/99's built-in-only Codex orchestration rule. `AGENTS.md` is
+the exact runtime authority: the parent orchestrator or built-in `gpt-5.6-sol` HIGH plans;
+headless Claude Code `-p` Opus 5 HIGH independently QAs the complete plan before any builder
+dispatch; headless Opus 5 LOW builds from an exact file allowlist with no Git mutation and
+plain-text output; built-in Sol HIGH owns build falsification QA; and headless Opus 5 HIGH
+owns independent build proof QA. The orchestrator alone mutates Git and byte-verifies every
+finding.
+
+This ruling does not permit headless `codex exec`, Fable, Sonnet, Haiku, Luna, OpenRouter,
+persona-schema workflows, or external structured-output builders. Terra remains limited to
+simple bounded low-risk chores. Headless Claude receives explicit minimal tools/config and
+does not inherit the parent Codex task's MCP configuration. RISKY units retain the executed
+probe, exact-allowlist, split-at-plan, quiet-gate, and checkpoint-stop requirements. This is
+a coordination-policy change only; it does not advance any pending product unit or supply
+WF5C/G12 native-Codex acceptance evidence.
+
+## DL-129 · Bare orchestration root owns stable researcher MCP authority (dev + orch, 2026-07-27)
+
+All future orchestration starts from the bare Git root
+`/Users/evanschultz/Developer/hylla/hylla`, allowing the parent to allocate parallel
+implementation worktrees without changing its own project identity. The bare root's local
+`.codex/config.toml` now registers required `hylla_researcher` and Graphify with absolute
+anchors into the stable `main/` worktree. Its `.mcp.json` is now a real canonical file, not
+a symlink to a tracked worktree file: Claude's prior `hylla` entry launched the broad
+upstream directly against the general database and therefore was unsuitable for researcher
+proof. It is replaced by `hylla_researcher`, which launches that upstream only through
+`packaging/lagom/researcher.toml` and forces the isolated
+`main/.hylla/codex-researcher` data root. The tracked `main/.mcp.json` fallback is sealed the
+same way, and both Claude settings approve the renamed server.
+
+Live configuration proof from the bare root: `codex mcp list` lists Graphify and
+`hylla_researcher` enabled; unsandboxed `claude mcp list` connects to both; the corrected
+absolute Graphify argument removes the former failed literal/path launch; and `lagom
+validate` from `main/` reports the researcher policy grounded against the release upstream.
+The isolated corpus database remains byte-identical at SHA-256
+`5fdcd59e7d387139a2df5058beff5cc52c0240a3d2303ccf1c666c8180ac2755` with zero activation
+rows. This proves local config health only. A fresh Codex task rooted at the bare root must
+still prove in-app parent discovery, adversarial hidden-pin enforcement, zero activation,
+and built-in-subagent inheritance before any plan/review/build dispatch.
+
+## DL-130 · Complete agent-call audit and distinct orchestrator MCP authority (dev + orch, 2026-07-27)
+
+The developer requires the orchestrator to audit EVERY chronological tool call/result for
+EVERY delegated path before accepting its work: built-in runtime subagents, CLI/headless
+agents, Hylla-MCP-spawned agents, direct GDD, and every other Hylla workflow. The parent
+reconciles the source stream with exact availability/allow/deny/file scope, requested work,
+claimed edits/tests/probes, real bytes/diffs, and errors/retries. It must prove required work
+happened, claims are supported, no extra work happened, and no forbidden/unallowlisted tool
+was attempted. A denied unallowlisted attempt still fails; a forbidden success is an
+immediate stop and security finding. Missing, truncated, unparseable, unobservable, or
+unmatched streams fail closed; agent summaries and self-reported tool lists are not evidence
+substitutes.
+
+Runtime evidence differs without weakening that invariant. Codex-orchestrated headless
+Claude DEVELOPMENT calls now deliberately use `-p` without `--bare` so repository
+`CLAUDE.md`, settings, hooks, and skills load. They require exact `--tools` without `Agent`,
+exact `--allowedTools`, command-line deny-first `--disallowedTools`,
+`--permission-mode dontAsk`, strict bare-root MCP config, exact `--add-dir`, and durable
+verbose `stream-json` plus hook events; raw JSONL stays outside model context and only a
+mechanically derived audit summary returns. This narrow development exception does not
+change standalone Claude isolation or Hylla PRODUCT architecture: Hylla-initiated agents
+remain harness-RunDir isolated, lagom-pinned, outside the real repo cwd, and GDD-only for
+authorized mutation.
+
+Built-in Codex evidence requires a fresh task configured from startup with fail-closed
+lifecycle hooks/transcript reconciliation, a proved coverage canary, and absent hosted or
+specialized unobservable paths. The current task has no configured Codex hooks and cannot
+hot-load them. Its Sol HIGH MCP inheritance canary therefore proves functional exact-ten
+inheritance only, not the newer complete-call audit. The completed Opus HIGH plan QA used an
+exact read-only tool set and produced five byte-verified findings, but because its source
+stream was not captured as `stream-json`, it is advisory under this newer rule and cannot be
+promoted to final acceptance evidence.
+
+After the final governance bytes were prepared, the developer authorized a single bounded
+exception because this already-running task cannot be restarted: its final built-in Sol HIGH
+review may be accepted from the visible collaboration result without claiming lifecycle-hook
+coverage. Exact role, tool, scope, no-mutation, and parent byte-verification requirements
+remain; the missing complete Sol stream must be stated honestly. This exception expires at
+this checkpoint stop and is not precedent. The next fresh Codex task and every later task
+must load and prove the fail-closed audit profile before dispatch.
+
+A first proof launch exercised the ruled non-bare streamed command. Its init record proved
+the available built-ins were exactly `Glob`, `Grep`, and `Read`—no
+Bash/Edit/Write/Agent—then authentication failed before model execution because the Codex
+sandbox could not read the macOS Keychain. The durable JSONL records zero model/tool work.
+The identical Claude Code 2.1.216 binary outside that sandbox reports the existing
+`claude.ai` Max login healthy and `doctor` clean, proving the account was never the defect.
+The unsandboxed streamed rerun completed with six successful `Read` calls and no forbidden
+tools, but its source stream contained zero Graphify calls. Graphify-first is mandatory, so
+the returned PASS is rejected and must be re-dispatched. Neither excluded attempt is proof
+evidence; no substitute model or broader profile is authorized.
+
+The next rerun made Graphify its first call and performed only read-side work, but the
+source stream exposed attempted denied `mcp__graphify__get_community` and
+`mcp__graphify__graph_stats` calls outside its exact allowlist. Its returned PASS is also
+rejected. The developer's “nothing but what was allowed” standard applies to attempts, not
+only successful effects: any unallowlisted attempt fails the dispatch even when the runtime
+denies it; any forbidden success is an immediate stop and security finding.
+
+A further hardened rerun first emitted nonexistent unprefixed `query_graph`, then retried
+the allowed `mcp__graphify__query_graph`, while its final PASS claimed the first call used
+the exact prefixed name. The source stream controls: reject for both an unallowlisted attempt
+and claim/stream mismatch. This also records a concrete MCP/CLI ergonomics defect—model-facing
+alias presentation can induce a wasted failed call unless the dispatch pins the literal
+serialized tool name and instructs the reviewer to stop rather than emit an alias.
+
+The accepted unit-A proof handles asynchronous MCP startup without weakening
+Graphify-first: its only pre-Graphify calls bootstrap mandatory HYLLA §5-7/§12, then exact
+prefixed `mcp__graphify__query_graph` is the first substantive architecture call. The
+complete JSONL contains 12 allowed calls, zero tool errors, zero permission denials, zero
+Hylla calls, and zero unallowlisted attempts. Its final chronological self-audit matches the
+stream and its byte-verified unit-A verdict is PASS. This establishes the reusable headless
+audit pattern: account for MCP discovery explicitly, pin literal serialized names, enumerate
+every denied MCP sibling, and reject any claim/stream mismatch.
+
+The first unit-B proof byte-verified all requested governance content but its stream
+performed target-file work with zero Graphify calls after asynchronous discovery lag. Its
+own advisory caveat is honest; the verdict is nevertheless rejected because content
+correctness cannot waive Graphify-first. The rerun adds only a non-substantive
+`graphify-out/graph.json` existence `Glob` after mandatory HYLLA bootstrap to give MCP
+discovery one deterministic extra turn before the exact prefixed Graphify call. That
+accepted rerun's complete JSONL contains ten allowed successful calls, zero tool errors,
+zero permission denials, zero Hylla calls, and zero unallowlisted attempts. Its final
+chronological self-audit matches the stream and its byte-verified unit-B verdict is PASS.
+
+The current `hylla_researcher` stays permanently sealed to its exact ten non-mutating tools;
+never widen it for orchestrator convenience. The registry currently commits 36 names, 35
+routed and planned-only `hylla_shadow_delete`. A separate full-authority
+`hylla_orchestrator` profile may become native in a fresh Codex task only after NCA-2/3/4,
+WFAUTH-2/3, registry-derived G12b, and WF5C prove durable call auditing, exact
+authority/inventory, forbidden-path absence, and deterministic canaries. Literal all-36
+availability additionally waits for `hylla_shadow_delete` routing. Until then, broad E2E
+uses explicit isolated probes and cannot silently expand the parent MCP surface.
+
+The first real sealed-researcher ergonomics baseline is ten tools and 11,836 serialized
+`tools/list` bytes, approximately 2,959 tokens under an explicitly rough four-bytes/token
+estimate. Largest definitions are `hylla_search` 2,166 bytes (~542 tokens),
+`hylla_god_nodes` 1,794 (~449), and `hylla_graph_nav` 1,469 (~368). Repeated
+artifact/branch/version authority descriptions are the main visible duplication. Every
+future researcher/GDD/workflow/orchestrator checkpoint records exact definition bytes,
+token estimator, per-tool outliers, hidden-pin clarity, unused-tool ratio, retries/errors,
+result bytes, and avoidable round trips without injecting raw streams into parent context.
+This governance amendment claims no own commit, push, local gate, or future CI result.

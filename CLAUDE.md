@@ -26,6 +26,12 @@ elsewhere are measured goals unless HYLLA explicitly records a newer developer r
 - Every dispatch receives parallel proof ∥ falsification review. A self-reported PASS without
   the required edits/tests/tool calls is not a pass. Read `.claude/agent-audits/*.toon`; zero
   Graphify-first calls is a process violation.
+- Apply `HYLLA.md` §5's COMPLETE tool-call audit to every Workflow/Agent child and to any
+  headless Claude run: reconcile the full chronological call/result stream with persona,
+  permission, file, and task allowlists plus claimed bytes/tests. Missing or unobservable
+  stream evidence fails closed; `.toon` and final `Tools Used` summaries are indexes to
+  verify, never substitutes for the source stream. Attempting any tool outside the exact
+  allowlist fails the dispatch even when permission enforcement denies the call.
 - Builders return plain text—never schemas (K5 retry-cap failure). Structured schemas may be
   used for QA only; reject placeholder/stub values such as `test`, `a`, or `b`.
 - Before diff review, the orchestrator runs `git add -N` on exact untracked files. Byte-verify
@@ -88,5 +94,15 @@ probe; routine work uses Opus + Sol LOW.
   `general-purpose`.
 - Headless Codex `--json` plus `--output-schema` with MCP active is unreliable (#15451);
   builders must remain plain-text.
-- Claude isolation uses `--bare -p --settings --mcp-config` and requires a live API key.
-  Omp can inherit `~/.claude` and `~/.codex` MCP state on first run; seed a clean profile first.
+- Normal Claude-runtime isolation and Hylla PRODUCT agent isolation continue to use
+  `--bare -p --settings --mcp-config` (or harness RunDir + lagom pins) and require a live API
+  key. Omp can inherit `~/.claude` and `~/.codex` MCP state on first run; seed a clean profile
+  first.
+- Narrow DL-128 exception: when a Codex parent invokes headless Claude for
+  Codex-orchestrated MVP DEVELOPMENT, run `-p` WITHOUT `--bare` so this file and repository
+  settings/hooks/skills load. In that mode `AGENTS.md` owns the role: do not spawn
+  Workflow/Agent children, and require exact `--tools` without `Agent`, exact
+  `--allowedTools`, CLI `--disallowedTools`, `--permission-mode dontAsk`,
+  `--strict-mcp-config --mcp-config .mcp.json`, exact `--add-dir`, and durable
+  `--output-format stream-json --verbose --include-hook-events`. The Codex orchestrator
+  mechanically audits the raw stream outside model context before accepting the result.
