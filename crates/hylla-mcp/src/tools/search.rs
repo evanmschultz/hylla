@@ -187,6 +187,12 @@ pub(crate) fn visible(scope: &crate::ScopeBinding, kind: &str, language: Option<
     scope.allows_kind(kind) && language.is_none_or(|l| scope.allows_language(l))
 }
 
+/// Preserves the established production search contract when older callers
+/// omit the new activation switch; only an explicit `false` disables telemetry.
+const fn reinforce_by_default() -> bool {
+    true
+}
+
 /// Wire params for `hylla_search`.
 ///
 /// `deny_unknown_fields`: an extra/misspelled param (e.g. a caller sending
@@ -216,6 +222,12 @@ pub struct SearchParams {
     /// exclude a mismatched kind).
     #[serde(default)]
     pub kind: Option<String>,
+    /// Record one activation for each distinct scope-visible node served by
+    /// this call. Defaults ON to preserve the production ranking-feedback
+    /// contract; authority projections may pin this false for strictly
+    /// non-reinforcing research.
+    #[serde(default = "reinforce_by_default")]
+    pub reinforce: bool,
     /// The bound artifact this search reads — MANDATORY authority (SPEC
     /// §3.1.3): the read is artifact/branch/snapshot-pinned before any storage
     /// touch, never the old partial-pair silent widening.
@@ -360,7 +372,7 @@ impl HyllaServer {
             .filter(|hit| seen.insert(hit.id.clone()))
             .map(|hit| hit.id.clone())
             .collect();
-        if !served_ids.is_empty() {
+        if params.reinforce && !served_ids.is_empty() {
             // Reinforce the SERVED ids only — the sole activation-write surface
             // (plain `hylla_search::search`/`Storage::search` never records).
             self.storage().record_activation(&served_ids, now).await?;
@@ -417,6 +429,7 @@ mod tests {
             imports: None,
             language: None,
             kind: None,
+            reinforce: true,
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
             version_pin: pin.into(),
@@ -848,19 +861,24 @@ mod tests {
         assert_eq!(out.items[1].id, retracted.core.id.to_string());
     }
 
-    /// OQ8 reinforce-on-served: each `hylla_search` call bumps the SERVED ids'
-    /// `usage_count` by exactly one (served once per call), no more.
+    /// OQ8 reinforce-on-served: omitting `reinforce` on the wire preserves the
+    /// established default and each call bumps every SERVED id exactly once.
     #[tokio::test]
-    async fn hylla_search_reinforces_served_ids_once_per_call() {
+    async fn hylla_search_omitted_reinforce_defaults_on_and_records_once_per_call() {
         let artifact = artifact();
         let target = node(&artifact, "served.rs", "code.Function", "reinforceprobe");
         let server = server_with(vec![target.clone()], ScopeBinding::unrestricted()).await;
 
         for _ in 0..2 {
-            let out = server
-                .run_search(params_at("reinforceprobe", &artifact, "@LATEST"))
-                .await
-                .expect("search");
+            let params = serde_json::from_value::<SearchParams>(serde_json::json!({
+                "query": "reinforceprobe",
+                "artifact_id": artifact.artifact_id,
+                "branch": artifact.branch,
+                "version_pin": "@LATEST",
+            }))
+            .expect("wire params without reinforce deserialize");
+            assert!(params.reinforce, "omitted reinforce must default on");
+            let out = server.run_search(params).await.expect("search");
             assert_eq!(out.items.len(), 1);
         }
 
@@ -873,6 +891,52 @@ mod tests {
             acts.get(&target.core.id).map(|a| a.usage_count),
             Some(2),
             "two searches each serving the hit ⇒ usage_count 2"
+        );
+    }
+
+    /// MCPR-1: an explicitly non-reinforcing search returns the same live hit
+    /// while leaving a pre-existing activation row byte-for-byte unchanged.
+    #[tokio::test]
+    async fn hylla_search_reinforce_false_leaves_activation_state_unchanged() {
+        let artifact = artifact();
+        let target = node(
+            &artifact,
+            "non-reinforcing.rs",
+            "code.Function",
+            "noreinforceprobe",
+        );
+        let server = server_with(vec![target.clone()], ScopeBinding::unrestricted()).await;
+        server
+            .storage()
+            .record_activation(
+                std::slice::from_ref(&target.core.id),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("seed activation");
+        let before = server
+            .storage()
+            .activations(std::slice::from_ref(&target.core.id))
+            .await
+            .expect("activation before search");
+
+        let out = server
+            .run_search(SearchParams {
+                reinforce: false,
+                ..params_at("noreinforceprobe", &artifact, "@LATEST")
+            })
+            .await
+            .expect("non-reinforcing search");
+        assert_eq!(out.items.len(), 1, "the read result remains available");
+
+        let after = server
+            .storage()
+            .activations(std::slice::from_ref(&target.core.id))
+            .await
+            .expect("activation after search");
+        assert_eq!(
+            after, before,
+            "reinforce=false must not insert, increment, or restamp activation"
         );
     }
 

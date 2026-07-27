@@ -3,9 +3,9 @@
 # Sealed allowlist (`default-presence = "drop"`): a researcher spawn gets
 # search/navigation/analytics/skill tools ONLY. It can never mutate the
 # graph/content, run a privileged ingest, open a GDD shadow workspace, or write
-# a summary/concept. Search currently records bounded result-activation telemetry
-# in the dedicated corpus; a true no-reinforce mode remains pending. Representative
-# high-risk wire names are dropped below for documentation,
+# a summary/concept. Search is pinned to `reinforce = false`, so the researcher
+# cannot mutate activation telemetry either. Representative high-risk wire
+# names are dropped below for documentation,
 # but the `default-presence = "drop"` line already covers anything not
 # explicitly kept, per lagom's sealed-allowlist model (packaging/lagom/README.md).
 #
@@ -19,7 +19,10 @@ default-presence = "drop"
 
 [tools.hylla_search]
 presence = "keep"
-description = "Ranked keyword search; records bounded result-activation telemetry in the dedicated corpus, while production hybrid query blending remains pending."
+description = "Ranked keyword search without activation reinforcement; production hybrid query blending remains pending."
+
+[tools.hylla_search.args.reinforce]
+pin = false
 
 [tools.hylla_node_full]
 presence = "keep"
