@@ -1,14 +1,24 @@
 {
   "mcpServers": {
-    "hylla": {
-      "command": "/Users/evanschultz/Developer/hylla/hylla/main/target/release/hylla",
-      "args": ["serve"],
+    "hylla_researcher": {
+      "type": "stdio",
+      "command": "lagom",
+      "args": [
+        "serve",
+        "--config",
+        "/Users/evanschultz/Developer/hylla/hylla/main/packaging/lagom/researcher.toml",
+        "--",
+        "/Users/evanschultz/Developer/hylla/hylla/main/target/release/hylla",
+        "--config",
+        "/Users/evanschultz/Developer/hylla/hylla/main/.codex/hylla-researcher.toml",
+        "serve"
+      ],
       "env": {
-        "HYLLA_STORAGE__DB_PATH": "/Users/evanschultz/Developer/hylla/hylla/main/.hylla/db.sqlite3",
-        "HYLLA_DOC__PDFIUM_LIB_PATH": "/Users/evanschultz/Developer/hylla/hylla/main/vendor/pdfium/lib/libpdfium.dylib"
+        "HYLLA_DATA_DIR": "/Users/evanschultz/Developer/hylla/hylla/main/.hylla/codex-researcher"
       }
     },
     "graphify": {
+      "type": "stdio",
       "command": "uv",
       "args": [
         "run",
@@ -18,7 +28,7 @@
         "mcp",
         "-m",
         "graphify.serve",
-        "${HYLLA_REPO:-/Users/evanschultz/Developer/hylla/hylla/main}/graphify-out/graph.json"
+        "/Users/evanschultz/Developer/hylla/hylla/main/graphify-out/graph.json"
       ]
     }
   }

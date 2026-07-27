@@ -2,23 +2,44 @@
 
 ## 0-NOW. RESUME 2026-07-26 (permanently supersedes the archived remainder)
 
-**CURRENT PUBLICATION STATE**: full SHA
+**PARENT PRODUCT CHECKPOINT EVIDENCE**: full SHA
 `940636236da5d3672bdc1f4a1736b12f91ffeedd` is pushed to `origin/main`; exact GitHub
-Actions run 30240558977 is GREEN (lint 2m39s, nextest 9m55s). `HEAD == origin/main` and
-the worktree was clean at verification. The exact-SHA quiet local gate passed env-guard,
-fmt, fresh-target all-target/all-feature Clippy, fresh-target standalone nextest
-discovery/compile, six foreground partitions totaling 2,387 tests with 17 intentional
-skips, 91.31% line / 90.20% region coverage, the 36.94/38 MiB full-CLI goal, and the
-complete frontend gate. Do not transfer this SHA/run's publication status to any later
-commit.
+Actions run 30240558977 is GREEN (lint 2m39s, nextest 9m55s). Its exact-SHA quiet local
+gate passed env-guard, fmt, fresh-target all-target/all-feature Clippy, fresh-target
+standalone nextest discovery/compile, six foreground partitions totaling 2,387 tests with
+17 intentional skips, 91.31% line / 90.20% region coverage, the 36.94/38 MiB full-CLI
+goal, and the complete frontend gate. This is the product checkpoint evidence; do not
+transfer it to a later commit.
+
+**PARENT DOCUMENTATION PUBLICATION EVIDENCE (BEFORE THIS AMENDMENT)**: full SHA
+`ec0fb28d488a128e7f03436fb3d05ce8c38a7895` is pushed to `origin/main`; exact GitHub
+Actions run 30241513697 is GREEN (lint 2m47s, nextest 10m07s). At that prior
+documentation-publication verification, `HEAD == origin/main == ec0fb28d` and the worktree
+was clean. This proves publication of that documentation closeout only. Any commit changing
+this paragraph is a later documentation candidate: it may cite the parent evidence above,
+but cannot cite or inherit its own future push/CI result.
+
+**CURRENT GOVERNANCE/MCP AMENDMENT (UNCOMMITTED; NO OWN CI CLAIM)**: the current task
+byte-verified `HEAD ==` local `origin/main ==` remote `refs/heads/main == ec0fb28d`, the
+eight intentional tracked governance/config changes split into two four-file units plus
+ignored `.claude/settings.local.json`, and bare-root local config without restoring or
+repointing anything. Parent discovery exposes exactly the ten lagom-sealed researcher tools;
+normal and adversarial `reinforce=true` calls left zero activation rows and unchanged
+corpus/settings database SHA-256 values. A built-in Sol HIGH canary functionally inherited
+and called the same exact ten tools plus Graphify, but this running Codex task has no
+lifecycle hooks and therefore cannot promote that canary into the developer's newer
+complete-per-tool-stream audit standard. Graphify 0.9.11 reports 14,840 nodes, 40,145 edges,
+624 communities, zero missing/dangling/exact-duplicate/collapsed edges, and three self-loops.
+None of this amendment inherits or predicts its future commit, push, local gate, or hosted
+CI result.
 
 **PUBLISHED FIRST-WAVE STATE**: the bounded wave is committed as
 FE3c-C `16aefb58`, WFAUTH-1 `465009b3`, MCPR-1 `c3ab86c9`, and NCA-1 `cc62e715`.
 Every unit is independently proof/falsification-reviewed and focused-green; Graphify was
 refreshed after every commit. The grouped checkpoint is locally gated, pushed, and
-exact-SHA CI-green through `94063623`. This CI closeout reconciliation is necessarily a
-later local documentation candidate and inherits none of that publication status; it must
-receive the same cached quiet gate, push, and exact-SHA hosted CI before final handback.
+exact-SHA CI-green through `94063623`. The later `ec0fb28d` documentation closeout is
+separately published by the parent documentation evidence above; no later amendment
+inherits either checkpoint's status.
 
 **PUBLISHED FRONTEND-AUTHORITY CHECKPOINT THROUGH `b8d4d41c` (BYTE-AUDITED, LOCALLY
 GATED, PUSHED, AND EXACT-SHA CI-GREEN)**:
@@ -108,22 +129,44 @@ is the mandatory stop + major handoff**; do not advance beyond it.
   paper/book/ebook kind exists. Two ordinary PDF tests return early as PASS when Pdfium is
   absent. PR1b owns real routing/kind/prompt proof and must make missing Pdfium an honest
   opt-in/skip or provision it in CI before hosted green is cited as PDF evidence.
-- This running Codex task exposes no Hylla MCP tools. Codex Desktop reads trusted
-  `.codex/config.toml` and requires a restart/new task; it cannot hot-load a server into the
-  current task. Built-in subagents inherit the parent MCP configuration. The configured
-  `hylla_researcher` projection uses only `.hylla/codex-researcher` state and is grounded
-  against the live registry. MCPR-1 is landed locally: lagom pins and hides
-  `hylla_search.reinforce=false`; adversarial caller override still produced zero activation
-  rows. The configured current release server validates live. Restart/new-task inheritance
-  and WF5C's generated-profile canary remain pending.
+- The previous restarted Codex task exposed no Hylla MCP tools because it was rooted at
+  `/Users/evanschultz/Documents/hylla`, not this repository; Codex cannot hot-load project
+  MCP config after task creation. The local bare orchestration root
+  `/Users/evanschultz/Developer/hylla/hylla` now owns canonical operational configs for both
+  clients: `.codex/config.toml` registers required `hylla_researcher` plus Graphify, and a
+  real `.mcp.json` replaces the former symlink/direct broad Hylla route with the same
+  lagom-sealed researcher plus Graphify. Both anchor to the stable `main/` release,
+  Graphify graph, and isolated `.hylla/codex-researcher` state so parallel implementation
+  worktrees do not redefine research authority. `codex mcp list` from the bare root lists
+  both servers enabled; an unsandboxed `claude mcp list` connects to both; live
+  `lagom validate` is grounded; the researcher activation table remains zero rows with
+  unchanged SHA-256
+  `5fdcd59e7d387139a2df5058beff5cc52c0240a3d2303ccf1c666c8180ac2755`.
+  MCPR-1 still pins and hides `hylla_search.reinforce=false`. This task proved parent
+  discovery, adversarial replacement/zero activation, and functional built-in inheritance;
+  complete built-in tool-stream auditing remains unproved because the task started without
+  Codex lifecycle hooks. The live registry contains 36 committed names: 35 routed tools plus
+  planned-only `hylla_shadow_delete`. The ten-tool researcher stays sealed. A distinct
+  full-authority `hylla_orchestrator` profile may become native only in a fresh Codex task
+  after NCA-2/3/4, WFAUTH-2/3, registry-derived G12b, and WF5C prove durable call auditing,
+  exact authority/inventory, forbidden-path absence, and deterministic canaries; literal
+  all-36 exposure additionally waits for `hylla_shadow_delete` to become routed. WF5C's
+  generated-profile acceptance canary remains pending.
 - The current lagom GDD-editor route remains fail-closed and unusable. WFAUTH-1 is landed
   locally: `hylla serve` now binds exact session/shadow identity and rejects partial/hollow
   authority before config/storage startup. Workflow spawning still does not materialize request authority
   into upstream argv, pair-shaped WgS schemas fail the triple overlay compiler, and
   `packaging/lagom/gdd-editor.toml` omits live edit/commit/resume/abandon tools. Repair
   serially through WFAUTH-1/2/3 and a registry-derived G12b inventory lock.
-- The developer's built-in-subagents-only ruling supersedes the old headless `codex exec`
-  WF5C/G12 route. Native MCP call/result durability is feasible at
+- The developer's current agent-role ruling still forbids headless `codex exec` and
+  user-owned Codex threads, but permits headless Claude Code Opus 5 only in the exact
+  planning-QA/build/proof-QA roles recorded by `AGENTS.md` and DL-128. For these
+  Codex-orchestrated MVP-development calls only, use `-p` without `--bare` so repository
+  instructions/settings/hooks load; retain exact built-in tools, CLI deny rules,
+  `dontAsk`, strict bare-root MCP config, exact `--add-dir`, and durable verbose
+  `stream-json` audit. This does not change Hylla product agents' harness-RunDir +
+  lagom-pinned isolation, and it does not restore headless transcript normalization as
+  WF5C/G12 acceptance: native MCP call/result durability is feasible at
   `HyllaServer::call_tool`, independently of client: persist run + pending call before
   dispatch, finish the row after the exact router result, and leave crashes visibly
   running/pending. Server-side audit cannot prove absence of Codex built-in shell/file/git;
@@ -134,6 +177,54 @@ is the mandatory stop + major handoff**; do not advance beyond it.
   Continue serially with NCA-2 central interceptor,
   NCA-3 serve identity/stdio lifecycle, and NCA-4 loud stale-session reporting. The existing
   audit schema can represent pending intent; no new DDL is required.
+- **Complete agent-call audit is now a hard acceptance invariant:** for built-in Codex,
+  headless/CLI agents, and every Hylla-MCP-spawned agent/workflow including GDD, the
+  orchestrator must reconcile the entire chronological call/result stream with exact
+  availability/permission/file allowlists, requested work, claimed edits/tests/probes, real
+  bytes/diffs, and forbidden tools. Missing/truncated/unparseable/unobservable streams fail
+  closed. The completed Opus plan review yielded five byte-verified governance findings but,
+  because it was not captured as `stream-json`, remains advisory under this newer rule.
+  A first fully streamed Opus HIGH proof launch verified the hardened built-in inventory was
+  exactly `Glob,Grep,Read` with no Bash/Edit/Write/Agent tool, then failed before model
+  execution because the Codex sandbox could not read the macOS Keychain. Its JSONL records
+  zero model/tool work and is excluded. The same Claude Code 2.1.216 binary outside the
+  sandbox reports the existing `claude.ai` Max login healthy and `doctor` clean. The
+  unsandboxed streamed rerun completed with six successful `Read` calls and no forbidden
+  tools, but zero Graphify calls violated Graphify-first; its PASS is rejected and must be
+  re-dispatched, not treated as proof. A second rerun made Graphify its first call and
+  otherwise read only in-scope bytes, but attempted denied `mcp__graphify__get_community`
+  and `mcp__graphify__graph_stats` calls outside the exact allowlist. Its PASS is also
+  rejected: an unallowlisted attempt fails even when enforcement prevents execution. A
+  third rerun first emitted nonexistent unprefixed `query_graph`, then retried the allowed
+  `mcp__graphify__query_graph`, while its final PASS falsely claimed the first call was exact.
+  That verdict is rejected for both an unallowlisted attempt and claim/stream mismatch; the
+  alias confusion is an MCP/CLI ergonomics finding. The accepted rerun accounts for
+  asynchronous MCP discovery: mandatory HYLLA §5-7/§12 bootstrap only, then exact prefixed
+  Graphify as the first substantive architecture call. Its complete stream has 12 allowed
+  calls, zero tool errors, zero permission denials, zero Hylla calls, zero unallowlisted
+  attempts, and a byte-verified unit-A PASS whose chronological self-audit matches JSONL.
+  The first unit-B proof byte-verified its content but performed target-file review with zero
+  Graphify calls after asynchronous discovery lag; its own advisory caveat is honest and the
+  verdict is rejected. The accepted unit-B rerun uses only the mandatory HYLLA bootstrap
+  plus a non-substantive graph-file existence probe before exact prefixed Graphify becomes
+  the first substantive architecture call. Its complete stream has ten allowed successful
+  calls, zero tool errors, zero permission denials, zero Hylla calls, zero unallowlisted
+  attempts, and a byte-verified unit-B PASS whose chronological self-audit matches JSONL.
+  After that evidence was recorded, the developer authorized one narrow exception for this
+  already-running task because it cannot be restarted: the final built-in Sol HIGH verdict
+  may be accepted from the visible collaboration result without lifecycle-hook proof. This
+  exception does not claim complete Sol call-stream observability, does not weaken the
+  allowlist or byte-verification duties, and expires when this governance/MCP checkpoint
+  stops. The next fresh task and every later task must enforce the hook-backed fail-closed
+  rule before dispatch.
+- Researcher MCP `tools/list` ergonomics baseline through the real sealed lagom route is
+  ten tools, 11,836 serialized bytes, approximately 2,959 tokens at the explicitly rough
+  four-bytes/token estimator. Largest definitions are `hylla_search` 2,166 bytes (~542),
+  `hylla_god_nodes` 1,794 (~449), and `hylla_graph_nav` 1,469 (~368); repeated
+  artifact/branch/version authority prose is the principal visible duplication. Future
+  researcher/GDD/workflow/orchestrator profiles must log exact schema bytes/token estimate,
+  per-tool outliers, hidden-pin clarity, unused-tool ratio, retries/errors, result bytes,
+  and avoidable round trips without injecting raw streams into the orchestrator context.
 - Graphify runtime and Codex skill are now both 0.9.11; an executed bounded query emits no
   mismatch warning. After `cc62e715`, graph integrity is 14,836 nodes / 40,141 valid edges,
   zero missing/dangling/exact-duplicate edges, and three retained self-loops. The 27
@@ -279,16 +370,16 @@ concurrently-set true, fixed to graft the flag forward unconditionally like enri
 projection layer (54f9789 — toCosmos.ts, verified against installed 3.3.0 .d.ts, size-0 fold =
 0 dropped, 7/7 vitest) · @cosmos.gl/graph@3.3.0 dep added (91f4cc8, DEPENDENCIES.md).
 
-**AGENT POLICY SPLIT (DL-98/99 — READ BEFORE DISPATCH)**: the active runtime file owns
-model/tool coordination. Codex sessions obey `AGENTS.md`: built-in Codex subagents only, Sol
-effort matched to complexity, Terra only for simple bounded low-risk work, and independent Sol
-HIGH proof + falsification plus an executed probe on RISKY units. Claude Code sessions obey
-`CLAUDE.md`: Workflow/persona orchestration, Opus default, Fable + Sol HIGH + executed probe on
-RISKY units, Opus + Sol LOW on routine work, never Sonnet/Haiku/Luna. Before a Claude Code
-RISKY dispatch, confirm both Fable credits and fresh `~/.codex/auth.json` Sol authentication;
-never continue on Opus alone. Builders return plain text in both runtimes. Historical recipes
-below remain non-executable except where `CLAUDE.md` deliberately restores them under current
-stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
+**CURRENT AGENT POLICY (DL-128 — READ BEFORE DISPATCH; SUPERSEDES DL-98/99 FOR CODEX
+ORCHESTRATION)**: `AGENTS.md` is the exact authority. The parent orchestrator or built-in Sol
+HIGH plans; headless Claude Code `-p` Opus 5 HIGH independently QAs every complete plan before
+builder dispatch; headless Opus 5 LOW builds from exact file allowlists with no Git mutation
+and plain-text output; built-in Sol HIGH falsifies every build; headless Opus 5 HIGH performs
+independent proof QA. The orchestrator alone mutates Git and byte-verifies every finding.
+Terra remains limited to simple bounded low-risk chores. Never use headless `codex exec`,
+Fable, Sonnet, Haiku, Luna, OpenRouter, persona-schema workflows, or external
+structured-output builders. Headless Claude receives explicit minimal tools/config and does
+not inherit the parent Codex MCP. Historical recipes below are non-executable.
 
 **APPROVED POLICY RECONCILIATION (DL-113 — READ BEFORE DISPATCH):**
 
@@ -683,8 +774,8 @@ deterministic canary/evidence composition; RISKY, ≤4 files; before G12) ·
 E8 (cross-artifact; after pending E7c; E6/CS1/R7/provider authority landed; serialize
 behind E4C-1/Q4 on `hylla-cli/src/cmd/ingest.rs`).
 FEQ1 and the bounded Explorer/Theme consumer closeout have left the product-dispatch list:
-they are committed and code-SHA gate-green through `e3e72635`, with only the final docs-SHA
-gate, push, and exact-SHA hosted CI still pending for checkpoint publication.
+they are committed, locally gated, pushed, and exact-SHA CI-green in the published
+frontend-authority checkpoint through `b8d4d41c`/run 30230251487.
 AF32 and QJS1 are complete under DL-115 and have left the pending execution lanes;
 their checkpoint publication is exact-SHA CI-green at `0c25dc1`/run 30148178750.
 AF32's submit-vs-zero-member-prune finding is now closed by E7b-2A's retained real
@@ -845,7 +936,7 @@ Run only after all builders/reviewers are idle and no other Cargo process is act
 > Everything below this marker records earlier sessions. Old START HERE/STANDING DIRECTIVES,
 > model tiers, headless commands, workflow sequencing, and Luna plans MUST NOT be executed
 > directly. Current authority is HYLLA.md + the active runtime file (`AGENTS.md` or
-> `CLAUDE.md`) + §0-NOW/§0-GATE above + DL-98..122. Every archived numeric speed/size veto
+> `CLAUDE.md`) + §0-NOW/§0-GATE above + DL-98..128. Every archived numeric speed/size veto
 > is superseded by DL-110/DL-111; archived measurements remain evidence.
 
 # HANDOFF — next session (2026-07-21c · MAJOR · WF-2/3/5 COMPLETE + WF-6 partial · §0a below = HISTORICAL)

@@ -47,7 +47,7 @@
   },
   "enableAllProjectMcpServers": true,
   "enabledMcpjsonServers": [
-    "hylla"
+    "hylla_researcher"
   ],
   "enabledPlugins": {
     "context7@claude-plugins-official": true,
