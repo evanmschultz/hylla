@@ -12,12 +12,19 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { applyTheme, clearTheme } from "./applyTheme";
-import { listCustomThemes, onCustomThemesChange } from "./customThemes";
+import {
+  type CustomThemeConflict,
+  loadThemeAuthoritySnapshot,
+  onCustomThemesChange,
+  resolveAuthorizedTheme,
+  selectAuthoritativeTheme,
+  type ThemeAuthoritySnapshot,
+} from "./customThemes";
 import { SurfaceLayer } from "./SurfaceLayer";
-import { getBuiltinTheme, getDefaultTheme } from "./themes";
 import type { Theme } from "./types";
 
 export type { Theme };
@@ -35,8 +42,15 @@ type ThemeProviderState = {
   /** Theme currently applied to the document, including transient previews. */
   effectiveThemeId: string;
   customThemes: Theme[];
+  /** Stored custom records hidden until the user explicitly repairs them. */
+  customThemeConflicts: CustomThemeConflict[];
+  /** Fail-loud authority/listener error retained until a newer snapshot lands. */
+  themeAuthorityError: string | null;
   setMode: (mode: ThemePref) => void;
-  setThemeId: (id: string) => void;
+  /** Selects through authority and returns the id retained after race fencing. */
+  setThemeId: (id: string) => Promise<string>;
+  /** Reloads authority without mutating selection and returns the retained id. */
+  refreshThemeAuthority: () => Promise<string>;
   /** Apply a theme transiently without persisting; null reverts to committed. */
   previewThemeId: (id: string | null) => void;
 };
@@ -73,10 +87,155 @@ function writeFastThemeId(id: string): void {
   }
 }
 
-function resolveTheme(id: string, custom: Theme[]): Theme {
-  return (
-    custom.find((t) => t.id === id) ?? getBuiltinTheme(id) ?? getDefaultTheme()
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export type ThemeAuthorityView = {
+  revision: number;
+  selectedThemeId: string;
+  customThemes: Theme[];
+  customThemeConflicts: CustomThemeConflict[];
+};
+
+/** Projects only backend-authorized records; quarantined bytes remain diagnostics. */
+export function projectThemeAuthoritySnapshot(
+  snapshot: ThemeAuthoritySnapshot,
+): ThemeAuthorityView {
+  const groups: CustomThemeConflict[] = [];
+  const byId = new Map<string, CustomThemeConflict>();
+  for (const conflict of snapshot.conflicts) {
+    const record = {
+      index: conflict.index,
+      theme: structuredClone(snapshot.records[conflict.index]),
+    };
+    if (conflict.id === undefined) {
+      groups.push({ reasons: [...conflict.reasons], records: [record] });
+      continue;
+    }
+    let group = byId.get(conflict.id);
+    if (!group) {
+      group = { id: conflict.id, reasons: [], records: [] };
+      byId.set(conflict.id, group);
+      groups.push(group);
+    }
+    for (const reason of conflict.reasons) {
+      if (!group.reasons.includes(reason)) group.reasons.push(reason);
+    }
+    group.records.push(record);
+  }
+  return {
+    revision: snapshot.revision,
+    selectedThemeId: snapshot.selectedThemeId,
+    customThemes: structuredClone(snapshot.usableRecords),
+    customThemeConflicts: groups,
+  };
+}
+
+type ThemeAuthoritySelectionOps = {
+  select: typeof selectAuthoritativeTheme;
+  persist: typeof persistThemeId;
+  adopt: (view: ThemeAuthorityView) => string;
+  current: () => string;
+  compatibilityError: (error: unknown) => void;
+};
+
+/**
+ * Runs one authority selection without assuming its response wins a race.
+ * The returned id is read after compatibility persistence too, so callers
+ * never retain a request id or an authority view superseded while awaiting.
+ */
+export async function selectAndAdoptThemeAuthority(
+  id: string,
+  ops: ThemeAuthoritySelectionOps,
+): Promise<string> {
+  const result = await ops.select(id);
+  const selectedThemeId = ops.adopt(
+    projectThemeAuthoritySnapshot(result.snapshot),
   );
+  try {
+    await ops.persist(selectedThemeId);
+  } catch (error) {
+    ops.compatibilityError(error);
+  }
+  return ops.current();
+}
+
+type ThemeAuthorityRefreshOps = {
+  load: typeof loadThemeAuthoritySnapshot;
+  adopt: (view: ThemeAuthorityView) => string;
+  current: () => string;
+};
+
+/** Reloads authority without issuing any selection mutation. */
+export async function loadAndAdoptThemeAuthority(
+  ops: ThemeAuthorityRefreshOps,
+): Promise<string> {
+  const snapshot = await ops.load();
+  ops.adopt(projectThemeAuthoritySnapshot(snapshot));
+  return ops.current();
+}
+
+type ThemeAuthorityFeedOps = {
+  load: typeof loadThemeAuthoritySnapshot;
+  subscribe: typeof onCustomThemesChange;
+};
+
+const themeAuthorityFeedOps: ThemeAuthorityFeedOps = {
+  load: loadThemeAuthoritySnapshot,
+  subscribe: onCustomThemesChange,
+};
+
+/**
+ * One restartable authority feed. Generation + request sequence fence Strict
+ * remounts, late listener registration, stale event loads, and stale failures.
+ */
+export class ThemeAuthorityFeed {
+  private generation = 0;
+  private loadSequence = 0;
+
+  constructor(private readonly ops: ThemeAuthorityFeedOps) {}
+
+  start(
+    publish: (view: ThemeAuthorityView) => void,
+    publishError: (message: string) => void,
+  ): () => void {
+    const generation = ++this.generation;
+    let unlisten: (() => void) | null = null;
+    const current = (sequence?: number) =>
+      generation === this.generation &&
+      (sequence === undefined || sequence === this.loadSequence);
+    const reload = async () => {
+      const sequence = ++this.loadSequence;
+      try {
+        const snapshot = await this.ops.load();
+        if (current(sequence)) publish(projectThemeAuthoritySnapshot(snapshot));
+      } catch (error) {
+        if (current(sequence)) publishError(errorMessage(error));
+      }
+    };
+
+    void this.ops
+      .subscribe(() => {
+        if (current()) void reload();
+      })
+      .then((stop) => {
+        if (current()) {
+          unlisten = stop;
+          void reload();
+        } else {
+          stop();
+        }
+      })
+      .catch((error: unknown) => {
+        if (current()) publishError(errorMessage(error));
+      });
+
+    return () => {
+      if (generation === this.generation) this.generation += 1;
+      unlisten?.();
+    };
+  }
 }
 
 export function ThemeProvider({
@@ -89,6 +248,21 @@ export function ThemeProvider({
   const [themeId, setThemeIdState] = useState<string>(() => readFastThemeId());
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [customThemes, setCustomThemes] = useState<Theme[]>([]);
+  const [customThemeConflicts, setCustomThemeConflicts] = useState<
+    CustomThemeConflict[]
+  >([]);
+  const [themeAuthorityError, setThemeAuthorityError] = useState<string | null>(
+    null,
+  );
+  const authorityReadyRef = useRef(false);
+  const authorityRevisionRef = useRef(0);
+  const authoritySelectedIdRef = useRef(themeId);
+  const selectionSequenceRef = useRef(0);
+  const refreshSequenceRef = useRef(0);
+  const authorityFeedRef = useRef<ThemeAuthorityFeed | null>(null);
+  if (authorityFeedRef.current === null) {
+    authorityFeedRef.current = new ThemeAuthorityFeed(themeAuthorityFeedOps);
+  }
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     typeof window === "undefined"
       ? true
@@ -100,9 +274,11 @@ export function ThemeProvider({
     void loadPreferences().then((p) => {
       if (!alive) return;
       setModeState(p.theme);
-      setThemeIdState(p.themeId);
       writeFastMode(p.theme);
-      writeFastThemeId(p.themeId);
+      if (!authorityReadyRef.current) {
+        setThemeIdState(p.themeId);
+        writeFastThemeId(p.themeId);
+      }
     });
     const unlistenP = onPreferencesChange((key, value) => {
       if (
@@ -112,8 +288,10 @@ export function ThemeProvider({
         setModeState(value);
         writeFastMode(value);
       } else if (key === "themeId" && typeof value === "string") {
-        setThemeIdState(value);
-        writeFastThemeId(value);
+        if (!authorityReadyRef.current) {
+          setThemeIdState(value);
+          writeFastThemeId(value);
+        }
       }
     });
     return () => {
@@ -122,19 +300,29 @@ export function ThemeProvider({
     };
   }, []);
 
-  useEffect(() => {
-    let alive = true;
-    void listCustomThemes().then((list) => {
-      if (alive) setCustomThemes(list);
-    });
-    const unlisten = onCustomThemesChange(() => {
-      void listCustomThemes().then((list) => setCustomThemes(list));
-    });
-    return () => {
-      alive = false;
-      void unlisten.then((fn) => fn());
-    };
+  const adoptThemeAuthorityView = useCallback((view: ThemeAuthorityView) => {
+    if (view.revision < authorityRevisionRef.current) {
+      return authoritySelectedIdRef.current;
+    }
+    authorityRevisionRef.current = view.revision;
+    authoritySelectedIdRef.current = view.selectedThemeId;
+    authorityReadyRef.current = true;
+    setThemeIdState(view.selectedThemeId);
+    writeFastThemeId(view.selectedThemeId);
+    setCustomThemes(view.customThemes);
+    setCustomThemeConflicts(view.customThemeConflicts);
+    setThemeAuthorityError(null);
+    return authoritySelectedIdRef.current;
   }, []);
+
+  useEffect(() => {
+    return authorityFeedRef.current?.start(
+      adoptThemeAuthorityView,
+      (message) => {
+        setThemeAuthorityError(`Theme authority unavailable: ${message}`);
+      },
+    );
+  }, [adoptThemeAuthorityView]);
 
   useEffect(() => {
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
@@ -158,7 +346,10 @@ export function ThemeProvider({
       clearTheme();
       return;
     }
-    applyTheme(resolveTheme(effectiveThemeId, customThemes), resolvedMode);
+    applyTheme(
+      resolveAuthorizedTheme(effectiveThemeId, customThemes),
+      resolvedMode,
+    );
   }, [effectiveThemeId, resolvedMode, customThemes]);
 
   const setMode = useCallback((next: ThemePref) => {
@@ -167,12 +358,52 @@ export function ThemeProvider({
     void persistTheme(next);
   }, []);
 
-  const setThemeId = useCallback((id: string) => {
-    setPreviewId(null);
-    setThemeIdState(id);
-    writeFastThemeId(id);
-    void persistThemeId(id);
-  }, []);
+  const setThemeId = useCallback(
+    async (id: string) => {
+      const sequence = ++selectionSequenceRef.current;
+      setPreviewId(null);
+      try {
+        return await selectAndAdoptThemeAuthority(id, {
+          select: selectAuthoritativeTheme,
+          persist: persistThemeId,
+          adopt: adoptThemeAuthorityView,
+          current: () => authoritySelectedIdRef.current,
+          compatibilityError: (error) => {
+            if (sequence !== selectionSequenceRef.current) return;
+            setThemeAuthorityError(
+              `Theme selected, but its compatibility preference could not be saved: ${errorMessage(error)}`,
+            );
+          },
+        });
+      } catch (error) {
+        if (sequence === selectionSequenceRef.current) {
+          setThemeAuthorityError(
+            `Could not select theme: ${errorMessage(error)}`,
+          );
+        }
+        throw error;
+      }
+    },
+    [adoptThemeAuthorityView],
+  );
+
+  const refreshThemeAuthority = useCallback(async () => {
+    const sequence = ++refreshSequenceRef.current;
+    try {
+      return await loadAndAdoptThemeAuthority({
+        load: loadThemeAuthoritySnapshot,
+        adopt: adoptThemeAuthorityView,
+        current: () => authoritySelectedIdRef.current,
+      });
+    } catch (error) {
+      if (sequence === refreshSequenceRef.current) {
+        setThemeAuthorityError(
+          `Could not refresh theme authority: ${errorMessage(error)}`,
+        );
+      }
+      throw error;
+    }
+  }, [adoptThemeAuthorityView]);
 
   const previewThemeId = useCallback((id: string | null) => {
     setPreviewId(id);
@@ -185,8 +416,11 @@ export function ThemeProvider({
       themeId,
       effectiveThemeId,
       customThemes,
+      customThemeConflicts,
+      themeAuthorityError,
       setMode,
       setThemeId,
+      refreshThemeAuthority,
       previewThemeId,
     }),
     [
@@ -195,8 +429,11 @@ export function ThemeProvider({
       themeId,
       effectiveThemeId,
       customThemes,
+      customThemeConflicts,
+      themeAuthorityError,
       setMode,
       setThemeId,
+      refreshThemeAuthority,
       previewThemeId,
     ],
   );
@@ -204,6 +441,14 @@ export function ThemeProvider({
   return (
     <ThemeProviderContext.Provider value={value}>
       <SurfaceLayer />
+      {themeAuthorityError ? (
+        <div
+          role="alert"
+          className="fixed inset-x-3 top-3 z-[100] rounded-md border border-destructive/40 bg-background/95 px-3 py-2 text-xs text-destructive shadow-lg backdrop-blur"
+        >
+          {themeAuthorityError}
+        </div>
+      ) : null}
       {children}
     </ThemeProviderContext.Provider>
   );
