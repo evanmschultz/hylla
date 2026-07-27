@@ -10,18 +10,18 @@
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
 
-## 0-A. Active completion/sequencing overlay (2026-07-26; DL-98..122; local gate green, publication pending)
+## 0-A. Active completion/sequencing overlay (2026-07-26; DL-98..124; frontend-authority checkpoint CI green)
 
 This overlay is the execution authority inside this unit-spec document. Older wave prose below
 is retained as design history and must not be used to infer current completion.
 
 ```toon
-active_units[24]{unit,status,dependency_or_gate}:
-  E4C-1,IN_PROGRESS,"d9a007c+dd15911 land typed provider authority + one-pass full model/provider resolution with provenance and no secret read; production eligibility/guard/reject persistence/vector upsert remain; split integration waits for the now-approved EM2B SplitState structural core"
+active_units[28]{unit,status,dependency_or_gate}:
+  E4C-1,IN_PROGRESS,"d9a007c+dd15911 land typed provider authority + one-pass full model/provider resolution with provenance and no secret read; E4C-1B0 must resolve vector dimension before shared schema creation/reopen; E4C-1B1E fixes explicit embedding/enrichment eligibility without excluding contentless doc roots; E4C-1B1R lands reject-capable production embed/events; split integration remains E4C-1B2 after EM2B"
   AF32,LANDED_PUSHED_CI_GREEN,"09cab6d+b7e4876: InitializeContent CAS + independent-libsql simultaneous MISS/blank handler proof; 0c25dc1/run 30148178750 green"
   CS1,LANDED_PUSHED_CI_GREEN,"4450953..e848422 / DL-116..117: exact corpus NodeId identity; immutable NodeCore.name slug; grandfathered legacy IDs; caller-stable UUIDv4 opaque homonyms; typed zero/one/many resolver; batch-preflighted exact submit; exact alias/expresses and pure refine; strict MCP Auto/Exact/New + canonical sense_id + structured atomic ambiguity; no DDL/row rewrite; exact-ID analogy/link remains E8; quiet gate green at 2,349 tests + 94.81% line coverage + 36.88/38 MiB; 8a9c4d9/run 30156346487 green"
   E7a,LANDED,"pure refine core + ConceptAlias + alias-aware resolve, converted by CS1-D to exact-ID typed inputs/plans; storage lowering remains E7b"
-  E7b,IN_PROGRESS,"E7b-1 de8b732 lands exact ConceptMutation CAS substrate; d6d178e routes production expresses through fresh-anchor CAS and proves real two-handle submit-vs-prune exclusion; DL-120 approves a typed atomic multi-scope concept transaction for storage-backed refine; implementation remains"
+  E7b,IN_PROGRESS,"E7b-1 de8b732 lands exact ConceptMutation CAS substrate; d6d178e routes production expresses through fresh-anchor CAS and proves real two-handle submit-vs-prune exclusion; DL-120 approves a typed atomic multi-scope concept transaction; E7b-2B1 storage primitive then E7b-2B2 handler/lowering remain"
   E7c,PENDING,"strictly after E7b; wm inventory lock + authority funnels"
   FE3a,LANDED,"cosmos projection + verified @cosmos.gl/graph@3.3.0 pin"
   FE3b,LANDED_PUSHED_CI_GREEN,"DL-108/109: isolated durable output; six exact live samples 28.2–37.4ms at 65,275; 28/28 evidence files independently audited; headed affected locks 37 passed / 23 intentional skips; quiet Rust gate 2,295 + 94.73% + 36.77/38 MiB; 2463d39/run 30134865586 green"
@@ -31,16 +31,20 @@ active_units[24]{unit,status,dependency_or_gate}:
   Q4,PENDING,"CLI feature matrix + slim-sidecar rebaseline"
   Em4f,LANDED_PUSHED_CI_GREEN,"91f6001: atomic create-only setting path + explicit edit upsert; self-built per-worker real devserver/on-disk DB/restart/CORS/teardown lock; 18/18 mobile/tablet/desktop live; 3d67756 adds bounded SQLite BUSY/LOCKED retry around the same atomic insert after a full-load race; 85/85 + causal lock/stress; checkpoint 8641299/run 30171933212 green"
   PR1a,PENDING,"DL-114: M0 effective-prompt authority/provenance + non-concept code/document/paper production wiring; RISKY, <=4 files"
-  PR1b,PENDING,"strictly after PR1a: persisted paper/book/ebook kind + real PDF/EPUB routing and prompt selection; RISKY, <=4 files"
+  PR1b,PENDING,"strictly after PR1a: persisted paper/book/ebook kind + real PDF/EPUB routing and prompt selection; current EPUB incorrectly routes to the PDF-only loader and two ordinary PDF tests return early as PASS when Pdfium is absent; RISKY slices, <=4 files each"
   PR1c,PENDING,"strictly after PR1a; CS1 prerequisite satisfied: sense-safe concept taxonomy/wiring/provenance; RISKY, <=4 files"
-  WF5C,PENDING,"Codex MCP lifecycle -> durable audit rows + pinned forbidden-tool inventory + deterministic read-only canary; RISKY, <=4 files; before G12"
-  FEQ1,LOCAL_GATE_GREEN_NOT_PUBLISHED,"ec0940ce..dd5b9ba8 establish app-root format coverage plus bounded semantic/mechanical repair; 6abe6375 and e3e72635 close accessible slider/Theme consumer findings; clean candidate lint ./src = 412 files / zero diagnostics and format . = 413 / zero drift; final docs SHA gate, push, and hosted CI remain"
-  APP_FS_AUTH,LOCAL_GATE_GREEN_NOT_PUBLISHED,"d0b0a682+c00a60b2: bounded Tauri filesystem-watch lease authority and SHA-versioned editor/file mutation causality under process-local app locks; no ordinary mutation cross-process, GDD graph+disk crash-atomic, or hostile-external-writer claim"
-  APP_EXPLORER_AUTH,LOCAL_GATE_GREEN_NOT_PUBLISHED,"54004326+3dbf07ed+17940028 land replay-safe frontend watch session, production useFileTree barrier/read/lease integration, and direct FileExplorer/DnD interaction authority with committed tests"
-  APP_THEME_AUTH,LOCAL_GATE_GREEN_NOT_PUBLISHED,"3f210543..a42a5a83 land durable Tauri authority and strict replay-safe client; 47757227 proves exact delete/restore provenance; e3e72635 closes monotonic ThemeProvider plus queued Settings select/import/delete/repair consumers; Windows-specific durability branches remain static-only locally"
-  APP_BRAND,LOCAL_GATE_GREEN_NOT_PUBLISHED,"542e2b2 installs exact developer-authorized, bare-repository-sourced SVGs under app/assets/brand and derives web/Tauri icons with provenance; artwork ownership/copyright/trademark/license remain unknown and unasserted"
+  WF5C,PENDING,"generated native Codex profile/tool-inventory pin + forbidden built-in shell/file/git absence proof + deterministic canary/evidence composition; NCA exclusively owns durable server-side MCP run/call lifecycle; headless codex is forbidden; RISKY slices, <=4 files; before G12"
+  FEQ1,LANDED_PUSHED_CI_GREEN,"ec0940ce..dd5b9ba8 establish app-root format coverage plus bounded semantic/mechanical repair; 6abe6375 and e3e72635 close accessible slider/Theme consumer findings; lint ./src = 412 files / zero diagnostics and format . = 413 / zero drift; b8d4d41/run 30230251487 green"
+  APP_FS_AUTH,LANDED_PUSHED_CI_GREEN,"d0b0a682+c00a60b2: bounded Tauri filesystem-watch lease authority and SHA-versioned editor/file mutation causality under process-local app locks; no ordinary mutation cross-process, GDD graph+disk crash-atomic, or hostile-external-writer claim; b8d4d41/run 30230251487 green"
+  APP_EXPLORER_AUTH,LANDED_PUSHED_CI_GREEN,"54004326+3dbf07ed+17940028 land replay-safe frontend watch session, production useFileTree barrier/read/lease integration, and direct FileExplorer/DnD interaction authority with committed tests; b8d4d41/run 30230251487 green"
+  APP_THEME_AUTH,LANDED_PUSHED_CI_GREEN,"3f210543..a42a5a83 land durable Tauri authority and strict replay-safe client; 47757227 proves exact delete/restore provenance; e3e72635 closes monotonic ThemeProvider plus queued Settings select/import/delete/repair consumers; Windows-specific durability branches remain static-only locally; b8d4d41/run 30230251487 green"
+  APP_BRAND,LANDED_PUSHED_CI_GREEN,"542e2b2 installs exact bare-repository-sourced SVGs commissioned by the developer and owned by Hylla, Inc. under app/assets/brand and derives active web/Tauri icons with provenance; repository/app use is owner-authorized; commissioned artist identity and separate trademark registration/status are unrecorded; b8d4d41/run 30230251487 green"
   QJS1,LANDED_PUSHED_CI_GREEN,"73d5b1b: fail-loud rejects inclusive 1,970,000..=2,040,000 before runtime/allocation; 0c25dc1/run 30148178750 green; retain until audited upstream closure"
-  E8,PENDING,"after E7c and other named cross-artifact prerequisites; still owns exact-ID analogy/prefilter/verdict/link conversion"
+  E8,PENDING,"after pending E7c; E6/CS1/R7 workflow hosting/provider authority landed; serialize behind E4C-1/Q4 on hylla-cli/src/cmd/ingest.rs; current link path remains caller-authored, slug-reconstructing, authless, without check_write, and has no standing trigger; E8 owns exact-ID/provider-authorized prefilter/verdict/link conversion plus write funnel"
+  WFAUTH,PENDING,"GDD lagom route is fail-closed but unusable: serve lacks non-hollow session identity, workflow spawn does not materialize request authority into upstream argv, pair-shaped WgS schemas fail the triple overlay compiler, and gdd-editor inventory is stale; WFAUTH-1→2→3 then G12b projection parity"
+  NCA,PENDING,"native Codex audit: NCA-1 durable live-run/call lifecycle → NCA-2 transport-neutral HyllaServer call interceptor → NCA-3 serve audit identity/stdio lifecycle → NCA-4 loud stale-session reporting; no new DDL; pending intent is fail-loud crash evidence"
+  MCPR,PENDING,"project .codex Hylla researcher server is portable, dedicated-state, lagom-grounded, and restart-pending; current hylla_search records bounded activation telemetry despite mutating:false/read-only labels, so MCPR-1 adds a lagom-fixed no-reinforce mode before any strict read-only canary claim"
+  GPAR,IN_PROGRESS,"stats/shortest-path/god-nodes/community membership/FTS cursor are landed; GPAR-PRE owns real community summaries, raw graph-nav work bound, token-budget contract, post-E4 production hybrid query/blend, and later nav shape; G12-GPAR-PROOF runs inside the mandatory G12 stop on its fresh corpus, never as a prerequisite to creating that corpus"
 ```
 
 Checkpoint publication note: policy commit `4bfce56` is pushed, but its run 30138230310
@@ -60,43 +64,58 @@ intentional skips, 91.10% line coverage, 36.93/38 MiB full-CLI telemetry, full a
 unit/type/lint/build, and the 18/18 real-backend Em4f viewport matrix.
 AF34 retains the unclaimed cross-process/path-alias/crash-atomicity redesign.
 
-Publication boundary after DL-122: the last pushed exact-SHA checkpoint remains
-`d84660b8d8d9f62a0a64f7a5812d0209a4a2f432` / run 30172616201. The 43-commit clean
-code candidate through `e3e72635783c9cb717fe17cb597f220b3fe815d6` completed the quiet
-code-SHA gate but has no push or hosted-CI claim yet. No product/code WIP remains outside
-that candidate. Graphify immediately before this docs reconciliation is pinned to
-`e3e72635783c9cb717fe17cb597f220b3fe815d6` at 14,792 nodes / 39,913 edges /
-622 communities; refresh after the docs commit. Because these documentation edits
-create a later SHA, repeat the full quiet gate at that final docs SHA before push.
-The code-SHA gate passed env-guard, fmt, all-target/all-feature workspace clippy,
-fresh-target standalone all-feature nextest discovery, and six serial partitions
-425+408+396+389+381+375 = 2,374 tests. Coverage measured 94.81% regions / 95.47% lines;
-full CLI measured 36.94/38 MiB and slim sidecar remained the honest Q4-pending SKIP.
-Frontend passed 64 files / 652 tests + 3 intentional skips, typecheck, 412-file
-zero-diagnostic lint, 413-file zero-drift format, and production build. Startup size goals
-passed; total client JS measured 1.70 MB gzip, 144.38 kB above the current 1.56 MB goal,
-with Sigma dependencies and Sigma-specific source still present pending FE3d. Under
-HYLLA.md §3 / DL-111 this is recorded optimization
-telemetry, not a capability/correctness/security/UX/parallelism veto.
+Publication boundary after DL-123: full SHA
+`b8d4d41c7bc48c81a767dc9056f0ba15aec4df4b` is pushed to `origin/main`; exact GitHub
+Actions run 30230251487 is GREEN (lint 2m40s, nextest 10m10s). `HEAD == origin/main` and
+the worktree was clean at verification. Its quiet gate passed env-guard, fmt,
+all-target/all-feature workspace clippy, fresh-target standalone all-feature nextest
+discovery, and six serial partitions totaling 2,374 tests. Coverage measured 94.81%
+regions / 95.47% lines; full CLI measured 36.94/38 MiB and the slim sidecar remained the
+honest Q4-pending SKIP. Frontend passed 64 files / 652 tests + 3 intentional skips,
+typecheck, 412-file zero-diagnostic lint, 413-file zero-drift format, and production build.
+Startup goals passed; total client JS measured 1.70 MB gzip, 144.38 kB above the 1.56 MB
+goal, with Sigma removal/remeasurement still owned by FE3d. Numeric size/speed values
+remain goals under HYLLA.md §3/DL-111. Graphify was refreshed after every checkpoint
+commit; immediately after native MCP config commit `4b04686d`, it reports 14,789 nodes /
+39,916 edges / 630 communities. This governance reconciliation and all later commits
+require their own Graphify refresh; the final checkpoint requires a quiet gate, push, and
+exact-SHA hosted-CI proof.
 
-Current original product lanes after DL-120:
-`E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
+Current product lanes after the DL-124 pre-dispatch byte audit:
+`E4C-1B0→E4C-1B1E→E4C-1B1R` ∥ `E7b-2B1→E7b-2B2→E7c` ∥
+`FE3c-C→FE3d` ∥ `WFAUTH-1→WFAUTH-2→WFAUTH-3→G12b` ∥
+`NCA-1→NCA-2→NCA-3→NCA-4` ∥ `MCPR-1` ∥ `GPAR-PRE` ∥
+`EM2B→E4C-1B2` ∥ `Q4` ∥
 `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `E8`;
-FEQ1 and the bounded Explorer/Theme/branding authority checkpoint are locally committed and
-code-SHA gate-green through `e3e72635`; final-doc-SHA gate, push, and exact-SHA hosted CI
-remain. FE3c-C→FE3d and the other listed product lanes remain, so neither frontend completion
-nor MVP completion is claimed.
-E4C-1B reject-capable production wiring may proceed; its split-policy integration waits for
+FEQ1 and the bounded Explorer/Theme/branding authority checkpoint are pushed and exact-SHA
+CI-green through `b8d4d41`. FE3c-C→FE3d and the other listed product lanes remain, so
+neither frontend completion nor MVP completion is claimed. The first bounded builder wave is
+`FE3c-C` ∥ `WFAUTH-1` ∥ `NCA-1` ∥ `MCPR-1`; `E4C-1B0` follows WFAUTH-1 because both touch
+`crates/hylla-cli/src/cmd/serve.rs`. Later waves do not inherit green status.
+E4C-1B reject-capable production wiring cannot precede the config-aware vector-schema
+bootstrap or the explicit eligibility correction; its split-policy integration waits for
 the approved ChangeSet-producing EM2B structural core: a typed optional persisted
 `SplitState` carried with node time-travel reads. The architecture is ruled; implementation
 still requires separately capped NodeCore/schema/apply/read/literal migrations.
-E8 starts when E7c and its other named cross-artifact prerequisites are green, without
-waiting for unrelated lanes. E7b-2A's production submit guard is pushed/CI-green; E7b-2B
+The developer's built-in-subagents-only ruling supersedes the former headless `codex exec`
+WF5C/G12 route. Native development MCP is configured through trusted `.codex/config.toml`
+and becomes visible only after a Codex restart/new task; the running task cannot hot-load it.
+Native calls must be audited at the Hylla MCP server boundary so root and inherited built-in
+subagents produce durable rows without pretending the headless adapter was exercised.
+The capped chain is NCA-1 live audit lifecycle, NCA-2 central `call_tool` interceptor,
+NCA-3 serve identity/stdio-EOF lifecycle, then NCA-4 loud stale-session reporting; the
+existing schema carries pending intent, so no new DDL is required.
+Graphify runtime/skill drift is locally repaired at 0.9.11; product parity remains pending
+the explicit GPAR slices and a same-source, same-fresh-corpus bake-off at G12.
+E8 starts after pending E7c; its other named prerequisites—E6, CS1, R7 workflow hosting,
+and provider authority—are landed. It does not wait for unrelated lanes, but its
+`hylla-cli/src/cmd/ingest.rs` file ownership serializes behind E4C-1/Q4. E7b-2A's
+production submit guard is pushed/CI-green; E7b-2B
 must not lower partial per-scope refine writes. DL-120 approves the typed multi-scope concept
 transaction shape; its bounded implementation and proof remain.
 QJS1's pushed implementation satisfies its pre-G12 safety
 prerequisite. Known
-integration fences are E4C-1/Q4 (CLI+Cargo) and E7c/EM2B
+integration fences are E4C-1/Q4/E8 (`hylla-cli/src/cmd/ingest.rs` + CLI/Cargo) and E7c/EM2B
 (MCP registry); PR1a precedes both PR1b and PR1c, while PR1c shares concept surfaces with E7.
 Every slice requires file-real planning before
 concurrent dispatch.

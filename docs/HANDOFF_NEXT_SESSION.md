@@ -1,25 +1,32 @@
-# HANDOFF — next session (2026-07-26 · local checkpoint gate green; publication pending · resume = §0-NOW)
+# HANDOFF — next session (2026-07-26 · frontend-authority checkpoint pushed + CI green · resume = §0-NOW)
 
 ## 0-NOW. RESUME 2026-07-26 (permanently supersedes the archived remainder)
 
-**CURRENT PUBLICATION STATE**: the last pushed and exact-SHA-verified checkpoint remains full
-SHA `d84660b8d8d9f62a0a64f7a5812d0209a4a2f432`; GitHub Actions run 30172616201 is GREEN
-(lint 2m44s, nextest 10m09s). The clean code candidate has since advanced by 43 local commits
-through code-candidate HEAD `e3e72635783c9cb717fe17cb597f220b3fe815d6`. The quiet gate
-for that exact code SHA is GREEN, but the candidate is **not yet pushed or exact-SHA
-hosted-CI-verified**. This documentation reconciliation creates a later docs SHA, so the
-orchestrator must refresh Graphify and repeat §0-GATE at that final SHA before pushing. Do
-not transfer the earlier SHA/run's publication status to any later commit.
+**CURRENT PUBLICATION STATE**: full SHA
+`b8d4d41c7bc48c81a767dc9056f0ba15aec4df4b` is pushed to `origin/main`; exact GitHub
+Actions run 30230251487 is GREEN (lint 2m40s, nextest 10m10s). `HEAD == origin/main` and
+the worktree was clean at verification. The quiet local gate for that checkpoint passed
+env-guard, fmt, all-target/all-feature Clippy, standalone nextest discovery/compile, six
+foreground partitions totaling 2,374 tests, 95.47% line / 94.81% region coverage, the
+36.94/38 MiB full-CLI goal, and the complete frontend gate. Do not transfer this SHA/run's
+publication status to any later commit.
 
-**LOCAL CHECKPOINT CANDIDATE THROUGH `e3e72635` (BYTE-AUDITED + CODE-SHA GATED; NOT
-PUBLISHED)**:
+**LOCAL POST-PUBLICATION STATE**: brand-rights commit `c1d83aba`, Graphify-parity-doc
+commit `2b877946`, and native researcher MCP config commit `4b04686d` exist after
+`b8d4d41`; the current governance reconciliation is a later local candidate. None inherits
+`b8d4d41`'s push/CI status.
+Graphify refresh, the complete quiet gate, push, and exact-SHA hosted CI are still required
+for the final grouped checkpoint.
+
+**PUBLISHED FRONTEND-AUTHORITY CHECKPOINT THROUGH `b8d4d41c` (BYTE-AUDITED, LOCALLY
+GATED, PUSHED, AND EXACT-SHA CI-GREEN)**:
 
 - FEQ1 is implemented and committed. `ec0940ce` expands `format:check` to the app root;
   the bounded semantic/mechanical reconciliation through `dd5b9ba8`, the accessible slider
   correction `6abe6375`, and the final Theme consumer `e3e72635` close the prior
-  `ThemesSection.tsx` warnings without blanket suppressions. The clean candidate reports
+  `ThemesSection.tsx` warnings without blanket suppressions. The published checkpoint reports
   `lint ./src` = **412 files / zero diagnostics** and `format .` = **413 files / zero
-  diagnostics**. This is local gate evidence only until publication.
+  diagnostics**.
 - The committed app filesystem/editor authority is bounded to the Tauri app surface.
   `d0b0a682` establishes exact, replay-safe filesystem-watch lease ownership;
   `c00a60b2` makes editor reads/writes SHA-256-versioned and conditionally published under
@@ -49,25 +56,92 @@ PUBLISHED)**:
   byte-reviewed and statically covered only; no Windows target/runtime probe ran locally.
 - `6abe6375` gives every slider thumb an exact accessible name/value-text contract and wires
   the Settings zoom/opacity/blur controls to human-readable values.
-- `542e2b2` installs exact developer-authorized logo sources copied from the bare orchestration
-  repository into `app/assets/brand/`, records their provenance, and derives the web/Tauri
-  icon family. Artwork ownership, copyright, trademark, and license remain unknown and
-  unasserted; no third-party Apache artwork claim is made.
-- Graphify was refreshed after every local commit. Immediately before this documentation
-  reconciliation its graph is pinned to `e3e72635783c9cb717fe17cb597f220b3fe815d6` and
-  contains **14,792 nodes / 39,913 edges / 622 communities**. This docs change
-  alters indexed content; refresh Graphify again after its commit.
-- The code candidate is clean and committed: no product WIP remains outside `e3e72635`.
-  This closes the bounded Explorer/Theme/branding/FEQ1 checkpoint, not the remaining
-  frontend graph-renderer lane or the MVP.
+- `542e2b2` installs exact logo sources copied from the bare orchestration repository into
+  `app/assets/brand/`, records their provenance, and derives the web/Tauri icon family.
+  The developer commissioned the artwork; Hylla, Inc. owns it and authorizes its use in
+  this repository and application. The commissioned artist's identity and any separate
+  trademark registration/status are not recorded here; Apache-2.0 is not asserted as a
+  public third-party artwork license.
+- Graphify was refreshed after every commit. Immediately after native MCP config commit
+  `4b04686d`, it reports **14,789 nodes / 39,916 edges / 630 communities**. This
+  governance reconciliation changes indexed documentation and therefore requires another
+  refresh after its commit.
+- The published checkpoint is clean and committed. This closes the bounded
+  Explorer/Theme/branding/FEQ1 checkpoint, not the remaining frontend graph-renderer lane
+  or the MVP.
 
-The original pending product chain remains
-`E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
-`PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `E8`. FEQ1 and the bounded local frontend-authority
-checkpoint are complete through the code-SHA gate, but still require final-doc-SHA gate,
-push, and exact-SHA hosted CI. **Hylla is not frontend-complete or
-MVP-feature-complete.** After every listed prerequisite is green, **WF-4 G12 dogfood is the
-mandatory stop + major handoff**; do not advance beyond it.
+The audited pending product chain is now
+`E4C-1B0→E4C-1B1E→E4C-1B1R` ∥ `E7b-2B1→E7b-2B2→E7c` ∥
+`FE3c-C→FE3d` ∥ `WFAUTH-1→WFAUTH-2→WFAUTH-3→G12b` ∥
+`NCA-1→NCA-2→NCA-3→NCA-4` ∥ `MCPR-1` ∥ `GPAR-PRE` ∥
+`EM2B→E4C-1B2` ∥ `Q4` ∥
+`PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `E8`. FEQ1 and the bounded frontend-authority
+checkpoint are complete and published. **Hylla is not frontend-complete or
+MVP-feature-complete.** The first bounded builder wave is
+`FE3c-C` ∥ `WFAUTH-1` ∥ `NCA-1` ∥ `MCPR-1`; `E4C-1B0` follows WFAUTH-1 because both touch
+`crates/hylla-cli/src/cmd/serve.rs`. E4C split integration remains after EM2B, E7c remains
+serial after E7b-2B, and FE3d remains serial after FE3c-C. Later waves do not inherit the
+first wave's green evidence. After every listed prerequisite is green, **WF-4 G12 dogfood
+is the mandatory stop + major handoff**; do not advance beyond it.
+
+**DL-124 PRE-DISPATCH FINDINGS (BYTE-VERIFIED; DO NOT PAPER OVER):**
+
+- E4 cannot start as an ingest-only edit. Libsql vector dimension must be configured before
+  `ensure_schema`, while the shared opener currently creates the schema before production
+  model resolution. `E4C-1B0` owns one config-aware bootstrap/reopen authority shared by
+  ingest and serve/search. `E4C-1B1E` then owns explicit embedding and enrichment
+  eligibility: locatorless/contentless `registry.SlotAnchor` bookkeeping nodes must not enter
+  either workstream, but legitimate contentless document roots remain bottom-up
+  summarizable. Target-ineligible summary submissions must fail loud. `E4C-1B1R` then owns
+  vector-or-persisted-reject plus typed fallback events; split stays `E4C-1B2` after EM2B.
+- Storage-backed refine still has only the pure exact-ID compiler. The approved atomic
+  multi-scope transaction is split into `E7b-2B1` storage primitive and `E7b-2B2`
+  handler/lowering, followed serially by E7c MCP/inventory/authority funnels.
+- The current cross-artifact link path remains caller-authored and slug-reconstructing,
+  constructs an authless OpenAI-compatible client directly, omits `check_write`, and has no
+  standing trigger. E8 must close all of those boundaries; neither concept-done markers nor
+  hand-authored concept cards are end-to-end evidence.
+- `.epub` currently routes into the PDF-only loader; no EPUB fixture or persisted
+  paper/book/ebook kind exists. Two ordinary PDF tests return early as PASS when Pdfium is
+  absent. PR1b owns real routing/kind/prompt proof and must make missing Pdfium an honest
+  opt-in/skip or provision it in CI before hosted green is cited as PDF evidence.
+- This running Codex task exposes no Hylla MCP tools. Codex Desktop reads trusted
+  `.codex/config.toml` and requires a restart/new task; it cannot hot-load a server into the
+  current task. Built-in subagents inherit the parent MCP configuration. The configured
+  `hylla_researcher` projection uses only `.hylla/codex-researcher` state and is grounded
+  against the live registry, but it is accurately **non-authoring**, not yet strictly
+  read-only: `hylla_search` records bounded activation telemetry. `MCPR-1` must add a
+  lagom-fixed no-reinforce mode before the strict read-only canary claim.
+- The current lagom GDD-editor route is fail-closed but unusable: `hylla serve` receives no
+  non-hollow session identity, workflow spawning does not materialize request authority
+  into upstream argv, pair-shaped WgS schemas fail the triple overlay compiler, and
+  `packaging/lagom/gdd-editor.toml` omits live edit/commit/resume/abandon tools. Repair
+  serially through WFAUTH-1/2/3 and a registry-derived G12b inventory lock.
+- The developer's built-in-subagents-only ruling supersedes the old headless `codex exec`
+  WF5C/G12 route. Native MCP call/result durability is feasible at
+  `HyllaServer::call_tool`, independently of client: persist run + pending call before
+  dispatch, finish the row after the exact router result, and leave crashes visibly
+  running/pending. Server-side audit cannot prove absence of Codex built-in shell/file/git;
+  the generated Codex profile/tool inventory and read-only canary remain separate mandatory
+  evidence. Implement serially as NCA-1 live audit transitions, NCA-2 central interceptor,
+  NCA-3 serve identity/stdio lifecycle, and NCA-4 loud stale-session reporting. The existing
+  audit schema can represent pending intent; no new DDL is required.
+- Graphify runtime and Codex skill are now both 0.9.11; an executed bounded query emits no
+  mismatch warning. Graph integrity is 14,789 nodes / 39,916 valid edges, zero
+  missing/dangling/exact-duplicate edges, and three retained self-loops. The 27 zero-node
+  JSON files are Graphify's intentional arbitrary-data noise-control policy, not an
+  extraction failure.
+- Full Graphify product parity is **not** yet proven. Stats, shortest path, bounded-result god
+  nodes, community membership, FTS cursor pagination, and authority pinning are landed.
+  Remaining GPAR slices are: concept summaries instead of slugs; a raw graph-nav work bound;
+  wired token budgets; post-E4 production query embeddings plus deterministic hybrid merge;
+  and later edge-bearing BFS/DFS shape. A tracked blind same-source/same-fresh-corpus
+  `G12-GPAR-PROOF` runs inside the mandatory G12 stop after that workflow creates and
+  ingests the fresh corpus; it is not a prerequisite to G12. The 2026-07-07 bake-off is
+  historical evidence only.
+- No current continuous real-model run proves ingest → summaries → concepts → atomic refine
+  → exact cross-artifact links over the mixed code/paper/ebook corpus. G12 must prove the
+  MCP/agent call trail and final graph; an extraction-done marker alone is insufficient.
 
 **HISTORICAL BASELINE**: the GDD remediation and audited handoff through `08e7145` are CLEAN, PUSHED,
 Graphify-refreshed, and exact GitHub Actions run 30140582072 is GREEN (lint 2m32s, test
@@ -240,12 +314,12 @@ stop/gate rules. `HYLLA.md` §5 contains only cross-runtime invariants.
   separately named legacy dogfood file against a reviewed manifest, protect FE3b, and
   allocate a dedicated `HYLLA_DATA_DIR` whose corpus/settings/blobs/audit/GDD-WAL state is
   empty. Force MCP ingest to the fresh resolved blob root. Never clone/migrate any old state.
-- WF5C is a new pre-G12 correction to landed WF-5 routing. Codex currently leaves
-  `mcp_tool_call` lifecycle as raw JSONL while durable promotion records only normalized tool
-  events, then removes the run directory. WF5C must normalize Codex MCP calls/results into
-  `audit.db`. G12 proves disabled shell/exec/raw-Git through pinned generated profile/tool
-  inventory and read-only enforcement through a deterministic adapter-boundary canary; it
-  does not depend on the model attempting nonexistent tools.
+- **SUPERSEDED BY DL-124 NCA/WF5C OWNERSHIP:** the pre-DL124 plan assigned Codex JSONL
+  normalization to WF5C. Native Codex acceptance no longer uses that headless transcript.
+  NCA exclusively owns transport-neutral server-side MCP run/call persistence and stale
+  reporting. WF5C owns the generated native profile/tool inventory, forbidden built-in
+  absence proof, deterministic canary, and evidence composition before G12; it does not
+  depend on the model attempting nonexistent tools.
 
 **HISTORICAL CS1 CHECKPOINT (2026-07-25; PUSHED + EXACT-SHA CI GREEN)**:
 Policy publication commit `4bfce56` reached `origin/main`, but its exact run 30138230310
@@ -595,9 +669,11 @@ EM2B (split op) · Q4
 (persisted paper/book/ebook kind + real PDF/EPUB routing) ∥ PR1c
 (sense-safe concept prompt/wiring over landed CS1)); every RISKY slice is ≤4 files before
 dispatch ·
-WF5C (Codex MCP lifecycle → durable audit + pinned denial inventory + read-only canary;
-RISKY, ≤4 files; before G12) ·
-E8 (cross-artifact; after E7c + other named prerequisites).
+NCA-1→NCA-4 (native server-side MCP run/call durability) ·
+WF5C (generated native profile/tool-inventory pin + forbidden built-in absence proof +
+deterministic canary/evidence composition; RISKY, ≤4 files; before G12) ·
+E8 (cross-artifact; after pending E7c; E6/CS1/R7/provider authority landed; serialize
+behind E4C-1/Q4 on `hylla-cli/src/cmd/ingest.rs`).
 FEQ1 and the bounded Explorer/Theme consumer closeout have left the product-dispatch list:
 they are committed and code-SHA gate-green through `e3e72635`, with only the final docs-SHA
 gate, push, and exact-SHA hosted CI still pending for checkpoint publication.
@@ -674,9 +750,10 @@ G12 PRE-FLIGHT/RESET is part of that stop workflow, not an earlier destructive a
    not copy old graph rows, settings, blobs, audit rows, or WAL.
 6. Ingest the complete manifest and verify empty-state evidence, counts,
    version↔git-hash/source, prompt/settings/model, and graph provenance. Pin the generated
-   Codex profile/tool inventory and prove shell/exec/raw-Git absent; run WF5C's deterministic
-   adapter-boundary canary to prove read-only enforcement; require zero forbidden successful
-   mutations and the complete successful GDD-MCP-only read→edit→commit stream in `audit.db`.
+   Codex profile/tool inventory and prove shell/exec/raw-Git absent; require NCA's native
+   server-side run/call lifecycle green, then run WF5C's deterministic canary/evidence
+   composition; require zero forbidden successful mutations and the complete successful
+   GDD-MCP-only read→edit→commit stream in `audit.db`.
 
 Anything after G12, including the historical WF-8/Luna plan, is outside current authorization
 and must be re-ruled; do not run Luna or any post-G12 unit in either runtime.

@@ -33,21 +33,21 @@
 > insert-if-absent. Its full quiet gate is green at 2,374 tests / 17 intentional skips,
 > 91.19% line coverage, and 36.94/38 MiB full-CLI telemetry. Checkpoint full SHA
 > `8641299dd1c4f593a7e06ea065b19ddb2b094a0f` is pushed and exact-SHA CI-green in run
-> 30171933212 (lint 3m34s, nextest 10m00s). Its audited publication is pushed through
-> `d84660b8d8d9f62a0a64f7a5812d0209a4a2f432`; exact-SHA run 30172616201 is GREEN
-> (lint 2m44s, nextest 10m09s). That remains the last pushed publication. A later clean,
-> 43-commit local code candidate exists through
-> `e3e72635783c9cb717fe17cb597f220b3fe815d6`. Its exact code-SHA quiet gate is GREEN,
-> but it is not pushed or exact-SHA hosted-CI-verified; this documentation reconciliation
-> creates a later SHA whose complete quiet gate is still required before push. FEQ1 is now
-> committed and locally gated: `lint ./src` = 412 files / zero diagnostics and
-> `format .` = 413 files / zero drift, without blanket suppressions. The candidate contains
+> 30171933212 (lint 3m34s, nextest 10m00s). The bounded frontend-authority checkpoint is
+> now published through full SHA `b8d4d41c7bc48c81a767dc9056f0ba15aec4df4b`; exact
+> GitHub Actions run 30230251487 is GREEN (lint 2m40s, nextest 10m10s), and
+> `HEAD == origin/main` was clean at verification. FEQ1 is committed, locally gated, pushed,
+> and exact-SHA CI-green: `lint ./src` = 412 files / zero diagnostics and
+> `format .` = 413 files / zero drift, without blanket suppressions. The published checkpoint contains
 > bounded Tauri filesystem/editor mutation authority, replay-safe Explorer watch leases and
 > direct FileExplorer/DnD consumer authority, durable custom-theme backend/client authority
 > plus exact deletion provenance and monotonic ThemeProvider/Settings consumers, accessible
-> slider values, and canonical developer-authorized, bare-repository-sourced app branding;
-> artwork ownership, copyright, trademark, and license remain unknown and unasserted. No product/code WIP remains
-> outside `e3e72635`. Ordinary app filesystem mutation locks remain process-local, and the
+> slider values, and canonical bare-repository-sourced app branding commissioned by the
+> developer and owned by Hylla, Inc.; repository/app use is owner-authorized, while the
+> commissioned artist's identity and separate trademark registration/status are not recorded
+> and Apache-2.0 is not asserted as a public third-party artwork license. No product/code WIP
+> remained outside the published checkpoint. Ordinary app filesystem mutation locks remain
+> process-local, and the
 > Windows-specific custom-theme no-follow/directory-flush durability branches remain
 > static-only locally; no Windows runtime proof is claimed. The code-SHA gate passed
 > env-guard, fmt, all-target/all-feature
@@ -58,24 +58,46 @@
 > measured 1.70 MB gzip, 144.38 kB above the current 1.56 MB goal, with Sigma dependencies
 > and Sigma-specific source still present pending FE3d. DL-111 makes that honest
 > optimization telemetry rather than a
-> capability/correctness/security/UX/parallelism veto. This closes the bounded local
+> capability/correctness/security/UX/parallelism veto. This closes the bounded published
 > authority/FEQ1 checkpoint only; FE3c-C→FE3d and the other pending lanes remain, so neither
-> frontend completion nor MVP completion is claimed. Graphify immediately before the
-> documentation reconciliation is pinned to `e3e72635` at 14,792 nodes / 39,913 edges /
-> 622 communities; documentation commits require a new refresh.
+> frontend completion nor MVP completion is claimed. Graphify was refreshed after every
+> checkpoint commit; immediately after native MCP config commit `4b04686d`, it reports
+> 14,789 nodes / 39,916 edges / 630 communities. This governance reconciliation and later commits
+> require a new refresh.
 > Pending original product lanes are
-> `E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
+> `E4C-1B0→E4C-1B1E→E4C-1B1R` ∥ `E7b-2B1→E7b-2B2→E7c` ∥
+> `FE3c-C→FE3d` ∥ `WFAUTH-1→WFAUTH-2→WFAUTH-3→G12b` ∥
+> `NCA-1→NCA-2→NCA-3→NCA-4` ∥ `MCPR-1` ∥ `GPAR-PRE` ∥
+> `EM2B→E4C-1B2` ∥ `Q4` ∥
 > `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `E8`, with E4C-1
-> staged through reject-capable ingest wiring before its split-policy integration waits on the
+> staged through config-aware vector-schema bootstrap, explicit eligibility, and
+> reject-capable ingest wiring before its split-policy integration waits on the
 > ChangeSet-producing EM2B split core. CS1 has established the graph-native identity,
 > resolve, submit, pure-refine, and MCP compatibility prerequisite. E7b-1 now provides the
 > guarded storage substrate, and E7b-2A now routes production `expresses` submission through
 > a fresh exact-state CAS with a real two-handle submit-versus-prune exclusion proof.
+> The 2026-07-26 DL-124 byte audit further establishes that the current lagom GDD route is
+> fail-closed but unusable until it receives a non-hollow serve/session identity, materializes
+> request authority into upstream argv, accepts the exact WgS pair-shaped authority, and
+> locks the projection to the live registry. The developer requires native Codex Desktop
+> plus built-in subagents only; headless `codex exec` is not an acceptance path. Native MCP
+> call/result durability therefore belongs at the transport-neutral `HyllaServer::call_tool`
+> boundary, while forbidden built-in shell/file/git proof remains a separate profile/tool
+> inventory and canary obligation.
+> Graphify runtime and Codex skill are aligned at 0.9.11, but product parity is not green:
+> production hybrid search, wired token budgets, true community summaries, bounded raw
+> graph-nav work remain GPAR-PRE work. The current same-corpus executable bake-off is
+> G12-GPAR-PROOF inside the mandatory fresh-corpus G12 stop, not a pre-G12 dependency. PR1b also
+> remains the owner of real EPUB routing/kind/prompt proof and honest Pdfium availability
+> semantics. No continuous real-model mixed-corpus ingest→summary→concept→refine→cross-artifact
+> proof exists yet; G12 must produce it from fresh state and audit the actual call trail.
 > DL-120 approves a typed atomic multi-scope concept transaction for E7b-2B storage-backed
 > refine; partial per-scope lowering is forbidden and implementation remains. DL-120 also
 > approves optional typed persisted `SplitState` on NodeCore for EM2B/E4 split provenance,
-> delivered through separately capped migrations. E8 starts only after E7c and its
-> other named cross-artifact prerequisites without waiting for unrelated lanes. QJS1's
+> delivered through separately capped migrations. E8 starts after pending E7c; E6, CS1,
+> R7 workflow hosting, and provider authority are already landed. It does not wait for
+> unrelated lanes, but its `hylla-cli/src/cmd/ingest.rs` ownership serializes behind
+> E4C-1/Q4. QJS1's
 > landed rejection remains a pre-G12 safety invariant. G12 waits for every lane plus E8 and
 > is the mandatory stop + major handoff. FE3b's
 > camera `<2s` measurement at the live-devserver exact 65,275-declaration view passed under
@@ -2205,7 +2227,7 @@ edit); a stale UI list is only a UX preflight and is not storage authority.
 - **Acceptance-real, support doubles allowed (DL-113).** Storage semantics and storage/service acceptance run against real embedded libsql with real-data fixtures; they do not stand on an in-memory replacement for the backend. Semantics attributed to an external adapter or service require the real adapter/service for acceptance. A faithful port contract double is permitted as supporting evidence when the same shared contract suite proves parity with the real implementation. Deterministic fault injectors, protocol fixtures, and observation recorders are permitted for timeout, retry, malformed-response, ordering, and failure-path proofs. None may be the sole acceptance evidence for behavior attributed to the real backend or service.
 - **LLM/model acceptance uses real configured models.** Model quality, enrichment judgment, analogy judgment, and semantic acceptance run against a real configured openai-compatible model. Deterministic fixture servers are permitted as supporting tests for wire decoding, authentication shape, timeouts, malformed responses, vector-count mismatch, retry, and error mapping; they make no model-semantic claim. **Embedding acceptance + OUR dev corpus = OpenAI embeddings through the API (DL-41, 2026-07-14)**; contributors BYO per §7.7 fail-loud resolution (no bundled default).
 - **Production primitives are never test-only.** An isolated probe harness, deterministic fault injector, or developer/CI test orchestrator may exercise production surfaces, but it cannot replace or hide a required product primitive. Product code must not branch on “under test” to supply functionality absent from the production path.
-- **G12 is fresh-from-zero mixed-corpus acceptance (DL-114).** After every feature prerequisite is green, the orchestrator allocates a new dedicated `HYLLA_DATA_DIR`, explicitly places `gdd.wal_dir` beneath it, and manifests the config-resolved root/corpus/settings/blobs/audit/WAL paths and provenance. All five state stores begin empty; MCP ingest receives the exact resolved blob root, and only manifest-declared settings are seeded. Copying, migrating, or reusing earlier dogfood/measurement state is not acceptance. Deleting the separately named legacy dogfood file is an identity-verified preflight governed by `docs/fixtures/G12_LEGACY_DOGFOOD_DELETE.json`, not a consequence of resolving a generic corpus override: after every Hylla process/connection is quiesced, canonical/`lstat` identity, regular-file type, device/inode, link count, expected byte size, and SHA-256 must match before that exact file and separately verified sidecars are removed. The FE3b fixture is protected. The corpus contains a reproducible real Git repository whose predetermined recipe pins file bytes/modes, parent topology, object format, identities, timestamps/timezones, refs, generator version/seed, ordered clean checkouts/ingests, expected snapshot bands/ordinals/hashes, and the GDD successor parent/hash plus reingest/query parity. Raw versioned papers/books/ebooks require real document-kind and format routing, source hashes, and DOI/edition labels. PR1a/b/c precede the rebuild and prove effective-prompt production consumption under M0 settings-over-built-in precedence; registry enumeration alone is insufficient. The evidence manifest pins all state paths, settings seeds, effective prompt source/body hash/version, source hashes, expected ingest/version facts, model/provider identities, and graph/output provenance. WF5C first normalizes Codex MCP call/result lifecycle into durable audit rows. G12 pins the generated Codex profile and tool inventory, proves shell/exec/raw-Git surfaces absent, uses a deterministic adapter-boundary canary to prove read-only sandbox enforcement, requires zero forbidden successful mutations, and verifies the complete successful GDD-MCP call stream in `audit.db` before accepting read→edit→commit.
+- **G12 is fresh-from-zero mixed-corpus acceptance (DL-114, native audit amended by DL-124).** After every feature prerequisite is green, the orchestrator allocates a new dedicated `HYLLA_DATA_DIR`, explicitly places `gdd.wal_dir` beneath it, and manifests the config-resolved root/corpus/settings/blobs/audit/WAL paths and provenance. All five state stores begin empty; MCP ingest receives the exact resolved blob root, and only manifest-declared settings are seeded. Copying, migrating, or reusing earlier dogfood/measurement state is not acceptance. Deleting the separately named legacy dogfood file is an identity-verified preflight governed by `docs/fixtures/G12_LEGACY_DOGFOOD_DELETE.json`, not a consequence of resolving a generic corpus override: after every Hylla process/connection is quiesced, canonical/`lstat` identity, regular-file type, device/inode, link count, expected byte size, and SHA-256 must match before that exact file and separately verified sidecars are removed. The FE3b fixture is protected. The corpus contains a reproducible real Git repository whose predetermined recipe pins file bytes/modes, parent topology, object format, identities, timestamps/timezones, refs, generator version/seed, ordered clean checkouts/ingests, expected snapshot bands/ordinals/hashes, and the GDD successor parent/hash plus reingest/query parity. Raw versioned papers/books/ebooks require real document-kind and format routing, source hashes, and DOI/edition labels. PR1a/b/c precede the rebuild and prove effective-prompt production consumption under M0 settings-over-built-in precedence; registry enumeration alone is insufficient. The evidence manifest pins all state paths, settings seeds, effective prompt source/body hash/version, source hashes, expected ingest/version facts, model/provider identities, and graph/output provenance. NCA first persists the native transport-neutral MCP run/call lifecycle; WF5C then pins the generated native Codex profile/tool inventory, proves forbidden built-in shell/file/git surfaces absent, and composes the deterministic canary evidence. G12 requires zero forbidden successful mutations and verifies the complete successful GDD-MCP call stream in `audit.db` before accepting read→edit→commit.
 - Every service package has table-driven unit tests + at least one real-store integration test (real embedded libsql, in-process, no Docker) per project CLAUDE.md § Tests.
 - Coverage floor: 70% per package. Coverage target: 90% for service packages.
 - `mage check` from the primary worktree must pass green before any drop closes.

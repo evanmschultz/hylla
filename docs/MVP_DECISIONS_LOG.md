@@ -3034,8 +3034,9 @@ The remaining candidate claims are deliberately bounded:
   Windows-specific no-follow identity and directory-namespace flush branches were
   byte-reviewed/static only; no local Windows target/runtime probe supports a stronger claim.
 - `542e2b2` stores exact developer-authorized, bare-repository-sourced SVGs in
-  `app/assets/brand`, records provenance, and derives the web/Tauri icon family. Artwork
-  ownership, copyright, trademark, and license remain unknown and unasserted.
+  `app/assets/brand`, records provenance, and derives the web/Tauri icon family. This entry
+  did not yet record ownership; DL-123 supersedes that omission with the developer's
+  authoritative Hylla, Inc. ownership ruling.
 
 Five product working-tree paths remain deliberately outside the candidate:
 `app/src/modules/explorer/ExplorerAuthority.test.tsx`,
@@ -3081,8 +3082,9 @@ The formerly open frontend checkpoint work is now committed:
   handoff is locked by tests.
 - `542e2b2` remains the exact developer-authorized, bare-repository-sourced logo authority:
   byte-copied SVG sources are stored under `app/assets/brand`, provenance is recorded, and
-  active web/Tauri icons are derived from the app-icon source. Artwork ownership, copyright,
-  trademark, and license remain unknown and unasserted.
+  active web/Tauri icons are derived from the app-icon source. This entry did not yet record
+  ownership; DL-123 supersedes that omission with the developer's authoritative Hylla, Inc.
+  ownership ruling.
 
 FEQ1 is therefore locally complete at the code candidate. Clean app evidence is
 `lint ./src` = **412 files / zero diagnostics** and `format .` = **413 files / zero drift**,
@@ -3118,3 +3120,136 @@ The still-pending product sequence is unchanged:
 `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `E8`. Neither frontend completion nor MVP completion is
 claimed. After all prerequisites are green, **WF-4 G12 dogfood remains the mandatory stop +
 major handoff**; nothing here authorizes progress past it.
+
+## DL-123 · Frontend-authority publication + Hylla, Inc. artwork ownership (developer/orch, 2026-07-26)
+
+The frontend-authority checkpoint is published at full SHA
+`b8d4d41c7bc48c81a767dc9056f0ba15aec4df4b`; exact GitHub Actions run 30230251487 is
+GREEN (lint 2m40s, nextest 10m10s). `HEAD == origin/main` and the worktree was clean at
+verification. The authoritative local gate passed env-guard, fmt, all-target/all-feature
+Clippy, standalone nextest discovery/compile, six foreground partitions totaling 2,374
+tests, 95.47% line / 94.81% region coverage, the 36.94/38 MiB full-CLI goal, and the
+complete frontend gate: 652 passing tests plus 3 intentional skips, typecheck, 412-file
+zero-diagnostic lint, 413-file zero-drift format, and production build. Startup size goals
+passed; total client JS remained 1.70 MB gzip, 144.38 kB above the 1.56 MB goal pending
+FE3d's Sigma removal and remeasurement. Per HYLLA.md §3/DL-111, that is honest
+optimization telemetry, not a capability/correctness/security/UX/parallelism veto.
+
+The developer now supplies the authoritative rights record for the two canonical artwork
+sources in `app/assets/brand`: the developer commissioned them, Hylla, Inc. owns them, and
+Hylla, Inc. authorizes their inclusion and use in this repository and application. The
+commissioned artist's identity is not recorded in the repository. Separate trademark
+registration/status is not established by this ruling. The repository's Apache-2.0
+software license is not asserted as a public third-party license for the artwork. The main
+repository contains exactly the two used source authorities (`hylla-mark.svg` and
+`hylla-app-icon.svg`) plus generated active web/Tauri assets at their consumer-owned paths;
+no unused source-logo variants were imported.
+
+Graphify was refreshed after every checkpoint commit. Immediately after brand-rights commit
+`c1d83aba`, it reports 14,794 nodes / 39,915 edges / 630 communities; this governance
+reconciliation requires another refresh after commit. The next bounded implementation
+checkpoint is `E4C-1B1` ∥ `E7b-2B` ∥ `FE3c-C`, with E4C split integration held behind EM2B,
+E7c serial after E7b-2B, and FE3d serial after FE3c-C.
+Any RISKY implementation unit that touches `NodeCore` fields or more than four files must
+be split at plan time. WF-4 G12 remains the mandatory stop and major handoff after all
+prerequisites converge.
+
+## DL-124 · Pre-dispatch E2E/Graphify/MCP audit; native Codex route (developer/orch, 2026-07-26)
+
+No risky builder was dispatched before this audit. Three independent Sol HIGH read-only
+passes used fresh Graphify plus direct bytes to trace ingest/enrichment/concepts, Graphify
+parity, and Codex/lagom/MCP composition. The developer's explicit runtime ruling is native
+Codex Desktop plus built-in collaboration subagents only; headless `codex exec` is forbidden
+for this workflow and cannot be used as WF5C/G12 acceptance evidence.
+
+The E4 architecture is split before implementation. Libsql vector dimension must be set
+before `ensure_schema`, but the shared storage opener currently creates the schema before
+production provider/model resolution. `E4C-1B0` therefore owns config-aware dimension-first
+bootstrap/reopen shared by ingest and serve/search. `E4C-1B1E` owns explicit eligibility:
+contentless/locatorless bookkeeping `registry.SlotAnchor` nodes cannot enter embedding or
+enrichment work, but legitimate contentless document roots remain bottom-up summarizable;
+summary submission must reject an ineligible target. `E4C-1B1R` then owns production
+vector-or-persisted-reject behavior and typed fallback events. Split policy remains
+`E4C-1B2` after EM2B. No production caller currently invokes
+`VectorIndex::upsert_node_embedding`, every builder initializes
+`embedding_rejected=false`, and `IngestReport` has no fallback events, so none of those
+effects is claimed done.
+
+E7b still has the pure exact-ID refine compiler and one-scope CAS substrate only. The
+approved atomic multi-scope transaction is split into `E7b-2B1` storage primitive and
+`E7b-2B2` handler/lowering, followed by E7c MCP/inventory/authority funnels. E8 remains
+pending behind E7c; E6, CS1, R7 workflow hosting, and provider authority are landed.
+E8 also serializes behind E4C-1/Q4 on shared `hylla-cli/src/cmd/ingest.rs` ownership.
+Its current `hylla_link_corpus` still accepts caller-authored slug cards, reconstructs
+corpus IDs from slugs, creates an authless OpenAI-compatible client outside landed
+provider/secret authority, checks tool visibility but not write scope, and has no standing
+trigger. The concept extraction done marker records only a caller assertion; G12 must audit
+the real MCP/agent call trail and graph result.
+
+Document E2E remains incomplete. `.epub` routes to the PDF-only loader; no EPUB fixture or
+persisted paper/book/ebook classification exists. Two ordinary PDF tests return early as
+PASS when Pdfium is absent; they may not support hosted PDF claims until converted to an
+honest opt-in/skip or CI provisions Pdfium. No continuous real-model test currently proves
+ingest → bottom-up summaries → concepts → atomic refine → exact cross-artifact links over
+the mixed code/paper/ebook corpus.
+
+The current Codex task has no Hylla MCP namespace. Official current Codex behavior is
+project/user `config.toml` plus restart/new task; built-in subagents inherit parent
+`mcp_servers`. A direct unbound `hylla serve` is not the required least-privilege route.
+The portable project `hylla_researcher` server is configured and live-policy-validated
+against lagom with dedicated `.hylla/codex-researcher` corpus/settings/blob/audit/WAL
+state; it becomes visible only after restart/new task. It is non-authoring, not strictly
+read-only: `hylla_search` currently records bounded activation telemetry despite its
+registry read classification. `MCPR-1` must add a lagom-fixed no-reinforce search mode
+before the strict read-only canary claim.
+The existing lagom GDD editor is fail-closed but unusable: `serve` receives no non-hollow
+session identity; `WorkflowAgentSpawner` passes upstream argv without materializing request
+artifact/branch/snapshot/session; pair-shaped WgS tool schemas fail the read-triple overlay
+compiler; and the packaged projection omits live mode-2 plus commit/resume/abandon tools.
+Repair is serial `WFAUTH-1` serve identity → `WFAUTH-2` upstream materialization →
+`WFAUTH-3` exact pair-shaped pinning → registry-derived G12b projection lock. The G12
+editor projection excludes shadow copy/diff/merge: the proof surface is read/navigation,
+graph edit/mode-2, commit, resume, and abandon only.
+
+Native transport-neutral audit is feasible at `HyllaServer::call_tool`, which sees the
+request before dispatch and exact router result afterward for every MCP client. The approved
+direction is fail-closed durable intent: begin run; insert a pending ordered call before
+scope/router dispatch; finish digest/bytes/error after the exact result; finish the run at
+stdio EOF. A crash remains visibly running/pending, and G12 stops on any pending row.
+Cross-resource completion failure cannot roll back an already-applied graph/filesystem
+mutation; the pending durable intent is the explicit recovery evidence. Server-side MCP
+audit does not prove absence of Codex built-in shell/file/git, so a pinned generated native
+profile/tool inventory plus deterministic read-only canary remains mandatory.
+
+Implementation is capped and serial: `NCA-1` adds typed live run/call begin/finish
+transitions and transactional sequence allocation in `audit.db`; `NCA-2` adds the central
+transport-neutral MCP interceptor; `NCA-3` adds all-or-none serve audit identity plus real
+stdio lifecycle proof; `NCA-4` reports unresolved running/pending native sessions without
+silently finalizing or deleting them. No new table or schema migration is required.
+
+Graphify runtime and the locally installed Codex Graphify skill are aligned at 0.9.11;
+`graphify query 'Graphify parity' --budget 100 --graph graphify-out/graph.json` emits no
+version warning. Immediately after native MCP config commit `4b04686d`,
+`graphify diagnose multigraph` reports 14,789 nodes, 39,916 valid edges, 630 communities,
+zero missing/dangling/exact-duplicate edges, and three self-loops. The 27 zero-node JSON
+files are Graphify 0.9.11's intentional arbitrary-data noise-control policy, not extraction
+failure.
+
+Full product parity remains pending. Landed authority-hardened pieces are graph stats,
+directed shortest path, bounded-result god nodes, community membership, FTS/cursor search,
+and graph navigation. Capped GPAR work remains: concept summary output instead of slug;
+raw graph-nav work bound; token-budget/resume contract; post-E4 query embedding plus
+deterministic keyword/vector blend; later edge-bearing BFS/DFS shape; and a tracked blind
+same-source/same-fresh-G12-corpus bake-off with frozen questions, required anchors,
+forbidden noise, exact versions/corpus identities, raw JSON, parameters, budgets,
+truncation, latency, and result counts. Those code/contract fixes are GPAR-PRE;
+the bake-off is `G12-GPAR-PROOF` inside the mandatory G12 stop after it creates and ingests
+the fresh corpus, not a prerequisite to G12. The 2026-07-07 bake-off remains historical
+evidence, not current parity proof.
+
+The first bounded builder wave is `FE3c-C` ∥ `WFAUTH-1` ∥ `NCA-1` ∥ `MCPR-1`.
+`E4C-1B0` follows WFAUTH-1 because both touch `crates/hylla-cli/src/cmd/serve.rs`.
+Each unit is independently RISKY and file-capped. Later waves do not inherit its evidence.
+The quiet workspace gate
+runs only after all builders/reviewers stop. G12 remains the mandatory stop and major
+handoff; nothing here authorizes work beyond it.
