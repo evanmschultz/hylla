@@ -31,8 +31,9 @@ mod model;
 pub use error::AuditError;
 pub use migrate::SCHEMA_VERSION;
 pub use model::{
-    Contribution, DEFAULT_RETENTION_DAYS, GcReport, Listing, PromoteReport, Retention, RunMeta,
-    ToolCallRecord,
+    Contribution, DEFAULT_RETENTION_DAYS, GcReport, LifecycleRun, LifecycleToolCall, Listing,
+    LiveRunFinish, LiveRunStart, LiveToolCallFinish, LiveToolCallStart, PromoteReport, Retention,
+    RunLifecycle, RunMeta, ToolCallLifecycle, ToolCallRecord,
 };
 
 use std::sync::Arc;
@@ -47,6 +48,15 @@ use libsql::{Builder, Connection, Database, TransactionBehavior, Value, params};
 /// [`AuditDb::promote_if_absent`] retries of the same run serialize cleanly (see
 /// [`Db::File`]) rather than the loser bombing out.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Existing non-null columns encode a live run without schema growth.
+const RUNNING_OUTCOME: &str = "running";
+const RUNNING_USAGE_JSON: &str = "{}";
+const RUNNING_TRANSCRIPT_XXH64: &str = "";
+
+/// Existing non-null result columns encode durable pre-dispatch intent.
+const PENDING_RESULT_DIGEST: &str = "";
+const PENDING_RESULT_BYTES: i64 = -1;
 
 /// The connection-acquisition strategy behind an [`AuditDb`]. Two variants because
 /// the concurrency-safety mechanism differs by substrate — a single shared
@@ -134,6 +144,283 @@ impl AuditDb {
         }
     }
 
+    /// Durably starts one live MCP run before any tool dispatch. The inserted row
+    /// uses the canonical running sentinel in existing columns; no schema change
+    /// or post-hoc transcript is required to prove the session existed.
+    ///
+    /// # Errors
+    /// Empty or duplicate `run_id`, or a backend failure. The existence probe and
+    /// insert share one `IMMEDIATE` transaction.
+    pub async fn start_live_run(&self, start: &LiveRunStart) -> Result<LifecycleRun, AuditError> {
+        if start.run_id.trim().is_empty() {
+            return Err(AuditError::EmptyRunId);
+        }
+        let conn = self.acquire().await?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        if count_text(
+            &tx,
+            "SELECT COUNT(*) FROM runs WHERE run_id = ?1",
+            &start.run_id,
+        )
+        .await?
+            > 0
+        {
+            return Err(AuditError::RunAlreadyExists {
+                run_id: start.run_id.clone(),
+            });
+        }
+        tx.execute(
+            "INSERT INTO runs (
+                run_id, workflow_id, agent_id, run_kind, step_key, harness, model,
+                started_ms, ended_ms, outcome, usage_json, transcript_xxh64
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9, ?10, ?11)",
+            params![
+                start.run_id.clone(),
+                opt_text(start.workflow_id.clone()),
+                start.agent_id.clone(),
+                start.run_kind.clone(),
+                opt_text(start.step_key.clone()),
+                start.harness.clone(),
+                start.model.clone(),
+                start.started_ms,
+                RUNNING_OUTCOME,
+                RUNNING_USAGE_JSON,
+                RUNNING_TRANSCRIPT_XXH64,
+            ],
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(LifecycleRun {
+            meta: running_meta(start),
+            lifecycle: RunLifecycle::Running,
+        })
+    }
+
+    /// Persists one pending tool intent before router dispatch and returns its
+    /// transactionally allocated per-run sequence. Allocation is `MAX(seq) + 1`
+    /// under `BEGIN IMMEDIATE`: independent file handles serialize before reading
+    /// the maximum, so committed sequences are unique and gapless.
+    ///
+    /// # Errors
+    /// Missing/non-running parent, exhausted `i64` sequence, or backend failure.
+    pub async fn start_live_tool_call(
+        &self,
+        run_id: &str,
+        start: &LiveToolCallStart,
+    ) -> Result<LifecycleToolCall, AuditError> {
+        let conn = self.acquire().await?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let run = run_in_tx(&tx, run_id).await?;
+        let Some(run) = run else {
+            return Err(AuditError::RunNotFound {
+                run_id: run_id.to_owned(),
+            });
+        };
+        if classify_run(&run)? != RunLifecycle::Running {
+            return Err(AuditError::RunNotRunning {
+                run_id: run_id.to_owned(),
+            });
+        }
+
+        let mut rows = tx
+            .query(
+                "SELECT MAX(seq) FROM tool_calls WHERE run_id = ?1",
+                [run_id],
+            )
+            .await?;
+        let row = rows
+            .next()
+            .await?
+            .ok_or_else(|| AuditError::CorruptRow("MAX(seq) returned no row".into()))?;
+        let max_seq = row.get::<Option<i64>>(0)?;
+        drop(rows);
+        let seq = match max_seq {
+            None => 0,
+            Some(max) => max
+                .checked_add(1)
+                .ok_or_else(|| AuditError::SequenceExhausted {
+                    run_id: run_id.to_owned(),
+                })?,
+        };
+        let record = ToolCallRecord {
+            seq,
+            ts_ms: start.ts_ms,
+            tool_name: start.tool_name.clone(),
+            args_json: start.args_json.clone(),
+            result_digest: PENDING_RESULT_DIGEST.to_owned(),
+            result_bytes: PENDING_RESULT_BYTES,
+            is_error: false,
+        };
+        tx.execute(
+            "INSERT INTO tool_calls (
+                run_id, seq, ts_ms, tool_name, args_json, result_digest, result_bytes, is_error
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
+            params![
+                run_id,
+                seq,
+                start.ts_ms,
+                start.tool_name.clone(),
+                start.args_json.clone(),
+                PENDING_RESULT_DIGEST,
+                PENDING_RESULT_BYTES,
+            ],
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(LifecycleToolCall {
+            record,
+            lifecycle: ToolCallLifecycle::Pending,
+        })
+    }
+
+    /// Atomically replaces one pending call sentinel with the exact router result.
+    /// The update is a single-winner compare-and-set; a concurrent second finisher
+    /// receives [`AuditError::ToolCallNotPending`].
+    ///
+    /// # Errors
+    /// Invalid result metadata, missing/non-running parent, missing/non-pending
+    /// call, or backend failure.
+    pub async fn finish_live_tool_call(
+        &self,
+        run_id: &str,
+        seq: i64,
+        finish: &LiveToolCallFinish,
+    ) -> Result<LifecycleToolCall, AuditError> {
+        validate_tool_call_finish(run_id, seq, finish)?;
+        let conn = self.acquire().await?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let run = run_in_tx(&tx, run_id).await?;
+        let Some(run) = run else {
+            return Err(AuditError::RunNotFound {
+                run_id: run_id.to_owned(),
+            });
+        };
+        if classify_run(&run)? != RunLifecycle::Running {
+            return Err(AuditError::RunNotRunning {
+                run_id: run_id.to_owned(),
+            });
+        }
+
+        let changed = tx
+            .execute(
+                "UPDATE tool_calls
+                 SET result_digest = ?3, result_bytes = ?4, is_error = ?5
+                 WHERE run_id = ?1 AND seq = ?2
+                   AND result_digest = '' AND result_bytes = -1 AND is_error = 0",
+                params![
+                    run_id,
+                    seq,
+                    finish.result_digest.clone(),
+                    finish.result_bytes,
+                    i64::from(finish.is_error),
+                ],
+            )
+            .await?;
+        if changed != 1 {
+            if let Some(record) = tool_call_in_tx(&tx, run_id, seq).await? {
+                match classify_tool_call(&record)? {
+                    ToolCallLifecycle::Finished => {
+                        return Err(AuditError::ToolCallNotPending {
+                            run_id: run_id.to_owned(),
+                            seq,
+                        });
+                    }
+                    ToolCallLifecycle::Pending => {
+                        return Err(AuditError::CorruptRow(format!(
+                            "pending tool call ({run_id}, {seq}) compare-and-set changed zero rows"
+                        )));
+                    }
+                }
+            }
+            return Err(AuditError::ToolCallNotFound {
+                run_id: run_id.to_owned(),
+                seq,
+            });
+        }
+        let record = tool_call_in_tx(&tx, run_id, seq)
+            .await?
+            .ok_or_else(|| AuditError::CorruptRow("updated tool call disappeared".into()))?;
+        tx.commit().await?;
+        Ok(LifecycleToolCall {
+            record,
+            lifecycle: ToolCallLifecycle::Finished,
+        })
+    }
+
+    /// Atomically finishes a running session after every pending tool intent has
+    /// an exact result. A concurrent call start and run finish serialize under
+    /// the same file write lock: whichever commits first makes the loser fail
+    /// loudly instead of losing audit evidence.
+    ///
+    /// # Errors
+    /// Invalid terminal values, missing/non-running run, pending calls, or backend
+    /// failure.
+    pub async fn finish_live_run(
+        &self,
+        run_id: &str,
+        finish: &LiveRunFinish,
+    ) -> Result<LifecycleRun, AuditError> {
+        let conn = self.acquire().await?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let run = run_in_tx(&tx, run_id).await?;
+        let Some(mut run) = run else {
+            return Err(AuditError::RunNotFound {
+                run_id: run_id.to_owned(),
+            });
+        };
+        validate_run_finish(&run, finish)?;
+        if classify_run(&run)? != RunLifecycle::Running {
+            return Err(AuditError::RunNotRunning {
+                run_id: run_id.to_owned(),
+            });
+        }
+        let pending = pending_call_count_in_tx(&tx, run_id).await?;
+        if pending > 0 {
+            return Err(AuditError::PendingToolCalls {
+                run_id: run_id.to_owned(),
+                count: pending,
+            });
+        }
+        let changed = tx
+            .execute(
+                "UPDATE runs
+                 SET ended_ms = ?2, outcome = ?3, usage_json = ?4, transcript_xxh64 = ?5
+                 WHERE run_id = ?1 AND ended_ms IS NULL
+                   AND outcome = 'running' AND usage_json = '{}'
+                   AND transcript_xxh64 = ''",
+                params![
+                    run_id,
+                    finish.ended_ms,
+                    finish.outcome.clone(),
+                    finish.usage_json.clone(),
+                    finish.transcript_xxh64.clone(),
+                ],
+            )
+            .await?;
+        if changed != 1 {
+            return Err(AuditError::RunNotRunning {
+                run_id: run_id.to_owned(),
+            });
+        }
+        run.ended_ms = Some(finish.ended_ms);
+        run.outcome.clone_from(&finish.outcome);
+        run.usage_json.clone_from(&finish.usage_json);
+        run.transcript_xxh64.clone_from(&finish.transcript_xxh64);
+        tx.commit().await?;
+        Ok(LifecycleRun {
+            meta: run,
+            lifecycle: RunLifecycle::Finished,
+        })
+    }
+
     /// Verbatim-ingests a completed run: its [`RunMeta`] row plus its full
     /// tool-call stream and per-agent contributions, all in ONE `IMMEDIATE`
     /// transaction. The returned [`PromoteReport`] counts equal the input slice
@@ -162,6 +449,7 @@ impl AuditDb {
         if run.run_id.trim().is_empty() {
             return Err(AuditError::EmptyRunId);
         }
+        validate_completed_promotion(run, tool_calls)?;
         validate_contributions(contributions)?;
 
         let conn = self.acquire().await?;
@@ -226,6 +514,7 @@ impl AuditDb {
         if run.run_id.trim().is_empty() {
             return Err(AuditError::EmptyRunId);
         }
+        validate_completed_promotion(run, tool_calls)?;
         validate_contributions(contributions)?;
 
         let conn = self.acquire().await?;
@@ -240,6 +529,15 @@ impl AuditDb {
         )
         .await?;
         if already > 0 {
+            let stored_run = run_in_tx(&tx, &run.run_id)
+                .await?
+                .ok_or_else(|| AuditError::CorruptRow("counted run disappeared".into()))?;
+            if classify_run(&stored_run)? == RunLifecycle::Running {
+                return Err(AuditError::PromoteContainsPendingState {
+                    run_id: run.run_id.clone(),
+                    seq: None,
+                });
+            }
             // Same run_id already durable: verify it is the SAME run before
             // reporting a no-op. A divergent transcript digest ⇒ id collision /
             // divergent marker — fail loud, never pass off stale counts as "landed".
@@ -302,6 +600,19 @@ impl AuditDb {
         }
     }
 
+    /// Fetches and validates one run's typed live lifecycle; miss = `Ok(None)`.
+    /// Mixed sentinel/terminal bytes are corruption, never silently coerced.
+    ///
+    /// # Errors
+    /// Reconstruction, lifecycle-shape, or driver failures.
+    pub async fn run_lifecycle(&self, run_id: &str) -> Result<Option<LifecycleRun>, AuditError> {
+        let Some(meta) = self.run(run_id).await? else {
+            return Ok(None);
+        };
+        let lifecycle = classify_run(&meta)?;
+        Ok(Some(LifecycleRun { meta, lifecycle }))
+    }
+
     /// Lists runs for a workflow, newest-started first, cursor-drained.
     ///
     /// # Errors
@@ -351,6 +662,28 @@ impl AuditDb {
             tool_call_from_row(r)
         })
         .await
+    }
+
+    /// Lists one run's calls with validated Pending/Finished states in `seq`
+    /// order. Cursor/truncation semantics exactly match [`AuditDb::tool_calls`].
+    ///
+    /// # Errors
+    /// Reconstruction, lifecycle-shape, or driver failures.
+    pub async fn tool_call_lifecycles(
+        &self,
+        run_id: &str,
+        limit: Option<usize>,
+    ) -> Result<Listing<LifecycleToolCall>, AuditError> {
+        let raw = self.tool_calls(run_id, limit).await?;
+        let mut items = Vec::with_capacity(raw.items.len());
+        for record in raw.items {
+            let lifecycle = classify_tool_call(&record)?;
+            items.push(LifecycleToolCall { record, lifecycle });
+        }
+        Ok(Listing {
+            items,
+            truncated: raw.truncated,
+        })
     }
 
     /// Prunes runs older than `retention` (measured against caller-supplied
@@ -462,6 +795,203 @@ const RUN_SELECT: &str = "SELECT run_id, workflow_id, agent_id, run_kind, step_k
 /// The `tool_calls` column list, in [`tool_call_from_row`] order.
 const CALL_SELECT: &str = "SELECT seq, ts_ms, tool_name, args_json, result_digest, \
      result_bytes, is_error FROM tool_calls";
+
+/// Builds the exact row written by [`AuditDb::start_live_run`].
+fn running_meta(start: &LiveRunStart) -> RunMeta {
+    RunMeta {
+        run_id: start.run_id.clone(),
+        workflow_id: start.workflow_id.clone(),
+        agent_id: start.agent_id.clone(),
+        run_kind: start.run_kind.clone(),
+        step_key: start.step_key.clone(),
+        harness: start.harness.clone(),
+        model: start.model.clone(),
+        started_ms: start.started_ms,
+        ended_ms: None,
+        outcome: RUNNING_OUTCOME.to_owned(),
+        usage_json: RUNNING_USAGE_JSON.to_owned(),
+        transcript_xxh64: RUNNING_TRANSCRIPT_XXH64.to_owned(),
+    }
+}
+
+/// Interprets only the complete canonical sentinel as Running. Partially
+/// overwritten sentinels are corruption; all well-shaped terminal rows are
+/// Finished, including legacy promoted rows whose end timestamp was unavailable.
+fn classify_run(run: &RunMeta) -> Result<RunLifecycle, AuditError> {
+    let running_fields = (
+        run.ended_ms.is_none(),
+        run.outcome == RUNNING_OUTCOME,
+        run.usage_json == RUNNING_USAGE_JSON,
+        run.transcript_xxh64 == RUNNING_TRANSCRIPT_XXH64,
+    );
+    if running_fields == (true, true, true, true) {
+        return Ok(RunLifecycle::Running);
+    }
+    if run.outcome.trim().is_empty()
+        || run.outcome == RUNNING_OUTCOME
+        || run.transcript_xxh64.trim().is_empty()
+    {
+        return Err(AuditError::CorruptRow(format!(
+            "run {} has mixed running/terminal columns",
+            run.run_id
+        )));
+    }
+    Ok(RunLifecycle::Finished)
+}
+
+/// Interprets only the exact empty-digest/negative-one-byte/success tuple as
+/// Pending. The historical promoted-orphan tuple `("", 0, false)` is Finished;
+/// every other empty-digest combination is malformed and fails closed.
+fn classify_tool_call(call: &ToolCallRecord) -> Result<ToolCallLifecycle, AuditError> {
+    if call.result_digest == PENDING_RESULT_DIGEST
+        && call.result_bytes == PENDING_RESULT_BYTES
+        && !call.is_error
+    {
+        return Ok(ToolCallLifecycle::Pending);
+    }
+    if call.result_digest == PENDING_RESULT_DIGEST && call.result_bytes == 0 && !call.is_error {
+        return Ok(ToolCallLifecycle::Finished);
+    }
+    if call.result_digest.trim().is_empty() || call.result_bytes < 0 {
+        return Err(AuditError::CorruptRow(format!(
+            "tool call seq {} has mixed pending/terminal columns",
+            call.seq
+        )));
+    }
+    Ok(ToolCallLifecycle::Finished)
+}
+
+/// Requires a canonically finished run and rejects pending/malformed tool-call
+/// bytes before SQL. Reuses the read-side lifecycle classifiers so promotion
+/// cannot author any shape that a later query would reject as corrupt.
+fn validate_completed_promotion(
+    run: &RunMeta,
+    tool_calls: &[ToolCallRecord],
+) -> Result<(), AuditError> {
+    match classify_run(run)? {
+        RunLifecycle::Finished => {}
+        RunLifecycle::Running => {
+            return Err(AuditError::PromoteContainsPendingState {
+                run_id: run.run_id.clone(),
+                seq: None,
+            });
+        }
+    }
+    for call in tool_calls {
+        if call.result_digest == PENDING_RESULT_DIGEST
+            && call.result_bytes == PENDING_RESULT_BYTES
+            && !call.is_error
+        {
+            return Err(AuditError::PromoteContainsPendingState {
+                run_id: run.run_id.clone(),
+                seq: Some(call.seq),
+            });
+        }
+        if call.result_bytes < 0 {
+            return Err(AuditError::InvalidToolCallCompletion {
+                run_id: run.run_id.clone(),
+                seq: call.seq,
+                reason: "result_bytes must be non-negative".to_owned(),
+            });
+        }
+        classify_tool_call(call)?;
+    }
+    Ok(())
+}
+
+/// Validates exact run terminal bytes before a state transition.
+fn validate_run_finish(run: &RunMeta, finish: &LiveRunFinish) -> Result<(), AuditError> {
+    let invalid = |reason: &str| AuditError::InvalidRunCompletion {
+        run_id: run.run_id.clone(),
+        reason: reason.to_owned(),
+    };
+    if finish.ended_ms < run.started_ms {
+        return Err(invalid("ended_ms precedes started_ms"));
+    }
+    if finish.outcome.trim().is_empty() {
+        return Err(invalid("outcome must be non-empty"));
+    }
+    if finish.outcome == RUNNING_OUTCOME {
+        return Err(invalid("outcome 'running' is reserved"));
+    }
+    if finish.transcript_xxh64.trim().is_empty() {
+        return Err(invalid("transcript_xxh64 must be non-empty"));
+    }
+    Ok(())
+}
+
+/// Validates exact call terminal metadata before acquiring the write lock.
+fn validate_tool_call_finish(
+    run_id: &str,
+    seq: i64,
+    finish: &LiveToolCallFinish,
+) -> Result<(), AuditError> {
+    let invalid = |reason: &str| AuditError::InvalidToolCallCompletion {
+        run_id: run_id.to_owned(),
+        seq,
+        reason: reason.to_owned(),
+    };
+    if finish.result_digest.trim().is_empty() {
+        return Err(invalid("result_digest must be non-empty"));
+    }
+    if finish.result_bytes < 0 {
+        return Err(invalid("result_bytes must be non-negative"));
+    }
+    Ok(())
+}
+
+/// Reads one run through an open transaction without releasing its write lock.
+async fn run_in_tx(tx: &libsql::Transaction, run_id: &str) -> Result<Option<RunMeta>, AuditError> {
+    let mut rows = tx
+        .query(&format!("{RUN_SELECT} WHERE run_id = ?1"), [run_id])
+        .await?;
+    match rows.next().await? {
+        Some(row) => Ok(Some(run_from_row(&row)?)),
+        None => Ok(None),
+    }
+}
+
+/// Reads one call through an open transaction for precise CAS failure mapping.
+async fn tool_call_in_tx(
+    tx: &libsql::Transaction,
+    run_id: &str,
+    seq: i64,
+) -> Result<Option<ToolCallRecord>, AuditError> {
+    let mut rows = tx
+        .query(
+            &format!("{CALL_SELECT} WHERE run_id = ?1 AND seq = ?2"),
+            params![run_id, seq],
+        )
+        .await?;
+    match rows.next().await? {
+        Some(row) => Ok(Some(tool_call_from_row(&row)?)),
+        None => Ok(None),
+    }
+}
+
+/// Counts canonical pending calls while validating every child row. A malformed
+/// mixed sentinel blocks run finalization as corruption, not as a false terminal.
+async fn pending_call_count_in_tx(
+    tx: &libsql::Transaction,
+    run_id: &str,
+) -> Result<u64, AuditError> {
+    let mut rows = tx
+        .query(
+            &format!("{CALL_SELECT} WHERE run_id = ?1 ORDER BY seq"),
+            [run_id],
+        )
+        .await?;
+    let mut pending = 0_u64;
+    while let Some(row) = rows.next().await? {
+        let record = tool_call_from_row(&row)?;
+        if classify_tool_call(&record)? == ToolCallLifecycle::Pending {
+            pending = pending
+                .checked_add(1)
+                .ok_or_else(|| AuditError::CorruptRow("pending-call count overflow".into()))?;
+        }
+    }
+    Ok(pending)
+}
 
 /// Validates every contribution's `pct` lies in the closed FRACTION range
 /// `[0.0, 1.0]` BEFORE any write (validate-all-before-any-write, like the
@@ -731,6 +1261,490 @@ mod tests {
             agent_id: agent.to_owned(),
             pct,
         }
+    }
+
+    fn live_run(id: &str) -> LiveRunStart {
+        LiveRunStart {
+            run_id: id.to_owned(),
+            workflow_id: Some("wf-live".to_owned()),
+            agent_id: "native-codex".to_owned(),
+            run_kind: "native_mcp".to_owned(),
+            step_key: None,
+            harness: "codex".to_owned(),
+            model: "gpt-live".to_owned(),
+            started_ms: 10_000,
+        }
+    }
+
+    fn live_run_finish() -> LiveRunFinish {
+        LiveRunFinish {
+            ended_ms: 20_000,
+            outcome: "ok".to_owned(),
+            usage_json: r#"{"input":7,"output":11}"#.to_owned(),
+            transcript_xxh64: "feedface".to_owned(),
+        }
+    }
+
+    fn live_call(name: &str) -> LiveToolCallStart {
+        LiveToolCallStart {
+            ts_ms: 12_000,
+            tool_name: name.to_owned(),
+            args_json: format!(r#"{{"tool":"{name}"}}"#),
+        }
+    }
+
+    fn live_call_finish(digest: &str) -> LiveToolCallFinish {
+        LiveToolCallFinish {
+            result_digest: digest.to_owned(),
+            result_bytes: 17,
+            is_error: false,
+        }
+    }
+
+    /// A live run and pre-dispatch request intent survive handle/process-shaped
+    /// reopen, remain typed Running/Pending after the writer drops, then finish
+    /// with exact result/run bytes and remain Finished on another reopen.
+    #[tokio::test]
+    async fn on_disk_live_lifecycle_is_crash_visible_and_exact_after_reopen() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
+        {
+            let db = AuditDb::open(&path).await.expect("first handle");
+            db.start_live_run(&live_run("live"))
+                .await
+                .expect("durable run intent");
+            let pending = db
+                .start_live_tool_call("live", &live_call("hylla_gdd_read"))
+                .await
+                .expect("durable call intent");
+            assert_eq!(pending.record.seq, 0);
+            assert_eq!(pending.lifecycle, ToolCallLifecycle::Pending);
+            assert_eq!(pending.record.result_bytes, PENDING_RESULT_BYTES);
+        }
+
+        let second = AuditDb::open(&path).await.expect("second handle");
+        let running = second
+            .run_lifecycle("live")
+            .await
+            .expect("query run")
+            .expect("run exists");
+        assert_eq!(running.lifecycle, RunLifecycle::Running);
+        assert_eq!(running.meta.ended_ms, None);
+        let calls = second
+            .tool_call_lifecycles("live", None)
+            .await
+            .expect("query pending");
+        assert_eq!(calls.items.len(), 1);
+        assert_eq!(calls.items[0].lifecycle, ToolCallLifecycle::Pending);
+        assert_eq!(
+            calls.items[0].record.args_json,
+            r#"{"tool":"hylla_gdd_read"}"#
+        );
+
+        let finished_call = second
+            .finish_live_tool_call("live", 0, &live_call_finish("result-xxh64"))
+            .await
+            .expect("finish call");
+        assert_eq!(finished_call.lifecycle, ToolCallLifecycle::Finished);
+        assert_eq!(finished_call.record.result_digest, "result-xxh64");
+        assert_eq!(finished_call.record.result_bytes, 17);
+        second
+            .finish_live_run("live", &live_run_finish())
+            .await
+            .expect("finish run");
+        drop(second);
+
+        let third = AuditDb::open(&path).await.expect("third handle");
+        let finished = third
+            .run_lifecycle("live")
+            .await
+            .expect("query run")
+            .expect("run exists");
+        assert_eq!(finished.lifecycle, RunLifecycle::Finished);
+        assert_eq!(finished.meta.ended_ms, Some(20_000));
+        assert_eq!(finished.meta.outcome, "ok");
+        assert_eq!(finished.meta.usage_json, r#"{"input":7,"output":11}"#);
+        assert_eq!(finished.meta.transcript_xxh64, "feedface");
+        let calls = third
+            .tool_call_lifecycles("live", None)
+            .await
+            .expect("query finished call");
+        assert_eq!(calls.items[0].lifecycle, ToolCallLifecycle::Finished);
+        assert_eq!(calls.items[0].record.result_digest, "result-xxh64");
+    }
+
+    /// Two independently opened file handles repeatedly race pending-call
+    /// allocation. `BEGIN IMMEDIATE` precedes `MAX(seq)+1`, so every call commits
+    /// once with a unique, gapless sequence.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_on_disk_handles_allocate_unique_gapless_live_sequences() {
+        use std::sync::Arc;
+        use tokio::sync::Barrier;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
+        let left = AuditDb::open(&path).await.expect("left handle");
+        let right = AuditDb::open(&path).await.expect("right handle");
+        left.start_live_run(&live_run("race-seq"))
+            .await
+            .expect("start run");
+
+        let mut tasks = Vec::new();
+        let barrier = Arc::new(Barrier::new(17));
+        for n in 0..16 {
+            let db = if n % 2 == 0 {
+                left.clone()
+            } else {
+                right.clone()
+            };
+            let barrier = Arc::clone(&barrier);
+            tasks.push(tokio::spawn(async move {
+                barrier.wait().await;
+                db.start_live_tool_call("race-seq", &live_call(&format!("tool-{n}")))
+                    .await
+            }));
+        }
+        barrier.wait().await;
+        let mut allocated = Vec::new();
+        for task in tasks {
+            allocated.push(
+                task.await
+                    .expect("join")
+                    .expect("serialized allocation")
+                    .record
+                    .seq,
+            );
+        }
+        allocated.sort_unstable();
+        assert_eq!(allocated, (0_i64..16).collect::<Vec<_>>());
+
+        let durable = right
+            .tool_call_lifecycles("race-seq", None)
+            .await
+            .expect("query");
+        assert_eq!(durable.items.len(), 16);
+        assert_eq!(
+            durable
+                .items
+                .iter()
+                .map(|call| call.record.seq)
+                .collect::<Vec<_>>(),
+            (0_i64..16).collect::<Vec<_>>()
+        );
+        assert!(
+            durable
+                .items
+                .iter()
+                .all(|call| call.lifecycle == ToolCallLifecycle::Pending)
+        );
+    }
+
+    /// Two independent handles finishing one pending row are a single-winner
+    /// compare-and-set: one exact result lands and the loser fails typed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_on_disk_handles_finish_one_call_exactly_once() {
+        use std::sync::Arc;
+        use tokio::sync::Barrier;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
+        let left = AuditDb::open(&path).await.expect("left handle");
+        let right = AuditDb::open(&path).await.expect("right handle");
+        left.start_live_run(&live_run("race-finish"))
+            .await
+            .expect("start run");
+        left.start_live_tool_call("race-finish", &live_call("hylla_gdd_edit"))
+            .await
+            .expect("start call");
+
+        let barrier = Arc::new(Barrier::new(3));
+        let lbarrier = Arc::clone(&barrier);
+        let ltask = tokio::spawn(async move {
+            lbarrier.wait().await;
+            left.finish_live_tool_call("race-finish", 0, &live_call_finish("left"))
+                .await
+        });
+        let rbarrier = Arc::clone(&barrier);
+        let rtask = tokio::spawn(async move {
+            rbarrier.wait().await;
+            right
+                .finish_live_tool_call("race-finish", 0, &live_call_finish("right"))
+                .await
+        });
+        barrier.wait().await;
+        let lresult = ltask.await.expect("left join");
+        let rresult = rtask.await.expect("right join");
+        assert_eq!(
+            usize::from(lresult.is_ok()) + usize::from(rresult.is_ok()),
+            1
+        );
+        let loser = if let Err(error) = lresult {
+            error
+        } else {
+            rresult.expect_err("right loses when left wins")
+        };
+        assert!(matches!(loser, AuditError::ToolCallNotPending { .. }));
+
+        let verify = AuditDb::open(&path).await.expect("verify handle");
+        let calls = verify
+            .tool_call_lifecycles("race-finish", None)
+            .await
+            .expect("query");
+        assert_eq!(calls.items.len(), 1);
+        assert_eq!(calls.items[0].lifecycle, ToolCallLifecycle::Finished);
+        assert!(["left", "right"].contains(&calls.items[0].record.result_digest.as_str()));
+    }
+
+    /// Run finish cannot cross a concurrent pre-dispatch insert: the file lock
+    /// yields exactly one legal serialization and never a Finished run with a
+    /// pending child.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_on_disk_handles_serialize_run_finish_against_call_start() {
+        use std::sync::Arc;
+        use tokio::sync::Barrier;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8 path");
+        let finisher = AuditDb::open(&path).await.expect("finish handle");
+        let starter = AuditDb::open(&path).await.expect("start handle");
+        finisher
+            .start_live_run(&live_run("race-run"))
+            .await
+            .expect("start run");
+
+        let barrier = Arc::new(Barrier::new(3));
+        let finish_barrier = Arc::clone(&barrier);
+        let finish_task = tokio::spawn(async move {
+            finish_barrier.wait().await;
+            finisher
+                .finish_live_run("race-run", &live_run_finish())
+                .await
+        });
+        let start_barrier = Arc::clone(&barrier);
+        let start_task = tokio::spawn(async move {
+            start_barrier.wait().await;
+            starter
+                .start_live_tool_call("race-run", &live_call("hylla_gdd_commit"))
+                .await
+        });
+        barrier.wait().await;
+        let finish_result = finish_task.await.expect("finish join");
+        let start_result = start_task.await.expect("start join");
+
+        match (finish_result, start_result) {
+            (Ok(_), Err(AuditError::RunNotRunning { .. })) => {}
+            (Err(AuditError::PendingToolCalls { count: 1, .. }), Ok(_)) => {}
+            (finish, start) => panic!("illegal serialization: finish={finish:?} start={start:?}"),
+        }
+
+        let verify = AuditDb::open(&path).await.expect("verify handle");
+        let run = verify
+            .run_lifecycle("race-run")
+            .await
+            .expect("query run")
+            .expect("run");
+        let calls = verify
+            .tool_call_lifecycles("race-run", None)
+            .await
+            .expect("query calls");
+        assert!(
+            (run.lifecycle == RunLifecycle::Finished && calls.items.is_empty())
+                || (run.lifecycle == RunLifecycle::Running
+                    && calls.items.len() == 1
+                    && calls.items[0].lifecycle == ToolCallLifecycle::Pending)
+        );
+    }
+
+    /// Completed-transcript promotion cannot absorb or author reserved live
+    /// sentinels; both failures occur before modifying durable rows.
+    #[tokio::test]
+    async fn promotion_rejects_running_and_pending_sentinels() {
+        let db = AuditDb::open_in_memory().await.expect("open");
+        db.start_live_run(&live_run("live"))
+            .await
+            .expect("start live");
+        let err = db
+            .promote_if_absent(&run("live", None, "a", 1), &[call(0)], &[])
+            .await
+            .expect_err("live row must not be absorbed");
+        assert!(matches!(
+            err,
+            AuditError::PromoteContainsPendingState { seq: None, .. }
+        ));
+        assert_eq!(
+            db.run_lifecycle("live")
+                .await
+                .expect("query")
+                .expect("run")
+                .lifecycle,
+            RunLifecycle::Running
+        );
+
+        let mut pending = call(0);
+        pending.result_digest.clear();
+        pending.result_bytes = PENDING_RESULT_BYTES;
+        pending.is_error = false;
+        let err = db
+            .promote(&run("promote", None, "a", 1), &[pending], &[])
+            .await
+            .expect_err("pending call cannot be promoted");
+        assert!(matches!(
+            err,
+            AuditError::PromoteContainsPendingState { seq: Some(0), .. }
+        ));
+        assert!(db.run("promote").await.expect("query").is_none());
+
+        // A harness transcript may end after tool intent but before a result
+        // event. Its historical terminal encoding is NOT the live pending
+        // sentinel and must remain promotable/queryable as Finished.
+        let mut orphan = call(0);
+        orphan.result_digest.clear();
+        orphan.result_bytes = 0;
+        orphan.is_error = false;
+        db.promote(&run("orphan", None, "a", 1), &[orphan.clone()], &[])
+            .await
+            .expect("orphan partial transcript remains promotable");
+        let stored = db
+            .tool_call_lifecycles("orphan", None)
+            .await
+            .expect("query orphan");
+        assert_eq!(stored.items.len(), 1);
+        assert_eq!(stored.items[0].lifecycle, ToolCallLifecycle::Finished);
+        assert_eq!(stored.items[0].record, orphan);
+
+        let mut malformed = call(0);
+        malformed.result_digest.clear();
+        malformed.result_bytes = 0;
+        malformed.is_error = true;
+        let err = db
+            .promote(&run("malformed", None, "a", 1), &[malformed], &[])
+            .await
+            .expect_err("non-orphan empty-digest tuple fails closed");
+        assert!(matches!(err, AuditError::CorruptRow(_)));
+        assert!(db.run("malformed").await.expect("query").is_none());
+    }
+
+    /// Both promotion entrypoints reuse the read-side lifecycle classifier
+    /// before SQL: malformed terminal rows never land, while legacy finished
+    /// rows whose end timestamp was unavailable remain accepted.
+    #[tokio::test]
+    async fn promotion_rejects_malformed_runs_without_writes_and_keeps_legacy_finished_rows() {
+        let db = AuditDb::open_in_memory().await.expect("open");
+
+        for (id, mutate) in [
+            ("empty-outcome", |run: &mut RunMeta| {
+                run.outcome.clear();
+            }),
+            ("blank-transcript", |run: &mut RunMeta| {
+                run.transcript_xxh64 = " \t\n".to_owned();
+            }),
+        ] as [(&str, fn(&mut RunMeta)); 2]
+        {
+            let mut malformed = run(id, None, "a", 1);
+            mutate(&mut malformed);
+
+            let strict = db
+                .promote(&malformed, &[call(0)], &[])
+                .await
+                .expect_err("strict promotion rejects malformed run");
+            assert!(matches!(strict, AuditError::CorruptRow(_)));
+            assert!(db.run(id).await.expect("query strict").is_none());
+
+            let idempotent = db
+                .promote_if_absent(&malformed, &[call(0)], &[])
+                .await
+                .expect_err("idempotent promotion rejects malformed run");
+            assert!(matches!(idempotent, AuditError::CorruptRow(_)));
+            assert!(db.run(id).await.expect("query idempotent").is_none());
+        }
+
+        let mut legacy = run("legacy-no-ended-ms", None, "a", 1);
+        legacy.ended_ms = None;
+        db.promote(&legacy, &[call(0)], &[])
+            .await
+            .expect("legacy finished row without ended_ms remains promotable");
+        db.promote_if_absent(&legacy, &[call(0)], &[])
+            .await
+            .expect("legacy finished row remains idempotently promotable");
+        let stored = db
+            .run_lifecycle("legacy-no-ended-ms")
+            .await
+            .expect("query legacy")
+            .expect("legacy row exists");
+        assert_eq!(stored.lifecycle, RunLifecycle::Finished);
+        assert_eq!(stored.meta, legacy);
+    }
+
+    /// Every illegal lifecycle edge is a branchable domain error and leaves the
+    /// previously durable state unchanged.
+    #[tokio::test]
+    async fn illegal_live_transitions_are_typed_and_non_mutating() {
+        let db = AuditDb::open_in_memory().await.expect("open");
+        db.start_live_run(&live_run("typed"))
+            .await
+            .expect("start run");
+
+        let err = db
+            .finish_live_tool_call("typed", 99, &live_call_finish("missing"))
+            .await
+            .expect_err("missing call");
+        assert!(matches!(err, AuditError::ToolCallNotFound { seq: 99, .. }));
+
+        db.start_live_tool_call("typed", &live_call("hylla_gdd_read"))
+            .await
+            .expect("start call");
+        let err = db
+            .finish_live_run("typed", &live_run_finish())
+            .await
+            .expect_err("pending call blocks run finish");
+        assert!(matches!(err, AuditError::PendingToolCalls { count: 1, .. }));
+        assert_eq!(
+            db.run_lifecycle("typed")
+                .await
+                .expect("query")
+                .expect("run")
+                .lifecycle,
+            RunLifecycle::Running
+        );
+
+        let mut invalid = live_call_finish("ignored");
+        invalid.result_digest.clear();
+        let err = db
+            .finish_live_tool_call("typed", 0, &invalid)
+            .await
+            .expect_err("empty digest");
+        assert!(matches!(err, AuditError::InvalidToolCallCompletion { .. }));
+        db.finish_live_tool_call("typed", 0, &live_call_finish("done"))
+            .await
+            .expect("finish call");
+        let err = db
+            .finish_live_tool_call("typed", 0, &live_call_finish("again"))
+            .await
+            .expect_err("double finish");
+        assert!(matches!(err, AuditError::ToolCallNotPending { .. }));
+
+        db.finish_live_run("typed", &live_run_finish())
+            .await
+            .expect("finish run");
+        let err = db
+            .start_live_tool_call("typed", &live_call("too-late"))
+            .await
+            .expect_err("finished parent");
+        assert!(matches!(err, AuditError::RunNotRunning { .. }));
+        let err = db
+            .finish_live_run("typed", &live_run_finish())
+            .await
+            .expect_err("double run finish");
+        assert!(matches!(err, AuditError::RunNotRunning { .. }));
+        let err = db
+            .start_live_run(&live_run("typed"))
+            .await
+            .expect_err("duplicate start");
+        assert!(matches!(err, AuditError::RunAlreadyExists { .. }));
     }
 
     /// A fresh open migrates to the current version and creates exactly the four

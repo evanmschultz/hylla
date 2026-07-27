@@ -65,11 +65,110 @@ pub struct ToolCallRecord {
     /// Opaque call-arguments JSON, stored verbatim.
     pub args_json: String,
     /// Digest of the result payload (hash/summary), not the payload itself.
+    /// Empty is valid for a promoted orphan whose transcript ended before a
+    /// result event; Pending is distinguished by `result_bytes = -1`.
     pub result_digest: String,
-    /// Byte length of the full result payload (for size accounting).
+    /// Byte length of the full result payload. `-1` is reserved exclusively for
+    /// live Pending intent; terminal/promoted rows are non-negative.
     pub result_bytes: i64,
     /// `true` iff the tool call errored.
     pub is_error: bool,
+}
+
+/// Immutable identity supplied before a live MCP session begins. Terminal
+/// fields are deliberately absent: [`crate::AuditDb::start_live_run`] writes the
+/// canonical running sentinel and only [`LiveRunFinish`] may replace it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveRunStart {
+    /// Caller-minted UUIDv7 primary key. Non-empty.
+    pub run_id: String,
+    /// Owning workflow id, or `None` for a standalone native session.
+    pub workflow_id: Option<String>,
+    /// Stable identity of the MCP client/session being audited.
+    pub agent_id: String,
+    /// Coarse run classifier.
+    pub run_kind: String,
+    /// Workflow step key, or `None` outside a workflow.
+    pub step_key: Option<String>,
+    /// Harness/client family.
+    pub harness: String,
+    /// Model id, when known to the server-side lifecycle owner.
+    pub model: String,
+    /// Caller-supplied start timestamp, epoch millis.
+    pub started_ms: i64,
+}
+
+/// Exact terminal values replacing a live run's running sentinel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveRunFinish {
+    /// Caller-supplied end timestamp, epoch millis; must not precede start.
+    pub ended_ms: i64,
+    /// Non-empty terminal outcome; the reserved `running` label is forbidden.
+    pub outcome: String,
+    /// Opaque final usage JSON, stored verbatim.
+    pub usage_json: String,
+    /// Non-empty xxHash64 transcript digest.
+    pub transcript_xxh64: String,
+}
+
+/// Exact request bytes supplied before dispatching one live MCP tool call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveToolCallStart {
+    /// Caller-supplied call timestamp, epoch millis.
+    pub ts_ms: i64,
+    /// Tool wire name.
+    pub tool_name: String,
+    /// Opaque argument JSON, stored verbatim before dispatch.
+    pub args_json: String,
+}
+
+/// Exact result metadata replacing one pending call's sentinel after dispatch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveToolCallFinish {
+    /// Non-empty digest of the exact result payload.
+    pub result_digest: String,
+    /// Non-negative byte length of the exact result payload.
+    pub result_bytes: i64,
+    /// `true` iff the router result is an error.
+    pub is_error: bool,
+}
+
+/// Typed interpretation of one durable `runs` row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunLifecycle {
+    /// Canonical live sentinel: dispatch may still append/finish calls.
+    Running,
+    /// Terminal row: no new calls or second finalization are legal.
+    Finished,
+}
+
+/// A run row plus its validated lifecycle interpretation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LifecycleRun {
+    /// Exact durable row.
+    pub meta: RunMeta,
+    /// State derived from the row's canonical sentinel/terminal shape.
+    pub lifecycle: RunLifecycle,
+}
+
+/// Typed interpretation of one durable `tool_calls` row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolCallLifecycle {
+    /// Exact sentinel `result_digest=""`, `result_bytes=-1`, `is_error=false`:
+    /// request intent is durable but no router result was recorded.
+    Pending,
+    /// Terminal result metadata is durable; the historical orphan tuple
+    /// `("", 0, false)` is a valid no-result terminal record.
+    Finished,
+}
+
+/// A tool-call row plus its validated lifecycle interpretation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LifecycleToolCall {
+    /// Exact durable row.
+    pub record: ToolCallRecord,
+    /// State derived from the row's canonical sentinel/terminal shape.
+    pub lifecycle: ToolCallLifecycle,
 }
 
 /// One per-agent contribution slice — one row of the `contributions` table.

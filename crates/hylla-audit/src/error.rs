@@ -28,6 +28,90 @@ pub enum AuditError {
     #[error("run_id must be non-empty (caller supplies the UUIDv7 primary key)")]
     EmptyRunId,
 
+    /// A live run start reused an identity already present in `runs`.
+    #[error("live audit run {run_id} already exists")]
+    RunAlreadyExists {
+        /// The colliding run identity.
+        run_id: String,
+    },
+
+    /// A lifecycle transition targeted a run absent from `runs`.
+    #[error("live audit run {run_id} does not exist")]
+    RunNotFound {
+        /// The missing run identity.
+        run_id: String,
+    },
+
+    /// A call start or run finish targeted a row that is not canonically running.
+    #[error("live audit run {run_id} is not running")]
+    RunNotRunning {
+        /// The terminal or malformed run identity.
+        run_id: String,
+    },
+
+    /// Run finalization was attempted while request intents still lacked results.
+    #[error("live audit run {run_id} has {count} pending tool call(s)")]
+    PendingToolCalls {
+        /// The run that cannot yet finish.
+        run_id: String,
+        /// Exact number of canonical pending rows.
+        count: u64,
+    },
+
+    /// A call finalization targeted an absent `(run_id, seq)` row.
+    #[error("live audit tool call ({run_id}, {seq}) does not exist")]
+    ToolCallNotFound {
+        /// Owning run identity.
+        run_id: String,
+        /// Per-run call sequence.
+        seq: i64,
+    },
+
+    /// A call finalization targeted a row no longer canonically pending.
+    #[error("live audit tool call ({run_id}, {seq}) is not pending")]
+    ToolCallNotPending {
+        /// Owning run identity.
+        run_id: String,
+        /// Per-run call sequence.
+        seq: i64,
+    },
+
+    /// `MAX(seq) + 1` cannot be represented by the schema's signed integer.
+    #[error("live audit tool-call sequence exhausted for run {run_id}")]
+    SequenceExhausted {
+        /// Run whose sequence reached `i64::MAX`.
+        run_id: String,
+    },
+
+    /// Caller-supplied run terminal values violate the live lifecycle contract.
+    #[error("invalid live audit completion for run {run_id}: {reason}")]
+    InvalidRunCompletion {
+        /// Run being finalized.
+        run_id: String,
+        /// Stable, actionable contract violation.
+        reason: String,
+    },
+
+    /// Caller-supplied call result metadata violates the lifecycle contract.
+    #[error("invalid live audit completion for tool call ({run_id}, {seq}): {reason}")]
+    InvalidToolCallCompletion {
+        /// Owning run identity.
+        run_id: String,
+        /// Per-run call sequence.
+        seq: i64,
+        /// Stable, actionable contract violation.
+        reason: String,
+    },
+
+    /// Completed-transcript promotion attempted to use a reserved live sentinel.
+    #[error("promotion for run {run_id} contains pending lifecycle state at seq {seq:?}")]
+    PromoteContainsPendingState {
+        /// Promoted run identity.
+        run_id: String,
+        /// `None` for the run sentinel; `Some(seq)` for a pending call sentinel.
+        seq: Option<i64>,
+    },
+
     /// A row read back from storage could not be reconstructed into a valid
     /// domain value (unknown column shape, out-of-range integer). This crate is
     /// the sole writer of every column, so this signals real corruption —
