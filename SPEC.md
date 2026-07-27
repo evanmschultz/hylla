@@ -35,26 +35,34 @@
 > `8641299dd1c4f593a7e06ea065b19ddb2b094a0f` is pushed and exact-SHA CI-green in run
 > 30171933212 (lint 3m34s, nextest 10m00s). Its audited publication is pushed through
 > `d84660b8d8d9f62a0a64f7a5812d0209a4a2f432`; exact-SHA run 30172616201 is GREEN
-> (lint 2m44s, nextest 10m09s). That remains the last pushed publication. A later
-> 38-commit local candidate exists through
-> `a42a5a83f5a428fabce1b8df6d999fd20226c925`, but it is not yet quiet-gate-green,
-> pushed, or exact-SHA CI-verified. FEQ1 is not implemented in that committed candidate:
-> an executed clean detached checkout with the same Biome binary reports `lint ./src` =
-> 409 files with eight warnings, all in committed `ThemesSection.tsx`, while `format .` =
-> 410 files clean. The shared dirty tree's 410/411 zero-diagnostic result depends on
-> uncommitted `ExplorerAuthority.test.tsx` for the extra file and uncommitted
-> `ThemesSection.tsx` for all warning repairs. FEQ1 therefore remains pending the two-file
-> Theme consumer closeout, review, commit, gate, and publication. The candidate does contain bounded
-> Tauri filesystem/editor mutation authority, replay-safe Explorer watch leases plus
-> production `useFileTree` integration, durable custom-theme backend authority plus its
-> strict client, and canonical project-owned app branding. Five product working-tree consumer
-> paths remain outside that candidate: `ExplorerAuthority.test.tsx`, `FileExplorer.tsx`,
-> `useExplorerDnd.ts`, `ThemeProvider.tsx`, and `ThemesSection.tsx`. Consequently the
-> direct FileExplorer/DnD consumer slice and final ThemeProvider conflict/authorization plus
-> Settings select/delete/restore consumer closeout are not done;
-> neither frontend completion nor MVP completion is claimed. Graphify immediately before
-> the documentation reconciliation was 14,750 nodes / 39,802 edges / 631 communities;
-> documentation commits require a new refresh.
+> (lint 2m44s, nextest 10m09s). That remains the last pushed publication. A later clean,
+> 43-commit local code candidate exists through
+> `e3e72635783c9cb717fe17cb597f220b3fe815d6`. Its exact code-SHA quiet gate is GREEN,
+> but it is not pushed or exact-SHA hosted-CI-verified; this documentation reconciliation
+> creates a later SHA whose complete quiet gate is still required before push. FEQ1 is now
+> committed and locally gated: `lint ./src` = 412 files / zero diagnostics and
+> `format .` = 413 files / zero drift, without blanket suppressions. The candidate contains
+> bounded Tauri filesystem/editor mutation authority, replay-safe Explorer watch leases and
+> direct FileExplorer/DnD consumer authority, durable custom-theme backend/client authority
+> plus exact deletion provenance and monotonic ThemeProvider/Settings consumers, accessible
+> slider values, and canonical developer-authorized, bare-repository-sourced app branding;
+> artwork ownership, copyright, trademark, and license remain unknown and unasserted. No product/code WIP remains
+> outside `e3e72635`. Ordinary app filesystem mutation locks remain process-local, and the
+> Windows-specific custom-theme no-follow/directory-flush durability branches remain
+> static-only locally; no Windows runtime proof is claimed. The code-SHA gate passed
+> env-guard, fmt, all-target/all-feature
+> workspace clippy, fresh-target standalone all-feature nextest discovery, and six serial
+> partitions totaling 2,374 tests; coverage measured 94.81% regions / 95.47% lines and full
+> CLI measured 36.94/38 MiB. Frontend passed 64 files / 652 tests + 3 intentional skips,
+> typecheck, lint, format, and production build. Startup-size goals passed; total client JS
+> measured 1.70 MB gzip, 144.38 kB above the current 1.56 MB goal, with Sigma dependencies
+> and Sigma-specific source still present pending FE3d. DL-111 makes that honest
+> optimization telemetry rather than a
+> capability/correctness/security/UX/parallelism veto. This closes the bounded local
+> authority/FEQ1 checkpoint only; FE3c-C→FE3d and the other pending lanes remain, so neither
+> frontend completion nor MVP completion is claimed. Graphify immediately before the
+> documentation reconciliation is pinned to `e3e72635` at 14,792 nodes / 39,913 edges /
+> 622 communities; documentation commits require a new refresh.
 > Pending original product lanes are
 > `E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
 > `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `E8`, with E4C-1

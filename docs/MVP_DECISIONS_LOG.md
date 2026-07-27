@@ -3033,8 +3033,9 @@ The remaining candidate claims are deliberately bounded:
   the Tauri contract while retaining exact deletion records for lossless CAS restore.
   Windows-specific no-follow identity and directory-namespace flush branches were
   byte-reviewed/static only; no local Windows target/runtime probe supports a stronger claim.
-- `542e2b2` stores exact project-owned bare-repository SVG sources in `app/assets/brand`,
-  records provenance, and derives the web/Tauri icon family.
+- `542e2b2` stores exact developer-authorized, bare-repository-sourced SVGs in
+  `app/assets/brand`, records provenance, and derives the web/Tauri icon family. Artwork
+  ownership, copyright, trademark, and license remain unknown and unasserted.
 
 Five product working-tree paths remain deliberately outside the candidate:
 `app/src/modules/explorer/ExplorerAuthority.test.tsx`,
@@ -3055,3 +3056,65 @@ pending product sequence remains
 `E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
 `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `E8`. G12 remains the mandatory stop and major
 handoff after every prerequisite is green; nothing in this candidate advances past it.
+
+## DL-122 · Local frontend-authority checkpoint code gate green; publication pending (orch, 2026-07-26)
+
+DL-121 remains accurate history for its earlier `a42a5a83` candidate. The worktree
+subsequently advanced to clean code-candidate SHA
+`e3e72635783c9cb717fe17cb597f220b3fe815d6`, 43 local commits beyond the last pushed
+authority. The last pushed/hosted-CI-green authority is still
+`d84660b8d8d9f62a0a64f7a5812d0209a4a2f432`, exact GitHub Actions run 30172616201.
+No push or hosted-CI result is claimed for the local candidate.
+
+The formerly open frontend checkpoint work is now committed:
+
+- `17940028` closes direct FileExplorer/DnD authority over the landed watch-lease/session
+  stack, including immutable workspace identity, same-root local↔WSL stale-drag rejection,
+  composite-tree focus, and active-file resynchronization.
+- `6abe6375` adds an exact accessible slider-thumb name/value-text contract and applies it
+  to zoom, theme opacity, and blur controls.
+- `47757227` proves exact receipt-backed custom-theme deletion/restore provenance,
+  append-only survivor/raw-record/selection fidelity, and replay behavior.
+- `e3e72635` closes monotonic ThemeProvider and Settings consumers over the durable theme
+  authority: stale responses cannot roll authority back; refresh is non-mutating; queued
+  select/import/delete/repair paths adopt returned authority; cross-window pending-mutation
+  handoff is locked by tests.
+- `542e2b2` remains the exact developer-authorized, bare-repository-sourced logo authority:
+  byte-copied SVG sources are stored under `app/assets/brand`, provenance is recorded, and
+  active web/Tauri icons are derived from the app-icon source. Artwork ownership, copyright,
+  trademark, and license remain unknown and unasserted.
+
+FEQ1 is therefore locally complete at the code candidate. Clean app evidence is
+`lint ./src` = **412 files / zero diagnostics** and `format .` = **413 files / zero drift**,
+without blanket suppressions. No product/code WIP remains outside `e3e72635`.
+The bounded platform caveats remain: ordinary app filesystem mutation locks are
+process-local, and Windows-specific custom-theme no-follow/directory-flush durability
+branches have only static/local cross-platform review, not a Windows runtime probe.
+
+The exact clean code-SHA quiet gate is GREEN under rustup-first PATH: env-guard; fmt;
+all-target/all-feature workspace clippy with `-D warnings`; rustup cargo/rustc 1.97.0 plus
+nextest 0.9.140; fresh-target standalone all-feature nextest discovery/`--no-run` exit 0;
+and six serial foreground partitions **425 + 408 + 396 + 389 + 381 + 375 = 2,374 tests**.
+Coverage measured **94.81% regions / 95.47% lines**. Full CLI measured
+**36.94 MiB / 38 MiB goal**; slim sidecar remains the honest Q4-pending SKIP. Frontend
+passed **64 files / 652 tests + 3 intentional skips**, typecheck, 412-file lint,
+413-file format, and production build.
+
+Frontend size telemetry passed startup goals: main **346.19/540 kB gzip**, graph
+**199.26/620 kB**, kanban **199.20/250 kB**. Total client JS measured **1.70 MB gzip,
+144.38 kB above the current 1.56 MB goal**, with Sigma dependencies and Sigma-specific source
+still present pending FE3d.
+HYLLA.md §3 / DL-111 governs: numeric speed/size values are measured goals and regression
+telemetry, not immutable capability/correctness/security/UX/parallelism vetoes. This miss is
+recorded honestly; FE3d still owns Sigma removal and explicit remeasurement.
+
+Graphify is pinned to exact code SHA `e3e72635783c9cb717fe17cb597f220b3fe815d6`
+with 14,792 nodes / 39,913 edges / 622 communities before this docs
+reconciliation. The docs commit requires a Graphify refresh and, because it creates a later
+SHA, the complete quiet §0-GATE must run again before push.
+
+The still-pending product sequence is unchanged:
+`E4C-1B` ∥ `E7b-2B→E7c` ∥ `FE3c-C→FE3d` ∥ `EM2B` ∥ `Q4` ∥
+`PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `E8`. Neither frontend completion nor MVP completion is
+claimed. After all prerequisites are green, **WF-4 G12 dogfood remains the mandatory stop +
+major handoff**; nothing here authorizes progress past it.
