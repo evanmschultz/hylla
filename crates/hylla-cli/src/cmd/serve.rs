@@ -14,7 +14,10 @@ use std::sync::Arc;
 use anyhow::Context;
 use camino::Utf8Path;
 use clap::Args;
-use hylla_mcp::{AuthorityBinding, HyllaServer, ScopeBinding, TrustGate, VersionPin, VersionRange};
+use hylla_mcp::{
+    AuthorityBinding, HyllaServer, McpError, ScopeBinding, ShadowSessionIdentity, TrustGate,
+    VersionPin, VersionRange,
+};
 
 use crate::cmd::common;
 
@@ -23,7 +26,9 @@ use crate::cmd::common;
 /// `--version-pin` to serve a BOUND surface, or none to serve UNRESTRICTED — a
 /// partial subset fails LOUD before storage/server startup (see [`run`]). This
 /// is what W9-spawned upstreams pass; manual unrestricted serving stays the
-/// default when the tuple is omitted.
+/// default when the tuple is omitted. `--session-id`/`--shadow-id` optionally
+/// pin the bound surface to one exact GDD identity; either requires the full
+/// authority tuple.
 #[derive(Debug, Args)]
 pub struct ServeArgs {
     /// Pinned artifact id (e.g. `github.com/me/foo`). Part of the required
@@ -42,6 +47,39 @@ pub struct ServeArgs {
     /// side omissible). Only meaningful alongside the full required tuple.
     #[arg(long)]
     pub version_range: Option<VersionRange>,
+    /// Fixed GDD edit-session id. Requires the full authority tuple. Blank or
+    /// whitespace-only values are absent and cannot satisfy the write-identity
+    /// gate.
+    #[arg(long)]
+    pub session_id: Option<String>,
+    /// Fixed shadow-workspace id. Requires the full authority tuple. May be
+    /// supplied with `--session-id`; the pair is one full-equality identity.
+    #[arg(long)]
+    pub shadow_id: Option<String>,
+}
+
+/// Converts the two loose CLI identity axes into the exact domain identity.
+///
+/// A supplied blank axis is semantically absent, matching
+/// [`ShadowSessionIdentity::is_hollow`]. The fact that an identity flag was
+/// supplied is preserved by returning `Some` even when BOTH values normalize
+/// to `None`: `AuthorityBinding::from_optional_parts` can then enforce that the
+/// full artifact tuple accompanies it, and [`build_server`] rejects the hollow
+/// result before touching storage.
+fn requested_identity(args: &ServeArgs) -> Option<ShadowSessionIdentity> {
+    if args.session_id.is_none() && args.shadow_id.is_none() {
+        return None;
+    }
+    let non_blank = |value: &Option<String>| {
+        value
+            .as_ref()
+            .filter(|value| !value.trim().is_empty())
+            .cloned()
+    };
+    Some(ShadowSessionIdentity {
+        session_id: non_blank(&args.session_id),
+        shadow_id: non_blank(&args.shadow_id),
+    })
 }
 
 /// Serves the Hylla MCP surface over stdio until the client disconnects
@@ -79,9 +117,16 @@ async fn build_server(
         args.branch.clone(),
         args.version_pin.clone(),
         args.version_range.clone(),
-        None,
+        requested_identity(args),
     )
     .context("bind the per-spawn authority tuple")?;
+    if authority
+        .as_ref()
+        .and_then(|binding| binding.identity.as_ref())
+        .is_some_and(ShadowSessionIdentity::is_hollow)
+    {
+        return Err(McpError::WriteIdentityRequired.into());
+    }
     let scope = ScopeBinding::unrestricted().with_authority(authority);
 
     let storage = common::open_storage(config_path).await?;
@@ -142,9 +187,15 @@ async fn build_server(
 
 #[cfg(test)]
 mod tests {
-    use hylla_mcp::McpError;
+    use clap::Parser;
 
     use super::*;
+
+    #[derive(Debug, Parser)]
+    struct ServeParser {
+        #[command(flatten)]
+        args: ServeArgs,
+    }
 
     /// AC5: a PARTIAL authority tuple (`--artifact-id` without `--branch`/
     /// `--version-pin`) fails LOUD from [`run`] with the typed
@@ -158,6 +209,8 @@ mod tests {
             branch: None,
             version_pin: None,
             version_range: None,
+            session_id: None,
+            shadow_id: None,
         };
         let err = run(None, &args).await.expect_err("partial tuple rejected");
         let mcp = err
@@ -172,6 +225,28 @@ mod tests {
     fn version_pin_arg_rejects_unknown_scheme() {
         let err = "bogus".parse::<VersionPin>().unwrap_err();
         assert!(err.to_string().contains("invalid version_pin"));
+    }
+
+    /// The public CLI spellings preserve both nonblank identity axes exactly.
+    /// They are NOT mutually exclusive: settings binds their full pair and
+    /// rejects a later divergent pair.
+    #[test]
+    fn parses_the_full_shadow_session_identity_pair() {
+        let parsed = ServeParser::parse_from([
+            "serve",
+            "--artifact-id",
+            "github.com/me/foo",
+            "--branch",
+            "main",
+            "--version-pin",
+            "@LATEST",
+            "--session-id",
+            "session exact",
+            "--shadow-id",
+            "shadow exact",
+        ]);
+        assert_eq!(parsed.args.session_id.as_deref(), Some("session exact"));
+        assert_eq!(parsed.args.shadow_id.as_deref(), Some("shadow exact"));
     }
 
     /// Writes a serve config under a fresh tmp `data_dir` (so `settings.db` and
@@ -196,7 +271,108 @@ mod tests {
             branch: None,
             version_pin: None,
             version_range: None,
+            session_id: None,
+            shadow_id: None,
         }
+    }
+
+    fn bound_args(session_id: Option<&str>, shadow_id: Option<&str>) -> ServeArgs {
+        ServeArgs {
+            artifact_id: Some("github.com/me/foo".into()),
+            branch: Some("main".into()),
+            version_pin: Some(VersionPin::Latest),
+            version_range: None,
+            session_id: session_id.map(str::to_owned),
+            shadow_id: shadow_id.map(str::to_owned),
+        }
+    }
+
+    /// WFAUTH-1: real serve construction carries the exact full identity pair
+    /// into the lifetime-bound server scope. The real in-memory libsql corpus,
+    /// on-disk settings.db, and startup recovery all run.
+    #[tokio::test]
+    async fn full_authority_binds_the_exact_shadow_session_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = write_serve_config(dir.path(), "");
+        let server = build_server(
+            Some(&config),
+            &bound_args(Some("session exact"), Some("shadow exact")),
+        )
+        .await
+        .expect("full authority and identity build");
+
+        let identity = server
+            .scope()
+            .authority
+            .as_ref()
+            .and_then(|binding| binding.identity.as_ref())
+            .expect("serve scope carries identity");
+        assert_eq!(identity.session_id.as_deref(), Some("session exact"));
+        assert_eq!(identity.shadow_id.as_deref(), Some("shadow exact"));
+        assert!(dir.path().join("state").join("settings.db").is_file());
+    }
+
+    /// Identity is an authority extra: it never creates a free-floating bound
+    /// writer. An impossible config path proves the typed tuple rejection wins
+    /// before config resolution or storage startup.
+    #[tokio::test]
+    async fn identity_without_authority_fails_before_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing_config =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("missing.toml")).unwrap();
+        let args = ServeArgs {
+            session_id: Some("session-1".into()),
+            ..unrestricted_args()
+        };
+
+        let err = build_server(Some(&missing_config), &args)
+            .await
+            .expect_err("identity without authority rejected");
+        assert!(matches!(
+            err.downcast_ref::<McpError>(),
+            Some(McpError::AuthorityMissing { .. })
+        ));
+        assert!(!dir.path().join("state").exists());
+    }
+
+    /// A syntactically supplied but hollow identity pins no band. Even with a
+    /// complete authority tuple it fails typed and before the impossible config
+    /// path can be read.
+    #[tokio::test]
+    async fn blank_identity_fails_before_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing_config =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("missing.toml")).unwrap();
+        let args = bound_args(Some("   "), Some(""));
+
+        let err = build_server(Some(&missing_config), &args)
+            .await
+            .expect_err("hollow identity rejected");
+        assert!(matches!(
+            err.downcast_ref::<McpError>(),
+            Some(McpError::WriteIdentityRequired)
+        ));
+        assert!(!dir.path().join("state").exists());
+    }
+
+    /// A blank axis is absent rather than a distinct equality value; the other
+    /// nonblank axis remains the exact identity.
+    #[tokio::test]
+    async fn blank_axis_normalizes_to_absent_beside_a_nonblank_axis() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = write_serve_config(dir.path(), "");
+        let server = build_server(Some(&config), &bound_args(Some(" \t"), Some("shadow-1")))
+            .await
+            .expect("one nonblank axis is a valid identity");
+
+        let identity = server
+            .scope()
+            .authority
+            .as_ref()
+            .and_then(|binding| binding.identity.as_ref())
+            .expect("serve scope carries identity");
+        assert_eq!(identity.session_id, None);
+        assert_eq!(identity.shadow_id.as_deref(), Some("shadow-1"));
     }
 
     /// End-to-end serve construction: a full config (real tmp `data_dir` +
