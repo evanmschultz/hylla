@@ -3541,3 +3541,29 @@ The final proof used both loaded MCP tools; the broader proof loaded four and us
 recording 50% unused surface. Raw multi-megabyte streams remain ignored durable artifacts,
 not orchestrator-context payloads. This does not widen `hylla_researcher` or accelerate the
 separately gated `hylla_orchestrator` authority ruled in DL-130.
+
+## DL-132 · E4C-1B0 is published and exact-SHA CI-green (orch, 2026-07-27)
+
+E4C-1B0 is committed as full SHA
+`5c0bef94527d0c91a5325de3d47f247e33106891`, pushed to `origin/main`, and independently
+GREEN in exact-SHA GitHub Actions run 30312882669 (lint 1m37s; nextest 9m41s). This
+publication closes only the CLI dimension-first bootstrap/reopen unit described by DL-131;
+`E4C-1B0F`, `E4C-1B1E`, `E4C-1B1R`, `E4C-1B2`, `Em5C`, and `Em5K` remain pending.
+
+The quiet local gate on that exact product commit passed rustup-first env-guard and fmt;
+fresh-target all-target/all-feature workspace Clippy with warnings denied; fresh-target
+standalone nextest discovery/compile; and six serial foreground partitions totaling 2,399
+passed tests with 17 intentional skips and zero failures. The first partition's initial
+sandboxed attempt could not bind loopback ports; the unchanged exact partition passed
+outside the sandbox, so the recorded result is the authoritative environment-corrected run,
+not a code waiver. Coverage passed at 90.28% regions / 91.38% lines. The full CLI measured
+36.94/38 MiB with 1.06 MiB headroom; the Q4-dependent slim-sidecar check remained an honest
+skip.
+
+Affected configuration and MCP gates also passed: JSON validation; bare/main `.mcp.json`
+byte parity; bare and main Codex/Claude MCP health; live-upstream lagom validation; the
+exact-ten-tool researcher seal; normal and adversarial-text search with zero activation;
+unchanged corpus/settings database SHA-256 values; and Graphify 0.9.11 refresh/diagnostics
+at 14,866 nodes, 40,222 edges, 613 communities, zero missing/dangling/duplicate/collapsed
+edges, and three self-loops. The documentation closeout that records this already-complete
+product publication makes no claim about its own future push or CI.

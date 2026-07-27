@@ -1,6 +1,6 @@
-# HANDOFF — next session (2026-07-26 · first bounded wave pushed + exact-SHA CI green · resume = §0-NOW)
+# HANDOFF — next session (2026-07-27 · E4C-1B0 pushed + exact-SHA CI green · resume = §0-NOW)
 
-## 0-NOW. RESUME 2026-07-26 (permanently supersedes the archived remainder)
+## 0-NOW. RESUME 2026-07-27 (permanently supersedes the archived remainder)
 
 **PARENT PRODUCT CHECKPOINT EVIDENCE**: full SHA
 `940636236da5d3672bdc1f4a1736b12f91ffeedd` is pushed to `origin/main`; exact GitHub
@@ -26,10 +26,12 @@ rule, distinct future orchestrator authority, stable bare-root researcher config
 and the Graphify 0.9.11 alignment recorded by DL-128..130. Its live researcher proof
 exposed exactly ten lagom-sealed tools; normal and adversarial `reinforce=true` calls left
 zero activation rows and unchanged corpus/settings database SHA-256 values. The current
-E4C-1B0 product candidate is later uncommitted work and inherits none of that SHA's
-product, local-gate, push, or CI status.
+E4C-1B0 product checkpoint is later, independently gated evidence and inherits none of that
+SHA's product, local-gate, push, or CI status.
 
-**CURRENT E4C-1B0 PRODUCT CANDIDATE (UNCOMMITTED; NO OWN CI CLAIM)**: only
+**PUBLISHED E4C-1B0 PRODUCT CHECKPOINT**: full SHA
+`5c0bef94527d0c91a5325de3d47f247e33106891` is pushed to `origin/main`; exact GitHub
+Actions run 30312882669 is GREEN (lint 1m37s, nextest 9m41s). Only
 `crates/hylla-cli/src/cmd/common.rs` and `crates/hylla-cli/src/cmd/ingest.rs` contain
 production changes; the approved third builder file, `serve.rs`, was byte-reviewed and
 needed no edit. One shared CLI cascade now resolves `DataDirs` and the
@@ -41,8 +43,13 @@ Focused `hylla-cli` common tests pass 21/21, a fresh-target CLI build passes, an
 probes prove `F32_BLOB(8)` creation, typed width-8-versus-16 reopen failure without rewrite,
 and missing dimension failure before corpus file/directory creation. Built-in Sol HIGH
 falsification and headless Opus 5 HIGH proof both return final PASS after corrections.
-The full quiet §0-GATE, commit, Graphify refresh, push, and exact-SHA hosted CI remain;
-this paragraph does not inherit or predict any of them.
+The exact-SHA quiet local gate passed env-guard, fmt, fresh-target all-target/all-feature
+Clippy, fresh-target standalone nextest discovery/compile, and six serial foreground
+partitions totaling 2,399 passed with 17 intentional skips. Coverage is 91.38% lines /
+90.28% regions; the full CLI is 36.94/38 MiB; the slim-sidecar Q4-dependent check remains
+an honest skip. JSON/MCP parity and health, researcher seal/activation/hash checks, and
+Graphify diagnostics are green. The documentation closeout containing this record is a
+later candidate: it cites the product evidence but claims no own future CI result.
 
 **PUBLISHED FIRST-WAVE STATE**: the bounded wave is committed as
 FE3c-C `16aefb58`, WFAUTH-1 `465009b3`, MCPR-1 `c3ab86c9`, and NCA-1 `cc62e715`.
@@ -105,7 +112,7 @@ GATED, PUSHED, AND EXACT-SHA CI-GREEN)**:
   or the MVP.
 
 The audited pending product chain is now
-`E4C-1B0(local candidate)→E4C-1B0F→E4C-1B1E→E4C-1B1R` ∥
+`E4C-1B0F→E4C-1B1E→E4C-1B1R` ∥
 `E7b-2B1→E7b-2B2→E7c` ∥
 `FE3d` ∥ `WFAUTH-2→WFAUTH-3→G12b` ∥
 `NCA-2→NCA-3→NCA-4` ∥ `GPAR-PRE` ∥
@@ -114,8 +121,8 @@ The audited pending product chain is now
 checkpoint are complete and published. **Hylla is not frontend-complete or
 MVP-feature-complete.** The first bounded builder wave is published and exact-SHA
 CI-green; do not dispatch the next wave until the developer resumes after this required
-handback. `E4C-1B0` was unblocked by WFAUTH-1 and is now a local candidate awaiting this
-checkpoint's full gate and publication.
+handback. `E4C-1B0` was unblocked by WFAUTH-1 and is now independently published and
+exact-SHA CI-green through `5c0bef94` / run 30312882669.
 E4C split integration remains after EM2B, E7c remains serial after E7b-2B, and FE3d remains
 serial after FE3c-C. Later waves do not inherit the first wave's green evidence. After
 every listed prerequisite is green, **WF-4 G12 dogfood
@@ -919,52 +926,44 @@ substitute for terminal local `--no-run`.
 
 ## 0-GATE. CURRENT QUIET-TREE PRE-PUSH GATE
 
-Documentation candidate `8af499eaee0b2ae7d20663da38758f1fc6e09273` completed the
-full gate GREEN under rustup-first PATH. Env-guard and fmt passed. The first default-target
-workspace Clippy attempt was stopped and excluded after two unchanged `hylla-doc` children
-slept at 0% CPU for roughly nine minutes; `target/debug/deps` remains the known saturated
-HK8 cache (`nlink=65,535`, `size_bytes=28,979,200`). The authoritative identical
-all-target/all-feature Clippy rerun with `-D warnings` used fresh
-`CARGO_TARGET_DIR=/private/tmp/hylla-clippy-wave1.XWj0Hu`, completed in 38.10s, and passed.
-Standalone all-feature nextest `--no-run` used a second brand-new target
-`/private/tmp/hylla-nextest-wave1.Uo5p1S`, compiled in 1m59s, completed discovery, and
-exited 0. Six foreground serial partitions against that clean compiled target passed
-**427 + 410 + 398 + 392 + 383 + 377 = 2,387 tests** with **17 intentional skips** and
-zero failures. Coverage repeated all 2,387 passes and measured **90.20% regions / 91.31%
-lines**. Full CLI measured **36.94 MiB / 38 MiB goal**; slim-sidecar measurement remains
-an honest Q4-pending SKIP.
+Product SHA `5c0bef94527d0c91a5325de3d47f247e33106891` completed the full gate GREEN
+under rustup-first PATH. Env-guard and fmt passed. Authoritative all-target/all-feature
+Clippy with `-D warnings` used fresh
+`CARGO_TARGET_DIR=/private/tmp/hylla-clippy-e4c-1b0.A6ebda` and passed. Standalone
+all-feature nextest `--no-run` used the separate fresh target
+`/private/tmp/hylla-nextest-e4c-1b0.RnDmpT`, completed discovery, and exited 0. Six
+foreground serial partitions against that compiled target passed
+**429 + 412 + 400 + 394 + 385 + 379 = 2,399 tests** with **17 intentional skips** and
+zero failures. The first partition's initial sandboxed attempt failed three loopback-bind
+tests solely because the sandbox denied local port binding; the unchanged exact partition
+passed outside the sandbox and is the authoritative result. Coverage repeated all 2,399
+passes and measured **90.28% regions / 91.38% lines**. Full CLI measured **36.94 MiB /
+38 MiB goal**; slim-sidecar measurement remains an honest Q4-pending SKIP.
 
-Frontend gates passed: **64 files, 652 tests passed + 3 intentional skips**, typecheck,
-**412-file zero-diagnostic lint**, **413-file zero-drift format check**, and a 7,127-module
-production build. FE3c-C's complete canonical live `search.spec.ts` suite had already passed
-12/12 across mobile, exact-768 tablet, and desktop on unchanged code commit `16aefb58`;
-the fixture hash remained unchanged and the devserver was stopped.
+No frontend source, dependency, fixture, or build configuration changed, so no frontend
+gate is affected. Affected JSON/MCP gates passed: JSON parsing, bare/main `.mcp.json` byte
+parity, root/main MCP health, live-upstream lagom validation, the exact-ten-tool researcher
+seal, zero activation after normal and adversarial-text searches, unchanged corpus/settings
+database hashes, and Graphify refresh/diagnostics.
 
-Frontend size telemetry passed the startup goals (main **346.19/540 kB gzip**, graph
-**199.26/620 kB**, kanban **199.20/250 kB**) and measured total client JS at **1.70 MB gzip,
-144.38 kB above the current 1.56 MB goal**, with Sigma dependencies and Sigma-specific source
-still present pending FE3d.
-Per HYLLA.md §3 / DL-111, these numeric size/speed values are measured goals and regression
-telemetry, not immutable capability/correctness/security/UX/parallelism vetoes. The miss is
-recorded, not papered over; FE3d still owns Sigma removal and explicit remeasurement.
-
-This gate-evidence reconciliation creates a later SHA than `8af499ea`. Therefore its final
-docs SHA has **not** inherited the gate and must repeat the complete sequence below on the
-same quiet tree before push, then pin GitHub Actions to the pushed full SHA.
+This documentation closeout creates a later SHA than `5c0bef94`. It may cite that already
+green product evidence but cannot inherit it. Repeat the complete cached sequence below on
+this exact quiet documentation tree before push, then pin GitHub Actions to the pushed full
+documentation SHA.
 
 Run only after all builders/reviewers are idle and no other Cargo process is active:
 
 1. Run `cargo xtask env-guard` and `cargo fmt --all -- --check`. Run Clippy only with an
    explicit fresh or already verified clean target, never the saturated default:
-   `CARGO_TARGET_DIR=/private/tmp/hylla-clippy-wave1.XWj0Hu cargo clippy
+   `CARGO_TARGET_DIR=/private/tmp/hylla-clippy-e4c-1b0.A6ebda cargo clippy
    --all-targets --all-features --workspace -- -D warnings` for this checkpoint.
 2. Run standalone discovery with a second explicit fresh/verified clean target:
-   `CARGO_TARGET_DIR=/private/tmp/hylla-nextest-wave1.Uo5p1S cargo nextest run
+   `CARGO_TARGET_DIR=/private/tmp/hylla-nextest-e4c-1b0.RnDmpT cargo nextest run
    --workspace --all-features --no-run`, and require terminal exit 0. Allocate a new
    `mktemp -d` target if either recorded directory is unavailable; do not silently fall
    back to the HK8-saturated default.
 3. Foreground, serially for N=1..6, reusing the clean compiled nextest target:
-   `CARGO_TARGET_DIR=/private/tmp/hylla-nextest-wave1.Uo5p1S cargo nextest run
+   `CARGO_TARGET_DIR=/private/tmp/hylla-nextest-e4c-1b0.RnDmpT cargo nextest run
    --workspace --all-features --partition count:N/6 --test-threads=8 --no-fail-fast`
 4. `cargo xtask coverage` and `cargo xtask size`; a reported SKIP is not a false pass.
 5. Run any affected non-Rust gates. The orchestrator
