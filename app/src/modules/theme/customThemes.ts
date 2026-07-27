@@ -57,6 +57,15 @@ export type CustomThemeDeletionReceipt = {
   record: ThemeAuthorityJsonValue;
   /** Exact authority revision published by the deletion. */
   revision: number;
+  /** Backend-authorized selection in the snapshot read before the deletion. */
+  selectedThemeIdBeforeDeletion: string;
+  /**
+   * Backend-authorized selection in the accepted mutation result snapshot.
+   * A replay may observe a snapshot newer than the deletion revision.
+   */
+  selectedThemeIdObservedInResultSnapshot: string;
+  /** Revision of the result snapshot containing the observed selection. */
+  resultSnapshotRevision: number;
 };
 
 export type CustomThemeRepair = {
@@ -434,6 +443,19 @@ function canonicalJson(value: ThemeAuthorityJsonValue): string {
       .join(",")}}`;
   }
   return JSON.stringify(value) ?? "null";
+}
+
+function hasSameCanonicalRecords(
+  actual: readonly ThemeAuthorityJsonValue[],
+  expected: readonly ThemeAuthorityJsonValue[],
+): boolean {
+  return (
+    actual.length === expected.length &&
+    actual.every(
+      (record, index) =>
+        canonicalJson(record) === canonicalJson(expected[index]),
+    )
+  );
 }
 
 function decodeSnapshot(input: unknown): ThemeAuthoritySnapshot {
@@ -882,7 +904,14 @@ function assertPortableRequest(request: unknown): void {
 async function mutateAuthority(
   expectedRevision: number,
   operation: AuthorityOperation,
+  validateAccepted?: (response: DecodedAcceptedMutation) => void,
 ): Promise<ThemeAuthorityMutationResult> {
+  const expectedAcceptedRevision = expectedRevision + 1;
+  if (!isSafeInteger(expectedAcceptedRevision, 1)) {
+    throw new Error(
+      "Theme authority revision cannot be advanced within portable JSON.",
+    );
+  }
   assertPortableOperation(operation);
   const clonedOperation = normalizeJsonValue(
     operation as unknown as ThemeAuthorityJsonValue,
@@ -934,6 +963,10 @@ async function mutateAuthority(
         `Custom themes changed from revision ${expectedRevision} to ${response.currentRevision}; the latest authority snapshot was loaded. Retry the operation.`,
       );
     }
+    if (response.revision !== expectedAcceptedRevision) {
+      throw new Error("Malformed theme authority accepted mutation revision.");
+    }
+    validateAccepted?.(response);
     const snapshot = installSnapshot(response.snapshot);
     const accepted = { ...response, snapshot };
     reportAcceptedDiagnostics(accepted);
@@ -975,8 +1008,8 @@ export async function saveCustomTheme(
 }
 
 /**
- * Deletes one uniquely usable custom theme. The receipt contains only the
- * exact removed Theme and the published post-delete revision.
+ * Deletes one uniquely usable custom theme and receipts both raw restoration
+ * bytes and authority-proven selection state without consulting UI state.
  */
 export async function deleteCustomTheme(
   id: string,
@@ -997,7 +1030,69 @@ export async function deleteCustomTheme(
       `Theme id "${id}" is quarantined. Repair its conflicts before deleting it.`,
     );
   }
-  const result = await mutateAuthority(before.revision, operation);
+  const result = await mutateAuthority(
+    before.revision,
+    operation,
+    (accepted) => {
+      if (!deleted) {
+        if (accepted.originalOutcome !== "unchanged") {
+          throw new Error("Theme authority deleted an unknown custom theme.");
+        }
+        if (accepted.repairs.length !== 0) {
+          throw new Error(
+            "Theme authority returned inconsistent deletion repairs.",
+          );
+        }
+        if (
+          accepted.snapshot.revision === accepted.revision &&
+          (accepted.snapshot.records.some(
+            (record) => isObject(record) && record.id === id,
+          ) ||
+            accepted.snapshot.usableRecords.some((theme) => theme.id === id) ||
+            !hasSameCanonicalRecords(
+              accepted.snapshot.records,
+              before.records,
+            ) ||
+            accepted.snapshot.selectedThemeId !== before.selectedThemeId)
+        ) {
+          throw new Error(
+            "Theme authority returned inconsistent exact deletion snapshot.",
+          );
+        }
+        return;
+      }
+      if (
+        accepted.originalOutcome !== "committed" ||
+        deletedRecord === undefined
+      ) {
+        throw new Error("Theme authority returned an inconsistent deletion.");
+      }
+      if (accepted.repairs.length !== 0) {
+        throw new Error(
+          "Theme authority returned inconsistent deletion repairs.",
+        );
+      }
+      if (accepted.snapshot.revision !== accepted.revision) return;
+      const expectedRecords = before.records.filter(
+        (record) => !(isObject(record) && record.id === id),
+      );
+      if (
+        accepted.snapshot.records.some(
+          (record) => isObject(record) && record.id === id,
+        ) ||
+        accepted.snapshot.usableRecords.some((theme) => theme.id === id) ||
+        !hasSameCanonicalRecords(accepted.snapshot.records, expectedRecords) ||
+        accepted.snapshot.selectedThemeId !==
+          (before.selectedThemeId === id
+            ? getDefaultTheme().id
+            : before.selectedThemeId)
+      ) {
+        throw new Error(
+          "Theme authority returned inconsistent exact deletion snapshot.",
+        );
+      }
+    },
+  );
   if (!deleted) {
     if (result.originalOutcome !== "unchanged") {
       throw new Error("Theme authority deleted an unknown custom theme.");
@@ -1007,11 +1102,17 @@ export async function deleteCustomTheme(
   if (result.originalOutcome !== "committed" || deletedRecord === undefined) {
     throw new Error("Theme authority returned an inconsistent deletion.");
   }
+  const selectedThemeIdBeforeDeletion = before.selectedThemeId;
+  const selectedThemeIdObservedInResultSnapshot =
+    result.snapshot.selectedThemeId;
   return {
     id,
     theme: cloneTheme(deleted),
     record: structuredClone(deletedRecord),
     revision: result.revision,
+    selectedThemeIdBeforeDeletion,
+    selectedThemeIdObservedInResultSnapshot,
+    resultSnapshotRevision: result.snapshot.revision,
   };
 }
 
@@ -1019,21 +1120,152 @@ export async function deleteCustomTheme(
 export async function restoreCustomThemeDeletion(
   receipt: CustomThemeDeletionReceipt,
 ): Promise<void> {
-  if (receipt.theme.id !== receipt.id || !isSafeInteger(receipt.revision, 1)) {
+  const receiptValue = receipt as unknown;
+  const receiptKeys = [
+    "id",
+    "theme",
+    "record",
+    "revision",
+    "selectedThemeIdBeforeDeletion",
+    "selectedThemeIdObservedInResultSnapshot",
+    "resultSnapshotRevision",
+  ];
+  if (!isObject(receiptValue) || !hasExactKeys(receiptValue, receiptKeys)) {
     throw new Error("Custom theme deletion receipt identity is invalid.");
   }
+  const descriptors = Object.getOwnPropertyDescriptors(receiptValue);
   if (
-    !isJsonValue(receipt.record) ||
-    !isObject(receipt.record) ||
-    receipt.record.id !== receipt.id ||
-    decodeTheme(receipt.record, "deletion receipt").id !== receipt.id
+    receiptKeys.some((key) => {
+      const descriptor = descriptors[key];
+      return !descriptor?.enumerable || !hasOwn(descriptor, "value");
+    })
   ) {
+    throw new Error("Custom theme deletion receipt identity is invalid.");
+  }
+  const id = descriptors.id.value as unknown;
+  const theme = descriptors.theme.value as unknown;
+  const record = descriptors.record.value as unknown;
+  const revision = descriptors.revision.value as unknown;
+  const selectedThemeIdBeforeDeletion = descriptors
+    .selectedThemeIdBeforeDeletion.value as unknown;
+  const selectedThemeIdObservedInResultSnapshot = descriptors
+    .selectedThemeIdObservedInResultSnapshot.value as unknown;
+  const resultSnapshotRevision = descriptors.resultSnapshotRevision
+    .value as unknown;
+  if (
+    !isSafeThemeId(id) ||
+    !isSafeInteger(revision, 1) ||
+    !isSafeThemeId(selectedThemeIdBeforeDeletion) ||
+    !isSafeThemeId(selectedThemeIdObservedInResultSnapshot) ||
+    !isSafeInteger(resultSnapshotRevision, revision) ||
+    (resultSnapshotRevision === revision &&
+      selectedThemeIdObservedInResultSnapshot !==
+        (selectedThemeIdBeforeDeletion === id
+          ? getDefaultTheme().id
+          : selectedThemeIdBeforeDeletion))
+  ) {
+    throw new Error("Custom theme deletion receipt identity is invalid.");
+  }
+  let decodedRecord: Theme;
+  if (!isJsonValue(record) || !isObject(record) || record.id !== id) {
     throw new Error("Custom theme deletion receipt record is invalid.");
   }
-  await mutateAuthority(receipt.revision, {
-    kind: "upsert",
-    record: structuredClone(receipt.record),
-  });
+  try {
+    decodedRecord = decodeTheme(record, "deletion receipt record");
+  } catch {
+    throw new Error("Custom theme deletion receipt record is invalid.");
+  }
+  let decodedTheme: Theme;
+  try {
+    decodedTheme = decodeTheme(theme, "deletion receipt theme");
+  } catch {
+    throw new Error("Custom theme deletion receipt theme is invalid.");
+  }
+  if (
+    decodedRecord.id !== id ||
+    decodedTheme.id !== id ||
+    canonicalJson(
+      normalizeUnknownJson(
+        decodedTheme,
+        "Custom theme deletion receipt theme is invalid.",
+      ),
+    ) !==
+      canonicalJson(
+        normalizeUnknownJson(
+          decodedRecord,
+          "Custom theme deletion receipt record is invalid.",
+        ),
+      )
+  ) {
+    throw new Error("Custom theme deletion receipt theme is invalid.");
+  }
+  const normalizedRecord = normalizeJsonValue(record);
+  const normalizedThemeJson = normalizeUnknownJson(
+    decodedRecord,
+    "Custom theme deletion receipt record is invalid.",
+  );
+  if (resultSnapshotRevision !== revision) {
+    throw new Error(
+      "Custom theme deletion receipt no longer matches the restore authority.",
+    );
+  }
+  const before = await loadThemeAuthoritySnapshot();
+  if (
+    before.revision !== revision ||
+    before.records.some(
+      (candidate) => isObject(candidate) && candidate.id === id,
+    ) ||
+    before.usableRecords.some((candidate) => candidate.id === id) ||
+    before.selectedThemeId !== selectedThemeIdObservedInResultSnapshot
+  ) {
+    throw new Error(
+      "Custom theme deletion receipt no longer matches the restore authority.",
+    );
+  }
+  const expectedRecords = [...before.records, normalizedRecord];
+  await mutateAuthority(
+    revision,
+    {
+      kind: "upsert",
+      record: normalizedRecord,
+    },
+    (accepted) => {
+      if (accepted.originalOutcome !== "committed") {
+        throw new Error(
+          "Theme authority returned an inconsistent restoration outcome.",
+        );
+      }
+      if (accepted.repairs.length !== 0) {
+        throw new Error(
+          "Theme authority returned inconsistent restoration repairs.",
+        );
+      }
+      if (accepted.snapshot.revision !== accepted.revision) return;
+      const rawMatches = accepted.snapshot.records.filter(
+        (candidate) => isObject(candidate) && candidate.id === id,
+      );
+      const usableMatches = accepted.snapshot.usableRecords.filter(
+        (candidate) => candidate.id === id,
+      );
+      if (
+        rawMatches.length !== 1 ||
+        canonicalJson(rawMatches[0]) !== canonicalJson(normalizedRecord) ||
+        usableMatches.length !== 1 ||
+        !hasSameCanonicalRecords(accepted.snapshot.records, expectedRecords) ||
+        accepted.snapshot.selectedThemeId !== before.selectedThemeId ||
+        canonicalJson(
+          normalizeUnknownJson(
+            usableMatches[0],
+            "Malformed restoration usable theme.",
+          ),
+        ) !== canonicalJson(normalizedThemeJson)
+      ) {
+        throw new Error(
+          "Theme authority returned an inconsistent exact restoration snapshot.",
+        );
+      }
+    },
+  );
 }
 
 /** Repairs backend-classified identity conflicts without replacing inventory. */

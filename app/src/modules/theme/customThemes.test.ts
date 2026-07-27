@@ -202,6 +202,18 @@ function accepted(
   };
 }
 
+function deletionSelectionProvenance(
+  selectedThemeIdBeforeDeletion = "terax-default",
+  selectedThemeIdObservedInResultSnapshot = selectedThemeIdBeforeDeletion,
+  resultSnapshotRevision = 2,
+) {
+  return {
+    selectedThemeIdBeforeDeletion,
+    selectedThemeIdObservedInResultSnapshot,
+    resultSnapshotRevision,
+  };
+}
+
 describe("theme authority custom-theme client", () => {
   beforeEach(async () => {
     vi.useRealTimers();
@@ -387,6 +399,7 @@ describe("theme authority custom-theme client", () => {
       },
       record: raw,
       revision: 2,
+      ...deletionSelectionProvenance(),
     });
   });
 
@@ -915,6 +928,75 @@ describe("theme authority custom-theme client", () => {
     });
   });
 
+  it("rejects a fresh accepted response that skips the next revision", async () => {
+    const saved = theme("future-fresh");
+    nativeHarness.invoke
+      .mockResolvedValueOnce(snapshot(1))
+      .mockImplementationOnce(async (_command, args) => {
+        const request = requestFrom(args);
+        return accepted(
+          "committed",
+          request.requestId,
+          3,
+          snapshot(3, [saved]),
+        );
+      })
+      .mockResolvedValueOnce(snapshot(1));
+
+    await expect(client.saveCustomTheme(saved)).rejects.toThrow(
+      "accepted mutation revision",
+    );
+    await expect(client.loadThemeAuthoritySnapshot()).resolves.toMatchObject({
+      revision: 1,
+      records: [],
+    });
+  });
+
+  it("rejects a lost-response replay with a future receipt revision", async () => {
+    vi.useFakeTimers();
+    const saved = theme("future-replay");
+    nativeHarness.invoke
+      .mockResolvedValueOnce(snapshot(1))
+      .mockImplementationOnce(async () => {
+        throw new Error("lost response");
+      })
+      .mockImplementationOnce(async (_command, args) => {
+        const request = requestFrom(args);
+        return {
+          status: "replayed",
+          requestId: request.requestId,
+          revision: 3,
+          originalOutcome: "committed",
+          snapshot: snapshot(3, [saved]),
+          repairs: [],
+          delivery: { status: "delivered" },
+        };
+      })
+      .mockResolvedValueOnce(snapshot(1));
+
+    const pending = client.saveCustomTheme(saved);
+    const rejection = expect(pending).rejects.toThrow(
+      "accepted mutation revision",
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    await rejection;
+    await expect(client.loadThemeAuthoritySnapshot()).resolves.toMatchObject({
+      revision: 1,
+      records: [],
+    });
+  });
+
+  it("refuses to mutate when the authority revision cannot advance safely", async () => {
+    nativeHarness.invoke.mockResolvedValueOnce(
+      snapshot(Number.MAX_SAFE_INTEGER),
+    );
+
+    await expect(
+      client.saveCustomTheme(theme("revision-overflow")),
+    ).rejects.toThrow("cannot be advanced within portable JSON");
+    expect(nativeHarness.invoke).toHaveBeenCalledTimes(1);
+  });
+
   it("replays a transport-lost mutation with one stable request id", async () => {
     vi.useFakeTimers();
     const saved = theme("saved-theme");
@@ -1021,6 +1103,163 @@ describe("theme authority custom-theme client", () => {
     });
   });
 
+  it.each([
+    {
+      label: "preserves another selected custom theme",
+      selectedBefore: "other-theme",
+      beforeRecords: [theme("target"), theme("other-theme")],
+      resultRecords: [theme("other-theme")],
+      selectedObserved: "other-theme",
+    },
+    {
+      label: "falls back when deleting the selected theme",
+      selectedBefore: "target",
+      beforeRecords: [theme("target")],
+      resultRecords: [],
+      selectedObserved: "terax-default",
+    },
+  ])("receipts authority selection and $label", async ({
+    selectedBefore,
+    beforeRecords,
+    resultRecords,
+    selectedObserved,
+  }) => {
+    nativeHarness.invoke
+      .mockResolvedValueOnce(snapshot(1, beforeRecords, [], selectedBefore))
+      .mockImplementationOnce(async (_command, args) => {
+        const request = requestFrom(args);
+        return accepted(
+          "committed",
+          request.requestId,
+          2,
+          snapshot(2, resultRecords, [], selectedObserved),
+        );
+      });
+
+    await expect(client.deleteCustomTheme("target")).resolves.toMatchObject({
+      selectedThemeIdBeforeDeletion: selectedBefore,
+      selectedThemeIdObservedInResultSnapshot: selectedObserved,
+      resultSnapshotRevision: 2,
+    });
+  });
+
+  it("rejects inconsistent selection in an exact deletion snapshot", async () => {
+    const target = theme("target");
+    const other = theme("other-theme");
+    nativeHarness.invoke
+      .mockResolvedValueOnce(snapshot(1, [target], [], "target"))
+      .mockImplementationOnce(async (_command, args) => {
+        const request = requestFrom(args);
+        return accepted(
+          "committed",
+          request.requestId,
+          2,
+          snapshot(2, [other], [], "other-theme"),
+        );
+      })
+      .mockResolvedValueOnce(snapshot(1, [target], [], "target"));
+
+    await expect(client.deleteCustomTheme("target")).rejects.toThrow(
+      "inconsistent exact deletion snapshot",
+    );
+    await expect(client.loadThemeAuthoritySnapshot()).resolves.toMatchObject({
+      revision: 1,
+      selectedThemeId: "target",
+    });
+  });
+
+  it.each([
+    {
+      label: "retains the deleted target",
+      resultRecords: [
+        theme("left-theme"),
+        theme("target"),
+        theme("right-theme"),
+      ],
+    },
+    {
+      label: "reorders the surviving raw records",
+      resultRecords: [theme("right-theme"), theme("left-theme")],
+    },
+    {
+      label: "changes a surviving raw record",
+      resultRecords: [
+        { ...theme("left-theme"), metadata: "changed" },
+        theme("right-theme"),
+      ],
+    },
+  ])("rejects an exact committed delete that $label", async ({
+    resultRecords,
+  }) => {
+    const beforeRecords = [
+      theme("left-theme"),
+      theme("target"),
+      theme("right-theme"),
+    ];
+    nativeHarness.invoke
+      .mockResolvedValueOnce(snapshot(1, beforeRecords))
+      .mockImplementationOnce(async (_command, args) => {
+        const request = requestFrom(args);
+        return accepted(
+          "committed",
+          request.requestId,
+          2,
+          snapshot(2, resultRecords),
+        );
+      })
+      .mockResolvedValueOnce(snapshot(1, beforeRecords));
+
+    await expect(client.deleteCustomTheme("target")).rejects.toThrow(
+      "inconsistent exact deletion snapshot",
+    );
+    await expect(client.loadThemeAuthoritySnapshot()).resolves.toMatchObject({
+      revision: 1,
+      records: beforeRecords,
+    });
+  });
+
+  it("rejects repairs attached to a delete receipt", async () => {
+    const target = theme("target");
+    nativeHarness.invoke
+      .mockResolvedValueOnce(snapshot(1, [target]))
+      .mockImplementationOnce(async (_command, args) => {
+        const request = requestFrom(args);
+        return accepted("committed", request.requestId, 2, snapshot(2), {
+          repairs: [{ index: 0, from: "target", to: "target-custom" }],
+        });
+      });
+
+    await expect(client.deleteCustomTheme("target")).rejects.toThrow(
+      "inconsistent deletion repairs",
+    );
+  });
+
+  it("rejects an exact unchanged delete that changes authority state", async () => {
+    const existing = theme("existing-theme");
+    const intruder = theme("intruder-theme");
+    nativeHarness.invoke
+      .mockResolvedValueOnce(snapshot(1, [existing], [], "existing-theme"))
+      .mockImplementationOnce(async (_command, args) => {
+        const request = requestFrom(args);
+        return accepted(
+          "unchanged",
+          request.requestId,
+          2,
+          snapshot(2, [intruder], [], "intruder-theme"),
+        );
+      })
+      .mockResolvedValueOnce(snapshot(1, [existing], [], "existing-theme"));
+
+    await expect(client.deleteCustomTheme("missing-theme")).rejects.toThrow(
+      "inconsistent exact deletion snapshot",
+    );
+    await expect(client.loadThemeAuthoritySnapshot()).resolves.toMatchObject({
+      revision: 1,
+      records: [existing],
+      selectedThemeId: "existing-theme",
+    });
+  });
+
   it("restores a deletion only by upserting its exact theme at its revision", async () => {
     const target = theme("target", "Exact target");
     const concurrent = theme("concurrent");
@@ -1030,6 +1269,7 @@ describe("theme authority custom-theme client", () => {
         const request = requestFrom(args);
         return accepted("committed", request.requestId, 2, snapshot(2));
       })
+      .mockResolvedValueOnce(snapshot(2))
       .mockImplementationOnce(async (_command, args) => {
         const request = requestFrom(args);
         return {
@@ -1047,15 +1287,263 @@ describe("theme authority custom-theme client", () => {
       theme: normalizedTheme(target),
       record: target,
       revision: 2,
+      ...deletionSelectionProvenance(),
     });
     if (!receipt) throw new Error("missing deletion receipt");
     await expect(client.restoreCustomThemeDeletion(receipt)).rejects.toThrow(
       "changed from revision 2 to 3",
     );
-    expect(requestFrom(nativeHarness.invoke.mock.calls[2][1])).toEqual({
+    expect(requestFrom(nativeHarness.invoke.mock.calls[3][1])).toEqual({
       requestId: "00000000-0000-4000-8000-000000000002",
       expectedRevision: 2,
       operation: { kind: "upsert", record: target },
+    });
+  });
+
+  it.each([
+    "missing restored id",
+    "changed restored raw record",
+    "unchanged outcome",
+    "attached repairs",
+  ])("rejects exact restoration with $label before changing the cache", async (label) => {
+    const target = theme("restore-target");
+    const existing = theme("existing-theme");
+    const authorityBefore = snapshot(2, [existing]);
+    const receipt: DeletionReceipt = {
+      id: target.id,
+      theme: normalizedTheme(target),
+      record: target as unknown as DeletionReceipt["record"],
+      revision: 2,
+      ...deletionSelectionProvenance(),
+    };
+    nativeHarness.invoke
+      .mockResolvedValueOnce(authorityBefore)
+      .mockImplementationOnce(async (_command, args) => {
+        const request = requestFrom(args);
+        if (label === "missing restored id") {
+          return accepted("committed", request.requestId, 3, snapshot(3));
+        }
+        if (label === "changed restored raw record") {
+          return accepted(
+            "committed",
+            request.requestId,
+            3,
+            snapshot(3, [{ ...target, metadata: "changed" }]),
+          );
+        }
+        if (label === "unchanged outcome") {
+          return accepted(
+            "unchanged",
+            request.requestId,
+            3,
+            snapshot(3, [target]),
+          );
+        }
+        return accepted(
+          "committed",
+          request.requestId,
+          3,
+          snapshot(3, [target]),
+          {
+            repairs: [{ index: 0, from: target.id, to: `${target.id}-custom` }],
+          },
+        );
+      })
+      .mockResolvedValueOnce(authorityBefore);
+
+    await expect(client.restoreCustomThemeDeletion(receipt)).rejects.toThrow(
+      "restoration",
+    );
+    await expect(client.loadThemeAuthoritySnapshot()).resolves.toMatchObject({
+      revision: 2,
+      records: [existing],
+    });
+  });
+
+  it("accepts an exact append-only restore with preserved selection", async () => {
+    const left = theme("left-theme");
+    const right = theme("right-theme");
+    const target = theme("restore-target");
+    const receipt: DeletionReceipt = {
+      id: target.id,
+      theme: normalizedTheme(target),
+      record: target as unknown as DeletionReceipt["record"],
+      revision: 2,
+      ...deletionSelectionProvenance("left-theme", "left-theme"),
+    };
+    nativeHarness.invoke
+      .mockResolvedValueOnce(snapshot(2, [left, right], [], "left-theme"))
+      .mockImplementationOnce(async (_command, args) => {
+        const request = requestFrom(args);
+        return accepted(
+          "committed",
+          request.requestId,
+          3,
+          snapshot(3, [left, right, target], [], "left-theme"),
+        );
+      });
+
+    await expect(
+      client.restoreCustomThemeDeletion(receipt),
+    ).resolves.toBeUndefined();
+  });
+
+  it.each([
+    {
+      label: "drops a survivor",
+      resultRecords: [theme("left-theme"), theme("restore-target")],
+      selectedThemeId: "left-theme",
+    },
+    {
+      label: "changes a survivor",
+      resultRecords: [
+        { ...theme("left-theme"), metadata: "changed" },
+        theme("right-theme"),
+        theme("restore-target"),
+      ],
+      selectedThemeId: "left-theme",
+    },
+    {
+      label: "reorders survivors",
+      resultRecords: [
+        theme("right-theme"),
+        theme("left-theme"),
+        theme("restore-target"),
+      ],
+      selectedThemeId: "left-theme",
+    },
+    {
+      label: "changes selection",
+      resultRecords: [
+        theme("left-theme"),
+        theme("right-theme"),
+        theme("restore-target"),
+      ],
+      selectedThemeId: "right-theme",
+    },
+  ])("rejects an exact restore that $label", async ({
+    resultRecords,
+    selectedThemeId,
+  }) => {
+    const left = theme("left-theme");
+    const right = theme("right-theme");
+    const target = theme("restore-target");
+    const before = snapshot(2, [left, right], [], "left-theme");
+    const receipt: DeletionReceipt = {
+      id: target.id,
+      theme: normalizedTheme(target),
+      record: target as unknown as DeletionReceipt["record"],
+      revision: 2,
+      ...deletionSelectionProvenance("left-theme", "left-theme"),
+    };
+    nativeHarness.invoke
+      .mockResolvedValueOnce(before)
+      .mockImplementationOnce(async (_command, args) => {
+        const request = requestFrom(args);
+        return accepted(
+          "committed",
+          request.requestId,
+          3,
+          snapshot(3, resultRecords, [], selectedThemeId),
+        );
+      })
+      .mockResolvedValueOnce(before);
+
+    await expect(client.restoreCustomThemeDeletion(receipt)).rejects.toThrow(
+      "inconsistent exact restoration snapshot",
+    );
+    await expect(client.loadThemeAuthoritySnapshot()).resolves.toMatchObject({
+      revision: 2,
+      records: [left, right],
+      selectedThemeId: "left-theme",
+    });
+  });
+
+  it.each([
+    {
+      label: "the target is already present",
+      before: snapshot(2, [theme("restore-target")]),
+    },
+    {
+      label: "the observed selection does not match",
+      before: snapshot(2, [theme("left-theme")], [], "left-theme"),
+    },
+    {
+      label: "the authority revision has advanced",
+      before: snapshot(3),
+    },
+  ])("rejects restore before mutation when $label", async ({ before }) => {
+    const target = theme("restore-target");
+    const receipt: DeletionReceipt = {
+      id: target.id,
+      theme: normalizedTheme(target),
+      record: target as unknown as DeletionReceipt["record"],
+      revision: 2,
+      ...deletionSelectionProvenance(),
+    };
+    nativeHarness.invoke.mockResolvedValueOnce(before);
+
+    await expect(client.restoreCustomThemeDeletion(receipt)).rejects.toThrow(
+      "no longer matches the restore authority",
+    );
+    expect(nativeHarness.invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a newer-observed deletion receipt before any authority call", async () => {
+    const target = theme("restore-target");
+    const receipt: DeletionReceipt = {
+      id: target.id,
+      theme: normalizedTheme(target),
+      record: target as unknown as DeletionReceipt["record"],
+      revision: 2,
+      ...deletionSelectionProvenance("terax-default", "later-selection", 3),
+    };
+
+    await expect(client.restoreCustomThemeDeletion(receipt)).rejects.toThrow(
+      "no longer matches the restore authority",
+    );
+    expect(nativeHarness.invoke).not.toHaveBeenCalled();
+  });
+
+  it("accepts a lost-response restore replay observed at a newer snapshot", async () => {
+    vi.useFakeTimers();
+    const target = theme("restore-replay");
+    const receipt: DeletionReceipt = {
+      id: target.id,
+      theme: normalizedTheme(target),
+      record: target as unknown as DeletionReceipt["record"],
+      revision: 2,
+      ...deletionSelectionProvenance(),
+    };
+    nativeHarness.invoke
+      .mockResolvedValueOnce(snapshot(2))
+      .mockImplementationOnce(async () => {
+        throw new Error("lost response");
+      })
+      .mockImplementationOnce(async (_command, args) => {
+        const request = requestFrom(args);
+        return {
+          status: "replayed",
+          requestId: request.requestId,
+          revision: 3,
+          originalOutcome: "committed",
+          snapshot: snapshot(4),
+          repairs: [],
+          delivery: { status: "delivered" },
+        };
+      });
+
+    const pending = client.restoreCustomThemeDeletion(receipt);
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(pending).resolves.toBeUndefined();
+    const requests = nativeHarness.invoke.mock.calls
+      .slice(1)
+      .map(([, args]) => requestFrom(args));
+    expect(requests).toHaveLength(2);
+    expect(requests[1].requestId).toBe(requests[0].requestId);
+    expect(requests[1].operation).toEqual({
+      kind: "upsert",
+      record: target,
     });
   });
 
@@ -1072,6 +1560,7 @@ describe("theme authority custom-theme client", () => {
       theme: normalizedTheme(target),
       record: parsedRecord as unknown as DeletionReceipt["record"],
       revision: 2,
+      ...deletionSelectionProvenance(),
     };
 
     await expect(client.restoreCustomThemeDeletion(receipt)).rejects.toThrow(
@@ -1091,6 +1580,7 @@ describe("theme authority custom-theme client", () => {
       theme: normalizedTheme(target),
       record: parsedRecord as DeletionReceipt["record"],
       revision: 2,
+      ...deletionSelectionProvenance(),
     };
 
     await expect(client.restoreCustomThemeDeletion(receipt)).rejects.toThrow(
@@ -1109,6 +1599,7 @@ describe("theme authority custom-theme client", () => {
         metadata: { [`bad${String.fromCharCode(0xdfff)}`]: "value" },
       } as unknown as DeletionReceipt["record"],
       revision: 2,
+      ...deletionSelectionProvenance(),
     };
 
     await expect(client.restoreCustomThemeDeletion(receipt)).rejects.toThrow(
@@ -1117,10 +1608,82 @@ describe("theme authority custom-theme client", () => {
     expect(nativeHarness.invoke).not.toHaveBeenCalled();
   });
 
-  it("accepts a replayed delete even if its newer snapshot has restored the id", async () => {
+  it.each([
+    {
+      label: "unsafe pre-delete selection",
+      selection: deletionSelectionProvenance("Unsafe Theme"),
+    },
+    {
+      label: "inconsistent exact-revision selection",
+      selection: deletionSelectionProvenance("selection-before", "other-theme"),
+    },
+  ])("rejects $label in a restore receipt", async ({ selection }) => {
+    const target = theme("selection-receipt");
+    const receipt: DeletionReceipt = {
+      id: target.id,
+      theme: normalizedTheme(target),
+      record: target as unknown as DeletionReceipt["record"],
+      revision: 2,
+      ...selection,
+    };
+
+    await expect(client.restoreCustomThemeDeletion(receipt)).rejects.toThrow(
+      "receipt identity is invalid",
+    );
+    expect(nativeHarness.invoke).not.toHaveBeenCalled();
+  });
+
+  it("rejects a forged normalized theme projection in a restore receipt", async () => {
+    const target = theme("forged-projection");
+    const receipt: DeletionReceipt = {
+      id: target.id,
+      theme: normalizedTheme({ ...target, name: "Forged projection" }),
+      record: target as unknown as DeletionReceipt["record"],
+      revision: 2,
+      ...deletionSelectionProvenance(),
+    };
+
+    await expect(client.restoreCustomThemeDeletion(receipt)).rejects.toThrow(
+      "receipt theme is invalid",
+    );
+    expect(nativeHarness.invoke).not.toHaveBeenCalled();
+  });
+
+  it("rejects a receipt theme accessor without invoking it", async () => {
+    const target = theme("accessor-projection");
+    const projected = normalizedTheme(target);
+    let getterCalls = 0;
+    Object.defineProperty(projected, "name", {
+      enumerable: true,
+      get: () => {
+        getterCalls += 1;
+        throw new Error("receipt theme getter must not run");
+      },
+    });
+    const receipt: DeletionReceipt = {
+      id: target.id,
+      theme: projected,
+      record: target as unknown as DeletionReceipt["record"],
+      revision: 2,
+      ...deletionSelectionProvenance(),
+    };
+
+    await expect(client.restoreCustomThemeDeletion(receipt)).rejects.toThrow(
+      "receipt theme is invalid",
+    );
+    expect(getterCalls).toBe(0);
+    expect(nativeHarness.invoke).not.toHaveBeenCalled();
+  });
+
+  it("receipts a newer authoritative selection after a lost-response replay", async () => {
+    vi.useFakeTimers();
     const target = theme("target");
+    const later = theme("later-selection");
     nativeHarness.invoke
-      .mockResolvedValueOnce(snapshot(1, [target]))
+      .mockResolvedValueOnce(snapshot(1, [target], [], "target"))
+      .mockImplementationOnce(async () => {
+        throw new Error("lost response");
+      })
       .mockImplementationOnce(async (_command, args) => {
         const request = requestFrom(args);
         return {
@@ -1128,17 +1691,20 @@ describe("theme authority custom-theme client", () => {
           requestId: request.requestId,
           revision: 2,
           originalOutcome: "committed",
-          snapshot: snapshot(3, [target]),
+          snapshot: snapshot(3, [target, later], [], "later-selection"),
           repairs: [],
           delivery: { status: "delivered" },
         };
       });
 
-    await expect(client.deleteCustomTheme("target")).resolves.toEqual({
+    const pending = client.deleteCustomTheme("target");
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(pending).resolves.toEqual({
       id: "target",
       theme: normalizedTheme(target),
       record: target,
       revision: 2,
+      ...deletionSelectionProvenance("target", "later-selection", 3),
     });
   });
 
