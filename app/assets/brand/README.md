@@ -1,7 +1,7 @@
 # Hylla brand authority
 
 This directory is the in-repository authority for the Hylla mark and app icon.
-The SVG authority files are exact byte copies of the original project-owned
+The SVG authority files are exact byte copies of the original bare-repository
 source files; they have not been optimized, reformatted, or rewritten.
 
 ## Sources
@@ -34,7 +34,7 @@ SHA-256 was stable at
 
 ## Authorization and rights record
 
-The developer explicitly authorized use of these project-owned source assets
+The developer explicitly authorized use of these bare-repository source assets
 for the Hylla brand and active application icons on 2026-07-26.
 
 - Creator: unknown.
