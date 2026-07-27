@@ -66,9 +66,10 @@
 > 14,836 nodes / 40,141 valid edges / 629 communities, zero
 > missing/dangling/exact-duplicate edges, and three retained self-loops. This documentation
 > reconciliation requires its own post-commit refresh.
-> The first bounded local wave landed as FE3c-C `16aefb58`, WFAUTH-1 `465009b3`,
+> The first bounded wave landed as FE3c-C `16aefb58`, WFAUTH-1 `465009b3`,
 > MCPR-1 `c3ab86c9`, and NCA-1 `cc62e715`; focused/adversarial/live evidence is green,
-> but push and exact-SHA CI remain pending. Pending original product lanes are
+> and grouped checkpoint `94063623` is pushed and exact-SHA CI-green in run 30240558977
+> (lint 2m39s, nextest 9m55s). Pending original product lanes are
 > `E4C-1B0→E4C-1B1E→E4C-1B1R` ∥ `E7b-2B1→E7b-2B2→E7c` ∥
 > `FE3d` ∥ `WFAUTH-2→WFAUTH-3→G12b` ∥
 > `NCA-2→NCA-3→NCA-4` ∥ `GPAR-PRE` ∥

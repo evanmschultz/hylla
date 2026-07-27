@@ -3318,3 +3318,19 @@ optimization finding, not a capability/correctness/security/UX/parallelism veto.
 This evidence reconciliation is necessarily a later documentation SHA and must receive the
 same cached quiet gate before push. Push, exact-SHA hosted CI, and the required checkpoint
 handback remain; no next-wave dispatch is authorized.
+
+## DL-127 · First bounded wave is pushed and exact-SHA CI green (orch, 2026-07-26)
+
+Full SHA `940636236da5d3672bdc1f4a1736b12f91ffeedd` is pushed to `origin/main`.
+Exact GitHub Actions run 30240558977 is GREEN: lint completed in 2m39s and nextest in
+9m55s. The run started normally on GitHub-hosted runners, so no Actions usage-cap,
+billing-block, or infrastructure failure is present.
+
+This publishes FE3c-C `16aefb58`, WFAUTH-1 `465009b3`, MCPR-1 `c3ab86c9`, and NCA-1
+`cc62e715` with the locally repeated exact-SHA gate recorded in DL-126. It does not publish
+or imply FE3d, WFAUTH-2/3, NCA-2/3/4, E4C-1B, E7b-2B/E7c, EM2B, Q4, PR1a/b/c, WF5C,
+E8, GPAR-PRE, or G12 completion.
+
+This CI closeout reconciliation is necessarily a later documentation SHA. It must receive
+the same cached quiet gate, a push, and its own exact-SHA hosted CI before the required
+checkpoint handback. No next-wave dispatch is authorized.

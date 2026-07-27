@@ -1,25 +1,24 @@
-# HANDOFF — next session (2026-07-26 · first bounded wave locally green, push gate pending · resume = §0-NOW)
+# HANDOFF — next session (2026-07-26 · first bounded wave pushed + exact-SHA CI green · resume = §0-NOW)
 
 ## 0-NOW. RESUME 2026-07-26 (permanently supersedes the archived remainder)
 
 **CURRENT PUBLICATION STATE**: full SHA
-`b8d4d41c7bc48c81a767dc9056f0ba15aec4df4b` is pushed to `origin/main`; exact GitHub
-Actions run 30230251487 is GREEN (lint 2m40s, nextest 10m10s). `HEAD == origin/main` and
-the worktree was clean at verification. The quiet local gate for that checkpoint passed
-env-guard, fmt, all-target/all-feature Clippy, standalone nextest discovery/compile, six
-foreground partitions totaling 2,374 tests, 95.47% line / 94.81% region coverage, the
-36.94/38 MiB full-CLI goal, and the complete frontend gate. Do not transfer this SHA/run's
-publication status to any later commit.
+`940636236da5d3672bdc1f4a1736b12f91ffeedd` is pushed to `origin/main`; exact GitHub
+Actions run 30240558977 is GREEN (lint 2m39s, nextest 9m55s). `HEAD == origin/main` and
+the worktree was clean at verification. The exact-SHA quiet local gate passed env-guard,
+fmt, fresh-target all-target/all-feature Clippy, fresh-target standalone nextest
+discovery/compile, six foreground partitions totaling 2,387 tests with 17 intentional
+skips, 91.31% line / 90.20% region coverage, the 36.94/38 MiB full-CLI goal, and the
+complete frontend gate. Do not transfer this SHA/run's publication status to any later
+commit.
 
-**LOCAL POST-PUBLICATION STATE**: the first-wave code tip is
-`cc62e715a4b5a45930c314512873fcce01a5581e`, after eight unpublished governance/config/code
-commits. This handoff reconciliation is necessarily a later local commit. The first bounded
-wave is committed as
+**PUBLISHED FIRST-WAVE STATE**: the bounded wave is committed as
 FE3c-C `16aefb58`, WFAUTH-1 `465009b3`, MCPR-1 `c3ab86c9`, and NCA-1 `cc62e715`.
 Every unit is independently proof/falsification-reviewed and focused-green; Graphify was
-refreshed after every commit. None inherits `b8d4d41`'s push/CI status. The complete quiet
-gate is green at documentation candidate `8af499ea`; this later evidence reconciliation
-must receive the same cached quiet gate before push. Exact-SHA hosted CI is still required.
+refreshed after every commit. The grouped checkpoint is locally gated, pushed, and
+exact-SHA CI-green through `94063623`. This CI closeout reconciliation is necessarily a
+later local documentation candidate and inherits none of that publication status; it must
+receive the same cached quiet gate, push, and exact-SHA hosted CI before final handback.
 
 **PUBLISHED FRONTEND-AUTHORITY CHECKPOINT THROUGH `b8d4d41c` (BYTE-AUDITED, LOCALLY
 GATED, PUSHED, AND EXACT-SHA CI-GREEN)**:
@@ -80,9 +79,9 @@ The audited pending product chain is now
 `EM2B→E4C-1B2` ∥ `Q4` ∥
 `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `E8`. FEQ1 and the bounded frontend-authority
 checkpoint are complete and published. **Hylla is not frontend-complete or
-MVP-feature-complete.** The first bounded builder wave is locally complete; do not start
-the next wave until this grouped checkpoint is pushed, exact-SHA CI is green, and the
-developer resumes after the required handback. `E4C-1B0` is now unblocked by WFAUTH-1.
+MVP-feature-complete.** The first bounded builder wave is published and exact-SHA
+CI-green; do not dispatch the next wave until the developer resumes after this required
+handback. `E4C-1B0` is now unblocked by WFAUTH-1.
 E4C split integration remains after EM2B, E7c remains serial after E7b-2B, and FE3d remains
 serial after FE3c-C. Later waves do not inherit the first wave's green evidence. After
 every listed prerequisite is green, **WF-4 G12 dogfood

@@ -10,7 +10,7 @@
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
 
-## 0-A. Active completion/sequencing overlay (2026-07-26; DL-98..125; first bounded wave local green)
+## 0-A. Active completion/sequencing overlay (2026-07-26; DL-98..127; first bounded wave CI green)
 
 This overlay is the execution authority inside this unit-spec document. Older wave prose below
 is retained as design history and must not be used to infer current completion.
@@ -25,7 +25,7 @@ active_units[28]{unit,status,dependency_or_gate}:
   E7c,PENDING,"strictly after E7b; wm inventory lock + authority funnels"
   FE3a,LANDED,"cosmos projection + verified @cosmos.gl/graph@3.3.0 pin"
   FE3b,LANDED_PUSHED_CI_GREEN,"DL-108/109: isolated durable output; six exact live samples 28.2–37.4ms at 65,275; 28/28 evidence files independently audited; headed affected locks 37 passed / 23 intentional skips; quiet Rust gate 2,295 + 94.73% + 36.77/38 MiB; 2463d39/run 30134865586 green"
-  FE3c,LANDED_LOCAL_GREEN,"FE3c-A/B landed previously; FE3c-C 16aefb58 locks canonical hylla@main 65,275/72,896 identity, exact NodeId/index + selected/neighborhood/link RGBA, camera focus, bounded continuation/drained/empty/error search behavior; live search.spec 12/12 across mobile/exact-768/desktop; canonical DB hash unchanged; push/CI pending"
+  FE3c,LANDED_PUSHED_CI_GREEN,"FE3c-A/B landed previously; FE3c-C 16aefb58 locks canonical hylla@main 65,275/72,896 identity, exact NodeId/index + selected/neighborhood/link RGBA, camera focus, bounded continuation/drained/empty/error search behavior; live search.spec 12/12 across mobile/exact-768/desktop; canonical DB hash unchanged; 94063623/run 30240558977 green"
   FE3d,PENDING,"strictly after FE3c; remove Sigma because Cosmos supersedes it, then measure the actual size delta + explicitly rebaseline the goal (test seam moved to FE3b-B so FE3b can be green)"
   EM2B,PENDING,"atomic branch-pinned split ChangeSet"
   Q4,PENDING,"CLI feature matrix + slim-sidecar rebaseline"
@@ -41,9 +41,9 @@ active_units[28]{unit,status,dependency_or_gate}:
   APP_BRAND,LANDED_PUSHED_CI_GREEN,"542e2b2 installs exact bare-repository-sourced SVGs commissioned by the developer and owned by Hylla, Inc. under app/assets/brand and derives active web/Tauri icons with provenance; repository/app use is owner-authorized; commissioned artist identity and separate trademark registration/status are unrecorded; b8d4d41/run 30230251487 green"
   QJS1,LANDED_PUSHED_CI_GREEN,"73d5b1b: fail-loud rejects inclusive 1,970,000..=2,040,000 before runtime/allocation; 0c25dc1/run 30148178750 green; retain until audited upstream closure"
   E8,PENDING,"after pending E7c; E6/CS1/R7 workflow hosting/provider authority landed; serialize behind E4C-1/Q4 on hylla-cli/src/cmd/ingest.rs; current link path remains caller-authored, slug-reconstructing, authless, without check_write, and has no standing trigger; E8 owns exact-ID/provider-authorized prefilter/verdict/link conversion plus write funnel"
-  WFAUTH,IN_PROGRESS,"WFAUTH-1 465009b3 locally green: serve binds exact session/shadow identity and fails partial/hollow authority before startup; WFAUTH-2 upstream argv materialization → WFAUTH-3 pair-shaped pinning → G12b projection parity remain; push/CI pending"
-  NCA,IN_PROGRESS,"NCA-1 cc62e715 locally green: no-DDL durable Running/Pending lifecycle, BEGIN IMMEDIATE gapless sequence allocation, exact finalization, typed malformed-state rejection, orphan-promotion compatibility; NCA-2 interceptor → NCA-3 serve/stdio lifecycle → NCA-4 stale-session reporting remain; push/CI pending"
-  MCPR,LANDED_LOCAL_GREEN,"MCPR-1 c3ab86c9 pins and hides hylla_search.reinforce=false for the researcher while preserving production default-on behavior; source tests 18/18 and live configured release lagom validation/adversarial pin/zero-activation probes pass; push/CI pending"
+  WFAUTH,IN_PROGRESS,"WFAUTH-1 465009b3 is pushed/CI-green: serve binds exact session/shadow identity and fails partial/hollow authority before startup; WFAUTH-2 upstream argv materialization → WFAUTH-3 pair-shaped pinning → G12b projection parity remain; 94063623/run 30240558977 green"
+  NCA,IN_PROGRESS,"NCA-1 cc62e715 is pushed/CI-green: no-DDL durable Running/Pending lifecycle, BEGIN IMMEDIATE gapless sequence allocation, exact finalization, typed malformed-state rejection, orphan-promotion compatibility; NCA-2 interceptor → NCA-3 serve/stdio lifecycle → NCA-4 stale-session reporting remain; 94063623/run 30240558977 green"
+  MCPR,LANDED_PUSHED_CI_GREEN,"MCPR-1 c3ab86c9 pins and hides hylla_search.reinforce=false for the researcher while preserving production default-on behavior; source tests 18/18 and live configured release lagom validation/adversarial pin/zero-activation probes pass; 94063623/run 30240558977 green"
   GPAR,IN_PROGRESS,"stats/shortest-path/god-nodes/community membership/FTS cursor are landed; GPAR-PRE owns real community summaries, raw graph-nav work bound, token-budget contract, post-E4 production hybrid query/blend, and later nav shape; G12-GPAR-PROOF runs inside the mandatory G12 stop on its fresh corpus, never as a prerequisite to creating that corpus"
 ```
 
@@ -88,12 +88,11 @@ Current product lanes after the DL-125 first-wave local checkpoint:
 `EM2B→E4C-1B2` ∥ `Q4` ∥
 `PR1a→(PR1b ∥ PR1c)` ∥ `WF5C` ∥ `E8`;
 FEQ1 and the bounded Explorer/Theme/branding authority checkpoint are pushed and exact-SHA
-CI-green through `b8d4d41`. FE3c-C, WFAUTH-1, NCA-1, and MCPR-1 are locally committed and
-focused/adversarial-green but are not yet published or exact-SHA CI-green. FE3d and the
+CI-green through `b8d4d41`. FE3c-C, WFAUTH-1, NCA-1, and MCPR-1 are published and
+exact-SHA CI-green through `94063623`/run 30240558977. FE3d and the
 other listed product lanes remain, so neither frontend completion nor MVP completion is
-claimed. Do not dispatch the next wave until this grouped checkpoint is published, CI is
-green, and the developer resumes after the required handback. Later waves do not inherit
-green status.
+claimed. Do not dispatch the next wave until the developer resumes after this required
+handback. Later waves do not inherit green status.
 E4C-1B reject-capable production wiring cannot precede the config-aware vector-schema
 bootstrap or the explicit eligibility correction; its split-policy integration waits for
 the approved ChangeSet-producing EM2B structural core: a typed optional persisted
