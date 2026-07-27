@@ -23,6 +23,13 @@ elsewhere are measured goals unless HYLLA explicitly records a newer developer r
   clauses into plain-text prompts; never invoke Claude workflows or require persona schemas.
 - Builders return plain text. When overriding model/effort, use `fork_turns: "none"` or a
   bounded positive count, never full-history inheritance.
+- Trusted project config registers `hylla_researcher` through lagom after a Codex
+  restart/new task; built-in subagents inherit it. Its corpus/settings/blob/audit/WAL state
+  is isolated under `.hylla/codex-researcher`; never migrate or point it at the locked
+  legacy dogfood DB or future G12 state.
+- Call `hylla_researcher` non-authoring, not strictly read-only, until MCPR-1 lands:
+  `hylla_search` currently records bounded activation telemetry. The lagom sealed allowlist
+  still excludes graph/content edits, ingest, summaries, concepts, GDD, and other mutators.
 - Orchestrator alone stages. Run `git add -N` on exact untracked files before diff review so
   reviewers see them; subagents remain read-only for Git.
 - Split every RISKY unit at planning time if it adds a NodeCore field or touches more than

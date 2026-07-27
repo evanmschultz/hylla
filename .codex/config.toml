@@ -1,0 +1,29 @@
+[mcp_servers.hylla_researcher]
+command = "lagom"
+args = [
+  "serve",
+  "--config",
+  "packaging/lagom/researcher.toml",
+  "--",
+  "./target/release/hylla",
+  "--config",
+  ".codex/hylla-researcher.toml",
+  "serve",
+]
+cwd = ".."
+required = true
+startup_timeout_sec = 30
+tool_timeout_sec = 60
+default_tools_approval_mode = "auto"
+enabled_tools = [
+  "hylla_search",
+  "hylla_node_full",
+  "hylla_graph_nav",
+  "hylla_imports_find",
+  "hylla_god_nodes",
+  "hylla_shortest_path",
+  "hylla_graph_stats",
+  "hylla_community",
+  "hylla_skill_run",
+  "hylla_skill_list",
+]

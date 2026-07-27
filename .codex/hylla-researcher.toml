@@ -1,0 +1,7 @@
+# Dedicated native-Codex researcher state. This must never point at the
+# separately identity-locked legacy dogfood database or the future fresh G12
+# acceptance data root.
+data_dir = ".hylla/codex-researcher"
+
+[gdd]
+wal_dir = ".hylla/codex-researcher/gdd-wal"
