@@ -13,10 +13,18 @@ use bage::{
     region::hash_region,
 };
 use camino::{Utf8Path, Utf8PathBuf};
+use hylla_llm::{
+    EmbedOutcome,
+    fallback::{
+        FallbackAction, FallbackEvent, FallbackField, FallbackMatrixError, FallbackPolicy,
+        resolve_fallback,
+    },
+};
 use hylla_model::{
     EmbeddingEligibility, EmbeddingIneligibleReason, HashHex, Locator, Node, NodeId, Scope,
     Snapshot,
 };
+use hylla_storage::{EmbeddingOutcome, EmbeddingWrite};
 use thiserror::Error;
 
 /// Whether the selected storage/model route can accept vectors.
@@ -435,6 +443,244 @@ impl fmt::Debug for PreparedEmbeddingBatch {
             .field("report", &self.report)
             .finish()
     }
+}
+
+/// Content-phase fallback actions that survived the §6.3.2.3 policy matrix.
+///
+/// Raw content may be split or terminally rejected; `resummarize` is rejected
+/// at policy validation rather than silently coerced during lowering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentFallback {
+    /// Defer the complete batch to the structural node-split operation.
+    Split,
+    /// Persist terminal over-cap rejections with embedded siblings.
+    Reject,
+}
+
+impl ContentFallback {
+    fn policy_token(self) -> &'static str {
+        match self {
+            Self::Split => FallbackPolicy::Split.as_str(),
+            Self::Reject => FallbackPolicy::Reject.as_str(),
+        }
+    }
+
+    fn action(self) -> FallbackAction {
+        match self {
+            Self::Split => FallbackAction::Split,
+            Self::Reject => FallbackAction::Reject,
+        }
+    }
+}
+
+/// Validate a configured fallback specifically for raw content embeddings.
+///
+/// This intentionally delegates phase validity to the shared matrix, so a
+/// content `resummarize` policy remains a typed error before lowering begins.
+pub fn validate_content_fallback(
+    policy: FallbackPolicy,
+) -> Result<ContentFallback, FallbackMatrixError> {
+    match resolve_fallback(FallbackField::Content, policy.as_str(), 1)? {
+        FallbackAction::Split => Ok(ContentFallback::Split),
+        FallbackAction::Reject => Ok(ContentFallback::Reject),
+        FallbackAction::Resummarize { .. } => {
+            unreachable!("the content fallback matrix excludes resummarize")
+        }
+    }
+}
+
+/// Fully preflighted terminal outcomes ready for one atomic storage application.
+///
+/// This is only a value plan: constructing or inspecting it performs neither
+/// provider work nor storage mutation. Its debug form deliberately reports
+/// counts instead of vectors or prepared source text.
+#[derive(Clone, PartialEq)]
+pub struct EmbeddingApplyPlan {
+    scope: Scope,
+    writes: Vec<EmbeddingWrite>,
+    fallback_events: Vec<FallbackEvent>,
+    preparation_report: EmbeddingPreparationReport,
+}
+
+impl EmbeddingApplyPlan {
+    /// Exact common scope required by the later atomic application.
+    #[must_use]
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+
+    /// Preflighted terminal writes in prepared canonical target order.
+    #[must_use]
+    pub fn writes(&self) -> &[EmbeddingWrite] {
+        &self.writes
+    }
+
+    /// One reported event for every over-cap content input.
+    #[must_use]
+    pub fn fallback_events(&self) -> &[FallbackEvent] {
+        &self.fallback_events
+    }
+
+    /// Preparation omissions and counts carried unchanged to application.
+    #[must_use]
+    pub fn preparation_report(&self) -> &EmbeddingPreparationReport {
+        &self.preparation_report
+    }
+}
+
+impl fmt::Debug for EmbeddingApplyPlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmbeddingApplyPlan")
+            .field("scope", &self.scope)
+            .field("write_count", &self.writes.len())
+            .field("fallback_events", &self.fallback_events)
+            .field("preparation_report", &self.preparation_report)
+            .finish()
+    }
+}
+
+/// Lowering failure before a storage application plan exists.
+#[derive(Debug, Error, PartialEq)]
+pub enum EmbeddingLowerError {
+    /// The provider broke the index-preserving prepared-input contract.
+    #[error("embedding outcome count mismatch: expected {expected}, got {actual}")]
+    OutcomeCountMismatch {
+        /// Number of prepared provider inputs.
+        expected: usize,
+        /// Number of provider outcome slots supplied by the caller.
+        actual: usize,
+    },
+    /// A provider vector cannot fit the configured storage index width.
+    #[error(
+        "embedding vector dimension mismatch for node {node_id}: expected {expected}, got {actual}"
+    )]
+    VectorDimensionMismatch {
+        /// Exact prepared target with the malformed vector.
+        node_id: NodeId,
+        /// Configured non-zero vector width.
+        expected: NonZeroU32,
+        /// Actual provider vector width.
+        actual: usize,
+    },
+    /// The caller supplied no usable model identifier for report provenance.
+    #[error("content embedding model id must not be blank")]
+    BlankModel,
+    /// The caller supplied no usable run identifier for report provenance.
+    #[error("content embedding run id must not be blank")]
+    BlankRunId,
+    /// A split policy requires structural work, so no terminal writes escape.
+    #[error("content embedding split deferred; no terminal outcomes were lowered")]
+    SplitDeferred {
+        /// Reported over-cap inputs that require the structural split operation.
+        events: Vec<FallbackEvent>,
+    },
+}
+
+impl EmbeddingLowerError {
+    /// Reported split events when lowering deferred the complete batch.
+    #[must_use]
+    pub fn fallback_events(&self) -> Option<&[FallbackEvent]> {
+        match self {
+            Self::SplitDeferred { events } => Some(events),
+            Self::OutcomeCountMismatch { .. }
+            | Self::VectorDimensionMismatch { .. }
+            | Self::BlankModel
+            | Self::BlankRunId => None,
+        }
+    }
+}
+
+/// Lower provider slots into a pure, all-or-nothing content application plan.
+///
+/// Outcome count and every embedded vector width are checked before any plan is
+/// built. A `Split` over-cap outcome defers the whole batch, including embedded
+/// siblings, while `Reject` makes only the over-cap slots terminal rejections.
+pub fn lower_content_outcomes(
+    batch: PreparedEmbeddingBatch,
+    outcomes: Vec<EmbedOutcome>,
+    fallback: ContentFallback,
+    model: impl Into<String>,
+    run_id: impl Into<String>,
+) -> Result<EmbeddingApplyPlan, EmbeddingLowerError> {
+    let PreparedEmbeddingBatch {
+        scope,
+        dimension,
+        inputs,
+        report,
+    } = batch;
+    if outcomes.len() != inputs.len() {
+        return Err(EmbeddingLowerError::OutcomeCountMismatch {
+            expected: inputs.len(),
+            actual: outcomes.len(),
+        });
+    }
+    for (input, outcome) in inputs.iter().zip(&outcomes) {
+        if let EmbedOutcome::Embedded(vector) = outcome {
+            if vector.len()
+                != usize::try_from(dimension.get()).expect("configured u32 dimension fits usize")
+            {
+                return Err(EmbeddingLowerError::VectorDimensionMismatch {
+                    node_id: input.target.node_id.clone(),
+                    expected: dimension,
+                    actual: vector.len(),
+                });
+            }
+        }
+    }
+
+    let model = model.into();
+    if model.trim().is_empty() {
+        return Err(EmbeddingLowerError::BlankModel);
+    }
+    let run_id = run_id.into();
+    if run_id.trim().is_empty() {
+        return Err(EmbeddingLowerError::BlankRunId);
+    }
+    let mut writes = Vec::with_capacity(inputs.len());
+    let mut fallback_events = Vec::new();
+    for (input, outcome) in inputs.into_iter().zip(outcomes) {
+        let target = input.target;
+        match outcome {
+            EmbedOutcome::Embedded(vector) => writes.push(EmbeddingWrite {
+                node_id: target.node_id,
+                expected_version_start: target.version_start,
+                expected_content_fingerprint: target.content_fingerprint,
+                outcome: EmbeddingOutcome::Embedded(vector),
+            }),
+            EmbedOutcome::TooLong { tokens, cap } => {
+                fallback_events.push(FallbackEvent {
+                    node: target.node_id.to_string(),
+                    field: FallbackField::Content,
+                    model: model.clone(),
+                    tokens: tokens
+                        .map(|count| u64::try_from(count).expect("usize token counts fit in u64")),
+                    cap,
+                    policy: fallback.policy_token().to_owned(),
+                    outcome: fallback.action(),
+                    run_id: run_id.clone(),
+                });
+                if matches!(fallback, ContentFallback::Reject) {
+                    writes.push(EmbeddingWrite {
+                        node_id: target.node_id,
+                        expected_version_start: target.version_start,
+                        expected_content_fingerprint: target.content_fingerprint,
+                        outcome: EmbeddingOutcome::RejectedOverCap,
+                    });
+                }
+            }
+        }
+    }
+    if matches!(fallback, ContentFallback::Split) && !fallback_events.is_empty() {
+        return Err(EmbeddingLowerError::SplitDeferred {
+            events: fallback_events,
+        });
+    }
+    Ok(EmbeddingApplyPlan {
+        scope,
+        writes,
+        fallback_events,
+        preparation_report: report,
+    })
 }
 
 /// Planning failure before any filesystem access.
@@ -1399,5 +1645,397 @@ mod tests {
             read_order,
             vec![Utf8PathBuf::from("a"), Utf8PathBuf::from("z")]
         );
+    }
+
+    fn prepared_direct(nodes: &[Node], dimension: u32) -> PreparedEmbeddingBatch {
+        resolve_embedding_inputs(
+            ready(plan_content_embeddings(configured_dim(dimension), &scope(), nodes).unwrap()),
+            |_| unreachable!("direct content needs no read"),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn content_resummarize_is_typed_invalid_before_lowering() {
+        assert_eq!(
+            validate_content_fallback(FallbackPolicy::Resummarize),
+            Err(FallbackMatrixError::ResummarizeInvalidForContent)
+        );
+    }
+
+    #[test]
+    fn reject_lowers_only_over_cap_slots_and_reports_every_event_field() {
+        let a = node("a", Some("alpha"), None, Snapshot::new(1));
+        let z = node("z", Some("zeta"), None, Snapshot::new(1));
+        let plan = lower_content_outcomes(
+            prepared_direct(&[z, a], 8),
+            vec![
+                EmbedOutcome::Embedded(vec![1.0; 8]),
+                EmbedOutcome::TooLong {
+                    tokens: Some(99),
+                    cap: 80,
+                },
+            ],
+            ContentFallback::Reject,
+            "provider/embed-v1",
+            "run-7",
+        )
+        .unwrap();
+
+        assert_eq!(plan.writes().len(), 2);
+        assert!(matches!(
+            plan.writes()[0].outcome,
+            EmbeddingOutcome::Embedded(_)
+        ));
+        assert_eq!(plan.writes()[1].outcome, EmbeddingOutcome::RejectedOverCap);
+        let event = &plan.fallback_events()[0];
+        assert_eq!(event.node, "example@main/z");
+        assert_eq!(event.field, FallbackField::Content);
+        assert_eq!(event.model, "provider/embed-v1");
+        assert_eq!(event.tokens, Some(99));
+        assert_eq!(event.cap, 80);
+        assert_eq!(event.policy, "reject");
+        assert_eq!(event.outcome, FallbackAction::Reject);
+        assert_eq!(event.run_id, "run-7");
+    }
+
+    #[test]
+    fn split_over_cap_defers_all_siblings_without_a_rejected_write() {
+        let a = node("a", Some("alpha"), None, Snapshot::new(1));
+        let z = node("z", Some("zeta"), None, Snapshot::new(1));
+        let error = lower_content_outcomes(
+            prepared_direct(&[a, z], 8),
+            vec![
+                EmbedOutcome::Embedded(vec![1.0; 8]),
+                EmbedOutcome::TooLong {
+                    tokens: None,
+                    cap: 80,
+                },
+            ],
+            ContentFallback::Split,
+            "provider/embed-v1",
+            "run-8",
+        )
+        .unwrap_err();
+
+        let events = error.fallback_events().unwrap();
+        assert_eq!(
+            events,
+            &[FallbackEvent {
+                node: "example@main/z".to_owned(),
+                field: FallbackField::Content,
+                model: "provider/embed-v1".to_owned(),
+                tokens: None,
+                cap: 80,
+                policy: "split".to_owned(),
+                outcome: FallbackAction::Split,
+                run_id: "run-8".to_owned(),
+            }]
+        );
+        assert!(matches!(error, EmbeddingLowerError::SplitDeferred { .. }));
+    }
+
+    #[test]
+    fn split_with_all_embedded_inputs_produces_an_apply_plan() {
+        let a = node("a", Some("alpha"), None, Snapshot::new(1));
+        let z = node("z", Some("zeta"), None, Snapshot::new(1));
+        let plan = lower_content_outcomes(
+            prepared_direct(&[z, a], 8),
+            vec![
+                EmbedOutcome::Embedded(vec![1.0; 8]),
+                EmbedOutcome::Embedded(vec![2.0; 8]),
+            ],
+            ContentFallback::Split,
+            "provider/embed-v1",
+            "run-9",
+        )
+        .unwrap();
+        assert_eq!(plan.writes().len(), 2);
+        assert!(plan.fallback_events().is_empty());
+        assert_eq!(plan.writes()[0].node_id.as_str(), "example@main/a");
+        assert_eq!(plan.writes()[1].node_id.as_str(), "example@main/z");
+    }
+
+    #[test]
+    fn lowering_rejects_outcome_count_mismatch_before_any_write_plan() {
+        let a = node("a", Some("alpha"), None, Snapshot::new(1));
+        let error = lower_content_outcomes(
+            prepared_direct(&[a], 8),
+            Vec::new(),
+            ContentFallback::Reject,
+            "provider/embed-v1",
+            "run-10",
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            EmbeddingLowerError::OutcomeCountMismatch {
+                expected: 1,
+                actual: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn blank_model_and_run_id_fail_before_split_or_reject_can_lower_anything() {
+        let a = node("a", Some("alpha"), None, Snapshot::new(1));
+        for fallback in [ContentFallback::Split, ContentFallback::Reject] {
+            for (model, expected) in [
+                ("", EmbeddingLowerError::BlankModel),
+                (" \t\n", EmbeddingLowerError::BlankModel),
+            ] {
+                let error = lower_content_outcomes(
+                    prepared_direct(&[a.clone()], 8),
+                    vec![EmbedOutcome::TooLong {
+                        tokens: Some(81),
+                        cap: 80,
+                    }],
+                    fallback,
+                    model,
+                    "run-blank-check",
+                )
+                .unwrap_err();
+                assert_eq!(error, expected);
+            }
+            for (run_id, expected) in [
+                ("", EmbeddingLowerError::BlankRunId),
+                (" \t\n", EmbeddingLowerError::BlankRunId),
+            ] {
+                let error = lower_content_outcomes(
+                    prepared_direct(&[a.clone()], 8),
+                    vec![EmbedOutcome::TooLong {
+                        tokens: Some(81),
+                        cap: 80,
+                    }],
+                    fallback,
+                    "provider/embed-v1",
+                    run_id,
+                )
+                .unwrap_err();
+                assert_eq!(error, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn vector_dimension_mismatch_is_all_or_none_with_the_exact_node() {
+        let a = node("a", Some("alpha"), None, Snapshot::new(1));
+        let z = node("z", Some("zeta"), None, Snapshot::new(1));
+        let error = lower_content_outcomes(
+            prepared_direct(&[a, z], 8),
+            vec![
+                EmbedOutcome::Embedded(vec![1.0; 8]),
+                EmbedOutcome::Embedded(vec![2.0; 7]),
+            ],
+            ContentFallback::Reject,
+            "provider/embed-v1",
+            "run-11",
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            EmbeddingLowerError::VectorDimensionMismatch {
+                node_id: NodeIdBuilder::new(scope().artifact().unwrap())
+                    .segment("z")
+                    .build(),
+                expected: NonZeroU32::new(8).unwrap(),
+                actual: 7,
+            }
+        );
+    }
+
+    #[test]
+    fn invalid_utf8_and_no_content_omissions_cannot_receive_outcomes_or_writes() {
+        let bytes = b"ok\xff";
+        let valid = node("a", Some("alpha"), None, Snapshot::new(1));
+        let invalid = node(
+            "b",
+            None,
+            Some(locator("doc", bytes, 2, 3)),
+            Snapshot::new(1),
+        );
+        let blank = node("c", Some(" \t"), None, Snapshot::new(1));
+        let make_batch = || {
+            resolve_embedding_inputs(
+                ready(
+                    plan_content_embeddings(configured(), &scope(), [&invalid, &blank, &valid])
+                        .unwrap(),
+                ),
+                |_| Ok(bytes.to_vec()),
+            )
+            .unwrap()
+        };
+        let error = lower_content_outcomes(
+            make_batch(),
+            vec![
+                EmbedOutcome::Embedded(vec![1.0; 8]),
+                EmbedOutcome::Embedded(vec![2.0; 8]),
+            ],
+            ContentFallback::Reject,
+            "provider/embed-v1",
+            "run-12",
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            EmbeddingLowerError::OutcomeCountMismatch {
+                expected: 1,
+                actual: 2,
+            }
+        ));
+
+        let plan = lower_content_outcomes(
+            make_batch(),
+            vec![EmbedOutcome::Embedded(vec![1.0; 8])],
+            ContentFallback::Reject,
+            "provider/embed-v1",
+            "run-12",
+        )
+        .unwrap();
+        assert_eq!(plan.writes().len(), 1);
+        assert_eq!(plan.writes()[0].node_id.as_str(), "example@main/a");
+        assert_eq!(plan.preparation_report().invalid_utf8_count(), 1);
+        assert_eq!(plan.preparation_report().ineligible_count(), 1);
+    }
+
+    #[test]
+    fn retry_same_batch_outcomes_model_and_run_id_is_equal_and_canonical() {
+        let a = node("a", Some("alpha"), None, Snapshot::new(1));
+        let z = node("z", Some("zeta"), None, Snapshot::new(1));
+        let outcomes = vec![
+            EmbedOutcome::Embedded(vec![1.0; 8]),
+            EmbedOutcome::TooLong {
+                tokens: Some(81),
+                cap: 80,
+            },
+        ];
+        let first = lower_content_outcomes(
+            prepared_direct(&[z.clone(), a.clone()], 8),
+            outcomes.clone(),
+            ContentFallback::Reject,
+            "provider/embed-v1",
+            "run-13",
+        )
+        .unwrap();
+        let retry = lower_content_outcomes(
+            prepared_direct(&[a, z], 8),
+            outcomes,
+            ContentFallback::Reject,
+            "provider/embed-v1",
+            "run-13",
+        )
+        .unwrap();
+        assert_eq!(first, retry);
+        assert_eq!(first.writes()[0].node_id.as_str(), "example@main/a");
+        assert_eq!(first.writes()[1].node_id.as_str(), "example@main/z");
+        assert_eq!(first.fallback_events()[0].node, "example@main/z");
+    }
+
+    #[test]
+    fn mixed_multi_over_cap_outcomes_are_canonical_for_split_and_reject() {
+        let a = node("a", Some("alpha"), None, Snapshot::new(1));
+        let b = node("b", Some("bravo"), None, Snapshot::new(1));
+        let m = node("m", Some("middle"), None, Snapshot::new(1));
+        let z = node("z", Some("zeta"), None, Snapshot::new(1));
+        let outcomes = vec![
+            EmbedOutcome::TooLong {
+                tokens: Some(81),
+                cap: 80,
+            },
+            EmbedOutcome::Embedded(vec![2.0; 8]),
+            EmbedOutcome::TooLong {
+                tokens: None,
+                cap: 80,
+            },
+            EmbedOutcome::Embedded(vec![4.0; 8]),
+        ];
+        let split_error = lower_content_outcomes(
+            prepared_direct(&[z.clone(), a.clone(), m.clone(), b.clone()], 8),
+            outcomes.clone(),
+            ContentFallback::Split,
+            "provider/embed-v1",
+            "run-15",
+        )
+        .unwrap_err();
+        assert_eq!(
+            split_error.fallback_events(),
+            Some(
+                [
+                    FallbackEvent {
+                        node: "example@main/a".to_owned(),
+                        field: FallbackField::Content,
+                        model: "provider/embed-v1".to_owned(),
+                        tokens: Some(81),
+                        cap: 80,
+                        policy: "split".to_owned(),
+                        outcome: FallbackAction::Split,
+                        run_id: "run-15".to_owned(),
+                    },
+                    FallbackEvent {
+                        node: "example@main/m".to_owned(),
+                        field: FallbackField::Content,
+                        model: "provider/embed-v1".to_owned(),
+                        tokens: None,
+                        cap: 80,
+                        policy: "split".to_owned(),
+                        outcome: FallbackAction::Split,
+                        run_id: "run-15".to_owned(),
+                    },
+                ]
+                .as_slice()
+            )
+        );
+        assert!(matches!(
+            split_error,
+            EmbeddingLowerError::SplitDeferred { .. }
+        ));
+
+        let reject_plan = lower_content_outcomes(
+            prepared_direct(&[m, b, z, a], 8),
+            outcomes,
+            ContentFallback::Reject,
+            "provider/embed-v1",
+            "run-15",
+        )
+        .unwrap();
+        assert_eq!(
+            reject_plan
+                .writes()
+                .iter()
+                .map(|write| (write.node_id.as_str(), &write.outcome))
+                .collect::<Vec<_>>(),
+            vec![
+                ("example@main/a", &EmbeddingOutcome::RejectedOverCap),
+                ("example@main/b", &EmbeddingOutcome::Embedded(vec![2.0; 8])),
+                ("example@main/m", &EmbeddingOutcome::RejectedOverCap),
+                ("example@main/z", &EmbeddingOutcome::Embedded(vec![4.0; 8])),
+            ]
+        );
+        assert_eq!(
+            reject_plan
+                .fallback_events()
+                .iter()
+                .map(|event| event.node.as_str())
+                .collect::<Vec<_>>(),
+            vec!["example@main/a", "example@main/m"]
+        );
+    }
+
+    #[test]
+    fn apply_plan_debug_redacts_vectors_and_prepared_source_text() {
+        let source = "SENTINEL_EMBEDDING_SOURCE_TEXT";
+        let a = node("a", Some(source), None, Snapshot::new(1));
+        let plan = lower_content_outcomes(
+            prepared_direct(&[a], 8),
+            vec![EmbedOutcome::Embedded(vec![13.25; 8])],
+            ContentFallback::Reject,
+            "provider/embed-v1",
+            "run-14",
+        )
+        .unwrap();
+        let debug = format!("{plan:?}");
+        assert!(!debug.contains(source));
+        assert!(!debug.contains("13.25"));
+        assert!(debug.contains("write_count"));
     }
 }
