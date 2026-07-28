@@ -1,10 +1,13 @@
-//! Deterministic, provider-free preparation for content embeddings.
+//! Deterministic preparation, guarded outcome lowering, and runtime binding for
+//! structural content embeddings.
 //!
-//! B1R deliberately stops before provider outcome lowering or persistence. The
-//! planner applies the model-owned structural eligibility predicate, and the
-//! resolver turns only exact locator spans into UTF-8 inputs after rechecking
-//! the bage raw/region anchors. This keeps a later provider/persistence stage
-//! unable to fabricate text or silently vectorize drifted source bytes.
+//! The planner applies the model-owned structural eligibility predicate, and
+//! the resolver turns only exact locator spans into UTF-8 inputs after
+//! rechecking bage raw/region anchors. Guarded provider outcomes then lower
+//! all-or-nothing into exact CAS-anchored storage writes and value-only fallback
+//! evidence. The pipeline owns execution and persistence ordering; this module
+//! keeps each intermediate value unable to fabricate text, silently truncate,
+//! or file a vector under drifted source bytes.
 
 use std::{collections::BTreeMap, fmt, io, num::NonZeroU32, sync::Arc};
 

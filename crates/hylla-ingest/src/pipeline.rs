@@ -1,7 +1,8 @@
 //! `IngestPipeline` — the top-level ingest entry point (`docs/MVP_BUILD_PLAN.md`
-//! U2.6): walks a repo root, routes+builds every surviving file, and lands the
-//! whole batch through the storage port's sole [`Storage::apply`] primitive —
-//! after first enforcing the forward-only re-ingest guard (SPEC §3.1.13/§3.7):
+//! U2.6): walks a repo root, routes+builds every surviving file, lands the
+//! structural batch through [`Storage::apply`], persists an optional atomic
+//! embedding-outcome batch, and advances the artifact head last — after first
+//! enforcing the forward-only re-ingest guard (SPEC §3.1.13/§3.7):
 //! a version that is not strictly forward of the artifact's currently-recorded
 //! `latest_version` is rejected with a structured [`IngestError::NotForward`]
 //! BEFORE any walking/building/writing happens, so a rejected re-ingest is a
@@ -13,13 +14,14 @@
 //! `tokio::task::JoinSet` of at most [`default_concurrency`] workers that
 //! share one [`FileParser`] and a read-only [`Storage`] handle; `Route::Doc`
 //! files stay serial because their [`DocLoader`] is not `Send`. Workers only
-//! PRODUCE nodes/edges — there is exactly ONE writer: the single
-//! [`Storage::apply`] call that lands the whole `ChangeSet` after every worker
-//! has finished. Per-file results are reassembled in walk order (never
-//! completion order), so the emitted `ChangeSet` and [`IngestReport`] are
-//! byte-identical to a serial run regardless of how tasks interleave.
+//! PRODUCE nodes/edges; persistence stays serial and ordered after all workers:
+//! structural apply, optional atomic embedding outcomes, report validation,
+//! artifact-head advance. Per-file results are reassembled in walk order
+//! (never completion order), so the emitted `ChangeSet` and [`IngestReport`]
+//! are byte-identical to a serial run regardless of how tasks interleave.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -34,8 +36,13 @@ use crate::builder::code::DeclIndexRole;
 use crate::builder::registry::NodeLookup;
 use crate::builder::{CrossFileOutput, link_imports, link_references};
 use crate::cancel::CancelToken;
+use crate::embedding::{
+    ContentEmbeddingRuntime, EmbeddingCapability, EmbeddingLowerError, EmbeddingPlan,
+    EmbeddingPlanError, EmbeddingResolveError, lower_content_outcomes, plan_content_embeddings,
+    resolve_embedding_inputs,
+};
 use crate::parser::{FileFacts, FileLinkage, FileParser};
-use crate::report::{IngestReport, SkippedFile};
+use crate::report::{EmbeddingRunReport, EmbeddingRunReportError, IngestReport, SkippedFile};
 use crate::resolve::{Project, ResolveError};
 use crate::runner::{
     self, BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file,
@@ -150,6 +157,32 @@ where
     /// ([`StorageError::ArtifactAdvanceWorkingBand`]).
     #[error("record artifact metadata: {0}")]
     UpsertArtifact(#[source] StorageError),
+    /// A content-embedding runtime was supplied but this storage adapter exposes
+    /// no vector capability. Rejected before reconciliation or candidate work.
+    #[error("content embedding configured but storage has no vector capability")]
+    EmbeddingCapabilityUnavailable,
+    /// Runtime and storage selected different fixed vector widths. Rejected
+    /// before reconciliation, filesystem reads, provider calls, or writes.
+    #[error(
+        "content embedding dimension {runtime} does not match storage vector dimension {storage}"
+    )]
+    EmbeddingDimensionMismatch {
+        /// Width bound into the validated content runtime.
+        runtime: NonZeroU32,
+        /// Width exposed by the selected storage vector index.
+        storage: NonZeroU32,
+    },
+    /// An embedding-stage failure after the mutating working-band reconciliation
+    /// sweep. The exact sweep report travels with the error so cleanup cannot
+    /// disappear merely because no successful [`IngestReport`] was returned.
+    #[error("content embedding failed after reconciliation {reconcile:?}: {source}")]
+    EmbeddingAfterReconcile {
+        /// Exact pre-ingest cleanup already committed before the failure.
+        reconcile: hylla_storage::ReconcileReport,
+        /// Typed embedding stage which failed.
+        #[source]
+        source: EmbeddingExecutionError,
+    },
     /// Resolving git provenance for the snapshot↔commit mapping failed
     /// (SPEC §3.1.2.1): shallow clone, non-git dir, or the in-process git read
     /// (gix) failed. Surfaced as a typed cause so a git-provenance failure is
@@ -162,13 +195,19 @@ where
         #[source]
         source: crate::git::GitError,
     },
-    /// The passed [`CancelToken`] was cancelled before the batch was applied.
-    /// Cancellation is checked cooperatively (before the walk and between
-    /// files), so a cancelled ingest never reaches [`Storage::apply`] — no
-    /// partial batch is written, same no-op guarantee as
-    /// [`IngestError::NotForward`].
+    /// The passed [`CancelToken`] was already cancelled before reconciliation.
+    /// This early shape is a storage no-op. Later cancellation uses
+    /// [`Self::CancelledAfterReconcile`] so any cleanup side effect is explicit.
     #[error("ingest cancelled before the batch was applied")]
     Cancelled,
+    /// Cancellation observed after working-band reconciliation. No candidate
+    /// structural/vector/head state landed, but the exact already-committed
+    /// cleanup is returned rather than silently lost.
+    #[error("ingest cancelled after reconciliation {reconcile:?}")]
+    CancelledAfterReconcile {
+        /// Exact cleanup which completed before cancellation was observed.
+        reconcile: hylla_storage::ReconcileReport,
+    },
     /// The repo's git work tree is DIRTY (uncommitted/untracked changes) and
     /// the caller did not pass `allow_dirty` (ratified default-reject, SPEC
     /// §1.1.30 dirty-tree ingest). A dirty tree matches no commit, so ingesting
@@ -238,6 +277,33 @@ where
     },
 }
 
+/// Content-embedding failures which occur after working-band reconciliation.
+///
+/// Kept nested under [`IngestError::EmbeddingAfterReconcile`] so every caller
+/// receives both the typed cause and exact already-committed cleanup evidence.
+#[derive(Debug, Error)]
+pub enum EmbeddingExecutionError {
+    /// Deterministic planning rejected the assembled nodes.
+    #[error("plan content embeddings: {0}")]
+    Plan(#[source] Box<EmbeddingPlanError>),
+    /// Exact locator-backed source resolution failed.
+    #[error("resolve content embedding inputs: {0}")]
+    Resolve(#[source] Box<EmbeddingResolveError>),
+    /// The guarded provider failed with a batch-fatal error.
+    #[error("embed content inputs: {0}")]
+    Provider(#[source] Box<hylla_llm::LlmError>),
+    /// Guarded outcomes could not form one terminal persistence batch.
+    #[error("lower content embedding outcomes: {0}")]
+    Lower(#[source] Box<EmbeddingLowerError>),
+    /// The vector adapter rejected the exact terminal outcome batch.
+    #[error("apply content embedding outcomes: {0}")]
+    Apply(#[source] StorageError),
+    /// Actual preparation and persistence counts could not form an honest wire
+    /// report. The artifact head is not advanced when this occurs.
+    #[error("project content embedding report: {0}")]
+    Report(#[source] Box<EmbeddingRunReportError>),
+}
+
 /// Adapts any [`Storage`] to [`NodeLookup`] by turning
 /// `StorageError::NodeNotFound` into `Ok(None)` — the same "missing state is
 /// `None`, not an `Err`" contract every store-backed slot-registry caller in
@@ -264,11 +330,11 @@ impl<S: Storage> NodeLookup for StorageNodeLookup<S> {
     }
 }
 
-/// Walks a repo, routes+builds every surviving file, and lands the batch
-/// atomically through `S`'s [`Storage::apply`] — the crate's top-level
-/// ingest entry point. `storage`/`blobs`/`parser` are held behind `Arc` so
-/// the bage-file build fan-out can share them across `JoinSet` workers
-/// without cloning the underlying backend.
+/// Walks a repo, routes+builds every surviving file, and performs the ordered
+/// structural/embedding/head persistence sequence — the crate's top-level
+/// ingest entry point. `storage`/`blobs`/`parser` are held behind `Arc` so the
+/// bage-file build fan-out can share them across `JoinSet` workers without
+/// cloning the underlying backend.
 pub struct IngestPipeline<S, L, B>
 where
     S: Storage,
@@ -279,6 +345,7 @@ where
     doc_loader: Option<Arc<L>>,
     blobs: Arc<B>,
     parser: Arc<FileParser>,
+    content_embedding: Option<ContentEmbeddingRuntime>,
 }
 
 impl<S, L, B> IngestPipeline<S, L, B>
@@ -297,7 +364,16 @@ where
             doc_loader: doc_loader.map(Arc::new),
             blobs: Arc::new(blobs),
             parser: Arc::new(FileParser::new()),
+            content_embedding: None,
         }
+    }
+
+    /// Enables the validated content-embedding stage while preserving
+    /// [`Self::new`] as the vectorless constructor used by existing callers.
+    #[must_use]
+    pub fn with_content_embedding(mut self, runtime: ContentEmbeddingRuntime) -> Self {
+        self.content_embedding = Some(runtime);
+        self
     }
 
     /// Ingests `repo` at `artifact`/`version` with [`default_concurrency`]
@@ -356,13 +432,13 @@ where
     }
 
     /// Ingests `repo` at `artifact`/`version`, aborting cooperatively if
-    /// `cancel` is (or becomes) cancelled. A cancelled run never reaches
-    /// [`Storage::apply`], so it is a pure no-op against storage
-    /// ([`IngestError::Cancelled`]).
+    /// `cancel` is (or becomes) cancelled. A cancelled run never reaches the
+    /// candidate structural apply. Cancellation observed after reconciliation
+    /// returns [`IngestError::CancelledAfterReconcile`] with the exact cleanup.
     ///
     /// # Errors
-    /// See [`IngestError`] — adds [`IngestError::Cancelled`] on top of
-    /// [`Self::ingest`]'s failure modes.
+    /// See [`IngestError`] — adds the early [`IngestError::Cancelled`] and
+    /// post-reconcile [`IngestError::CancelledAfterReconcile`] shapes.
     pub async fn ingest_with_cancel(
         &self,
         repo: &Utf8Path,
@@ -487,6 +563,26 @@ where
             Err(other) => return Err(IngestError::ReadArtifact(other)),
         };
 
+        // A configured runtime is meaningful only against an actual vector
+        // capability at the same fixed width. Reject this pure configuration
+        // mismatch before reconcile mutates stranded working state.
+        let content_vector = match self.content_embedding.as_ref() {
+            None => None,
+            Some(runtime) => {
+                let vector = self
+                    .storage
+                    .vector()
+                    .ok_or(IngestError::EmbeddingCapabilityUnavailable)?;
+                if vector.dim() != runtime.dimension() {
+                    return Err(IngestError::EmbeddingDimensionMismatch {
+                        runtime: runtime.dimension(),
+                        storage: vector.dim(),
+                    });
+                }
+                Some(vector)
+            }
+        };
+
         // V7 reconcile: sweep any stranded GDD working-band residue (crashed/
         // abandoned session, F2 divergence, band-ahead crash residual) BEFORE
         // this ingest applies — a partial working state can never survive an
@@ -496,6 +592,20 @@ where
             .reconcile_working_band(&artifact, head_band)
             .await
             .map_err(IngestError::Reconcile)?;
+        if !reconcile.is_clean() {
+            // Failure-independent runtime signal: later build/read/provider/
+            // storage failures cannot make this cleanup completely quiet.
+            // Embedding/cancellation errors additionally carry the exact report;
+            // general post-reconcile error context remains a broader API task.
+            tracing::warn!(
+                artifact = %artifact,
+                working_rows_removed = reconcile.working_rows_removed,
+                committed_rows_reopened = reconcile.committed_rows_reopened,
+                bands_ahead = ?reconcile.bands_ahead,
+                reopen_anomalies = ?reconcile.reopen_anomalies,
+                "pre-ingest working-band reconciliation changed storage"
+            );
+        }
 
         let walked = walker::walk(repo).map_err(|source| IngestError::Walk {
             repo: repo.to_owned(),
@@ -525,7 +635,7 @@ where
             .filter(|(_, f)| f.route == Route::Doc)
         {
             if cancel.is_cancelled() {
-                return Err(IngestError::Cancelled);
+                return Err(IngestError::CancelledAfterReconcile { reconcile });
             }
             let outcome = runner::run_file(
                 &self.parser,
@@ -616,7 +726,7 @@ where
         // Cooperative cancellation may have left some slots unbuilt; do not
         // apply a partial batch.
         if cancel.is_cancelled() {
-            return Err(IngestError::Cancelled);
+            return Err(IngestError::CancelledAfterReconcile { reconcile });
         }
 
         // Fold per-file results in walk order — identical accumulation order
@@ -703,6 +813,96 @@ where
         nodes.extend(dockerfiles.nodes);
         edges.extend(dockerfiles.edges);
 
+        // Complete every fallible embedding preparation/provider/lowering step
+        // before candidate structural rows are written. The pre-ingest
+        // reconciliation above may already have repaired stranded working state
+        // (and doc builders may already have placed deduplicated CAS blobs), but
+        // failures here cannot land this candidate snapshot, vectors, or head.
+        let (embedding_plan, vectorless_embedding_report) = match self.content_embedding.as_ref() {
+            None => (
+                None,
+                Some(EmbeddingRunReport::vectorless(
+                    u64::try_from(nodes.len())
+                        .expect("usize node count fits the stable u64 wire width"),
+                )),
+            ),
+            Some(runtime) => {
+                let plan = match plan_content_embeddings(
+                    EmbeddingCapability::Configured {
+                        dim: runtime.dimension(),
+                    },
+                    &scope,
+                    &nodes,
+                ) {
+                    Ok(plan) => plan,
+                    Err(source) => {
+                        return Err(IngestError::EmbeddingAfterReconcile {
+                            reconcile,
+                            source: EmbeddingExecutionError::Plan(Box::new(source)),
+                        });
+                    }
+                };
+                let EmbeddingPlan::Ready(plan) = plan else {
+                    unreachable!("configured capability always produces a ready plan")
+                };
+                let batch = match resolve_embedding_inputs(plan, |path| {
+                    read_embedding_source(repo, path)
+                }) {
+                    Ok(batch) => batch,
+                    Err(source) => {
+                        return Err(IngestError::EmbeddingAfterReconcile {
+                            reconcile,
+                            source: EmbeddingExecutionError::Resolve(Box::new(source)),
+                        });
+                    }
+                };
+                let outcomes = {
+                    let inputs: Vec<&str> =
+                        batch.inputs().iter().map(|input| input.text()).collect();
+                    match hylla_llm::guard_embed(
+                        runtime.embedder().as_ref(),
+                        &inputs,
+                        runtime.guard(),
+                        |text| runtime.token_counter().count(text),
+                    )
+                    .await
+                    {
+                        Ok(outcomes) => outcomes,
+                        Err(source) => {
+                            return Err(IngestError::EmbeddingAfterReconcile {
+                                reconcile,
+                                source: EmbeddingExecutionError::Provider(Box::new(source)),
+                            });
+                        }
+                    }
+                };
+                let run_id = embedding_logical_run_id(&artifact, version);
+                let plan = match lower_content_outcomes(
+                    batch,
+                    outcomes,
+                    runtime.fallback(),
+                    runtime.model(),
+                    run_id,
+                ) {
+                    Ok(plan) => plan,
+                    Err(source) => {
+                        return Err(IngestError::EmbeddingAfterReconcile {
+                            reconcile,
+                            source: EmbeddingExecutionError::Lower(Box::new(source)),
+                        });
+                    }
+                };
+                (Some(plan), None)
+            }
+        };
+
+        // Cancellation during provider work is observed before either
+        // persistence stage. Reconciliation/blob effects remain auditable, but
+        // no candidate structural/vector/head state lands.
+        if cancel.is_cancelled() {
+            return Err(IngestError::CancelledAfterReconcile { reconcile });
+        }
+
         let cs = ChangeSet {
             scope,
             evict_file_paths,
@@ -710,6 +910,37 @@ where
             edges,
         };
         let apply_report = self.storage.apply(cs).await.map_err(IngestError::Apply)?;
+
+        let embedding = match embedding_plan {
+            None => vectorless_embedding_report
+                .expect("vectorless preparation always creates its report"),
+            Some(plan) => {
+                let (scope, writes, fallback_events, preparation_report) = plan.into_parts();
+                let applied = match content_vector
+                    .expect("configured vector capability was preflighted")
+                    .apply_embedding_outcomes(&scope, writes)
+                    .await
+                {
+                    Ok(applied) => applied,
+                    Err(source) => {
+                        return Err(IngestError::EmbeddingAfterReconcile {
+                            reconcile,
+                            source: EmbeddingExecutionError::Apply(source),
+                        });
+                    }
+                };
+                match EmbeddingRunReport::completed(&preparation_report, &fallback_events, applied)
+                {
+                    Ok(report) => report,
+                    Err(source) => {
+                        return Err(IngestError::EmbeddingAfterReconcile {
+                            reconcile,
+                            source: EmbeddingExecutionError::Report(Box::new(source)),
+                        });
+                    }
+                }
+            }
+        };
 
         // AF7(i): atomic band-monotonic advance, NOT a blind `upsert_artifact`.
         // Two concurrent structural ingests on the same `(artifact, branch)` both
@@ -738,6 +969,7 @@ where
             reconcile,
             ignored_project_configs,
             lockfile_dependencies,
+            embedding,
         })
     }
 }
@@ -779,6 +1011,60 @@ type BageWorkerItem = (
     BageResult,
     Result<Option<FileFacts>, crate::parser::ParseFileError>,
 );
+
+/// Reads one freshly assembled locator without depending on process CWD.
+///
+/// The model contract is repo-relative. Current builders can also carry the
+/// walked spelling (absolute under an absolute `repo`, or `repo/path` under a
+/// relative root), so both in-repo forms are accepted during normalization.
+/// Parent traversal and paths which resolve outside `repo` fail before the
+/// source bytes are read.
+fn read_embedding_source(repo: &Utf8Path, path: &Utf8Path) -> std::io::Result<Vec<u8>> {
+    if path
+        .components()
+        .any(|component| component.as_str() == "..")
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("embedding locator `{path}` contains parent traversal"),
+        ));
+    }
+    let source = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        if path.starts_with(repo) {
+            path.to_owned()
+        } else {
+            repo.join(path)
+        }
+    };
+    let canonical_repo = std::fs::canonicalize(repo.as_std_path())?;
+    let canonical_source = std::fs::canonicalize(source.as_std_path())?;
+    if !canonical_source.starts_with(&canonical_repo) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("embedding locator `{path}` resolves outside repo `{repo}`"),
+        ));
+    }
+    std::fs::read(canonical_source)
+}
+
+/// Retry-stable logical operation identity for fallback-event provenance.
+///
+/// Length prefixes make the artifact/branch tuple injective even when either
+/// validated non-empty field itself contains `:` or `@`. Repeating the same
+/// artifact snapshot intentionally repeats this ID: it is a logical ingest ID,
+/// not a physical provider-attempt ID.
+fn embedding_logical_run_id(artifact: &ArtifactRef, version: Snapshot) -> String {
+    format!(
+        "ingest:v1:{}:{}:{}:{}:{}",
+        artifact.artifact_id.len(),
+        artifact.artifact_id,
+        artifact.branch.len(),
+        artifact.branch,
+        version.value()
+    )
+}
 
 /// Repo-relative view of a walked path: the resolver + fact specifiers work in
 /// repo-relative space (a Rust `crate::api` binds `api.rs`), while node ids key
@@ -1088,6 +1374,77 @@ mod tests {
         let dir = TempDir::new().expect("tempdir");
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
         (FsBlobStore::new(root), dir)
+    }
+
+    #[test]
+    fn embedding_source_reads_are_repo_anchored_and_cannot_escape() {
+        let repo_dir = TempDir::new().expect("repo tempdir");
+        let repo = Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).expect("utf8 repo");
+        std::fs::create_dir(repo.join("src")).expect("create source dir");
+        std::fs::write(repo.join("src/lib.rs"), b"exact bytes").expect("write source");
+
+        assert_eq!(
+            read_embedding_source(&repo, Utf8Path::new("src/lib.rs")).expect("relative read"),
+            b"exact bytes"
+        );
+        assert_eq!(
+            read_embedding_source(&repo, &repo.join("src/lib.rs")).expect("walked absolute read"),
+            b"exact bytes"
+        );
+        assert!(read_embedding_source(&repo, Utf8Path::new("../escape.rs")).is_err());
+
+        let outside_dir = TempDir::new().expect("outside tempdir");
+        let outside =
+            Utf8PathBuf::from_path_buf(outside_dir.path().join("escape.rs")).expect("utf8 outside");
+        std::fs::write(&outside, b"outside").expect("write outside");
+        assert!(read_embedding_source(&repo, &outside).is_err());
+
+        let outside_name = outside_dir
+            .path()
+            .file_name()
+            .expect("outside tempdir basename")
+            .to_string_lossy();
+        let absolute_parent_escape = repo
+            .join("..")
+            .join(outside_name.as_ref())
+            .join("escape.rs");
+        assert!(
+            absolute_parent_escape.starts_with(&repo),
+            "lexical prefix alone would admit the escape"
+        );
+        assert!(read_embedding_source(&repo, &absolute_parent_escape).is_err());
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, repo.join("outside-link"))
+                .expect("create outside symlink");
+            assert!(read_embedding_source(&repo, Utf8Path::new("outside-link")).is_err());
+        }
+    }
+
+    #[test]
+    fn embedding_logical_run_id_is_injective_and_retry_stable() {
+        let left = ArtifactRef::new("a@b", "c:d").expect("left artifact");
+        let right = ArtifactRef::new("a", "b@c:d").expect("right artifact");
+        assert_eq!(left.to_string(), right.to_string(), "display is ambiguous");
+
+        let version = Snapshot::committed(7).expect("committed snapshot");
+        let first = embedding_logical_run_id(&left, version);
+        assert_eq!(
+            first,
+            embedding_logical_run_id(&left, version),
+            "same logical ingest retry repeats the run id"
+        );
+        assert_ne!(
+            first,
+            embedding_logical_run_id(&right, version),
+            "length-prefixed identity separates ambiguous displays"
+        );
+        assert_ne!(
+            first,
+            embedding_logical_run_id(&left, Snapshot::committed(8).unwrap()),
+            "snapshot is part of the logical operation identity"
+        );
     }
 
     /// A multi-file, multi-language fixture: several bage-routed Rust files

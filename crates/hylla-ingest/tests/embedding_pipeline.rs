@@ -1,0 +1,293 @@
+//! Real-libsql pipeline coverage for the value-only content-embedding report.
+
+use std::{
+    num::NonZeroU32,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+use camino::Utf8PathBuf;
+use hylla_blob_fs::FsBlobStore;
+use hylla_doc::PdfiumDocLoader;
+use hylla_ingest::{
+    IngestPipeline,
+    embedding::{ContentEmbeddingRuntime, EmbeddingLowerError},
+    pipeline::{EmbeddingExecutionError, IngestError},
+};
+use hylla_llm::{CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter};
+use hylla_model::{ArtifactRef, Scope, Snapshot};
+use hylla_storage::{Storage, StorageError};
+use hylla_storage_libsql::LibsqlStorage;
+use tempfile::TempDir;
+
+const MODEL: &str = "test/tiny-embed-v1";
+const DIMENSION: u32 = 2;
+
+struct TinyEmbedder {
+    calls: AtomicUsize,
+}
+
+impl TinyEmbedder {
+    fn new() -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Embedder for TinyEmbedder {
+    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
+        self.calls.fetch_add(1, Ordering::Relaxed);
+        Ok(inputs.iter().map(|_| vec![0.25, 0.75]).collect())
+    }
+
+    fn model_id(&self) -> &str {
+        MODEL
+    }
+}
+
+async fn store(dimension: Option<NonZeroU32>) -> LibsqlStorage {
+    let storage = LibsqlStorage::open_in_memory().await.expect("open libsql");
+    if let Some(dimension) = dimension {
+        storage
+            .configure_embedding_dim(dimension)
+            .expect("configure embedding dimension before schema");
+    }
+    storage.ensure_schema().await.expect("ensure schema");
+    storage
+}
+
+fn blob_store() -> (FsBlobStore, TempDir) {
+    let dir = TempDir::new().expect("blob tempdir");
+    let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 blob tempdir");
+    (FsBlobStore::new(root), dir)
+}
+
+fn fixture_repo() -> TempDir {
+    let dir = TempDir::new().expect("repo tempdir");
+    std::fs::write(
+        dir.path().join("lib.rs"),
+        "/// A tiny embeddable item.\npub fn answer() -> u32 { 42 }\n",
+    )
+    .expect("write fixture source");
+    dir
+}
+
+fn utf8_root(dir: &TempDir) -> Utf8PathBuf {
+    Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 repo tempdir")
+}
+
+#[tokio::test]
+async fn vectorless_pipeline_reports_nonzero_nodes_without_embedding() {
+    let storage = store(None).await;
+    let (blobs, _blob_dir) = blob_store();
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs);
+    let repo = fixture_repo();
+
+    let report = pipeline
+        .ingest(
+            &utf8_root(&repo),
+            ArtifactRef::new("example/vectorless", "main").expect("artifact"),
+            Snapshot::committed(1).expect("committed snapshot"),
+        )
+        .await
+        .expect("vectorless ingest succeeds");
+
+    assert!(report.embedding.is_vectorless());
+    assert!(
+        report
+            .embedding
+            .nodes_seen()
+            .expect("known vectorless count")
+            > 0,
+        "the real structural ingest must observe nodes"
+    );
+    assert_eq!(report.embedding.prepared_count(), None);
+    assert_eq!(report.embedding.embedded(), None);
+}
+
+#[tokio::test]
+async fn configured_pipeline_persists_vectors_and_reports_completed_counts() {
+    let dimension = NonZeroU32::new(DIMENSION).expect("non-zero dimension");
+    let storage = store(Some(dimension)).await;
+    let (blobs, _blob_dir) = blob_store();
+    let runtime = ContentEmbeddingRuntime::new(
+        Arc::new(TinyEmbedder::new()),
+        GuardConfig {
+            max_input_tokens: 8_192,
+            margin: 0,
+        },
+        TokenCounter::resolve(CL100K_BASE).expect("cl100k tokenizer"),
+        MODEL,
+        dimension,
+        FallbackPolicy::Reject,
+    )
+    .expect("validated embedding runtime");
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_content_embedding(runtime);
+    let repo = fixture_repo();
+    let artifact = ArtifactRef::new("example/configured", "main").expect("artifact");
+
+    let report = pipeline
+        .ingest(
+            &utf8_root(&repo),
+            artifact.clone(),
+            Snapshot::committed(1).expect("committed snapshot"),
+        )
+        .await
+        .expect("configured ingest succeeds");
+
+    let embedding = &report.embedding;
+    let nodes_seen = embedding.nodes_seen().expect("completed nodes_seen");
+    let prepared = embedding
+        .prepared_count()
+        .expect("completed prepared_count");
+    let ineligible = embedding.ineligible().expect("completed omissions");
+    let invalid_utf8 = embedding.invalid_utf8().expect("completed UTF-8 omissions");
+    assert!(!embedding.is_vectorless());
+    assert!(prepared > 0, "fixture must produce provider-ready content");
+    assert_eq!(embedding.embedded(), Some(prepared));
+    assert_eq!(embedding.rejected_over_cap(), Some(0));
+    assert!(
+        embedding
+            .fallback_events()
+            .expect("completed fallbacks")
+            .is_empty()
+    );
+    assert_eq!(
+        nodes_seen,
+        prepared
+            + u64::try_from(ineligible.len()).expect("count")
+            + u64::try_from(invalid_utf8.len()).expect("count"),
+        "all supplied nodes have exactly one preparation outcome"
+    );
+
+    let scope = Scope::Artifact(artifact);
+    let hits = storage
+        .vector()
+        .expect("configured vector capability")
+        .top_k(
+            &[0.25, 0.75],
+            NonZeroU32::new(1).expect("non-zero top_k"),
+            Some(&scope),
+        )
+        .await
+        .expect("real vector query");
+    assert_eq!(
+        hits.len(),
+        1,
+        "persisted embedding is queryable through libsql"
+    );
+}
+
+#[tokio::test]
+async fn runtime_storage_dimension_mismatch_rejects_before_provider_or_candidate_state() {
+    let storage = store(NonZeroU32::new(DIMENSION)).await;
+    let (blobs, _blob_dir) = blob_store();
+    let embedder = Arc::new(TinyEmbedder::new());
+    let runtime = ContentEmbeddingRuntime::new(
+        embedder.clone(),
+        GuardConfig {
+            max_input_tokens: 8_192,
+            margin: 0,
+        },
+        TokenCounter::resolve(CL100K_BASE).expect("cl100k tokenizer"),
+        MODEL,
+        NonZeroU32::new(DIMENSION + 1).expect("non-zero mismatched dimension"),
+        FallbackPolicy::Reject,
+    )
+    .expect("runtime itself is valid");
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_content_embedding(runtime);
+    let repo = fixture_repo();
+    let artifact = ArtifactRef::new("example/dimension-mismatch", "main").expect("artifact");
+
+    let error = pipeline
+        .ingest(
+            &utf8_root(&repo),
+            artifact.clone(),
+            Snapshot::committed(1).expect("committed snapshot"),
+        )
+        .await
+        .expect_err("runtime/storage dimension mismatch must reject");
+    assert!(matches!(
+        error,
+        IngestError::EmbeddingDimensionMismatch {
+            runtime,
+            storage: configured,
+        } if runtime == NonZeroU32::new(DIMENSION + 1).unwrap()
+            && configured == NonZeroU32::new(DIMENSION).unwrap()
+    ));
+    assert_eq!(embedder.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        storage
+            .graph_head(Some(Scope::Artifact(artifact.clone())))
+            .await
+            .expect("graph head"),
+        Default::default(),
+        "dimension preflight must not land structural rows"
+    );
+    assert!(matches!(
+        Storage::get_artifact(&storage, &artifact).await,
+        Err(StorageError::ArtifactNotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn split_fallback_defers_after_clean_reconcile_without_candidate_artifact_or_head() {
+    let dimension = NonZeroU32::new(DIMENSION).expect("non-zero dimension");
+    let storage = store(Some(dimension)).await;
+    let (blobs, _blob_dir) = blob_store();
+    let embedder = Arc::new(TinyEmbedder::new());
+    let runtime = ContentEmbeddingRuntime::new(
+        embedder.clone(),
+        GuardConfig {
+            max_input_tokens: 1,
+            margin: 0,
+        },
+        TokenCounter::resolve(CL100K_BASE).expect("cl100k tokenizer"),
+        MODEL,
+        dimension,
+        FallbackPolicy::Split,
+    )
+    .expect("split runtime is valid");
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_content_embedding(runtime);
+    let repo = fixture_repo();
+    let artifact = ArtifactRef::new("example/split-deferred", "main").expect("artifact");
+
+    let error = pipeline
+        .ingest(
+            &utf8_root(&repo),
+            artifact.clone(),
+            Snapshot::committed(1).expect("committed snapshot"),
+        )
+        .await
+        .expect_err("over-cap split fallback must defer");
+    match error {
+        IngestError::EmbeddingAfterReconcile {
+            reconcile,
+            source: EmbeddingExecutionError::Lower(source),
+        } => {
+            assert!(reconcile.is_clean(), "fresh store has no working residue");
+            assert!(matches!(*source, EmbeddingLowerError::SplitDeferred { .. }));
+        }
+        other => panic!("expected split-deferred embedding failure, got {other:?}"),
+    }
+    assert_eq!(embedder.calls.load(Ordering::Relaxed), 0);
+    assert_eq!(
+        storage
+            .graph_head(Some(Scope::Artifact(artifact.clone())))
+            .await
+            .expect("graph head"),
+        Default::default(),
+        "SplitDeferred must stop before structural apply"
+    );
+    assert!(matches!(
+        Storage::get_artifact(&storage, &artifact).await,
+        Err(StorageError::ArtifactNotFound(_))
+    ));
+}

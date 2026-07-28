@@ -73,7 +73,7 @@ impl EmbeddingRunReport {
     /// Counts are read exclusively from the source reports; callers cannot
     /// supply independent count fields. A completed content pass admits only
     /// terminal `Reject` fallback events; `Split` stays deferred to B2.
-    pub fn completed(
+    pub(crate) fn completed(
         preparation: &EmbeddingPreparationReport,
         fallback_events: &[FallbackEvent],
         applied: EmbeddingApplyReport,
@@ -1081,6 +1081,12 @@ pub struct IngestReport {
     /// dropped (SPEC §1.1.22 NO SILENT CAPS). Empty on a repo with no lockfile.
     #[serde(default)]
     pub lockfile_dependencies: Vec<LockfileDependencyReport>,
+    /// Value-only content-embedding result for this ingest call. It never
+    /// contains source text, embedding vectors, provider internals, or
+    /// credentials. Older wire reports without this field deserialize as the
+    /// honest vectorless default.
+    #[serde(default)]
+    pub embedding: EmbeddingRunReport,
 }
 
 #[cfg(test)]
@@ -1223,6 +1229,7 @@ mod tests {
         assert_eq!(r.windows_closed, 0);
         assert!(r.reconcile.is_clean());
         assert!(r.ignored_project_configs.is_empty());
+        assert_eq!(r.embedding, EmbeddingRunReport::default());
     }
 
     #[test]
@@ -1549,9 +1556,15 @@ mod tests {
                     edges_unresolved: 1,
                 },
             }],
+            embedding: completed_embedding_report(),
         };
         let json = serde_json::to_string(&report).unwrap();
         let back: IngestReport = serde_json::from_str(&json).unwrap();
         assert_eq!(back, report);
+
+        let mut old_wire = serde_json::to_value(&report).unwrap();
+        old_wire.as_object_mut().unwrap().remove("embedding");
+        let old: IngestReport = serde_json::from_value(old_wire).unwrap();
+        assert_eq!(old.embedding, EmbeddingRunReport::default());
     }
 }
