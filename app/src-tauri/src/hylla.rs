@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use camino::Utf8PathBuf;
-use hylla_config::{resolve_data_dirs, Cascade, Layer};
+use hylla_config::{models, resolve_data_dirs, Cascade, Layer};
 use hylla_fe_api::{
     ArtifactSummary, EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery, IngestRequest,
     IngestSummary, LiveFeApi, NodeDetail,
@@ -196,11 +196,21 @@ pub async fn hylla_enrichment_coverage(
     enrichment_coverage_impl(&state, artifact).await
 }
 
-/// Builds the config cascade that governs on-disk path resolution: env-only
-/// (`Layer::from_env`) — the `HYLLA_DATA_DIR` / `HYLLA_STORAGE__DB_PATH` escape
-/// hatches HYLLA.md §1's persistence split promises. No defaults/TOML layer is
-/// needed — [`resolve_data_dirs`] reads only `data_dir` + `storage.db_path`,
-/// both optional (absence = fall through to the fed base / platform default).
+/// Builds the ONE env-only cascade (`Layer::from_env`) governing BOTH of this
+/// shell's startup resolutions: the on-disk data paths AND the
+/// `models.embed_content` vector-width probe.
+///
+/// For PATHS a defaults/TOML layer is genuinely unneeded — [`resolve_data_dirs`]
+/// reads only `data_dir` + `storage.db_path`, both optional (absence = fall
+/// through to the fed base / platform default), so the `HYLLA_DATA_DIR` /
+/// `HYLLA_STORAGE__DB_PATH` escape hatches HYLLA.md §1's persistence split
+/// promises are the whole authority.
+///
+/// For WIDTH the same absence is NOT neutral: until Em5C wires the
+/// settings-aware consumer cascade, the desktop shell has NO settings.db or
+/// TOML width source at all, so absence of the `HYLLA_MODELS__EMBED_CONTENT__*`
+/// env keys means the corpus opens honestly vector-less — a real capability
+/// consequence of this layer stack, not a fallback to some other source.
 fn build_cascade() -> Cascade {
     let mut cascade = Cascade::new();
     cascade.push(Layer::from_env());
@@ -225,13 +235,51 @@ fn build_cascade() -> Cascade {
 async fn build_state_with(
     app_data_dir: Option<Utf8PathBuf>,
 ) -> Result<HyllaState, Box<dyn std::error::Error>> {
-    let cascade = build_cascade();
-    let dirs = resolve_data_dirs(&cascade, app_data_dir.as_deref())?;
+    build_state_from(&build_cascade(), app_data_dir).await
+}
+
+/// The ONE algorithm id whose configured vector width bootstraps this shell's
+/// corpus index. Content embeddings are the only algo the app opens storage for.
+const EMBED_CONTENT_ALGO: &str = "embed_content";
+
+/// [`build_state_with`] with the governing [`Cascade`] INJECTED — the seam that
+/// makes path + width resolution testable against an explicit layer stack
+/// without ever mutating the process environment.
+///
+/// DIMENSION-FIRST (DL-88/89): the corpus vector width resolves from the SAME
+/// cascade BEFORE this call creates the root directory or opens either db, and
+/// is configured BEFORE `ensure_schema` renders the `F32_BLOB(n)` DDL — so a
+/// missing/invalid width fails loud before THIS CALL creates or opens any
+/// corpus path (pre-existing state from an earlier run is untouched), and the
+/// index is built at the operator's width rather than a hardcoded constant.
+/// `None` = honestly vector-less (a legitimate state, REPORTED not silent).
+async fn build_state_from(
+    cascade: &Cascade,
+    app_data_dir: Option<Utf8PathBuf>,
+) -> Result<HyllaState, Box<dyn std::error::Error>> {
+    let dirs = resolve_data_dirs(cascade, app_data_dir.as_deref())?;
+    // Width BEFORE any path creation/open: the shared config-authority resolver
+    // owns the probe inventory + typed fail-loud rules (incl. the Em5K
+    // empty-table limitation documented at `resolve_optional_embedding_dim`).
+    let embedding_dim = models::resolve_optional_embedding_dim(cascade, EMBED_CONTENT_ALGO)?;
+    if embedding_dim.is_none() {
+        // `log` (not `tracing`) — the terax shell's logging facade.
+        log::info!(
+            "hylla: no models.{EMBED_CONTENT_ALGO} model/dimension key resolved from the app cascade (probed models.{EMBED_CONTENT_ALGO} plus {}); settings.db model rows are not consulted by app startup; vector capability will not be configured",
+            models::MODEL_ENTRY_LEAF_FIELDS.join(", ")
+        );
+    }
 
     // Root may not exist yet; both dbs land under it. create_dir_all idempotent.
     std::fs::create_dir_all(dirs.root.path.as_std_path())?;
 
     let storage = LibsqlStorage::open_local(&dirs.corpus_db.path).await?;
+    // Width BEFORE schema: `ensure_vector_schema` (run by `ensure_schema`)
+    // renders `F32_BLOB(dim)` from the configured width, so configuring after
+    // it would leave the store in the typed configure-after-ensure state.
+    if let Some(dim) = &embedding_dim {
+        storage.configure_embedding_dim(dim.value)?;
+    }
     // Fully-qualified so this resolves to `Storage::ensure_schema` (aggregate
     // base + FTS5 + vector DDL), not `LibsqlStorage`'s inherent `ensure_schema`.
     Storage::ensure_schema(&storage).await?;
@@ -288,6 +336,9 @@ mod tests {
     use hylla_config::PathProvenance;
     use hylla_model::{ArtifactRef, Snapshot};
     use hylla_storage::ArtifactMeta;
+    // Test-only: the width-proof asserts the EXACT adapter error under
+    // `StorageError::Backend`; production code here never names it.
+    use hylla_storage_libsql::LibsqlError;
 
     use super::*;
 
@@ -318,6 +369,7 @@ mod tests {
     /// non-ingest corpus write path.
     #[tokio::test]
     async fn build_state_with_persists_corpus_writes_across_sequential_reopens() {
+        assert_hermetic_env_unset();
         let dir = tempfile::tempdir().expect("tempdir");
         let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
         let dirs = resolve_data_dirs(&build_cascade(), Some(base.as_path())).expect("resolve");
@@ -363,6 +415,7 @@ mod tests {
     /// fed base, and `build_state_with` actually materializes both dbs there.
     #[tokio::test]
     async fn build_state_with_resolves_dev_suffixed_root_and_creates_both_dbs() {
+        assert_hermetic_env_unset();
         let dir = tempfile::tempdir().expect("tempdir");
         let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
         let dirs = resolve_data_dirs(&build_cascade(), Some(base.as_path())).expect("resolve");
@@ -376,6 +429,191 @@ mod tests {
         }
         assert!(dirs.corpus_db.path.exists(), "corpus hylla.db created");
         assert!(dirs.settings_db.path.exists(), "settings.db created");
+    }
+
+    /// An EXPLICIT cascade for the injected `build_state_from` tests: no
+    /// process env is read or mutated, so the layer stack under test is exactly
+    /// what the test declares.
+    fn explicit_cascade(toml: &str) -> Cascade {
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(toml).expect("valid toml"));
+        cascade
+    }
+
+    /// Asserts the EXACT ten ambient env vars that can change what
+    /// [`build_cascade`]'s `Layer::from_env` feeds this shell's startup are
+    /// unset — asserted, never forced (no test mutates the process env).
+    ///
+    /// Only the `build_state_with` tests need this: they alone go through
+    /// `build_cascade`/`Layer::from_env`. The list is the two path keys plus
+    /// the width probe set the config authority actually reads — the BARE
+    /// `models.embed_content` key (a legacy scalar there is a loud migrate
+    /// error, not absence) and all seven `MODEL_ENTRY_LEAF_FIELDS` leaves, each
+    /// in its uppercase `HYLLA_` + `__` env projection. Duplicated here rather
+    /// than derived because the point is to LOCK the env authority boundary; it
+    /// must therefore stay byte-exact against
+    /// `models::algo_probe_keys("embed_content")`.
+    fn assert_hermetic_env_unset() {
+        for name in [
+            "HYLLA_DATA_DIR",
+            "HYLLA_STORAGE__DB_PATH",
+            "HYLLA_MODELS__EMBED_CONTENT",
+            "HYLLA_MODELS__EMBED_CONTENT__MODEL",
+            "HYLLA_MODELS__EMBED_CONTENT__REASONING_EFFORT",
+            "HYLLA_MODELS__EMBED_CONTENT__MAX_INPUT_TOKENS",
+            "HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM",
+            "HYLLA_MODELS__EMBED_CONTENT__TOKENIZER",
+            "HYLLA_MODELS__EMBED_CONTENT__FALLBACK_POLICY",
+            "HYLLA_MODELS__EMBED_CONTENT__MARGIN",
+        ] {
+            assert!(
+                std::env::var_os(name).is_none(),
+                "{name} must be unset for this test to be hermetic"
+            );
+        }
+    }
+
+    /// E4C-1B0F: a configured width is resolved from the INJECTED cascade and
+    /// configured BEFORE `ensure_schema`, so the on-disk index is built at that
+    /// exact width — proved ENTIRELY through the production entry point:
+    /// create at A=8, refuse a B=16 reopen with the exact two-hop typed error,
+    /// then reopen at A=8 again (recovery + non-mutation), and finally read the
+    /// on-disk width back off a raw handle.
+    #[tokio::test]
+    async fn build_state_from_configures_the_injected_width_before_schema() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let cascade_a =
+            explicit_cascade("[models.embed_content]\nmodel = \"openai/e\"\nembedding_dim = 8\n");
+        let cascade_b =
+            explicit_cascade("[models.embed_content]\nmodel = \"openai/e\"\nembedding_dim = 16\n");
+        let dirs = resolve_data_dirs(&cascade_a, Some(base.as_path())).expect("resolve");
+
+        // A: creation through the production path.
+        drop(
+            build_state_from(&cascade_a, Some(base.clone()))
+                .await
+                .expect("open at width 8"),
+        );
+
+        // B: reopen at 16 through the SAME production path is refused with the
+        // exact two-hop typed error — never an untyped "some error".
+        let err = match build_state_from(&cascade_b, Some(base.clone())).await {
+            Err(err) => err,
+            Ok(_) => panic!("a width-16 reopen of a width-8 corpus must be refused"),
+        };
+        let storage_err = err
+            .downcast_ref::<hylla_storage::StorageError>()
+            .expect("hop 1: typed StorageError");
+        let source = match storage_err {
+            hylla_storage::StorageError::Backend(source) => source,
+            other => panic!("expected StorageError::Backend, got {other}"),
+        };
+        assert!(
+            matches!(
+                source.downcast_ref::<LibsqlError>(),
+                Some(LibsqlError::VectorDimMismatch {
+                    existing: 8,
+                    configured: 16
+                })
+            ),
+            "hop 2: expected VectorDimMismatch{{existing:8,configured:16}}, got {source}"
+        );
+
+        // The refusal neither mutated nor poisoned the corpus: the production
+        // path reopens at A and succeeds.
+        drop(
+            build_state_from(&cascade_a, Some(base))
+                .await
+                .expect("reopen at width 8 after the refusal"),
+        );
+
+        // And the ON-DISK index really is width 8.
+        let reopened = LibsqlStorage::open_local(&dirs.corpus_db.path)
+            .await
+            .expect("reopen corpus");
+        reopened
+            .configure_embedding_dim(std::num::NonZeroU32::new(8).expect("nonzero"))
+            .expect("configure at the matching width");
+        Storage::ensure_schema(&reopened)
+            .await
+            .expect("width-8 ensure_schema against a width-8 corpus");
+        assert_eq!(
+            Storage::vector(&reopened)
+                .expect("a configured width exposes the vector capability")
+                .dim()
+                .get(),
+            8
+        );
+    }
+
+    /// A configured model with NO width fails LOUD (typed `MissingEmbeddingDim`)
+    /// before THIS CALL creates the resolved root or either db — dimension
+    /// resolution genuinely precedes this call's path creation/open (the temp
+    /// base starts empty, so the post-assertions observe exactly that).
+    #[tokio::test]
+    async fn build_state_from_missing_width_fails_before_creating_any_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let cascade = explicit_cascade("[models.embed_content]\nmodel = \"openai/e\"\n");
+        let dirs = resolve_data_dirs(&cascade, Some(base.as_path())).expect("resolve");
+
+        // `HyllaState` is not `Debug`, so match rather than `expect_err`.
+        let err = match build_state_from(&cascade, Some(base)).await {
+            Err(err) => err,
+            Ok(_) => panic!("a configured model without a width must be refused"),
+        };
+        assert!(
+            matches!(
+                err.downcast_ref::<hylla_config::ConfigError>(),
+                Some(hylla_config::ConfigError::MissingEmbeddingDim { algo_id })
+                    if algo_id == "embed_content"
+            ),
+            "expected a typed MissingEmbeddingDim, got {err}"
+        );
+        assert!(!dirs.root.path.exists(), "this call created no data root");
+        assert!(
+            !dirs.corpus_db.path.exists(),
+            "this call created no corpus db"
+        );
+    }
+
+    /// No `models.embed_content` key at all = honestly vector-less: the state
+    /// still builds through the production path, and no vector index was
+    /// persisted at ANY width other than the one a later reopen picks.
+    ///
+    /// The observation is deliberately narrow. A reopened handle's own
+    /// `Storage::vector()` is `None` purely because THAT handle configured no
+    /// width, so it proves nothing about disk. What the on-disk state does
+    /// answer, through existing public APIs, is the width guard: reopening at
+    /// 16 and succeeding falsifies any persisted `node_embeddings` of width
+    /// ≠ 16 — and nothing in this cascade could have written width 16.
+    #[tokio::test]
+    async fn build_state_from_absent_model_opens_vectorless() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let cascade = explicit_cascade("[storage]\nbackend = \"libsql\"\n");
+        let dirs = resolve_data_dirs(&cascade, Some(base.as_path())).expect("resolve");
+
+        let state = build_state_from(&cascade, Some(base)).await.expect("open");
+        drop(state);
+
+        let reopened = LibsqlStorage::open_local(&dirs.corpus_db.path)
+            .await
+            .expect("reopen corpus");
+        reopened
+            .configure_embedding_dim(std::num::NonZeroU32::new(16).expect("nonzero"))
+            .expect("configure");
+        Storage::ensure_schema(&reopened)
+            .await
+            .expect("a width-16 reopen succeeds ⇒ no index of any other width was persisted");
+        assert_eq!(
+            Storage::vector(&reopened)
+                .expect("the reopen configured a width")
+                .dim()
+                .get(),
+            16
+        );
     }
 
     /// Invokes `hylla_list_artifacts`'s real logic against a real in-memory

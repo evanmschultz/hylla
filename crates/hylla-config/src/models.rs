@@ -596,6 +596,84 @@ pub fn resolve_algo_model(cascade: &Cascade, algo_id: &str) -> Result<ModelEntry
     })
 }
 
+/// The SEVEN leaf fields a `models.<algo_id>` table can carry, in the exact
+/// order [`ModelEntry`] declares them.
+///
+/// Single-sourced so every consumer that must NAME what it probed (the
+/// fail-loud "no width configured" diagnostics in the CLI, the Tauri shell and
+/// the FE devserver) reports the SAME inventory this crate actually reads —
+/// a hand-copied list in a consumer would drift into a claim wider or narrower
+/// than the probe set (§1.1.22 no vaguer-than-provable reporting).
+pub const MODEL_ENTRY_LEAF_FIELDS: [&str; 7] = [
+    "model",
+    "reasoning_effort",
+    "max_input_tokens",
+    "embedding_dim",
+    "tokenizer",
+    "fallback_policy",
+    "margin",
+];
+
+/// The EXACT eight cascade keys that decide whether `models.<algo_id>` is
+/// configured AT ALL: the BARE key first (so a legacy scalar routes into
+/// [`resolve_algo_model`]'s loud migrate error rather than reading as absence)
+/// followed by the seven [`MODEL_ENTRY_LEAF_FIELDS`] leaves.
+///
+/// Fails loud with [`ConfigError::InvalidAlgoId`] BEFORE constructing any
+/// keypath — a non-canonical id would address a different family than
+/// [`resolve_algo_model`] reads.
+pub fn algo_probe_keys(algo_id: &str) -> Result<Vec<String>, ConfigError> {
+    validate_algo_id(algo_id)?;
+    let mut keys = Vec::with_capacity(1 + MODEL_ENTRY_LEAF_FIELDS.len());
+    keys.push(format!("models.{algo_id}"));
+    keys.extend(
+        MODEL_ENTRY_LEAF_FIELDS
+            .iter()
+            .map(|field| format!("models.{algo_id}.{field}")),
+    );
+    Ok(keys)
+}
+
+/// Resolve ONE algorithm's vector width from an INJECTED cascade: `Some` = a
+/// configured `models.<algo_id>.embedding_dim` (value + provenance), `None` =
+/// the algorithm is genuinely unconfigured ⇒ the caller opens honestly
+/// vector-less.
+///
+/// The SHARED bootstrap primitive behind every corpus opener (CLI, Tauri shell,
+/// FE devserver): each surface keeps its own cascade AUTHORITY (which layers it
+/// stacks) and its own absence DIAGNOSTIC, but the probe inventory, the ordering
+/// and the fail-loud rules live here once so the three can never diverge.
+///
+/// SCOPE: width ONLY. Deliberately never touches `resolve_provider_model` — no
+/// provider, auth, secret, or network lookup happens at bootstrap. settings.db
+/// rows are NOT consulted either (the settings-aware consumer cascade remains
+/// pending under DL-89), so a width persisted only there is invisible to this.
+///
+/// Absence is decided by probing [`algo_probe_keys`]. ANY hit means
+/// "configured", so the entry then goes through this crate's own fail-loud path
+/// ([`resolve_algo_model`] + [`ModelEntry::require_embedding_dim`]): a
+/// partial/bare/dimension-less entry is a typed [`ConfigError`], never a silent
+/// downgrade to vector-less.
+///
+/// CURRENT LIMITS (Em5K — both because [`Cascade`] can only probe EXACT keys,
+/// never ENUMERATE them; a key-enumeration/prefix-presence API is the separately
+/// registered follow-up, NOT fixed here): an EMPTY `[models.<algo_id>]` table
+/// flattens to no leaf and is indistinguishable from absence, and an entry
+/// carrying ONLY unrecognized leaves is likewise invisible. Both currently open
+/// vector-less instead of failing loud on the operator's typo. Consumers link
+/// here rather than restating it.
+pub fn resolve_optional_embedding_dim(
+    cascade: &Cascade,
+    algo_id: &str,
+) -> Result<Option<Resolved<NonZeroU32>>, ConfigError> {
+    let probes = algo_probe_keys(algo_id)?;
+    if !probes.iter().any(|key| cascade.resolve_raw(key).is_ok()) {
+        return Ok(None);
+    }
+    let entry = resolve_algo_model(cascade, algo_id)?;
+    Ok(Some(entry.require_embedding_dim(algo_id)?.clone()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1246,6 +1324,129 @@ mod tests {
             s.validate(good).unwrap();
             s.to_layer_pairs(good).unwrap();
         }
+    }
+
+    // --- E4C-1B0F: the promoted shared optional-width resolver ---------------
+
+    /// The canonical inventory is the BARE key first, then the seven leaves in
+    /// [`ModelEntry`] order — the exact set [`resolve_optional_embedding_dim`]
+    /// probes and every consumer names in its absence diagnostic.
+    #[test]
+    fn algo_probe_keys_are_the_bare_key_plus_seven_leaves() {
+        let keys = algo_probe_keys("embed_content").unwrap();
+        assert_eq!(
+            keys,
+            vec![
+                "models.embed_content",
+                "models.embed_content.model",
+                "models.embed_content.reasoning_effort",
+                "models.embed_content.max_input_tokens",
+                "models.embed_content.embedding_dim",
+                "models.embed_content.tokenizer",
+                "models.embed_content.fallback_policy",
+                "models.embed_content.margin",
+            ]
+        );
+    }
+
+    /// Both the inventory and the resolver gate the algorithm id BEFORE any
+    /// keypath is constructed or probed — a non-canonical id can never silently
+    /// address a different family.
+    #[test]
+    fn shared_resolver_rejects_invalid_algo_ids_before_probing() {
+        let c = cascade_of("[models.embed]\nmodel = \"a/b\"\nembedding_dim = 8\n");
+        for invalid in [
+            "embed.content",
+            "EmbedContent",
+            "embed_content_",
+            "",
+            "a__b",
+        ] {
+            assert!(
+                matches!(
+                    algo_probe_keys(invalid).unwrap_err(),
+                    ConfigError::InvalidAlgoId { ref algo_id, .. } if algo_id == invalid
+                ),
+                "algo_probe_keys must reject `{invalid}` at the canonical-id gate"
+            );
+            assert!(
+                matches!(
+                    resolve_optional_embedding_dim(&c, invalid).unwrap_err(),
+                    ConfigError::InvalidAlgoId { ref algo_id, .. } if algo_id == invalid
+                ),
+                "resolve_optional_embedding_dim must reject `{invalid}` before probing"
+            );
+        }
+    }
+
+    /// A known configured width resolves to the exact value AND the exact
+    /// winning layer's provenance.
+    #[test]
+    fn shared_resolver_returns_the_configured_width_and_provenance() {
+        let c = cascade_of("[models.embed_content]\nmodel = \"a/b\"\nembedding_dim = 1536\n");
+        let dim = resolve_optional_embedding_dim(&c, "embed_content")
+            .unwrap()
+            .expect("a configured width is Some");
+        assert_eq!(dim.value.get(), 1536);
+        assert_eq!(dim.provenance, Provenance::Default);
+
+        let mut env = cascade_of("[models.embed_content]\nmodel = \"a/b\"\nembedding_dim = 8\n");
+        env.push(Layer::from_pairs(
+            vec![(
+                "HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM".to_owned(),
+                "16".to_owned(),
+            )]
+            .into_iter(),
+        ));
+        let dim = resolve_optional_embedding_dim(&env, "embed_content")
+            .unwrap()
+            .expect("configured");
+        assert_eq!(dim.value.get(), 16);
+        assert_eq!(
+            dim.provenance,
+            Provenance::Env("HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM".to_owned())
+        );
+    }
+
+    /// TRUE eight-key absence is `None` (vector-less is legitimate), but ANY
+    /// probe hit routes into the typed fail-loud family — never a silent
+    /// downgrade to vector-less.
+    #[test]
+    fn shared_resolver_absence_is_none_and_any_hit_fails_loud_typed() {
+        let unrelated = cascade_of("[storage]\nbackend = \"libsql\"\n");
+        assert!(
+            resolve_optional_embedding_dim(&unrelated, "embed_content")
+                .expect("absence is not an error")
+                .is_none()
+        );
+
+        // model present, width absent → MissingEmbeddingDim (never a default).
+        let no_dim = cascade_of("[models.embed_content]\nmodel = \"a/b\"\n");
+        assert!(matches!(
+            resolve_optional_embedding_dim(&no_dim, "embed_content").unwrap_err(),
+            ConfigError::MissingEmbeddingDim { algo_id } if algo_id == "embed_content"
+        ));
+
+        // width present, model absent → MissingKey (a hit means "configured").
+        let partial = cascade_of("[models.embed_content]\nembedding_dim = 8\n");
+        assert!(matches!(
+            resolve_optional_embedding_dim(&partial, "embed_content").unwrap_err(),
+            ConfigError::MissingKey(k) if k == "models.embed_content.model"
+        ));
+
+        // legacy bare scalar → loud migrate error, never read as absence.
+        let bare = cascade_of("[models]\nembed_content = \"openai/legacy\"\n");
+        assert!(matches!(
+            resolve_optional_embedding_dim(&bare, "embed_content").unwrap_err(),
+            ConfigError::BareScalarModel { .. }
+        ));
+
+        // out-of-domain width → typed reject, never a silent clamp.
+        let zero = cascade_of("[models.embed_content]\nmodel = \"a/b\"\nembedding_dim = 0\n");
+        assert!(matches!(
+            resolve_optional_embedding_dim(&zero, "embed_content").unwrap_err(),
+            ConfigError::InvalidEmbeddingDim { value, .. } if value == 0
+        ));
     }
 
     #[test]

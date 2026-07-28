@@ -15,10 +15,10 @@
 //!
 //! `--db <path>` (D1) opens a persistent on-disk corpus at `path` instead of
 //! the default in-memory store, mirroring the Tauri shell's
-//! `open_local` + `Storage::ensure_schema` path (`app/src-tauri/src/hylla.rs`
-//! `build_state_with`, lines 209-214, incl. its `create_dir_all` precedent)
-//! — the corpus then survives process restarts (no `--db` = unchanged
-//! in-memory behavior).
+//! `build_state_from` (`app/src-tauri/src/hylla.rs`) sequence —
+//! `create_dir_all` → `open_local` → `configure_embedding_dim` → fully-qualified
+//! `Storage::ensure_schema` — so the corpus survives process restarts (no
+//! `--db` = unchanged in-memory behavior).
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -32,7 +32,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use camino::Utf8PathBuf;
-use hylla_config::{AlgoModelSetting, Cascade};
+use hylla_config::{AlgoModelSetting, Cascade, models};
 use hylla_fe_api::{
     ArtifactSummary, EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery, IngestRequest,
     IngestSummary, LiveFeApi, NodeDetail, WorkflowEvent, WorkflowEventPage, parse_node_id,
@@ -96,13 +96,71 @@ fn settings_db_path_arg() -> Result<Option<Utf8PathBuf>, BoxError> {
     Ok(None)
 }
 
-/// Resolves the bind address: the pinned default, overridable via
-/// `HYLLA_FE_API_ADDR` (routed through `hylla-config`'s cascade, never a
-/// direct `std::env::var` call per the workspace's sole-env-reader rule).
-fn resolve_addr() -> Result<SocketAddr, BoxError> {
-    let cascade = Cascade::standard(DEFAULT_ADDR_TOML, None)?;
+/// Resolves the bind address from the SHARED cascade `main` builds once: the
+/// pinned default, overridable via `HYLLA_FE_API_ADDR` (routed through
+/// `hylla-config`, never a direct `std::env::var` call per the workspace's
+/// sole-env-reader rule). Taking `&Cascade` (rather than building its own)
+/// keeps the address and the corpus vector width resolving off ONE identical
+/// layer stack, and makes this unit-testable against an explicit cascade.
+fn resolve_addr(cascade: &Cascade) -> Result<SocketAddr, BoxError> {
     let addr: String = cascade.resolve::<String>("fe_api_addr")?.value;
     Ok(addr.parse()?)
+}
+
+/// The ONE algorithm id whose configured vector width bootstraps the devserver
+/// corpus index.
+const EMBED_CONTENT_ALGO: &str = "embed_content";
+
+/// Opens the devserver corpus DIMENSION-FIRST from the shared `cascade`:
+/// `Some(path)` = the persistent `--db` target, `None` = the in-memory default.
+///
+/// The width resolves from the SAME cascade BEFORE any `create_dir_all` or db
+/// open, and is configured on BOTH branches BEFORE `ensure_schema` renders the
+/// `F32_BLOB(n)` DDL (DL-88/89: dim is a parameter, never a hardcoded
+/// constant) — so a missing/invalid width fails loud before THIS CALL creates
+/// or opens the corpus parent directory or file (state from an earlier run is
+/// untouched), and an existing corpus reopened at the wrong width fails loud
+/// before `node_embeddings` could be rewritten. `None` width = honestly
+/// vector-less, REPORTED rather than silent. The shared config-authority
+/// resolver owns the probe inventory and the Em5K empty-table limitation.
+async fn open_corpus_storage(
+    cascade: &Cascade,
+    db_path: Option<&Utf8PathBuf>,
+) -> Result<LibsqlStorage, BoxError> {
+    let embedding_dim = models::resolve_optional_embedding_dim(cascade, EMBED_CONTENT_ALGO)?;
+    if embedding_dim.is_none() {
+        tracing::info!(
+            "hylla: no models.{EMBED_CONTENT_ALGO} model/dimension key resolved from the devserver cascade (probed models.{EMBED_CONTENT_ALGO} plus {}); settings.db model rows are not consulted by devserver startup; vector capability will not be configured",
+            models::MODEL_ENTRY_LEAF_FIELDS.join(", ")
+        );
+    }
+
+    let storage = match db_path {
+        Some(path) => {
+            // Parent dir may not exist yet (fresh `--db` target) — create it
+            // so first run is a loud create, never a silent open-fail;
+            // idempotent on restart. `path` itself is the db FILE, so its
+            // parent is what must exist, unlike the Tauri shell's dir-root.
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            tracing::info!(%path, "opening persistent corpus");
+            LibsqlStorage::open_local(path.as_std_path()).await?
+        }
+        None => LibsqlStorage::open_in_memory().await?,
+    };
+    if let Some(dim) = &embedding_dim {
+        storage.configure_embedding_dim(dim.value)?;
+    }
+    // Fully-qualified so this resolves to `Storage::ensure_schema` (the
+    // aggregate migration chaining base + FTS5 search + vector DDL), not
+    // `LibsqlStorage`'s own inherent `ensure_schema` (base tables only) —
+    // Rust would otherwise silently prefer the inherent method by name
+    // resolution, leaving `/search` unusable against a fresh store. Its DDL
+    // is `IF NOT EXISTS`-idempotent, so re-running it against a restarted
+    // `--db` file is safe and does not re-ingest or wipe existing rows.
+    Storage::ensure_schema(&storage).await?;
+    Ok(storage)
 }
 
 /// The real, small, in-repo Rust source tree `--seed-fixture` ingests —
@@ -396,33 +454,18 @@ async fn seed_fixture(api: &dyn FeApi) -> Result<(), BoxError> {
 async fn main() -> Result<(), BoxError> {
     tracing_subscriber::fmt::init();
 
+    // ONE cascade for the whole process: the bind address AND the corpus vector
+    // width resolve off the identical layer stack, so two independently-built
+    // cascades can never disagree after a mid-run env change. Built FIRST, so
+    // an invalid `fe_api_addr` now fails before any storage is opened.
+    let cascade = Cascade::standard(DEFAULT_ADDR_TOML, None)?;
+    let addr = resolve_addr(&cascade)?;
+
     // `--db <path>` (D1): a persistent on-disk corpus surviving restarts,
-    // mirroring `app/src-tauri/src/hylla.rs`'s `build_state_with`
-    // (`create_dir_all` + `open_local` + `ensure_schema`, lines 209-214). No
-    // flag = the prior in-memory default (dropped on process exit), unchanged
-    // for existing callers/CI.
-    let storage = match db_path_arg()? {
-        Some(path) => {
-            // Parent dir may not exist yet (fresh `--db` target) — create it
-            // so first run is a loud create, never a silent open-fail;
-            // idempotent on restart. `path` itself is the db FILE, so its
-            // parent is what must exist, unlike the Tauri shell's dir-root.
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            tracing::info!(%path, "opening persistent corpus");
-            LibsqlStorage::open_local(path.as_std_path()).await?
-        }
-        None => LibsqlStorage::open_in_memory().await?,
-    };
-    // Fully-qualified so this resolves to `Storage::ensure_schema` (the
-    // aggregate migration chaining base + FTS5 search + vector DDL), not
-    // `LibsqlStorage`'s own inherent `ensure_schema` (base tables only) —
-    // Rust would otherwise silently prefer the inherent method by name
-    // resolution, leaving `/search` unusable against a fresh store. Its DDL
-    // is `IF NOT EXISTS`-idempotent, so re-running it against a restarted
-    // `--db` file is safe and does not re-ingest or wipe existing rows.
-    Storage::ensure_schema(&storage).await?;
+    // mirroring `app/src-tauri/src/hylla.rs`'s `build_state_from`. No flag =
+    // the prior in-memory default (dropped on process exit), unchanged for
+    // existing callers/CI. Dimension-first on both branches.
+    let storage = open_corpus_storage(&cascade, db_path_arg()?.as_ref()).await?;
     let storage: Arc<dyn Storage> = Arc::new(storage);
     let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(storage));
 
@@ -495,7 +538,6 @@ async fn main() -> Result<(), BoxError> {
         .layer(axum::middleware::from_fn(dev_cors))
         .with_state(state);
 
-    let addr = resolve_addr()?;
     tracing::info!(%addr, "hylla-fe-api devserver listening");
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, app).await?;
@@ -1438,6 +1480,116 @@ mod tests {
                 .expect("read invalid target")
                 .is_none(),
             "invalid create wrote a row"
+        );
+    }
+
+    // --- E4C-1B0F: dimension-first bootstrap off ONE injected cascade -------
+
+    /// An EXPLICIT cascade (no process env read or mutated) for the injected
+    /// bootstrap tests; always carries the pinned default bind address so
+    /// [`resolve_addr`] is exercised off the same stack.
+    fn explicit_cascade(extra: &str) -> Cascade {
+        let mut cascade = Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(&format!("{DEFAULT_ADDR_TOML}{extra}"))
+                .expect("valid toml"),
+        );
+        cascade
+    }
+
+    /// The shared cascade resolves the pinned default bind address; an invalid
+    /// value is a loud parse failure (now surfaced BEFORE storage opens).
+    #[test]
+    fn resolve_addr_reads_the_injected_cascade_and_rejects_a_bad_value() {
+        assert_eq!(
+            resolve_addr(&explicit_cascade("")).expect("default addr"),
+            "127.0.0.1:4952".parse::<SocketAddr>().unwrap()
+        );
+        let mut bad = Cascade::new();
+        bad.push(hylla_config::Layer::defaults("fe_api_addr = \"not-an-addr\"\n").unwrap());
+        assert!(resolve_addr(&bad).is_err(), "a bad address must fail loud");
+    }
+
+    /// The in-memory branch is dimension-first too: a configured width backs a
+    /// REAL vector index at exactly that width, built by `ensure_schema`.
+    #[tokio::test]
+    async fn in_memory_branch_configures_the_injected_width_before_schema() {
+        let cascade =
+            explicit_cascade("[models.embed_content]\nmodel = \"openai/e\"\nembedding_dim = 8\n");
+        let storage = open_corpus_storage(&cascade, None)
+            .await
+            .expect("in-memory dimension-first open");
+        let index = Storage::vector(&storage).expect("a configured width backs a vector index");
+        assert_eq!(index.dim(), std::num::NonZeroU32::new(8).unwrap());
+    }
+
+    /// No `models.embed_content` key = honestly vector-less, never an error.
+    #[tokio::test]
+    async fn absent_model_opens_vectorless() {
+        let storage = open_corpus_storage(&explicit_cascade(""), None)
+            .await
+            .expect("vectorless open");
+        assert!(Storage::vector(&storage).is_none());
+    }
+
+    /// A configured model with NO width fails LOUD (typed `MissingEmbeddingDim`)
+    /// BEFORE the `--db` parent directory or file is created.
+    #[tokio::test]
+    async fn missing_width_fails_before_creating_the_db_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = Utf8PathBuf::from_path_buf(dir.path().join("nested").join("db.sqlite3"))
+            .expect("utf8 tempdir");
+        let cascade = explicit_cascade("[models.embed_content]\nmodel = \"openai/e\"\n");
+
+        // `LibsqlStorage` is not `Debug`, so match rather than `expect_err`.
+        let err = match open_corpus_storage(&cascade, Some(&db_path)).await {
+            Err(err) => err,
+            Ok(_) => panic!("a configured model without a width must be refused"),
+        };
+        assert!(
+            matches!(
+                err.downcast_ref::<hylla_config::ConfigError>(),
+                Some(hylla_config::ConfigError::MissingEmbeddingDim { algo_id })
+                    if algo_id == "embed_content"
+            ),
+            "expected a typed MissingEmbeddingDim, got {err}"
+        );
+        assert!(!db_path.exists(), "no corpus file was created");
+        assert!(
+            !db_path.parent().expect("has parent").exists(),
+            "no corpus parent directory was created"
+        );
+    }
+
+    /// A width-A `--db` corpus reopened at width B fails LOUD from
+    /// `ensure_schema` — the on-disk index is never rewritten at the rejected
+    /// width, and the width-A reopen still succeeds.
+    #[tokio::test]
+    async fn width_a_db_reopened_at_width_b_fails_and_keeps_width_a() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path =
+            Utf8PathBuf::from_path_buf(dir.path().join("db.sqlite3")).expect("utf8 tempdir");
+        let entry = |dim: u32| {
+            format!("[models.embed_content]\nmodel = \"openai/e\"\nembedding_dim = {dim}\n")
+        };
+
+        drop(
+            open_corpus_storage(&explicit_cascade(&entry(8)), Some(&db_path))
+                .await
+                .expect("width-A corpus created"),
+        );
+        assert!(
+            open_corpus_storage(&explicit_cascade(&entry(16)), Some(&db_path))
+                .await
+                .is_err(),
+            "a width-B reopen of a width-A corpus must be refused"
+        );
+        let reopened = open_corpus_storage(&explicit_cascade(&entry(8)), Some(&db_path))
+            .await
+            .expect("the width-A corpus is still usable");
+        assert_eq!(
+            Storage::vector(&reopened).expect("vector capability").dim(),
+            std::num::NonZeroU32::new(8).unwrap()
         );
     }
 

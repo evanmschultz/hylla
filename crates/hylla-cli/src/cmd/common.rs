@@ -24,8 +24,7 @@ use anyhow::Context;
 use camino::Utf8Path;
 use hylla_config::{
     Cascade, DataDirs, Layer, PathProvenance, Resolved, ResolvedPath, WEIGHTS_DEFAULTS_TOML,
-    WeightsConfig, resolve_algo_model, resolve_data_dirs, resolve_git_identity,
-    resolve_weights_config,
+    WeightsConfig, models, resolve_data_dirs, resolve_git_identity, resolve_weights_config,
 };
 use hylla_mcp::{CommitIdentity, TrustGate};
 use hylla_settings::SettingsDb;
@@ -174,71 +173,56 @@ pub fn resolve_dirs(config_path: Option<&Utf8Path>) -> anyhow::Result<DataDirs> 
 /// index. Content embeddings are the only algo the CLI opens storage for.
 const EMBED_CONTENT_ALGO: &str = "embed_content";
 
-/// The EXACT eight cascade probes [`resolve_embed_content_dim`] uses to decide
-/// whether `models.embed_content` is configured AT ALL: the BARE key (so a
-/// legacy scalar routes into `resolve_algo_model`'s loud migrate error rather
-/// than being read as absence) plus all seven leaves that entry can carry.
-const EMBED_CONTENT_PROBE_KEYS: [&str; 8] = [
-    "models.embed_content",
-    "models.embed_content.model",
-    "models.embed_content.reasoning_effort",
-    "models.embed_content.max_input_tokens",
-    "models.embed_content.embedding_dim",
-    "models.embed_content.tokenizer",
-    "models.embed_content.fallback_policy",
-    "models.embed_content.margin",
-];
+/// The CLI's surface-specific vector-less diagnostic, built from the config
+/// authority's OWN probe inventory ([`models::algo_probe_keys`] +
+/// [`models::MODEL_ENTRY_LEAF_FIELDS`]) so the message can never claim a wider
+/// or narrower probe set than was actually consulted (§1.1.22).
+fn vectorless_diagnostic() -> anyhow::Result<String> {
+    // Built (not probed) FIRST, purely to prove the id is canonical before it
+    // is named in operator-facing text; the resolver gates it again.
+    models::algo_probe_keys(EMBED_CONTENT_ALGO)
+        .context("build the models.embed_content probe inventory")?;
+    let bare = format!("models.{EMBED_CONTENT_ALGO}");
+    Ok(format!(
+        "hylla: no {bare} model/dimension key resolved from the CLI cascade (probed {bare} plus {}); settings.db model rows are not consulted by CLI startup; vector capability will not be configured",
+        models::MODEL_ENTRY_LEAF_FIELDS.join(", ")
+    ))
+}
 
 /// Resolves the corpus vector width from an INJECTED cascade: `Some` = a
 /// configured `models.embed_content.embedding_dim` (value + provenance, kept
 /// because E4C-1B1E/R consume it), `None` = genuinely unconfigured ⇒ the corpus
 /// opens honestly vector-less.
 ///
+/// A thin CLI-boundary wrapper over the SHARED
+/// [`models::resolve_optional_embedding_dim`] (E4C-1B0F promotion): the shared
+/// primitive owns the probe inventory, the ordering and the typed fail-loud
+/// rules — including the Em5K empty-table/unknown-leaf limitation documented
+/// once THERE — while this fn owns only the CLI's cascade AUTHORITY, its
+/// stderr-safe absence diagnostic, and the `anyhow` context layered at the bin
+/// edge (the typed `ConfigError` stays downcastable underneath).
+///
 /// AUTHORITY: the cascade alone — built-in defaults < optional `--config` TOML
 /// < environment. **settings.db rows are NOT consulted** — the settings-aware
 /// consumer cascade remains pending under DL-89 — so a width persisted only in
 /// settings.db is invisible here today.
 ///
-/// SCOPE: width ONLY. This deliberately does NOT call `resolve_provider_model`
-/// — no provider, auth, secret, or network lookup happens at bootstrap. A later
-/// provider resolution against the same model id can still fail loud; opening a
-/// vector index at a configured width never claims otherwise.
-///
-/// Absence is decided by probing the eight `EMBED_CONTENT_PROBE_KEYS`. Any
-/// hit means "configured", so the entry then goes through the config authority's
-/// own fail-loud path ([`resolve_algo_model`] +
-/// `ModelEntry::require_embedding_dim`) and its typed `ConfigError` survives
-/// under `anyhow::Context` — a partial/bare/dimension-less entry is a loud
-/// error, never a silent downgrade to vector-less.
-///
-/// CURRENT LIMITS (both because [`Cascade`] cannot ENUMERATE keys, only probe
-/// exact ones; a key-enumeration/prefix-presence API is the separately
-/// registered out-of-cap follow-up, NOT fixed here): an EMPTY
-/// `[models.embed_content]` table flattens to no leaf and is indistinguishable
-/// from absence, and an entry carrying ONLY unrecognized leaves is likewise
-/// invisible. Both currently open vector-less instead of failing loud on the
-/// operator's typo.
+/// SCOPE: width ONLY. No provider, auth, secret, or network lookup happens at
+/// bootstrap. A later provider resolution against the same model id can still
+/// fail loud; opening a vector index at a configured width never claims
+/// otherwise.
 pub fn resolve_embed_content_dim(
     cascade: &Cascade,
 ) -> anyhow::Result<Option<Resolved<NonZeroU32>>> {
-    let configured = EMBED_CONTENT_PROBE_KEYS
-        .iter()
-        .any(|key| cascade.resolve_raw(key).is_ok());
-    if !configured {
+    let dim = models::resolve_optional_embedding_dim(cascade, EMBED_CONTENT_ALGO)
+        .context("resolve models.embed_content for the corpus vector width")?;
+    if dim.is_none() {
         // Stderr-safe diagnostic (tracing, never `eprintln`, never a failure):
         // vector-less is a legitimate state, so this REPORTS rather than caps
         // silently (§1.1.22).
-        tracing::info!(
-            "hylla: no models.embed_content model/dimension key resolved from the CLI cascade (probed models.embed_content plus model, reasoning_effort, max_input_tokens, embedding_dim, tokenizer, fallback_policy, margin); settings.db model rows are not consulted by CLI startup; vector capability will not be configured"
-        );
-        return Ok(None);
+        tracing::info!("{}", vectorless_diagnostic()?);
     }
-    let entry = resolve_algo_model(cascade, EMBED_CONTENT_ALGO)
-        .context("resolve models.embed_content for the corpus vector width")?;
-    let dim = entry
-        .require_embedding_dim(EMBED_CONTENT_ALGO)
-        .context("require models.embed_content.embedding_dim for the corpus vector width")?;
-    Ok(Some(dim.clone()))
+    Ok(dim)
 }
 
 /// Resolves BOTH the [`DataDirs`] set and the corpus vector width from ONE
@@ -449,6 +433,24 @@ mod tests {
     fn embed_content_absent_from_all_eight_probes_resolves_to_none() {
         let dim = resolve_embed_content_dim(&unrelated_cascade()).expect("absence is not an error");
         assert!(dim.is_none(), "no probe hit ⇒ vectorless, got {dim:?}");
+    }
+
+    /// The diagnostic DERIVED from the config authority's probe inventory is
+    /// byte-identical to the verbatim payload — locking that the promoted
+    /// inventory (E4C-1B0F) reports exactly the eight keys the shared resolver
+    /// probes, with no drift in wording or key set.
+    #[test]
+    fn derived_vectorless_diagnostic_matches_the_verbatim_payload() {
+        assert_eq!(vectorless_diagnostic().unwrap(), VECTORLESS_DIAGNOSTIC);
+        let keys = hylla_config::models::algo_probe_keys("embed_content").unwrap();
+        assert_eq!(keys.len(), 8);
+        assert_eq!(keys[0], "models.embed_content");
+        for key in &keys {
+            assert!(
+                VECTORLESS_DIAGNOSTIC.contains(key.trim_start_matches("models.embed_content.")),
+                "the diagnostic names every probed key: {key}"
+            );
+        }
     }
 
     /// A complete model + dimension resolves the exact width AND its exact
