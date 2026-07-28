@@ -121,6 +121,10 @@ fn ineligible_reason_str(reason: hylla_enrich::IneligibleReason) -> &'static str
         hylla_enrich::IneligibleReason::ExternalStub => "external_stub",
         hylla_enrich::IneligibleReason::NoContent => "no_content",
         hylla_enrich::IneligibleReason::AnalysisSubstrate => "analysis_substrate",
+        // DL-124 bookkeeping (`registry.SlotAnchor`). Exhaustive by design —
+        // NO wildcard arm: a new reason must be given its own wire tag here,
+        // never silently collapse into a neighbouring one.
+        hylla_enrich::IneligibleReason::Bookkeeping => "bookkeeping",
     }
 }
 

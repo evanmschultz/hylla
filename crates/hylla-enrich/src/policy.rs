@@ -11,7 +11,9 @@
 //! summarizable; anonymous blocks and external/stdlib stubs are not — their
 //! content instead folds into their parent's enrichment context.
 
-use hylla_model::node::NodeCore;
+use std::fmt;
+
+use hylla_model::node::{NodeCore, SLOT_ANCHOR_KIND};
 
 /// The result of classifying a node for enrichment eligibility.
 ///
@@ -73,6 +75,38 @@ pub enum IneligibleReason {
     /// denylist entry ahead of the emitter prevents a window where substrate
     /// nodes get wastefully summarized).
     AnalysisSubstrate,
+    /// Exactly [`SLOT_ANCHOR_KIND`] — a slug-slot shadow row minted by ingest
+    /// to carry slot identity, never a semantic unit anyone could ground a
+    /// summary in (DL-124). Matched on the FULL kind, never a `registry.*`
+    /// prefix glob, so a future real `registry.*` content node stays
+    /// summarizable. Distinct from [`NoContent`](IneligibleReason::NoContent):
+    /// the verdict is the row's BOOKKEEPING ROLE, so a malformed anchor that
+    /// somehow carries content/locator is still ineligible — mirroring
+    /// `NodeCore::embedding_eligibility`'s bookkeeping arm, which is the
+    /// separate embed-pass authority (never infer one from the other).
+    Bookkeeping,
+}
+
+impl IneligibleReason {
+    /// This reason's STABLE snake-case tag — the spelling every caller-facing
+    /// surface (MCP wire tags, logs, agent-visible errors) reuses so a reason
+    /// is machine-branchable without string-matching prose.
+    #[must_use]
+    pub const fn tag(self) -> &'static str {
+        match self {
+            IneligibleReason::AnonymousBlock => "anonymous_block",
+            IneligibleReason::ExternalStub => "external_stub",
+            IneligibleReason::NoContent => "no_content",
+            IneligibleReason::AnalysisSubstrate => "analysis_substrate",
+            IneligibleReason::Bookkeeping => "bookkeeping",
+        }
+    }
+}
+
+impl fmt::Display for IneligibleReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.tag())
+    }
 }
 
 /// The frozen tier-2 analysis-substrate structural subtypes (SPEC §1.2.4.4):
@@ -133,6 +167,17 @@ impl DefaultEligibilityPolicy {
 
 impl EligibilityPolicy for DefaultEligibilityPolicy {
     fn classify(&self, node: &NodeCore) -> Eligibility {
+        // EXACT full-kind bookkeeping arm FIRST, before any subtype match: the
+        // subtype segment (`SlotAnchor`) is not the identity — the whole kind
+        // is — and this ordering keeps a hypothetical `code.SlotAnchor` from
+        // borrowing the anchor verdict. No content/locator test is consulted
+        // here or anywhere in this policy: legitimate contentless aggregates
+        // (`doc.Doc`, `doc.File`, `code.Package`) are exactly the bottom-up
+        // roots enrichment exists to summarize, so a blanket "no content =>
+        // ineligible" rule would silently kill the cascade's top half.
+        if node.kind.as_str() == SLOT_ANCHOR_KIND {
+            return Eligibility::Ineligible(IneligibleReason::Bookkeeping);
+        }
         match Self::subtype(node.kind.as_str()) {
             "Block" | "AnonymousBlock" => Eligibility::Ineligible(IneligibleReason::AnonymousBlock),
             "ExternalStub" | "Stub" | "ImportTarget" => {
@@ -278,6 +323,79 @@ mod tests {
                 Eligibility::Summarizable
             );
         }
+    }
+
+    /// DL-124: the EXACT bookkeeping kind is ineligible; near-miss kinds and
+    /// legitimate contentless aggregates are NOT — one table, three classes.
+    #[test]
+    fn bookkeeping_is_exact_kind_only_and_contentless_roots_stay_summarizable() {
+        let policy = DefaultEligibilityPolicy;
+        let cases: [(&str, Eligibility, &str); 6] = [
+            (
+                SLOT_ANCHOR_KIND,
+                Eligibility::Ineligible(IneligibleReason::Bookkeeping),
+                "the exact anchor kind",
+            ),
+            (
+                "registry.SlotAnchorX",
+                Eligibility::Summarizable,
+                "near miss: longer subtype, never a prefix glob",
+            ),
+            (
+                "code.SlotAnchor",
+                Eligibility::Summarizable,
+                "near miss: same subtype, different domain",
+            ),
+            (
+                "doc.Doc",
+                Eligibility::Summarizable,
+                "contentless doc root: the cascade's top half",
+            ),
+            (
+                "doc.File",
+                Eligibility::Summarizable,
+                "contentless doc file",
+            ),
+            (
+                "code.Package",
+                Eligibility::Summarizable,
+                "contentless code aggregate",
+            ),
+        ];
+        for (kind, expect, why) in cases {
+            assert_eq!(policy.classify(&node_with_kind(kind)), expect, "{why}");
+        }
+    }
+
+    /// A malformed anchor carrying content/locator is STILL bookkeeping — the
+    /// verdict is the row's role, never a payload sniff.
+    #[test]
+    fn bookkeeping_wins_over_content_and_locator() {
+        let policy = DefaultEligibilityPolicy;
+        let mut n = node_with_kind(SLOT_ANCHOR_KIND);
+        n.content = Some("stray text".to_string());
+        assert_eq!(
+            policy.classify(&n),
+            Eligibility::Ineligible(IneligibleReason::Bookkeeping)
+        );
+    }
+
+    /// The wire/log tags are STABLE and unique — callers branch on them.
+    #[test]
+    fn ineligible_reason_tags_are_stable_and_unique() {
+        let tagged = [
+            (IneligibleReason::AnonymousBlock, "anonymous_block"),
+            (IneligibleReason::ExternalStub, "external_stub"),
+            (IneligibleReason::NoContent, "no_content"),
+            (IneligibleReason::AnalysisSubstrate, "analysis_substrate"),
+            (IneligibleReason::Bookkeeping, "bookkeeping"),
+        ];
+        for (reason, tag) in tagged {
+            assert_eq!(reason.tag(), tag);
+            assert_eq!(reason.to_string(), tag);
+        }
+        let unique: std::collections::HashSet<&str> = tagged.iter().map(|(_, tag)| *tag).collect();
+        assert_eq!(unique.len(), tagged.len());
     }
 
     #[test]

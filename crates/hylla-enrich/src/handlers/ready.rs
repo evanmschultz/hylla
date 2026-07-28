@@ -10,6 +10,8 @@
 //! call from state, never cached across writes (the same "cheaply
 //! recomputed from enrichment_status counts" note the plan sketch makes).
 
+use std::collections::HashSet;
+
 use futures::StreamExt;
 use hylla_model::{EdgeQuery, NodeCore, NodeId, NodeQuery, Scope, SnapshotPredicate};
 
@@ -33,6 +35,12 @@ use crate::ready::{EnrichState, ReadyBatch};
 /// never a later ingest nor another session's in-flight working edit (SPEC
 /// §14.1 authority).
 ///
+/// Policy-ineligible nodes stay in the plan (they must keep counting SATISFIED
+/// as dependencies, or a bookkeeping/stub child would deadlock its parent) but
+/// are stripped from every EMITTED unit, and a unit left empty is dropped — so
+/// a mixed SCC (ineligible + summarizable members in ONE cycle) offers only its
+/// summarizable members, never a row nothing can ground a summary in (DL-124).
+///
 /// # Errors
 /// Propagates the underlying [`EnrichmentStore`] error, or
 /// [`crate::plan::PlanError`] if a containment or `imports` edge references a
@@ -50,6 +58,11 @@ pub async fn enrichment_ready<S: EnrichmentStore>(
     });
     let mut cores: Vec<NodeCore> = Vec::new();
     let mut state = EnrichState::new();
+    // Retained (never dropped from `cores`): an ineligible node must keep its
+    // graph position so the plan's SCC/level derivation stays identical, but
+    // must never be DISPATCHED. Dropping it here instead would rewrite the
+    // dependency graph; the emission-side filter below is the exact fix.
+    let mut ineligible_ids: HashSet<NodeId> = HashSet::new();
     while let Some(node) = node_stream.next().await {
         let node = node.map_err(HandlerError::Store)?;
         // Skip in-flight working rows: a bounded frontier is over committed
@@ -59,6 +72,9 @@ pub async fn enrichment_ready<S: EnrichmentStore>(
         }
         let ineligible = matches!(policy.classify(&node.core), Eligibility::Ineligible(_));
         let enriched = node.enrichment.is_some();
+        if ineligible {
+            ineligible_ids.insert(node.core.id.clone());
+        }
         if ineligible || enriched {
             state.mark_satisfied(node.core.id.clone());
         }
@@ -86,7 +102,21 @@ pub async fn enrichment_ready<S: EnrichmentStore>(
     }
 
     let plan = EnrichmentPlan::from_graph(&cores, &deps)?;
-    Ok(plan.ready(&state))
+    let mut batch = plan.ready(&state);
+    // An ineligible node counts SATISFIED as a dependency (never deadlocks a
+    // dependent) yet is never a work item. A single-member unit is already
+    // dropped by `ready()` (satisfied ⇒ `already_done`), but a MIXED SCC —
+    // ineligible + summarizable members in one dependency cycle — is not: the
+    // unit is emitted whole because one member is unsatisfied. Strip the
+    // ineligible members from every emitted unit, then drop units left empty,
+    // so no agent is ever handed a bookkeeping/stub/substrate row.
+    if !ineligible_ids.is_empty() {
+        for unit in &mut batch.units {
+            unit.node_ids.retain(|id| !ineligible_ids.contains(id));
+        }
+        batch.units.retain(|unit| !unit.node_ids.is_empty());
+    }
+    Ok(batch)
 }
 
 #[cfg(test)]
@@ -367,6 +397,50 @@ mod tests {
         // The anonymous block is never a work item; the parent is
         // immediately ready since its only child is policy-ineligible.
         assert_eq!(ready_ids, StdHashSet::from([parent.core.id.clone()]));
+    }
+
+    /// DL-124 mixed-SCC regression: a malformed containment CYCLE holding one
+    /// `registry.SlotAnchor` bookkeeping row and one summarizable decl collapses
+    /// into ONE unit, so the pre-satisfied-marking alone could not keep the
+    /// anchor out of dispatch (the unit is emitted because its decl member is
+    /// unsatisfied). Only the summarizable member may be offered; the anchor
+    /// still counts satisfied as a dependency.
+    #[tokio::test]
+    async fn mixed_scc_offers_only_its_summarizable_member() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let policy = DefaultEligibilityPolicy;
+
+        let anchor = node(&artifact, "anchor", hylla_model::node::SLOT_ANCHOR_KIND, 1);
+        let decl = node(&artifact, "decl", "code.Function", 1);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![anchor.clone(), decl.clone()],
+                // A cycle: the two nodes collapse into a single SCC unit.
+                edges: vec![
+                    contains_edge(&artifact, "anchor", "decl", 1),
+                    contains_edge(&artifact, "decl", "anchor", 1),
+                ],
+            })
+            .await
+            .expect("apply fixture");
+
+        let batch = enrichment_ready(&storage, &policy, &scope, pin1())
+            .await
+            .unwrap();
+        let ready_ids: Vec<NodeId> = batch
+            .units
+            .iter()
+            .flat_map(|u| u.node_ids.clone())
+            .collect();
+        assert_eq!(
+            ready_ids,
+            vec![decl.core.id.clone()],
+            "a bookkeeping anchor must never be dispatched, even inside a mixed SCC"
+        );
     }
 
     #[tokio::test]
