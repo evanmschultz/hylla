@@ -26,8 +26,9 @@ use hylla_storage::traits::{
     edge_content_fingerprint,
 };
 use hylla_storage::{
-    CasExpectation, CasIntent, PromoteWorking, SnapshotVersion, Storage, StorageError,
-    VeracityAnchor, WorkingAdvance, WorkingAdvanceConflict, WorkingClose, WorkingSetOp,
+    CasExpectation, CasIntent, EmbeddingOutcome, EmbeddingWrite, PromoteWorking, SnapshotVersion,
+    Storage, StorageError, VeracityAnchor, WorkingAdvance, WorkingAdvanceConflict, WorkingClose,
+    WorkingSetOp,
 };
 
 use crate::fixtures::{
@@ -5030,8 +5031,11 @@ where
     store.ensure_schema().await.expect("ensure_schema");
     let artifact = test_artifact();
     let scope = Scope::Artifact(artifact.clone());
-    let target = make_node(&artifact, "distinctive-search-target-xyz123", 1);
+    let mut target = make_node(&artifact, "distinctive-search-target-xyz123", 1);
+    target.core.content = Some("eligible initial embedding content".to_string());
     let target_id = target.core.id.clone();
+    let initial_snapshot = target.version.version_start;
+    let initial_fingerprint = target.core.content_fingerprint();
     store
         .apply(make_changeset(scope.clone(), vec![target]))
         .await
@@ -5066,16 +5070,24 @@ where
             // GROUP BY/DISTINCT — two open rows would both surface).
             let k = NonZeroU32::new(2).expect("2 is non-zero");
 
-            // WRITE THROUGH THE PORT (WG6): `upsert_node_embedding` is the ONE
-            // consumer embedding-write path, so exercise it here — a distinctive
-            // first-axis vector for `target_id`, stamped at committed band 1.
+            // WRITE THROUGH THE EXACT PORT: persist a distinctive first-axis
+            // vector against the exact eligible node version/content observed
+            // above. The raw band-zero snapshot is legitimate committed legacy
+            // content under Snapshot's DL-71 compatibility ruling.
             let mut embedding = vec![0.0_f32; dim];
             embedding[0] = 1.0;
-            let v1 = Snapshot::committed(1).expect("committed(1)");
             vector
-                .upsert_node_embedding(&scope, &target_id, v1, &embedding)
+                .apply_embedding_outcomes(
+                    &scope,
+                    vec![EmbeddingWrite {
+                        node_id: target_id.clone(),
+                        expected_version_start: initial_snapshot,
+                        expected_content_fingerprint: initial_fingerprint,
+                        outcome: EmbeddingOutcome::Embedded(embedding.clone()),
+                    }],
+                )
                 .await
-                .expect("upsert_node_embedding through the port");
+                .expect("exact initial embedding outcome through the port");
 
             // Recall the just-written HEAD vector through the port.
             let hits = vector
@@ -5087,18 +5099,34 @@ where
                 "an embedding upserted through the port must be recalled by top_k at HEAD"
             );
 
-            // WG6 HEAD-only through the port: re-embed at a LATER snapshot with an
-            // ORTHOGONAL vector supersedes the window. A query for the ORIGINAL
-            // vector recalls exactly the HEAD (superseding) row — one hit, never
-            // the closed one — proving the version window + HEAD filter compose
-            // through `Storage::vector()`.
-            let v2 = Snapshot::committed(2).expect("committed(2)");
+            // Advance the REAL host node first; the exact outcome API cannot
+            // invent vector lineage beyond the graph node it derives from.
+            let mut advanced = make_node(&artifact, "distinctive-search-target-xyz123", 2);
+            advanced.core.content = Some("eligible advanced embedding content".to_string());
+            let advanced_snapshot = advanced.version.version_start;
+            let advanced_fingerprint = advanced.core.content_fingerprint();
+            store
+                .apply(make_changeset(scope.clone(), vec![advanced]))
+                .await
+                .expect("advance the host node through Storage::apply");
+
+            // WG6 HEAD/history through the port: the later orthogonal vector
+            // closes the prior vector window. Querying for the original still
+            // yields exactly one HEAD row, never the closed historical row.
             let mut superseding = vec![0.0_f32; dim];
             superseding[dim - 1] = 1.0;
             vector
-                .upsert_node_embedding(&scope, &target_id, v2, &superseding)
+                .apply_embedding_outcomes(
+                    &scope,
+                    vec![EmbeddingWrite {
+                        node_id: target_id.clone(),
+                        expected_version_start: advanced_snapshot,
+                        expected_content_fingerprint: advanced_fingerprint,
+                        outcome: EmbeddingOutcome::Embedded(superseding.clone()),
+                    }],
+                )
                 .await
-                .expect("re-embed through the port at a later snapshot");
+                .expect("exact later embedding outcome through the port");
             let hits_after = vector
                 .top_k(&embedding, k, Some(&scope))
                 .await
@@ -5112,6 +5140,12 @@ where
                 hits_after.iter().all(|h| h.id == target_id),
                 "the recalled HEAD row is the superseding embedding's identity"
             );
+            let superseding_hits = vector
+                .top_k(&superseding, k, Some(&scope))
+                .await
+                .expect("top_k recalls the later exact HEAD vector");
+            assert_eq!(superseding_hits.len(), 1, "one open vector after advance");
+            assert_eq!(superseding_hits[0].id, target_id);
         }
         None => {
             eprintln!(

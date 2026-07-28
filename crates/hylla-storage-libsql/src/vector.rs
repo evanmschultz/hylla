@@ -22,12 +22,19 @@
 //! accuracy check ("out of scope for this generic port-level suite").
 //! Wiring embedding writes through `apply`/the LLM seam is later work.
 
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 
 use async_trait::async_trait;
-use hylla_model::{NodeId, Scope, SearchHit, Snapshot};
-use hylla_storage::{StorageError, VectorIndex};
+use hylla_model::node::EmbeddingEligibility;
+use hylla_model::{Locator, NodeCore, Scope, SearchHit, Snapshot};
+use hylla_storage::{
+    EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, StorageError, VectorIndex,
+};
 use libsql::{Row, TransactionBehavior, Value};
+
+#[cfg(test)]
+use hylla_model::NodeId;
 
 use crate::search::parse_node_id;
 use crate::{LibsqlError, LibsqlStorage, scope_columns};
@@ -719,37 +726,342 @@ impl VectorIndex for LibsqlStorage {
         Ok(out)
     }
 
-    /// Window-stamped embedding upsert through the PORT (WG6) — the ONLY
-    /// consumer embedding-write path (E4C/EM2B write via `Storage::vector()`),
-    /// so the write side is never an adapter-private method callers can't reach.
-    /// Delegates to the inherent [`LibsqlStorage::upsert_node_embedding`],
-    /// mapping the typed adapter error into the port's [`StorageError`].
+    /// Exact, all-or-none terminal embedding batch through the public port.
     ///
     /// # Errors
-    /// See [`LibsqlStorage::upsert_node_embedding`] — every failure surfaces as
-    /// the port's [`StorageError`] (typed cause downcastable through `Backend`).
-    async fn upsert_node_embedding(
+    /// See [`LibsqlStorage::apply_embedding_outcomes`].
+    async fn apply_embedding_outcomes(
         &self,
         scope: &Scope,
-        node_id: &NodeId,
-        snapshot: Snapshot,
-        embedding: &[f32],
-    ) -> Result<(), StorageError> {
-        // Fully-qualified so this resolves to the INHERENT method (not itself) —
-        // no recursion despite the shared name.
-        LibsqlStorage::upsert_node_embedding(self, scope, node_id, snapshot, embedding)
+        writes: Vec<EmbeddingWrite>,
+    ) -> Result<EmbeddingApplyReport, StorageError> {
+        LibsqlStorage::apply_embedding_outcomes(self, scope, writes)
             .await
             .map_err(StorageError::from)
     }
 }
 
 impl LibsqlStorage {
-    /// Inserts or advances one node's embedding at `snapshot`, WINDOW-STAMPED
-    /// (WG6) so a re-embed never clobbers history. Backs the port method
-    /// [`VectorIndex::upsert_node_embedding`] every consumer (E4C/EM2B) writes
-    /// through; still `pub` for the inherent write-side tests that assert the
-    /// typed [`LibsqlError`] variants directly (before the port's `From` maps
-    /// them into `Backend`).
+    /// Validates and persists one scope's complete vector/reject fanout.
+    ///
+    /// Validation is two-phase inside one `IMMEDIATE` transaction: every exact
+    /// node anchor and vector HEAD is read first; only after all siblings pass
+    /// does any vector window or node flag change. Direct flag updates touch
+    /// only `embedding_rejected`, so stale caller copies cannot clobber content,
+    /// locator, enrichment, or veracity.
+    ///
+    /// # Errors
+    /// [`LibsqlError::CasDrift`] for duplicate ids, ineligible/non-committed
+    /// targets, exact-anchor drift, corrupt duplicate HEADs, or a newer vector
+    /// HEAD; typed vector configuration/dimension/driver errors otherwise.
+    async fn apply_embedding_outcomes(
+        &self,
+        scope: &Scope,
+        writes: Vec<EmbeddingWrite>,
+    ) -> Result<EmbeddingApplyReport, LibsqlError> {
+        if writes.is_empty() {
+            return Ok(EmbeddingApplyReport::default());
+        }
+
+        let dim = self.require_vector_ready().await?;
+        let mut ids = BTreeSet::new();
+        for write in &writes {
+            if !ids.insert(write.node_id.clone()) {
+                return Err(LibsqlError::CasDrift {
+                    id: write.node_id.clone(),
+                    detail: "embedding outcome batch carries a duplicate node identity".to_string(),
+                });
+            }
+            if let EmbeddingOutcome::Embedded(embedding) = &write.outcome
+                && embedding.len() != dim
+            {
+                return Err(LibsqlError::EmbeddingDimensionMismatch {
+                    expected: dim,
+                    actual: embedding.len(),
+                });
+            }
+        }
+
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let mut vector_heads = Vec::with_capacity(writes.len());
+
+        // PRE-FLIGHT every sibling before the first mutation.
+        for write in &writes {
+            let mut rows = tx
+                .query(
+                    "SELECT version_start, locator_json, kind, name, content
+                     FROM nodes
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                       AND version_end IS NULL",
+                    (scope_kind, artifact_id, branch, write.node_id.as_str()),
+                )
+                .await?;
+            let Some(row) = rows.next().await? else {
+                return Err(LibsqlError::CasDrift {
+                    id: write.node_id.clone(),
+                    detail: "embedding target has no open node row".to_string(),
+                });
+            };
+            let version_start: i64 = row.get(0)?;
+            let locator = row
+                .get::<Option<String>>(1)?
+                .as_deref()
+                .map(serde_json::from_str::<Locator>)
+                .transpose()?;
+            let kind: String = row.get(2)?;
+            let name: String = row.get(3)?;
+            let content: Option<String> = row.get(4)?;
+            if rows.next().await?.is_some() {
+                return Err(LibsqlError::CasDrift {
+                    id: write.node_id.clone(),
+                    detail: "embedding target has multiple open node rows".to_string(),
+                });
+            }
+
+            let open_snapshot = Snapshot::new(version_start);
+            if !is_embedding_committed_snapshot(open_snapshot) {
+                return Err(LibsqlError::CasDrift {
+                    id: write.node_id.clone(),
+                    detail: "embedding target is negative or a live working-band row".to_string(),
+                });
+            }
+            if open_snapshot != write.expected_version_start {
+                return Err(LibsqlError::CasDrift {
+                    id: write.node_id.clone(),
+                    detail: "embedding target version_start drifted".to_string(),
+                });
+            }
+            let open_fingerprint = hylla_model::content_fingerprint(
+                &kind,
+                &name,
+                content.as_deref(),
+                locator.as_ref(),
+            );
+            if open_fingerprint != write.expected_content_fingerprint {
+                return Err(LibsqlError::CasDrift {
+                    id: write.node_id.clone(),
+                    detail: "embedding target content fingerprint drifted".to_string(),
+                });
+            }
+            let core = NodeCore {
+                id: write.node_id.clone(),
+                scope: scope.clone(),
+                kind: kind.into(),
+                name: name.into(),
+                locator,
+                content,
+                ..Default::default()
+            };
+            if !matches!(core.embedding_eligibility(), EmbeddingEligibility::Eligible) {
+                return Err(LibsqlError::CasDrift {
+                    id: write.node_id.clone(),
+                    detail: "embedding target is structurally ineligible".to_string(),
+                });
+            }
+
+            let mut vector_rows = tx
+                .query(
+                    "SELECT version_start FROM node_embeddings
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                       AND version_end IS NULL",
+                    (scope_kind, artifact_id, branch, write.node_id.as_str()),
+                )
+                .await?;
+            let vector_head = match vector_rows.next().await? {
+                Some(row) => Some(row.get::<i64>(0)?),
+                None => None,
+            };
+            if vector_rows.next().await?.is_some() {
+                return Err(LibsqlError::CasDrift {
+                    id: write.node_id.clone(),
+                    detail: "embedding target has multiple open vector rows".to_string(),
+                });
+            }
+            if vector_head
+                .map(Snapshot::new)
+                .is_some_and(|head| !is_embedding_committed_snapshot(head))
+            {
+                return Err(LibsqlError::CasDrift {
+                    id: write.node_id.clone(),
+                    detail: "embedding target has a negative or working-band vector head"
+                        .to_string(),
+                });
+            }
+            if vector_head.is_some_and(|head| head > write.expected_version_start.value()) {
+                return Err(LibsqlError::CasDrift {
+                    id: write.node_id.clone(),
+                    detail: "embedding target has a newer open vector row".to_string(),
+                });
+            }
+            vector_heads.push(vector_head);
+        }
+
+        let mut report = EmbeddingApplyReport::default();
+        for (write, vector_head) in writes.iter().zip(vector_heads) {
+            match &write.outcome {
+                EmbeddingOutcome::Embedded(embedding) => {
+                    let literal = vector_literal(embedding);
+                    match vector_head {
+                        Some(prior) if prior < write.expected_version_start.value() => {
+                            tx.execute(
+                                "UPDATE node_embeddings SET version_end = ?5
+                                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                                   AND node_id = ?4 AND version_end IS NULL",
+                                (
+                                    scope_kind,
+                                    artifact_id,
+                                    branch,
+                                    write.node_id.as_str(),
+                                    write.expected_version_start.value(),
+                                ),
+                            )
+                            .await?;
+                            tx.execute(
+                                "INSERT INTO node_embeddings
+                                    (scope_kind, artifact_id, branch, node_id, embedding,
+                                     version_start, version_end)
+                                 VALUES (?1, ?2, ?3, ?4, vector(?5), ?6, NULL)",
+                                (
+                                    scope_kind,
+                                    artifact_id,
+                                    branch,
+                                    write.node_id.as_str(),
+                                    literal.as_str(),
+                                    write.expected_version_start.value(),
+                                ),
+                            )
+                            .await?;
+                        }
+                        Some(_) => {
+                            tx.execute(
+                                "UPDATE node_embeddings SET embedding = vector(?5)
+                                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                                   AND node_id = ?4 AND version_end IS NULL",
+                                (
+                                    scope_kind,
+                                    artifact_id,
+                                    branch,
+                                    write.node_id.as_str(),
+                                    literal.as_str(),
+                                ),
+                            )
+                            .await?;
+                        }
+                        None => {
+                            tx.execute(
+                                "INSERT INTO node_embeddings
+                                    (scope_kind, artifact_id, branch, node_id, embedding,
+                                     version_start, version_end)
+                                 VALUES (?1, ?2, ?3, ?4, vector(?5), ?6, NULL)",
+                                (
+                                    scope_kind,
+                                    artifact_id,
+                                    branch,
+                                    write.node_id.as_str(),
+                                    literal.as_str(),
+                                    write.expected_version_start.value(),
+                                ),
+                            )
+                            .await?;
+                        }
+                    }
+                    let changed = tx
+                        .execute(
+                            "UPDATE nodes SET embedding_rejected = 0
+                             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                               AND node_id = ?4 AND version_start = ?5 AND version_end IS NULL",
+                            (
+                                scope_kind,
+                                artifact_id,
+                                branch,
+                                write.node_id.as_str(),
+                                write.expected_version_start.value(),
+                            ),
+                        )
+                        .await?;
+                    if changed != 1 {
+                        return Err(LibsqlError::CasDrift {
+                            id: write.node_id.clone(),
+                            detail: "embedding target changed during batch write".to_string(),
+                        });
+                    }
+                    report.embedded += 1;
+                }
+                EmbeddingOutcome::RejectedOverCap => {
+                    match vector_head {
+                        Some(prior) if prior < write.expected_version_start.value() => {
+                            tx.execute(
+                                "UPDATE node_embeddings SET version_end = ?5
+                                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                                   AND node_id = ?4 AND version_end IS NULL",
+                                (
+                                    scope_kind,
+                                    artifact_id,
+                                    branch,
+                                    write.node_id.as_str(),
+                                    write.expected_version_start.value(),
+                                ),
+                            )
+                            .await?;
+                        }
+                        Some(_) => {
+                            tx.execute(
+                                "DELETE FROM node_embeddings
+                                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                                   AND node_id = ?4 AND version_start = ?5
+                                   AND version_end IS NULL",
+                                (
+                                    scope_kind,
+                                    artifact_id,
+                                    branch,
+                                    write.node_id.as_str(),
+                                    write.expected_version_start.value(),
+                                ),
+                            )
+                            .await?;
+                        }
+                        None => {}
+                    }
+                    let changed = tx
+                        .execute(
+                            "UPDATE nodes SET embedding_rejected = 1
+                             WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                               AND node_id = ?4 AND version_start = ?5 AND version_end IS NULL",
+                            (
+                                scope_kind,
+                                artifact_id,
+                                branch,
+                                write.node_id.as_str(),
+                                write.expected_version_start.value(),
+                            ),
+                        )
+                        .await?;
+                    if changed != 1 {
+                        return Err(LibsqlError::CasDrift {
+                            id: write.node_id.clone(),
+                            detail: "embedding target changed during batch write".to_string(),
+                        });
+                    }
+                    report.rejected_over_cap += 1;
+                }
+            }
+        }
+
+        tx.commit().await?;
+        Ok(report)
+    }
+
+    /// Test-only low-level vector-window writer.
+    ///
+    /// Production consumers use [`VectorIndex::apply_embedding_outcomes`];
+    /// this helper intentionally bypasses node version/content/eligibility and
+    /// flag coordination solely so focused storage tests can seed malformed or
+    /// stale vector-window states and assert the adapter's lower-level typed
+    /// errors.
     ///
     /// WINDOW SEMANTICS (mirrors the `nodes`-table time-travel idiom):
     /// - First embedding for the identity ⇒ INSERT one open row at `snapshot`.
@@ -780,7 +1092,8 @@ impl LibsqlStorage {
     /// `snapshot` is strictly earlier than the identity's open embedding row
     /// (stale-writer clobber, DL-92), or [`LibsqlError::Backend`] on a libsql
     /// failure.
-    pub async fn upsert_node_embedding(
+    #[cfg(test)]
+    pub(crate) async fn upsert_node_embedding(
         &self,
         scope: &Scope,
         node_id: &NodeId,
@@ -930,6 +1243,16 @@ impl LibsqlStorage {
         tx.commit().await?;
         Ok(())
     }
+}
+
+/// Whether a node/vector head is committed for embedding-outcome purposes.
+///
+/// Legacy raw band-zero values `0..SCALE` remain committed content under
+/// Snapshot's DL-71 compatibility ruling even though their non-zero remainder
+/// makes `Snapshot::is_committed` unsuitable here. Negative raw values are
+/// corruption, and positive GDD working-band values are uncommitted.
+fn is_embedding_committed_snapshot(snapshot: Snapshot) -> bool {
+    snapshot.value() >= 0 && !crate::apply::is_gdd_working_band(snapshot)
 }
 
 /// Renders `embedding` as the `[f1,f2,...]` JSON-array text `vector(...)`
@@ -2436,34 +2759,693 @@ mod tests {
         assert_eq!(hits[0].id, real);
     }
 
-    /// V3 port leg: through the `VectorIndex` trait the reject surfaces as
-    /// [`StorageError::Backend`] wrapping the downcastable
-    /// [`LibsqlError::EmbeddingForUnknownNode`] — callers still branch on the typed
-    /// cause across the port boundary.
-    #[tokio::test]
-    async fn port_upsert_for_unknown_node_downcasts_to_typed_cause() {
-        use hylla_storage::VectorIndex;
+    fn eligible_node(
+        artifact: &ArtifactRef,
+        segment: &str,
+        snapshot: Snapshot,
+    ) -> hylla_model::Node {
+        let mut node = hylla_test_support::fixtures::make_node(artifact, segment, snapshot.value());
+        node.core.content = Some(format!("eligible content for {segment}"));
+        node
+    }
 
-        let storage = store().await;
-        let artifact = ArtifactRef::new("github.com/hylla-io/vector-phantom-port", "main").unwrap();
-        let scope = Scope::Artifact(artifact.clone());
-        let ghost = NodeIdBuilder::new(&artifact).segment("ghost").build();
-        let err = VectorIndex::upsert_node_embedding(
-            &storage,
-            &scope,
-            &ghost,
-            s1(),
-            &[1.0_f32; TEST_DIM],
-        )
-        .await
-        .unwrap_err();
-        let src = std::error::Error::source(&err).expect("Backend wraps a typed source");
-        let libsql_err = src
-            .downcast_ref::<LibsqlError>()
-            .expect("Backend source downcasts to LibsqlError");
+    fn embedded_write(node: &hylla_model::Node, axis: usize) -> EmbeddingWrite {
+        let mut embedding = vec![0.0_f32; TEST_DIM];
+        embedding[axis] = 1.0;
+        EmbeddingWrite {
+            node_id: node.core.id.clone(),
+            expected_version_start: node.version.version_start,
+            expected_content_fingerprint: node.core.content_fingerprint(),
+            outcome: EmbeddingOutcome::Embedded(embedding),
+        }
+    }
+
+    fn rejected_write(node: &hylla_model::Node) -> EmbeddingWrite {
+        EmbeddingWrite {
+            node_id: node.core.id.clone(),
+            expected_version_start: node.version.version_start,
+            expected_content_fingerprint: node.core.content_fingerprint(),
+            outcome: EmbeddingOutcome::RejectedOverCap,
+        }
+    }
+
+    async fn apply_nodes(storage: &LibsqlStorage, scope: Scope, nodes: Vec<hylla_model::Node>) {
+        storage
+            .apply(hylla_test_support::fixtures::make_changeset(scope, nodes))
+            .await
+            .expect("seed exact nodes");
+    }
+
+    async fn rejected_flag(storage: &LibsqlStorage, scope: &Scope, id: &NodeId) -> bool {
+        storage
+            .get_node(scope, id)
+            .await
+            .expect("read target")
+            .core
+            .embedding_rejected
+    }
+
+    async fn scoped_hits(storage: &LibsqlStorage, scope: &Scope) -> Vec<SearchHit> {
+        storage
+            .top_k(
+                &[1.0_f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                NonZeroU32::new(32).expect("32"),
+                Some(scope),
+            )
+            .await
+            .expect("top_k")
+    }
+
+    fn corrupt_embedding_head_cases() -> [(&'static str, i64); 3] {
+        [
+            ("negative-off-boundary", -1),
+            ("negative-boundary", -Snapshot::SCALE),
+            (
+                "positive-gdd-working",
+                Snapshot::working(1, 1).expect("working(1,1)").value(),
+            ),
+        ]
+    }
+
+    async fn rewrite_open_node_start(
+        storage: &LibsqlStorage,
+        scope: &Scope,
+        id: &NodeId,
+        version_start: i64,
+    ) {
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        let changed = storage
+            .conn
+            .execute(
+                "UPDATE nodes SET version_start = ?5
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND node_id = ?4 AND version_end IS NULL",
+                (scope_kind, artifact_id, branch, id.as_str(), version_start),
+            )
+            .await
+            .expect("rewrite raw node head");
+        assert_eq!(changed, 1, "rewrite exactly one raw node head");
+    }
+
+    async fn insert_raw_vector_head(
+        storage: &LibsqlStorage,
+        scope: &Scope,
+        id: &NodeId,
+        version_start: i64,
+    ) {
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        storage
+            .conn
+            .execute(
+                "INSERT INTO node_embeddings
+                    (scope_kind, artifact_id, branch, node_id, embedding,
+                     version_start, version_end)
+                 VALUES (?1, ?2, ?3, ?4, vector('[1,0,0,0,0,0,0,0]'), ?5, NULL)",
+                (scope_kind, artifact_id, branch, id.as_str(), version_start),
+            )
+            .await
+            .expect("insert raw vector head");
+    }
+
+    /// Test-only corruption helper. Duplicate open node rows must remain in a
+    /// committed band so this isolates duplicate-HEAD detection from the
+    /// separate negative/working-band guards.
+    async fn insert_raw_duplicate_open_node(
+        storage: &LibsqlStorage,
+        scope: &Scope,
+        id: &NodeId,
+        version_start: i64,
+    ) {
         assert!(
-            matches!(libsql_err, LibsqlError::EmbeddingForUnknownNode { .. }),
-            "port upsert reject must carry the typed cause, got {libsql_err:?}"
+            is_embedding_committed_snapshot(Snapshot::new(version_start)),
+            "raw duplicate node start stays in the committed band"
+        );
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        let changed = storage
+            .conn
+            .execute(
+                "INSERT INTO nodes
+                    (scope_kind, artifact_id, branch, node_id, kind, name, file_path,
+                     locator_json, version_start, version_end, enrichment_json,
+                     enrichment_status, review_due, review_pass, content, veracity,
+                     embedding_rejected)
+                 SELECT scope_kind, artifact_id, branch, node_id, kind, name, file_path,
+                        locator_json, ?5, NULL, enrichment_json,
+                        enrichment_status, review_due, review_pass, content, veracity,
+                        embedding_rejected
+                 FROM nodes
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                   AND version_end IS NULL",
+                (scope_kind, artifact_id, branch, id.as_str(), version_start),
+            )
+            .await
+            .expect("insert raw duplicate open node");
+        assert_eq!(changed, 1, "duplicate exactly one raw open node");
+    }
+
+    async fn open_node_starts(storage: &LibsqlStorage, scope: &Scope, id: &NodeId) -> Vec<i64> {
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT version_start FROM nodes
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                   AND version_end IS NULL
+                 ORDER BY version_start",
+                (scope_kind, artifact_id, branch, id.as_str()),
+            )
+            .await
+            .expect("raw open-node starts query");
+        let mut starts = Vec::new();
+        while let Some(row) = rows.next().await.expect("raw open-node starts row") {
+            starts.push(row.get(0).expect("raw open-node version_start"));
+        }
+        starts
+    }
+
+    async fn raw_rejected_flag(storage: &LibsqlStorage, scope: &Scope, id: &NodeId) -> bool {
+        let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT embedding_rejected FROM nodes
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND node_id = ?4 AND version_end IS NULL",
+                (scope_kind, artifact_id, branch, id.as_str()),
+            )
+            .await
+            .expect("raw rejected-flag query");
+        let row = rows
+            .next()
+            .await
+            .expect("raw rejected-flag row read")
+            .expect("open node row");
+        row.get::<i64>(0).expect("embedding_rejected integer") != 0
+    }
+
+    /// Duplicate ids are rejected before the transaction and write nothing.
+    #[tokio::test]
+    async fn batch_rejects_duplicate_ids_before_writes() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/embed-batch-dup", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let node = eligible_node(&artifact, "target", s1());
+        apply_nodes(&storage, scope.clone(), vec![node.clone()]).await;
+
+        let err = storage
+            .apply_embedding_outcomes(
+                &scope,
+                vec![embedded_write(&node, 0), rejected_write(&node)],
+            )
+            .await
+            .expect_err("duplicate id must reject");
+        assert!(matches!(err, LibsqlError::CasDrift { .. }));
+        assert!(!rejected_flag(&storage, &scope, &node.core.id).await);
+        assert!(scoped_hits(&storage, &scope).await.is_empty());
+    }
+
+    /// Raw negative and positive-working node heads are corruption, never
+    /// exact committed anchors. Each case follows a valid sibling in the same
+    /// batch, proving preflight rejection leaves every sibling unchanged.
+    #[tokio::test]
+    async fn batch_rejects_corrupt_node_heads_with_valid_sibling_zero_write() {
+        for (label, corrupt_start) in corrupt_embedding_head_cases() {
+            let storage = store().await;
+            let artifact =
+                ArtifactRef::new(format!("github.com/hylla-io/node-head-{label}"), "main").unwrap();
+            let scope = Scope::Artifact(artifact.clone());
+            let sibling = eligible_node(&artifact, "valid-sibling", s1());
+            let target = eligible_node(&artifact, "corrupt-target", s1());
+            apply_nodes(
+                &storage,
+                scope.clone(),
+                vec![sibling.clone(), target.clone()],
+            )
+            .await;
+            rewrite_open_node_start(&storage, &scope, &target.core.id, corrupt_start).await;
+
+            let mut corrupt = rejected_write(&target);
+            corrupt.expected_version_start = Snapshot::new(corrupt_start);
+            let err = storage
+                .apply_embedding_outcomes(&scope, vec![embedded_write(&sibling, 0), corrupt])
+                .await
+                .expect_err("corrupt node head rejects whole batch");
+            assert!(
+                matches!(err, LibsqlError::CasDrift { .. }),
+                "{label}: typed drift"
+            );
+            assert!(
+                embedding_windows(&storage, &scope, &sibling.core.id)
+                    .await
+                    .is_empty(),
+                "{label}: valid sibling vector stayed absent"
+            );
+            assert!(
+                embedding_windows(&storage, &scope, &target.core.id)
+                    .await
+                    .is_empty(),
+                "{label}: corrupt target vector stayed absent"
+            );
+            assert!(
+                !raw_rejected_flag(&storage, &scope, &sibling.core.id).await,
+                "{label}: valid sibling flag stayed clear"
+            );
+            assert!(
+                !raw_rejected_flag(&storage, &scope, &target.core.id).await,
+                "{label}: corrupt target flag stayed clear"
+            );
+        }
+    }
+
+    /// Raw negative and positive-working vector heads are corruption, never
+    /// history to normalize. Each case follows a valid sibling in one batch;
+    /// the corrupt row and both node flags remain byte-logically unchanged.
+    #[tokio::test]
+    async fn batch_rejects_corrupt_vector_heads_with_valid_sibling_zero_write() {
+        for (label, corrupt_start) in corrupt_embedding_head_cases() {
+            let storage = store().await;
+            let artifact =
+                ArtifactRef::new(format!("github.com/hylla-io/vector-head-{label}"), "main")
+                    .unwrap();
+            let scope = Scope::Artifact(artifact.clone());
+            let sibling = eligible_node(&artifact, "valid-sibling", s1());
+            let target = eligible_node(&artifact, "corrupt-target", s1());
+            apply_nodes(
+                &storage,
+                scope.clone(),
+                vec![sibling.clone(), target.clone()],
+            )
+            .await;
+            insert_raw_vector_head(&storage, &scope, &target.core.id, corrupt_start).await;
+
+            let err = storage
+                .apply_embedding_outcomes(
+                    &scope,
+                    vec![embedded_write(&sibling, 0), rejected_write(&target)],
+                )
+                .await
+                .expect_err("corrupt vector head rejects whole batch");
+            assert!(
+                matches!(err, LibsqlError::CasDrift { .. }),
+                "{label}: typed drift"
+            );
+            assert!(
+                embedding_windows(&storage, &scope, &sibling.core.id)
+                    .await
+                    .is_empty(),
+                "{label}: valid sibling vector stayed absent"
+            );
+            assert_eq!(
+                embedding_windows(&storage, &scope, &target.core.id).await,
+                vec![(corrupt_start, None)],
+                "{label}: corrupt vector head stayed unchanged"
+            );
+            assert!(
+                !raw_rejected_flag(&storage, &scope, &sibling.core.id).await,
+                "{label}: valid sibling flag stayed clear"
+            );
+            assert!(
+                !raw_rejected_flag(&storage, &scope, &target.core.id).await,
+                "{label}: corrupt target flag stayed clear"
+            );
+        }
+    }
+
+    /// A SQLite error after the first terminal node mutation rolls back the
+    /// complete batch. The trigger's predicate proves the first sibling flag
+    /// was already changed when the second sibling's update aborts.
+    #[tokio::test]
+    async fn batch_rolls_back_after_a_late_terminal_node_mutation_error() {
+        let storage = store().await;
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/embed-batch-rollback", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let first = eligible_node(&artifact, "first", s1());
+        let second = eligible_node(&artifact, "second", s1());
+        apply_nodes(&storage, scope.clone(), vec![first.clone(), second.clone()]).await;
+        storage
+            .apply_embedding_outcomes(
+                &scope,
+                vec![embedded_write(&first, 0), embedded_write(&second, 1)],
+            )
+            .await
+            .expect("seed sibling vectors");
+
+        storage
+            .conn
+            .execute_batch(&format!(
+                "CREATE TEMP TRIGGER rollback_after_first_embedding_reject
+                 BEFORE UPDATE OF embedding_rejected ON nodes
+                 WHEN NEW.node_id = '{}' AND (
+                     SELECT embedding_rejected FROM nodes
+                     WHERE node_id = '{}' AND version_end IS NULL
+                 ) = 1
+                 BEGIN
+                     SELECT RAISE(ABORT, 'second embedding rejection after first sibling mutation');
+                 END",
+                second.core.id.as_str(),
+                first.core.id.as_str(),
+            ))
+            .await
+            .expect("install late-mutation rollback trigger");
+
+        let err = storage
+            .apply_embedding_outcomes(
+                &scope,
+                vec![rejected_write(&first), rejected_write(&second)],
+            )
+            .await
+            .expect_err("second node update aborts after first sibling mutation");
+        assert!(
+            err.to_string()
+                .contains("second embedding rejection after first sibling mutation"),
+            "trigger error proves mutation began: {err:?}"
+        );
+        storage
+            .conn
+            .execute_batch("DROP TRIGGER rollback_after_first_embedding_reject")
+            .await
+            .expect("remove temporary trigger");
+
+        let expected = vec![(s1().value(), None)];
+        assert_eq!(
+            embedding_windows(&storage, &scope, &first.core.id).await,
+            expected
+        );
+        assert_eq!(
+            embedding_windows(&storage, &scope, &second.core.id).await,
+            vec![(s1().value(), None)]
+        );
+        assert!(!raw_rejected_flag(&storage, &scope, &first.core.id).await);
+        assert!(!raw_rejected_flag(&storage, &scope, &second.core.id).await);
+    }
+
+    /// A valid sibling first cannot conceal duplicate committed node HEADs;
+    /// the corrupt target and every sibling remain untouched.
+    #[tokio::test]
+    async fn batch_rejects_duplicate_open_node_rows_at_distinct_committed_starts() {
+        let storage = store().await;
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/embed-batch-duplicate-node", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let sibling = eligible_node(&artifact, "valid-sibling", s1());
+        let target = eligible_node(&artifact, "duplicate-target", s1());
+        let duplicate_start = Snapshot::committed(2).expect("committed(2)");
+        apply_nodes(
+            &storage,
+            scope.clone(),
+            vec![sibling.clone(), target.clone()],
+        )
+        .await;
+        insert_raw_duplicate_open_node(&storage, &scope, &target.core.id, duplicate_start.value())
+            .await;
+
+        let err = storage
+            .apply_embedding_outcomes(
+                &scope,
+                vec![embedded_write(&sibling, 0), rejected_write(&target)],
+            )
+            .await
+            .expect_err("duplicate open node rows reject whole batch");
+        assert!(
+            matches!(&err, LibsqlError::CasDrift { detail, .. } if detail == "embedding target has multiple open node rows"),
+            "duplicate open nodes report their exact drift: {err:?}"
+        );
+        assert_eq!(
+            open_node_starts(&storage, &scope, &target.core.id).await,
+            vec![s1().value(), duplicate_start.value()],
+            "both corrupt node rows survive unchanged"
+        );
+        assert!(
+            embedding_windows(&storage, &scope, &sibling.core.id)
+                .await
+                .is_empty()
+        );
+        assert!(
+            embedding_windows(&storage, &scope, &target.core.id)
+                .await
+                .is_empty()
+        );
+        assert!(!raw_rejected_flag(&storage, &scope, &sibling.core.id).await);
+        assert!(!raw_rejected_flag(&storage, &scope, &target.core.id).await);
+    }
+
+    /// A valid sibling first cannot conceal duplicate committed vector HEADs;
+    /// neither corrupt vector row nor either sibling's terminal state changes.
+    #[tokio::test]
+    async fn batch_rejects_duplicate_open_vector_rows_at_distinct_committed_starts() {
+        let storage = store().await;
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/embed-batch-duplicate-vector", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let sibling = eligible_node(&artifact, "valid-sibling", s1());
+        let target = eligible_node(&artifact, "duplicate-target", s1());
+        let duplicate_start = Snapshot::committed(2).expect("committed(2)");
+        apply_nodes(
+            &storage,
+            scope.clone(),
+            vec![sibling.clone(), target.clone()],
+        )
+        .await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&target, 0)])
+            .await
+            .expect("seed target's valid committed vector head");
+        insert_raw_vector_head(&storage, &scope, &target.core.id, duplicate_start.value()).await;
+
+        let err = storage
+            .apply_embedding_outcomes(
+                &scope,
+                vec![embedded_write(&sibling, 1), rejected_write(&target)],
+            )
+            .await
+            .expect_err("duplicate open vector rows reject whole batch");
+        assert!(
+            matches!(&err, LibsqlError::CasDrift { detail, .. } if detail == "embedding target has multiple open vector rows"),
+            "duplicate open vectors report their exact drift: {err:?}"
+        );
+        assert!(
+            embedding_windows(&storage, &scope, &sibling.core.id)
+                .await
+                .is_empty()
+        );
+        assert_eq!(
+            embedding_windows(&storage, &scope, &target.core.id).await,
+            vec![(s1().value(), None), (duplicate_start.value(), None)],
+            "both corrupt vector rows survive unchanged"
+        );
+        assert!(!raw_rejected_flag(&storage, &scope, &sibling.core.id).await);
+        assert!(!raw_rejected_flag(&storage, &scope, &target.core.id).await);
+    }
+
+    /// Exact committed version/content and structural eligibility are mandatory.
+    #[tokio::test]
+    async fn batch_gates_exact_open_committed_fingerprint_and_eligibility() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/embed-batch-anchor", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let eligible = eligible_node(&artifact, "eligible", s1());
+        let mut ineligible =
+            hylla_test_support::fixtures::make_node(&artifact, "ineligible", s1().value());
+        ineligible.core.content = None;
+        apply_nodes(
+            &storage,
+            scope.clone(),
+            vec![eligible.clone(), ineligible.clone()],
+        )
+        .await;
+
+        let mut stale = embedded_write(&eligible, 0);
+        stale.expected_content_fingerprint =
+            hylla_model::content_fingerprint("wrong", "wrong", Some("wrong"), None);
+        assert!(matches!(
+            storage.apply_embedding_outcomes(&scope, vec![stale]).await,
+            Err(LibsqlError::CasDrift { .. })
+        ));
+        assert!(matches!(
+            storage
+                .apply_embedding_outcomes(&scope, vec![rejected_write(&ineligible)])
+                .await,
+            Err(LibsqlError::CasDrift { .. })
+        ));
+        assert!(scoped_hits(&storage, &scope).await.is_empty());
+    }
+
+    /// Dimension validation precedes the transaction, so a bad sibling cannot
+    /// leave an earlier target complete.
+    #[tokio::test]
+    async fn batch_dimension_preflight_is_all_or_none() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/embed-batch-dim", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let a = eligible_node(&artifact, "a", s1());
+        let b = eligible_node(&artifact, "b", s1());
+        apply_nodes(&storage, scope.clone(), vec![a.clone(), b.clone()]).await;
+        let mut bad = embedded_write(&b, 1);
+        bad.outcome = EmbeddingOutcome::Embedded(vec![0.0; TEST_DIM + 1]);
+
+        let err = storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&a, 0), bad])
+            .await
+            .expect_err("bad dimension rejects whole batch");
+        assert!(matches!(
+            err,
+            LibsqlError::EmbeddingDimensionMismatch { .. }
+        ));
+        assert!(scoped_hits(&storage, &scope).await.is_empty());
+        assert!(!rejected_flag(&storage, &scope, &a.core.id).await);
+        assert!(!rejected_flag(&storage, &scope, &b.core.id).await);
+    }
+
+    /// Target drift on one sibling is detected during the preflight phase; no
+    /// earlier sibling vector or flag is written.
+    #[tokio::test]
+    async fn batch_target_drift_rolls_back_all_siblings() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/embed-batch-drift", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let a = eligible_node(&artifact, "a", s1());
+        let b = eligible_node(&artifact, "b", s1());
+        apply_nodes(&storage, scope.clone(), vec![a.clone(), b.clone()]).await;
+        let mut stale = rejected_write(&b);
+        stale.expected_version_start = Snapshot::committed(2).expect("v2");
+
+        assert!(matches!(
+            storage
+                .apply_embedding_outcomes(&scope, vec![embedded_write(&a, 0), stale])
+                .await,
+            Err(LibsqlError::CasDrift { .. })
+        ));
+        assert!(scoped_hits(&storage, &scope).await.is_empty());
+        assert!(!rejected_flag(&storage, &scope, &a.core.id).await);
+        assert!(!rejected_flag(&storage, &scope, &b.core.id).await);
+    }
+
+    /// Same-snapshot vector→reject deletes the vector; reject→vector recreates it
+    /// and clears the flag. Both orders remain XOR coherent.
+    #[tokio::test]
+    async fn same_snapshot_vector_and_reject_orders_are_xor_coherent() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/embed-batch-xor", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let node = eligible_node(&artifact, "target", s1());
+        apply_nodes(&storage, scope.clone(), vec![node.clone()]).await;
+
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&node, 0)])
+            .await
+            .expect("vector");
+        storage
+            .apply_embedding_outcomes(&scope, vec![rejected_write(&node)])
+            .await
+            .expect("reject");
+        assert!(rejected_flag(&storage, &scope, &node.core.id).await);
+        assert!(scoped_hits(&storage, &scope).await.is_empty());
+
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&node, 0)])
+            .await
+            .expect("vector after reject");
+        assert!(!rejected_flag(&storage, &scope, &node.core.id).await);
+        assert_eq!(scoped_hits(&storage, &scope).await.len(), 1);
+    }
+
+    /// Rejecting a later exact node closes, rather than deletes, the older
+    /// vector window and leaves no HEAD vector.
+    #[tokio::test]
+    async fn later_reject_closes_prior_vector_history() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/embed-batch-history", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let v1 = eligible_node(&artifact, "target", Snapshot::committed(1).expect("v1"));
+        apply_nodes(&storage, scope.clone(), vec![v1.clone()]).await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&v1, 0)])
+            .await
+            .expect("v1 vector");
+
+        let v2 = eligible_node(&artifact, "target", Snapshot::committed(2).expect("v2"));
+        apply_nodes(&storage, scope.clone(), vec![v2.clone()]).await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![rejected_write(&v2)])
+            .await
+            .expect("v2 reject");
+
+        assert_eq!(
+            embedding_windows(&storage, &scope, &v2.core.id).await,
+            vec![(
+                Snapshot::committed(1).expect("v1").value(),
+                Some(Snapshot::committed(2).expect("v2").value())
+            )]
+        );
+        assert!(rejected_flag(&storage, &scope, &v2.core.id).await);
+        assert!(scoped_hits(&storage, &scope).await.is_empty());
+    }
+
+    /// A newer vector HEAD makes an older target stale and rejects without
+    /// touching either the vector or node flag.
+    #[tokio::test]
+    async fn newer_vector_head_rejects_stale_target_zero_write() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/embed-batch-newer", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let node = eligible_node(&artifact, "target", s1());
+        apply_nodes(&storage, scope.clone(), vec![node.clone()]).await;
+        let v2 = Snapshot::committed(2).expect("v2");
+        storage
+            .upsert_node_embedding(&scope, &node.core.id, v2, &[1.0; TEST_DIM])
+            .await
+            .expect("test-only seed of newer vector");
+
+        assert!(matches!(
+            storage
+                .apply_embedding_outcomes(&scope, vec![rejected_write(&node)])
+                .await,
+            Err(LibsqlError::CasDrift { .. })
+        ));
+        assert_eq!(
+            embedding_windows(&storage, &scope, &node.core.id).await,
+            vec![(v2.value(), None)]
+        );
+        assert!(!rejected_flag(&storage, &scope, &node.core.id).await);
+    }
+
+    /// Two independently opened handles (distinct database connections) may
+    /// race terminal outcomes. SQLite either serializes both or fails one loud
+    /// on lock contention; every committed terminal state remains XOR coherent.
+    /// This does not exercise or close AF17's unsupported cloned-single-
+    /// connection concurrent-multiwriter shape.
+    #[tokio::test]
+    async fn two_handle_vector_reject_race_never_leaves_vector_and_reject() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("embed-outcome-race.db");
+        let a = LibsqlStorage::open_local(&path).await.expect("open a");
+        let b = LibsqlStorage::open_local(&path).await.expect("open b");
+        for storage in [&a, &b] {
+            storage
+                .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).unwrap())
+                .expect("configure");
+        }
+        a.ensure_schema().await.expect("schema a");
+        b.ensure_schema().await.expect("schema b");
+        let artifact = ArtifactRef::new("github.com/hylla-io/embed-batch-race", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let node = eligible_node(&artifact, "target", s1());
+        apply_nodes(&a, scope.clone(), vec![node.clone()]).await;
+
+        let (vector_result, reject_result) = tokio::join!(
+            a.apply_embedding_outcomes(&scope, vec![embedded_write(&node, 0)]),
+            b.apply_embedding_outcomes(&scope, vec![rejected_write(&node)])
+        );
+        assert!(
+            vector_result.is_ok() || reject_result.is_ok(),
+            "at least one complete outcome must commit"
+        );
+        let rejected = rejected_flag(&a, &scope, &node.core.id).await;
+        let has_vector = !scoped_hits(&a, &scope).await.is_empty();
+        assert_ne!(
+            rejected, has_vector,
+            "durable state is exactly vector XOR rejected"
         );
     }
 }

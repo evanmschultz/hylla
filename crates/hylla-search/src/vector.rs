@@ -10,8 +10,8 @@
 
 use std::num::NonZeroU32;
 
-use hylla_model::{NodeId, Scope, SearchHit, Snapshot};
-use hylla_storage::Storage;
+use hylla_model::{Scope, SearchHit};
+use hylla_storage::{EmbeddingApplyReport, EmbeddingWrite, Storage};
 
 use crate::SearchError;
 
@@ -35,33 +35,20 @@ pub async fn vector_search(
     Ok(hits)
 }
 
-/// Writes `node_id`'s `embedding` through `storage`'s vector capability,
-/// WINDOW-STAMPED at `snapshot` (WG6) — the consumer-facing embedding-write
-/// path (E4C/EM2B) that turns the `Storage::vector()` probe-then-call dance into
-/// one call, failing loudly ([`SearchError::VectorUnavailable`]) on a
-/// vector-less adapter rather than silently no-op'ing.
-///
-/// A re-embed at a LATER `snapshot` closes the prior HEAD window and opens a new
-/// one (no clobber); a same-or-earlier one overwrites in place. See
-/// [`hylla_storage::VectorIndex::upsert_node_embedding`] for the full semantics.
+/// Persists one exact embedding-completion batch through `storage`'s vector
+/// capability, failing loudly on a vector-less adapter.
 ///
 /// # Errors
 /// Returns [`SearchError::VectorUnavailable`] if `storage` backs no vector
-/// index, or [`SearchError::Storage`] if the underlying write fails (dimension
-/// mismatch, missing/unconfigured schema, driver error — the typed cause is
-/// downcastable through the wrapped [`hylla_storage::StorageError`]).
-pub async fn vector_upsert(
+/// index, or [`SearchError::Storage`] if any target/dimension/schema/write
+/// precondition fails. The underlying batch is all-or-none.
+pub async fn apply_embedding_outcomes(
     storage: &dyn Storage,
     scope: &Scope,
-    node_id: &NodeId,
-    snapshot: Snapshot,
-    embedding: &[f32],
-) -> Result<(), SearchError> {
+    writes: Vec<EmbeddingWrite>,
+) -> Result<EmbeddingApplyReport, SearchError> {
     let index = storage.vector().ok_or(SearchError::VectorUnavailable)?;
-    index
-        .upsert_node_embedding(scope, node_id, snapshot, embedding)
-        .await?;
-    Ok(())
+    Ok(index.apply_embedding_outcomes(scope, writes).await?)
 }
 
 #[cfg(test)]
@@ -88,11 +75,10 @@ mod tests {
         let dyn_storage: &dyn Storage = &storage;
         let embedding = vec![0.0f32; TEST_DIM];
         let k = NonZeroU32::new(3).expect("3 is non-zero");
-        // No embeddings have been written yet (write-side wiring is future
-        // work per this module's `vector.rs` sibling in
-        // `hylla-storage-libsql`) — this proves `vector_search` reaches the
-        // real capability and gets a real (empty, not an error) answer
-        // rather than silently failing to call it at all.
+        // No embeddings have been written in this test. Completion outcomes
+        // already wire through `apply_embedding_outcomes`; this proves
+        // `vector_search` reaches the real capability and gets a real (empty,
+        // not an error) answer rather than silently failing to call it at all.
         let hits = vector_search(dyn_storage, &embedding, k, None)
             .await
             .expect("vector_search against an empty index must succeed with zero hits");
@@ -131,12 +117,13 @@ mod tests {
         assert!(matches!(err, SearchError::VectorUnavailable));
     }
 
-    /// `vector_upsert` writes through the real adapter capability and the
+    /// `apply_embedding_outcomes` writes through the real adapter capability and the
     /// written HEAD vector is recalled by `vector_search`; a later re-embed
     /// supersedes it (HEAD-only, WG6), so the recall stays a single hit.
     #[tokio::test]
-    async fn vector_upsert_then_search_round_trips_through_the_capability() {
-        use hylla_model::{ArtifactRef, NodeIdBuilder, Snapshot};
+    async fn embedding_outcomes_then_search_round_trip_through_the_capability() {
+        use hylla_model::{ArtifactRef, NodeIdBuilder};
+        use hylla_storage::EmbeddingOutcome;
         use hylla_test_support::fixtures::{make_changeset, make_node};
 
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
@@ -154,12 +141,15 @@ mod tests {
         // be filed under a node the graph actually contains, so seed the exact
         // identity through the PUBLIC write path (real ChangeSet via
         // `Storage::apply`) before upserting its embedding.
-        let node = make_node(&artifact, "thing", 1);
+        let mut node = make_node(&artifact, "thing", 1);
+        node.core.content = Some("eligible search embedding content".to_string());
         assert_eq!(
             node.core.id.as_str(),
             id.as_str(),
             "fixture id == upsert target"
         );
+        let fingerprint = node.core.content_fingerprint();
+        let snapshot = node.version.version_start;
         dyn_storage
             .apply(make_changeset(scope.clone(), vec![node]))
             .await
@@ -167,15 +157,20 @@ mod tests {
 
         let mut embedding = vec![0.0f32; TEST_DIM];
         embedding[0] = 1.0;
-        vector_upsert(
+        let report = apply_embedding_outcomes(
             dyn_storage,
             &scope,
-            &id,
-            Snapshot::committed(1).expect("committed(1)"),
-            &embedding,
+            vec![EmbeddingWrite {
+                node_id: id.clone(),
+                expected_version_start: snapshot,
+                expected_content_fingerprint: fingerprint,
+                outcome: EmbeddingOutcome::Embedded(embedding.clone()),
+            }],
         )
         .await
-        .expect("vector_upsert through the capability");
+        .expect("embedding outcome through the capability");
+        assert_eq!(report.embedded, 1);
+        assert_eq!(report.rejected_over_cap, 0);
 
         let k = NonZeroU32::new(5).expect("5 is non-zero");
         let hits = vector_search(dyn_storage, &embedding, k, Some(&scope))
@@ -186,15 +181,26 @@ mod tests {
         // Supersede at a later snapshot; recall stays single-hit (HEAD-only).
         let mut superseding = vec![0.0f32; TEST_DIM];
         superseding[TEST_DIM - 1] = 1.0;
-        vector_upsert(
+        let mut node_v2 = make_node(&artifact, "thing", 2);
+        node_v2.core.content = Some("eligible search embedding content v2".to_string());
+        let fingerprint_v2 = node_v2.core.content_fingerprint();
+        let snapshot_v2 = node_v2.version.version_start;
+        dyn_storage
+            .apply(make_changeset(scope.clone(), vec![node_v2]))
+            .await
+            .expect("advance node to snapshot 2");
+        apply_embedding_outcomes(
             dyn_storage,
             &scope,
-            &id,
-            Snapshot::committed(2).expect("committed(2)"),
-            &superseding,
+            vec![EmbeddingWrite {
+                node_id: id.clone(),
+                expected_version_start: snapshot_v2,
+                expected_content_fingerprint: fingerprint_v2,
+                outcome: EmbeddingOutcome::Embedded(superseding),
+            }],
         )
         .await
-        .expect("re-embed through the capability");
+        .expect("same-node re-embed through the capability");
         let hits_after = vector_search(dyn_storage, &embedding, k, Some(&scope))
             .await
             .expect("vector_search after supersede");

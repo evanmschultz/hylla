@@ -1961,13 +1961,48 @@ pub trait Storage: Send + Sync {
     fn vector(&self) -> Option<&dyn VectorIndex>;
 }
 
+/// One terminal result from the provider-authoritative embedding guard.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EmbeddingOutcome {
+    /// Persist this exact provider-produced vector and clear a prior reject.
+    Embedded(Vec<f32>),
+    /// The configured model's authoritative length guard rejected this target.
+    RejectedOverCap,
+}
+
+/// One exact node anchor plus its terminal embedding outcome.
+///
+/// `expected_version_start` closes forward/ABA drift. The content fingerprint
+/// additionally catches an in-place re-apply at the same snapshot, so a vector
+/// computed from stale bytes can never be filed under a changed open row.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EmbeddingWrite {
+    /// Caller-known target identity within the batch's single `scope`.
+    pub node_id: NodeId,
+    /// Exact committed open-row lineage the embed input came from.
+    pub expected_version_start: Snapshot,
+    /// Exact structural/content anchor the embed input came from.
+    pub expected_content_fingerprint: HashHex,
+    /// Terminal result to persist for this target.
+    pub outcome: EmbeddingOutcome,
+}
+
+/// Counted result of one atomic embedding-completion batch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmbeddingApplyReport {
+    /// Exact number of vectors written or advanced.
+    pub embedded: u64,
+    /// Exact number of over-cap rejects persisted.
+    pub rejected_over_cap: u64,
+}
+
 /// The vector-search capability, exposed only by adapters that back one
 /// (probed via [`Storage::vector`]).
 ///
-/// Kept as its own trait rather than folded into `Storage::search` because
-/// not every adapter backs a vector index (SPEC-open: "vector-index home"),
-/// and a capability probe returning `Option<&dyn VectorIndex>` is how a
-/// caller finds out without a runtime "unsupported" error path.
+/// Kept separate from [`Storage::search`] because not every adapter backs a
+/// vector index. Embedding writes are batched because one ingest fanout is one
+/// completion decision: either every exact target receives its terminal
+/// vector/reject outcome, or none do.
 #[async_trait]
 pub trait VectorIndex: Send + Sync {
     /// The fixed dimensionality this index was CONFIGURED for — the adapter's
@@ -1995,42 +2030,34 @@ pub trait VectorIndex: Send + Sync {
         scope: Option<&Scope>,
     ) -> Result<Vec<SearchHit>, StorageError>;
 
-    /// Writes `node_id`'s `embedding`, WINDOW-STAMPED at `snapshot` — the ONE
-    /// consumer embedding-write path (E4C/EM2B call this via `Storage::vector()`,
-    /// never an adapter-private method). Promoted onto the port (WG6) so a
-    /// re-embed's history semantics are the adapter's, uniform for any backend.
+    /// Atomically persists one ingest fanout's exact terminal outcomes.
     ///
-    /// `snapshot` is the ingest-count band the embedding is stamped at (the same
-    /// snapshot domain as `nodes`/`edges`). A re-embed at a LATER snapshot CLOSES
-    /// the prior open window and OPENS a new one (no clobber — the superseded
-    /// vector stays time-travellable); a re-embed at the SAME snapshot as the
-    /// open row overwrites it in place (embeddings are a derived side-index,
-    /// latest wins at HEAD, no spurious backward window). A re-embed STRICTLY
-    /// EARLIER than the open row is a forward-only REJECT (DL-92): the open row
-    /// is NEWER, so an in-place overwrite would let a stale/out-of-order writer
-    /// CLOBBER the newer HEAD vector — zero writes, never a silent backward
-    /// clobber. `embedding.len()` MUST equal [`VectorIndex::dim`] — a mismatch is
-    /// a LOUD error, never a silent pad/truncate that would corrupt distances.
+    /// The adapter rejects duplicate ids, wrong vector dimensions, ineligible
+    /// targets, non-committed/missing/duplicate open node rows, and any
+    /// `version_start`/content-fingerprint drift before writing a sibling.
+    /// Embedded outcomes close an older vector window (or replace the same
+    /// snapshot) and clear `embedding_rejected`. Rejected outcomes close an
+    /// older vector, delete a same-snapshot vector, and set the flag. One call
+    /// is atomic. Competing calls through independent database connections
+    /// serialize at the adapter's write transaction or one fails loudly; every
+    /// successfully committed terminal state is XOR-coherent.
+    ///
+    /// This contract does not close AF17: concurrent multiwriter calls through
+    /// clones that share one underlying libsql connection remain outside the
+    /// supported proof surface.
+    ///
+    /// An empty batch is a valid, explicit zero-count completion. This is how an
+    /// ingest containing no eligible nodes reports its exact work volume.
     ///
     /// # Errors
-    /// Returns [`StorageError::Backend`] wrapping the adapter's typed cause —
-    /// dimension mismatch, unconfigured/missing vector schema, an unknown-node
-    /// reject, the DL-92 strictly-earlier `EmbeddingSnapshotNotForward`, or a
-    /// driver failure — downcastable, so a caller can branch on the concrete
-    /// reason. DELIBERATELY NOT a dedicated `StorageError` variant (YAGNI): the
-    /// forward-only reject joins EVERY other vector typed cause on the
-    /// `Backend`-downcast path, keeping the port enum free of adapter-specific
-    /// vector arms — no consumer branches on it today (E4C/EM2B treat any
-    /// upsert failure as fatal), and a typed variant would be a speculative seam
-    /// with one impl. If a caller ever needs to branch (retry vs abort), promote
-    /// it to its own variant then, mirroring the `WorkingAdvance` precedent.
-    async fn upsert_node_embedding(
+    /// [`StorageError::CasDrift`] for any exact-target/vector-head drift or
+    /// duplicate id; [`StorageError::Backend`] for dimension/schema/driver
+    /// failures. Every error leaves all siblings unchanged.
+    async fn apply_embedding_outcomes(
         &self,
         scope: &Scope,
-        node_id: &NodeId,
-        snapshot: Snapshot,
-        embedding: &[f32],
-    ) -> Result<(), StorageError>;
+        writes: Vec<EmbeddingWrite>,
+    ) -> Result<EmbeddingApplyReport, StorageError>;
 }
 
 #[cfg(test)]
