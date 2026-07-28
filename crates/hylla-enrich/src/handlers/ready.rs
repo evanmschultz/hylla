@@ -10,7 +10,7 @@
 //! call from state, never cached across writes (the same "cheaply
 //! recomputed from enrichment_status counts" note the plan sketch makes).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use futures::StreamExt;
 use hylla_model::{EdgeQuery, NodeCore, NodeId, NodeQuery, Scope, SnapshotPredicate};
@@ -21,6 +21,28 @@ use crate::handlers::context::{
 use crate::plan::EnrichmentPlan;
 use crate::policy::{Eligibility, EligibilityPolicy};
 use crate::ready::{EnrichState, ReadyBatch};
+
+/// One authorization-ready candidate. `original_member_ids` preserves the
+/// whole SCC as planned, while `dispatch` contains only policy-eligible work.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthorizationReadyCandidate {
+    /// Every member of the ready SCC before policy-ineligible members are
+    /// projected out for dispatch.
+    pub original_member_ids: Vec<NodeId>,
+    /// The unit actually safe to hand to the enrichment worker.
+    pub dispatch: crate::ready::ReadyUnit,
+}
+
+/// The pinned ready frontier plus the exact node cores needed to authorize
+/// visibility of its candidates at the MCP boundary.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AuthorizationReadySnapshot {
+    /// Ready candidates, excluding empty or quarantined units.
+    pub candidates: Vec<AuthorizationReadyCandidate>,
+    /// Every committed node core from the single pinned node stream used to
+    /// derive this snapshot. Missing edge endpoints are never inserted.
+    pub node_cores: BTreeMap<NodeId, NodeCore>,
+}
 
 /// Store-backed logic for `hylla_enrichment_ready`: streams every node plus
 /// every containment and `imports` edge in `scope` AS OF `at` (cursor-drained —
@@ -42,21 +64,23 @@ use crate::ready::{EnrichState, ReadyBatch};
 /// summarizable members, never a row nothing can ground a summary in (DL-124).
 ///
 /// # Errors
-/// Propagates the underlying [`EnrichmentStore`] error, or
-/// [`crate::plan::PlanError`] if a containment or `imports` edge references a
-/// node outside the streamed set (a corpus-graph construction bug).
-pub async fn enrichment_ready<S: EnrichmentStore>(
+/// Propagates the underlying [`EnrichmentStore`] error or a planning error for
+/// a complete dependency graph. Dependency edges with an endpoint absent from
+/// the pinned node stream instead quarantine their visible endpoint(s), so an
+/// unrelated complete unit remains available without exposing the missing ID.
+pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
     store: &S,
     policy: &dyn EligibilityPolicy,
     scope: &Scope,
     at: SnapshotPredicate,
-) -> Result<ReadyBatch, HandlerError<S::Error>> {
+) -> Result<AuthorizationReadySnapshot, HandlerError<S::Error>> {
     let mut node_stream = store.nodes(NodeQuery {
         scope: Some(scope.clone()),
         snapshot: Some(at),
         ..Default::default()
     });
     let mut cores: Vec<NodeCore> = Vec::new();
+    let mut node_cores: BTreeMap<NodeId, NodeCore> = BTreeMap::new();
     let mut state = EnrichState::new();
     // Retained (never dropped from `cores`): an ineligible node must keep its
     // graph position so the plan's SCC/level derivation stays identical, but
@@ -78,6 +102,7 @@ pub async fn enrichment_ready<S: EnrichmentStore>(
         if ineligible || enriched {
             state.mark_satisfied(node.core.id.clone());
         }
+        node_cores.insert(node.core.id.clone(), node.core.clone());
         cores.push(node.core);
     }
 
@@ -87,6 +112,7 @@ pub async fn enrichment_ready<S: EnrichmentStore>(
         ..Default::default()
     });
     let mut deps: Vec<(NodeId, NodeId)> = Vec::new();
+    let mut quarantined_ids: HashSet<NodeId> = HashSet::new();
     while let Some(edge) = edge_stream.next().await {
         let edge = edge.map_err(HandlerError::Store)?;
         // R5: the frontier gates on both structural containment AND `imports`
@@ -97,12 +123,26 @@ pub async fn enrichment_ready<S: EnrichmentStore>(
         // stub is policy-ineligible ⇒ pre-satisfied above, so it never
         // deadlocks the frontier.
         if is_containment_edge(&edge) || is_import_edge(&edge) {
-            deps.push((edge.from, edge.to));
+            let from_present = node_cores.contains_key(&edge.from);
+            let to_present = node_cores.contains_key(&edge.to);
+            if from_present && to_present {
+                deps.push((edge.from, edge.to));
+            } else {
+                // The edge is incomplete at this pin. Do not give
+                // `from_graph` a partial graph: quarantine each endpoint that
+                // is visible, then let unrelated complete units proceed.
+                if from_present {
+                    quarantined_ids.insert(edge.from);
+                }
+                if to_present {
+                    quarantined_ids.insert(edge.to);
+                }
+            }
         }
     }
 
     let plan = EnrichmentPlan::from_graph(&cores, &deps)?;
-    let mut batch = plan.ready(&state);
+    let batch = plan.ready(&state);
     // An ineligible node counts SATISFIED as a dependency (never deadlocks a
     // dependent) yet is never a work item. A single-member unit is already
     // dropped by `ready()` (satisfied ⇒ `already_done`), but a MIXED SCC —
@@ -110,17 +150,52 @@ pub async fn enrichment_ready<S: EnrichmentStore>(
     // unit is emitted whole because one member is unsatisfied. Strip the
     // ineligible members from every emitted unit, then drop units left empty,
     // so no agent is ever handed a bookkeeping/stub/substrate row.
-    if !ineligible_ids.is_empty() {
-        for unit in &mut batch.units {
-            unit.node_ids.retain(|id| !ineligible_ids.contains(id));
-        }
-        batch.units.retain(|unit| !unit.node_ids.is_empty());
-    }
-    Ok(batch)
+    let candidates = batch
+        .units
+        .into_iter()
+        .filter_map(|unit| {
+            // A dangling edge taints the complete plan unit containing every
+            // visible endpoint. Do not publish a partial SCC/unit.
+            if unit.node_ids.iter().any(|id| quarantined_ids.contains(id)) {
+                return None;
+            }
+            let original_member_ids = unit.node_ids.clone();
+            let mut dispatch = unit;
+            dispatch.node_ids.retain(|id| !ineligible_ids.contains(id));
+            (!dispatch.node_ids.is_empty()).then_some(AuthorizationReadyCandidate {
+                original_member_ids,
+                dispatch,
+            })
+        })
+        .collect();
+    Ok(AuthorizationReadySnapshot {
+        candidates,
+        node_cores,
+    })
+}
+
+/// Compatibility projection for existing callers that only need dispatchable
+/// units. Authorization-aware callers should use [`enrichment_ready_snapshot`]
+/// so original SCC membership and pinned node cores stay available together.
+pub async fn enrichment_ready<S: EnrichmentStore>(
+    store: &S,
+    policy: &dyn EligibilityPolicy,
+    scope: &Scope,
+    at: SnapshotPredicate,
+) -> Result<ReadyBatch, HandlerError<S::Error>> {
+    let snapshot = enrichment_ready_snapshot(store, policy, scope, at).await?;
+    Ok(ReadyBatch {
+        units: snapshot
+            .candidates
+            .into_iter()
+            .map(|candidate| candidate.dispatch)
+            .collect(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use futures::{StreamExt, stream};
     use hylla_model::{
         ArtifactRef, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus,
         Node, NodeCore, NodeIdBuilder, Snapshot, SnapshotWindow,
@@ -129,6 +204,8 @@ mod tests {
     use hylla_test_support::fixtures::test_artifact;
     use pretty_assertions::assert_eq;
     use std::collections::HashSet as StdHashSet;
+    use std::fmt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
     use crate::policy::DefaultEligibilityPolicy;
@@ -191,6 +268,61 @@ mod tests {
             confidence_tier: ConfidenceTier::Inferred,
             veracity: None,
             version: SnapshotWindow::open(Snapshot::committed(version).unwrap()),
+        }
+    }
+
+    #[derive(Debug)]
+    struct RecorderError;
+
+    impl fmt::Display for RecorderError {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("recorder error")
+        }
+    }
+
+    impl std::error::Error for RecorderError {}
+
+    struct RecorderStore {
+        nodes: Vec<Node>,
+        edges: Vec<Edge>,
+        node_calls: AtomicUsize,
+    }
+
+    impl RecorderStore {
+        fn new(nodes: Vec<Node>, edges: Vec<Edge>) -> Self {
+            Self {
+                nodes,
+                edges,
+                node_calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl EnrichmentStore for RecorderStore {
+        type Error = RecorderError;
+
+        async fn get_node(&self, _scope: &Scope, _id: &NodeId) -> Result<Node, Self::Error> {
+            unreachable!("ready snapshot never point-reads nodes")
+        }
+
+        fn nodes(
+            &self,
+            _q: NodeQuery,
+        ) -> futures::stream::BoxStream<'_, Result<Node, Self::Error>> {
+            self.node_calls.fetch_add(1, Ordering::SeqCst);
+            stream::iter(self.nodes.clone().into_iter().map(Ok)).boxed()
+        }
+
+        fn edges(
+            &self,
+            _q: EdgeQuery,
+        ) -> futures::stream::BoxStream<'_, Result<Edge, Self::Error>> {
+            stream::iter(self.edges.clone().into_iter().map(Ok)).boxed()
+        }
+
+        async fn apply(&self, _cs: ChangeSet) -> Result<hylla_model::ApplyReport, Self::Error> {
+            unreachable!("ready snapshot is read-only")
         }
     }
 
@@ -406,7 +538,7 @@ mod tests {
     /// unsatisfied). Only the summarizable member may be offered; the anchor
     /// still counts satisfied as a dependency.
     #[tokio::test]
-    async fn mixed_scc_offers_only_its_summarizable_member() {
+    async fn mixed_scc_snapshot_preserves_original_members_and_projects_dispatch() {
         let storage = store().await;
         let artifact = test_artifact();
         let scope = Scope::Artifact(artifact.clone());
@@ -428,19 +560,71 @@ mod tests {
             .await
             .expect("apply fixture");
 
-        let batch = enrichment_ready(&storage, &policy, &scope, pin1())
+        let snapshot = enrichment_ready_snapshot(&storage, &policy, &scope, pin1())
             .await
             .unwrap();
-        let ready_ids: Vec<NodeId> = batch
-            .units
-            .iter()
-            .flat_map(|u| u.node_ids.clone())
-            .collect();
+        assert_eq!(snapshot.candidates.len(), 1);
+        let candidate = &snapshot.candidates[0];
         assert_eq!(
-            ready_ids,
-            vec![decl.core.id.clone()],
-            "a bookkeeping anchor must never be dispatched, even inside a mixed SCC"
+            StdHashSet::<NodeId>::from_iter(candidate.original_member_ids.iter().cloned()),
+            StdHashSet::from([anchor.core.id.clone(), decl.core.id.clone()]),
+            "authorization must see the original SCC before policy projection"
         );
+        assert_eq!(candidate.dispatch.node_ids, vec![decl.core.id.clone()]);
+        assert_eq!(
+            snapshot
+                .node_cores
+                .keys()
+                .cloned()
+                .collect::<StdHashSet<_>>(),
+            StdHashSet::from([anchor.core.id.clone(), decl.core.id.clone()])
+        );
+    }
+
+    #[tokio::test]
+    async fn dangling_edge_quarantines_its_visible_unit_but_keeps_independent_unit() {
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let policy = DefaultEligibilityPolicy;
+        let affected = node(&artifact, "affected", "code.Function", 1);
+        let independent = node(&artifact, "independent", "code.Function", 1);
+        let ghost = NodeIdBuilder::new(&artifact).segment("ghost").build();
+        let mut dangling = import_edge(&artifact, "affected", "ghost", 1);
+        dangling.to = ghost.clone();
+        let store = RecorderStore::new(vec![affected.clone(), independent.clone()], vec![dangling]);
+
+        let snapshot = enrichment_ready_snapshot(&store, &policy, &scope, pin1())
+            .await
+            .expect("a dangling edge must fail closed locally, not fail the frontier");
+
+        assert_eq!(snapshot.candidates.len(), 1);
+        assert_eq!(
+            snapshot.candidates[0].original_member_ids,
+            vec![independent.core.id.clone()]
+        );
+        assert_eq!(
+            snapshot.candidates[0].dispatch.node_ids,
+            vec![independent.core.id.clone()]
+        );
+        assert!(snapshot.node_cores.contains_key(&affected.core.id));
+        assert!(snapshot.node_cores.contains_key(&independent.core.id));
+        assert!(!snapshot.node_cores.contains_key(&ghost));
+    }
+
+    #[tokio::test]
+    async fn authorization_snapshot_drains_one_pinned_node_stream() {
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let policy = DefaultEligibilityPolicy;
+        let only = node(&artifact, "only", "code.Function", 1);
+        let store = RecorderStore::new(vec![only], Vec::new());
+
+        let snapshot = enrichment_ready_snapshot(&store, &policy, &scope, pin1())
+            .await
+            .expect("snapshot");
+
+        assert_eq!(snapshot.candidates.len(), 1);
+        assert_eq!(store.node_calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

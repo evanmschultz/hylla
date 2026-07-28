@@ -70,6 +70,11 @@ pub(crate) enum EnrichToolError {
     /// disclosure through an otherwise public context error.
     #[error("enrichment context unavailable")]
     ContextUnavailable,
+    /// The pinned ready snapshot could not be derived after authority was
+    /// resolved. Its public wire form is deliberately content-free: a plan or
+    /// storage diagnostic can otherwise disclose node identifiers.
+    #[error("enrichment ready unavailable")]
+    ReadyUnavailable,
 }
 
 impl From<EnrichToolError> for rmcp::ErrorData {
@@ -98,6 +103,9 @@ impl From<EnrichToolError> for rmcp::ErrorData {
             ),
             EnrichToolError::ContextUnavailable => {
                 rmcp::ErrorData::internal_error(CONTEXT_UNAVAILABLE_ERROR, None)
+            }
+            EnrichToolError::ReadyUnavailable => {
+                rmcp::ErrorData::internal_error(READY_UNAVAILABLE_ERROR, None)
             }
             _ => rmcp::ErrorData::internal_error(msg, None),
         }
@@ -184,6 +192,10 @@ const SUBMISSION_RETRYABLE_REFUSAL: &str =
 /// The fixed public error for a context failure after the visible target has
 /// been pinned. It deliberately excludes all child and store details.
 const CONTEXT_UNAVAILABLE_ERROR: &str = "enrichment context unavailable";
+
+/// The fixed public error for readiness failures after authority resolution.
+/// It deliberately excludes plan, store, and node details.
+const READY_UNAVAILABLE_ERROR: &str = "enrichment ready unavailable";
 
 /// Maps an [`hylla_enrich::IneligibleReason`] to its stable wire tag.
 fn ineligible_reason_str(reason: hylla_enrich::IneligibleReason) -> &'static str {
@@ -781,13 +793,34 @@ impl HyllaServer {
         let adapter = StorageAdapter(self.storage());
         let policy = hylla_enrich::DefaultEligibilityPolicy;
 
-        let batch = hylla_enrich::enrichment_ready(&adapter, &policy, &scope, bounded.at).await?;
-        let units = batch
-            .units
+        let snapshot = hylla_enrich::handlers::ready::enrichment_ready_snapshot(
+            &adapter, &policy, &scope, bounded.at,
+        )
+        .await
+        .map_err(|_| EnrichToolError::ReadyUnavailable)?;
+        let hylla_enrich::handlers::ready::AuthorizationReadySnapshot {
+            candidates,
+            node_cores,
+        } = snapshot;
+        let units = candidates
             .into_iter()
-            .map(|u| ReadyUnitDto {
-                node_ids: u.node_ids.into_iter().map(|id| id.to_string()).collect(),
-                level: u.level,
+            .filter(|candidate| {
+                // Never publish the visible remainder of a hidden mixed SCC;
+                // the count itself can be a side channel.
+                candidate.original_member_ids.iter().all(|id| {
+                    node_cores
+                        .get(id)
+                        .is_some_and(|core| self.scope().allows_kind(core.kind.as_str()))
+                })
+            })
+            .map(|candidate| ReadyUnitDto {
+                node_ids: candidate
+                    .dispatch
+                    .node_ids
+                    .into_iter()
+                    .map(|id| id.to_string())
+                    .collect(),
+                level: candidate.dispatch.level,
             })
             .collect();
 
@@ -1737,6 +1770,95 @@ mod tests {
 
         let ready_ids: Vec<String> = out.units.iter().flat_map(|u| u.node_ids.clone()).collect();
         assert_eq!(ready_ids, vec![child.core.id.to_string()]);
+    }
+
+    /// Authority is checked against the original SCC, before the ready
+    /// handler's policy projection: a denied bookkeeping member must suppress
+    /// the complete unit rather than exposing its visible function remainder.
+    #[tokio::test]
+    async fn ready_mixed_scc_with_denied_bookkeeping_member_is_not_partially_published() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let function = node(&artifact, "visible_function", "code.Function");
+        let bookkeeping = node(
+            &artifact,
+            "bookkeeping_anchor",
+            hylla_model::node::SLOT_ANCHOR_KIND,
+        );
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        storage
+            .apply(ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![function.clone(), bookkeeping.clone()],
+                edges: vec![
+                    contains_edge(&artifact, "visible_function", "bookkeeping_anchor"),
+                    contains_edge(&artifact, "bookkeeping_anchor", "visible_function"),
+                ],
+            })
+            .await
+            .expect("apply cycle");
+
+        let storage = Arc::new(storage);
+        let unrestricted = HyllaServer::new(ScopeBinding::unrestricted(), storage.clone());
+        let unrestricted_out = unrestricted
+            .run_enrichment_ready(ready_params(&artifact, "@LATEST"))
+            .await
+            .expect("unrestricted ready");
+        assert_eq!(unrestricted_out.units.len(), 1);
+        assert_eq!(
+            unrestricted_out.units[0].node_ids,
+            vec![function.core.id.to_string()],
+            "eligibility projects bookkeeping from the unrestricted dispatch"
+        );
+
+        let mut binding = ScopeBinding::unrestricted();
+        binding.kinds_deny =
+            std::collections::HashSet::from([String::from(hylla_model::node::SLOT_ANCHOR_KIND)]);
+        let restricted = HyllaServer::new(binding, storage);
+        let restricted_out = restricted
+            .run_enrichment_ready(ready_params(&artifact, "@LATEST"))
+            .await
+            .expect("restricted ready");
+        assert!(
+            restricted_out.units.is_empty(),
+            "the visible SCC remainder must not be published"
+        );
+    }
+
+    /// A dangling pinned endpoint quarantines only its affected unit. The
+    /// public ready projection remains useful for an independent unit and
+    /// does not disclose the absent endpoint's identifier.
+    #[tokio::test]
+    async fn ready_dangling_endpoint_quarantines_its_unit_without_ghost_disclosure() {
+        let artifact = artifact();
+        let affected = node(&artifact, "affected", "code.Function");
+        let independent = node(&artifact, "independent", "code.Function");
+        let ghost = NodeIdBuilder::new(&artifact)
+            .segment("missing_endpoint")
+            .build();
+        let mut dangling = contains_edge(&artifact, "affected", "missing_endpoint");
+        dangling.to = ghost.clone();
+        let server = server_with(
+            vec![affected.clone(), independent.clone()],
+            vec![dangling],
+            Scope::Artifact(artifact.clone()),
+        )
+        .await;
+
+        let out = server
+            .run_enrichment_ready(ready_params(&artifact, "@LATEST"))
+            .await
+            .expect("a dangling endpoint quarantines locally");
+        assert_eq!(out.units.len(), 1);
+        assert_eq!(out.units[0].node_ids, vec![independent.core.id.to_string()]);
+        let rendered = serde_json::to_string(&out).expect("serialize ready output");
+        assert!(
+            !rendered.contains(&affected.core.id.to_string()),
+            "{rendered}"
+        );
+        assert!(!rendered.contains(&ghost.to_string()), "{rendered}");
     }
 
     // --- G14-B4c bounded-read authority tests (context + ready) -------------
