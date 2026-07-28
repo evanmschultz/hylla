@@ -109,6 +109,89 @@ pub fn content_fingerprint(
         .expect("xxh64 renders as 16 lowercase-hex chars")
 }
 
+/// The EXACT `kind` of the locator-less, content-less bookkeeping row the slot
+/// registry spine mints per real node. PRODUCTION minting sites are
+/// `hylla-ingest`'s `builder::code::anchor_node` and
+/// `builder::doc::anchor_node`; `builder::registry` RESOLVES an existing anchor
+/// (its own `anchor_node` is a `#[cfg(test)]` fixture), so it is not a
+/// production mint site and must not be cited as this literal's provenance.
+///
+/// Public here because [`NodeCore::embedding_eligibility`] is the single
+/// authority over §6.3.2 embed-pass entry, and its bookkeeping arm matches this
+/// kind EXACTLY — never a `registry.*` prefix glob, so a future real
+/// `registry.*` content node is not silently excluded. Downstream filters keep
+/// their own lists; this is the model-level spelling the embed/enrich gates
+/// share.
+pub const SLOT_ANCHOR_KIND: &str = "registry.SlotAnchor";
+
+/// Whether a node may enter the §6.3.2 structural-exit content-embedding pass.
+///
+/// Purely STRUCTURAL: derived from `kind`/`content`/`locator` alone — no model,
+/// tokenizer, cap, or I/O. It answers "is there, in principle, content to
+/// embed?", never "did the embed succeed?".
+///
+/// **Not `embedding_rejected`.** [`NodeCore::embedding_rejected`] is the
+/// QUERYABLE half of SPEC §1.1.17/§6.3.2's vector-OR-rejected XOR: the pass RAN
+/// and refused an over-cap input. Structural ineligibility sits OUTSIDE that
+/// XOR — an ineligible node gets neither a vector nor the flag, and B1R reports
+/// the two populations SEPARATELY (SPEC §6.3.2: "Contentless ineligible nodes
+/// are reported separately and never masquerade as rejection").
+///
+/// Derives are ordinary typed equality/debug/copy only: this is a computed
+/// verdict, never a persisted or wire-serialized contract.
+///
+/// Reachable today only as `hylla_model::node::…`: the crate-root re-export
+/// (alongside [`SLOT_ANCHOR_KIND`]) is DEFERRED to B1R, which owns the first
+/// cross-crate consumer and lands it with that call site. Do not add it here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmbeddingEligibility {
+    /// Content exists directly, or is resolvable from a non-empty locator range
+    /// — the embed pass MUST attempt it.
+    ///
+    /// **Locator-eligible obliges the B1R caller to resolve the EXACT bytes at
+    /// the locator's range**: for a `content: None` + located node — the
+    /// mainline `doc.Section` shape (`hylla-ingest`'s `builder::doc`
+    /// `section_node`), whose text stays in the source file instead of being
+    /// duplicated on the node — `content` ALONE IS INSUFFICIENT embed input.
+    /// Embedding `name`/`kind` in its place would persist a fabricated vector.
+    ///
+    /// **When those bytes are not valid UTF-8**, B1R MUST emit a TYPED, REPORTED
+    /// per-item outcome for that node (the §6.3.2 index-preserving per-item
+    /// result shape, siblings unaffected) — NEVER `String::from_utf8_lossy`
+    /// (a silently degraded vector over replacement characters) and NEVER
+    /// `name`/`kind` substitution. Structural eligibility says only that bytes
+    /// exist to resolve; it makes no decodability promise.
+    Eligible,
+    /// Nothing embeddable exists; see the typed reason.
+    Ineligible(EmbeddingIneligibleReason),
+}
+
+/// Why a node is structurally ineligible for content embedding.
+///
+/// Typed (never a bool/string) so B1R's run report counts the populations
+/// distinctly: bookkeeping rows are EXPECTED noise, whereas a `NoContent` real
+/// node is a legitimately contentless structural/stub or document-root row.
+///
+/// `NoContent` says NOTHING about summarizability: that is a SEPARATE
+/// `hylla-enrich` `EligibilityPolicy` decision over `kind`, and the two verdicts
+/// genuinely diverge — a `code.ImportTarget` stub is `NoContent` here AND
+/// enrichment-INELIGIBLE (`ExternalStub`), whereas a `doc.Doc` root is
+/// `NoContent` here yet enrichment-`Summarizable`. Never infer one from the
+/// other. Derives follow [`EmbeddingEligibility`]'s computed-verdict rationale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmbeddingIneligibleReason {
+    /// Exactly [`SLOT_ANCHOR_KIND`] — a slug-slot shadow row, never a semantic
+    /// unit. Wins over EVERY other signal (DL-124), including a malformed
+    /// anchor that somehow carries content and/or a locator: such a row's vector
+    /// would pollute similarity search regardless of its payload.
+    Bookkeeping,
+    /// No embeddable text: `content` is `Some` but empty/whitespace-only, or
+    /// `content` is `None` with no locator, or with a locator whose byte range
+    /// is empty/degenerate (`start_byte >= end_byte`) so resolving it would
+    /// yield zero bytes.
+    NoContent,
+}
+
 /// The per-item validation contract for anything a `ChangeSet` can carry.
 ///
 /// An associated `Error` type (rather than one shared error enum) keeps each
@@ -226,16 +309,31 @@ pub struct NodeCore {
     /// Byte-range/hash locator bundle; `None` for non-byte-addressable
     /// content (PDF/EPUB pages, `Position == nil` per SPEC §6.6).
     pub locator: Option<Locator>,
-    /// Raw text a node carries directly because it is NOT reconstructible from
-    /// a byte-range locator into source: PDF/EPUB page text (SPEC §6.6.6), and
-    /// — since E6/DL-89 (R6 closed) — a `concept.*` node's grounded summary,
-    /// whose durable home IS this field (a corpus concept node is locator-less,
-    /// so its containment-grounded summary has nowhere else to live). `None`
-    /// for `code.*` nodes, whose text lives in the source file at `locator`'s
-    /// range and would otherwise duplicate storage (content-duplication
-    /// invariant, SPEC around line 55). [`Validate`] imposes NO presence rule on
-    /// `content` — a concept node with `Some(summary)` and a code node with
-    /// `None` both validate; presence is a per-kind convention, not an invariant.
+    /// Raw text a node carries directly. Presence is NOT "locator-less only" —
+    /// the ACTUAL producer shapes (byte-verified) are:
+    ///
+    /// * **Locator-less + content**: PDF/EPUB page text (SPEC §6.6.6;
+    ///   `hylla-ingest` `builder::docload` `page_node`, `Some(text)` iff
+    ///   non-empty) and — since E6/DL-89 (R6 closed) — a `concept.*` node's
+    ///   grounded summary, whose durable home IS this field (a corpus concept
+    ///   node is locator-less, so its summary has nowhere else to live).
+    /// * **`code.File`**: carries the WHOLE file source (`builder::code`
+    ///   `file_node`, DL-45 full conformance) so a skill/enrichment reader never
+    ///   re-reads disk; `None` iff the file is not valid UTF-8.
+    /// * **Declarations and tier-2 sites**: carry the EXACT source slice of
+    ///   their locator's byte range (`builder::code` `decl_node`, tier-2 site
+    ///   nodes) — located AND content-bearing, so `code.*` is emphatically NOT a
+    ///   blanket `None`.
+    /// * **`content: None` + locator**: the important case is `doc.Section`
+    ///   (`builder::doc` `section_node`), whose text stays in the source file at
+    ///   the locator's range; a reader MUST resolve those bytes (see
+    ///   [`EmbeddingEligibility::Eligible`]).
+    /// * **`content: None`, no locator**: bookkeeping/stub/root rows
+    ///   ([`SLOT_ANCHOR_KIND`], `code.ImportTarget`, `doc.File`, `doc.Doc`).
+    ///
+    /// [`Validate`] imposes NO presence rule on `content` — a concept node with
+    /// `Some(summary)` and a `doc.Section` with `None` both validate; presence
+    /// is a per-kind producer convention, not an invariant.
     pub content: Option<String>,
     /// Durable external-fact weight in `[0.0, 1.0]` (weighted-graph ruling
     /// 2026-07-12; DL-33 OQ1) — `veracity` ≠ `confidence` (provenance trust)
@@ -343,6 +441,49 @@ impl NodeCore {
             self.content.as_deref(),
             self.locator.as_ref(),
         )
+    }
+
+    /// This node's structural [`EmbeddingEligibility`] for the §6.3.2
+    /// content-embedding pass — PURE (no I/O, no model, no mutation).
+    ///
+    /// Precedence, in order (each arm shadows the ones below):
+    ///
+    /// 1. `kind ==` [`SLOT_ANCHOR_KIND`], by exact full-kind equality and never
+    ///    a prefix match ⇒ `Ineligible(Bookkeeping)` ALWAYS, even for a
+    ///    malformed anchor carrying content and/or a locator.
+    /// 2. `content: Some(non-whitespace)` ⇒ `Eligible`.
+    /// 3. `content: Some(empty | whitespace-only)` ⇒ `Ineligible(NoContent)`
+    ///    EVEN IF a locator exists: `Some("")` explicitly asserts the node's own
+    ///    text IS empty, so falling through to the locator would embed bytes the
+    ///    node declared it does not carry.
+    /// 4. `content: None` + locator with `start_byte < end_byte` ⇒ `Eligible`
+    ///    (the mainline `doc.Section` shape); no locator, or an
+    ///    empty/degenerate range ⇒ `Ineligible(NoContent)`.
+    ///
+    /// **Caller obligations (B1R).** Arm-4 `Eligible` REQUIRES resolving the
+    /// EXACT locator-range bytes as embed input; `name`/`kind` substitution
+    /// would persist a fabricated vector, and non-UTF-8 bytes there MUST yield a
+    /// typed reported per-item outcome, never `from_utf8_lossy` (see
+    /// [`EmbeddingEligibility::Eligible`]). `Ineligible` is NOT
+    /// [`NodeCore::embedding_rejected`] — this method never touches that flag,
+    /// structural ineligibility lies OUTSIDE the vector-or-rejected XOR, and
+    /// ineligible nodes are reported as their own counted population.
+    #[must_use]
+    pub fn embedding_eligibility(&self) -> EmbeddingEligibility {
+        use EmbeddingEligibility::{Eligible, Ineligible};
+        use EmbeddingIneligibleReason::{Bookkeeping, NoContent};
+
+        if self.kind == SLOT_ANCHOR_KIND {
+            return Ineligible(Bookkeeping);
+        }
+        match self.content.as_deref() {
+            Some(c) if !c.trim().is_empty() => Eligible,
+            Some(_) => Ineligible(NoContent),
+            None => match &self.locator {
+                Some(l) if l.start_byte < l.end_byte => Eligible,
+                _ => Ineligible(NoContent),
+            },
+        }
     }
 }
 
@@ -912,6 +1053,144 @@ mod tests {
         n.locator = None;
         n.content = Some("A search over sorted collections in O(log n).".to_string());
         assert!(n.validate().is_ok());
+    }
+
+    // --- Embedding eligibility (E4C-1B1E) -----------------------------------
+
+    const ELIGIBLE: EmbeddingEligibility = EmbeddingEligibility::Eligible;
+    const BOOKKEEPING: EmbeddingEligibility =
+        EmbeddingEligibility::Ineligible(EmbeddingIneligibleReason::Bookkeeping);
+    const NO_CONTENT: EmbeddingEligibility =
+        EmbeddingEligibility::Ineligible(EmbeddingIneligibleReason::NoContent);
+
+    /// A node with the exact (kind, content, locator byte range) shape under
+    /// test; the range narrows the [`locator`] fixture.
+    fn shaped(kind: &str, content: Option<&str>, range: Option<(u64, u64)>) -> NodeCore {
+        let mut n = node_core();
+        n.kind = SmolStr::from(kind);
+        n.content = content.map(str::to_string);
+        n.locator = range.map(|(start, end)| {
+            let mut l = locator();
+            l.start_byte = start;
+            l.end_byte = end;
+            l
+        });
+        n
+    }
+
+    #[test]
+    fn slot_anchor_kind_is_the_exact_ingest_literal() {
+        // Locks the spelling `hylla-ingest`'s PRODUCTION anchor mints emit
+        // (builder::code::anchor_node, builder::doc::anchor_node — NOT
+        // builder::registry, which only resolves slots); a drift here silently
+        // re-admits bookkeeping rows to the pass.
+        assert_eq!(SLOT_ANCHOR_KIND, "registry.SlotAnchor");
+    }
+
+    #[test]
+    fn embedding_eligibility_precedence_table() {
+        // Rows: (kind, content, locator byte range, expected, why).
+        // Arm 1 — the exact bookkeeping kind wins over EVERY other signal,
+        //   including anchor rows that (wrongly) carry payload (DL-124) — but
+        //   by EXACT full-kind equality, never a `registry.` glob, so a future
+        //   real registry-family content node stays embeddable.
+        // Arm 2/3 — Some(non-whitespace) embeds; Some(empty|whitespace) ASSERTS
+        //   the node's own text is empty and must NOT fall through to the
+        //   locator's bytes.
+        // Arm 4 — the mainline `doc.Section` shape (text stays in the source
+        //   file, B1R resolves the EXACT range); zero resolvable bytes or no
+        //   locator leaves nothing to embed.
+        type Case = (&'static str, Option<&'static str>, Option<(u64, u64)>);
+        let cases: [(Case, EmbeddingEligibility, &str); 15] = [
+            ((SLOT_ANCHOR_KIND, None, None), BOOKKEEPING, "plain anchor"),
+            ((SLOT_ANCHOR_KIND, Some("x"), None), BOOKKEEPING, "+content"),
+            ((SLOT_ANCHOR_KIND, None, Some((0, 10))), BOOKKEEPING, "+loc"),
+            (
+                (SLOT_ANCHOR_KIND, Some("x"), Some((0, 10))),
+                BOOKKEEPING,
+                "both",
+            ),
+            (
+                ("registry.SlotAnchorX", Some("c"), None),
+                ELIGIBLE,
+                "longer",
+            ),
+            (("registry.Slot", Some("c"), None), ELIGIBLE, "shorter"),
+            (("registry.", Some("c"), None), ELIGIBLE, "bare prefix"),
+            (("Registry.SlotAnchor", Some("c"), None), ELIGIBLE, "case"),
+            (
+                ("concept.Concept", Some("sorted search"), None),
+                ELIGIBLE,
+                "content",
+            ),
+            (
+                ("code.Function", Some(""), Some((0, 10))),
+                NO_CONTENT,
+                "empty+loc",
+            ),
+            (
+                ("code.Function", Some(" \n\t"), Some((0, 10))),
+                NO_CONTENT,
+                "ws+loc",
+            ),
+            (
+                ("code.Function", Some("   "), None),
+                NO_CONTENT,
+                "whitespace",
+            ),
+            (
+                ("doc.Section", None, Some((0, 10))),
+                ELIGIBLE,
+                "located, no body",
+            ),
+            (
+                ("doc.Section", None, Some((10, 10))),
+                NO_CONTENT,
+                "zero-length",
+            ),
+            (
+                ("code.Function", None, None),
+                NO_CONTENT,
+                "nothing to embed",
+            ),
+        ];
+        for ((kind, content, range), expected, why) in cases {
+            let node = shaped(kind, content, range);
+            assert_eq!(node.embedding_eligibility(), expected, "{why}");
+        }
+    }
+
+    #[test]
+    fn contentless_doc_doc_root_is_no_content_not_bookkeeping() {
+        // The real document-root shape (`doc.Doc`: locator-less, content-less —
+        // see hylla-ingest `builder::docload` `doc_node`). Ineligible for LACK
+        // OF CONTENT, NOT bookkeeping: it stays a legitimate bottom-up
+        // SUMMARIZABLE enrichment target, so B1R must never conflate the two
+        // populations.
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let doc_root = NodeCore {
+            id: NodeIdBuilder::new(&artifact).segment("paper.pdf").build(),
+            scope: Scope::Artifact(artifact),
+            kind: SmolStr::from("doc.Doc"),
+            name: SmolStr::from("paper.pdf"),
+            ..Default::default()
+        };
+        assert!(doc_root.validate().is_ok(), "the doc root is a valid node");
+        assert_eq!(doc_root.embedding_eligibility(), NO_CONTENT);
+    }
+
+    #[test]
+    fn eligibility_never_touches_embedding_rejected() {
+        // Structural ineligibility sits OUTSIDE the vector-or-rejected XOR: the
+        // method is pure and the flag stays at its truthful default.
+        let n = shaped("code.Function", None, None);
+        let before = n.clone();
+        assert_eq!(n.embedding_eligibility(), NO_CONTENT);
+        assert!(
+            !n.embedding_rejected,
+            "ineligible is NOT embedding_rejected"
+        );
+        assert_eq!(n, before, "embedding_eligibility must not mutate the node");
     }
 
     // --- Node window validation rides Node::validate (D2) -------------------
