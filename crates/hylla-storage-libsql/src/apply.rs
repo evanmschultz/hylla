@@ -152,6 +152,17 @@ impl LibsqlStorage {
     /// cannot both succeed from one stale zero-member read; wiring plain submit
     /// callers into the intent is separate caller work.
     ///
+    /// `EnrichmentSubmit` is the atomic bottom-up summary write and the ONLY
+    /// intent that lands IN PLACE at an unchanged `version_start` (no window
+    /// advances, `windows_closed == 0`). Lineage therefore gates nothing on its
+    /// own: the anchors are the target's `content_fingerprint`, its EXACT typed
+    /// prior enrichment, and a set-equal live `contains` child frontier whose
+    /// every member still matches its own version/content/prior-enrichment
+    /// anchor. Two submitters racing from one stale read collide on the prior
+    /// enrichment, so exactly one wins. The graft is INVERTED for this intent:
+    /// only the caller's enrichment survives, every other target field comes
+    /// from the in-transaction open row.
+    ///
     /// # Errors
     /// - [`LibsqlError::CasDrift`] if an anchored node has no open row, drifted
     ///   its `version_start`/`region_hash`/`content_hash`, a `VeracityWrite`
@@ -292,6 +303,21 @@ impl LibsqlStorage {
             validate_concept_mutation_batch(&cs, &expect.node_id, anchors, retirements)?;
         }
 
+        if let CasIntent::EnrichmentSubmit {
+            expected_content_fingerprint,
+            expected_prior_enrichment,
+            ..
+        } = &expect.intent
+        {
+            validate_enrichment_submit_batch(
+                &cs,
+                &expect.node_id,
+                expect.expected_version_start,
+                expected_content_fingerprint,
+                expected_prior_enrichment.as_ref(),
+            )?;
+        }
+
         // AF7(c): the Structural GDD arm allows working-band NODES (the legit edit
         // path) but ONLY at session-band + artifact scope (W11-5c ruling 1, below);
         // a working-band EDGE has no business ARRIVING in an `apply_cas` BATCH —
@@ -340,8 +366,10 @@ impl LibsqlStorage {
         let mut attempt: u32 = 0;
         loop {
             attempt += 1;
-            // Per-attempt graft target (G5): the graft OVERWRITES enrichment +
-            // (non-authoritative) veracity in place, so a retry must start from
+            // Per-attempt graft target (G5): non-EnrichmentSubmit intents graft
+            // enrichment + (non-authoritative) veracity in place, while
+            // EnrichmentSubmit inversely grafts every target field but the
+            // caller's enrichment. A retry must start from
             // the PRISTINE caller batch. Mutating a single shared `cs` across
             // attempts would leak attempt-N's grafted values into attempt-(N+1)'s
             // no-open-row branch (where the graft leaves the node untouched),
@@ -417,7 +445,7 @@ impl LibsqlStorage {
                 }
             }
 
-            // Same-transaction enrichment+veracity graft (see the method doc):
+            // Same-transaction carry-forward graft (see the method doc):
             // the open rows read here are pinned by this IMMEDIATE transaction's
             // write lock, so a concurrent in-place summary submit / veracity
             // write either happened-before (and is carried forward) or
@@ -965,6 +993,103 @@ fn reject_non_advancing_veracity(
                 ),
             });
         }
+    }
+    Ok(())
+}
+
+/// Validates the closed enrichment-submit batch vocabulary + the caller's own
+/// enrichment payload before opening a transaction. The in-transaction state
+/// predicates (target/child open rows, containment frontier) live in
+/// [`cas_gate`]; this guard keeps an otherwise-valid enrichment anchor from
+/// authorizing unrelated graph writes ("CAS smuggling") and keeps the pass
+/// counter monotonic-by-one so a re-submitted stale payload cannot masquerade as
+/// a fresh review.
+fn validate_enrichment_submit_batch(
+    cs: &ChangeSet,
+    gated_id: &NodeId,
+    expected_version_start: Snapshot,
+    expected_content_fingerprint: &hylla_model::HashHex,
+    expected_prior_enrichment: Option<&Enrichment>,
+) -> Result<(), LibsqlError> {
+    let drift = |detail: &str| LibsqlError::CasDrift {
+        id: gated_id.clone(),
+        detail: detail.to_string(),
+    };
+    // Artifact-only: containment children and the enrichment frontier are an
+    // artifact concept; a corpus-scoped submit has no `contains` frontier to
+    // ground against and would gate nothing.
+    if !matches!(cs.scope, Scope::Artifact(_)) {
+        return Err(drift("EnrichmentSubmit requires an artifact-scoped batch"));
+    }
+    if !cs.evict_file_paths.is_empty() {
+        return Err(drift("EnrichmentSubmit batch carries evict_file_paths"));
+    }
+    if !cs.edges.is_empty() {
+        return Err(drift("EnrichmentSubmit batch carries edges"));
+    }
+    if cs.nodes.len() != 1 || cs.nodes[0].core.id != *gated_id {
+        return Err(drift(
+            "EnrichmentSubmit batch must contain exactly the one CAS-target node",
+        ));
+    }
+    let target = &cs.nodes[0];
+    // BOTH window ends scanned with the canonical predicate (K1): a committed
+    // start closed INTO the working band is the row `reconcile` RESURRECTS, not
+    // the row it deletes, so a start-only scan lets a phantom resurrection past.
+    if let Some(offender) = std::iter::once(target.version.version_start)
+        .chain(target.version.version_end)
+        .find(|snapshot| is_gdd_working_band(*snapshot))
+    {
+        return Err(LibsqlError::WorkingBandApply {
+            version_start: offender.value(),
+        });
+    }
+    if target.version.version_end.is_some() {
+        return Err(drift(
+            "EnrichmentSubmit target payload must be an open window",
+        ));
+    }
+    // In-place by construction: an enrichment submit never advances lineage, so
+    // a payload at any other `version_start` is a mis-routed structural write.
+    if target.version.version_start != expected_version_start {
+        return Err(drift(
+            "EnrichmentSubmit target payload must write in place at expect.expected_version_start",
+        ));
+    }
+    if target.core.content_fingerprint() != *expected_content_fingerprint {
+        return Err(drift(
+            "EnrichmentSubmit target payload content_fingerprint does not match the expected anchor",
+        ));
+    }
+
+    let Some(enrichment) = target.enrichment.as_ref() else {
+        return Err(drift(
+            "EnrichmentSubmit target must carry the submitted enrichment",
+        ));
+    };
+    if enrichment.status != EnrichmentStatus::Enriched {
+        return Err(drift(
+            "EnrichmentSubmit target enrichment must have status Enriched",
+        ));
+    }
+    // A submit is the completion of a review pass, so it can never simultaneously
+    // declare itself stale — accepting `review_due` would immediately re-queue the
+    // node the submit just satisfied.
+    if enrichment.review_due {
+        return Err(drift(
+            "EnrichmentSubmit target enrichment must not be review_due",
+        ));
+    }
+    let prior_pass = expected_prior_enrichment.map_or(0, |prior| prior.review_pass);
+    let Some(expected_pass) = prior_pass.checked_add(1) else {
+        return Err(drift(
+            "EnrichmentSubmit review_pass would overflow past the prior pass",
+        ));
+    };
+    if enrichment.review_pass != expected_pass {
+        return Err(drift(
+            "EnrichmentSubmit review_pass must be exactly one past the expected prior pass",
+        ));
     }
     Ok(())
 }
@@ -1728,12 +1853,14 @@ async fn close_incident_edges(
     Ok(windows_closed)
 }
 
-/// Replaces every batch node's `enrichment` (and, under [`CasIntent::Structural`],
-/// its `veracity`) with its identity's CURRENTLY open-row values, read inside the
-/// caller's `IMMEDIATE` transaction — the [`LibsqlStorage::apply_cas`] graft that
-/// keeps a concurrent in-place `hylla_submit_summary` (same `version_start`,
-/// invisible to the CAS gate) or a prior veracity write from being clobbered by a
-/// batch built from a stale read.
+/// For every intent except [`CasIntent::EnrichmentSubmit`], replaces every batch
+/// node's `enrichment` (and, under [`CasIntent::Structural`], its `veracity`)
+/// with its identity's CURRENTLY open-row values, read inside the caller's
+/// `IMMEDIATE` transaction. [`CasIntent::EnrichmentSubmit`] is the inverse:
+/// caller enrichment is authoritative while every other target field comes from
+/// the current open row. This [`LibsqlStorage::apply_cas`] graft prevents a
+/// stale batch from clobbering an in-place `hylla_submit_summary` or prior
+/// veracity write.
 ///
 /// `veracity` is grafted for the SAME reason as `enrichment`: a STRUCTURAL
 /// re-ingest node carries no external-fact weight, so upserting it unguarded
@@ -1742,14 +1869,16 @@ async fn close_incident_edges(
 /// id keyed in the intent's `anchors` map (the gated root AND every authoritative
 /// sibling, DL-43 MAJOR-3 / DL-46.1): those callers ARE the veracity authority,
 /// so their supplied values are KEPT — grafting the open row's veracity over them
-/// would revert the very write this call exists to make. Enrichment AND
-/// `embedding_rejected` are ALWAYS grafted (both intents): the over-cap
-/// embed-reject flag (SPEC §1.1.17/§6.3.2) is set by a separate in-place embed
-/// pass at the SAME `version_start` (invisible to the CAS gate, no
-/// VeracityWrite-style authority carve-out), so a structural batch built from a
-/// stale `embedding_rejected = false` read would silently REVERT a queryable
-/// reject — the same lost-update class the veracity graft defends. A node with
-/// no open row (freshly minted in this batch) keeps whatever the caller supplied.
+/// would revert the very write this call exists to make. For every
+/// non-`EnrichmentSubmit` intent, enrichment AND `embedding_rejected` are
+/// grafted. The over-cap embed-reject flag (SPEC §1.1.17/§6.3.2) is set by a
+/// separate in-place embed pass at the SAME `version_start` (invisible to the
+/// CAS gate, no VeracityWrite-style authority carve-out), so a structural batch
+/// built from a stale `embedding_rejected = false` read would silently REVERT a
+/// queryable reject — the same lost-update class the veracity graft defends.
+/// `EnrichmentSubmit` keeps only caller enrichment and grafts the current
+/// `embedding_rejected` with all other target fields. A node with no open row
+/// (freshly minted in this batch) keeps whatever the caller supplied.
 ///
 /// # Errors
 /// [`LibsqlError::Backend`]/[`LibsqlError::Json`] on a libsql or
@@ -1762,6 +1891,44 @@ async fn graft_open_carryforward(
     nodes: &mut [Node],
     expect: &CasExpectation,
 ) -> Result<(), LibsqlError> {
+    // EnrichmentSubmit INVERTS the graft (E4C-1B1E unit A): the caller's
+    // enrichment is the ONLY authoritative field, and EVERY other current field
+    // of the open row is grafted onto the payload. The gate already proved
+    // identity/lineage/content-hash, so this cannot change what was CAS-anchored
+    // — it preserves the fields the fingerprint does NOT cover (`veracity`,
+    // `embedding_rejected`) plus anything a same-version writer touched, so an
+    // in-place summary submit can never clobber a concurrent structural,
+    // veracity, or embed-reject write with the submitter's stale read.
+    if let CasIntent::EnrichmentSubmit { .. } = &expect.intent {
+        for node in nodes {
+            let mut rows = tx
+                .query(
+                    "SELECT kind, name, locator_json, content, veracity, embedding_rejected
+                     FROM nodes
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                       AND version_end IS NULL",
+                    (scope_kind, artifact_id, branch, node.core.id.as_str()),
+                )
+                .await?;
+            let Some(row) = rows.next().await? else {
+                continue;
+            };
+            node.core.kind = row.get::<String>(0)?.into();
+            node.core.name = row.get::<String>(1)?.into();
+            node.core.locator = row
+                .get::<Option<String>>(2)?
+                .as_deref()
+                .map(serde_json::from_str::<Locator>)
+                .transpose()?;
+            node.core.content = row.get(3)?;
+            // f64→f32 narrow, mirroring `row_to_node` hydration.
+            node.core.veracity = row.get::<Option<f64>>(4)?.map(|v| v as f32);
+            node.core.embedding_rejected = row.get::<i64>(5)? != 0;
+            // `node.enrichment` deliberately UNTOUCHED — the submitted summary.
+        }
+        return Ok(());
+    }
+
     for node in nodes {
         // The nodes whose caller-supplied veracity is authoritative under
         // VeracityWrite: EVERY id keyed in the anchor map (the gated root AND
@@ -1771,9 +1938,11 @@ async fn graft_open_carryforward(
         // Structural intent) grafts the open row's veracity forward.
         let keep_caller_veracity = match &expect.intent {
             CasIntent::VeracityWrite { anchors } => anchors.contains_key(&node.core.id),
+            // EnrichmentSubmit returned above; listed for exhaustiveness.
             CasIntent::InitializeContent { .. }
             | CasIntent::Structural { .. }
-            | CasIntent::ConceptMutation { .. } => false,
+            | CasIntent::ConceptMutation { .. }
+            | CasIntent::EnrichmentSubmit { .. } => false,
         };
 
         let mut rows = tx
@@ -1830,6 +1999,12 @@ async fn graft_open_carryforward(
 ///   live kind + `version_start` + set-equal live `alias-of` source inventory,
 ///   then checks each retirement target has no live `expresses` edge in ANY
 ///   scope.
+/// - [`CasIntent::EnrichmentSubmit`] — gates the target on `version_start` +
+///   `content_fingerprint` + EXACT typed prior enrichment (the in-place anchor
+///   `version_start` cannot supply), then on a set-equal live `contains` child
+///   frontier — each anchored child re-checked on its own version, content hash,
+///   and prior enrichment. Any missing/duplicate/working/changed/added/removed
+///   target, edge, or child is `CasDrift` with zero writes.
 ///
 /// `region_hash`/content live inside the `locator_json`/`content` columns (not a
 /// dedicated hash column), so they are compared in-code after reading the stored
@@ -2102,6 +2277,147 @@ async fn cas_gate(
                         detail: format!(
                             "cannot retire concept with live expresses membership from {member}"
                         ),
+                    });
+                }
+            }
+            Ok(())
+        }
+        CasIntent::EnrichmentSubmit {
+            expected_content_fingerprint,
+            expected_prior_enrichment,
+            children,
+        } => {
+            // (1) TARGET: exactly one committed open row (open_cas_row raises
+            //     CasDrift for missing OR duplicate), never a live working row —
+            //     an in-place enrichment write onto a GDD working overlay would
+            //     be swept by the next `reconcile_working_band`.
+            let row = open_cas_row(tx, scope_kind, artifact_id, branch, &expect.node_id).await?;
+            reject_working_clobber(
+                expect.node_id.as_str(),
+                row.version_start,
+                "enrichment submit CAS",
+            )?;
+            if row.version_start != expect.expected_version_start.value() {
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: format!(
+                        "version_start expected {} but open row is {} (concurrent write / ABA)",
+                        expect.expected_version_start.value(),
+                        row.version_start
+                    ),
+                });
+            }
+            let open_hash = row.content_fingerprint()?;
+            if open_hash != *expected_content_fingerprint {
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: format!(
+                        "content_hash expected {} but open row is {} (concurrent in-place content re-apply)",
+                        expected_content_fingerprint.as_str(),
+                        open_hash.as_str()
+                    ),
+                });
+            }
+            // The load-bearing anchor for an IN-PLACE write: `version_start` is
+            // unchanged by a competing submit, so exact prior enrichment is what
+            // makes two submitters from one stale read collide instead of
+            // last-writing. Compared TYPED, not by pass counter — a competing
+            // re-review that landed different prose at the same pass is drift.
+            if row.enrichment()? != *expected_prior_enrichment {
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: "prior enrichment drifted (a competing summary submit landed first)"
+                        .to_string(),
+                });
+            }
+
+            // (2) FRONTIER: the exact live containment children, read in THIS
+            //     transaction. A working-band edge means the frontier is mid-GDD
+            //     edit and no committed grounding claim can be made about it.
+            let mut live_children = BTreeSet::<NodeId>::new();
+            let mut rows = tx
+                .query(
+                    "SELECT to_id, version_start FROM edges
+                     WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                       AND from_id = ?4 AND edge_family = 'contains'
+                       AND version_end IS NULL",
+                    (scope_kind, artifact_id, branch, expect.node_id.as_str()),
+                )
+                .await?;
+            while let Some(edge_row) = rows.next().await? {
+                let to_raw: String = edge_row.get(0)?;
+                let edge_start: i64 = edge_row.get(1)?;
+                if is_gdd_working_band(Snapshot::new(edge_start)) {
+                    return Err(LibsqlError::CasDrift {
+                        id: expect.node_id.clone(),
+                        detail: format!(
+                            "target has a live GDD working-band contains edge (version_start {edge_start}) — the grounding frontier is mid-edit"
+                        ),
+                    });
+                }
+                let child_id = crate::reads::parse_node_id(&to_raw)?;
+                if !live_children.insert(child_id) {
+                    // A set-equality check alone would silently collapse corrupt
+                    // duplicate live containment rows. Do not name the child:
+                    // this detail can reach an agent-facing boundary.
+                    return Err(LibsqlError::CasDrift {
+                        id: expect.node_id.clone(),
+                        detail: "duplicate live contains child identity in containment frontier (corrupt edge lineage)".to_string(),
+                    });
+                }
+            }
+            // Set-equality, reported by COUNTS only: the detail string flows to
+            // an agent-facing surface, so naming the unexpected live ids would
+            // leak graph contents the caller was not authorized to read.
+            let anchored: BTreeSet<&NodeId> = children.keys().collect();
+            let live_ref: BTreeSet<&NodeId> = live_children.iter().collect();
+            if anchored != live_ref {
+                let added = live_ref.difference(&anchored).count();
+                let removed = anchored.difference(&live_ref).count();
+                return Err(LibsqlError::CasDrift {
+                    id: expect.node_id.clone(),
+                    detail: format!(
+                        "containment child set drifted: {} anchored, {} live, {added} unanchored live child(ren), {removed} anchored child(ren) absent",
+                        anchored.len(),
+                        live_ref.len()
+                    ),
+                });
+            }
+
+            // (3) Each anchored child still exactly as the summary was grounded.
+            for (child_id, anchor) in children {
+                let child = open_cas_row(tx, scope_kind, artifact_id, branch, child_id).await?;
+                reject_working_clobber(
+                    child_id.as_str(),
+                    child.version_start,
+                    "enrichment submit CAS child",
+                )?;
+                if child.version_start != anchor.expected_version_start.value() {
+                    return Err(LibsqlError::CasDrift {
+                        id: child_id.clone(),
+                        detail: format!(
+                            "child version_start expected {} but open row is {} (child re-ingested since grounding)",
+                            anchor.expected_version_start.value(),
+                            child.version_start
+                        ),
+                    });
+                }
+                let child_hash = child.content_fingerprint()?;
+                if child_hash != anchor.expected_content_hash {
+                    return Err(LibsqlError::CasDrift {
+                        id: child_id.clone(),
+                        detail: format!(
+                            "child content_hash expected {} but open row is {} (in-place child rewrite since grounding)",
+                            anchor.expected_content_hash.as_str(),
+                            child_hash.as_str()
+                        ),
+                    });
+                }
+                if child.enrichment()? != anchor.expected_prior_enrichment {
+                    return Err(LibsqlError::CasDrift {
+                        id: child_id.clone(),
+                        detail: "child enrichment drifted (the summary was grounded in a superseded child summary)"
+                            .to_string(),
                     });
                 }
             }
@@ -2397,6 +2713,38 @@ struct OpenCasRow {
     kind: String,
     name: String,
     content: Option<String>,
+    /// Lossless stored enrichment blob — the typed prior-enrichment anchor
+    /// `EnrichmentSubmit` compares against (the promoted status/pass columns are
+    /// a projection, so only this round-trips an EXACT prior value).
+    enrichment_json: Option<String>,
+}
+
+impl OpenCasRow {
+    /// This open row's [`hylla_model::content_fingerprint`] — the same primitive
+    /// the caller hashes its own `NodeCore` with, so both sides of a CAS anchor
+    /// are computed once and identically.
+    fn content_fingerprint(&self) -> Result<hylla_model::HashHex, LibsqlError> {
+        let locator = self
+            .locator_json
+            .as_deref()
+            .map(serde_json::from_str::<Locator>)
+            .transpose()?;
+        Ok(hylla_model::content_fingerprint(
+            &self.kind,
+            &self.name,
+            self.content.as_deref(),
+            locator.as_ref(),
+        ))
+    }
+
+    /// This open row's exact stored enrichment (`None` = never enriched).
+    fn enrichment(&self) -> Result<Option<Enrichment>, LibsqlError> {
+        Ok(self
+            .enrichment_json
+            .as_deref()
+            .map(serde_json::from_str::<Enrichment>)
+            .transpose()?)
+    }
 }
 
 /// Reads the SINGLE currently-open row for `node_id` inside the caller's
@@ -2417,7 +2765,7 @@ async fn open_cas_row(
 ) -> Result<OpenCasRow, LibsqlError> {
     let mut rows = tx
         .query(
-            "SELECT version_start, locator_json, kind, name, content FROM nodes
+            "SELECT version_start, locator_json, kind, name, content, enrichment_json FROM nodes
              WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
                AND version_end IS NULL",
             (scope_kind, artifact_id, branch, node_id.as_str()),
@@ -2436,6 +2784,7 @@ async fn open_cas_row(
         kind: row.get(2)?,
         name: row.get(3)?,
         content: row.get(4)?,
+        enrichment_json: row.get(5)?,
     };
 
     // Exactly-one-open-row is the crate's own identity invariant; a second
@@ -6452,5 +6801,458 @@ mod tests {
             .expect("count query");
         let open: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
         assert_eq!(open, 1, "the live working edge must remain open (rollback)");
+    }
+
+    // ---- E4C-1B1E unit A: atomic enrichment-submit CAS ----------------------
+
+    fn submit_enrichment(pass: u32, summary: &str) -> Enrichment {
+        Enrichment {
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: pass,
+            status: EnrichmentStatus::Enriched,
+            summary: summary.to_string(),
+        }
+    }
+
+    /// A contained-node fixture: parent + one child, both committed at `version`,
+    /// joined by an open `contains` edge.
+    fn enrichment_seed(version: i64) -> (Node, Node, Edge) {
+        let scope = Scope::Artifact(artifact());
+        let mut parent = plain_node("esubmit-parent", version);
+        parent.core.content = Some("parent body".to_string());
+        let mut child = plain_node("esubmit-child", version);
+        child.core.content = Some("child body".to_string());
+        let edge = Edge {
+            from: parent.core.id.clone(),
+            to: child.core.id.clone(),
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
+            scope,
+            algo_provenance: "hylla-ingest.structural@0.2.0".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            version: SnapshotWindow::open(Snapshot::new(version)),
+        };
+        (parent, child, edge)
+    }
+
+    fn enrichment_expectation(
+        parent: &Node,
+        child: &Node,
+        prior: Option<Enrichment>,
+    ) -> CasExpectation {
+        let mut children = BTreeMap::new();
+        children.insert(
+            child.core.id.clone(),
+            hylla_storage::traits::EnrichmentChildAnchor {
+                expected_version_start: child.version.version_start,
+                expected_content_hash: child.core.content_fingerprint(),
+                expected_prior_enrichment: child.enrichment.clone(),
+            },
+        );
+        CasExpectation {
+            node_id: parent.core.id.clone(),
+            expected_version_start: parent.version.version_start,
+            intent: CasIntent::EnrichmentSubmit {
+                expected_content_fingerprint: parent.core.content_fingerprint(),
+                expected_prior_enrichment: prior,
+                children,
+            },
+        }
+    }
+
+    fn enrichment_submit_cs(parent: &Node, enrichment: Enrichment) -> ChangeSet {
+        let mut node = parent.clone();
+        node.enrichment = Some(enrichment);
+        changeset_with(vec![node])
+    }
+
+    /// TWO REAL HANDLES on ONE file db submit from the SAME stale prior read:
+    /// exactly one lands, the loser is a typed `CasDrift`, and the durable row
+    /// carries exactly the winner's summary at ONE physical row (in-place, no
+    /// second lineage entry). The barrier proves same-stale-expectation
+    /// one-winner serialization; it intentionally does not claim forced
+    /// transaction overlap or lock contention. `version_start` alone cannot
+    /// supply this guarantee — an in-place write never advances it, so the
+    /// prior-enrichment anchor serializes the two writers.
+    #[tokio::test]
+    async fn enrichment_submit_two_handles_same_stale_expectation_have_one_winner() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("enrichment-submit-race.db");
+        let a = LibsqlStorage::open_local(&path).await.expect("handle a");
+        a.ensure_schema().await.expect("ensure schema");
+        let b = LibsqlStorage::open_local(&path).await.expect("handle b");
+
+        let committed = Snapshot::committed(1).unwrap().value();
+        let (parent, child, edge) = enrichment_seed(committed);
+        a.apply(ChangeSet {
+            scope: Scope::Artifact(artifact()),
+            evict_file_paths: Vec::new(),
+            nodes: vec![parent.clone(), child.clone()],
+            edges: vec![edge],
+        })
+        .await
+        .expect("seed parent+child+contains");
+
+        let barrier = Arc::new(Barrier::new(2));
+        let first_barrier = Arc::clone(&barrier);
+        let second_barrier = Arc::clone(&barrier);
+        let first = async {
+            first_barrier.wait().await;
+            a.apply_cas(
+                enrichment_submit_cs(&parent, submit_enrichment(1, "summary from writer A")),
+                enrichment_expectation(&parent, &child, None),
+            )
+            .await
+        };
+        let second = async {
+            second_barrier.wait().await;
+            b.apply_cas(
+                enrichment_submit_cs(&parent, submit_enrichment(1, "summary from writer B")),
+                enrichment_expectation(&parent, &child, None),
+            )
+            .await
+        };
+        let (first_result, second_result) = tokio::join!(first, second);
+        let winner = match (&first_result, &second_result) {
+            (Ok(_), Err(LibsqlError::CasDrift { .. })) => "summary from writer A",
+            (Err(LibsqlError::CasDrift { .. }), Ok(_)) => "summary from writer B",
+            pair => panic!("expected exactly one Ok + one CasDrift, got {pair:?}"),
+        };
+
+        let mut rows = a
+            .conn
+            .query(
+                "SELECT COUNT(*) FROM nodes WHERE node_id = ?1",
+                [parent.core.id.as_str()],
+            )
+            .await
+            .expect("physical row count");
+        let physical: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
+        assert_eq!(
+            physical, 1,
+            "an in-place submit writes ONE physical row, never a second lineage entry"
+        );
+
+        let head = a
+            .get_node(&Scope::Artifact(artifact()), &parent.core.id)
+            .await
+            .expect("HEAD after race");
+        assert_eq!(
+            head.enrichment.expect("winner's enrichment").summary,
+            winner,
+            "the durable summary is exactly the winner's, never a blend"
+        );
+        assert_eq!(
+            head.version.version_start.value(),
+            committed,
+            "the winning submit advanced no window"
+        );
+    }
+
+    /// A LIVE GDD working open row (target OR child) and a working-band `contains`
+    /// edge each reject the submit LOUD with zero writes: an in-place enrichment
+    /// write onto working residue is exactly what the next
+    /// `reconcile_working_band` destroys, and a mid-edit frontier cannot ground a
+    /// committed summary. Seeded raw — no public writer can create these rows.
+    #[tokio::test]
+    async fn enrichment_submit_rejects_working_band_rows_and_edges_without_writes() {
+        let committed = Snapshot::committed(1).unwrap().value();
+        let working = committed + 7;
+        let scope = Scope::Artifact(artifact());
+
+        // (a) target open row is in the working band.
+        let storage = store().await;
+        let (parent, child, edge) = enrichment_seed(committed);
+        let mut working_parent = parent.clone();
+        working_parent.version = SnapshotWindow::open(Snapshot::new(working));
+        storage
+            .seed_raw(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![working_parent.clone(), child.clone()],
+                edges: vec![edge.clone()],
+            })
+            .await
+            .expect("seed working-band target raw");
+        let err = storage
+            .apply_cas(
+                enrichment_submit_cs(&working_parent, submit_enrichment(1, "s")),
+                enrichment_expectation(&working_parent, &child, None),
+            )
+            .await
+            .expect_err("a working-band target must be rejected");
+        assert!(
+            matches!(
+                &err,
+                LibsqlError::WorkingBandApply { .. } | LibsqlError::CasDrift { .. }
+            ),
+            "working-band target rejects loud, got {err:?}"
+        );
+
+        // (b) child open row is in the working band.
+        let storage = store().await;
+        let (parent, child, edge) = enrichment_seed(committed);
+        let mut working_child = child.clone();
+        working_child.version = SnapshotWindow::open(Snapshot::new(working));
+        storage
+            .seed_raw(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), working_child.clone()],
+                edges: vec![edge.clone()],
+            })
+            .await
+            .expect("seed working-band child raw");
+        let err = storage
+            .apply_cas(
+                enrichment_submit_cs(&parent, submit_enrichment(1, "s")),
+                enrichment_expectation(&parent, &working_child, None),
+            )
+            .await
+            .expect_err("a working-band child must be rejected");
+        assert!(
+            matches!(&err, LibsqlError::CasDrift { id, .. } if *id == working_child.core.id),
+            "typed CasDrift naming the working-band child, got {err:?}"
+        );
+        assert_eq!(
+            enriched_row_count(&storage).await,
+            0,
+            "the rejected submit wrote no enrichment"
+        );
+
+        // (c) the containment edge itself is working-band residue.
+        let storage = store().await;
+        let (parent, child, mut working_edge) = enrichment_seed(committed);
+        working_edge.version = SnapshotWindow::open(Snapshot::new(working));
+        storage
+            .seed_raw(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), child.clone()],
+                edges: vec![working_edge],
+            })
+            .await
+            .expect("seed working-band contains edge raw");
+        let err = storage
+            .apply_cas(
+                enrichment_submit_cs(&parent, submit_enrichment(1, "s")),
+                enrichment_expectation(&parent, &child, None),
+            )
+            .await
+            .expect_err("a working-band contains edge must be rejected");
+        assert!(
+            matches!(&err, LibsqlError::CasDrift { id, .. } if *id == parent.core.id),
+            "typed CasDrift naming the target, got {err:?}"
+        );
+        assert_eq!(
+            enriched_row_count(&storage).await,
+            0,
+            "the rejected submit wrote no enrichment"
+        );
+    }
+
+    /// How many rows currently carry any enrichment blob — the zero-write probe
+    /// for a rejected submit.
+    async fn enriched_row_count(storage: &LibsqlStorage) -> i64 {
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT COUNT(*) FROM nodes WHERE enrichment_json IS NOT NULL",
+                (),
+            )
+            .await
+            .expect("enrichment count query");
+        rows.next().await.unwrap().unwrap().get(0).unwrap()
+    }
+
+    /// Corrupt lineage (two open rows for one identity) is a LOUD reject on both
+    /// the target and the anchored-child read, never a CAS against an arbitrary
+    /// row. Seeded raw at two distinct committed starts.
+    #[tokio::test]
+    async fn enrichment_submit_rejects_duplicate_open_rows_without_writes() {
+        let committed = Snapshot::committed(1).unwrap().value();
+        let scope = Scope::Artifact(artifact());
+        let storage = store().await;
+        let (parent, child, edge) = enrichment_seed(committed);
+        storage
+            .seed_raw(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), child.clone()],
+                edges: vec![edge],
+            })
+            .await
+            .expect("seed committed fixture");
+        // A SECOND open row for the child identity, inserted directly (no writer
+        // can produce this shape; `write_batch` would close the prior window).
+        let a = artifact();
+        storage
+            .conn
+            .execute(
+                "INSERT INTO nodes (scope_kind, artifact_id, branch, node_id, kind, name,
+                                    locator_json, content, version_start, version_end,
+                                    enrichment_json, enrichment_status, review_due, review_pass,
+                                    veracity, embedding_rejected)
+                 VALUES ('artifact', ?1, ?2, ?3, 'code.Function', 'esubmit-child',
+                         NULL, 'child body', ?4, NULL, NULL, NULL, NULL, NULL, NULL, 0)",
+                (
+                    a.artifact_id.as_str(),
+                    a.branch.as_str(),
+                    child.core.id.as_str(),
+                    Snapshot::committed(2).unwrap().value(),
+                ),
+            )
+            .await
+            .expect("insert a second open child row");
+
+        let err = storage
+            .apply_cas(
+                enrichment_submit_cs(&parent, submit_enrichment(1, "s")),
+                enrichment_expectation(&parent, &child, None),
+            )
+            .await
+            .expect_err("a duplicated open child row must be rejected");
+        assert!(
+            matches!(&err, LibsqlError::CasDrift { id, detail }
+                if *id == child.core.id && detail.contains("multiple open rows")),
+            "typed CasDrift naming the corrupt child lineage, got {err:?}"
+        );
+        assert_eq!(
+            enriched_row_count(&storage).await,
+            0,
+            "the rejected submit wrote no enrichment"
+        );
+    }
+
+    /// Corrupt containment lineage with TWO distinct live edge rows to the SAME
+    /// child is not a valid set frontier. The gate must reject rather than silently
+    /// collapse the duplicate in its `BTreeSet`; detail remains content-free so it
+    /// is safe for the agent-facing submit boundary. Seeded raw because public
+    /// writers close the old row before opening its successor.
+    #[tokio::test]
+    async fn enrichment_submit_rejects_duplicate_live_contains_child_without_writes() {
+        let committed = Snapshot::committed(1).unwrap().value();
+        let scope = Scope::Artifact(artifact());
+        let storage = store().await;
+        let (parent, child, edge) = enrichment_seed(committed);
+        storage
+            .seed_raw(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), child.clone()],
+                edges: vec![edge.clone()],
+            })
+            .await
+            .expect("seed committed fixture");
+
+        let a = artifact();
+        storage
+            .conn
+            .execute(
+                "INSERT INTO edges
+                    (scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
+                     algo_provenance, confidence, confidence_tier, veracity, version_start, version_end)
+                 SELECT scope_kind, artifact_id, branch, from_id, to_id, edge_family, relation_kind,
+                        algo_provenance, confidence, confidence_tier, veracity, ?5, NULL
+                 FROM edges
+                 WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+                   AND from_id = ?3 AND to_id = ?4 AND edge_family = 'contains'
+                   AND version_start = ?6 AND version_end IS NULL",
+                (
+                    a.artifact_id.as_str(),
+                    a.branch.as_str(),
+                    parent.core.id.as_str(),
+                    child.core.id.as_str(),
+                    Snapshot::committed(2).unwrap().value(),
+                    committed,
+                ),
+            )
+            .await
+            .expect("insert a second live contains row for the same child");
+
+        let err = storage
+            .apply_cas(
+                enrichment_submit_cs(&parent, submit_enrichment(1, "s")),
+                enrichment_expectation(&parent, &child, None),
+            )
+            .await
+            .expect_err("duplicated live containment child must reject");
+        assert!(
+            matches!(&err, LibsqlError::CasDrift { id, detail }
+                if *id == parent.core.id
+                    && detail.contains("duplicate live contains child identity")
+                    && !detail.contains(child.core.id.as_str())),
+            "typed, content-free target CasDrift expected, got {err:?}"
+        );
+        assert_eq!(
+            enriched_row_count(&storage).await,
+            0,
+            "the rejected submit wrote no enrichment"
+        );
+    }
+
+    /// The INVERTED graft: under `EnrichmentSubmit` ONLY the caller's enrichment
+    /// is authoritative. A concurrent SAME-`version_start` veracity +
+    /// `embedding_rejected` write (invisible to the lineage anchor, and excluded
+    /// from `content_fingerprint`) must survive the submit rather than being
+    /// clobbered by the submitter's stale read.
+    #[tokio::test]
+    async fn enrichment_submit_grafts_a_concurrent_same_version_veracity_and_embed_write() {
+        let storage = store().await;
+        let scope = Scope::Artifact(artifact());
+        let committed = Snapshot::committed(1).unwrap().value();
+        let (parent, child, edge) = enrichment_seed(committed);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), child.clone()],
+                edges: vec![edge],
+            })
+            .await
+            .expect("seed parent+child+contains");
+
+        // A concurrent in-place write lands veracity + embed-reject at the SAME
+        // version_start (content untouched, so the fingerprint anchor still holds).
+        let mut weighted = parent.clone();
+        weighted.core.veracity = Some(0.75);
+        weighted.core.embedding_rejected = true;
+        storage
+            .apply(changeset_with(vec![weighted]))
+            .await
+            .expect("concurrent same-version veracity/embed write");
+
+        // The submitter's batch carries the STALE pre-write core.
+        storage
+            .apply_cas(
+                enrichment_submit_cs(&parent, submit_enrichment(1, "grounded summary")),
+                enrichment_expectation(&parent, &child, None),
+            )
+            .await
+            .expect("the submit lands");
+
+        let head = storage
+            .get_node(&scope, &parent.core.id)
+            .await
+            .expect("HEAD after submit");
+        assert_eq!(
+            head.enrichment.expect("submitted enrichment").summary,
+            "grounded summary",
+            "the caller's enrichment is authoritative"
+        );
+        assert_eq!(
+            head.core.veracity,
+            Some(0.75),
+            "the concurrent veracity write survives the submit's stale read"
+        );
+        assert!(
+            head.core.embedding_rejected,
+            "the concurrent embed-reject write survives the submit's stale read"
+        );
     }
 }

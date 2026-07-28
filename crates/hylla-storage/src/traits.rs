@@ -20,8 +20,8 @@ use async_trait::async_trait;
 use futures::stream::BoxStream;
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, ChangeSetError, ConfidenceTier, Cursor, DriftFinding,
-    Edge, EdgeFamily, EdgeQuery, HashHex, Node, NodeError, NodeId, NodeQuery, Page, ReleaseStamp,
-    Scope, SearchHit, SearchQuery, Snapshot,
+    Edge, EdgeFamily, EdgeQuery, Enrichment, HashHex, Node, NodeError, NodeId, NodeQuery, Page,
+    ReleaseStamp, Scope, SearchHit, SearchQuery, Snapshot,
 };
 use serde::{Deserialize, Serialize};
 
@@ -301,6 +301,53 @@ pub enum CasIntent {
         /// live `expresses` membership globally when the transaction runs.
         retirements: BTreeSet<NodeId>,
     },
+    /// Atomic bottom-up enrichment submit for ONE artifact-scoped target
+    /// (E4C-1B1E unit A). Unlike every other intent this writes IN PLACE at the
+    /// target's UNCHANGED `version_start`, so lineage alone gates nothing: the
+    /// anchors are the target's `content_fingerprint`, its EXACT prior
+    /// enrichment, and the exact containment child frontier the grounding
+    /// decision was made against. Two callers submitting from ONE stale read
+    /// therefore collide on the prior-enrichment anchor instead of silently
+    /// last-writing over each other, and a child re-ingested/added/removed after
+    /// the caller's grounding read is a LOUD [`crate::StorageError::CasDrift`]
+    /// rather than a summary grounded in a graph that no longer exists.
+    EnrichmentSubmit {
+        /// The [`hylla_model::content_fingerprint`] the target's open row (and
+        /// the batch's own target payload) must still carry — an in-place
+        /// content re-apply at the same `version_start` is invisible to
+        /// [`CasExpectation::expected_version_start`], exactly the DL-44 hole
+        /// the `VeracityWrite` content anchor closes for paper roots.
+        expected_content_fingerprint: HashHex,
+        /// The EXACT enrichment the target's open row must still carry — `None`
+        /// for a never-enriched node. Typed (not a hash/pass counter) so a
+        /// competing re-review that landed a different summary at the SAME
+        /// `review_pass` is still drift.
+        expected_prior_enrichment: Option<Enrichment>,
+        /// The exact live `contains` child frontier the caller grounded this
+        /// summary in, keyed by child [`NodeId`]. The gate requires the live
+        /// child set to be SET-EQUAL to these keys — a missing, added, or
+        /// replaced child is drift — and every anchored child to still match its
+        /// own [`EnrichmentChildAnchor`].
+        children: BTreeMap<NodeId, EnrichmentChildAnchor>,
+    },
+}
+
+/// One containment child's transactional pre-write state for
+/// [`CasIntent::EnrichmentSubmit`] — the grounding evidence a bottom-up summary
+/// was derived from.
+///
+/// All three anchors are needed: `expected_version_start` closes ABA/forward
+/// re-ingest, `expected_content_hash` catches a same-version in-place content
+/// rewrite (DL-44), and `expected_prior_enrichment` catches a concurrent child
+/// re-summary — the child text the parent's summary actually quoted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnrichmentChildAnchor {
+    /// The `version_start` this child's single committed open row must carry.
+    pub expected_version_start: Snapshot,
+    /// The [`hylla_model::content_fingerprint`] that open row must still hash to.
+    pub expected_content_hash: HashHex,
+    /// The EXACT enrichment that open row must still carry (`None` = unenriched).
+    pub expected_prior_enrichment: Option<Enrichment>,
 }
 
 /// One exact canonical concept's transactional pre-write state for
@@ -365,22 +412,28 @@ pub struct VeracityAnchor {
 ///   (§3.1.2, forward-only §3.1.13). `Structural` uses it with `region_hash` to
 ///   close ABA; `InitializeContent { expected: Blank }` uses it to ensure the
 ///   caller heals the exact blank lineage it observed. Enrichment submits write
-///   in place at the SAME `version_start` and are invisible to these gates —
-///   [`Storage::apply_cas`] therefore grafts the open row's enrichment inside
-///   its own transaction instead of trusting the batch's.
+///   in place at the SAME `version_start`; their intent therefore additionally
+///   anchors exact target content/prior enrichment and the child frontier.
+///   [`Storage::apply_cas`] keeps the caller's submitted enrichment for this
+///   intent, while grafting every other target field from the open row inside
+///   its own transaction.
 ///   `InitializeContent { expected: Missing }` ignores it, while
 ///   [`CasIntent::VeracityWrite`] carries each root's version PER-NODE inside
 ///   its `anchors` map.
 /// - The content anchor lives in the [`CasIntent`] (DL-46.2):
 ///   `Structural{expected_region_hash}` for a byte-addressable code node,
-///   `VeracityWrite{anchors}` for the locator-less paper-root path.
+///   `VeracityWrite{anchors}` for the locator-less paper-root path, and
+///   `EnrichmentSubmit{expected_content_fingerprint}` for the target summary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CasExpectation {
     /// Identity of the primary node the CAS gates. Under `VeracityWrite` and
     /// `ConceptMutation` this MUST appear in the intent's `anchors` map.
     pub node_id: NodeId,
     /// The `version_start` the gated node's open row must still carry under
-    /// `Structural` or `InitializeContent { expected: Blank }`. Ignored under
+    /// `Structural`, `InitializeContent { expected: Blank }`, or
+    /// `EnrichmentSubmit` — under the latter it stays the TARGET's lineage
+    /// anchor (children carry their own in `children`), and the batch writes IN
+    /// PLACE at exactly this value. Ignored under
     /// `InitializeContent { expected: Missing }`, `VeracityWrite`, and
     /// `ConceptMutation` (the latter two carry per-node versions in `anchors`).
     pub expected_version_start: Snapshot,
@@ -1419,7 +1472,7 @@ pub trait Storage: Send + Sync {
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, StorageError>;
 
     /// The compare-and-set variant of [`Storage::apply`] (SPEC §6.7.6.2),
-    /// serving four writers selected by [`CasExpectation::intent`]:
+    /// serving five writers selected by [`CasExpectation::intent`]:
     ///
     /// - [`CasIntent::InitializeContent`] — atomically initializes exactly one
     ///   target node's first non-blank content. The edge-free, eviction-free
@@ -1461,6 +1514,21 @@ pub trait Storage: Send + Sync {
     ///   `expresses` edges across the entire database, not merely the
     ///   `ChangeSet.scope`. These guarantees apply to callers using this intent;
     ///   any caller choosing plain `apply` instead remains outside this CAS substrate.
+    /// - [`CasIntent::EnrichmentSubmit`] — the atomic bottom-up summary submit.
+    ///   The batch is artifact-scoped, eviction-free, edge-free, and carries
+    ///   EXACTLY the one target node at `expect.expected_version_start` with an
+    ///   open committed window, so the write lands IN PLACE and advances no
+    ///   window. The target's open row must still match that `version_start`,
+    ///   the intent's `expected_content_fingerprint`, and its
+    ///   `expected_prior_enrichment` exactly; the live `contains` children of the
+    ///   target in this scope must be SET-EQUAL to the `children` keys, each
+    ///   still a single committed open row matching its own version, content
+    ///   hash, and prior enrichment. The caller's enrichment must be
+    ///   `Some(Enriched)` with `review_due == false` and `review_pass` exactly
+    ///   one past the prior pass (overflow is a reject). ONLY that enrichment is
+    ///   authoritative: every other field of the target is grafted from the
+    ///   in-transaction open row, so a same-version structural/veracity/embed
+    ///   change is never clobbered by the submitter's stale read.
     ///
     /// KNOWN WINDOWS (AF7 (f)/(g), trait-doc'd this unit per DL-60 fork 5 — NOT
     /// closed here, no live caller hits them): a `Structural` CAS gates the SINGLE
@@ -1483,21 +1551,24 @@ pub trait Storage: Send + Sync {
     /// Except for artifact-scoped `ConceptMutation` membership batches, `cs`
     /// must contain the node identified by `expect.node_id`.
     ///
-    /// Enrichment channel: `hylla_submit_summary` writes enrichment IN PLACE at
-    /// an unchanged `version_start`, invisible to the gate. Adapters therefore
-    /// re-read each batch node's currently-open enrichment inside the SAME
-    /// transaction and carry it into the write, so a concurrent summary submit is
-    /// never silently reverted by a stale-read batch.
+    /// Enrichment channel: `hylla_submit_summary` production wiring follows in
+    /// Unit B. Its `EnrichmentSubmit` CAS writes enrichment IN PLACE at an
+    /// unchanged `version_start`; it therefore carries exact target/content/prior
+    /// and child-frontier anchors. The submitted enrichment is authoritative;
+    /// every other target field is re-read from the currently-open row inside the
+    /// SAME transaction, so stale state cannot revert a concurrent write.
     ///
     /// # Errors
     /// - [`StorageError::CasDrift`] — an anchored node has no open row, drifted
     ///   its `version_start`/`region_hash`/`content_hash`, has multiple open rows
     ///   (corrupt lineage), a `VeracityWrite` batch row failed to ADVANCE past
     ///   its anchor (DL-46.3), a concept target/alias inventory/membership
-    ///   precondition drifted, or a non-membership `cs` omits
-    ///   `expect.node_id`.
-    /// - [`StorageError::WorkingBandApply`] — a `VeracityWrite` batch minted a
-    ///   node/edge at a GDD working-band snapshot (MAJOR-2).
+    ///   precondition drifted, an `EnrichmentSubmit` payload/frontier/target or
+    ///   child drifted (including duplicate live containment identity), or a
+    ///   non-membership `cs` omits `expect.node_id`.
+    /// - [`StorageError::WorkingBandApply`] — a `VeracityWrite` batch or
+    ///   `EnrichmentSubmit` payload minted a node/edge at a GDD working-band
+    ///   snapshot (MAJOR-2).
     /// - Every error [`Storage::apply`] can raise (validation, scope, forward-
     ///   only, backend).
     async fn apply_cas(

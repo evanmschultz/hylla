@@ -18,8 +18,8 @@ use async_trait::async_trait;
 use futures::stream::{self, BoxStream, StreamExt};
 use hylla_model::{
     ApplyReport, ArtifactRef, ChangeSet, ChangeSetError, Cursor, DriftFinding, Edge, EdgeFamily,
-    EdgeQuery, Node, NodeError, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery, Snapshot,
-    SnapshotPredicate,
+    EdgeQuery, EnrichmentStatus, Node, NodeError, NodeId, NodeQuery, Page, Scope, SearchHit,
+    SearchQuery, Snapshot, SnapshotPredicate,
 };
 use hylla_storage::{ArtifactMeta, GraphHead, SnapshotVersion, Storage, StorageError, VectorIndex};
 
@@ -1529,6 +1529,86 @@ impl Storage for InMemoryStorage {
         {
             validate_concept_mutation_batch(&cs, &expect.node_id, anchors, retirements)?;
         }
+        // EnrichmentSubmit pre-transaction vocabulary + payload guards, mirroring
+        // the adapter's `validate_enrichment_submit_batch` (E4C-1B1E unit A):
+        // artifact-scoped, eviction-free, edge-free, exactly the one open
+        // committed target IN PLACE at `expect.expected_version_start` with a
+        // matching `content_fingerprint`, and an `Enriched`, non-`review_due`
+        // enrichment whose `review_pass` is exactly one past the expected prior.
+        if let CasIntent::EnrichmentSubmit {
+            expected_content_fingerprint,
+            expected_prior_enrichment,
+            ..
+        } = &expect.intent
+        {
+            let drift = |detail: &str| StorageError::CasDrift {
+                id: expect.node_id.clone(),
+                detail: detail.to_string(),
+            };
+            if !matches!(cs.scope, Scope::Artifact(_)) {
+                return Err(drift("EnrichmentSubmit requires an artifact-scoped batch"));
+            }
+            if !cs.evict_file_paths.is_empty() {
+                return Err(drift("EnrichmentSubmit batch carries evict_file_paths"));
+            }
+            if !cs.edges.is_empty() {
+                return Err(drift("EnrichmentSubmit batch carries edges"));
+            }
+            if cs.nodes.len() != 1 || cs.nodes[0].core.id != expect.node_id {
+                return Err(drift(
+                    "EnrichmentSubmit batch must contain exactly the one CAS-target node",
+                ));
+            }
+            let target = &cs.nodes[0];
+            // BOTH window ends scanned (K1), typed `WorkingBandApply` exactly as
+            // the adapter raises it.
+            if let Some(bad) = working_band_offender(&cs) {
+                return Err(StorageError::WorkingBandApply { version_start: bad });
+            }
+            if target.version.version_end.is_some() {
+                return Err(drift(
+                    "EnrichmentSubmit target payload must be an open window",
+                ));
+            }
+            if target.version.version_start != expect.expected_version_start {
+                return Err(drift(
+                    "EnrichmentSubmit target payload must write in place at expect.expected_version_start",
+                ));
+            }
+            if target.core.content_fingerprint() != *expected_content_fingerprint {
+                return Err(drift(
+                    "EnrichmentSubmit target payload content_fingerprint does not match the expected anchor",
+                ));
+            }
+            let Some(enrichment) = target.enrichment.as_ref() else {
+                return Err(drift(
+                    "EnrichmentSubmit target must carry the submitted enrichment",
+                ));
+            };
+            if enrichment.status != EnrichmentStatus::Enriched {
+                return Err(drift(
+                    "EnrichmentSubmit target enrichment must have status Enriched",
+                ));
+            }
+            if enrichment.review_due {
+                return Err(drift(
+                    "EnrichmentSubmit target enrichment must not be review_due",
+                ));
+            }
+            let prior_pass = expected_prior_enrichment
+                .as_ref()
+                .map_or(0, |p| p.review_pass);
+            let Some(expected_pass) = prior_pass.checked_add(1) else {
+                return Err(drift(
+                    "EnrichmentSubmit review_pass would overflow past the prior pass",
+                ));
+            };
+            if enrichment.review_pass != expected_pass {
+                return Err(drift(
+                    "EnrichmentSubmit review_pass must be exactly one past the expected prior pass",
+                ));
+            }
+        }
         // AF7(c) + W11-5e (DL-77): the Structural arm exempts working-band node
         // OPENs (legit GDD first-edit mint) but rejects two illegal input classes,
         // in the SAME ORDER as the adapter (apply.rs:246-247) so the compound
@@ -1812,6 +1892,146 @@ impl Storage for InMemoryStorage {
                     }
                 }
             }
+            CasIntent::EnrichmentSubmit {
+                expected_content_fingerprint,
+                expected_prior_enrichment,
+                children,
+            } => {
+                // (1) TARGET: exactly one committed open row (`open_row` raises
+                //     the duplicate-lineage drift), never a live working row.
+                let Some(row) = open_row(&inner, &expect.node_id)? else {
+                    return Err(StorageError::CasDrift {
+                        id: expect.node_id.clone(),
+                        detail: "no open row for node identity".to_string(),
+                    });
+                };
+                let start = row.version.version_start.value();
+                if start >= Snapshot::SCALE && start % Snapshot::SCALE != 0 {
+                    return Err(StorageError::CasDrift {
+                        id: expect.node_id.clone(),
+                        detail: "open row is a GDD working band (live edit session)".to_string(),
+                    });
+                }
+                if row.version.version_start != expect.expected_version_start {
+                    return Err(StorageError::CasDrift {
+                        id: expect.node_id.clone(),
+                        detail: "version_start drifted".to_string(),
+                    });
+                }
+                if row.core.content_fingerprint() != *expected_content_fingerprint {
+                    return Err(StorageError::CasDrift {
+                        id: expect.node_id.clone(),
+                        detail: "content_hash drifted".to_string(),
+                    });
+                }
+                // The in-place anchor: `version_start` cannot see a competing
+                // submit, exact prior enrichment can.
+                if row.enrichment != *expected_prior_enrichment {
+                    return Err(StorageError::CasDrift {
+                        id: expect.node_id.clone(),
+                        detail:
+                            "prior enrichment drifted (a competing summary submit landed first)"
+                                .to_string(),
+                    });
+                }
+
+                // (2) FRONTIER: exact live containment children in this scope.
+                let mut live_children = BTreeSet::<NodeId>::new();
+                for stored in inner.edges.iter().filter(|stored| {
+                    stored.edge.version.is_open()
+                        && stored.edge.scope == cs_scope
+                        && stored.edge.from == expect.node_id
+                        && stored.edge.edge_family == EdgeFamily::Contains
+                }) {
+                    let edge_start = stored.edge.version.version_start.value();
+                    if edge_start >= Snapshot::SCALE && edge_start % Snapshot::SCALE != 0 {
+                        return Err(StorageError::CasDrift {
+                            id: expect.node_id.clone(),
+                            detail: "target has a live GDD working-band contains edge — the grounding frontier is mid-edit"
+                                .to_string(),
+                        });
+                    }
+                    if !live_children.insert(stored.edge.to.clone()) {
+                        // The double cannot construct duplicate edge identities
+                        // through its public representation, but it must still
+                        // mirror the adapter's fail-closed frontier semantics.
+                        // Keep the detail content-free because callers surface it.
+                        return Err(StorageError::CasDrift {
+                            id: expect.node_id.clone(),
+                            detail: "duplicate live contains child identity in containment frontier (corrupt edge lineage)"
+                                .to_string(),
+                        });
+                    }
+                }
+                // Counts only: naming the unexpected live ids would leak graph
+                // contents the caller was not authorized to read.
+                let anchored: BTreeSet<&NodeId> = children.keys().collect();
+                let live_ref: BTreeSet<&NodeId> = live_children.iter().collect();
+                if anchored != live_ref {
+                    let added = live_ref.difference(&anchored).count();
+                    let removed = anchored.difference(&live_ref).count();
+                    return Err(StorageError::CasDrift {
+                        id: expect.node_id.clone(),
+                        detail: format!(
+                            "containment child set drifted: {} anchored, {} live, {added} unanchored live child(ren), {removed} anchored child(ren) absent",
+                            anchored.len(),
+                            live_ref.len()
+                        ),
+                    });
+                }
+
+                // (3) Each anchored child still exactly as the summary was grounded.
+                for (child_id, anchor) in children {
+                    let Some(child) = open_row(&inner, child_id)? else {
+                        return Err(StorageError::CasDrift {
+                            id: child_id.clone(),
+                            detail: "no open row for node identity".to_string(),
+                        });
+                    };
+                    let child_start = child.version.version_start.value();
+                    if child_start >= Snapshot::SCALE && child_start % Snapshot::SCALE != 0 {
+                        return Err(StorageError::CasDrift {
+                            id: child_id.clone(),
+                            detail: "child open row is a GDD working band (live edit session)"
+                                .to_string(),
+                        });
+                    }
+                    if child.version.version_start != anchor.expected_version_start {
+                        return Err(StorageError::CasDrift {
+                            id: child_id.clone(),
+                            detail: "child version_start drifted".to_string(),
+                        });
+                    }
+                    if child.core.content_fingerprint() != anchor.expected_content_hash {
+                        return Err(StorageError::CasDrift {
+                            id: child_id.clone(),
+                            detail: "child content_hash drifted".to_string(),
+                        });
+                    }
+                    if child.enrichment != anchor.expected_prior_enrichment {
+                        return Err(StorageError::CasDrift {
+                            id: child_id.clone(),
+                            detail: "child enrichment drifted (the summary was grounded in a superseded child summary)"
+                                .to_string(),
+                        });
+                    }
+                }
+            }
+        }
+
+        // EnrichmentSubmit INVERTS the graft: the caller's enrichment is the ONLY
+        // authoritative field and every other current field of the open row is
+        // grafted onto the payload, so an in-place submit can never clobber a
+        // concurrent structural/veracity/embed-reject write with a stale read.
+        if let CasIntent::EnrichmentSubmit { .. } = &expect.intent {
+            for node in &mut cs.nodes {
+                if let Some(open) = open_row(&inner, &node.core.id)? {
+                    let enrichment = node.enrichment.clone();
+                    node.core = open.core.clone();
+                    node.enrichment = enrichment;
+                }
+            }
+            return apply_locked(&mut inner, &cs);
         }
 
         // Same-transaction graft (trait contract): a concurrent in-place summary
@@ -1827,9 +2047,11 @@ impl Storage for InMemoryStorage {
                 node.core.embedding_rejected = open.core.embedding_rejected;
                 let keep_caller_veracity = match &expect.intent {
                     CasIntent::VeracityWrite { anchors } => anchors.contains_key(&node.core.id),
+                    // EnrichmentSubmit returned above; listed for exhaustiveness.
                     CasIntent::InitializeContent { .. }
                     | CasIntent::Structural { .. }
-                    | CasIntent::ConceptMutation { .. } => false,
+                    | CasIntent::ConceptMutation { .. }
+                    | CasIntent::EnrichmentSubmit { .. } => false,
                 };
                 if !keep_caller_veracity {
                     node.core.veracity = open.core.veracity;

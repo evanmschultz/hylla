@@ -16,13 +16,14 @@ use std::num::NonZeroU32;
 use futures::StreamExt;
 use hylla_model::{
     ArtifactRef, ChangeSet, ChangeSetError, ConfidenceTier, Cursor, Edge, EdgeError, EdgeFamily,
-    EdgeQuery, HashHex, ModelError, Node, NodeCore, NodeError, NodeId, NodeIdBuilder, NodeQuery,
-    ReleaseStamp, Scope, SearchQuery, Snapshot, SnapshotPredicate, SnapshotWindow,
-    corpus_concept_namespace,
+    EdgeQuery, Enrichment, EnrichmentStatus, HashHex, ModelError, Node, NodeCore, NodeError,
+    NodeId, NodeIdBuilder, NodeQuery, ReleaseStamp, Scope, SearchQuery, Snapshot,
+    SnapshotPredicate, SnapshotWindow, corpus_concept_namespace,
 };
 use hylla_storage::error::WorkingEdgeConflict;
 use hylla_storage::traits::{
-    ConceptMutationAnchor, WorkingEdgeClose, WorkingEdgeOpen, edge_content_fingerprint,
+    ConceptMutationAnchor, EnrichmentChildAnchor, WorkingEdgeClose, WorkingEdgeOpen,
+    edge_content_fingerprint,
 };
 use hylla_storage::{
     CasExpectation, CasIntent, PromoteWorking, SnapshotVersion, Storage, StorageError,
@@ -138,7 +139,735 @@ where
     structural_cas_rejects_working_band_node_end_through_the_port(&mk_fresh_store).await;
     structural_cas_compound_working_end_node_and_edge_is_casdrift_through_the_port(&mk_fresh_store)
         .await;
+    enrichment_submit_lands_in_place_through_the_port(&mk_fresh_store).await;
+    enrichment_submit_rejects_target_drift_through_the_port(&mk_fresh_store).await;
+    enrichment_submit_rejects_payload_anchor_mismatch_through_the_port(&mk_fresh_store).await;
+    enrichment_submit_rejects_child_anchor_drift_through_the_port(&mk_fresh_store).await;
+    enrichment_submit_rejects_child_set_drift_through_the_port(&mk_fresh_store).await;
+    enrichment_submit_rejects_absent_target_or_child_through_the_port(&mk_fresh_store).await;
+    enrichment_submit_rejects_payload_shape_through_the_port(&mk_fresh_store).await;
+    enrichment_submit_review_pass_must_be_exactly_one_past_prior_through_the_port(&mk_fresh_store)
+        .await;
     search_and_vector_recall_smoke(&mk_fresh_store).await;
+}
+
+/// A well-formed submitted enrichment at `pass`.
+fn contract_enrichment(pass: u32, summary: &str) -> Enrichment {
+    Enrichment {
+        algo_provenance: "summarize@0.1.0".into(),
+        algo_version: "v1".into(),
+        review_due: false,
+        last_reviewed_at: None,
+        review_pass: pass,
+        status: EnrichmentStatus::Enriched,
+        summary: summary.to_string(),
+    }
+}
+
+/// A structural `contains` edge (relation-kind-less by family contract).
+fn contract_contains(scope: Scope, from: NodeId, to: NodeId, version: Snapshot) -> Edge {
+    Edge {
+        from,
+        to,
+        edge_family: EdgeFamily::Contains,
+        relation_kind: None,
+        scope,
+        algo_provenance: "structural@v1".into(),
+        confidence: 1.0,
+        confidence_tier: ConfidenceTier::Extracted,
+        veracity: None,
+        version: SnapshotWindow::open(version),
+    }
+}
+
+/// The seeded parent + two contained children an `EnrichmentSubmit` grounds in.
+struct EnrichmentFixture {
+    scope: Scope,
+    parent: Node,
+    kids: Vec<Node>,
+}
+
+impl EnrichmentFixture {
+    /// Seeds a parent with `kid_segments` contained children, all committed at
+    /// v1 with distinct content (so per-node fingerprints differ).
+    async fn seed(store: &dyn Storage, kid_segments: &[&str]) -> Self {
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let version = Snapshot::new(1);
+        let mut parent = make_node(&artifact, "parent", 1);
+        parent.core.content = Some("parent body".to_string());
+        let kids = kid_segments
+            .iter()
+            .map(|segment| {
+                let mut kid = make_node(&artifact, segment, 1);
+                kid.core.content = Some(format!("{segment} body"));
+                kid
+            })
+            .collect::<Vec<_>>();
+        let edges = kids
+            .iter()
+            .map(|kid| {
+                contract_contains(
+                    scope.clone(),
+                    parent.core.id.clone(),
+                    kid.core.id.clone(),
+                    version,
+                )
+            })
+            .collect();
+        let mut nodes = vec![parent.clone()];
+        nodes.extend(kids.iter().cloned());
+        store
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes,
+                edges,
+            })
+            .await
+            .expect("seed enrichment fixture");
+        Self {
+            scope,
+            parent,
+            kids,
+        }
+    }
+
+    /// The expectation anchoring the current seeded state, with `prior` as the
+    /// target's expected prior enrichment.
+    fn expectation(&self, prior: Option<Enrichment>) -> CasExpectation {
+        let children = self
+            .kids
+            .iter()
+            .map(|kid| {
+                (
+                    kid.core.id.clone(),
+                    EnrichmentChildAnchor {
+                        expected_version_start: kid.version.version_start,
+                        expected_content_hash: kid.core.content_fingerprint(),
+                        expected_prior_enrichment: kid.enrichment.clone(),
+                    },
+                )
+            })
+            .collect();
+        CasExpectation {
+            node_id: self.parent.core.id.clone(),
+            expected_version_start: self.parent.version.version_start,
+            intent: CasIntent::EnrichmentSubmit {
+                expected_content_fingerprint: self.parent.core.content_fingerprint(),
+                expected_prior_enrichment: prior,
+                children,
+            },
+        }
+    }
+
+    /// The in-place submit batch carrying `enrichment` on the target.
+    fn submit(&self, enrichment: Enrichment) -> ChangeSet {
+        let mut node = self.parent.clone();
+        node.enrichment = Some(enrichment);
+        make_changeset(self.scope.clone(), vec![node])
+    }
+}
+
+fn assert_cas_drift(err: StorageError, what: &str) {
+    assert!(
+        matches!(err, StorageError::CasDrift { .. }),
+        "{what} must be CasDrift, got {err:?}"
+    );
+}
+
+/// PORT invariant (E4C-1B1E unit A): a well-anchored enrichment submit lands IN
+/// PLACE — the target's `version_start` is unchanged, NO window is closed or
+/// advanced, and only the enrichment changes.
+async fn enrichment_submit_lands_in_place_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let fixture = EnrichmentFixture::seed(store, &["kid-a", "kid-b"]).await;
+
+    let submitted = contract_enrichment(1, "grounded parent summary");
+    let report = store
+        .apply_cas(fixture.submit(submitted.clone()), fixture.expectation(None))
+        .await
+        .expect("well-anchored enrichment submit lands");
+    assert_eq!(
+        report.windows_closed, 0,
+        "an in-place enrichment submit advances no window"
+    );
+
+    let head = store
+        .get_node(&fixture.scope, &fixture.parent.core.id)
+        .await
+        .expect("HEAD after submit");
+    assert_eq!(head.enrichment, Some(submitted.clone()));
+    assert_eq!(
+        head.version.version_start, fixture.parent.version.version_start,
+        "lineage is untouched by an in-place submit"
+    );
+    assert_eq!(
+        head.version.version_end, None,
+        "the target row stays open at HEAD"
+    );
+    assert_eq!(
+        head.core.content, fixture.parent.core.content,
+        "only enrichment changed"
+    );
+
+    // A SECOND submit from the SAME stale (None) prior anchor is drift — the
+    // in-place write left `version_start` untouched, so exact prior enrichment
+    // is the only thing that can serialize competing submitters.
+    let err = store
+        .apply_cas(
+            fixture.submit(contract_enrichment(1, "second writer")),
+            fixture.expectation(None),
+        )
+        .await
+        .expect_err("a replayed stale-prior submit must fail loud");
+    assert_cas_drift(err, "stale prior-enrichment submit");
+    let head = store
+        .get_node(&fixture.scope, &fixture.parent.core.id)
+        .await
+        .expect("HEAD after reject");
+    assert_eq!(
+        head.enrichment,
+        Some(submitted),
+        "the rejected submit wrote nothing"
+    );
+
+    // A FRESH-read retry at the next pass lands.
+    let pass_two = contract_enrichment(2, "re-reviewed parent summary");
+    store
+        .apply_cas(
+            fixture.submit(pass_two.clone()),
+            fixture.expectation(Some(contract_enrichment(1, "grounded parent summary"))),
+        )
+        .await
+        .expect("fresh-read re-review lands");
+    let head = store
+        .get_node(&fixture.scope, &fixture.parent.core.id)
+        .await
+        .expect("HEAD after re-review");
+    assert_eq!(head.enrichment, Some(pass_two));
+}
+
+/// PORT invariant: the target's `content_fingerprint` and EXACT prior enrichment
+/// are both anchors — a same-version in-place content re-apply or a competing
+/// summary is drift with zero writes.
+async fn enrichment_submit_rejects_target_drift_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    // Target lineage drift: the caller anchored v1, but the stored target
+    // advanced to v2 before its submit. The stale v1 payload passes the closed
+    // batch vocabulary then fails only at the transactional target gate.
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let fixture = EnrichmentFixture::seed(store, &["kid-a"]).await;
+    let mut advanced_target = fixture.parent.clone();
+    advanced_target.version = SnapshotWindow::open(Snapshot::new(2));
+    store
+        .apply(make_changeset(fixture.scope.clone(), vec![advanced_target]))
+        .await
+        .expect("target re-ingest to v2");
+    let err = store
+        .apply_cas(
+            fixture.submit(contract_enrichment(1, "stale v1 summary")),
+            fixture.expectation(None),
+        )
+        .await
+        .expect_err("stale target version anchor must fail loud");
+    assert_cas_drift(err, "target version_start drift");
+    let head = store
+        .get_node(&fixture.scope, &fixture.parent.core.id)
+        .await
+        .expect("HEAD after stale target reject");
+    assert_eq!(head.version.version_start, Snapshot::new(2));
+    assert_eq!(
+        head.enrichment, None,
+        "the rejected stale submit wrote nothing"
+    );
+
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let fixture = EnrichmentFixture::seed(store, &["kid-a"]).await;
+
+    // Prior-enrichment drift: the anchor claims a prior summary that never landed.
+    let err = store
+        .apply_cas(
+            fixture.submit(contract_enrichment(2, "s")),
+            fixture.expectation(Some(contract_enrichment(1, "never landed"))),
+        )
+        .await
+        .expect_err("prior-enrichment drift must fail loud");
+    assert_cas_drift(err, "prior-enrichment drift");
+
+    // Fingerprint drift: a same-`version_start` in-place content re-apply the
+    // lineage anchor cannot see.
+    let mut rewritten = fixture.parent.clone();
+    rewritten.core.content = Some("parent body, rewritten in place".to_string());
+    store
+        .apply(make_changeset(fixture.scope.clone(), vec![rewritten]))
+        .await
+        .expect("same-version in-place content re-apply");
+    let err = store
+        .apply_cas(
+            fixture.submit(contract_enrichment(1, "s")),
+            fixture.expectation(None),
+        )
+        .await
+        .expect_err("target content_fingerprint drift must fail loud");
+    assert_cas_drift(err, "target content_fingerprint drift");
+
+    let head = store
+        .get_node(&fixture.scope, &fixture.parent.core.id)
+        .await
+        .expect("HEAD after rejects");
+    assert_eq!(
+        head.enrichment, None,
+        "no rejected submit wrote an enrichment"
+    );
+}
+
+/// PORT invariant: a caller payload whose fingerprint differs from its own
+/// `EnrichmentSubmit` anchor rejects before a transaction opens; this is distinct
+/// from the stored-row fingerprint drift above and writes no enrichment.
+async fn enrichment_submit_rejects_payload_anchor_mismatch_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let fixture = EnrichmentFixture::seed(store, &["kid-a"]).await;
+    let mut payload = fixture.submit(contract_enrichment(1, "mismatched payload"));
+    payload.nodes[0].core.content = Some("caller-mutated content".to_string());
+
+    let err = store
+        .apply_cas(payload, fixture.expectation(None))
+        .await
+        .expect_err("payload fingerprint mismatch must reject before the CAS gate");
+    assert_cas_drift(err, "payload-vs-anchor fingerprint mismatch");
+    let head = store
+        .get_node(&fixture.scope, &fixture.parent.core.id)
+        .await
+        .expect("HEAD after payload reject");
+    assert_eq!(head.enrichment, None, "the rejected payload wrote nothing");
+    assert_eq!(
+        head.core.content, fixture.parent.core.content,
+        "the rejected payload did not mutate stored content"
+    );
+}
+
+/// PORT invariant: each anchored child is re-checked on version, content hash,
+/// and prior enrichment — the grounding evidence must still be exactly what the
+/// summary quoted.
+async fn enrichment_submit_rejects_child_anchor_drift_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    // (a) child re-ingested forward → version drift.
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let fixture = EnrichmentFixture::seed(store, &["kid-a", "kid-b"]).await;
+    let mut advanced = fixture.kids[0].clone();
+    advanced.version = SnapshotWindow::open(Snapshot::new(2));
+    store
+        .apply(make_changeset(fixture.scope.clone(), vec![advanced]))
+        .await
+        .expect("child re-ingest to v2");
+    let err = store
+        .apply_cas(
+            fixture.submit(contract_enrichment(1, "s")),
+            fixture.expectation(None),
+        )
+        .await
+        .expect_err("child version drift must fail loud");
+    assert_cas_drift(err, "child version_start drift");
+
+    // (b) child content rewritten in place → child content_hash drift.
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let fixture = EnrichmentFixture::seed(store, &["kid-a", "kid-b"]).await;
+    let mut rewritten = fixture.kids[1].clone();
+    rewritten.core.content = Some("kid-b body, rewritten".to_string());
+    store
+        .apply(make_changeset(fixture.scope.clone(), vec![rewritten]))
+        .await
+        .expect("child in-place content rewrite");
+    let err = store
+        .apply_cas(
+            fixture.submit(contract_enrichment(1, "s")),
+            fixture.expectation(None),
+        )
+        .await
+        .expect_err("child content_hash drift must fail loud");
+    assert_cas_drift(err, "child content_hash drift");
+
+    // (c) child re-summarized concurrently → child prior-enrichment drift.
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let fixture = EnrichmentFixture::seed(store, &["kid-a", "kid-b"]).await;
+    let mut child_expectation = fixture.expectation(None);
+    if let CasIntent::EnrichmentSubmit { children, .. } = &mut child_expectation.intent {
+        children
+            .get_mut(&fixture.kids[0].core.id)
+            .expect("anchored child")
+            .expected_prior_enrichment = Some(contract_enrichment(1, "a child summary"));
+    }
+    let err = store
+        .apply_cas(
+            fixture.submit(contract_enrichment(1, "s")),
+            child_expectation,
+        )
+        .await
+        .expect_err("child prior-enrichment drift must fail loud");
+    assert_cas_drift(err, "child prior-enrichment drift");
+    let head = store
+        .get_node(&fixture.scope, &fixture.parent.core.id)
+        .await
+        .expect("HEAD after reject");
+    assert_eq!(head.enrichment, None, "the rejected submit wrote nothing");
+}
+
+/// PORT invariant: the live `contains` frontier must be SET-EQUAL to the anchor
+/// keys — an added, removed, or replaced child is drift, and the reject never
+/// enumerates the unexpected live ids.
+async fn enrichment_submit_rejects_child_set_drift_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    // ADDED: a third child appeared after the caller's grounding read.
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let fixture = EnrichmentFixture::seed(store, &["kid-a", "kid-b"]).await;
+    let artifact = test_artifact();
+    let mut extra = make_node(&artifact, "kid-c", 1);
+    extra.core.content = Some("kid-c body".to_string());
+    store
+        .apply(ChangeSet {
+            scope: fixture.scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: vec![extra.clone()],
+            edges: vec![contract_contains(
+                fixture.scope.clone(),
+                fixture.parent.core.id.clone(),
+                extra.core.id.clone(),
+                Snapshot::new(1),
+            )],
+        })
+        .await
+        .expect("add a third contained child");
+    let err = store
+        .apply_cas(
+            fixture.submit(contract_enrichment(1, "s")),
+            fixture.expectation(None),
+        )
+        .await
+        .expect_err("an added child must fail loud");
+    let StorageError::CasDrift { detail, .. } = &err else {
+        panic!("added-child drift must be CasDrift, got {err:?}");
+    };
+    assert!(
+        !detail.contains(extra.core.id.as_str()),
+        "the drift detail must not enumerate unexpected live child ids: {detail}"
+    );
+
+    // REMOVED: an anchor names a child that is not contained at all.
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let fixture = EnrichmentFixture::seed(store, &["kid-a", "kid-b"]).await;
+    let mut removed = fixture.expectation(None);
+    if let CasIntent::EnrichmentSubmit { children, .. } = &mut removed.intent {
+        children.remove(&fixture.kids[1].core.id);
+    }
+    let err = store
+        .apply_cas(fixture.submit(contract_enrichment(1, "s")), removed)
+        .await
+        .expect_err("an unanchored live child must fail loud");
+    assert_cas_drift(err, "unanchored live child");
+
+    // REPLACED: same anchor COUNT, different membership.
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let fixture = EnrichmentFixture::seed(store, &["kid-a", "kid-b"]).await;
+    let mut replaced = fixture.expectation(None);
+    let ghost = NodeIdBuilder::new(&test_artifact())
+        .segment("ghost")
+        .build();
+    if let CasIntent::EnrichmentSubmit { children, .. } = &mut replaced.intent {
+        let anchor = children
+            .remove(&fixture.kids[1].core.id)
+            .expect("anchored child");
+        children.insert(ghost, anchor);
+    }
+    let err = store
+        .apply_cas(fixture.submit(contract_enrichment(1, "s")), replaced)
+        .await
+        .expect_err("a replaced child set must fail loud");
+    assert_cas_drift(err, "replaced child set");
+    let head = store
+        .get_node(&fixture.scope, &fixture.parent.core.id)
+        .await
+        .expect("HEAD after reject");
+    assert_eq!(head.enrichment, None, "the rejected submit wrote nothing");
+}
+
+/// PORT invariant: an absent (evicted/never-ingested) target or anchored child is
+/// drift, never a resurrection.
+async fn enrichment_submit_rejects_absent_target_or_child_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    // Target absent: nothing seeded at all.
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact = test_artifact();
+    let scope = Scope::Artifact(artifact.clone());
+    let mut orphan = make_node(&artifact, "parent", 1);
+    orphan.core.content = Some("parent body".to_string());
+    let fingerprint = orphan.core.content_fingerprint();
+    let mut submitted = orphan.clone();
+    submitted.enrichment = Some(contract_enrichment(1, "s"));
+    let err = store
+        .apply_cas(
+            make_changeset(scope.clone(), vec![submitted]),
+            CasExpectation {
+                node_id: orphan.core.id.clone(),
+                expected_version_start: Snapshot::new(1),
+                intent: CasIntent::EnrichmentSubmit {
+                    expected_content_fingerprint: fingerprint,
+                    expected_prior_enrichment: None,
+                    children: BTreeMap::new(),
+                },
+            },
+        )
+        .await
+        .expect_err("an absent target must fail loud");
+    assert_cas_drift(err, "absent target");
+
+    // Child anchored but its node row was never ingested (the containment edge
+    // exists, the node does not) — the anchored-child read must still reject.
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let fixture = EnrichmentFixture::seed(store, &["kid-a"]).await;
+    let phantom = NodeIdBuilder::new(&test_artifact())
+        .segment("phantom")
+        .build();
+    store
+        .apply(ChangeSet {
+            scope: fixture.scope.clone(),
+            evict_file_paths: Vec::new(),
+            nodes: Vec::new(),
+            edges: vec![contract_contains(
+                fixture.scope.clone(),
+                fixture.parent.core.id.clone(),
+                phantom.clone(),
+                Snapshot::new(1),
+            )],
+        })
+        .await
+        .expect("contain a node that has no row");
+    let mut expectation = fixture.expectation(None);
+    if let CasIntent::EnrichmentSubmit { children, .. } = &mut expectation.intent {
+        children.insert(
+            phantom,
+            EnrichmentChildAnchor {
+                expected_version_start: Snapshot::new(1),
+                expected_content_hash: HashHex::parse(REGION_HEX).expect("hex"),
+                expected_prior_enrichment: None,
+            },
+        );
+    }
+    let err = store
+        .apply_cas(fixture.submit(contract_enrichment(1, "s")), expectation)
+        .await
+        .expect_err("an anchored child with no open row must fail loud");
+    assert_cas_drift(err, "anchored child with no open row");
+}
+
+/// PORT invariant: the batch vocabulary is closed — artifact-scoped, edge-free,
+/// eviction-free, exactly one open target IN PLACE, and an `Enriched`,
+/// non-`review_due` enrichment. Every violation rejects before any write.
+async fn enrichment_submit_rejects_payload_shape_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let fixture = EnrichmentFixture::seed(store, &["kid-a"]).await;
+
+    // Edge-bearing batch.
+    let mut with_edge = fixture.submit(contract_enrichment(1, "s"));
+    with_edge.edges = vec![contract_contains(
+        fixture.scope.clone(),
+        fixture.parent.core.id.clone(),
+        fixture.kids[0].core.id.clone(),
+        Snapshot::new(2),
+    )];
+    let err = store
+        .apply_cas(with_edge, fixture.expectation(None))
+        .await
+        .expect_err("an edge-bearing submit must fail loud");
+    assert_cas_drift(err, "edge-bearing submit");
+
+    // Eviction-bearing batch.
+    let mut with_evict = fixture.submit(contract_enrichment(1, "s"));
+    with_evict.evict_file_paths = vec!["src/lib.rs".into()];
+    let err = store
+        .apply_cas(with_evict, fixture.expectation(None))
+        .await
+        .expect_err("an eviction-bearing submit must fail loud");
+    assert_cas_drift(err, "eviction-bearing submit");
+
+    // Extra node in the batch.
+    let mut extra = fixture.submit(contract_enrichment(1, "s"));
+    extra.nodes.push(fixture.kids[0].clone());
+    let err = store
+        .apply_cas(extra, fixture.expectation(None))
+        .await
+        .expect_err("a multi-node submit must fail loud");
+    assert_cas_drift(err, "multi-node submit");
+
+    // Lineage-advancing payload (a submit writes IN PLACE only).
+    let mut advanced = fixture.parent.clone();
+    advanced.version = SnapshotWindow::open(Snapshot::new(2));
+    advanced.enrichment = Some(contract_enrichment(1, "s"));
+    let err = store
+        .apply_cas(
+            make_changeset(fixture.scope.clone(), vec![advanced]),
+            fixture.expectation(None),
+        )
+        .await
+        .expect_err("a lineage-advancing submit must fail loud");
+    assert_cas_drift(err, "lineage-advancing submit");
+
+    // Missing enrichment.
+    let err = store
+        .apply_cas(
+            make_changeset(fixture.scope.clone(), vec![fixture.parent.clone()]),
+            fixture.expectation(None),
+        )
+        .await
+        .expect_err("an enrichment-less submit must fail loud");
+    assert_cas_drift(err, "enrichment-less submit");
+
+    // review_due = true (a completed pass cannot declare itself stale).
+    let mut stale = contract_enrichment(1, "s");
+    stale.review_due = true;
+    let err = store
+        .apply_cas(fixture.submit(stale), fixture.expectation(None))
+        .await
+        .expect_err("a review_due submit must fail loud");
+    assert_cas_drift(err, "review_due submit");
+
+    // Ineligible status is not a submit.
+    let mut ineligible = contract_enrichment(1, "");
+    ineligible.status = EnrichmentStatus::EnrichmentIneligible;
+    let err = store
+        .apply_cas(fixture.submit(ineligible), fixture.expectation(None))
+        .await
+        .expect_err("an ineligible-status submit must fail loud");
+    assert_cas_drift(err, "ineligible-status submit");
+
+    let head = store
+        .get_node(&fixture.scope, &fixture.parent.core.id)
+        .await
+        .expect("HEAD after rejects");
+    assert_eq!(head.enrichment, None, "no rejected submit wrote anything");
+}
+
+/// PORT invariant: `review_pass` must be EXACTLY `prior + 1` — a repeat, a skip,
+/// and an overflow are all rejects.
+async fn enrichment_submit_review_pass_must_be_exactly_one_past_prior_through_the_port<S, F, Fut>(
+    mk: &F,
+) where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let fixture = EnrichmentFixture::seed(store, &["kid-a"]).await;
+
+    for pass in [0_u32, 2, 7] {
+        let err = store
+            .apply_cas(
+                fixture.submit(contract_enrichment(pass, "s")),
+                fixture.expectation(None),
+            )
+            .await
+            .expect_err("only prior+1 may land");
+        assert_cas_drift(err, &format!("review_pass {pass} against prior None"));
+    }
+    store
+        .apply_cas(
+            fixture.submit(contract_enrichment(1, "first pass")),
+            fixture.expectation(None),
+        )
+        .await
+        .expect("prior None + 1 lands");
+
+    let prior = contract_enrichment(1, "first pass");
+    for pass in [1_u32, 3] {
+        let err = store
+            .apply_cas(
+                fixture.submit(contract_enrichment(pass, "s")),
+                fixture.expectation(Some(prior.clone())),
+            )
+            .await
+            .expect_err("only prior+1 may land");
+        assert_cas_drift(err, &format!("review_pass {pass} against prior 1"));
+    }
+
+    // Saturated prior: `prior + 1` does not exist, so nothing may land.
+    let saturated = contract_enrichment(u32::MAX, "saturated");
+    let err = store
+        .apply_cas(
+            fixture.submit(contract_enrichment(u32::MAX, "s")),
+            fixture.expectation(Some(saturated)),
+        )
+        .await
+        .expect_err("a saturated review_pass must fail loud, never wrap");
+    assert_cas_drift(err, "saturated review_pass");
+
+    let head = store
+        .get_node(&fixture.scope, &fixture.parent.core.id)
+        .await
+        .expect("HEAD after rejects");
+    assert_eq!(
+        head.enrichment,
+        Some(prior),
+        "only the exact prior+1 submit landed"
+    );
 }
 
 fn contract_concept_node(segment: &str, version: Snapshot) -> Node {
