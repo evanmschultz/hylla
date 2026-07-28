@@ -23,13 +23,36 @@
 //! after gate-checking so a caller can neither forge acceptance nor tamper
 //! with the monotonic review-pass counter.
 
-use hylla_model::{ChangeSet, Enrichment, EnrichmentStatus, NodeId, Scope};
+use std::collections::BTreeMap;
+
+use async_trait::async_trait;
+use hylla_model::{ApplyReport, ChangeSet, Enrichment, EnrichmentStatus, NodeId, Scope};
+use hylla_storage::traits::EnrichmentChildAnchor;
+use hylla_storage::{CasExpectation, CasIntent};
 
 use crate::gate::containment_complete;
 use crate::handlers::context::{
-    EnrichmentStore, HandlerError, containment_children, gate_inputs, resolve_children,
+    EnrichmentContext, EnrichmentStore, HandlerError, containment_children, gate_inputs,
+    resolve_children,
 };
-use crate::policy::EligibilityPolicy;
+use crate::policy::{Eligibility, EligibilityPolicy};
+
+/// The enrichment-submit extension of [`EnrichmentStore`].
+///
+/// A summary is grounded in an exact pinned target and containment frontier,
+/// so its sole write must atomically re-check those anchors with
+/// [`CasIntent::EnrichmentSubmit`]. This deliberately does not expose plain
+/// [`EnrichmentStore::apply`]: a read-gate-plain-write sequence would reopen
+/// the target/child/frontier race this port closes.
+#[async_trait]
+pub trait EnrichmentSubmitStore: EnrichmentStore {
+    /// Applies one atomic enrichment-submit compare-and-set.
+    async fn apply_enrichment_cas(
+        &self,
+        changes: ChangeSet,
+        expectation: CasExpectation,
+    ) -> Result<ApplyReport, Self::Error>;
+}
 
 /// One summary submission in a `hylla_submit_summary` batch.
 #[derive(Debug, Clone)]
@@ -70,7 +93,7 @@ where
 ///
 /// A rejected item never affects its siblings in `items` — each is its own
 /// read-gate-write sequence against the store.
-pub async fn submit_summaries<S: EnrichmentStore>(
+pub async fn submit_summaries<S: EnrichmentSubmitStore>(
     store: &S,
     policy: &dyn EligibilityPolicy,
     scope: &Scope,
@@ -79,7 +102,7 @@ pub async fn submit_summaries<S: EnrichmentStore>(
     let mut outcomes = Vec::with_capacity(items.len());
     for item in items {
         let node_id = item.node_id.clone();
-        match submit_one(store, policy, scope, &item).await {
+        match submit_one(store, policy, scope, item).await {
             Ok(()) => outcomes.push(SubmitOutcome::Accepted { node_id }),
             Err(error) => outcomes.push(SubmitOutcome::Rejected { node_id, error }),
         }
@@ -87,34 +110,60 @@ pub async fn submit_summaries<S: EnrichmentStore>(
     outcomes
 }
 
-/// The single-item gate-check-then-write sequence [`submit_summaries`]
-/// applies independently to every batch member.
-async fn submit_one<S: EnrichmentStore>(
+/// Builds and applies one atomic summary write from an already-authorized
+/// [`EnrichmentContext`] and its pinned target. Every target ineligibility is
+/// rejected before the containment gate; accepted writes use only
+/// [`EnrichmentSubmitStore::apply_enrichment_cas`], never plain `apply`.
+pub async fn submit_summary<S: EnrichmentSubmitStore>(
     store: &S,
-    policy: &dyn EligibilityPolicy,
     scope: &Scope,
-    item: &SummarySubmission,
+    context: EnrichmentContext,
+    item: SummarySubmission,
 ) -> Result<(), HandlerError<S::Error>> {
-    let node = store
-        .get_node(scope, &item.node_id)
-        .await
-        .map_err(HandlerError::Store)?;
+    // The context carries the exact pinned target classification. Check it
+    // before touching the child gate: grounding cannot turn a bookkeeping,
+    // stub, or substrate row into a legitimate summary target.
+    if let Eligibility::Ineligible(reason) = context.target_eligibility {
+        return Err(HandlerError::TargetIneligible {
+            id: item.node_id.clone(),
+            reason,
+        });
+    }
 
-    // Re-derive the EXACT gate inputs `hylla_enrichment_context` would show
-    // this same agent — the server-side re-check that makes the gate
-    // authoritative rather than merely advisory.
-    let child_ids = containment_children(store, scope, &item.node_id).await?;
-    let children = resolve_children(store, policy, scope, &child_ids).await?;
-    let (child_id_list, summaries, ineligible) = gate_inputs(&children);
+    let (child_id_list, summaries, ineligible) = gate_inputs(&context.children);
     containment_complete(&item.node_id, &child_id_list, &summaries, &ineligible)?;
 
-    let review_pass = node.enrichment.as_ref().map_or(0, |e| e.review_pass) + 1;
+    let review_pass = context
+        .node
+        .enrichment
+        .as_ref()
+        .map_or(Some(1), |e| e.review_pass.checked_add(1))
+        .ok_or_else(|| HandlerError::ReviewPassOverflow {
+            id: item.node_id.clone(),
+        })?;
     let mut enrichment = item.enrichment.clone();
     enrichment.status = EnrichmentStatus::Enriched;
     enrichment.review_due = false;
     enrichment.review_pass = review_pass;
 
-    let mut updated = node;
+    let children = context
+        .children
+        .into_iter()
+        .map(|child| {
+            (
+                child.id,
+                EnrichmentChildAnchor {
+                    expected_version_start: child.version_start,
+                    expected_content_hash: child.content_fingerprint,
+                    expected_prior_enrichment: child.enrichment,
+                },
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    let expected_content_fingerprint = context.node.core.content_fingerprint();
+    let expected_prior_enrichment = context.node.enrichment.clone();
+    let expected_version_start = context.node.version.version_start;
+    let mut updated = context.node;
     updated.enrichment = Some(enrichment);
 
     let cs = ChangeSet {
@@ -123,8 +172,61 @@ async fn submit_one<S: EnrichmentStore>(
         nodes: vec![updated],
         edges: Vec::new(),
     };
-    store.apply(cs).await.map_err(HandlerError::Store)?;
+    store
+        .apply_enrichment_cas(
+            cs,
+            CasExpectation {
+                node_id: item.node_id,
+                expected_version_start,
+                intent: CasIntent::EnrichmentSubmit {
+                    expected_content_fingerprint,
+                    expected_prior_enrichment,
+                    children,
+                },
+            },
+        )
+        .await
+        .map_err(HandlerError::Store)?;
     Ok(())
+}
+
+/// The single-item read-gate-CAS sequence [`submit_summaries`] applies
+/// independently and sequentially to every batch member.
+async fn submit_one<S: EnrichmentSubmitStore>(
+    store: &S,
+    policy: &dyn EligibilityPolicy,
+    scope: &Scope,
+    item: SummarySubmission,
+) -> Result<(), HandlerError<S::Error>> {
+    let node = store
+        .get_node(scope, &item.node_id)
+        .await
+        .map_err(HandlerError::Store)?;
+
+    // Keep target eligibility ahead of every containment read. The context
+    // constructor intentionally permits non-bookkeeping ineligible targets so
+    // this write authority, not an advisory read, rejects every reason.
+    let target_eligibility = policy.classify(&node.core);
+    if let Eligibility::Ineligible(reason) = target_eligibility {
+        return Err(HandlerError::TargetIneligible {
+            id: item.node_id,
+            reason,
+        });
+    }
+
+    let child_ids = containment_children(store, scope, &node.core.id).await?;
+    let children = resolve_children(store, policy, scope, &child_ids).await?;
+    submit_summary(
+        store,
+        scope,
+        EnrichmentContext {
+            node,
+            target_eligibility,
+            children,
+        },
+        item,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -140,6 +242,17 @@ mod tests {
     use super::*;
     use crate::gate::GateError;
     use crate::policy::DefaultEligibilityPolicy;
+
+    #[async_trait]
+    impl EnrichmentSubmitStore for LibsqlStorage {
+        async fn apply_enrichment_cas(
+            &self,
+            changes: ChangeSet,
+            expectation: CasExpectation,
+        ) -> Result<ApplyReport, Self::Error> {
+            LibsqlStorage::apply_cas(self, changes, expectation).await
+        }
+    }
 
     async fn store() -> LibsqlStorage {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
@@ -316,26 +429,124 @@ mod tests {
             .await
             .expect("apply fixture");
 
-        submit_summaries(
+        let outcomes = submit_summaries(
             &storage,
             &policy,
             &scope,
-            vec![submission(leaf.core.id.clone())],
+            vec![
+                submission(leaf.core.id.clone()),
+                submission(leaf.core.id.clone()),
+            ],
         )
         .await;
-        submit_summaries(
-            &storage,
-            &policy,
-            &scope,
-            vec![submission(leaf.core.id.clone())],
-        )
-        .await;
+        assert!(
+            outcomes
+                .iter()
+                .all(|outcome| matches!(outcome, SubmitOutcome::Accepted { .. }))
+        );
 
         let stored = storage
             .get_node(&scope, &leaf.core.id)
             .await
             .expect("get_node");
         assert_eq!(stored.enrichment.expect("enrichment").review_pass, 2);
+    }
+
+    /// DL-124, one batch, one real libsql store: an ineligible TARGET is a
+    /// typed refusal that writes nothing, while a legitimate contentless
+    /// `doc.Doc` sibling in the SAME batch is accepted.
+    #[tokio::test]
+    async fn ineligible_targets_are_refused_typed_while_contentless_doc_root_is_accepted() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let policy = DefaultEligibilityPolicy;
+
+        // (segment, kind, expected reason — `None` = must be accepted).
+        let cases: [(&str, &str, Option<crate::policy::IneligibleReason>); 5] = [
+            (
+                "anchor",
+                hylla_model::node::SLOT_ANCHOR_KIND,
+                Some(crate::policy::IneligibleReason::Bookkeeping),
+            ),
+            (
+                "stub",
+                "code.ImportTarget",
+                Some(crate::policy::IneligibleReason::ExternalStub),
+            ),
+            (
+                "lock",
+                "code.LockAcquire",
+                Some(crate::policy::IneligibleReason::AnalysisSubstrate),
+            ),
+            ("book.pdf", "doc.Doc", None),
+            ("near", "code.SlotAnchor", None),
+        ];
+
+        let nodes: Vec<Node> = cases
+            .iter()
+            .map(|(seg, kind, _)| node(&artifact, seg, kind, 1))
+            .collect();
+        let dangling_child = NodeIdBuilder::new(&artifact).segment("missing").build();
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: nodes.clone(),
+                edges: vec![Edge {
+                    to: dangling_child,
+                    ..contains_edge(&artifact, "anchor", "ignored", 1)
+                }],
+            })
+            .await
+            .expect("apply fixture");
+
+        let outcomes = submit_summaries(
+            &storage,
+            &policy,
+            &scope,
+            nodes
+                .iter()
+                .map(|n| submission(n.core.id.clone()))
+                .collect(),
+        )
+        .await;
+
+        for (i, ((seg, _, expected), n)) in cases.iter().zip(nodes.iter()).enumerate() {
+            let stored = storage
+                .get_node(&scope, &n.core.id)
+                .await
+                .expect("get_node")
+                .enrichment;
+            match expected {
+                Some(reason) => {
+                    match &outcomes[i] {
+                        SubmitOutcome::Rejected { node_id, error } => {
+                            assert_eq!(*node_id, n.core.id);
+                            assert!(
+                                matches!(
+                                    error,
+                                    HandlerError::TargetIneligible { reason: got, .. } if got == reason
+                                ),
+                                "{seg}: expected TargetIneligible({reason}), got {error:?}"
+                            );
+                            // Stable typed tag reaches the caller-facing text.
+                            assert!(error.to_string().contains(reason.tag()));
+                        }
+                        SubmitOutcome::Accepted { .. } => panic!("{seg} must be refused"),
+                    }
+                    assert!(stored.is_none(), "{seg}: no enrichment may be written");
+                }
+                None => {
+                    assert!(
+                        matches!(outcomes[i], SubmitOutcome::Accepted { .. }),
+                        "{seg} is a legitimate target: {:?}",
+                        outcomes[i]
+                    );
+                    assert!(stored.is_some(), "{seg}: enrichment must be written");
+                }
+            }
+        }
     }
 
     #[tokio::test]
@@ -373,5 +584,187 @@ mod tests {
         assert_eq!(outcomes.len(), 2);
         assert!(matches!(outcomes[0], SubmitOutcome::Rejected { .. }));
         assert!(matches!(outcomes[1], SubmitOutcome::Accepted { .. }));
+    }
+
+    #[tokio::test]
+    async fn atomic_submit_rejects_stale_target_child_and_frontier_without_target_write() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let policy = DefaultEligibilityPolicy;
+        let committed = Snapshot::committed(1).expect("committed fixture snapshot");
+        let version = committed.value();
+
+        // Target drift: the first atomic submit consumes the exact `None`
+        // prior-enrichment anchor; replaying its old context must not clobber it.
+        let target = node(&artifact, "target", "code.Function", version);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![target.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed target");
+        let target_context = crate::handlers::context::enrichment_context(
+            &storage,
+            &policy,
+            &scope,
+            &target.core.id,
+            hylla_model::SnapshotPredicate::at(committed),
+        )
+        .await
+        .expect("target context");
+        submit_summary(
+            &storage,
+            &scope,
+            target_context.clone(),
+            submission(target.core.id.clone()),
+        )
+        .await
+        .expect("first target submit");
+        let err = submit_summary(
+            &storage,
+            &scope,
+            target_context,
+            submission(target.core.id.clone()),
+        )
+        .await
+        .expect_err("stale target must drift");
+        assert!(matches!(
+            err,
+            HandlerError::Store(hylla_storage_libsql::LibsqlError::CasDrift { .. })
+        ));
+        let saved = storage
+            .get_node(&scope, &target.core.id)
+            .await
+            .expect("target");
+        assert_eq!(saved.enrichment.expect("first enrichment").review_pass, 1);
+
+        // Child drift: parent context quoted pass 1; a child re-review to pass
+        // 2 invalidates that context and leaves the parent unwritten.
+        let parent = node(&artifact, "parent", "code.File", version);
+        let child = node(&artifact, "child", "code.Function", version);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), child.clone()],
+                edges: vec![contains_edge(&artifact, "parent", "child", version)],
+            })
+            .await
+            .expect("seed parent and child");
+        let child_context = crate::handlers::context::enrichment_context(
+            &storage,
+            &policy,
+            &scope,
+            &child.core.id,
+            hylla_model::SnapshotPredicate::at(committed),
+        )
+        .await
+        .expect("child context");
+        submit_summary(
+            &storage,
+            &scope,
+            child_context,
+            submission(child.core.id.clone()),
+        )
+        .await
+        .expect("child pass one");
+        let parent_context = crate::handlers::context::enrichment_context(
+            &storage,
+            &policy,
+            &scope,
+            &parent.core.id,
+            hylla_model::SnapshotPredicate::at(committed),
+        )
+        .await
+        .expect("parent context");
+        let child_context = crate::handlers::context::enrichment_context(
+            &storage,
+            &policy,
+            &scope,
+            &child.core.id,
+            hylla_model::SnapshotPredicate::at(committed),
+        )
+        .await
+        .expect("child context after pass one");
+        submit_summary(
+            &storage,
+            &scope,
+            child_context,
+            submission(child.core.id.clone()),
+        )
+        .await
+        .expect("child pass two");
+        assert!(
+            submit_summary(
+                &storage,
+                &scope,
+                parent_context,
+                submission(parent.core.id.clone())
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            storage
+                .get_node(&scope, &parent.core.id)
+                .await
+                .expect("parent")
+                .enrichment
+                .is_none()
+        );
+
+        // Frontier drift: a child added after the context pin invalidates the
+        // set-equal contains anchor and leaves the target unwritten.
+        let frontier = node(&artifact, "frontier", "code.File", version);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![frontier.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed frontier");
+        let frontier_context = crate::handlers::context::enrichment_context(
+            &storage,
+            &policy,
+            &scope,
+            &frontier.core.id,
+            hylla_model::SnapshotPredicate::at(committed),
+        )
+        .await
+        .expect("frontier context");
+        let added = node(&artifact, "added", "code.Function", version);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![added],
+                edges: vec![contains_edge(&artifact, "frontier", "added", version)],
+            })
+            .await
+            .expect("add child");
+        assert!(
+            submit_summary(
+                &storage,
+                &scope,
+                frontier_context,
+                submission(frontier.core.id.clone())
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            storage
+                .get_node(&scope, &frontier.core.id)
+                .await
+                .expect("frontier")
+                .enrichment
+                .is_none()
+        );
     }
 }

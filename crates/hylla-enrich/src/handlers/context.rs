@@ -22,15 +22,15 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use hylla_model::{
-    ApplyReport, ChangeSet, Edge, EdgeFamily, EdgeQuery, Enrichment, EnrichmentStatus, Node,
-    NodeId, NodeQuery, Scope, SnapshotPredicate,
+    ApplyReport, ChangeSet, Edge, EdgeFamily, EdgeQuery, Enrichment, EnrichmentStatus, HashHex,
+    Node, NodeId, NodeQuery, Scope, Snapshot, SnapshotPredicate,
 };
 use smol_str::SmolStr;
 use thiserror::Error;
 
 use crate::gate::GateError;
 use crate::plan::PlanError;
-use crate::policy::{Eligibility, EligibilityPolicy};
+use crate::policy::{Eligibility, EligibilityPolicy, IneligibleReason};
 
 /// The minimal store port every `hylla-enrich::handlers` function needs:
 /// read one node, cursor-drain nodes/edges (SPEC §1.1.22 NO SILENT CAPS —
@@ -92,6 +92,27 @@ where
     #[error("node `{id}` not found at the pinned snapshot")]
     NotFound {
         /// The id that resolved to nothing at the pin.
+        id: NodeId,
+    },
+    /// The TARGET node itself is not a valid enrichment target (DL-124) —
+    /// distinct from [`HandlerError::Gate`], which is about the target's
+    /// CHILDREN. Fail-loud on the write path for every ineligible reason (a
+    /// summary on a bookkeeping/stub/substrate row is ungroundable noise); on
+    /// the read path only the exact-kind `Bookkeeping` target refuses, since
+    /// every other ineligible kind still has an informative context view.
+    #[error("node `{id}` is not a valid enrichment target: {reason}")]
+    TargetIneligible {
+        /// The rejected target.
+        id: NodeId,
+        /// Its stable typed reason (see [`IneligibleReason::tag`]).
+        reason: IneligibleReason,
+    },
+    /// Completing the next enrichment review pass would overflow this target's
+    /// monotonic `u32` counter. Refuse before constructing a write so callers
+    /// never observe a wrapped pass number.
+    #[error("node `{id}` review pass would overflow")]
+    ReviewPassOverflow {
+        /// The target whose prior pass was `u32::MAX`.
         id: NodeId,
     },
 }
@@ -193,10 +214,32 @@ pub struct ChildStatus {
     pub name: SmolStr,
     /// The child's structural kind.
     pub kind: SmolStr,
+    /// The exact pinned row's `version_start`, retained for a subsequent
+    /// [`hylla_storage::EnrichmentChildAnchor`] without rereading HEAD.
+    pub version_start: Snapshot,
+    /// The exact pinned row's content anchor, retained for a subsequent
+    /// [`hylla_storage::EnrichmentChildAnchor`] without rereading HEAD.
+    pub content_fingerprint: HashHex,
     /// Whether the child is a valid enrichment target at all (SPEC §4.14).
     pub eligibility: Eligibility,
     /// The child's current enrichment state, if any.
     pub enrichment: Option<Enrichment>,
+}
+
+/// Projects one already-resolved child row into the precise state a context
+/// view and a later atomic summary submit both need. In particular, keep the
+/// row-derived CAS anchors alongside the exact prior enrichment that the
+/// parent may quote; a later HEAD reread could observe a different child.
+fn child_status(policy: &dyn EligibilityPolicy, node: Node) -> ChildStatus {
+    ChildStatus {
+        id: node.core.id.clone(),
+        name: node.core.name.clone(),
+        kind: node.core.kind.clone(),
+        version_start: node.version.version_start,
+        content_fingerprint: node.core.content_fingerprint(),
+        eligibility: policy.classify(&node.core),
+        enrichment: node.enrichment,
+    }
 }
 
 /// Resolves each id in `children` to its full [`ChildStatus`], one
@@ -215,13 +258,7 @@ pub async fn resolve_children<S: EnrichmentStore>(
             .get_node(scope, id)
             .await
             .map_err(HandlerError::Store)?;
-        out.push(ChildStatus {
-            id: node.core.id.clone(),
-            name: node.core.name.clone(),
-            kind: node.core.kind.clone(),
-            eligibility: policy.classify(&node.core),
-            enrichment: node.enrichment.clone(),
-        });
+        out.push(child_status(policy, node));
     }
     Ok(out)
 }
@@ -243,13 +280,7 @@ pub async fn resolve_children_at<S: EnrichmentStore>(
     let mut out = Vec::with_capacity(children.len());
     for id in children {
         let node = read_node_at(store, scope, id, at).await?;
-        out.push(ChildStatus {
-            id: node.core.id.clone(),
-            name: node.core.name.clone(),
-            kind: node.core.kind.clone(),
-            eligibility: policy.classify(&node.core),
-            enrichment: node.enrichment.clone(),
-        });
+        out.push(child_status(policy, node));
     }
     Ok(out)
 }
@@ -301,6 +332,12 @@ pub fn gate_inputs(
 pub struct EnrichmentContext {
     /// The node being asked about.
     pub node: Node,
+    /// The TARGET's own classification — so an agent sees "may I summarize
+    /// THIS node at all", not only its children's state (DL-124). A
+    /// `Bookkeeping` target never reaches here (it is a fail-loud
+    /// [`HandlerError::TargetIneligible`]); other ineligible kinds do, with
+    /// their reason, keeping the view informative.
+    pub target_eligibility: Eligibility,
     /// Its direct containment children, each with resolved eligibility +
     /// enrichment state.
     pub children: Vec<ChildStatus>,
@@ -315,7 +352,9 @@ pub struct EnrichmentContext {
 ///
 /// # Errors
 /// [`HandlerError::NotFound`] if the target (or a child edge's target) does not
-/// resolve at `at`; otherwise the underlying [`EnrichmentStore`] error.
+/// resolve at `at`; [`HandlerError::TargetIneligible`] if the target is an
+/// exact-kind bookkeeping row; otherwise the underlying [`EnrichmentStore`]
+/// error.
 pub async fn enrichment_context<S: EnrichmentStore>(
     store: &S,
     policy: &dyn EligibilityPolicy,
@@ -324,13 +363,47 @@ pub async fn enrichment_context<S: EnrichmentStore>(
     at: SnapshotPredicate,
 ) -> Result<EnrichmentContext, HandlerError<S::Error>> {
     let node = read_node_at(store, scope, node_id, at).await?;
-    let child_ids = containment_children_bounded(store, scope, node_id, Some(at)).await?;
+    enrichment_context_from_pinned_target(store, policy, scope, node, at).await
+}
+
+/// Builds an enrichment context from an already-read target at `at`, without a
+/// second target read. MCP uses this after visibility has been checked against
+/// the exact pinned row, ensuring both visibility and context describe the
+/// same target even if HEAD subsequently changes.
+///
+/// The target is classified before any containment edge scan, preserving the
+/// typed bookkeeping-target refusal's precedence over a malformed/dangling
+/// child frontier.
+pub async fn enrichment_context_from_pinned_target<S: EnrichmentStore>(
+    store: &S,
+    policy: &dyn EligibilityPolicy,
+    scope: &Scope,
+    node: Node,
+    at: SnapshotPredicate,
+) -> Result<EnrichmentContext, HandlerError<S::Error>> {
+    // Classify the pinned target IMMEDIATELY, before any child query: a
+    // bookkeeping row is refused without spending an edge scan on it, and the
+    // verdict every later field reports is the one read at the same pin.
+    let target_eligibility = policy.classify(&node.core);
+    if let Eligibility::Ineligible(reason @ IneligibleReason::Bookkeeping) = target_eligibility {
+        return Err(HandlerError::TargetIneligible {
+            id: node.core.id.clone(),
+            reason,
+        });
+    }
+    let child_ids = containment_children_bounded(store, scope, &node.core.id, Some(at)).await?;
     let children = resolve_children_at(store, policy, scope, &child_ids, at).await?;
-    Ok(EnrichmentContext { node, children })
+    Ok(EnrichmentContext {
+        node,
+        target_eligibility,
+        children,
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use hylla_model::{
         ArtifactRef, ConfidenceTier, Edge, NodeCore, NodeIdBuilder, Snapshot, SnapshotWindow,
     };
@@ -371,6 +444,60 @@ mod tests {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
+    }
+
+    #[test]
+    fn review_pass_overflow_is_a_typed_handler_error() {
+        let id = NodeIdBuilder::new(&test_artifact())
+            .segment("overflow")
+            .build();
+        let error: HandlerError<hylla_storage_libsql::LibsqlError> =
+            HandlerError::ReviewPassOverflow { id: id.clone() };
+
+        assert!(matches!(error, HandlerError::ReviewPassOverflow { id: ref got } if got == &id));
+        assert!(error.to_string().contains("review pass would overflow"));
+    }
+
+    /// A thin real-store wrapper which records only the read classes relevant
+    /// to the supplied-target seam. It keeps the integration tests backed by
+    /// libsql while proving the handler does not issue a second target query.
+    struct ReadRecorder {
+        inner: LibsqlStorage,
+        node_queries: AtomicUsize,
+        edge_queries: AtomicUsize,
+    }
+
+    impl ReadRecorder {
+        fn new(inner: LibsqlStorage) -> Self {
+            Self {
+                inner,
+                node_queries: AtomicUsize::new(0),
+                edge_queries: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl EnrichmentStore for ReadRecorder {
+        type Error = hylla_storage_libsql::LibsqlError;
+
+        async fn get_node(&self, scope: &Scope, id: &NodeId) -> Result<Node, Self::Error> {
+            LibsqlStorage::get_node(&self.inner, scope, id).await
+        }
+
+        fn nodes(&self, q: NodeQuery) -> BoxStream<'_, Result<Node, Self::Error>> {
+            self.node_queries.fetch_add(1, Ordering::SeqCst);
+            LibsqlStorage::nodes(&self.inner, q)
+        }
+
+        fn edges(&self, q: EdgeQuery) -> BoxStream<'_, Result<Edge, Self::Error>> {
+            self.edge_queries.fetch_add(1, Ordering::SeqCst);
+            LibsqlStorage::edges(&self.inner, q)
+        }
+
+        async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, Self::Error> {
+            LibsqlStorage::apply(&self.inner, cs).await
+        }
     }
 
     fn node(artifact: &ArtifactRef, segment: &str, kind: &str, version: i64) -> Node {
@@ -423,6 +550,7 @@ mod tests {
 
         let parent = node(&artifact, "parent", "code.File", 1);
         let mut summarized_child = node(&artifact, "child_a", "code.Function", 1);
+        summarized_child.core.content = Some("the child source this summary grounded".into());
         summarized_child.enrichment = Some(Enrichment {
             algo_provenance: "summarize@0.1.0".into(),
             algo_version: "v1".into(),
@@ -460,9 +588,100 @@ mod tests {
         assert!(by_id[&summarized_child.core.id].enrichment.is_some());
         assert!(by_id[&unsummarized_child.core.id].enrichment.is_none());
         assert_eq!(
+            by_id[&summarized_child.core.id].version_start,
+            summarized_child.version.version_start
+        );
+        assert_eq!(
+            by_id[&summarized_child.core.id].content_fingerprint,
+            summarized_child.core.content_fingerprint()
+        );
+        assert_eq!(
+            by_id[&summarized_child.core.id].enrichment,
+            summarized_child.enrichment
+        );
+        assert_eq!(
             by_id[&summarized_child.core.id].eligibility,
             Eligibility::Summarizable
         );
+    }
+
+    /// The MCP visibility pre-check supplies this exact pinned target to the
+    /// constructor, so building the context must only read its children — not
+    /// re-read the target through the bounded node stream.
+    #[tokio::test]
+    async fn supplied_pinned_target_is_reused_without_a_second_target_read() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let policy = DefaultEligibilityPolicy;
+        let parent = node(&artifact, "parent", "code.File", 1);
+        let child = node(&artifact, "child", "code.Function", 1);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), child],
+                edges: vec![contains_edge(&artifact, "parent", "child", 1)],
+            })
+            .await
+            .expect("apply");
+
+        let pinned_target = read_node_at(&storage, &scope, &parent.core.id, pin1())
+            .await
+            .expect("pinned target");
+        let recorder = ReadRecorder::new(storage);
+        let ctx = enrichment_context_from_pinned_target(
+            &recorder,
+            &policy,
+            &scope,
+            pinned_target,
+            pin1(),
+        )
+        .await
+        .expect("context from supplied target");
+
+        assert_eq!(ctx.node.core.id, parent.core.id);
+        assert_eq!(recorder.node_queries.load(Ordering::SeqCst), 1);
+        assert_eq!(recorder.edge_queries.load(Ordering::SeqCst), 1);
+    }
+
+    /// A bookkeeping target's typed refusal takes precedence over a dangling
+    /// containment edge: no edge scan may happen before target classification.
+    #[tokio::test]
+    async fn ineligible_target_wins_before_a_dangling_child_scan() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let policy = DefaultEligibilityPolicy;
+        let anchor = node(&artifact, "anchor", hylla_model::node::SLOT_ANCHOR_KIND, 1);
+        let ghost = NodeIdBuilder::new(&artifact)
+            .segment("missing-child")
+            .build();
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![anchor.clone()],
+                edges: vec![Edge {
+                    to: ghost,
+                    ..contains_edge(&artifact, "anchor", "placeholder", 1)
+                }],
+            })
+            .await
+            .expect("apply dangling containment edge");
+        let recorder = ReadRecorder::new(storage);
+
+        let err = enrichment_context_from_pinned_target(&recorder, &policy, &scope, anchor, pin1())
+            .await
+            .expect_err("bookkeeping target must refuse before reading its dangling child");
+        assert!(matches!(
+            err,
+            HandlerError::TargetIneligible {
+                reason: IneligibleReason::Bookkeeping,
+                ..
+            }
+        ));
+        assert_eq!(recorder.edge_queries.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
@@ -536,6 +755,47 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, HandlerError::NotFound { .. }));
+    }
+
+    /// DL-124: a `registry.SlotAnchor` TARGET is a fail-loud typed refusal
+    /// (never an empty-looking context view), while a legitimate contentless
+    /// `doc.Doc` root at the same pin still resolves and reports itself
+    /// `Summarizable`.
+    #[tokio::test]
+    async fn bookkeeping_target_refuses_while_contentless_doc_root_resolves() {
+        let storage = store().await;
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let policy = DefaultEligibilityPolicy;
+
+        let anchor = node(&artifact, "anchor", hylla_model::node::SLOT_ANCHOR_KIND, 1);
+        let doc_root = node(&artifact, "book.pdf", "doc.Doc", 1);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![anchor.clone(), doc_root.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+
+        let err = enrichment_context(&storage, &policy, &scope, &anchor.core.id, pin1())
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            HandlerError::TargetIneligible {
+                reason: crate::policy::IneligibleReason::Bookkeeping,
+                ..
+            }
+        ));
+
+        let ctx = enrichment_context(&storage, &policy, &scope, &doc_root.core.id, pin1())
+            .await
+            .expect("a contentless doc root is a legitimate bottom-up target");
+        assert_eq!(ctx.target_eligibility, Eligibility::Summarizable);
+        assert!(ctx.node.core.content.is_none());
     }
 
     /// pin-N-cannot-see-N+1: a node minted at a LATER committed band is

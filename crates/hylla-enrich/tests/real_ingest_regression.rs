@@ -20,8 +20,8 @@ use futures::stream::BoxStream;
 use hylla_enrich::handlers::context::containment_children;
 use hylla_enrich::policy::TIER2_ANALYSIS_SUBSTRATE_SUBTYPES;
 use hylla_enrich::{
-    DefaultEligibilityPolicy, Eligibility, EligibilityPolicy, IneligibleReason, SummarySubmission,
-    submit_summaries,
+    DefaultEligibilityPolicy, Eligibility, EligibilityPolicy, EnrichmentStore, IneligibleReason,
+    SummarySubmission, submit_summaries,
 };
 use hylla_ingest::builder::code::CodeBuilder;
 use hylla_ingest::builder::registry::NodeLookup;
@@ -206,6 +206,20 @@ impl hylla_enrich::EnrichmentStore for RealStore {
 
     async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, Self::Error> {
         self.0.apply(cs).await
+    }
+}
+
+/// Gives the real-ingest regression the same atomic submit authority that
+/// production storage adapters expose: the handler's exact `ChangeSet` and
+/// `CasExpectation` pass through unchanged to the shared real libsql store.
+#[async_trait]
+impl hylla_enrich::handlers::submit::EnrichmentSubmitStore for RealStore {
+    async fn apply_enrichment_cas(
+        &self,
+        changes: ChangeSet,
+        expectation: hylla_storage::CasExpectation,
+    ) -> Result<ApplyReport, Self::Error> {
+        self.0.apply_cas(changes, expectation).await
     }
 }
 
@@ -441,9 +455,13 @@ async fn containment_children_recalls_real_ingested_children_and_gate_rejects_be
         outcomes[0]
     );
 
-    // Now summarize every real child, then retry the parent — it must be
-    // accepted once its actual containment children are all satisfied.
-    let child_submissions = children
+    // Submit every real child followed immediately by its parent in ONE ordered
+    // batch. `submit_summaries` applies items sequentially, so this proves the
+    // real storage CAS sees each preceding child enrichment before grounding
+    // the parent against the real emitted `contains` frontier — without
+    // constructing replacement edges in the test.
+    let child_ids: Vec<_> = children.clone();
+    let mut ordered_submissions: Vec<_> = children
         .iter()
         .map(|child_id| {
             submission(
@@ -452,30 +470,38 @@ async fn containment_children_recalls_real_ingested_children_and_gate_rejects_be
             )
         })
         .collect();
-    let child_outcomes = submit_summaries(&store, &policy, &scope, child_submissions).await;
-    assert!(
-        child_outcomes
-            .iter()
-            .all(|o| matches!(o, hylla_enrich::SubmitOutcome::Accepted { .. })),
-        "every real child (no unsatisfied containment deps of its own) must be accepted: {child_outcomes:?}"
-    );
+    ordered_submissions.push(submission(
+        parent_id.clone(),
+        "lib.rs defines two arithmetic helper functions.",
+    ));
+    let ordered_outcomes = submit_summaries(&store, &policy, &scope, ordered_submissions).await;
 
-    let parent_outcomes = submit_summaries(
-        &store,
-        &policy,
-        &scope,
-        vec![submission(
-            parent_id.clone(),
-            "lib.rs defines two arithmetic helper functions.",
-        )],
-    )
-    .await;
-    assert!(
-        matches!(
-            parent_outcomes[0],
-            hylla_enrich::SubmitOutcome::Accepted { .. }
+    assert_eq!(ordered_outcomes.len(), child_ids.len() + 1);
+    for (outcome, child_id) in ordered_outcomes.iter().zip(&child_ids) {
+        match outcome {
+            hylla_enrich::SubmitOutcome::Accepted { node_id } => assert_eq!(node_id, child_id),
+            hylla_enrich::SubmitOutcome::Rejected { .. } => {
+                panic!("every real child must be accepted before its parent: {ordered_outcomes:?}")
+            }
+        }
+    }
+    match ordered_outcomes.last().expect("parent outcome") {
+        hylla_enrich::SubmitOutcome::Accepted { node_id } => assert_eq!(node_id, &parent_id),
+        hylla_enrich::SubmitOutcome::Rejected { .. } => panic!(
+            "the parent must be accepted immediately after every real child in one ordered batch: {ordered_outcomes:?}"
         ),
-        "the parent must be accepted once every real containment child is summarized: {:?}",
-        parent_outcomes[0]
+    }
+
+    let persisted_parent = store
+        .get_node(&scope, &parent_id)
+        .await
+        .expect("read persisted enriched parent");
+    assert_eq!(
+        persisted_parent
+            .enrichment
+            .as_ref()
+            .map(|e| e.summary.as_str()),
+        Some("lib.rs defines two arithmetic helper functions."),
+        "the accepted parent summary must persist through real atomic CAS"
     );
 }

@@ -18,6 +18,7 @@
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
+use hylla_enrich::EligibilityPolicy;
 use hylla_model::{ApplyReport, ChangeSet, Edge, EdgeQuery, Node, NodeId, NodeQuery, Scope};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
@@ -63,17 +64,42 @@ pub(crate) enum EnrichToolError {
         /// The id that was looked up.
         id: String,
     },
+    /// The visible pinned target resolved, but its post-target context could
+    /// not be built. This deliberately carries no nested handler/store detail:
+    /// a dangling or hidden containment child must not become a read-side
+    /// disclosure through an otherwise public context error.
+    #[error("enrichment context unavailable")]
+    ContextUnavailable,
 }
 
 impl From<EnrichToolError> for rmcp::ErrorData {
     fn from(err: EnrichToolError) -> Self {
+        let msg = err.to_string();
         match err {
             // Reuse `ToolError`'s own conversion so scope/authority typed tags
             // (`out-of-scope`/`authority-missing`/`branch-mismatch`) reach the
             // client exactly as `McpError` defines them, not flattened to a
             // generic internal error.
             EnrichToolError::Authority(inner) => inner.into(),
-            other => rmcp::ErrorData::internal_error(other.to_string(), None),
+            // DL-124: an ineligible TARGET is caller fault (wrong node asked
+            // about), not a server defect — `invalid_params` carrying the
+            // stable machine tag, so an agent branches on the reason instead
+            // of parsing an opaque internal error.
+            EnrichToolError::Handler(hylla_enrich::HandlerError::TargetIneligible {
+                id,
+                reason,
+            }) => rmcp::ErrorData::invalid_params(
+                msg,
+                Some(serde_json::json!({
+                    "hylla_error": "target-ineligible",
+                    "node_id": id.to_string(),
+                    "reason": ineligible_reason_str(reason),
+                })),
+            ),
+            EnrichToolError::ContextUnavailable => {
+                rmcp::ErrorData::internal_error(CONTEXT_UNAVAILABLE_ERROR, None)
+            }
+            _ => rmcp::ErrorData::internal_error(msg, None),
         }
     }
 }
@@ -113,6 +139,51 @@ impl hylla_enrich::EnrichmentStore for StorageAdapter<'_> {
         self.0.apply(cs).await
     }
 }
+
+/// Supplies the enrichment handler's atomic submission port by forwarding its
+/// exact compare-and-set expectation to the real storage authority.
+#[async_trait]
+impl hylla_enrich::handlers::submit::EnrichmentSubmitStore for StorageAdapter<'_> {
+    async fn apply_enrichment_cas(
+        &self,
+        changes: ChangeSet,
+        expectation: hylla_storage::CasExpectation,
+    ) -> Result<ApplyReport, Self::Error> {
+        self.0.apply_cas(changes, expectation).await
+    }
+}
+
+/// The FIXED refusal text for a submission whose target has a containment
+/// child this binding hides (SPEC §1.1.16).
+///
+/// Deliberately content-free: no child id, kind, name, status, or summary —
+/// otherwise refusing the write would itself become the leak the scope gate
+/// exists to prevent. Fail-CLOSED by design: a hidden child is NOT treated as
+/// satisfied, because the agent could not have read it as grounding.
+const HIDDEN_CHILD_REFUSAL: &str = "submission refused: this node's enrichment context is not fully readable under the current \
+     scope binding";
+
+/// The FIXED refusal text for a submission whose context preflight failed for
+/// any other reason. Carries no nested child/store detail — a store/shape
+/// failure must not become a side channel either.
+const CONTEXT_UNAVAILABLE_REFUSAL: &str =
+    "submission refused: enrichment context is unavailable for this node";
+
+/// The fixed refusal for an otherwise visible target that cannot itself be
+/// summarized. The typed reason is carried separately, never interpolated
+/// from the handler's diagnostic (which includes the node id).
+const TARGET_INELIGIBLE_REFUSAL: &str =
+    "submission refused: this node is not eligible for enrichment";
+
+/// A stale pinned context lost its CAS race. This is deliberately retryable,
+/// but content-free: a storage diagnostic may name a different anchored child
+/// and expose its id, hash, or changed field.
+const SUBMISSION_RETRYABLE_REFUSAL: &str =
+    "submission not applied: retry this item with fresh enrichment context";
+
+/// The fixed public error for a context failure after the visible target has
+/// been pinned. It deliberately excludes all child and store details.
+const CONTEXT_UNAVAILABLE_ERROR: &str = "enrichment context unavailable";
 
 /// Maps an [`hylla_enrich::IneligibleReason`] to its stable wire tag.
 fn ineligible_reason_str(reason: hylla_enrich::IneligibleReason) -> &'static str {
@@ -186,6 +257,14 @@ pub struct EnrichmentContextOutput {
     /// text an agent reads before writing this node's own summary, distinct
     /// from `children`'s already-summarized text.
     pub content: Option<String>,
+    /// Whether the TARGET itself is a valid enrichment target (DL-124) — an
+    /// agent must know "may I summarize THIS node", not only its children's
+    /// state. A bookkeeping target never reaches this output at all (typed
+    /// `target-ineligible` refusal); other ineligible kinds surface here.
+    pub eligible: bool,
+    /// Why the TARGET is ineligible, if it is (`None` when `eligible`) — the
+    /// same stable tags `children[].ineligible_reason` uses.
+    pub ineligible_reason: Option<String>,
     /// Its direct CONTAINMENT children, each with resolved eligibility and
     /// enrichment state — everything the containment-completeness gate
     /// [`hylla_submit_summary`](HyllaServer::hylla_submit_summary_tool)
@@ -230,6 +309,90 @@ pub struct SubmitOutcomeDto {
     pub accepted: bool,
     /// Why this item was rejected, if it was (`None` when `accepted`).
     pub error: Option<String>,
+    /// The stable machine tag for this rejection, when the failure has one —
+    /// `target-ineligible` or `retryable`. `None` where no typed tag exists
+    /// (a scope/authority refusal whose prose already carries its own tag);
+    /// an agent branches on presence, not parsed prose.
+    pub hylla_error: Option<String>,
+    /// The tag's typed sub-reason, when the tag has one — e.g. `bookkeeping`
+    /// for a `registry.SlotAnchor` target (DL-124). `None` otherwise.
+    pub reason: Option<String>,
+}
+
+impl SubmitOutcomeDto {
+    /// The accepted outcome: no error, no machine tags.
+    fn accepted(node_id: String) -> Self {
+        Self {
+            node_id,
+            accepted: true,
+            error: None,
+            hylla_error: None,
+            reason: None,
+        }
+    }
+
+    /// An untagged rejection: prose only (scope/authority or fixed context
+    /// refusal). No tag is minted where none exists.
+    fn rejected(node_id: String, error: String) -> Self {
+        Self {
+            node_id,
+            accepted: false,
+            error: Some(error),
+            hylla_error: None,
+            reason: None,
+        }
+    }
+
+    /// A rejection carrying the stable machine tag + typed sub-reason.
+    fn rejected_tagged(node_id: String, error: String, tag: &str, reason: &str) -> Self {
+        Self {
+            node_id,
+            accepted: false,
+            error: Some(error),
+            hylla_error: Some(tag.to_string()),
+            reason: Some(reason.to_string()),
+        }
+    }
+
+    /// A rejection carrying a stable tag with no typed sub-reason.
+    fn rejected_tag_only(node_id: String, error: String, tag: &str) -> Self {
+        Self {
+            node_id,
+            accepted: false,
+            error: Some(error),
+            hylla_error: Some(tag.to_string()),
+            reason: None,
+        }
+    }
+}
+
+/// Translates one submit-handler error without letting a gate, child, or CAS
+/// diagnostic cross the MCP boundary. `node_id` is the caller-supplied target
+/// id, not an id recovered from a handler/storage error.
+fn submit_handler_rejection(
+    node_id: String,
+    error: hylla_enrich::HandlerError<hylla_storage::StorageError>,
+) -> SubmitOutcomeDto {
+    match error {
+        hylla_enrich::HandlerError::TargetIneligible { reason, .. } => {
+            SubmitOutcomeDto::rejected_tagged(
+                node_id,
+                TARGET_INELIGIBLE_REFUSAL.to_string(),
+                "target-ineligible",
+                ineligible_reason_str(reason),
+            )
+        }
+        hylla_enrich::HandlerError::Store(hylla_storage::StorageError::CasDrift { .. }) => {
+            SubmitOutcomeDto::rejected_tag_only(
+                node_id,
+                SUBMISSION_RETRYABLE_REFUSAL.to_string(),
+                "retryable",
+            )
+        }
+        // A containment Gate can name an unsummarized child; every other
+        // handler/store error is likewise untrusted nested diagnostic data.
+        _ => SubmitOutcomeDto::rejected(node_id, CONTEXT_UNAVAILABLE_REFUSAL.to_string()),
+    }
 }
 
 /// `hylla_submit_summary` output.
@@ -358,16 +521,47 @@ impl HyllaServer {
         let adapter = StorageAdapter(self.storage());
         let policy = hylla_enrich::DefaultEligibilityPolicy;
 
-        let ctx = hylla_enrich::enrichment_context(&adapter, &policy, &scope, &node_id, bounded.at)
-            .await?;
-
-        if !super::search::visible(self.scope(), ctx.node.core.kind.as_str(), None) {
+        // SPEC §1.1.16 precedes DL-124: the scope-visibility verdict is taken on
+        // the SAME pinned row `enrichment_context` would read, BEFORE that call.
+        // A hidden node must look like "not visible" whatever it is — running
+        // the handler first let a hidden `registry.SlotAnchor` leak its
+        // target-ineligible reason (kind-revealing) through the typed
+        // `invalid_params` path. `read_node_at` is the established pinned point
+        // read the handler itself uses, so the pre-check cannot see a different
+        // row (and its miss stays the same typed `NotFound`).
+        let target =
+            hylla_enrich::handlers::context::read_node_at(&adapter, &scope, &node_id, bounded.at)
+                .await?;
+        if !super::search::visible(self.scope(), target.core.kind.as_str(), None) {
             return Err(EnrichToolError::NodeNotVisible { id: params.node_id });
         }
+
+        // Reuse the EXACT target row whose visibility was just checked. A
+        // second target read could observe a different row; any later
+        // containment/child-resolution failure is a fixed public refusal so
+        // its raw child/store detail cannot disclose hidden graph state.
+        let ctx = match hylla_enrich::handlers::context::enrichment_context_from_pinned_target(
+            &adapter, &policy, &scope, target, bounded.at,
+        )
+        .await
+        {
+            Ok(ctx) => ctx,
+            Err(err @ hylla_enrich::HandlerError::TargetIneligible { .. }) => {
+                return Err(EnrichToolError::Handler(err));
+            }
+            Err(_) => return Err(EnrichToolError::ContextUnavailable),
+        };
 
         let children = ctx
             .children
             .into_iter()
+            // SPEC §1.1.16 applies to EVERY row a tool returns, children
+            // included: the target's own visibility verdict says nothing about
+            // its children's kinds, so an unfiltered projection published a
+            // hidden child's id/name/kind/status/summary to a binding that may
+            // not see that kind at all. Filter BEFORE projecting — the DTO is
+            // never built for an invisible child, so no field of it can leak.
+            .filter(|c| super::search::visible(self.scope(), c.kind.as_str(), None))
             .map(|c| {
                 let (eligible, ineligible_reason) = match c.eligibility {
                     hylla_enrich::Eligibility::Summarizable => (true, None),
@@ -397,9 +591,18 @@ impl HyllaServer {
             })
             .collect();
 
+        let (eligible, ineligible_reason) = match ctx.target_eligibility {
+            hylla_enrich::Eligibility::Summarizable => (true, None),
+            hylla_enrich::Eligibility::Ineligible(reason) => {
+                (false, Some(ineligible_reason_str(reason).to_string()))
+            }
+        };
+
         Ok(EnrichmentContextOutput {
             node_id: ctx.node.core.id.to_string(),
             content: ctx.node.core.content.clone(),
+            eligible,
+            ineligible_reason,
             children,
         })
     }
@@ -429,47 +632,114 @@ impl HyllaServer {
         let adapter = StorageAdapter(self.storage());
         let policy = hylla_enrich::DefaultEligibilityPolicy;
 
-        // SPEC §1.1.16: writes are symmetrically scope-gated. A node whose
-        // `kind` this server's binding denies is rejected here, BEFORE it
-        // ever reaches the containment gate, so "out of scope" and
-        // "containment incomplete" stay two distinct, independently
-        // observable outcomes rather than the write-scope check silently
-        // riding along inside the gate's own rejection.
-        let mut submissions = Vec::with_capacity(params.items.len());
-        let mut out_of_scope: Vec<SubmitOutcomeDto> = Vec::new();
+        // Each request item is a complete pinned read → authorization →
+        // context → CAS write cycle. Do not preflight a whole batch and write
+        // later: a parent following its child in one request must see the
+        // child's completed write, and a repeated target must advance its
+        // review pass once per position. `outcomes[i]` always belongs to
+        // `items[i]`, including every refusal.
+        let mut outcomes = Vec::with_capacity(params.items.len());
         for item in params.items {
-            let node_id = super::search::parse_node_id(item.node_id.clone());
-            let node = self.storage().get_node(&scope, &node_id).await?;
+            let supplied_node_id = item.node_id.clone();
+            let node_id = super::search::parse_node_id(supplied_node_id.clone());
+
+            // `get_node` is a HEAD read and would bypass the resolved authority
+            // ceiling. Pin the target before inspecting visibility, kind, or
+            // eligibility so every later decision describes this exact row.
+            let target = match hylla_enrich::handlers::context::read_node_at(
+                &adapter, &scope, &node_id, ceiling,
+            )
+            .await
+            {
+                Ok(target) => target,
+                Err(err) => {
+                    let _ = err;
+                    outcomes.push(SubmitOutcomeDto::rejected(
+                        supplied_node_id,
+                        CONTEXT_UNAVAILABLE_REFUSAL.to_string(),
+                    ));
+                    continue;
+                }
+            };
             // DL-92 (§1.1.30 — lagom bounds gate WRITES too): a summary stamps at
-            // the target node's OWN committed band, and `get_node` reads HEAD, so
+            // the target node's OWN committed band, so
             // route the SHARED write-band ceiling gate here too. Keeps the whole
             // `Wm` write-band class closed at one funnel: a band past the pin is a
             // per-item authority refusal (observable alongside the kind gate below),
-            // so a future per-item version arg cannot silently reopen it. Unbound =
-            // unchanged. (Today `resolve_authority`'s `@LATEST` ceiling already
-            // bounds HEAD — thus every committed band — `<=` the pin, so this is the
-            // belt to that suspenders.)
+            // so a future per-item version arg cannot silently reopen it.
             if let Err(err) = crate::authority_gate::enforce_write_band_ceiling(
-                node.version.version_start,
+                target.version.version_start,
                 ceiling,
                 self.scope().authority.as_ref(),
             ) {
-                out_of_scope.push(SubmitOutcomeDto {
-                    node_id: node_id.to_string(),
-                    accepted: false,
-                    error: Some(err.to_string()),
-                });
+                outcomes.push(SubmitOutcomeDto::rejected(
+                    supplied_node_id,
+                    err.to_string(),
+                ));
                 continue;
             }
-            if let Err(err) = self.scope().check_write(node.core.kind.as_str()) {
-                out_of_scope.push(SubmitOutcomeDto {
-                    node_id: node_id.to_string(),
-                    accepted: false,
-                    error: Some(err.to_string()),
-                });
+            if let Err(err) = self.scope().check_write(target.core.kind.as_str()) {
+                outcomes.push(SubmitOutcomeDto::rejected(
+                    supplied_node_id,
+                    err.to_string(),
+                ));
                 continue;
             }
-            submissions.push(hylla_enrich::SummarySubmission {
+            if !super::search::visible(self.scope(), target.core.kind.as_str(), None) {
+                outcomes.push(SubmitOutcomeDto::rejected(
+                    supplied_node_id,
+                    EnrichToolError::NodeNotVisible {
+                        id: node_id.to_string(),
+                    }
+                    .to_string(),
+                ));
+                continue;
+            }
+
+            // Classify the exact visible target before any containment scan.
+            // Unlike the advisory context path, summary submission rejects
+            // EVERY ineligible target reason with the stable wire tag.
+            if let hylla_enrich::Eligibility::Ineligible(reason) = policy.classify(&target.core) {
+                outcomes.push(SubmitOutcomeDto::rejected_tagged(
+                    supplied_node_id,
+                    TARGET_INELIGIBLE_REFUSAL.to_string(),
+                    "target-ineligible",
+                    ineligible_reason_str(reason),
+                ));
+                continue;
+            }
+
+            // Build children from the SAME pinned target after its visibility,
+            // eligibility, and write authority all passed. A dangling/context
+            // failure is fixed and content-free; a hidden child is fail-closed
+            // before the handler's gate can disclose it.
+            let ctx = match hylla_enrich::handlers::context::enrichment_context_from_pinned_target(
+                &adapter, &policy, &scope, target, ceiling,
+            )
+            .await
+            {
+                Ok(ctx) => ctx,
+                Err(_) => {
+                    outcomes.push(SubmitOutcomeDto::rejected(
+                        supplied_node_id,
+                        CONTEXT_UNAVAILABLE_REFUSAL.to_string(),
+                    ));
+                    continue;
+                }
+            };
+            if ctx
+                .children
+                .iter()
+                .any(|child| !super::search::visible(self.scope(), child.kind.as_str(), None))
+            {
+                outcomes.push(SubmitOutcomeDto::rejected(
+                    supplied_node_id,
+                    HIDDEN_CHILD_REFUSAL.to_string(),
+                ));
+                continue;
+            }
+
+            let submission = hylla_enrich::SummarySubmission {
                 node_id,
                 enrichment: hylla_model::Enrichment {
                     algo_provenance: item.algo_provenance.into(),
@@ -480,28 +750,14 @@ impl HyllaServer {
                     status: hylla_model::EnrichmentStatus::Enriched,
                     summary: item.summary,
                 },
-            });
+            };
+            match hylla_enrich::handlers::submit::submit_summary(&adapter, &scope, ctx, submission)
+                .await
+            {
+                Ok(()) => outcomes.push(SubmitOutcomeDto::accepted(supplied_node_id)),
+                Err(error) => outcomes.push(submit_handler_rejection(supplied_node_id, error)),
+            }
         }
-
-        let gate_results =
-            hylla_enrich::submit_summaries(&adapter, &policy, &scope, submissions).await;
-
-        let mut outcomes: Vec<SubmitOutcomeDto> = gate_results
-            .into_iter()
-            .map(|outcome| match outcome {
-                hylla_enrich::SubmitOutcome::Accepted { node_id } => SubmitOutcomeDto {
-                    node_id: node_id.to_string(),
-                    accepted: true,
-                    error: None,
-                },
-                hylla_enrich::SubmitOutcome::Rejected { node_id, error } => SubmitOutcomeDto {
-                    node_id: node_id.to_string(),
-                    accepted: false,
-                    error: Some(error.to_string()),
-                },
-            })
-            .collect();
-        outcomes.extend(out_of_scope);
 
         Ok(SubmitSummaryOutput { outcomes })
     }
@@ -947,6 +1203,518 @@ mod tests {
 
         assert_eq!(ctx.children.len(), 1);
         assert_eq!(ctx.children[0].summary.as_deref(), Some(prose));
+    }
+
+    /// DL-124 at the wire: a `registry.SlotAnchor` target is a CALLER-fault
+    /// `invalid_params` carrying the stable `target-ineligible` tag + reason
+    /// (never `internal_error`), its submit sibling gets the same stable typed
+    /// per-item text, and a contentless `doc.Doc` root stays `eligible`.
+    #[tokio::test]
+    async fn bookkeeping_target_is_invalid_params_while_doc_root_reports_eligible() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let anchor = node(&artifact, "anchor", hylla_model::node::SLOT_ANCHOR_KIND);
+        let doc_root = node(&artifact, "book.pdf", "doc.Doc");
+        let server = server_with(
+            vec![anchor.clone(), doc_root.clone()],
+            Vec::new(),
+            scope.clone(),
+        )
+        .await;
+
+        let err = server
+            .run_enrichment_context(ctx_params(anchor.core.id.to_string(), &artifact, "@LATEST"))
+            .await
+            .expect_err("a bookkeeping target must fail loud");
+        let wire = rmcp::ErrorData::from(err);
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        let data = wire.data.expect("typed data");
+        assert_eq!(data["hylla_error"], "target-ineligible");
+        assert_eq!(data["reason"], "bookkeeping");
+
+        let submitted = server
+            .run_submit_summary(SubmitSummaryParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                items: vec![SummarySubmissionParam {
+                    node_id: anchor.core.id.to_string(),
+                    summary: "noise".into(),
+                    algo_provenance: "summarize@0.1.0".into(),
+                    algo_version: "v1".into(),
+                }],
+            })
+            .await
+            .expect("submit_summary call");
+        assert!(!submitted.outcomes[0].accepted);
+        assert_eq!(
+            submitted.outcomes[0].error.as_deref(),
+            Some(TARGET_INELIGIBLE_REFUSAL)
+        );
+        assert!(
+            !submitted.outcomes[0]
+                .error
+                .as_deref()
+                .expect("fixed rejection")
+                .contains("bookkeeping")
+        );
+        // The batch item carries the SAME machine tag + typed reason the
+        // single-call error path emits — branchable without parsing prose.
+        assert_eq!(
+            submitted.outcomes[0].hylla_error.as_deref(),
+            Some("target-ineligible")
+        );
+        assert_eq!(submitted.outcomes[0].reason.as_deref(), Some("bookkeeping"));
+
+        let ok = server
+            .run_enrichment_context(ctx_params(
+                doc_root.core.id.to_string(),
+                &artifact,
+                "@LATEST",
+            ))
+            .await
+            .expect("a contentless doc root is a legitimate target");
+        assert!(ok.eligible);
+        assert_eq!(ok.ineligible_reason, None);
+    }
+
+    /// Visibility PRECEDES the DL-124 target verdict: a `registry.SlotAnchor`
+    /// whose kind the binding denies is `NodeNotVisible` (SPEC §1.1.16 "looks
+    /// like not found"), never the kind-revealing `target-ineligible` refusal —
+    /// a hidden row must leak neither its existence-shape nor its reason.
+    #[tokio::test]
+    async fn hidden_bookkeeping_target_is_not_visible_not_target_ineligible() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let anchor = node(&artifact, "anchor", hylla_model::node::SLOT_ANCHOR_KIND);
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![anchor.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+
+        let mut binding = ScopeBinding::unrestricted();
+        binding.kinds_deny =
+            std::collections::HashSet::from([String::from(hylla_model::node::SLOT_ANCHOR_KIND)]);
+        let server = HyllaServer::new(binding, Arc::new(storage));
+
+        let err = server
+            .run_enrichment_context(ctx_params(anchor.core.id.to_string(), &artifact, "@LATEST"))
+            .await
+            .expect_err("a hidden target must refuse");
+        assert!(
+            matches!(err, EnrichToolError::NodeNotVisible { .. }),
+            "got {err:?}"
+        );
+    }
+
+    /// A containment edge may outlive its child at the pinned snapshot. The
+    /// public context error must not reveal the dangling child's identity or
+    /// any raw handler/store diagnostic, while the known visible target stays
+    /// eligible for the normal post-target sanitization path.
+    #[tokio::test]
+    async fn dangling_child_context_failure_is_fixed_and_content_free() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let parent = node(&artifact, "visible-parent", "code.File");
+        let dangling_id = NodeIdBuilder::new(&artifact)
+            .segment("dangling-secret-child")
+            .build();
+        let server = server_with(
+            vec![parent.clone()],
+            vec![contains_edge(
+                &artifact,
+                "visible-parent",
+                "dangling-secret-child",
+            )],
+            scope,
+        )
+        .await;
+
+        let err = server
+            .run_enrichment_context(ctx_params(parent.core.id.to_string(), &artifact, "@LATEST"))
+            .await
+            .expect_err("a dangling child must not be silently dropped");
+        assert!(matches!(err, EnrichToolError::ContextUnavailable));
+
+        let wire = rmcp::ErrorData::from(err);
+        assert_eq!(wire.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
+        assert_eq!(wire.message, CONTEXT_UNAVAILABLE_ERROR);
+        assert!(wire.data.is_none());
+        for forbidden in [
+            dangling_id.to_string(),
+            "dangling-secret-child".to_string(),
+            "code.SecretChild".to_string(),
+            "private child name".to_string(),
+            "private child content".to_string(),
+            "private child summary".to_string(),
+            "deadbeefdeadbeef".to_string(),
+            "node not found at the pinned snapshot".to_string(),
+        ] {
+            assert!(!wire.message.contains(&forbidden), "{wire:?}");
+        }
+
+        let submitted = server
+            .run_submit_summary(SubmitSummaryParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                items: vec![SummarySubmissionParam {
+                    node_id: parent.core.id.to_string(),
+                    summary: "a grounded summary of this node".into(),
+                    algo_provenance: "summarize@0.1.0".into(),
+                    algo_version: "v1".into(),
+                }],
+            })
+            .await
+            .expect("submit call remains per-item");
+        let outcome = &submitted.outcomes[0];
+        assert!(!outcome.accepted);
+        assert_eq!(outcome.error.as_deref(), Some(CONTEXT_UNAVAILABLE_REFUSAL));
+        let rendered = serde_json::to_string(outcome).expect("serialize outcome");
+        for forbidden in [
+            dangling_id.to_string(),
+            "dangling-secret-child".to_string(),
+            "code.SecretChild".to_string(),
+            "private child name".to_string(),
+            "private child content".to_string(),
+            "private child summary".to_string(),
+            "deadbeefdeadbeef".to_string(),
+        ] {
+            assert!(!rendered.contains(&forbidden), "{rendered}");
+        }
+        let stored = server
+            .storage()
+            .get_node(&Scope::Artifact(artifact), &parent.core.id)
+            .await
+            .expect("parent remains present");
+        assert!(
+            stored.enrichment.is_none(),
+            "dangling child writes no parent"
+        );
+    }
+
+    /// A CAS can fail because any anchored child drifted. The externally
+    /// supplied target id is retained for correlation, but no storage id,
+    /// detail, or fingerprint is allowed through the retryable outcome.
+    #[test]
+    fn cas_drift_submit_mapper_is_fixed_content_free_and_retryable() {
+        let artifact = artifact();
+        let storage_id = NodeIdBuilder::new(&artifact)
+            .segment("secret-cas-anchor")
+            .build();
+        let outcome = submit_handler_rejection(
+            "caller-supplied-target-id".into(),
+            hylla_enrich::HandlerError::Store(hylla_storage::StorageError::CasDrift {
+                id: storage_id.clone(),
+                detail: "changed content fingerprint deadbeefdeadbeef".into(),
+            }),
+        );
+
+        assert_eq!(outcome.node_id, "caller-supplied-target-id");
+        assert!(!outcome.accepted);
+        assert_eq!(outcome.error.as_deref(), Some(SUBMISSION_RETRYABLE_REFUSAL));
+        assert_eq!(outcome.hylla_error.as_deref(), Some("retryable"));
+        assert_eq!(outcome.reason, None);
+        let rendered = serde_json::to_string(&outcome).expect("serialize outcome");
+        for forbidden in [
+            storage_id.to_string(),
+            "secret-cas-anchor".to_string(),
+            "changed content fingerprint".to_string(),
+            "deadbeefdeadbeef".to_string(),
+        ] {
+            assert!(!rendered.contains(&forbidden), "{rendered}");
+        }
+    }
+
+    /// The batch order contract: `outcomes[i]` is `items[i]`'s outcome across a
+    /// denied kind, a missing id BETWEEN valid siblings, and a repeated id —
+    /// and every valid sibling still runs (a preprocessing refusal is only its
+    /// own item's rejection, never an aborted or reordered batch).
+    #[tokio::test]
+    async fn submit_outcomes_match_request_order_across_denied_missing_and_repeated_items() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let allowed = node(&artifact, "allowed", "code.Function");
+        let denied = node(&artifact, "denied", "code.Method");
+        let ghost = NodeIdBuilder::new(&artifact).segment("ghost").build();
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![allowed.clone(), denied.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+
+        let mut binding = ScopeBinding::unrestricted();
+        binding.kinds_deny = std::collections::HashSet::from([String::from("code.Method")]);
+        let server = HyllaServer::new(binding, Arc::new(storage));
+
+        let item = |node_id: String| SummarySubmissionParam {
+            node_id,
+            summary: "a grounded summary of this node".into(),
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+        };
+        let call = |items: Vec<SummarySubmissionParam>| SubmitSummaryParams {
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+            items,
+        };
+
+        // denied → allowed → missing → allowed (repeated id).
+        let out = server
+            .run_submit_summary(call(vec![
+                item(denied.core.id.to_string()),
+                item(allowed.core.id.to_string()),
+                item(ghost.to_string()),
+                item(allowed.core.id.to_string()),
+            ]))
+            .await
+            .expect("submit_summary call");
+        let shape: Vec<(String, bool)> = out
+            .outcomes
+            .iter()
+            .map(|o| (o.node_id.clone(), o.accepted))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                (denied.core.id.to_string(), false),
+                (allowed.core.id.to_string(), true),
+                (ghost.to_string(), false),
+                (allowed.core.id.to_string(), true),
+            ]
+        );
+        assert!(
+            out.outcomes[0]
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("out-of-scope-write")
+        );
+        // No typed tag is invented for a scope/store refusal.
+        assert_eq!(out.outcomes[0].hylla_error, None);
+        assert_eq!(out.outcomes[2].hylla_error, None);
+        assert!(out.outcomes[2].error.is_some());
+        let repeated = server
+            .storage()
+            .get_node(&Scope::Artifact(artifact.clone()), &allowed.core.id)
+            .await
+            .expect("repeated target remains present");
+        assert_eq!(
+            repeated
+                .enrichment
+                .expect("both positions wrote")
+                .review_pass,
+            2,
+            "a repeated id must be submitted once per request position"
+        );
+
+        // The mirrored order: allowed → denied.
+        let out = server
+            .run_submit_summary(call(vec![
+                item(allowed.core.id.to_string()),
+                item(denied.core.id.to_string()),
+            ]))
+            .await
+            .expect("submit_summary call");
+        let shape: Vec<(String, bool)> = out
+            .outcomes
+            .iter()
+            .map(|o| (o.node_id.clone(), o.accepted))
+            .collect();
+        assert_eq!(
+            shape,
+            vec![
+                (allowed.core.id.to_string(), true),
+                (denied.core.id.to_string(), false),
+            ]
+        );
+    }
+
+    /// Submission is deliberately sequential within a request: the parent
+    /// immediately observes its child's CAS write, while a repeated leaf
+    /// receives a second review pass rather than being preflighted from stale
+    /// batch state.
+    #[tokio::test]
+    async fn submit_processes_each_item_end_to_end_in_request_order() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let child = node(&artifact, "child", "code.Function");
+        let parent = node(&artifact, "parent", "code.File");
+        let leaf = node(&artifact, "leaf", "code.Function");
+        let server = server_with(
+            vec![child.clone(), parent.clone(), leaf.clone()],
+            vec![contains_edge(&artifact, "parent", "child")],
+            scope,
+        )
+        .await;
+        let item = |node_id: String| SummarySubmissionParam {
+            node_id,
+            summary: "a grounded summary of this node".into(),
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+        };
+
+        let out = server
+            .run_submit_summary(SubmitSummaryParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                items: vec![
+                    item(child.core.id.to_string()),
+                    item(parent.core.id.to_string()),
+                    item(leaf.core.id.to_string()),
+                    item(leaf.core.id.to_string()),
+                ],
+            })
+            .await
+            .expect("submit_summary call");
+
+        assert_eq!(
+            out.outcomes
+                .iter()
+                .map(|outcome| (outcome.node_id.clone(), outcome.accepted))
+                .collect::<Vec<_>>(),
+            vec![
+                (child.core.id.to_string(), true),
+                (parent.core.id.to_string(), true),
+                (leaf.core.id.to_string(), true),
+                (leaf.core.id.to_string(), true),
+            ]
+        );
+        let parent = server
+            .storage()
+            .get_node(&Scope::Artifact(artifact.clone()), &parent.core.id)
+            .await
+            .expect("parent remains present");
+        assert!(parent.enrichment.is_some(), "parent saw child write");
+        let leaf = server
+            .storage()
+            .get_node(&Scope::Artifact(artifact), &leaf.core.id)
+            .await
+            .expect("leaf remains present");
+        assert_eq!(
+            leaf.enrichment.expect("leaf was written twice").review_pass,
+            2
+        );
+    }
+
+    /// SPEC §1.1.16 on BOTH enrichment child paths, over a real libsql store:
+    /// a visible parent whose containment child's kind the binding denies must
+    /// (a) publish NO field of that child through `hylla_enrichment_context`
+    /// and (b) refuse the parent's submission with a fixed generic message
+    /// carrying no child id/kind/name/summary — while a valid sibling in the
+    /// same batch still lands, in its own request slot.
+    #[tokio::test]
+    async fn hidden_containment_child_leaks_through_neither_context_nor_submit_rejection() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let parent = node(&artifact, "parent", "code.File");
+        let mut hidden = node(&artifact, "hiddenchildsegment", "code.Method");
+        hidden.core.name = "private child name".into();
+        hidden.core.content = Some("private child content".into());
+        hidden.enrichment = Some(hylla_model::Enrichment {
+            algo_provenance: "private-provenance".into(),
+            algo_version: "private-version".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: hylla_model::EnrichmentStatus::Enriched,
+            summary: "private child summary".into(),
+        });
+        let hidden_hash = hidden.core.content_fingerprint().as_str().to_string();
+        let sibling = node(&artifact, "sibling", "code.Function");
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .apply(ChangeSet {
+                scope,
+                evict_file_paths: Vec::new(),
+                nodes: vec![parent.clone(), hidden.clone(), sibling.clone()],
+                edges: vec![contains_edge(&artifact, "parent", "hiddenchildsegment")],
+            })
+            .await
+            .expect("apply");
+
+        let mut binding = ScopeBinding::unrestricted();
+        binding.kinds_deny = std::collections::HashSet::from([String::from("code.Method")]);
+        let server = HyllaServer::new(binding, Arc::new(storage));
+
+        let ctx = server
+            .run_enrichment_context(ctx_params(parent.core.id.to_string(), &artifact, "@LATEST"))
+            .await
+            .expect("the parent itself stays visible");
+        assert!(
+            ctx.children.is_empty(),
+            "a hidden child must not be projected at all"
+        );
+        let rendered = serde_json::to_string(&ctx).expect("serialize context");
+        assert!(!rendered.contains("hiddenchildsegment"), "{rendered}");
+        assert!(!rendered.contains("code.Method"), "{rendered}");
+
+        let item = |node_id: String| SummarySubmissionParam {
+            node_id,
+            summary: "a grounded summary of this node".into(),
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+        };
+        let out = server
+            .run_submit_summary(SubmitSummaryParams {
+                artifact_id: artifact.artifact_id.to_string(),
+                branch: artifact.branch.to_string(),
+                items: vec![
+                    item(parent.core.id.to_string()),
+                    item(sibling.core.id.to_string()),
+                ],
+            })
+            .await
+            .expect("submit_summary call");
+
+        assert_eq!(out.outcomes.len(), 2);
+        assert_eq!(out.outcomes[0].node_id, parent.core.id.to_string());
+        assert!(!out.outcomes[0].accepted);
+        let err = out.outcomes[0]
+            .error
+            .as_deref()
+            .expect("a rejection reason");
+        assert_eq!(err, HIDDEN_CHILD_REFUSAL);
+        assert!(!err.contains("hiddenchildsegment"), "{err}");
+        assert!(!err.contains("code.Method"), "{err}");
+        assert!(!err.contains(&hidden.core.id.to_string()), "{err}");
+        assert!(!err.contains("private child name"), "{err}");
+        assert!(!err.contains("private child content"), "{err}");
+        assert!(!err.contains("private child summary"), "{err}");
+        assert!(!err.contains(&hidden_hash), "{err}");
+        // No machine tag is invented for this generic refusal.
+        assert_eq!(out.outcomes[0].hylla_error, None);
+        assert_eq!(out.outcomes[0].reason, None);
+
+        // Independence + order: the valid sibling still lands, in ITS slot.
+        assert_eq!(out.outcomes[1].node_id, sibling.core.id.to_string());
+        assert!(
+            out.outcomes[1].accepted,
+            "a hidden-child refusal must not affect a valid sibling"
+        );
+
+        // Fail-closed: the refused parent really was not written.
+        let stored = server
+            .storage()
+            .get_node(&Scope::Artifact(artifact.clone()), &parent.core.id)
+            .await
+            .expect("parent still present");
+        assert!(
+            stored.enrichment.is_none(),
+            "an ungroundable summary must not be minted"
+        );
     }
 
     #[tokio::test]
