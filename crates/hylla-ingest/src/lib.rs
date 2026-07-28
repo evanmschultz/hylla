@@ -4,6 +4,7 @@
 
 pub mod builder;
 pub mod cancel;
+pub mod embedding;
 pub mod git;
 pub mod parser;
 pub mod pipeline;
