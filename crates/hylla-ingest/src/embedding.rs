@@ -632,6 +632,31 @@ pub struct EmbeddingApplyPlan {
 }
 
 impl EmbeddingApplyPlan {
+    /// Consume this plan into the exact values required by the later atomic
+    /// application and its value-only run report.
+    ///
+    /// This deliberately moves every carrier instead of cloning provider
+    /// vectors, fallback provenance, or preparation omissions. Callers must
+    /// retain the returned preparation report and fallback events until the
+    /// atomic storage result is available for report construction.
+    #[must_use]
+    pub fn into_parts(
+        self,
+    ) -> (
+        Scope,
+        Vec<EmbeddingWrite>,
+        Vec<FallbackEvent>,
+        EmbeddingPreparationReport,
+    ) {
+        let Self {
+            scope,
+            writes,
+            fallback_events,
+            preparation_report,
+        } = self;
+        (scope, writes, fallback_events, preparation_report)
+    }
+
     /// Exact common scope required by the later atomic application.
     #[must_use]
     pub fn scope(&self) -> &Scope {
@@ -2376,5 +2401,30 @@ mod tests {
         assert!(!debug.contains(source));
         assert!(!debug.contains("13.25"));
         assert!(debug.contains("write_count"));
+    }
+
+    #[test]
+    fn apply_plan_into_parts_moves_exact_application_and_report_values() {
+        let a = node("a", Some("alpha"), None, Snapshot::new(1));
+        let plan = lower_content_outcomes(
+            prepared_direct(&[a], 8),
+            vec![EmbedOutcome::TooLong {
+                tokens: Some(81),
+                cap: 80,
+            }],
+            ContentFallback::Reject,
+            "provider/embed-v1",
+            "run-into-parts",
+        )
+        .unwrap();
+
+        let (plan_scope, writes, fallback_events, preparation_report) = plan.into_parts();
+        assert_eq!(plan_scope, scope());
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].outcome, EmbeddingOutcome::RejectedOverCap);
+        assert_eq!(fallback_events.len(), 1);
+        assert_eq!(fallback_events[0].node, "example@main/a");
+        assert_eq!(preparation_report.nodes_seen(), 1);
+        assert_eq!(preparation_report.prepared_count(), 1);
     }
 }
