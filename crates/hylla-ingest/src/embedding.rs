@@ -6,7 +6,7 @@
 //! the bage raw/region anchors. This keeps a later provider/persistence stage
 //! unable to fabricate text or silently vectorize drifted source bytes.
 
-use std::{collections::BTreeMap, fmt, io, num::NonZeroU32};
+use std::{collections::BTreeMap, fmt, io, num::NonZeroU32, sync::Arc};
 
 use bage::{
     hashing::{XxHasher, raw_hash},
@@ -14,7 +14,7 @@ use bage::{
 };
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_llm::{
-    EmbedOutcome,
+    EmbedOutcome, Embedder, GuardConfig, TokenCounter,
     fallback::{
         FallbackAction, FallbackEvent, FallbackField, FallbackMatrixError, FallbackPolicy,
         resolve_fallback,
@@ -486,6 +486,135 @@ pub fn validate_content_fallback(
         FallbackAction::Resummarize { .. } => {
             unreachable!("the content fallback matrix excludes resummarize")
         }
+    }
+}
+
+/// Immutable, validated dependencies for a content-embedding execution stage.
+///
+/// Construction binds one configured model string to the injected embedder's
+/// exact model identity, validates the content-only fallback matrix, and keeps
+/// the configured vector width available before any provider or storage work.
+/// This carrier deliberately performs no embedding, I/O, configuration lookup,
+/// or persistence; a later execution unit consumes these already-validated
+/// dependencies.
+pub struct ContentEmbeddingRuntime {
+    embedder: Arc<dyn Embedder>,
+    guard: GuardConfig,
+    token_counter: TokenCounter,
+    model: String,
+    dimension: NonZeroU32,
+    fallback: ContentFallback,
+}
+
+/// Content-embedding runtime construction failures.
+///
+/// Model and fallback failures stay typed so callers never infer authority from
+/// a display string or silently replace an invalid content policy.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum EmbeddingRuntimeError {
+    /// The configured content-embedding model identity was absent.
+    #[error("content embedding model id must not be blank")]
+    BlankModel,
+    /// The configured model was not the exact model exposed by the injected
+    /// embedder, so an independently selected threshold/model cannot proceed.
+    #[error(
+        "content embedding model id `{configured_model}` does not match injected embedder model `{embedder_model}`"
+    )]
+    ModelMismatch {
+        /// Configured model string supplied to [`ContentEmbeddingRuntime::new`].
+        configured_model: String,
+        /// Exact model identity returned by [`Embedder::model_id`].
+        embedder_model: String,
+    },
+    /// The shared fallback matrix rejected the configured content policy.
+    #[error("invalid content embedding fallback: {0}")]
+    Fallback(#[from] FallbackMatrixError),
+}
+
+impl ContentEmbeddingRuntime {
+    /// Bind validated, immutable content-embedding dependencies.
+    ///
+    /// The model must be nonblank and byte-identical to `embedder.model_id()`.
+    /// Content `resummarize` is rejected by [`validate_content_fallback`] and
+    /// retained as its original [`FallbackMatrixError`] source. No provider,
+    /// configuration, filesystem, network, or storage operation occurs here.
+    pub fn new(
+        embedder: Arc<dyn Embedder>,
+        guard: GuardConfig,
+        token_counter: TokenCounter,
+        model: impl Into<String>,
+        dimension: NonZeroU32,
+        fallback: FallbackPolicy,
+    ) -> Result<Self, EmbeddingRuntimeError> {
+        let model = model.into();
+        if model.trim().is_empty() {
+            return Err(EmbeddingRuntimeError::BlankModel);
+        }
+        let embedder_model = embedder.model_id().to_owned();
+        if model != embedder_model {
+            return Err(EmbeddingRuntimeError::ModelMismatch {
+                configured_model: model,
+                embedder_model,
+            });
+        }
+        let fallback = validate_content_fallback(fallback)?;
+        Ok(Self {
+            embedder,
+            guard,
+            token_counter,
+            model,
+            dimension,
+            fallback,
+        })
+    }
+
+    /// The exact injected embedder; callers cannot replace it after validation.
+    #[must_use]
+    pub fn embedder(&self) -> &Arc<dyn Embedder> {
+        &self.embedder
+    }
+
+    /// Per-model input guard bound to the injected embedder identity.
+    #[must_use]
+    pub fn guard(&self) -> &GuardConfig {
+        &self.guard
+    }
+
+    /// The real tokenizer counter bound to the same runtime dependencies.
+    #[must_use]
+    pub fn token_counter(&self) -> &TokenCounter {
+        &self.token_counter
+    }
+
+    /// Exact configured model identity, already matched to [`Self::embedder`].
+    #[must_use]
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    /// Configured non-zero vector width for the later storage compatibility check.
+    #[must_use]
+    pub fn dimension(&self) -> NonZeroU32 {
+        self.dimension
+    }
+
+    /// Validated content-only fallback; `resummarize` cannot reach this carrier.
+    #[must_use]
+    pub fn fallback(&self) -> ContentFallback {
+        self.fallback
+    }
+}
+
+impl fmt::Debug for ContentEmbeddingRuntime {
+    /// Redact provider internals, content, vectors, and secrets from diagnostics.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ContentEmbeddingRuntime")
+            .field("model", &self.model)
+            .field("dimension", &self.dimension)
+            .field("guard", &self.guard)
+            .field("tokenizer", &self.token_counter.tokenizer_name())
+            .field("fallback", &self.fallback)
+            .finish()
     }
 }
 
@@ -1071,11 +1200,221 @@ fn bage_hash(value: String) -> HashHex {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, collections::BTreeMap, io};
+    use std::{
+        cell::Cell,
+        collections::BTreeMap,
+        io,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
 
     use super::*;
     use hylla_model::{ArtifactRef, NodeCore, NodeIdBuilder, SnapshotWindow};
     use smol_str::SmolStr;
+
+    struct FakeEmbedder {
+        model: String,
+        _secret: &'static str,
+        _input: &'static str,
+    }
+
+    #[async_trait::async_trait]
+    impl Embedder for FakeEmbedder {
+        async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, hylla_llm::LlmError> {
+            Ok(vec![vec![0.0; 3]; inputs.len()])
+        }
+
+        fn model_id(&self) -> &str {
+            &self.model
+        }
+    }
+
+    fn fake_embedder(model: &str) -> Arc<dyn Embedder> {
+        Arc::new(FakeEmbedder {
+            model: model.to_owned(),
+            _secret: "SENTINEL_RUNTIME_PROVIDER_SECRET",
+            _input: "SENTINEL_RUNTIME_PROVIDER_INPUT",
+        })
+    }
+
+    struct FirstModelOnlyEmbedder {
+        model_id_calls: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl Embedder for FirstModelOnlyEmbedder {
+        async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, hylla_llm::LlmError> {
+            Ok(vec![vec![0.0; 3]; inputs.len()])
+        }
+
+        fn model_id(&self) -> &str {
+            if self.model_id_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                "provider/first-model"
+            } else {
+                "provider/second-model"
+            }
+        }
+    }
+
+    fn runtime_counter() -> TokenCounter {
+        TokenCounter::resolve(hylla_llm::CL100K_BASE).expect("wired test tokenizer")
+    }
+
+    fn runtime_guard() -> GuardConfig {
+        GuardConfig {
+            max_input_tokens: 8192,
+            margin: 32,
+        }
+    }
+
+    #[test]
+    fn content_embedding_runtime_keeps_exact_validated_dependencies() {
+        let guard = runtime_guard();
+        let embedder = fake_embedder("provider/embed-v1");
+        let same_embedder = Arc::clone(&embedder);
+        let runtime = ContentEmbeddingRuntime::new(
+            embedder,
+            guard,
+            runtime_counter(),
+            "provider/embed-v1",
+            NonZeroU32::new(384).unwrap(),
+            FallbackPolicy::Split,
+        )
+        .unwrap();
+
+        assert!(Arc::ptr_eq(runtime.embedder(), &same_embedder));
+        assert_eq!(runtime.guard(), &guard);
+        assert_eq!(
+            runtime.token_counter().tokenizer_name(),
+            hylla_llm::CL100K_BASE
+        );
+        assert_eq!(runtime.model(), "provider/embed-v1");
+        assert_eq!(runtime.dimension(), NonZeroU32::new(384).unwrap());
+        assert_eq!(runtime.fallback(), ContentFallback::Split);
+    }
+
+    #[test]
+    fn content_embedding_runtime_rejects_blank_and_mismatched_models() {
+        for model in ["", " \t\n"] {
+            let error = ContentEmbeddingRuntime::new(
+                fake_embedder("provider/embed-v1"),
+                runtime_guard(),
+                runtime_counter(),
+                model,
+                NonZeroU32::new(8).unwrap(),
+                FallbackPolicy::Reject,
+            )
+            .unwrap_err();
+            assert_eq!(
+                error,
+                EmbeddingRuntimeError::BlankModel,
+                "blank model {model:?} must be rejected"
+            );
+        }
+
+        let error = ContentEmbeddingRuntime::new(
+            fake_embedder("provider/embed-v1"),
+            runtime_guard(),
+            runtime_counter(),
+            "provider/other-v1",
+            NonZeroU32::new(8).unwrap(),
+            FallbackPolicy::Reject,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            EmbeddingRuntimeError::ModelMismatch {
+                configured_model: "provider/other-v1".to_owned(),
+                embedder_model: "provider/embed-v1".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn content_embedding_runtime_snapshots_embedder_model_once_for_mismatch() {
+        let fake = Arc::new(FirstModelOnlyEmbedder {
+            model_id_calls: AtomicUsize::new(0),
+        });
+        let embedder: Arc<dyn Embedder> = fake.clone();
+        let error = ContentEmbeddingRuntime::new(
+            embedder,
+            runtime_guard(),
+            runtime_counter(),
+            "provider/configured-model",
+            NonZeroU32::new(8).unwrap(),
+            FallbackPolicy::Reject,
+        )
+        .unwrap_err();
+
+        assert_eq!(fake.model_id_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            error,
+            EmbeddingRuntimeError::ModelMismatch {
+                configured_model: "provider/configured-model".to_owned(),
+                embedder_model: "provider/first-model".to_owned(),
+            }
+        );
+    }
+
+    #[test]
+    fn content_embedding_runtime_accepts_split_and_reject_only() {
+        for (policy, expected) in [
+            (FallbackPolicy::Split, ContentFallback::Split),
+            (FallbackPolicy::Reject, ContentFallback::Reject),
+        ] {
+            let runtime = ContentEmbeddingRuntime::new(
+                fake_embedder("provider/embed-v1"),
+                runtime_guard(),
+                runtime_counter(),
+                "provider/embed-v1",
+                NonZeroU32::new(8).unwrap(),
+                policy,
+            )
+            .unwrap();
+            assert_eq!(runtime.fallback(), expected);
+        }
+    }
+
+    #[test]
+    fn content_embedding_runtime_preserves_the_exact_fallback_matrix_source() {
+        let error = ContentEmbeddingRuntime::new(
+            fake_embedder("provider/embed-v1"),
+            runtime_guard(),
+            runtime_counter(),
+            "provider/embed-v1",
+            NonZeroU32::new(8).unwrap(),
+            FallbackPolicy::Resummarize,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            EmbeddingRuntimeError::Fallback(FallbackMatrixError::ResummarizeInvalidForContent)
+        );
+    }
+
+    #[test]
+    fn content_embedding_runtime_debug_redacts_provider_internals_and_input() {
+        let runtime = ContentEmbeddingRuntime::new(
+            fake_embedder("provider/embed-v1"),
+            runtime_guard(),
+            runtime_counter(),
+            "provider/embed-v1",
+            NonZeroU32::new(8).unwrap(),
+            FallbackPolicy::Reject,
+        )
+        .unwrap();
+
+        let debug = format!("{runtime:?}");
+        assert!(debug.contains("provider/embed-v1"));
+        assert!(debug.contains("dimension"));
+        assert!(debug.contains(hylla_llm::CL100K_BASE));
+        assert!(debug.contains("Reject"));
+        assert!(!debug.contains("SENTINEL_RUNTIME_PROVIDER_SECRET"));
+        assert!(!debug.contains("SENTINEL_RUNTIME_PROVIDER_INPUT"));
+        assert!(!debug.contains("0.0"));
+    }
 
     fn scope() -> Scope {
         Scope::Artifact(ArtifactRef::new("example", "main").unwrap())
