@@ -3728,3 +3728,30 @@ edited there, review was strictly read-only):**
 
 Operational note: the sealed researcher now initializes but its corpus reports **0 nodes**;
 confirm the researcher's configured corpus before relying on it for G12 evidence.
+
+## DL-138 · Fable owns planning and plan-proof QA; Opus executes (dev, 2026-07-29)
+
+The developer ruled that Fable is used for planning and proof-planning QA. This amends DL-133,
+which had retired Fable as a dispatch tier: Fable is NOT banned and NOT an execution tier.
+
+Split of authority:
+- **Fable** — unit decomposition, file-scope/allowlist derivation, dependency and integration-fence
+  ordering, RISKY-split decisions, and the proof-QA pass over a PLAN before any builder is
+  dispatched. Plan QA verifies the plan itself: do the named files/symbols EXIST at the cited
+  paths, is the scope achievable inside the file cap, are prerequisites and fences correct, is
+  acceptance falsifiable. RISKY plans run HIGH|XHIGH.
+- **Opus** — all EXECUTION and post-build review: builders, BUILD proof QA, falsification,
+  closeout, design forks, cross-unit synthesis, milestone review, research.
+- **Sol** — unchanged; the mandatory independent cross-family lens on RISKY units.
+- Sonnet, Haiku, and Luna remain banned.
+
+Motivating evidence, same session: a lagom dispatch shipped a file allowlist naming
+`crates/lagom-proxy/src/discover.rs` and `crates/lagom-proxy/src/merge.rs`. NEITHER PATH EXISTS —
+both were carried over from a review's citations without verification; the real files are
+`crates/lagom-config/src/discover.rs` and `crates/lagom-core/src/merge.rs`. Builders silently
+substituted the correct files and a refuter had to reconstruct intent. A dedicated plan-proof-QA
+gate that byte-verifies every cited path before ratification is exactly the control that would
+have caught it, so plan QA MUST byte-verify paths, symbols, and lines.
+
+Recorded in `CLAUDE.md` §"Personas and model tiers" as the authoritative runtime policy, per the
+developer's explicit instruction that this live in the runtime file rather than session memory.

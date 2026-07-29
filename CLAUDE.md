@@ -60,9 +60,9 @@ personas[5]{role,rs,fe}:
   builder,ta-rs-builder,ta-fe-builder
   closeout,ta-closeout,ta-closeout
 build_tiers[3]{tier,use}:
-  opus,"DL-133 (2026-07-29): the ONLY Claude tier. Builders, planning/decomposition, proof QA, closeout, falsification, design forks, cross-unit synthesis, milestone review. Effort carries the risk gradient: RISKY = HIGH|XHIGH, routine = LOW|MEDIUM"
-  fable,"RETIRED as a dispatch tier by DL-133; do not route Claude work to it"
-  BANNED,"NEVER sonnet, haiku, luna, or fable—no exceptions"
+  fable,"DL-138 (2026-07-29, dev): PLANNING and PLAN-PROOF QA only. Owns unit decomposition, file-scope/allowlist derivation, dependency+fence ordering, RISKY-split decisions, and the proof-QA pass over a PLAN before any builder dispatch. Plan QA verifies the plan itself: do the named files/symbols EXIST at the cited paths, is the scope achievable inside the cap, are prerequisites and integration fences right, is acceptance falsifiable. RISKY plans = HIGH|XHIGH"
+  opus,"DEFAULT for EXECUTION and post-build review: builders, BUILD proof QA, falsification, closeout, design forks, cross-unit synthesis, milestone review, research. Effort carries the risk gradient: RISKY = HIGH|XHIGH, routine = LOW|MEDIUM"
+  BANNED,"NEVER sonnet, haiku, or luna—no exceptions"
 codex_lens[2]{model,use}:
   sol,"headless codex falsification lens: HIGH on every RISKY unit, LOW on routine units; mandatory independent lens against same-family blind spots"
   terra,"review/consult lens at HIGH by default; use opus when the unit is small"
@@ -77,11 +77,21 @@ Planner recommends tier; orchestrator ratifies it at dispatch; no self-escalatio
 orthogonal. Research dispatches always pass an explicit model and include tool-call-per-claim,
 quote-actual, verify-existence, block-not-invent, and self-audit clauses.
 
-Before every RISKY dispatch, confirm the independent lens is live: headless Codex/Sol
-authenticates from a fresh `~/.codex/auth.json`. Sol is the ONLY cross-family lens, so never
-resume a RISKY chain without it — same-family Opus-vs-Opus review has a proven blind spot.
-A RISKY unit requires Opus HIGH|XHIGH falsification + Sol HIGH + an executed probe; routine
-work uses Opus LOW|MEDIUM + Sol LOW.
+**Fable plans, Opus executes (DL-138).** Every non-trivial unit gets a Fable PLAN plus a Fable
+PLAN-PROOF-QA pass before the first Opus builder is dispatched. The plan-QA pass exists to catch
+what a builder cannot: a file allowlist naming a path that DOES NOT EXIST (this shipped a failed
+dispatch on 2026-07-29 — `crates/lagom-proxy/src/discover.rs` and `.../merge.rs` were both
+fabricated paths carried over from a review's citations; the real crates were `lagom-config` and
+`lagom-core`). Plan QA MUST byte-verify every cited path, symbol, and line before the plan is
+ratified. Build proof QA and falsification stay on Opus; Sol remains the cross-family lens.
+
+Before every RISKY dispatch, confirm BOTH lenses are live: Fable has usable credits (it owns the
+plan and plan-QA gate) and headless Codex/Sol authenticates from a fresh `~/.codex/auth.json`.
+Sol is the ONLY cross-family lens, so never resume a RISKY chain without it — same-family
+Opus-vs-Opus review has a proven blind spot.
+A RISKY unit requires: Fable plan + Fable plan-proof-QA → Opus builder → Opus HIGH|XHIGH
+falsification + Sol HIGH + an executed probe. Routine work uses a Fable plan (may be brief) →
+Opus LOW|MEDIUM + Sol LOW.
 
 ## Git and runtime enforcement
 
