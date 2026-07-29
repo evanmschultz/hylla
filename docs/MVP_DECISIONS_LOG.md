@@ -3658,3 +3658,73 @@ serverInfo rmcp 2.1.0, exit 0) and its inner leg initializes the wrapped hylla s
 That is recorded as a lagom-side finding under the standing "we own lagom — fix it, never work
 around it" rule. It does not block QA: HYLLA §7 makes Graphify the agents' code-understanding
 tool and Hylla never one, so Sol correctly runs with `hylla_researcher` disabled.
+
+## DL-137 · Lagom review: DL-136 corrections + confirmed lagom defects (orch, 2026-07-29)
+
+A three-lens Opus review of `/Users/evanschultz/Developer/hylla/lagom/main` @ `0f5d964`, each lens
+adversarially verified by an independent Opus verifier (6 agents, 313 tool calls, zero errors).
+All three headline conclusions SURVIVED verification; the health lens was judged UNDERSTATED.
+
+**DL-136 CORRECTION 1 — the handshake failure was NOT a lagom defect.** Root cause is
+`main/.codex/config.toml`: `cwd = ".."` resolved to the BARE root, where `packaging/` and
+`target/` do not exist, while `--config packaging/lagom/researcher.toml` and
+`./target/release/hylla` are worktree-relative. lagom exited during config load
+(`lagom-config/src/lib.rs:76-80` → `lagom-cli/src/main.rs:46-51`) before writing one byte of
+stdout, so Codex's client hit EOF awaiting the initialize response and reported the opaque
+`connection closed: initialize response`. Reproduced byte-identically and eliminated by a
+single-variable `cwd` change. The orchestrator's earlier "not PATH, not sandbox, therefore
+lagom" inference was wrong: the `-c ...command=` override replaced only the BINARY path,
+never the relative `--config` argument or `cwd`, so the config hypothesis was never tested.
+FIXED by pinning absolute paths and an absolute `cwd`; the researcher MCP now initializes and
+a live Sol call reached `hylla_graph_stats`.
+
+**DL-136 CORRECTION 2 — `serverInfo rmcp 2.1.0` is HYLLA's, not lagom's.** lagom does not
+depend on rmcp at all (one doc mention; absent from `Cargo.toml` and `Cargo.lock`) and
+forwards `initialize` verbatim (`lagom-proxy/src/bridge.rs:287-292`). The value is rmcp's
+compile-time default from `rmcp-2.1.0/src/model.rs:1057-1066` via
+`handler/server.rs:389-391 fn get_info(&self) -> ServerInfo { ServerInfo::default() }`.
+**This is a HYLLA defect, registered as `MCPID`:** `crates/hylla-mcp` never overrides
+`get_info`/`server_info`, so Hylla's MCP server advertises itself to every client as
+`rmcp 2.1.0` instead of `hylla`. Separately, `protocolVersion 2025-11-25` is
+`ProtocolVersion::LATEST` in BOTH rmcp 2.1.0 and 2.2.0 and is NOT stale.
+
+**CONFIRMED LAGOM DEFECTS (registered as `LGM-1..5`; lagom is a separate repo — nothing was
+edited there, review was strictly read-only):**
+
+- `LGM-1` HIGH, GATE BYPASS, executed twice. `bridge.rs:316-322` keys pending `tools/list`
+  ids on an exact `serde_json::Value` in a `HashSet<Value>`; on any id mismatch the loop falls
+  through to `write_line(&mut *w, &out_line)` at `bridge.rs:325` with `out_line = line.clone()`
+  — the RAW, UNPROJECTED upstream line. The verifier escalated it: the mismatch is
+  **downstream-agent-controlled against a spec-compliant upstream**. An agent sends
+  `{"id":2.0}`; a JS/TS MCP server round-trips `2.0 → 2 → "2"`; `Number(Float(2.0))` and
+  `Number(PosInt(2))` are unequal under serde_json, `pending.remove` misses, and the entire
+  projection — dropped tools AND pinned arguments — leaks downstream. A one-token bypass of
+  the whole gate by the gated agent itself. This is the most severe finding in the review.
+- `LGM-2` orphaned processes + no timeouts anywhere. `rg "tokio::time|timeout|select!"` over
+  `crates/` returns ZERO hits. `tokio::join!` at `bridge.rs:200-204` waits on both directions
+  while the module doc (`bridge.rs:51`) claims either closing ends the session. Re-executed
+  with a stuck upstream: lagom survived downstream EOF at PPID 1, and after `kill -TERM` the
+  upstream child was left orphaned at PPID 1; `kill_on_drop(true)` (`bridge.rs:576`) cannot
+  fire. `read_probe_response` (`bridge.rs:661-688`) loops unbounded.
+- `LGM-3` name-resolution bypass, executed. A dropped tool was forwarded upstream as `SEARCH`
+  and `"search "` (`policy.rs:140-145`, `rewrite.rs:101-105`). Exploitability depends on a
+  lenient upstream resolver (INFER, not proved), but the verifier noted lagom already holds
+  the authoritative probed surface as `upstream_defs` (`bridge.rs:565`) and never consults it
+  in `rewrite` — so failing closed on any unknown name is avoidable BY CONSTRUCTION.
+- `LGM-4` MEDIUM (downgraded by the verifier from HIGH). Zero discovered configs silently
+  yields a passthrough policy — documented behavior (`policy.rs:100-101`,
+  `lagom-proxy/src/lib.rs:69`), not a bug. The real defect is narrower: no diagnostic on zero
+  discovered configs, and `validate` reporting "grounded" for an empty policy is misleading.
+- `LGM-5` overlay sealing, INFER. Synthesized base policies always carry `rename: None`
+  (`merge.rs:51-54`, `policy.rs:88`), so the node/py bindings' `config_paths: vec![]` path
+  (`lagom-node/src/lib.rs:220-225`, `lagom-py/src/lib.rs:221-226`) trips
+  "overlay widens sealed bounds" on any rename.
+- `LGM-6` the genuine lagom-side defect behind this session's symptom: EVERY pre-flight
+  failure (config IO/parse/lower, merge, upstream spawn, probe EOF, drift) exits with a
+  stderr line only and never emits a JSON-RPC error on stdout, so five distinct causes are
+  indistinguishable to the harness. Proposed fix: on any pre-bridge `Err`, read one stdin
+  line and, if it parses as a JSON-RPC request, write a JSON-RPC error response with that id
+  before exiting.
+
+Operational note: the sealed researcher now initializes but its corpus reports **0 nodes**;
+confirm the researcher's configured corpus before relying on it for G12 evidence.

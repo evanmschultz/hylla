@@ -1,16 +1,20 @@
 [mcp_servers.hylla_researcher]
 command = "lagom"
+# Absolute paths only. `cwd = ".."` previously resolved to the BARE root, where
+# `packaging/` and `target/` do not exist, so lagom exited during config load
+# before writing a byte of stdio and Codex reported the opaque
+# "connection closed: initialize response" (DL-136 correction, 2026-07-29).
 args = [
   "serve",
   "--config",
-  "packaging/lagom/researcher.toml",
+  "/Users/evanschultz/Developer/hylla/hylla/main/packaging/lagom/researcher.toml",
   "--",
-  "./target/release/hylla",
+  "/Users/evanschultz/Developer/hylla/hylla/main/target/release/hylla",
   "--config",
-  ".codex/hylla-researcher.toml",
+  "/Users/evanschultz/Developer/hylla/hylla/main/.codex/hylla-researcher.toml",
   "serve",
 ]
-cwd = ".."
+cwd = "/Users/evanschultz/Developer/hylla/hylla/main"
 required = true
 startup_timeout_sec = 30
 tool_timeout_sec = 60
