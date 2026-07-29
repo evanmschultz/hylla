@@ -3567,3 +3567,94 @@ unchanged corpus/settings database SHA-256 values; and Graphify 0.9.11 refresh/d
 at 14,866 nodes, 40,222 edges, 613 communities, zero missing/dangling/duplicate/collapsed
 edges, and three self-loops. The documentation closeout that records this already-complete
 product publication makes no claim about its own future push or CI.
+
+## DL-133 · Opus is the only Claude dispatch tier (dev, 2026-07-29)
+
+The developer ruled: "we want opus for all claude stuff, still use sol for some qa." Opus is
+therefore the sole Claude tier for builders, planning/decomposition, proof QA, falsification,
+closeout, and research. Fable is retired as a dispatch tier. Risk is carried by EFFORT, not by
+model: RISKY units use Opus HIGH|XHIGH, routine units Opus LOW|MEDIUM. Sonnet, Haiku, and Luna
+remain banned. Sol remains the mandatory independent cross-family lens on RISKY units, because
+same-family Opus-vs-Opus review has a proven blind spot.
+
+This reverses the uncommitted 2026-07-27 `AGENTS.md` amendment that made Codex `gpt-5.6-terra`
+the implementation builder and removed headless Claude from the critical path. That amendment
+was reverted surgically; the separate same-session wave-batching ruling was retained because
+the developer did not countermand it.
+
+## DL-134 · Agent tool-call audit was silently dead; delivery is now sweep-first (orch, 2026-07-29)
+
+Two stacked SILENT failures meant the Claude-runtime audit produced no evidence and no error:
+
+1. A bare-root session loads no hooks at all. `/Users/evanschultz/Developer/hylla/hylla/.claude/`
+   held `agents`, `settings.local.json`, and `skills` but NO `settings.json`; every hook is
+   registered in `main/.claude/settings.json`, which is not loaded when the project dir is the
+   bare root. Both `agent_audit.py` and the `subagent_gate.py` read-only-git enforcement were
+   inert for every bare-root session.
+2. `SubagentStop` does not fire for Workflow-spawned children, and `resolve_transcript()` knew
+   only `subagents/agent-<id>.jsonl` while Workflow children land in
+   `subagents/workflows/<runId>/agent-<id>.jsonl`.
+
+Both fail with no `.toon` AND no error line, so "no audit file" was indistinguishable from
+"clean run". A live canary proved it: a real agent ran and the counters never moved.
+
+Ruling: audit delivery is SWEEP-FIRST. Hook delivery is a convenience; the sweep is the
+invariant. After EVERY Workflow the orchestrator runs
+`python3 -B main/.claude/hooks/agent_audit.py --sweep <transcriptDir>`, which reads durable
+transcripts directly and exits 1 when a target yields no transcript, so a silent miss cannot
+read as success. Audits and the error log now anchor to `main/.claude/` regardless of session
+cwd. A false-negative `graphify_first` verdict — CLI `graphify` invocations were not
+recognized, only `mcp__graphify__*` — was fixed in the same commit `010717b5`; a
+false-negative mandate flag is worse than none because it trains the orchestrator to ignore
+the verdict.
+
+## DL-135 · ICKPT retro-registered; only ICKPT-CHK is reviewed (orch, 2026-07-29)
+
+The 2026-07-28 session froze mid-unit having built an unplanned durable two-transaction ingest
+checkpoint + atomic publication protocol, leaving twelve ungated commits past `5c0bef94` plus a
+large uncommitted working tree. That work is retro-registered as `ICKPT`. It exceeds the RISKY
+<=4-production-file cap by an order of magnitude and is NOT committable as one unit; it must be
+reviewed in bounded slices.
+
+`ICKPT-CHK` is the only reviewed slice. The freeze point was a red test caused by a
+three-valued-logic trap: SQLite ACCEPTS a CHECK evaluating to NULL and rejects only explicit
+FALSE, so `NULL IN (...)`, `NULL = x`, and `NULL >= 0` made the `publication_mapping_*` OR-chain
+NULL and silently ACCEPTED violating rows. The fix places an explicit `IS NOT NULL` guard before
+every nullable comparand, relying on `FALSE AND NULL = FALSE`. It also closed three further
+silently-accepted shapes. Acceptance is provably unweakened: any row previously satisfying
+`x = candidate_snapshot` necessarily had `x IS NOT NULL`. Verified 374/374 three independent
+ways (builder, Sol HIGH, orchestrator clean-target) including the storage contract suite.
+
+Sol returned REFUTED on a migration gap and was correct on every fact: `ALTER TABLE ADD COLUMN`
+(schema.rs:451-458) can never install a table-level CHECK, SQLite cannot add one to an existing
+table, and `ingest_checkpoint.rs:121` hydrates before replacement so one malformed row is
+persistent artifact-level ingest denial. The orchestrator supplied the fact bytes alone cannot
+carry: `ingest_checkpoints` is absent from HEAD and from EVERY commit, so no released or
+committed database carries the permissive CHECK and G12 starts from empty current-schema
+databases. The gap is real but currently victimless. The fix is accepted as a strict
+improvement; closing the gap is registered as `ICKPT-M`, mandatory before this table ships in
+any form that must tolerate pre-fix databases, and requires a table-rebuild migration as its
+own RISKY unit. `SVCHK` records the adjacent `snapshot_versions` pairing question, which is an
+ABSENT constraint rather than the 3VL class and needs a policy ruling because a naive CHECK
+would collide with the deliberate F8 fail-loud handling of legacy rows.
+
+## DL-136 · AGENTS.md prohibitions are Codex-runtime-scoped only (dev, 2026-07-29)
+
+The orchestrator treated `AGENTS.md`'s "Never invoke headless `codex exec`" as a standing
+repo-wide ruling and blocked on authorization to run the Sol lens. The developer corrected:
+that clause lives in `AGENTS.md` precisely because it binds the Codex runtime only, where Sol
+is available as a built-in subagent. Under Claude Code orchestration, follow `CLAUDE.md` and
+`HYLLA.md`; `CLAUDE.md`'s `codex_lens` table already sanctions headless Sol, and `CLAUDE.md`
+already says not to import Codex-only dispatch rules. Before treating any rule as binding,
+check which runtime file it lives in and whether that runtime is active.
+
+Bringing Sol up surfaced two real infrastructure defects. The pinned
+`UV_CACHE_DIR=.uv-cache` never contained `mcp==1.28.1` while the graphify MCP entry passes
+`--offline`, so that server could not start for Codex at all; an earlier manual test looked
+healthy only because it silently used the default uv cache. The cache was warmed. Separately,
+lagom fails Codex's initialize in EVERY sandbox mode including `danger-full-access` and with an
+absolute binary path, yet answers a manual `initialize` correctly (protocolVersion 2025-11-25,
+serverInfo rmcp 2.1.0, exit 0) and its inner leg initializes the wrapped hylla server cleanly.
+That is recorded as a lagom-side finding under the standing "we own lagom — fix it, never work
+around it" rule. It does not block QA: HYLLA §7 makes Graphify the agents' code-understanding
+tool and Hylla never one, so Sol correctly runs with `hylla_researcher` disabled.

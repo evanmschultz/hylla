@@ -111,8 +111,47 @@ GATED, PUSHED, AND EXACT-SHA CI-GREEN)**:
   Explorer/Theme/branding/FEQ1 checkpoint, not the remaining frontend graph-renderer lane
   or the MVP.
 
+**SESSION FREEZE + RECOVERY 2026-07-29 (DL-133..136; READ FIRST).** The 2026-07-28 session
+froze mid-unit. State on recovery: `bbb21d26` is HEAD with **twelve commits past the last
+pushed/CI-green checkpoint `5c0bef94`** (E4C-1B0F `b3018ba1`, E4C-1B1E `4b42a187..ae4d9d58`,
+E4C-1B1R `8acb6350..bbb21d26`) — none gated, pushed, CI-verified, or documented. On top of
+that sits a large **uncommitted, unreviewed** working tree registered as `ICKPT` in
+MVP_EXECUTION_PLAN §0-A. Do NOT commit `ICKPT` wholesale; only `ICKPT-CHK` is reviewed.
+
+- **`ICKPT-CHK` is fixed and green.** The freeze point was a red test:
+  `schema::tests::ingest_checkpoint_schema_rejects_invalid_digest_state_and_payload_cardinality`.
+  Root cause was a three-valued-logic trap — SQLite ACCEPTS a CHECK that evaluates to NULL, so
+  the `publication_mapping_*` OR-chain silently accepted violating rows. Fixed with explicit
+  `IS NOT NULL` guards; 374/374 confirmed by builder, Sol HIGH, and orchestrator independently.
+  Follow-ups `ICKPT-M` (migration backstop, currently victimless — the table is in NO commit)
+  and `SVCHK` (snapshot_versions pairing, needs a POLICY ruling) are registered.
+- **Agent audit was silently dead and is now repaired (`010717b5`, DL-134).** `SubagentStop`
+  does not fire for Workflow children, and a bare-root session loads NO hooks at all (no
+  `.claude/settings.json` there) — so neither `agent_audit.py` nor `subagent_gate.py` ran, with
+  no `.toon` AND no error line. "No audit file" was indistinguishable from "clean run". Audit
+  delivery is now **sweep-first**: run
+  `python3 -B main/.claude/hooks/agent_audit.py --sweep <transcriptDir>` after EVERY Workflow;
+  it exits 1 when a target yields no transcript. A false-negative `graphify_first` verdict
+  (CLI graphify was not recognized) was fixed in the same commit.
+- **Model policy (DL-133): Opus is the ONLY Claude tier** — builders, planning, proof QA,
+  falsification, closeout, research. Fable retired as a dispatch tier; risk rides on EFFORT.
+  Sol stays the sole cross-family lens. The 2026-07-27 uncommitted `AGENTS.md` flip to
+  sol/terra builders was reverted; the separate wave-batching ruling was kept.
+- **Sol lens is live from Claude orchestration.** `AGENTS.md`'s "never headless `codex exec`"
+  is **Codex-runtime-scoped only** and does NOT bind Claude Code (dev ruling 2026-07-29).
+  Shape: `codex exec --model gpt-5.6-sol -c model_reasoning_effort=high
+  -c mcp_servers.hylla_researcher.enabled=false --sandbox read-only --skip-git-repo-check
+  --json`. Two infra blockers were fixed/found getting there: the pinned `UV_CACHE_DIR`
+  lacked `mcp==1.28.1` under `--offline` so graphify MCP could not start for Codex (cache
+  warmed); and **lagom fails Codex's initialize in every sandbox mode** despite answering a
+  manual initialize correctly — recorded as a lagom-side finding (we own lagom). Researcher
+  MCP is not needed for QA anyway: HYLLA §7 makes Graphify the agents' tool, never Hylla.
+- Untracked `main/uv.toml` (`offline = true`) was left by the frozen session, undocumented and
+  the direct cause of the graphify-MCP breakage. **Left in place pending a keep/drop ruling —
+  not deleted without approval.**
+
 The audited pending product chain is now
-`E4C-1B0F→E4C-1B1E→E4C-1B1R` ∥
+`ICKPT review slices→ICKPT-M` ∥
 `E7b-2B1→E7b-2B2→E7c` ∥
 `FE3d` ∥ `WFAUTH-2→WFAUTH-3→G12b` ∥
 `NCA-2→NCA-3→NCA-4` ∥ `GPAR-PRE` ∥
@@ -946,10 +985,13 @@ parity, root/main MCP health, live-upstream lagom validation, the exact-ten-tool
 seal, zero activation after normal and adversarial-text searches, unchanged corpus/settings
 database hashes, and Graphify refresh/diagnostics.
 
-This documentation closeout creates a later SHA than `5c0bef94`. It may cite that already
-green product evidence but cannot inherit it. Repeat the complete cached sequence below on
-this exact quiet documentation tree before push, then pin GitHub Actions to the pushed full
-documentation SHA.
+Developer ruling 2026-07-27 supersedes documentation-only checkpoint repetition: bounded
+units now accumulate into a coherent, materially useful code wave. Each RISKY unit retains
+its focused tests, executed probe, complete delegate-call audit, independent lenses, bounded
+commit, and post-code-commit Graphify refresh. Run the complete sequence below once on the
+final combined code+documentation tree, then push and pin GitHub Actions to that exact wave
+SHA. A documentation-only change waits for the next code wave and does not trigger full
+Rust/hosted CI by itself.
 
 Run only after all builders/reviewers are idle and no other Cargo process is active:
 
