@@ -184,10 +184,48 @@ def extract_calls(jsonl_path: Path):
 
 # --- Agent transcript discovery ----------------------------------------------
 
+def hook_home() -> Path:
+    """`main/.claude` — deterministic regardless of the session's cwd.
+
+    Bare-root and worktree sessions resolve `cwd` differently; anchoring
+    audits and the error log to this script's own location keeps ONE
+    audit trail instead of silently sharding it per project dir.
+    """
+    return Path(__file__).resolve().parent.parent
+
+
 def subagents_dir(cwd: str, session_id: str) -> Path:
     flat = cwd.replace("/", "-")
     return (Path.home() / ".claude" / "projects" / flat / session_id /
             "subagents")
+
+
+def candidate_transcripts(cwd: str, session_id: str, agent_id: str):
+    """Every layout a subagent transcript may occupy, most-specific first.
+
+    Direct Agent-tool children land at `subagents/agent-<id>.jsonl`;
+    Workflow-spawned children land at
+    `subagents/workflows/<runId>/agent-<id>.jsonl` (observed 2026-07-29).
+    Missing the second layout is why every Workflow agent audit failed.
+    """
+    roots = []
+    sd = subagents_dir(cwd, session_id)
+    roots.append(sd)
+    # A bare-root session and its worktree resolve to different project
+    # dirs; probe both so a cwd mismatch cannot silence the audit.
+    for extra in (Path(cwd).parent, Path(cwd) / "main"):
+        alt = subagents_dir(str(extra), session_id)
+        if alt != sd:
+            roots.append(alt)
+    for root in roots:
+        if not root.is_dir():
+            continue
+        direct = root / f"agent-{agent_id}.jsonl"
+        if direct.is_file():
+            yield direct
+        for p in root.rglob(f"agent-{agent_id}.jsonl"):
+            if p.is_file() and p != direct:
+                yield p
 
 
 def resolve_transcript(hook_input: dict):
@@ -219,11 +257,12 @@ def resolve_transcript(hook_input: dict):
                 agent_id = v
                 break
 
-    # 3. Fallback: match tool_use_id against subagent meta files.
+    # 3. Fallback: match tool_use_id against subagent meta files. Recursive
+    #    so Workflow run subdirectories are covered, not just the top level.
     if not agent_id and hook_input.get("tool_use_id") and session_id:
         sd = subagents_dir(cwd, session_id)
         if sd.is_dir():
-            for mf in sd.glob("agent-*.meta.json"):
+            for mf in sd.rglob("agent-*.meta.json"):
                 try:
                     meta = json.loads(mf.read_text(encoding="utf-8"))
                 except Exception:
@@ -234,8 +273,9 @@ def resolve_transcript(hook_input: dict):
 
     if not agent_id:
         return None, None
-    cand = subagents_dir(cwd, session_id) / f"agent-{agent_id}.jsonl"
-    return (agent_id, cand) if cand.is_file() else (agent_id, None)
+    for cand in candidate_transcripts(cwd, session_id, agent_id):
+        return agent_id, cand
+    return agent_id, None
 
 
 def load_meta(jsonl_path: Path):
@@ -260,15 +300,44 @@ def toon_val(v: str) -> str:
     return v
 
 
+def is_graphify_call(c) -> bool:
+    """Graphify reached via MCP tool OR the `graphify` CLI through Bash.
+
+    Counting only `mcp__graphify__*` produced FAIL_NO_GRAPHIFY for agents
+    that correctly grounded via `graphify query|explain|path` (observed
+    2026-07-29). A false-negative mandate flag is worse than none: it
+    trains the orchestrator to ignore the verdict.
+    """
+    if categorize(c["name"]) == "graphify":
+        return True
+    if c["name"] != "Bash":
+        return False
+    cmd = str(c.get("input", {}).get("command", ""))
+    return re.search(r"(^|[|;&]\s*)graphify\s+\w", cmd) is not None
+
+
+def is_graphify_probe(c) -> bool:
+    """Non-substantive availability probe (`which graphify`, `ls graphify-out`).
+
+    Tolerated before grounding; it inspects no repository architecture.
+    """
+    if c["name"] != "Bash":
+        return False
+    cmd = str(c.get("input", {}).get("command", ""))
+    return bool(re.search(r"which\s+graphify|ls\s+graphify-out", cmd))
+
+
 def graphify_verdict(calls, agent_type: str) -> str:
     # Graphify-first is a ta-* persona mandate (CLAUDE.md). Research/utility
     # agents (general-purpose, Explore, claude-code-guide, ...) are exempt.
     if not agent_type.startswith("ta-"):
         return "N/A_NON_PERSONA"
     first_graphify = next((i for i, c in enumerate(calls)
-                           if categorize(c["name"]) == "graphify"), None)
+                           if is_graphify_call(c)), None)
     first_substantive = next((i for i, c in enumerate(calls)
-                              if c["name"] in SUBSTANTIVE), None)
+                              if c["name"] in SUBSTANTIVE
+                              and not is_graphify_call(c)
+                              and not is_graphify_probe(c)), None)
     if first_graphify is None:
         return "FAIL_NO_GRAPHIFY"
     if first_substantive is not None and first_graphify > first_substantive:
@@ -351,9 +420,9 @@ def render_toon(event: str, agent_id: str, meta: dict, calls, errors,
 
 # --- Plumbing ----------------------------------------------------------------
 
-def log_error(cwd: str, msg: str) -> None:
+def log_error(_cwd: str, msg: str) -> None:
     try:
-        lp = Path(cwd) / ".claude" / "hooks" / "agent_audit_errors.log"
+        lp = hook_home() / "hooks" / "agent_audit_errors.log"
         lp.parent.mkdir(parents=True, exist_ok=True)
         with lp.open("a", encoding="utf-8") as f:
             f.write(msg.rstrip() + "\n")
@@ -361,9 +430,9 @@ def log_error(cwd: str, msg: str) -> None:
         pass
 
 
-def persist_audit(cwd: str, agent_id: str, toon: str) -> None:
+def persist_audit(_cwd: str, agent_id: str, toon: str) -> None:
     try:
-        d = Path(cwd) / ".claude" / "agent-audits"
+        d = hook_home() / "agent-audits"
         d.mkdir(parents=True, exist_ok=True)
         (d / f"agent-{agent_id}.toon").write_text(toon + "\n",
                                                   encoding="utf-8")
@@ -371,7 +440,44 @@ def persist_audit(cwd: str, agent_id: str, toon: str) -> None:
         pass
 
 
+def audit_file(path: Path, event: str = "sweep") -> str:
+    """Render + persist one transcript's audit. Returns the TOON."""
+    agent_id = re.sub(r"^agent-|\.jsonl$", "", path.name)
+    meta = load_meta(path)
+    allowlist = load_persona_allowlist(str(hook_home().parent),
+                                       meta.get("agentType", "unknown"))
+    calls, errors = extract_calls(path)
+    toon = render_toon(event, agent_id, meta, calls, errors, allowlist)
+    persist_audit(str(hook_home().parent), agent_id, toon)
+    return toon
+
+
+def sweep(target: Path) -> int:
+    """Orchestrator-forced audit of a run dir or a single transcript.
+
+    The SubagentStop hook does not fire for Workflow-spawned children
+    (observed 2026-07-29), so hook delivery alone cannot satisfy the
+    complete-tool-call-audit invariant. This mode is the fail-closed
+    backstop: it reads the durable transcripts directly. Exit 1 when a
+    target yields no transcript, so a silent miss cannot read as success.
+    """
+    if target.is_file():
+        print(audit_file(target))
+        return 0
+    found = sorted(target.rglob("agent-*.jsonl"))
+    if not found:
+        print(f"AUDIT-FAIL no transcripts under {target}", file=sys.stderr)
+        return 1
+    for p in found:
+        print(audit_file(p))
+        print()
+    return 0
+
+
 def main() -> int:
+    if len(sys.argv) > 2 and sys.argv[1] == "--sweep":
+        return sweep(Path(sys.argv[2]).expanduser())
+
     cwd = os.getcwd()
     try:
         raw = sys.stdin.read()

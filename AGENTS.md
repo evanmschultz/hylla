@@ -7,7 +7,8 @@ Performance and artifact-size priority comes only from HYLLA.md §3 (DL-111); nu
 elsewhere are measured goals unless HYLLA explicitly records a newer developer ruling.
 
 - Approved agent surfaces are Codex built-in collaboration subagents plus headless Claude
-  Code `-p` using Opus 5 only. Never invoke headless `codex exec`, Fable, Sonnet, Haiku,
+  Code `-p` using Opus 5 only (developer ruling 2026-07-29: Opus for every Claude surface;
+  Sol remains a QA lens). Never invoke headless `codex exec`, Fable, Sonnet, Haiku,
   OpenRouter, or another external model/agent CLI.
 - Parent session = orchestrator. It plans, routes, audits real bytes/diffs/tests, updates
   governance/docs, and alone mutates Git. It never writes production Rust/TS.
@@ -81,9 +82,16 @@ elsewhere are measured goals unless HYLLA explicitly records a newer developer r
   tokens, per-tool outliers, duplicated authority prose, hidden/pinned-argument clarity,
   unused-tool ratio, retry/error counts, result bytes, and avoidable round trips. Store raw
   measurements outside agent context and keep only a compact ergonomics ledger in docs.
-- Run Graphify first and `graphify update .` after every commit. Refresh the active handoff
-  after every workflow.
-- Run the full `--all-features` quiet-tree six-partition gate before every push. Never overlap
-  it with an active builder/reviewer wave.
-- Stop and hand back after every green pushed checkpoint. WF-4 G12 is the mandatory stop and
-  major handoff; never auto-advance past it.
+- Run Graphify first and `graphify update .` after every code commit. Refresh the active
+  handoff once at the coherent multi-unit publication boundary, not after every bounded
+  internal unit.
+- Amortize the full `--all-features` quiet-tree six-partition gate across a coherent
+  multi-unit code wave and run it once before that wave's push. Each RISKY unit still gets
+  focused tests, an executed probe, complete tool-call audit, independent lenses, and its
+  own bounded commit. Never run full Rust/hosted CI solely because governance/docs changed;
+  include those docs in the next code-wave publication. Never overlap the consolidated
+  gate with an active builder/reviewer wave.
+- Stop and hand back at coherent product-wave checkpoints, not after every small unit or
+  documentation-only amendment. Stop earlier only for a risky unresolved fork, hard
+  blocker, destructive/out-of-scope action, or QA verdict needing developer judgment.
+  WF-4 G12 remains the mandatory stop and major handoff; never auto-advance past it.

@@ -26,6 +26,14 @@ elsewhere are measured goals unless HYLLA explicitly records a newer developer r
 - Every dispatch receives parallel proof ∥ falsification review. A self-reported PASS without
   the required edits/tests/tool calls is not a pass. Read `.claude/agent-audits/*.toon`; zero
   Graphify-first calls is a process violation.
+- **Audit delivery is SWEEP-FIRST (DL-134, 2026-07-29).** `SubagentStop` does NOT fire for
+  Workflow-spawned children, and a bare-root session without `.claude/settings.json` loads no
+  hooks at all — both failures are SILENT (no `.toon`, no error line). Never infer "no audit
+  file" means "no findings". After EVERY Workflow, run
+  `python3 -B main/.claude/hooks/agent_audit.py --sweep <transcriptDir>` on the run directory
+  reported by the Workflow tool; it exits 1 when a target yields no transcript, so a silent
+  miss cannot read as success. Audits and the error log always land in `main/.claude/`
+  regardless of session cwd. Hook delivery is a convenience; the sweep is the invariant.
 - Apply `HYLLA.md` §5's COMPLETE tool-call audit to every Workflow/Agent child and to any
   headless Claude run: reconcile the full chronological call/result stream with persona,
   permission, file, and task allowlists plus claimed bytes/tests. Missing or unobservable
@@ -52,28 +60,28 @@ personas[5]{role,rs,fe}:
   builder,ta-rs-builder,ta-fe-builder
   closeout,ta-closeout,ta-closeout
 build_tiers[3]{tier,use}:
-  opus,"DEFAULT persona floor: builders, proof QA, closeout; ROUTINE falsification paired with Sol LOW"
-  fable,"planning/decomposition; RISKY falsification for storage/GDD/MCP contracts, concurrency, invariants; design forks, cross-unit synthesis, milestone review; ALWAYS paired with Sol HIGH"
-  BANNED,"NEVER sonnet, haiku, or luna—no exceptions"
+  opus,"DL-133 (2026-07-29): the ONLY Claude tier. Builders, planning/decomposition, proof QA, closeout, falsification, design forks, cross-unit synthesis, milestone review. Effort carries the risk gradient: RISKY = HIGH|XHIGH, routine = LOW|MEDIUM"
+  fable,"RETIRED as a dispatch tier by DL-133; do not route Claude work to it"
+  BANNED,"NEVER sonnet, haiku, luna, or fable—no exceptions"
 codex_lens[2]{model,use}:
   sol,"headless codex falsification lens: HIGH on every RISKY unit, LOW on routine units; mandatory independent lens against same-family blind spots"
   terra,"review/consult lens at HIGH by default; use opus when the unit is small"
 hylla_internal_agent_tiers[2]{task,model}:
   summaries,"terra or opus @ LOW reasoning"
   "concepts/dedup/ingest/e2e-testing","terra or opus @ HIGH or XHIGH by corpus/unit size"
-research_tiers[2]{tier,use}:
-  opus,"DEFAULT + FLOOR: version checks, documentation lookup, multi-source research, comparisons with a recommendation"
-  fable,"CONSEQUENCE-triggered: output lands in DEPENDENCIES.md, SPEC, or a developer ruling"
+research_tiers[1]{tier,use}:
+  opus,"DL-133: sole research tier. Version checks, documentation lookup, multi-source research, comparisons with a recommendation. CONSEQUENCE-triggered work (output landing in DEPENDENCIES.md, SPEC, or a developer ruling) raises EFFORT to HIGH|XHIGH, never the model"
 ```
 
 Planner recommends tier; orchestrator ratifies it at dispatch; no self-escalation. Effort is
 orthogonal. Research dispatches always pass an explicit model and include tool-call-per-claim,
 quote-actual, verify-existence, block-not-invent, and self-audit clauses.
 
-Before every RISKY dispatch, confirm both independent lenses are live: Fable has usable
-credits and headless Codex/Sol authenticates from a fresh `~/.codex/auth.json`. Never resume a
-RISKY chain on Opus alone. A RISKY unit requires Fable falsification + Sol HIGH + an executed
-probe; routine work uses Opus + Sol LOW.
+Before every RISKY dispatch, confirm the independent lens is live: headless Codex/Sol
+authenticates from a fresh `~/.codex/auth.json`. Sol is the ONLY cross-family lens, so never
+resume a RISKY chain without it — same-family Opus-vs-Opus review has a proven blind spot.
+A RISKY unit requires Opus HIGH|XHIGH falsification + Sol HIGH + an executed probe; routine
+work uses Opus LOW|MEDIUM + Sol LOW.
 
 ## Git and runtime enforcement
 

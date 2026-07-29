@@ -268,10 +268,16 @@ every report/verdict/closing comment. No filler, no restating, no hedging.
   output against real files/diffs/test output, transitions state, commits. Writes ONLY
   governance/docs, config, task records.
 - **Work tracking = the active runtime's native task/plan tools.**
-- For the §0-NOW pending chain, STOP and hand back after every green pushed checkpoint.
-  Also stop for: design fork docs cannot resolve · hard blocker · destructive/outward action
-  outside the approved checkpoint flow · QA verdict needing human ruling. WF-4 G12 is the
-  mandatory stop + major handoff; never auto-advance past it.
+- For the §0-NOW pending chain, batch bounded units into coherent, materially useful
+  product waves. Each RISKY unit keeps its own ≤4-production-file cap, focused tests,
+  executed probe, complete delegate-call audit, independent lenses, and bounded commit;
+  Graphify refreshes after each code commit. Run one full quiet-tree gate, one documentation
+  refresh, one push, and one exact-SHA hosted CI watch at the end of the coherent code wave.
+  Documentation-only reconciliation rides with the next code wave and never triggers a full
+  Rust/hosted-CI cycle by itself. Stop earlier only for: design fork docs cannot resolve ·
+  hard blocker · destructive/outward action outside the approved flow · QA verdict needing
+  human ruling. WF-4 G12 remains the mandatory stop + major handoff; never auto-advance past
+  it.
 - Adversarial review = parallel pair (proof ∥ falsification) after EVERY dispatch. Self-reported
   "pass" is not authoritative: parent verifies real bytes, diffs, and named test/probe output;
   missing required edits/tests = did not happen → re-dispatch. Zero graphify-first calls =
