@@ -146,9 +146,13 @@ MVP_EXECUTION_PLAN §0-A. Do NOT commit `ICKPT` wholesale; only `ICKPT-CHK` is r
   warmed); and **lagom fails Codex's initialize in every sandbox mode** despite answering a
   manual initialize correctly — recorded as a lagom-side finding (we own lagom). Researcher
   MCP is not needed for QA anyway: HYLLA §7 makes Graphify the agents' tool, never Hylla.
-- Untracked `main/uv.toml` (`offline = true`) was left by the frozen session, undocumented and
-  the direct cause of the graphify-MCP breakage. **Left in place pending a keep/drop ruling —
-  not deleted without approval.**
+- Untracked `main/uv.toml` (sole content `offline = true`) was left by the frozen session,
+  undocumented and referenced nowhere. It did NOT cause the graphify-MCP breakage — that was
+  the explicit `--offline` in the Codex graphify args plus an unwarmed pinned `.uv-cache`, and
+  `uv.toml` is redundant with that flag. It IS a latent diagnostic trap: it silently forces
+  offline for ANY `uv` command run from `main/`, so a manual reproduction from `main/` can
+  behave differently from one run elsewhere. **Left in place pending a keep/drop ruling — not
+  deleted without approval.**
 
 The audited pending product chain is now
 `ICKPT review slices→ICKPT-M` ∥
