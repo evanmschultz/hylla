@@ -26,6 +26,19 @@ elsewhere are measured goals unless HYLLA explicitly records a newer developer r
 - Every dispatch receives parallel proof ∥ falsification review. A self-reported PASS without
   the required edits/tests/tool calls is not a pass. Read `.claude/agent-audits/*.toon`; zero
   Graphify-first calls is a process violation.
+- **REFUTER VERDICTS MUST BE SEVERITY-GATED (DL-139, 2026-07-29).** Never ask for a bare
+  PASS/REFUTED with "default to REFUTED when uncertain" AND a recital of past failures: that
+  combination guarantees REFUTED regardless of severity, and a label that is always REFUTED
+  carries ZERO information. Observed 2026-07-29: a 14-agent lagom wave returned 8/8 REFUTED,
+  yet severity triage found only 6 MAJOR items across all 8 reports, 5 of them documentation or
+  CI prose, and exactly ONE a code-design defect. The orchestrator recovered the signal only by
+  re-analysing the reports afterwards. Require instead: line 1 = `BLOCKING` (a correctness,
+  security, data-safety, or evidence-integrity defect that must not ship) or `NON-BLOCKING`
+  (real but registerable: doc/prose/citation/nit), line 2 = the single most severe finding, then
+  findings each tagged MAJOR|MINOR|NIT. "Default to skeptical" is still right; keep the
+  adversarial instruction and drop the pre-committed label. The orchestrator triages by severity
+  and may accept a unit with NON-BLOCKING findings registered as follow-ups — an endless
+  doc-refinement loop is itself a failure mode, not diligence.
 - **Audit delivery is SWEEP-FIRST (DL-134, 2026-07-29).** `SubagentStop` does NOT fire for
   Workflow-spawned children, and a bare-root session without `.claude/settings.json` loads no
   hooks at all — both failures are SILENT (no `.toon`, no error line). Never infer "no audit

@@ -3755,3 +3755,29 @@ have caught it, so plan QA MUST byte-verify paths, symbols, and lines.
 
 Recorded in `CLAUDE.md` §"Personas and model tiers" as the authoritative runtime policy, per the
 developer's explicit instruction that this live in the runtime file rather than session memory.
+
+## DL-139 · Refuter verdicts must be severity-gated, not pre-committed (orch, 2026-07-29)
+
+The adversarial harness had a calibration defect the orchestrator introduced. Refuter prompts
+combined a bare PASS/REFUTED verdict with "default to REFUTED when uncertain" AND a recital of
+the session's prior failures. That combination guarantees REFUTED irrespective of severity, so
+the label stops carrying information.
+
+Measured on the lagom convergence wave: 14 agents, 587 tool calls, zero tool errors, **8 of 8
+refuters returned REFUTED**. Severity triage across the same eight reports found only SIX MAJOR
+items total — five of them documentation, rustdoc-citation, or CI-comment prose, and exactly ONE
+a code-design defect (`validate_only`'s teardown failure being unobservable to the caller). Every
+unit's named defect was independently confirmed CLOSED. The orchestrator recovered that signal
+only by re-analysing the reports after the fact; the verdicts themselves were unactionable.
+
+Ruling recorded in `CLAUDE.md`: line 1 of a refuter verdict is `BLOCKING` (correctness, security,
+data-safety, or evidence-integrity defect that must not ship) or `NON-BLOCKING` (real but
+registerable), line 2 names the single most severe finding, and each finding is tagged
+MAJOR|MINOR|NIT. The adversarial posture is retained — "default to skeptical" is correct — but the
+pre-committed label is dropped. The orchestrator triages by severity and MAY accept a unit whose
+findings are all NON-BLOCKING, registering them as follow-ups. An unbounded doc-refinement loop
+is a failure mode, not diligence.
+
+Corollary observed the same session: dispatch language shapes builder output. Prompts demanding
+strong "fail-closed" documentation induced three consecutive rounds of false ABSOLUTE claims, so
+the lagom ABSOLUTE-CLAIM RULE binds dispatch phrasing as well as builder prose.
