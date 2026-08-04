@@ -1,8 +1,16 @@
 # HANDOFF — next session (2026-08-04 · CI RED at 81da8226 · GDD edit leg unreachable for code · resume = §0-NOW)
 
-## 0-NOW. RESUME 2026-07-27 (permanently supersedes the archived remainder)
+## 0-NOW. RESUME 2026-08-04 — CI IS RED; GDD EDIT LEG UNREACHABLE FOR CODE
 
-**PARENT PRODUCT CHECKPOINT EVIDENCE**: full SHA
+> **READ ORDER — DO NOT SKIP.** Current state begins at the block titled
+> **"SESSION 2026-07-29/08-03 — THE DECISIVE FINDING: BUILT, TESTED, NEVER WIRED"** (~110 lines
+> below). **Everything between this banner and that block is HISTORICAL PUBLICATION EVIDENCE**
+> from checkpoints through 2026-07-27. Those blocks say "is GREEN" about runs that were green AT
+> THE TIME — they are NOT the current status. **CI is RED at `81da8226`** (run 30881203945) and
+> `main` is 2 commits ahead of `origin/main` unpushed. If you read only one thing, read the
+> DECISIVE FINDING block and the MANDATORY SWEEP that follows it.
+
+**HISTORICAL — PARENT PRODUCT CHECKPOINT EVIDENCE (2026-07-27, superseded)**: full SHA
 `940636236da5d3672bdc1f4a1736b12f91ffeedd` is pushed to `origin/main`; exact GitHub
 Actions run 30240558977 is GREEN (lint 2m39s, nextest 9m55s). Its exact-SHA quiet local
 gate passed env-guard, fmt, fresh-target all-target/all-feature Clippy, fresh-target
