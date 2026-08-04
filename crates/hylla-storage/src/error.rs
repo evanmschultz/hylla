@@ -15,6 +15,24 @@
 use hylla_model::{ArtifactRef, EdgeFamily, NodeId, Scope};
 use thiserror::Error;
 
+use crate::traits::{IngestCheckpointState, IngestDigest};
+
+/// Construction error for an [`IngestDigest`].
+///
+/// The checkpoint schema stores digests as canonical lowercase SHA-256 hex.
+/// Rejecting every other spelling at the type boundary makes equality
+/// byte-stable across adapters and prevents uppercase/short aliases for the
+/// same logical digest.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum IngestDigestError {
+    /// The supplied token was not exactly 64 lowercase hexadecimal characters.
+    #[error("ingest digest must be exactly 64 lowercase hexadecimal characters: {value:?}")]
+    Invalid {
+        /// The rejected token, retained for a caller-facing validation error.
+        value: String,
+    },
+}
+
 /// Errors returned by any [`crate::traits::Storage`] or
 /// [`crate::blob::BlobStore`] implementation.
 ///
@@ -28,6 +46,177 @@ pub enum StorageError {
     /// never a silently-returned zero-value `ArtifactMeta`.
     #[error("artifact not found: {0}")]
     ArtifactNotFound(ArtifactRef),
+
+    /// The adapter does not implement the durable ingest-checkpoint protocol.
+    ///
+    /// Every checkpoint/epoch port method defaults to this fail-loud error. An
+    /// adapter must opt in to the complete inspect/epoch/apply/finalize
+    /// contract; silently treating the checkpoint as absent or fabricating an
+    /// epoch would reintroduce the races the protocol exists to close.
+    #[error("durable ingest checkpoints are not supported by this storage adapter")]
+    IngestCheckpointUnsupported,
+
+    /// Candidate application/finalization observed a different artifact head
+    /// from the exact base recorded by the ingest attempt.
+    #[error("ingest head drift for {artifact}: expected {expected:?}, observed {actual:?}")]
+    IngestHeadDrift {
+        /// Artifact+branch whose head drifted.
+        artifact: ArtifactRef,
+        /// Expected packed committed snapshot, or `None` for an absent row.
+        expected: Option<i64>,
+        /// Observed packed committed snapshot, or `None` for an absent row.
+        actual: Option<i64>,
+    },
+
+    /// Candidate application observed that artifact-scoped state changed after
+    /// the pipeline pinned its planning epoch.
+    #[error(
+        "ingest mutation-epoch drift for {artifact}: expected epoch {expected}, observed {actual}"
+    )]
+    IngestMutationEpochDrift {
+        /// Artifact+branch whose mutation epoch drifted.
+        artifact: ArtifactRef,
+        /// Epoch pinned before filesystem walking and candidate planning.
+        expected: u64,
+        /// Epoch observed inside the serialized candidate transaction.
+        actual: u64,
+    },
+
+    /// Candidate application found committed graph/vector state newer than the
+    /// exact published artifact head it planned from.
+    #[error(
+        "ingest unpublished-state drift for {artifact}: published head {expected_head:?}, \
+         observed maximum committed state {actual_max}"
+    )]
+    IngestUnpublishedStateDrift {
+        /// Artifact+branch carrying unpublished committed state.
+        artifact: ArtifactRef,
+        /// Exact published artifact head expected by the candidate.
+        expected_head: Option<i64>,
+        /// Maximum committed graph/vector/mapping snapshot observed in-transaction.
+        actual_max: i64,
+    },
+
+    /// An ordinary artifact mutation was attempted while an ingest candidate
+    /// owns the artifact's retained `Applied` checkpoint.
+    #[error(
+        "artifact mutation {operation} blocked for {artifact}: ingest candidate \
+         {active_candidate} is applied but not finalized"
+    )]
+    ArtifactMutationBlockedByIngest {
+        /// Artifact+branch protected by the active checkpoint.
+        artifact: ArtifactRef,
+        /// Packed committed candidate owned by the checkpoint.
+        active_candidate: i64,
+        /// Stable mutation-door name for diagnostics.
+        operation: String,
+    },
+
+    /// An artifact-scoped mutation could not advance its durable epoch without
+    /// overflowing the port's `u64` domain.
+    #[error("artifact mutation epoch overflow for {artifact}: current epoch {current}")]
+    ArtifactMutationEpochOverflow {
+        /// Artifact+branch whose counter is exhausted.
+        artifact: ArtifactRef,
+        /// Current maximum epoch which could not be advanced.
+        current: u64,
+    },
+
+    /// A different candidate already owns the artifact's retained checkpoint.
+    #[error(
+        "ingest already in progress for {artifact}: active candidate {active_candidate}, \
+         requested candidate {requested_candidate}"
+    )]
+    IngestInProgress {
+        /// Artifact+branch carrying the active checkpoint.
+        artifact: ArtifactRef,
+        /// Packed committed snapshot held by the active checkpoint.
+        active_candidate: i64,
+        /// Packed committed snapshot requested by the losing caller.
+        requested_candidate: i64,
+    },
+
+    /// The same artifact/candidate was offered with a different logical digest
+    /// or exact publication-mapping intent.
+    ///
+    /// A publication-intent mismatch uses this typed conflict even when the
+    /// caller reused the retained digest, because replay authority is the pair
+    /// `(request_digest, publication_mapping)`, never the digest alone.
+    #[error(
+        "ingest intent conflict for {artifact} at candidate {candidate}: \
+         checkpoint {expected_digest}, caller {actual_digest}"
+    )]
+    IngestDigestConflict {
+        /// Artifact+branch carrying the checkpoint.
+        artifact: ArtifactRef,
+        /// Packed committed candidate snapshot.
+        candidate: i64,
+        /// Logical request digest retained by the checkpoint.
+        expected_digest: IngestDigest,
+        /// Logical request digest supplied by the caller.
+        actual_digest: IngestDigest,
+    },
+
+    /// A checkpoint operation was attempted from the wrong durable state.
+    #[error(
+        "ingest checkpoint state conflict for {artifact} at candidate {candidate}: \
+         expected {expected}, observed {actual}"
+    )]
+    IngestStateConflict {
+        /// Artifact+branch carrying the checkpoint.
+        artifact: ArtifactRef,
+        /// Packed committed candidate snapshot.
+        candidate: i64,
+        /// State required by the attempted transition.
+        expected: IngestCheckpointState,
+        /// State actually retained by storage.
+        actual: IngestCheckpointState,
+    },
+
+    /// The operator escape was asked to abandon a candidate, but the artifact
+    /// retains no checkpoint at all.
+    ///
+    /// A refusal, not a success: reporting `Ok` here would let a mistyped
+    /// artifact/branch look like a completed rescue while the genuinely wedged
+    /// artifact stayed wedged.
+    #[error(
+        "nothing to abandon for {artifact}: no retained ingest checkpoint at requested \
+         candidate {requested_candidate}"
+    )]
+    IngestNothingToAbandon {
+        /// Artifact+branch the caller believed was wedged.
+        artifact: ArtifactRef,
+        /// Packed committed candidate the caller asked to destroy.
+        requested_candidate: i64,
+    },
+
+    /// Working-band rows appeared after the pipeline's early reconcile and
+    /// before the serialized candidate-application transaction.
+    #[error(
+        "ingest working-state drift for {artifact}: {rows} working rows remain at candidate apply"
+    )]
+    IngestWorkingStateDrift {
+        /// Artifact+branch carrying unexpected working rows.
+        artifact: ArtifactRef,
+        /// Exact working-row count observed inside the transaction.
+        rows: u64,
+    },
+
+    /// A retained checkpoint row violates the port's hydration invariants.
+    #[error("corrupt ingest checkpoint for {artifact}: {detail}")]
+    IngestCheckpointCorrupt {
+        /// Artifact+branch whose row could not be hydrated.
+        artifact: ArtifactRef,
+        /// Precise invariant failure; callers branch on the variant.
+        detail: String,
+    },
+
+    /// The ingest layer does not understand the checkpoint receipt encoding.
+    #[error("unsupported ingest checkpoint payload version {version}")]
+    IngestPayloadVersionUnsupported {
+        /// Version stored in or supplied to the checkpoint.
+        version: u32,
+    },
 
     /// `get_node` was asked for an id with no row in the given scope.
     #[error("node not found in scope {scope:?}: {id}")]
@@ -66,6 +255,22 @@ pub enum StorageError {
         detail: String,
     },
 
+    /// An embedding outcome carried a non-finite IEEE-754 component. Vector
+    /// indexes require finite coordinates, so the whole batch is rejected
+    /// before any storage transaction or write.
+    #[error(
+        "embedding for node {node_id} has a non-finite component at index {index} \
+         (bits {bits:#010x})"
+    )]
+    EmbeddingNonFinite {
+        /// Node whose embedding contained the invalid component.
+        node_id: NodeId,
+        /// Zero-based component index of the first non-finite value.
+        index: usize,
+        /// Exact raw IEEE-754 bits, preserving NaN payload/sign and infinity sign.
+        bits: u32,
+    },
+
     /// A plain [`Storage::apply`] batch (the GENERAL write unit) carried TWO+
     /// rows for ONE node/edge identity (DL-63 ruling 1). The adapter's ordered
     /// `ON CONFLICT (… version_start) DO UPDATE` upsert would resolve them as a
@@ -98,6 +303,20 @@ pub enum StorageError {
         /// The artifact key whose mapping already exists.
         artifact: ArtifactRef,
         /// The snapshot value (packed `i64`) that already carries a row.
+        snapshot: i64,
+    },
+
+    /// `record_snapshot_version` or mapping hydration observed a snapshot that
+    /// is not committed: negative values and actual GDD working-band values
+    /// cannot name durable snapshot↔release identity. Legacy nonnegative raw
+    /// band-0 values remain accepted for DL-71 compatibility.
+    #[error(
+        "snapshot-version mapping for {artifact} requires a committed snapshot, got {snapshot}"
+    )]
+    SnapshotVersionNotCommitted {
+        /// The artifact key whose mapping was rejected or could not hydrate.
+        artifact: ArtifactRef,
+        /// The rejected packed/raw snapshot value.
         snapshot: i64,
     },
 

@@ -129,6 +129,7 @@ where
     structural_cas_rejects_working_band_edge_through_the_port(&mk_fresh_store).await;
     structural_cas_rejects_working_band_edge_version_end_through_the_port(&mk_fresh_store).await;
     advance_latest_version_monotonic_through_the_port(&mk_fresh_store).await;
+    advance_latest_version_retry_is_idempotent_through_the_port(&mk_fresh_store).await;
     advance_latest_version_working_band_and_band_parity_through_the_port(&mk_fresh_store).await;
     promote_advances_latest_version_column_through_the_port(&mk_fresh_store).await;
     leapfrog_reject_precedes_latest_version_column_write_through_the_port(&mk_fresh_store).await;
@@ -6703,6 +6704,60 @@ where
         .expect("higher advance");
     assert_eq!(advanced.latest_version, Snapshot::committed(7).expect("c7"));
     assert_eq!(advanced.display_name, "Named");
+}
+
+/// Port invariant (AF7(i) — retry after a lost acknowledgement): repeating the
+/// same candidate is an idempotent success, and retrying a lower candidate after
+/// a higher head already exists returns that higher current metadata. This lets a
+/// caller recover from an indeterminate backend acknowledgement without a
+/// request-receipt protocol or a read-before-write race.
+async fn advance_latest_version_retry_is_idempotent_through_the_port<S, F, Fut>(mk: &F)
+where
+    S: Storage,
+    F: Fn() -> Fut,
+    Fut: Future<Output = S>,
+{
+    let store = mk().await;
+    let store: &dyn Storage = &store;
+    store.ensure_schema().await.expect("ensure_schema");
+    let artifact =
+        ArtifactRef::new("github.com/hylla-io/head-retry", "main").expect("valid artifact");
+    let candidate = Snapshot::committed(4).expect("c4");
+
+    // Deliberately discard the first successful acknowledgement, then issue the
+    // exact same intent as a caller recovering from an ambiguous transport result.
+    let _discarded = store
+        .advance_artifact_latest_version(&artifact, candidate)
+        .await
+        .expect("first advance succeeds");
+    let retried = store
+        .advance_artifact_latest_version(&artifact, candidate)
+        .await
+        .expect("same-candidate retry succeeds");
+    assert_eq!(retried.latest_version, candidate);
+    assert_eq!(retried.display_name, artifact.artifact_id.as_str());
+    assert_eq!(
+        store
+            .get_artifact(&artifact)
+            .await
+            .expect("durable head after retry"),
+        retried,
+        "the successful retry result must equal the durable metadata"
+    );
+
+    let higher = Snapshot::committed(9).expect("c9");
+    store
+        .advance_artifact_latest_version(&artifact, higher)
+        .await
+        .expect("higher advance succeeds");
+    let stale_retry = store
+        .advance_artifact_latest_version(&artifact, candidate)
+        .await
+        .expect("stale retry is a monotonic no-op");
+    assert_eq!(
+        stale_retry.latest_version, higher,
+        "a retry must return a concurrently established higher head"
+    );
 }
 
 /// Port invariant (F-D1 M1 — band-aware advance + working-band reject, BACKEND

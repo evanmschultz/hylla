@@ -14,7 +14,9 @@
 //! `&dyn Storage`, not a generic parameter.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
 use std::num::NonZeroU32;
+use std::str::FromStr;
 
 use async_trait::async_trait;
 use futures::stream::BoxStream;
@@ -25,7 +27,7 @@ use hylla_model::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::error::StorageError;
+use crate::error::{IngestDigestError, StorageError};
 
 /// Metadata about an artifact tracked by storage, separate from the graph
 /// content itself.
@@ -1194,6 +1196,206 @@ pub struct GraphHead {
     pub max_snapshot: i64,
 }
 
+/// Receipt encoding understood by this version of the ingest pipeline.
+///
+/// Storage carries receipt bytes opaquely, but records the version beside
+/// them so a newer/older ingest layer never guesses how to decode an unknown
+/// payload.
+pub const INGEST_RECEIPT_PAYLOAD_VERSION: u32 = 1;
+
+/// Canonical lowercase SHA-256 digest used by the durable ingest checkpoint.
+///
+/// Construction accepts exactly 64 lowercase hexadecimal characters. The
+/// private representation prevents an invalid spelling from crossing the
+/// storage port through a struct literal.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct IngestDigest(Box<str>);
+
+impl IngestDigest {
+    /// Validates and owns one canonical lowercase SHA-256 token.
+    ///
+    /// # Errors
+    /// [`IngestDigestError::Invalid`] unless `value` is exactly 64 ASCII
+    /// characters from `0-9a-f`.
+    pub fn new(value: impl Into<String>) -> Result<Self, IngestDigestError> {
+        let value = value.into();
+        if value.len() != 64
+            || !value
+                .as_bytes()
+                .iter()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
+        {
+            return Err(IngestDigestError::Invalid { value });
+        }
+        Ok(Self(value.into_boxed_str()))
+    }
+
+    /// Returns the canonical lowercase hexadecimal spelling.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for IngestDigest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for IngestDigest {
+    type Err = IngestDigestError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::new(value)
+    }
+}
+
+impl TryFrom<String> for IngestDigest {
+    type Error = IngestDigestError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+/// Durable state of the retained checkpoint for one artifact/branch.
+///
+/// Absence is the implicit pre-application state. There is deliberately no
+/// persisted `reserved` state: structural rows, vectors, reports, and the
+/// `Applied` row land in one transaction, so a crash before that commit leaves
+/// nothing to recover or abandon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IngestCheckpointState {
+    /// Structural and embedding effects plus their exact reports committed;
+    /// the artifact head remains at `base_snapshot`.
+    Applied,
+    /// The exact final receipt and artifact head committed atomically.
+    Finalized,
+}
+
+impl IngestCheckpointState {
+    /// Stable database token used by the libSQL adapter.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Applied => "applied",
+            Self::Finalized => "finalized",
+        }
+    }
+}
+
+impl fmt::Display for IngestCheckpointState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Fully hydrated durable checkpoint for one artifact/branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IngestCheckpoint {
+    /// Artifact+branch owning the single retained row.
+    pub artifact: ArtifactRef,
+    /// Exact artifact head observed before candidate preparation; `None`
+    /// denotes an absent artifact row.
+    pub base_snapshot: Option<Snapshot>,
+    /// Committed snapshot this ingest applies and later publishes.
+    pub candidate_snapshot: Snapshot,
+    /// Exact optional snapshot↔version publication intent retained with the
+    /// candidate; storage carries it through replay before a later finalize
+    /// partition publishes the mapping atomically with the artifact head.
+    pub publication_mapping: Option<SnapshotVersion>,
+    /// Logical pre-provider identity used for idempotent replay/conflict.
+    pub request_digest: IngestDigest,
+    /// Audit digest of the exact winning structural/vector database bytes.
+    pub write_digest: IngestDigest,
+    /// Current durable transition state.
+    pub state: IngestCheckpointState,
+    /// Encoding version for both opaque receipt payloads.
+    pub payload_version: u32,
+    /// Ingest-owned stable first-attempt report seed; storage never decodes it.
+    pub receipt_seed: Vec<u8>,
+    /// Exact report observed by the structural transaction body.
+    pub apply_report: ApplyReport,
+    /// Exact report observed by the embedding transaction body.
+    pub embedding_report: EmbeddingApplyReport,
+    /// Final ingest-owned receipt, present exactly in `Finalized`.
+    pub result_receipt: Option<Vec<u8>>,
+}
+
+/// Complete candidate payload for the atomic structural+embedding transaction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IngestCandidateApply {
+    /// Artifact+branch whose candidate is being applied.
+    pub artifact: ArtifactRef,
+    /// Exact artifact head expected inside the transaction.
+    pub expected_base: Option<Snapshot>,
+    /// Exact artifact mutation epoch pinned after reconciliation and before
+    /// filesystem walking, planning, or provider execution.
+    ///
+    /// Storage checks this only for a first physical application. A matching
+    /// retained checkpoint replays its first winner regardless of the retry's
+    /// current epoch.
+    pub expected_mutation_epoch: u64,
+    /// Committed snapshot carried by every candidate write.
+    pub candidate: Snapshot,
+    /// Optional snapshot↔version row intended for atomic head publication.
+    ///
+    /// Candidate application retains this exact intent but does not publish
+    /// it; finalization owns that later transaction leg.
+    pub publication_mapping: Option<SnapshotVersion>,
+    /// Stable logical request identity, computed before provider execution.
+    pub request_digest: IngestDigest,
+    /// Audit identity of the exact structural/vector bytes offered.
+    pub write_digest: IngestDigest,
+    /// Complete structural graph mutation.
+    pub changes: ChangeSet,
+    /// Complete terminal embedding fanout; empty is explicitly vectorless.
+    pub embeddings: Vec<EmbeddingWrite>,
+    /// Opaque receipt encoding version.
+    pub payload_version: u32,
+    /// Ingest-owned stable first-attempt report seed.
+    pub receipt_seed: Vec<u8>,
+}
+
+/// Result of candidate application or idempotent checkpoint replay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IngestCandidateOutcome {
+    /// Stored winner checkpoint and exact stored reports.
+    pub checkpoint: IngestCheckpoint,
+    /// `true` only for the call that physically committed candidate effects.
+    pub newly_applied: bool,
+}
+
+/// Request to atomically publish the artifact head and final receipt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IngestFinalize {
+    /// Artifact+branch whose applied candidate is being finalized.
+    pub artifact: ArtifactRef,
+    /// Committed candidate snapshot to publish.
+    pub candidate: Snapshot,
+    /// Exact optional mapping intent retained by candidate application.
+    ///
+    /// `None` is meaningful and must replay as `None`, never as a fabricated
+    /// all-NULL mapping row.
+    pub publication_mapping: Option<SnapshotVersion>,
+    /// Logical identity that must match the retained checkpoint.
+    pub request_digest: IngestDigest,
+    /// Encoding version of `result_receipt`.
+    pub payload_version: u32,
+    /// Exact ingest-owned final report bytes; storage carries them opaquely.
+    pub result_receipt: Vec<u8>,
+}
+
+/// Result of finalization or idempotent finalized-receipt replay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IngestFinalizeOutcome {
+    /// Stored finalized checkpoint and exact winner receipt.
+    pub checkpoint: IngestCheckpoint,
+    /// `true` only for the call that atomically published head+receipt.
+    pub newly_finalized: bool,
+}
+
 /// The storage port: schema lifecycle, artifact bookkeeping, the sole atomic
 /// write primitive, cursor-drained + paged reads, dependency drift, and the
 /// search/vector capability surface.
@@ -1227,6 +1429,108 @@ pub trait Storage: Send + Sync {
     /// list-then-N-lookups round trip.
     async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError>;
 
+    /// Reads the single retained ingest checkpoint for `r`.
+    ///
+    /// Absence means no candidate effects are recoverable. Adapters that do
+    /// not implement the durable protocol fail loudly rather than returning
+    /// `None`, which would falsely authorize an unsafe fresh apply.
+    async fn ingest_checkpoint(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Option<IngestCheckpoint>, StorageError> {
+        let _ = r;
+        Err(StorageError::IngestCheckpointUnsupported)
+    }
+
+    /// Reads the durable artifact-scoped mutation epoch used to pin ingest
+    /// planning against every ordinary graph/vector/working/head mutation.
+    ///
+    /// Adapters must implement this together with the complete checkpoint
+    /// protocol. Returning a fabricated zero would silently reopen the
+    /// pre-application planning race, so the default fails loudly.
+    async fn artifact_mutation_epoch(&self, r: &ArtifactRef) -> Result<u64, StorageError> {
+        let _ = r;
+        Err(StorageError::IngestCheckpointUnsupported)
+    }
+
+    /// Atomically applies one candidate's structural rows, embedding outcomes,
+    /// exact reports, and `Applied` checkpoint.
+    ///
+    /// The default performs no writes and fails loudly. Phase 1 exposes the
+    /// frozen port while adapters implement the combined transaction in phase
+    /// 2.
+    async fn apply_ingest_candidate(
+        &self,
+        request: IngestCandidateApply,
+    ) -> Result<IngestCandidateOutcome, StorageError> {
+        let _ = request;
+        Err(StorageError::IngestCheckpointUnsupported)
+    }
+
+    /// Atomically publishes a matching applied candidate's final receipt and
+    /// artifact head, or replays the exact retained finalized receipt.
+    ///
+    /// The default performs no writes and fails loudly until an adapter opts
+    /// into the complete transaction.
+    async fn finalize_ingest_candidate(
+        &self,
+        request: IngestFinalize,
+    ) -> Result<IngestFinalizeOutcome, StorageError> {
+        let _ = request;
+        Err(StorageError::IngestCheckpointUnsupported)
+    }
+
+    /// OPERATOR ESCAPE: atomically destroys an `Applied` candidate's every
+    /// effect and its retained checkpoint row, returning the destroyed
+    /// checkpoint as the durable record of what was discarded.
+    ///
+    /// Exists because a crash BETWEEN the two protocol transactions strands an
+    /// `Applied` row, and that row blocks every ordinary artifact mutation —
+    /// including `delete_artifact` — so the artifact would otherwise have no
+    /// recovery path at all.
+    ///
+    /// EXPLICIT ONLY: no port operation calls this, and adapters must not run it
+    /// as a fallback. The caller must name the exact `candidate` it inspected via
+    /// [`Storage::ingest_checkpoint`]; a different retained candidate is a
+    /// typed refusal, not a wider sweep. `Finalized` is refused because head is
+    /// already published and un-publishing would break forward-only. Absence is
+    /// refused so a no-op can never read as a successful rescue.
+    ///
+    /// Discards only NEVER-PUBLISHED candidate work: head publication happens
+    /// exclusively in finalization, so an `Applied` candidate is by construction
+    /// invisible to every committed read. Callers that want the candidate's work
+    /// KEPT must finalize instead. Full artifact removal composes as
+    /// abandon-then-`delete_artifact`; this op deliberately does not delete
+    /// bookkeeping.
+    ///
+    /// The retained checkpoint slot itself does NOT survive: adapters keep one
+    /// row per artifact/branch, so a candidate applied over an older terminal row
+    /// already replaced it, and a successful abandon leaves
+    /// [`Storage::ingest_checkpoint`] reporting `None`. Nothing in the protocol
+    /// requires a retained terminal row afterwards — a fresh candidate is
+    /// authorized by the exact head plus mutation epoch.
+    ///
+    /// # Errors
+    /// - [`StorageError::IngestNothingToAbandon`] when no checkpoint is retained
+    ///   (zero writes).
+    /// - [`StorageError::IngestInProgress`] when the retained candidate differs
+    ///   from `candidate` (zero writes).
+    /// - [`StorageError::IngestStateConflict`] when the retained row is
+    ///   `Finalized` (zero writes).
+    /// - [`StorageError::IngestCheckpointUnsupported`] from this DEFAULT.
+    /// - Adapter-specific drift/corruption variants when durable state cannot be
+    ///   inverted exactly; those roll the whole escape back.
+    async fn abandon_ingest_candidate(
+        &self,
+        r: &ArtifactRef,
+        candidate: Snapshot,
+    ) -> Result<IngestCheckpoint, StorageError> {
+        // Bind both args so the fail-loud default is a real signature match; an
+        // adapter without the checkpoint protocol has nothing to abandon.
+        let _ = (r, candidate);
+        Err(StorageError::IngestCheckpointUnsupported)
+    }
+
     /// Atomically raises `r`'s [`ArtifactMeta::latest_version`] to the greater
     /// band of `candidate` vs the current head, PRESERVING `display_name`, and
     /// returns the resulting meta (AF7(i)).
@@ -1247,6 +1551,15 @@ pub trait Storage: Send + Sync {
     /// existing row keeps its `display_name` and takes `max(existing, candidate)`
     /// band.
     ///
+    /// A successful return is the adapter-confirmed current metadata at this
+    /// operation's linearization point. Repeating the same candidate after losing
+    /// a prior success acknowledgement is therefore idempotent; a concurrent
+    /// higher advance may make the returned head higher than the caller's
+    /// candidate. Conversely, a backend error after statement submission may
+    /// leave the write outcome indeterminate. Callers must not infer zero effect
+    /// from [`StorageError::Backend`]; they may safely retry the same candidate
+    /// and inspect the successful result.
+    ///
     /// A working-band `candidate` (`>= SCALE`, off a committed boundary) is a
     /// caller bug on EVERY impl — a head advance records committed identity only —
     /// and is rejected LOUD with [`StorageError::ArtifactAdvanceWorkingBand`], zero
@@ -1255,7 +1568,9 @@ pub trait Storage: Send + Sync {
     /// # Errors
     /// - [`StorageError::ArtifactAdvanceWorkingBand`] on a working-band candidate.
     /// - [`StorageError::ArtifactAdvanceUnsupported`] from this DEFAULT (F-D1 M2).
-    /// - [`StorageError::Backend`] on a backend failure (overriding adapters).
+    /// - [`StorageError::Backend`] on a backend failure (overriding adapters);
+    ///   after submission, whether the monotonic advance landed may be
+    ///   indeterminate.
     ///
     /// DEFAULT = a fail-loud [`StorageError::ArtifactAdvanceUnsupported`]. The old
     /// default INLINED a NON-ATOMIC `get`-check-`upsert` — which any inheriting
@@ -1277,17 +1592,17 @@ pub trait Storage: Send + Sync {
         Err(StorageError::ArtifactAdvanceUnsupported)
     }
 
-    /// Records the write-once snapshot↔version mapping row for `r` (SPEC
+    /// Records the first-owner-wins snapshot↔version mapping row for `r` (SPEC
     /// §3.1.2.2, F4 ruling). Written at ingest (V6) and `hylla_gdd_commit`
     /// (V3).
     ///
-    /// The mapping is WRITE-ONCE per `(artifact_id, branch, snapshot)`:
-    /// re-recording the same key is a caller bug (double-ingest / double-commit
-    /// at one snapshot) and fails LOUD with
-    /// [`StorageError::SnapshotVersionConflict`], zero writes — never a silent
-    /// overwrite, since a wrong version/hash silently replacing the durable
-    /// mapping would poison the time-travel deps-context query §3.1.2 names as
-    /// its consumer.
+    /// An exact replay of every typed/byte field at the same
+    /// `(artifact_id, branch, snapshot)` is idempotent: it succeeds with no
+    /// write and no mutation-epoch advance. Any differing replay fails LOUD
+    /// with [`StorageError::SnapshotVersionConflict`] and zero writes — never a
+    /// silent overwrite, since a wrong version/hash silently replacing the
+    /// durable mapping would poison the time-travel deps-context query §3.1.2
+    /// names as its consumer.
     async fn record_snapshot_version(
         &self,
         r: &ArtifactRef,
@@ -2080,6 +2395,30 @@ mod tests {
         assert_send_sync::<std::sync::Arc<dyn Storage>>();
     }
 
+    #[test]
+    fn ingest_digest_accepts_only_canonical_lower_hex_sha256() {
+        let valid = "0123456789abcdef".repeat(4);
+        let digest = IngestDigest::new(valid.clone()).expect("canonical digest");
+        assert_eq!(digest.as_str(), valid);
+        assert_eq!(digest.to_string(), valid);
+
+        for invalid in [
+            "a".repeat(63),
+            "a".repeat(65),
+            "A".repeat(64),
+            "g".repeat(64),
+            "é".repeat(32),
+        ] {
+            assert!(
+                matches!(
+                    IngestDigest::new(invalid),
+                    Err(IngestDigestError::Invalid { .. })
+                ),
+                "invalid digest accepted"
+            );
+        }
+    }
+
     /// A `depends_on/calls` edge fixture for the edge working-band accessor +
     /// fingerprint tests.
     fn edge_fixture() -> Edge {
@@ -2404,6 +2743,72 @@ mod tests {
         assert!(matches!(
             store.doi_bindings("10.1/a").await,
             Err(StorageError::ExternalFactsUnsupported)
+        ));
+    }
+
+    /// A partial adapter must never silently opt into only one checkpoint leg:
+    /// inspect/epoch/apply/finalize all fail loudly until the complete protocol
+    /// is implemented.
+    #[tokio::test]
+    async fn ingest_checkpoint_and_epoch_methods_default_to_unsupported() {
+        let store = DefaultOnlyStore;
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let digest =
+            IngestDigest::new("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+                .unwrap();
+        let changes = ChangeSet {
+            scope: Scope::Artifact(artifact.clone()),
+            evict_file_paths: Vec::new(),
+            nodes: Vec::new(),
+            edges: Vec::new(),
+        };
+
+        assert!(matches!(
+            store.ingest_checkpoint(&artifact).await,
+            Err(StorageError::IngestCheckpointUnsupported)
+        ));
+        assert!(matches!(
+            store.artifact_mutation_epoch(&artifact).await,
+            Err(StorageError::IngestCheckpointUnsupported)
+        ));
+        assert!(matches!(
+            store
+                .apply_ingest_candidate(IngestCandidateApply {
+                    artifact: artifact.clone(),
+                    expected_base: None,
+                    expected_mutation_epoch: 0,
+                    candidate: Snapshot::committed(1).unwrap(),
+                    publication_mapping: None,
+                    request_digest: digest.clone(),
+                    write_digest: digest.clone(),
+                    changes,
+                    embeddings: Vec::new(),
+                    payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
+                    receipt_seed: vec![1],
+                })
+                .await,
+            Err(StorageError::IngestCheckpointUnsupported)
+        ));
+        assert!(matches!(
+            store
+                .finalize_ingest_candidate(IngestFinalize {
+                    artifact: artifact.clone(),
+                    candidate: Snapshot::committed(1).unwrap(),
+                    publication_mapping: None,
+                    request_digest: digest,
+                    payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
+                    result_receipt: vec![1],
+                })
+                .await,
+            Err(StorageError::IngestCheckpointUnsupported)
+        ));
+        // The operator escape is part of the same all-or-nothing protocol: a
+        // partial adapter must not silently report "nothing was stranded".
+        assert!(matches!(
+            store
+                .abandon_ingest_candidate(&artifact, Snapshot::committed(1).unwrap())
+                .await,
+            Err(StorageError::IngestCheckpointUnsupported)
         ));
     }
 
