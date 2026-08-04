@@ -177,46 +177,107 @@ only cross-seam audit does.
 **CI IS RED AT `81da8226` — READ BEFORE ANYTHING ELSE (2026-08-04).** GitHub Actions run
 30881203945 FAILED both jobs. Root cause, from the log:
 `Ingest(ReadCheckpoint(IngestCheckpointUnsupported))` — five tests in
-`crates/hylla-mcp/src/tools/ingest.rs` (`:572`, `:673`, `:748`, `:859`, `:952`), a crate the
-push never touched. ICKPT made the checkpoint protocol MANDATORY in the ingest pipeline, but
-only `LibsqlStorage` implements it; the `InMemoryStorage` port double in `hylla-test-support`
-has NO `ingest_checkpoint` / `apply_ingest_candidate` / `finalize_ingest_candidate` /
-`artifact_mutation_epoch`, so it hits the fail-loud default. The DEFAULT IS CORRECT — do not
-"fix" this by letting the pipeline degrade when checkpoints are unsupported; that trades
-fail-loud for green. `cargo clippy --all-targets --all-features --workspace -- -D warnings` also
-failed; the captured log contained only the step header, so **the clippy diagnostic itself is
-still UNRETRIEVED — fetch it before assuming the two failures share a cause.**
+`crates/hylla-mcp/src/tools/ingest.rs` (`:572`, `:673`, `:748`, `:859`, `:952`) — a crate the push
+DID touch (`enrich.rs`, via `ae4d9d58`/`38140839`/`e4ab1323`) in a FILE it never touched.
+**ROOT CAUSE (corrected 2026-08-04 after a first, WRONG diagnosis — byte-verified):** the failing
+tests build the REAL adapter (`ingest.rs:505`, `:816` `LibsqlStorage::open_in_memory()`). The
+fail-loud default is hit by `crates/hylla-mcp/src/tools/ingest.rs:106`
+`struct StorageAdapter(std::sync::Arc<dyn Storage>)` with `impl Storage for StorageAdapter` at
+`:109` — a HAND-WRITTEN FORWARDING NEWTYPE that manually forwards ~30 trait methods and forwards
+NONE of the four checkpoint methods (grep for all four in that file = 0 hits), so it inherits
+`crates/hylla-storage/src/traits.rs:1437`/`:1451` `Err(StorageError::IngestCheckpointUnsupported)`.
+**The earlier claim that `InMemoryStorage` caused this was FALSE** — `hylla-mcp` never references
+it; it is defined only in `crates/hylla-test-support/tests/self_test.rs`. Deleting the double
+would NOT fix CI.
+**FIX:** forward the four checkpoint methods in `StorageAdapter` (or make the newtype delegate
+generically). Do NOT "fix" this by letting the pipeline degrade when checkpoints are unsupported —
+the fail-loud default is CORRECT and that would trade safety for green.
+**SECOND, STILL-LATENT INSTANCE:** `crates/hylla-mcp/src/tools/skill.rs:153`
+`impl Storage for CommittedOnlyReads<'_>` has the same gap (zero checkpoint forwarding) and is
+PRODUCTION code. Fix both.
+**CLIPPY — RETRIEVED (the earlier "unretrieved" note is superseded).** Five errors, ALL in
+`hylla-ingest` (lib), UNRELATED to checkpoints — lint debt from `22908804`:
+1. `clippy::collapsible_if` — `crates/hylla-ingest/src/embedding.rs:775:9`
+2. `clippy::too_many_arguments` (9/7) — `crates/hylla-ingest/src/pipeline.rs:648:5` `ingest_inner`
+3. `clippy::result_large_err` — `pipeline.rs:1266:10` (largest variant
+   `IngestError::EmbeddingAfterReconcile`, `pipeline.rs:268-274`, ≥160 bytes)
+4. `clippy::result_large_err` — `pipeline.rs:1280:10` (same variant)
+5. `clippy::too_many_arguments` (8/7) — `crates/hylla-ingest/src/report.rs:700:1` `validate_completed`
+The two CI failures do NOT share a cause.
 This push had NO local gate (killed at exit 143 by developer instruction); a full local run
 would have caught it. Do not repeat that.
 
-**ARCHITECTURAL FINDING — THE PORT DOUBLE IS DUPLICATED LOGIC, NOT AN INTERFACE (dev-raised
-2026-08-04, orchestrator-verified).** The developer asked whether "the double must mirror the
-port" means we are hand-writing the same semantics twice instead of writing them once behind an
-interface. **The developer is substantially right.** Measured:
-- `InMemoryStorage` appears in exactly TWO files: `crates/hylla-test-support/src/contract.rs`
-  and `crates/hylla-test-support/tests/self_test.rs`. **No other crate consumes it.**
-- Every other crate's tests already use `LibsqlStorage::open_in_memory()` — the REAL adapter,
-  in-memory (verified across `hylla-search/src/{keyword,vector,analytics/*}.rs` and others).
-- So the double is NOT buying fast tests for the codebase. Its only consumers are the contract
-  suite and the self-test that proves it is a faithful mirror. `contract.rs` (7,410 lines) +
-  `self_test.rs` (2,779) is ~10,000 lines largely dedicated to maintaining and verifying a
-  duplicate of an implementation nobody else calls.
-- Every port method must therefore be written TWICE, and the semantics (CAS, epochs, forward-only
-  windows, checkpoint state machine) are genuinely reimplemented, not merely re-signatured. The
-  contract suite exists BECAUSE the two can drift — an admission the duplication is real.
-- **ICKPT is the concrete cost:** four new port methods, the double silently did not mirror them,
-  and a crate nobody touched went red in CI.
-The nuance that is NOT a defence of the double: the CONTRACT SUITE itself is justified — it is
-the conformance harness for the SPEC-planned second adapter (Nebula), and HYLLA §3's
-"traits-as-ports only at real seams" is satisfied by libsql + planned Nebula, independent of
-testing. **The suite can and should survive; the hand-written double is the questionable part.**
-**PROPOSED (needs a developer ruling, do NOT execute unasked):** delete `InMemoryStorage` and run
-`storage_contract_suite` against `LibsqlStorage::open_in_memory()` today and against Nebula when
-it lands. That removes ~10k lines, eliminates an entire drift class, and makes the contract suite
-test a REAL adapter rather than a stand-in. Risks to weigh first: `self_test.rs` deliberately
-implements a CHEATING impl to prove the suite detects cheating — that value is real and must be
-preserved some other way; and a libsql-backed suite is slower than a HashMap-backed one, so
-measure before committing.
+**ARCHITECTURAL FINDING — HAND-WRITTEN `impl Storage for X` FORWARDERS ARE THE DUPLICATED-LOGIC
+CLASS (dev-raised 2026-08-04; first diagnosis was WRONG, this is the corrected, byte-verified
+version).** The developer asked whether "the double must mirror the port" means we hand-write the
+same semantics twice instead of writing them once behind an interface. **The developer's instinct
+was right; the orchestrator's first anchor was wrong.** Corrected facts:
+- **`rg "impl Storage for" crates/` = 14 hand-written implementations.** Two are PRODUCTION
+  forwarding newtypes: `hylla-mcp/src/tools/ingest.rs:109` (`StorageAdapter`, wraps
+  `Arc<dyn Storage>`) and `hylla-mcp/src/tools/skill.rs:153` (`CommittedOnlyReads`). Neither
+  forwards any of the four ICKPT checkpoint methods. The rest are test-side impls with the same
+  gap (`hylla-enrich/tests/real_ingest_regression.rs:51`,
+  `hylla-concept/tests/handlers_libsql.rs:446`, `hylla-checks/tests/support/mod.rs:62`,
+  `hylla-fe-api/src/api.rs:489`, `hylla-ingest/src/retraction/apply.rs:1940`,
+  `hylla-storage/src/traits.rs:2627`).
+- **This is the real duplication:** every time the `Storage` trait grows, ~14 sites must be
+  updated by hand, and any that are not silently inherit a fail-loud default. That is a manual
+  mirror maintained by discipline rather than by the type system — exactly the shape the developer
+  described. ICKPT is the receipt: four new methods, two production forwarders not updated, CI red.
+- **CORRECTIONS to the earlier version of this block, all byte-verified:** `InMemoryStorage` is
+  NOT in `contract.rs` (only two doc-comment mentions); it is defined solely in
+  `hylla-test-support/tests/self_test.rs` (~2.8k lines, not ~10k). `contract.rs` is the shared
+  `storage_contract_suite<S: Storage, F: Fn() -> Fut>` port spec, NOT the double. The claimed
+  "cheating impl" in `self_test.rs` DOES NOT EXIST — `self_test.rs:9-11` states a COUNTERFACTUAL
+  ("if this file's `InMemoryStorage` ever cheated…"), so there is nothing to preserve. Running the
+  suite against libsql is NOT new work: `crates/hylla-storage-libsql/tests/contract.rs` ALREADY
+  does it twice (`libsql_storage_passes_the_full_storage_contract_suite` and
+  `…_with_a_configured_vector_dim`). And Nebula is NOT SPEC-planned — `docs/PLATFORM_VISION.md:89-92`
+  says "NOT adding nebula now. SUPERSEDED by finding F: NO ACTION"; it is ROADMAP item 11, deferred
+  in `docs/DEFERRED.md:21` (RM11).
+- **`contract.rs` contains ZERO of the four checkpoint methods — the contract suite does not cover
+  ICKPT at all.** So a "faithful double" would NOT have caught this failure, and deleting the
+  double changes ICKPT coverage by exactly nothing. The suite's real live justification is that it
+  is the executable port spec proving `hylla-storage-libsql` conforms.
+**THE ACTUAL FIX DIRECTION (needs a developer ruling; do NOT execute unasked):** stop hand-writing
+forwarders. Options to evaluate — (i) a blanket `impl<T: Deref<Target = dyn Storage>> Storage for T`
+or a delegating macro so a wrapper cannot silently omit a method; (ii) make the four checkpoint
+methods have NO default body, so every impl must decide explicitly and the compiler enforces it
+(this converts a silent runtime failure into a build error, at the cost of touching all 14 sites
+once); (iii) extend `storage_contract_suite` to cover the checkpoint surface so conformance is
+tested rather than assumed. (ii) + (iii) together would have made this failure impossible.
+Deleting `InMemoryStorage` is a SEPARATE, much smaller question (~2.8k lines) and is NOT the fix
+for the CI failure.
+
+**MANDATORY SWEEP — FIND EVERY OTHER INSTANCE OF THE DUPLICATED-LOGIC CLASS (2026-08-04).**
+The port double is ONE instance of a class, not an isolated bug. Before the next feature lands,
+sweep the tree for the same shape and report findings with file:line — do not fix silently:
+1. **Hand-written forwarders/wrappers over a port.** The VERIFIED instance is `Storage`: 14
+   hand-written `impl Storage for …`, of which `hylla-mcp/src/tools/ingest.rs:109` and
+   `hylla-mcp/src/tools/skill.rs:153` are PRODUCTION forwarding newtypes that silently inherited
+   fail-loud defaults when the trait grew. Apply the same test to every other port — for each,
+   run `rg "impl <Trait> for"` and ask: how many hand-written impls, and would adding a method
+   with a default body silently break any of them? Ports to check: `Embedder`/`ChatModel`/
+   `AnalogyJudge` (hylla-llm), `DocLoader`/`BlobStore` (hylla-doc/hylla-blob-fs), the parser port.
+   Note the distinction that matters: a wrapper that FORWARDS is duplication; a genuinely
+   different adapter is not.
+2. **Semantics restated in more than one place.** Grep for the same INVARIANT enforced twice —
+   CAS/ABA guards, forward-only window closing, scope/branch validation, digest canonicalisation,
+   fail-loud refusal predicates. If two files independently decide the same rule, one is drift
+   waiting to happen. `reject_applied_checkpoint`'s call-site list (13 sites across apply.rs,
+   artifact.rs, vector.rs, mapping.rs, reconcile.rs, advance.rs, promote.rs) is a good place to
+   start: is that a shared gate or seven copies of a policy?
+3. **Vocabularies defined twice.** The PR1a defect IS this class: tier-1 kinds use raw grammar
+   strings while tier-2 and the prompt registry use a canonical `code.<Family>` taxonomy. Find
+   every other place two subsystems name the same concept differently — node kinds, edge
+   families, scope keys, error tags, MCP wire names versus internal enum names.
+4. **Test fixtures that model an assumed contract instead of the real producer's output.** Three
+   byte-verified instances already: the tautological vector assertion, PDF tests that early-return
+   PASS when Pdfium is absent, and PR1a's fixtures feeding the registry its own vocabulary. For
+   every hand-built fixture, ask: does a PRODUCTION path actually emit this shape?
+Deliverable: a findings list, severity-tagged per DL-139, appended to this handoff. This sweep is
+higher value than any single pending unit — it is the class that produced four unwired subsystems
+and a red CI, and per-unit QA structurally cannot see it.
 
 **NIX — DECIDED 2026-08-04: KEEP.** `app/flake.nix` and `app/nix/package.nix` (100 lines total)
 arrived with `2a8c5161 feat(app): vendor terax v0.8.5 as FE base`. Nothing in hylla depends on
@@ -224,10 +285,18 @@ them. The developer has ruled to KEEP them. Do not propose deleting them again.
 
 **CODE-SIZE ACCOUNTING (measured 2026-08-04; the raw totals are misleading).** `rak .` reports
 223,287 Rust lines and ~93k TS/TSX, which reads as enormous. Actual decomposition:
-- Rust `223,634` tracked lines = **`92,110` (41.2%) inside `#[cfg(test)]` blocks** (brace-matched,
-  not heuristic) + `21,399` in integration `tests/` dirs + `7,540` in `hylla-test-support`.
-- `54,672` Rust lines (~24.5%) are COMMENTS — HYLLA §8 mandates dense rustdoc on every public item.
-- Net production logic is therefore roughly **85-95k lines**, not 223k.
+- Rust: **`223,287` tracked lines across 347 files** (`git ls-files -- '*.rs' | xargs wc -l`;
+  `tokei` says 223,034 — small tool-to-tool variance, do not chase it). An earlier `223,634`
+  figure in this file was an off-by-one-per-file counting artifact; the same artifact explains
+  `7,540` vs `7,537` and `7,410`/`2,779` vs `7,409`/`2,778` elsewhere in these notes.
+- **`92,110` (~41%) sit inside `#[cfg(test)]` blocks** (brace-matched, NOT first-attribute-to-EOF)
+  + `21,399` in integration `tests/` dirs + ~`7,537` in `hylla-test-support`.
+- Comments: `tokei` reports **43,440 (~19.5%)**. An earlier `54,672 (~24.5%)` figure in this file
+  came from `rak` and could NOT be reproduced by tokei or by line-prefix counting (~45.8k) —
+  treat ~43-46k / ~19-21% as the defensible range and name the tool when quoting it.
+- Net production logic is therefore ROUGHLY **90-110k lines** — an estimate, not a measurement;
+  nobody has subtracted comments-inside-test-blocks from the test total, so do not quote a
+  narrower band than this without deriving it.
 - TS/TSX is largely NOT written here: `2a8c5161` vendored terax v0.8.5 as **93,567 insertions
   across 630 files**.
 Caution for whoever re-measures: a naive "first `#[cfg(test)]` to EOF" heuristic is WRONG — files
