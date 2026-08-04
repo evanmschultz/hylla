@@ -1,10 +1,10 @@
 # HYLLA.md — the constitution
 
-> Loaded as common project memory from the workspace root by any harness. `AGENTS.md` owns
-> Codex runtime/model/tool coordination; `CLAUDE.md` owns Claude Code workflow/model/tool
-> coordination. This file is the shared architecture, quality, safety, and sequencing
-> constitution. **HYLLA.md wins for common project rules; the active runtime file wins only
-> within its runtime-coordination scope.**
+> Loaded as common project memory from the workspace root by any harness. **THIS FILE IS THE
+> SINGLE AUTHORITY** for architecture, quality, safety, sequencing, AND dispatch/model policy.
+> `AGENTS.md` was DELETED 2026-08-04 (developer decision); do not recreate it. `CLAUDE.md` in both
+> the bare root and `main/` is a POINTER to this file and carries no independent rules. If any
+> other document contradicts this one, this one wins.
 > Read-first set: `docs/HANDOFF_NEXT_SESSION.md` §0-NOW (ACTIVE pending-chain sequencing) ·
 > `docs/MVP_EXECUTION_PLAN.md` (unit specs/tracks; wave framing superseded by handoff groups) ·
 > `docs/PLATFORM_VISION.md` (ratified rulings) · `docs/DEFERRED.md` (everything postponed +
@@ -262,8 +262,30 @@ every report/verdict/closing comment. No filler, no restating, no hedging.
 
 ## 5. Coordination model — common invariants
 
-- Runtime-specific dispatch mechanics and model tiers live ONLY in `AGENTS.md` (Codex) or
-  `CLAUDE.md` (Claude Code). Do not copy one runtime's tools/models into the other.
+- **MODEL POLICY (DL-140, dev-ruled 2026-08-04). This is the ONLY model policy; it lives here,
+  not in a runtime file.**
+
+```toon
+roles[6]{role,model,notes}:
+  planning,"fable AND sol HIGH — BOTH, always","every plan gets a Fable decomposition AND an independent Sol HIGH review before any builder is dispatched; they are two lenses on the plan, not alternatives. Plan-proof QA byte-verifies every cited path/symbol/line — a dispatch shipped two fabricated paths on 2026-07-29"
+  qa-falsification,"sol (HIGH on RISKY, LOW|MEDIUM routine)","SOL OWNS FALSIFICATION. Never run falsification on the same family as the builder"
+  qa-proof,opus,"proof/verification QA stays Opus"
+  builder,opus,"all implementation"
+  research,opus,"version checks, docs lookup, multi-source comparisons"
+  everything-else,opus,"closeout, synthesis, milestone review, doc QA, audits"
+BANNED[1]: "NEVER sonnet, haiku, or luna"
+```
+
+  **WHY BOTH LENSES ON PLANNING, AND WHY SOL OWNS FALSIFICATION:** same-family review has a proven
+  blind spot. Measured 2026-08-04 — two consecutive Opus QA passes over the same handoff, and
+  round 2 refuted round 1's conclusions AND found a FALSE root cause that round 1 had passed over
+  (the CI failure was blamed on `InMemoryStorage` when the real cause was
+  `hylla-mcp/src/tools/ingest.rs:106 StorageAdapter`). Acting on round 1 would have sent a session
+  on a 2,800-line refactor that fixed nothing. Opus-vs-Opus is not an independent lens.
+  Sol reaches via headless `codex exec`; disable the researcher MCP for QA spawns
+  (`-c mcp_servers.hylla_researcher.enabled=false`) — HYLLA §7 makes Graphify the agents' tool.
+- Before any RISKY dispatch, confirm BOTH lenses are live: Fable has credits, and Sol
+  authenticates from a fresh `~/.codex/auth.json`. Never resume a RISKY chain without Sol.
 - **Orchestrator NEVER writes production Rust/TS.** Plans, routes, dispatches, audits agent
   output against real files/diffs/test output, transitions state, commits. Writes ONLY
   governance/docs, config, task records.
@@ -284,7 +306,7 @@ every report/verdict/closing comment. No filler, no restating, no hedging.
   process violation. Builders return plain text; do not give them output schemas (K5).
 - **ORCHESTRATOR DOC OUTPUT GETS THE SAME ADVERSARIAL QA AS A BUILDER DIFF (HARD, 2026-08-03).**
   The orchestrator's own writing to `docs/HANDOFF_NEXT_SESSION.md` §0-NOW, `HYLLA.md`,
-  `AGENTS.md`, `CLAUDE.md`, and `docs/MVP_DECISIONS_LOG.md` is NOT self-certifying. Before a
+  `CLAUDE.md`, and `docs/MVP_DECISIONS_LOG.md` is NOT self-certifying. Before a
   handoff or governance edit is treated as done, dispatch a read-only QA pass that byte-verifies
   every factual claim, every cited path/symbol/line/SHA, every count, and every status word
   against real bytes and real `git` state — and separately hunts CONTRADICTIONS with older blocks
@@ -294,8 +316,8 @@ every report/verdict/closing comment. No filler, no restating, no hedging.
   "zero callers" claim about a surface with landed devserver + Tauri + FE CRUD, a stale tree
   inventory off by seven commits, a paragraph describing a file that had already been deleted, a
   defect described as un-started that was already fixed in the tree, and — most seriously — an
-  UNRECORDED DELETION of `AGENTS.md`, the Codex runtime authority, which the same document cited
-  as live in five places. A resume document is acted on WITHOUT re-derivation, so a false claim in
+  handoff claim that a governance file's deletion was unexplained when it was in fact a
+  deliberate developer action. A resume document is acted on WITHOUT re-derivation, so a false claim in
   it is more dangerous than a missing one. The handoff is a deliverable, not a memo.
 - **ORCHESTRATOR FULL TOOL-CALL AUDIT (HARD RULE):** before accepting ANY delegated result,
   the orchestrator audits EVERY chronological tool call and result made by the delegate,
@@ -316,7 +338,7 @@ every report/verdict/closing comment. No filler, no restating, no hedging.
   paths; Hylla MCP uses NCA's server-boundary `audit.db` rows plus WF5C inventory/denial
   evidence. The parent byte-verifies the compact audit against real files and state before
   relying on it.
-- RISKY units require the active runtime file's independent lenses plus an executed probe.
+- RISKY units require BOTH independent lenses (Fable plan + Sol HIGH falsification) plus an executed probe.
   Byte-verify every external-lens finding before acting. Split at PLAN time if the unit adds a
   NodeCore field or touches more than four files.
 - Research spawns at every tier include tool-call-per-claim / quote-actual / verify-existence /
@@ -332,8 +354,9 @@ every report/verdict/closing comment. No filler, no restating, no hedging.
 
 Orchestrator = SOLE actor for history/state-mutating git (commit, push, add/stage, merge,
 rebase, reset, checkout, branch, tag, stash, restore, mv). Subagents: read-only git
-(diff/status/log/show) — unconditional, overrides any spawn instruction. Runtime-specific
-enforcement lives in `AGENTS.md` or `CLAUDE.md`.
+(diff/status/log/show) — unconditional, overrides any spawn instruction. Enforcement lives in
+`.claude/hooks/subagent_gate.py`, persona allowlists, spawn clauses, and the orchestrator's
+complete tool-call stream audit.
 Never push without explicit request. Commit format: conventional `type(scope): message`,
 subject-line ONLY, ≤~72 chars, lowercase except proper nouns/acronyms; doesn't fit = split.
 
@@ -492,7 +515,7 @@ Active sequencing = `docs/HANDOFF_NEXT_SESSION.md` §0-NOW; unit specs/tracks =
   worktree — resync after switching.
 - Codex-orchestrated headless Claude during MVP DEVELOPMENT may run `-p` without `--bare`
   solely to load the repository's `CLAUDE.md`, settings, hooks, and skills under the exact
-  tool/deny/stream-audit controls in `AGENTS.md`. This never changes Hylla PRODUCT
+  tool/deny/stream-audit controls in this file. This never changes Hylla PRODUCT
   orchestration: every Hylla-initiated agent still runs in a harness RunDir, receives only
   lagom-pinned authority, never uses the real repo cwd, and performs GDD mutation only
   through the authorized Hylla MCP surface.

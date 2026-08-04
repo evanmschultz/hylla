@@ -3781,3 +3781,43 @@ is a failure mode, not diligence.
 Corollary observed the same session: dispatch language shapes builder output. Prompts demanding
 strong "fail-closed" documentation induced three consecutive rounds of false ABSOLUTE claims, so
 the lagom ABSOLUTE-CLAIM RULE binds dispatch phrasing as well as builder prose.
+
+## DL-140 · Model policy: Fable AND Sol plan, Sol falsifies, Opus does the rest (dev, 2026-08-04)
+
+Supersedes the DL-133/DL-138 tier split. One policy, recorded in `HYLLA.md` §5 only.
+
+- **Planning: Fable AND Sol HIGH — BOTH, always.** Not alternatives. Every plan gets a Fable
+  decomposition and an independent Sol HIGH review before any builder is dispatched.
+- **Falsification QA: Sol** (HIGH on RISKY, LOW|MEDIUM on routine). Sol OWNS falsification.
+- **Proof QA: Opus. Builders: Opus. Research: Opus. Everything else: Opus.**
+- Sonnet, Haiku, and Luna remain banned.
+
+Motivating measurement, same session: Sol was used exactly ONCE (lagom LGM-1 falsification) and
+then dropped; every subsequent dispatch was Fable or Opus — 8 fable + 17 opus across all workflow
+scripts, zero Sol. The cost showed up directly. Two consecutive OPUS QA passes ran over the same
+handoff. Round 2 refuted round 1's conclusions AND found a FALSE root cause that round 1 had
+passed over: the red CI at `81da8226` was attributed to `InMemoryStorage` when the real cause was
+`crates/hylla-mcp/src/tools/ingest.rs:106 StorageAdapter`, a hand-written forwarding newtype that
+forwards ~30 trait methods and none of ICKPT's four checkpoint methods. Acting on round 1 would
+have deleted a ~2,800-line test double and left CI red. Same-family review is not an independent
+lens; that is the whole reason Sol exists in this project.
+
+Operationally: Sol reaches via headless `codex exec --model gpt-5.6-sol -c model_reasoning_effort=…
+-c mcp_servers.hylla_researcher.enabled=false --sandbox read-only --skip-git-repo-check --json`.
+The researcher MCP is disabled for QA spawns because HYLLA §7 makes Graphify the agents'
+code-understanding tool and Hylla never one.
+
+## DL-141 · Governance consolidated into HYLLA.md; AGENTS.md deleted (dev, 2026-08-04)
+
+The developer deleted `AGENTS.md` from both the bare orchestration root and `main/`. It is not to
+be recreated. `HYLLA.md` is now the SINGLE authority for architecture, quality, safety,
+sequencing, dispatch/model policy, git, and audit. `CLAUDE.md` in the bare root and in `main/`
+are pointers to it and carry no independent rules; the bare-root copy also states the worktree
+convention. Rationale: a rule that lives in two runtime files drifts in two runtime files, and
+this session spent real effort reconciling `AGENTS.md` against `CLAUDE.md` after a prior session
+amended one and not the other.
+
+Process lesson recorded in the same commit: on 2026-08-03 the orchestrator found `AGENTS.md`
+missing, inferred an unauthorized deletion, called it a probable scope violation, and RESTORED
+the file — against the developer's deliberate intent. An unexplained state change is a question
+to ask, not a violation to assume.

@@ -249,6 +249,22 @@ tested rather than assumed. (ii) + (iii) together would have made this failure i
 Deleting `InMemoryStorage` is a SEPARATE, much smaller question (~2.8k lines) and is NOT the fix
 for the CI failure.
 
+**MODEL POLICY CHANGED — DL-140, dev-ruled 2026-08-04. Now in `HYLLA.md` §5, nowhere else.**
+Planning = **Fable AND Sol HIGH, BOTH** (two lenses on every plan, not alternatives).
+Falsification QA = **Sol** (HIGH on RISKY, LOW|MEDIUM routine). Proof QA = Opus. Builders = Opus.
+Research and everything else = Opus. Sonnet/Haiku/Luna remain banned.
+**Why:** this session used Sol exactly ONCE (lagom LGM-1) and ran everything after that on
+Fable + Opus only — 8 fable + 17 opus dispatches, zero Sol. The cost was measured: two
+consecutive OPUS QA passes over the same handoff, and round 2 refuted round 1 AND caught a FALSE
+root cause round 1 had passed over. Acting on round 1 would have sent a session on a ~2,800-line
+refactor that fixed nothing. **Opus-vs-Opus is not an independent lens.** Sol reaches via headless
+`codex exec` with `-c mcp_servers.hylla_researcher.enabled=false` (HYLLA §7 makes Graphify the
+agents' tool, not Hylla).
+**GOVERNANCE CONSOLIDATED 2026-08-04:** `AGENTS.md` deleted by the developer (do not recreate);
+`HYLLA.md` is the SINGLE authority for architecture, quality, safety, sequencing, model policy,
+git, and audit; `CLAUDE.md` in the bare root and in `main/` are POINTERS carrying no independent
+rules. A rule that lives in two files drifts in two files.
+
 **MANDATORY SWEEP — FIND EVERY OTHER INSTANCE OF THE DUPLICATED-LOGIC CLASS (2026-08-04).**
 The port double is ONE instance of a class, not an isolated bug. Before the next feature lands,
 sweep the tree for the same shape and report findings with file:line — do not fix silently:
@@ -399,11 +415,13 @@ rest of the roadmap becomes dogfood evidence instead of a separate G12 exercise.
 untracked are `crates/hylla-ingest/src/code_only.rs`, `crates/hylla-ingest/src/pipeline/`,
 `crates/hylla-storage-libsql/src/artifact_mutation.rs`,
 `crates/hylla-storage-libsql/src/ingest_checkpoint.rs`.
-**`AGENTS.md` was found DELETED in the working tree on 2026-08-03 and RESTORED** via
-`git checkout -- AGENTS.md`; no deletion was ever authorized and the cause is UNKNOWN (last
-committed in `010717b5`). `HYLLA.md` and `CLAUDE.md` both name it the Codex runtime authority, so
-a Codex session started from that tree would have loaded no runtime policy. If it disappears
-again, treat it as a scope violation and find the actor.
+**`AGENTS.md` IS DELETED, DELIBERATELY — RESOLVED 2026-08-04.** The orchestrator found it missing
+on 2026-08-03, assumed a scope violation, and RESTORED it. That was WRONG: the DEVELOPER deleted
+it, from both the bare root and `main/`, on purpose. It has now been deleted again and staged.
+**Do not recreate it.** All Codex-runtime rules that lived there are folded into `HYLLA.md`, which
+is now the SINGLE authority; `CLAUDE.md` (bare root and `main/`) is a pointer with no independent
+rules. Lesson recorded: the orchestrator inferred a violation from an unexplained state change
+instead of asking — check with the developer before "restoring" a deliberate removal.
 **`uv.toml` was DELETED 2026-08-03** on a developer-approved recommendation (untracked, sole
 content `offline = true`, referenced nowhere, a latent offline-forcing trap for any `uv` command
 run from `main/`). Any earlier paragraph in this file saying it was "left in place pending a
