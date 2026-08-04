@@ -60,8 +60,15 @@ pub(crate) enum IngestToolError {
     InvalidArtifactRef(#[from] hylla_model::ModelError),
     /// The underlying `hylla-ingest` pipeline failed (walk, forward-only
     /// guard, per-file build, or the batch apply/artifact-upsert).
+    ///
+    /// BOXED: `IngestError<DocLoadError>` is this enum's size floor and alone
+    /// pushes every `Result<_, IngestToolError>` over `clippy::result_large_err`
+    /// — the cold error path pays one allocation instead of every `Ok` return
+    /// paying the width. The hand-written [`From`] below replaces `#[from]`
+    /// (which would derive `From<Box<_>>` and force every caller to box first),
+    /// so `?` on a bare `IngestError` still converts unchanged.
     #[error(transparent)]
-    Ingest(#[from] IngestError<DocLoadError>),
+    Ingest(Box<IngestError<DocLoadError>>),
     /// `doc.pdfium_lib_path` was set but binding the native pdfium library
     /// at that path failed.
     #[error(transparent)]
@@ -89,6 +96,14 @@ pub(crate) enum IngestToolError {
     /// mis-orders mixed encodings).
     #[error(transparent)]
     ReleaseVersion(#[from] SemverParseError),
+}
+
+/// Boxes at the conversion boundary so `?` on a bare
+/// `IngestError<DocLoadError>` still works after the size fix above.
+impl From<IngestError<DocLoadError>> for IngestToolError {
+    fn from(err: IngestError<DocLoadError>) -> Self {
+        Self::Ingest(Box::new(err))
+    }
 }
 
 impl From<IngestToolError> for rmcp::ErrorData {
@@ -125,6 +140,51 @@ impl Storage for StorageAdapter {
 
     async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
         self.0.list_artifacts().await
+    }
+
+    async fn ingest_checkpoint(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Option<hylla_storage::IngestCheckpoint>, StorageError> {
+        // MUST forward: the whole checkpoint protocol is DEFAULTED fail-loud on the
+        // trait, so this wrapper COMPILES while inheriting
+        // `IngestCheckpointUnsupported` and detonates at RUNTIME on the very first
+        // pipeline read. `IngestPipeline` reaches the real adapter only through this
+        // newtype, so a missing forward here silently uninstalls durable ingest.
+        self.0.ingest_checkpoint(r).await
+    }
+
+    async fn artifact_mutation_epoch(&self, r: &ArtifactRef) -> Result<u64, StorageError> {
+        // Forwarded for the same reason; the inner adapter owns the real durable
+        // epoch. Inheriting the default (or fabricating a zero) would reopen the
+        // pre-application planning race the epoch exists to close.
+        self.0.artifact_mutation_epoch(r).await
+    }
+
+    async fn apply_ingest_candidate(
+        &self,
+        request: hylla_storage::IngestCandidateApply,
+    ) -> Result<hylla_storage::IngestCandidateOutcome, StorageError> {
+        self.0.apply_ingest_candidate(request).await
+    }
+
+    async fn finalize_ingest_candidate(
+        &self,
+        request: hylla_storage::IngestFinalize,
+    ) -> Result<hylla_storage::IngestFinalizeOutcome, StorageError> {
+        self.0.finalize_ingest_candidate(request).await
+    }
+
+    async fn abandon_ingest_candidate(
+        &self,
+        r: &ArtifactRef,
+        candidate: Snapshot,
+    ) -> Result<hylla_storage::IngestCheckpoint, StorageError> {
+        // Forwarded to keep the OPERATOR ESCAPE reachable through the wrapper: a
+        // crash between the two protocol transactions strands an `Applied` row that
+        // blocks every ordinary artifact mutation, and this newtype is the only
+        // handle the MCP ingest path holds.
+        self.0.abandon_ingest_candidate(r, candidate).await
     }
 
     async fn advance_artifact_latest_version(

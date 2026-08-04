@@ -772,16 +772,15 @@ pub fn lower_content_outcomes(
         });
     }
     for (input, outcome) in inputs.iter().zip(&outcomes) {
-        if let EmbedOutcome::Embedded(vector) = outcome {
-            if vector.len()
+        if let EmbedOutcome::Embedded(vector) = outcome
+            && vector.len()
                 != usize::try_from(dimension.get()).expect("configured u32 dimension fits usize")
-            {
-                return Err(EmbeddingLowerError::VectorDimensionMismatch {
-                    node_id: input.target.node_id.clone(),
-                    expected: dimension,
-                    actual: vector.len(),
-                });
-            }
+        {
+            return Err(EmbeddingLowerError::VectorDimensionMismatch {
+                node_id: input.target.node_id.clone(),
+                expected: dimension,
+                actual: vector.len(),
+            });
         }
     }
 
@@ -2152,7 +2151,7 @@ mod tests {
                 (" \t\n", EmbeddingLowerError::BlankModel),
             ] {
                 let error = lower_content_outcomes(
-                    prepared_direct(&[a.clone()], 8),
+                    prepared_direct(std::slice::from_ref(&a), 8),
                     vec![EmbedOutcome::TooLong {
                         tokens: Some(81),
                         cap: 80,
@@ -2169,7 +2168,7 @@ mod tests {
                 (" \t\n", EmbeddingLowerError::BlankRunId),
             ] {
                 let error = lower_content_outcomes(
-                    prepared_direct(&[a.clone()], 8),
+                    prepared_direct(std::slice::from_ref(&a), 8),
                     vec![EmbedOutcome::TooLong {
                         tokens: Some(81),
                         cap: 80,

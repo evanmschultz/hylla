@@ -24,7 +24,9 @@ use hylla_model::{
     NodeQuery, Page, Scope, SearchHit, SearchQuery,
 };
 use hylla_storage::{
-    ArtifactMeta, CasExpectation, GraphHead, SnapshotVersion, Storage, StorageError, VectorIndex,
+    ArtifactMeta, CasExpectation, GraphHead, IngestCandidateApply, IngestCandidateOutcome,
+    IngestCheckpoint, IngestFinalize, IngestFinalizeOutcome, SnapshotVersion, Storage,
+    StorageError, VectorIndex,
 };
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router};
@@ -190,6 +192,53 @@ impl Storage for CommittedOnlyReads<'_> {
 
     async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
         self.0.list_artifacts().await
+    }
+
+    async fn ingest_checkpoint(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Option<IngestCheckpoint>, StorageError> {
+        // Delegation is SAFE for this committed-only view, not merely convenient.
+        // What this newtype suppresses is GDD WORKING-band rows (`N*SCALE+seq`) in
+        // the node/edge streams. `IngestCheckpoint` carries no node/edge rows at
+        // all, and its `candidate_snapshot` is by definition a COMMITTED band —
+        // ingest never mints working bands, GDD does. So no working-band state can
+        // reach a caller through this method, and filtering here would instead
+        // fabricate a false `None`, which the port documents as unsafe (it would
+        // falsely authorize a fresh apply).
+        self.0.ingest_checkpoint(r).await
+    }
+
+    async fn artifact_mutation_epoch(&self, r: &ArtifactRef) -> Result<u64, StorageError> {
+        // Opaque monotone counter — carries no band, no row, no content. Nothing to
+        // filter, and a fabricated value would reopen the planning race.
+        self.0.artifact_mutation_epoch(r).await
+    }
+
+    async fn apply_ingest_candidate(
+        &self,
+        request: IngestCandidateApply,
+    ) -> Result<IngestCandidateOutcome, StorageError> {
+        // Faithful delegation, matching `apply`/`apply_cas` directly below: these
+        // write COMMITTED-band candidate rows. They are NOT the working-band write
+        // methods this view deliberately leaves on their fail-loud defaults, so the
+        // documented "every other method delegates verbatim" rule applies.
+        self.0.apply_ingest_candidate(request).await
+    }
+
+    async fn finalize_ingest_candidate(
+        &self,
+        request: IngestFinalize,
+    ) -> Result<IngestFinalizeOutcome, StorageError> {
+        self.0.finalize_ingest_candidate(request).await
+    }
+
+    async fn abandon_ingest_candidate(
+        &self,
+        r: &ArtifactRef,
+        candidate: hylla_model::Snapshot,
+    ) -> Result<IngestCheckpoint, StorageError> {
+        self.0.abandon_ingest_candidate(r, candidate).await
     }
 
     async fn advance_artifact_latest_version(

@@ -267,7 +267,11 @@ where
     #[error("content embedding failed after reconciliation {reconcile:?}: {source}")]
     EmbeddingAfterReconcile {
         /// Exact pre-ingest cleanup already committed before the failure.
-        reconcile: hylla_storage::ReconcileReport,
+        /// BOXED: inline this variant is the enum's size floor (160 B), which
+        /// every `Result<_, IngestError>` in the crate would pay on its Ok path
+        /// (`clippy::result_large_err`). The sweep report is cold — read only on
+        /// this one failure — so the indirection costs nothing that matters.
+        reconcile: Box<hylla_storage::ReconcileReport>,
         /// Typed embedding stage which failed.
         #[source]
         source: EmbeddingExecutionError,
@@ -391,6 +395,26 @@ pub enum EmbeddingExecutionError {
     /// report. The artifact head is not advanced when this occurs.
     #[error("project content embedding report: {0}")]
     Report(#[source] Box<EmbeddingRunReportError>),
+}
+
+/// Non-identity knobs of one `ingest_inner` run — the exact axes the public
+/// `ingest*` entry points differ on. Grouped so the internal seam keeps ONE
+/// signature; every field is explicit at each call site (no `Default`) so a new
+/// axis fails to compile rather than silently taking a default nobody chose.
+struct IngestRunOptions<'a> {
+    /// Cooperative abort; checked before reconcile and again before apply.
+    cancel: &'a CancelToken,
+    /// bage-file build fan-out bound; clamped to at least 1. `1` = the forced
+    /// serial baseline the parallel-vs-serial equivalence test drives.
+    concurrency: usize,
+    /// `false` (every entry point but `ingest_allow_dirty`) rejects a dirty git
+    /// work tree up front, since a dirty tree matches no commit.
+    allow_dirty: bool,
+    /// Typed snapshot↔release publication intent; `None` = publish no mapping.
+    publication_mapping: Option<SnapshotVersion>,
+    /// Caller-owned idempotency dimension folded into the request digest —
+    /// distinct from, and never a substitute for, `publication_mapping`.
+    operation_identity: Option<&'a [u8]>,
 }
 
 /// Adapts any [`Storage`] to [`NodeLookup`] by turning
@@ -537,11 +561,13 @@ where
             repo,
             artifact,
             version,
-            &CancelToken::new(),
-            default_concurrency(),
-            allow_dirty,
-            None,
-            None,
+            IngestRunOptions {
+                cancel: &CancelToken::new(),
+                concurrency: default_concurrency(),
+                allow_dirty,
+                publication_mapping: None,
+                operation_identity: None,
+            },
         )
         .await
     }
@@ -568,11 +594,13 @@ where
             repo,
             artifact,
             version,
-            cancel,
-            default_concurrency(),
-            false,
-            None,
-            None,
+            IngestRunOptions {
+                cancel,
+                concurrency: default_concurrency(),
+                allow_dirty: false,
+                publication_mapping: None,
+                operation_identity: None,
+            },
         )
         .await
     }
@@ -597,11 +625,13 @@ where
             repo,
             artifact,
             version,
-            &CancelToken::new(),
-            default_concurrency(),
-            false,
-            None,
-            Some(operation_identity),
+            IngestRunOptions {
+                cancel: &CancelToken::new(),
+                concurrency: default_concurrency(),
+                allow_dirty: false,
+                publication_mapping: None,
+                operation_identity: Some(operation_identity),
+            },
         )
         .await
     }
@@ -631,34 +661,38 @@ where
             repo,
             artifact,
             version,
-            &CancelToken::new(),
-            default_concurrency(),
-            false,
-            publication_mapping,
-            None,
+            IngestRunOptions {
+                cancel: &CancelToken::new(),
+                concurrency: default_concurrency(),
+                allow_dirty: false,
+                publication_mapping,
+                operation_identity: None,
+            },
         )
         .await
     }
 
-    /// The full ingest with an explicit bage-file build `concurrency` bound —
-    /// the seam the parallel-vs-serial equivalence test drives (`concurrency`
-    /// = 1 is a forced serial baseline; any higher value fans out). Clamped to
-    /// at least 1. `allow_dirty` gates the dirty-tree reject (see
-    /// [`Self::ingest_allow_dirty`]).
+    /// The full ingest. Identity (`repo`/`artifact`/`version`) stays positional;
+    /// every knob the public entry points vary travels in [`IngestRunOptions`]
+    /// so each caller spells out the whole knob set (adding one breaks every
+    /// site loudly rather than silently defaulting).
     async fn ingest_inner(
         &self,
         repo: &Utf8Path,
         artifact: ArtifactRef,
         version: Snapshot,
-        cancel: &CancelToken,
-        concurrency: usize,
-        allow_dirty: bool,
-        publication_mapping: Option<SnapshotVersion>,
-        operation_identity: Option<&[u8]>,
+        options: IngestRunOptions<'_>,
     ) -> Result<IngestReport, IngestError<L::Error>>
     where
         S: 'static,
     {
+        let IngestRunOptions {
+            cancel,
+            concurrency,
+            allow_dirty,
+            publication_mapping,
+            operation_identity,
+        } = options;
         if let Some(mapping) = publication_mapping.as_ref()
             && mapping.snapshot != version
         {
@@ -1079,7 +1113,7 @@ where
                     &cs.nodes,
                 )
                 .map_err(|source| IngestError::EmbeddingAfterReconcile {
-                    reconcile: reconcile.clone(),
+                    reconcile: Box::new(reconcile.clone()),
                     source: EmbeddingExecutionError::Plan(Box::new(source)),
                 })?;
                 let EmbeddingPlan::Ready(plan) = plan else {
@@ -1088,7 +1122,7 @@ where
                 Some(
                     resolve_embedding_inputs(plan, |path| read_embedding_source(repo, path))
                         .map_err(|source| IngestError::EmbeddingAfterReconcile {
-                            reconcile: reconcile.clone(),
+                            reconcile: Box::new(reconcile.clone()),
                             source: EmbeddingExecutionError::Resolve(Box::new(source)),
                         })?,
                 )
@@ -1166,7 +1200,7 @@ where
                 )
                 .await
                 .map_err(|source| IngestError::EmbeddingAfterReconcile {
-                    reconcile: reconcile.clone(),
+                    reconcile: Box::new(reconcile.clone()),
                     source: EmbeddingExecutionError::Provider(Box::new(source)),
                 })?;
                 let plan = lower_content_outcomes(
@@ -1177,13 +1211,13 @@ where
                     embedding_logical_run_id(&artifact, version),
                 )
                 .map_err(|source| IngestError::EmbeddingAfterReconcile {
-                    reconcile: reconcile.clone(),
+                    reconcile: Box::new(reconcile.clone()),
                     source: EmbeddingExecutionError::Lower(Box::new(source)),
                 })?;
                 let (_scope, writes, fallback_events, preparation_report) = plan.into_parts();
                 let seed = EmbeddingReceiptSeed::completed(&preparation_report, &fallback_events)
                     .map_err(|source| IngestError::EmbeddingAfterReconcile {
-                    reconcile: reconcile.clone(),
+                    reconcile: Box::new(reconcile.clone()),
                     source: EmbeddingExecutionError::Report(Box::new(source)),
                 })?;
                 (writes, seed)
@@ -2112,11 +2146,13 @@ mod tests {
                 &root,
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
-                &cancel,
-                1,
-                false,
-                None,
-                None,
+                IngestRunOptions {
+                    cancel: &cancel,
+                    concurrency: 1,
+                    allow_dirty: false,
+                    publication_mapping: None,
+                    operation_identity: None,
+                },
             )
             .await
             .expect("serial ingest");
@@ -2128,11 +2164,13 @@ mod tests {
                 &root,
                 artifact.clone(),
                 Snapshot::committed(1).unwrap(),
-                &cancel,
-                8,
-                false,
-                None,
-                None,
+                IngestRunOptions {
+                    cancel: &cancel,
+                    concurrency: 8,
+                    allow_dirty: false,
+                    publication_mapping: None,
+                    operation_identity: None,
+                },
             )
             .await
             .expect("parallel ingest");

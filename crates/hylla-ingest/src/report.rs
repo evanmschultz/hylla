@@ -329,27 +329,22 @@ impl EmbeddingRunReport {
         rejected_over_cap: u64,
         fallback_events: Vec<EmbeddingFallback>,
     ) -> Result<Self, EmbeddingRunReportError> {
-        validate_completed(
+        // Assemble FIRST, validate the assembled candidate, publish only on Ok:
+        // the candidate is inert until `validate_completed` accepts it, so no
+        // partially-checked report can escape this constructor.
+        let candidate = CompletedEmbeddingRunReport {
             nodes_seen,
             eligible_count,
             prepared_count,
-            &ineligible,
-            &invalid_utf8,
+            ineligible,
+            invalid_utf8,
             embedded,
             rejected_over_cap,
-            &fallback_events,
-        )?;
+            fallback_events,
+        };
+        validate_completed(&candidate)?;
         Ok(Self {
-            state: EmbeddingRunReportState::Completed(CompletedEmbeddingRunReport {
-                nodes_seen,
-                eligible_count,
-                prepared_count,
-                ineligible,
-                invalid_utf8,
-                embedded,
-                rejected_over_cap,
-                fallback_events,
-            }),
+            state: EmbeddingRunReportState::Completed(candidate),
         })
     }
 }
@@ -697,16 +692,29 @@ fn checked_add(field: &'static str, left: u64, right: u64) -> Result<u64, Embedd
         .ok_or(EmbeddingRunReportError::NumericOverflow { field })
 }
 
+/// Every completed-run invariant, checked over the ASSEMBLED candidate rather
+/// than eight loose scalars/slices — the field set travels as one value so a
+/// caller cannot silently transpose two same-typed counts at the call site.
 fn validate_completed(
-    nodes_seen: u64,
-    eligible_count: u64,
-    prepared_count: u64,
-    ineligible: &[EmbeddingOmission],
-    invalid_utf8: &[EmbeddingInvalidUtf8],
-    embedded: u64,
-    rejected_over_cap: u64,
-    fallback_events: &[EmbeddingFallback],
+    candidate: &CompletedEmbeddingRunReport,
 ) -> Result<(), EmbeddingRunReportError> {
+    let CompletedEmbeddingRunReport {
+        nodes_seen,
+        eligible_count,
+        prepared_count,
+        ineligible,
+        invalid_utf8,
+        embedded,
+        rejected_over_cap,
+        fallback_events,
+    } = candidate;
+    let (nodes_seen, eligible_count, prepared_count, embedded, rejected_over_cap) = (
+        *nodes_seen,
+        *eligible_count,
+        *prepared_count,
+        *embedded,
+        *rejected_over_cap,
+    );
     let ineligible_count = checked_len("ineligible_count", ineligible.len())?;
     let invalid_utf8_count = checked_len("invalid_utf8_count", invalid_utf8.len())?;
     let prepared_and_ineligible =
