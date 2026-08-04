@@ -9,8 +9,16 @@
       "Bash(gh run *)"
     ],
     "deny": [
+      "DesignSync",
+      "NotebookEdit",
+      "CronCreate",
+      "CronDelete",
+      "CronList",
+      "PushNotification",
+      "RemoteTrigger"
     ]
   },
+  "disableWorkflows": true,
   "hooks": {
     "PreToolUse": [
       {
@@ -47,7 +55,8 @@
   },
   "enableAllProjectMcpServers": true,
   "enabledMcpjsonServers": [
-    "hylla_researcher"
+    "hylla_researcher",
+    "graphify"
   ],
   "enabledPlugins": {
     "context7@claude-plugins-official": true,
