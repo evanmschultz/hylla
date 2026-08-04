@@ -1,14 +1,91 @@
-# HANDOFF — next session (2026-08-04 · CI RED at 81da8226 · GDD edit leg unreachable for code · resume = §0-NOW)
+# HANDOFF — next session (2026-08-04 · local gate GREEN at a9fb7785 · 6 unpushed · resume = §0-NOW)
 
-## 0-NOW. RESUME 2026-08-04 — CI IS RED; GDD EDIT LEG UNREACHABLE FOR CODE
+## 0-NOW. RESUME 2026-08-04 — LOCAL GATE GREEN, UNPUSHED; CASCADE REINSTATED
 
-> **READ ORDER — DO NOT SKIP.** Current state begins at the block titled
-> **"SESSION 2026-07-29/08-03 — THE DECISIVE FINDING: BUILT, TESTED, NEVER WIRED"** (~110 lines
-> below). **Everything between this banner and that block is HISTORICAL PUBLICATION EVIDENCE**
-> from checkpoints through 2026-07-27. Those blocks say "is GREEN" about runs that were green AT
-> THE TIME — they are NOT the current status. **CI is RED at `81da8226`** (run 30881203945) and
-> `main` is 2 commits ahead of `origin/main` unpushed. If you read only one thing, read the
-> DECISIVE FINDING block and the MANDATORY SWEEP that follows it.
+> **READ ORDER — DO NOT SKIP.** Everything below this §0-NOW block down to
+> **"SESSION 2026-07-29/08-03 — THE DECISIVE FINDING"** is **HISTORICAL PUBLICATION EVIDENCE**
+> from checkpoints through 2026-07-27. Those blocks say "is GREEN" about runs green AT THE TIME.
+> They are NOT current status. **This block is.**
+
+### CURRENT STATE (byte-verified 2026-08-04, this session)
+
+- **`cargo xtask ci` = ALL GATES GREEN**, exit 0, run locally at `a9fb7785` with the §11
+  Homebrew-shadow workaround applied (`PATH=~/.cargo/bin:$PATH`; Homebrew rustc 1.97.1 was
+  shadowing rustup 1.97.0). Line coverage **93.20%** (floor 70%). Full CLI **37.55 MiB / 38 MiB**
+  goal — **0.45 MiB headroom, tightening** (was 36.93). Slim sidecar SKIPPED pending Q4.
+- **`main` is 6 commits ahead of `origin/main`, UNPUSHED.** Tree clean.
+- **Hosted CI has NOT run on these commits.** Local green ≠ hosted green. Next session must push
+  (with explicit developer consent) and watch the exact SHA.
+
+### WHAT FIXED THE RED CI — and a correction to the prior handoff's framing
+
+The prior §0-NOW named the cause correctly (`StorageAdapter` missing checkpoint forwarding) and
+DL-140 did too. **This session's orchestrator initially contradicted both and was wrong**: it ran
+`cargo check` + clippy, saw exit 0, and concluded the claim was stale. Those five methods have
+**fail-loud trait DEFAULTS** (`crates/hylla-storage/src/traits.rs:1437/1451/1462/1475/1523`), so
+the code compiles cleanly and fails at RUNTIME. Behavior was inferred from a compile-only signal.
+
+**Lesson to carry: `cargo check` exit 0 says nothing about a trait-default runtime failure.
+Run the tests.**
+
+Two units landed, both scope-held, both byte-verified by the parent:
+
+1. `6323571b` — 8 clippy sites cleared (`hylla-ingest` embedding/pipeline/report, `hylla-mcp`
+   tools/ingest) with **zero `#[allow]` added**; variant sizes measured with
+   `-Zprint-type-sizes` before choosing which field to box. Then the five checkpoint/epoch
+   methods forwarded through **both** `StorageAdapter` (`tools/ingest.rs:121` — the prior
+   handoff's `:106` was stale) and `CommittedOnlyReads` (`tools/skill.rs:152`).
+   `hylla-mcp` 424/6 → **430/430**. `hylla-ingest` **310/310**.
+2. Plain delegation was ruled CORRECT for all five on `CommittedOnlyReads` with evidence:
+   `IngestCheckpoint` carries no node/edge rows, ingest never mints working bands, and the
+   wrapper's filter lives entirely in `nodes`/`edges`, which stay overridden.
+
+### CASCADE METHODOLOGY REINSTATED — DL-142…147
+
+`docs/CASCADE_METHODOLOGY.md` is a **rewrite** of the Go-era doc deleted by `06b64cd8`
+(2026-07-07). Deliberate reversal, developer-ruled. **Scope is load-bearing: cascade governs how
+WE build Hylla. It never enters the product, the binary, or any user-facing enum.**
+Corollary: **Hylla supplies ENFORCEMENT; the user supplies the TAXONOMY.**
+
+- **DL-143** QA density = hybrid by risk tier. Pair at every planner node + a pair on any RISKY
+  droplet; routine droplets gated by `cargo xtask ci` alone. Builder cap **1–2 blocks, ≤60 prod
+  LOC** (tighter than the doc's 80).
+- **DL-144** `cas_*` agents ship as agent files; `--bare` bundle isolation is a named unit needing
+  a real-binary sentinel canary (the guarantee rests on a 2026-07-12 note against CLI 2.1.207;
+  we run 2.1.221).
+- **DL-145** tree state = built-in Tasks live + `docs/cascades/<name>.md` durable record.
+- **DL-146** vocabulary = `structural_type` (universal) + `kind` (per-domain closed) + `lens` +
+  `multiplicity`. `role` dropped as derivable. `probe`/`audit`/`retro` added so plan-QA can attack
+  their ABSENCE.
+- **DL-147** divergent (not "entropic") agents = research track, gated on four pre-registered
+  control arms.
+
+`docs/ARTICLES.md` maps 16 articles across 6 tracks, each with claim, preconditions, test
+protocol, and falsification condition.
+
+### OPEN — needs a developer ruling before it can be scoped
+
+**`Community` → `ConceptGroup` rename.** `crates/hylla-search/src/analytics/community.rs:7`
+states it verbatim: *"A community IS a `concept.Concept` node plus every node with an `expresses`
+edge pointing at it."* There is **no Louvain/Leiden/modularity anywhere in the workspace** —
+Hylla does no structural community detection and borrowed graphify's name for a different
+construct. Established terminology should win. Breaking wire change (`hylla_community`), though
+DL-45 set the clean-break-no-aliases precedent. **Blocks `docs/ARTICLES.md` D2 and undermines
+D4's parity claim.**
+
+### NEXT, in order
+
+1. Push (needs consent) + watch exact-SHA hosted CI.
+2. `cas_*` agents + `/cascade` skill (`ta_*` → `cas_*` conversion).
+3. Audit-recorder unit — `PreToolUse`/`PostToolUse` DO fire inside subagents carrying `agent_id`;
+   current matchers (`Bash`, `Agent`) miss every internal call. Needs a separate lightweight
+   recorder, NOT a matcher widening — `agent_audit.py` injects `additionalContext` uncapped and
+   grows O(n²).
+4. HYLLA.md single-pass trim (45,377 ch, over the ~40,000 warning threshold). Batch ALL edits into
+   one write: editing an always-loaded memory file mid-session re-injects the whole file.
+5. Doc contradiction sweep · `MEMORY.md` prune (79 entries, ~30 self-labelled superseded).
+6. Fresh-DB G12 e2e with model tiering (small/low-effort for block summaries, larger/high-effort
+   for concept connections; OpenRouter for embeddings).
 
 **HISTORICAL — PARENT PRODUCT CHECKPOINT EVIDENCE (2026-07-27, superseded)**: full SHA
 `940636236da5d3672bdc1f4a1736b12f91ffeedd` is pushed to `origin/main`; exact GitHub
