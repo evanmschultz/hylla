@@ -15,19 +15,14 @@ use async_trait::async_trait;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use camino::Utf8Path;
 use futures::StreamExt;
-use hylla_ingest::builder::code::CodeBuilder;
-use hylla_ingest::builder::registry::NodeLookup;
-use hylla_ingest::parser::FileParser;
-use hylla_ingest::router::Route;
-use hylla_ingest::walker;
+use hylla_ingest::{CodeOnlyDocLoadError, IngestError, code_only_pipeline};
 use hylla_model::{
-    ArtifactRef, ChangeSet, EdgeFamily, EdgeQuery, Node, NodeId, NodeQuery, Page, Scope, SearchHit,
-    SearchQuery, Snapshot,
+    ArtifactRef, EdgeFamily, EdgeQuery, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery,
+    Snapshot,
 };
 use hylla_search::analytics::GraphStats;
-use hylla_storage::{GraphHead, SnapshotVersion, Storage, StorageError};
+use hylla_storage::{GraphHead, IngestCheckpointState, SnapshotVersion, Storage, StorageError};
 
 use crate::dto::{
     ArtifactSummary, EnrichmentCoverage, FeError, GraphNode, GraphView, GraphViewEdge,
@@ -111,28 +106,6 @@ impl IntoResponse for FeError {
     }
 }
 
-/// Adapts a [`Storage`] to [`NodeLookup`] for [`CodeBuilder`], turning
-/// [`StorageError::NodeNotFound`] into `Ok(None)` — the same bridge
-/// `hylla_ingest::pipeline`'s (private) `StorageNodeLookup` performs, but
-/// this crate cannot reuse it directly (it is not exported) and does not
-/// use `IngestPipeline` itself (see [`run_code_ingest`]'s doc), so this is
-/// the same three-line adapter re-expressed here rather than duplicating
-/// `IngestPipeline`'s orchestration.
-struct StorageNodeLookup<'s>(&'s dyn Storage);
-
-#[async_trait]
-impl NodeLookup for StorageNodeLookup<'_> {
-    type Error = StorageError;
-
-    async fn lookup(&self, scope: &Scope, id: &NodeId) -> Result<Option<Node>, StorageError> {
-        match self.0.get_node(scope, id).await {
-            Ok(node) => Ok(Some(node)),
-            Err(StorageError::NodeNotFound { .. }) => Ok(None),
-            Err(other) => Err(other),
-        }
-    }
-}
-
 /// Next COMMITTED ingest snapshot for `artifact` — band `N+1` where `N` is the
 /// current max committed band, or `committed(1)` for a first ingest. MIRRORS
 /// `hylla-cli`'s `cmd::ingest::next_committed_snapshot` (V6 reference): ingest-
@@ -155,164 +128,106 @@ async fn next_committed_snapshot(
     Ok(Snapshot::committed(next_band)?)
 }
 
-/// Walks `repo`, parses+builds every byte-addressable (`Route::Bage`) file
-/// via `hylla_ingest`'s own [`FileParser`]/[`CodeBuilder`], and lands the
-/// batch through `storage.apply` — enforcing the same forward-only re-ingest
-/// guard `hylla_ingest::IngestPipeline::ingest` does.
-///
-/// This is NOT `IngestPipeline::ingest`: that entry point is generic over a
-/// `hylla_doc::DocLoader` and a `hylla_storage::BlobStore`-backed blob
-/// store, and this crate depends on neither `hylla-doc` nor `hylla-blob-fs`
-/// (out of `docs/MVP_BUILD_PLAN.md` U7.1's scope — the FE's code-only
-/// ingest surface never needs to bind the native pdfium library). Files
-/// routed to [`Route::Doc`] (PDF/EPUB) are reported as skipped rather than
-/// failing the whole run, mirroring `hylla_ingest::runner::run_file`'s own
-/// `SkipReason::NoDocLoaderConfigured` behavior for an unconfigured
-/// `doc_loader`. A per-file parse failure is likewise counted as skipped
-/// (not fatal to the run) — the acceptance-critical property is that ingest
-/// is never silently short: `files_skipped` always reports the count.
-///
-/// Head bookkeeping lands through the ATOMIC band-monotonic
-/// [`Storage::advance_artifact_latest_version`], NOT a blind
-/// `upsert_artifact`: the old read-check-then-upsert idiom was BOTH a
-/// lost-update race (two concurrent structural writers read the same head, the
-/// LOWER band landing last silently regressed it) AND a `display_name` clobber
-/// (every re-ingest reset a real display name back to the raw `artifact_id`).
-/// A NON-COMMITTED `version` (working sub-sequence OR negative multiple of
-/// SCALE) is rejected UP-FRONT (before any read/write) so the raw
-/// `is_forward_from` guard stays coherent with the advance's band-compare
-/// (DL-66, AF7(i)). The persisted head is likewise committedness-checked before
-/// the forward compare — a polluted non-committed head would let the raw `>`
-/// admit a same-band rewrite (M-D1b ruling 3). Both mirror the sibling
-/// `hylla_ingest::pipeline` gates.
-async fn run_code_ingest(
+fn exact_release_mapping(
+    snapshot: Snapshot,
+    release: hylla_model::ReleaseStamp,
+) -> SnapshotVersion {
+    SnapshotVersion {
+        snapshot,
+        version: Some(release),
+        label: None,
+        git_hash: None,
+    }
+}
+
+fn release_matches(mapping: &SnapshotVersion, release: hylla_model::ReleaseStamp) -> bool {
+    mapping.version == Some(release) && mapping.label.is_none() && mapping.git_hash.is_none()
+}
+
+fn mapping_conflict(artifact: &ArtifactRef, snapshot: Snapshot) -> FeError {
+    StorageError::SnapshotVersionConflict {
+        artifact: artifact.clone(),
+        snapshot: snapshot.value(),
+    }
+    .into()
+}
+
+/// Chooses either an exact retained release retry or the next forward committed
+/// snapshot. A release mapping is replayable only while the current retained
+/// checkpoint is its finalized candidate; an older duplicate release fails
+/// loudly instead of silently minting another mapping.
+async fn select_release_candidate(
     storage: &dyn Storage,
-    repo: &Utf8Path,
-    artifact: ArtifactRef,
-    version: Snapshot,
-) -> Result<IngestSummary, FeError> {
-    // Up-front committedness gate (DL-66 / M-D1b mirror of the sibling
-    // `hylla_ingest::pipeline` gate): the ingest snapshot MUST be COMMITTED — a
-    // NON-NEGATIVE integer multiple of SCALE. Two non-committed shapes are
-    // rejected here, before any read or write, so a rejected ingest is a pure
-    // no-op AND the raw `is_forward_from` guard below stays coherent with the
-    // band-aware atomic advance (on committed values raw-compare ≡ band-compare):
-    //   - `is_working()` (working sub-sequence, `% SCALE != 0`): would make the
-    //     raw compare incoherent with the advance's band-compare.
-    //   - `value() < 0` (negative multiple of SCALE, e.g. `Snapshot::new(-SCALE)`
-    //     — `is_working()` is FALSE for it): `apply`'s working-band reject gives
-    //     it NO protection, so admitted it would write rows then band-truncate at
-    //     the advance leg and silently fail to move the head, leaving a
-    //     same-snapshot re-ingest free to rewrite in place.
-    // The public `ingest_start` path auto-derives a committed snapshot, so this
-    // only trips a mis-constructed direct caller.
-    if version.is_working() || version.value() < 0 {
-        return Err(FeError::NonCommittedSnapshot {
-            attempted: version.value(),
-            scale: Snapshot::SCALE,
-        });
+    artifact: &ArtifactRef,
+    release: hylla_model::ReleaseStamp,
+) -> Result<Snapshot, FeError> {
+    let mappings = storage.snapshot_versions(artifact).await?;
+    let mut matching = mappings
+        .iter()
+        .filter(|mapping| release_matches(mapping, release));
+    let exact = matching.next();
+    if let Some(duplicate) = matching.next() {
+        return Err(mapping_conflict(artifact, duplicate.snapshot));
     }
 
-    match storage.get_artifact(&artifact).await {
-        Ok(meta) => {
-            let head = meta.latest_version;
-            // M-D1b ruling 3 parity: the persisted head MUST itself be committed
-            // for the raw-value forward compare to be coherent. A polluted/legacy
-            // non-committed `latest_version` (working sub-seq or negative multiple
-            // — only reachable via a raw out-of-band `upsert_artifact`) would let
-            // the `>` compare admit a same-band committed re-ingest that then
-            // REWRITES rows in place. Fail-loud, never silently trust it.
-            if head.is_working() || head.value() < 0 {
-                return Err(FeError::NonCommittedMeta {
-                    current: head.value(),
-                    scale: Snapshot::SCALE,
-                });
+    let checkpoint = storage.ingest_checkpoint(artifact).await?;
+    if let Some(mapping) = exact {
+        return match checkpoint.as_ref() {
+            Some(active)
+                if active.state == IngestCheckpointState::Finalized
+                    && active.candidate_snapshot == mapping.snapshot =>
+            {
+                Ok(mapping.snapshot)
             }
-            if !version.is_forward_from(head) {
-                return Err(FeError::Storage(StorageError::Backend(Box::new(
-                    std::io::Error::other(format!(
-                        "re-ingest rejected: version {} is not forward of current {} (forward-only ingest)",
-                        version.value(),
-                        head.value()
-                    )),
-                ))));
-            }
-        }
-        Err(StorageError::ArtifactNotFound(_)) => {}
-        Err(other) => return Err(other.into()),
-    }
-
-    let walked = walker::walk(repo).map_err(|source| {
-        FeError::Storage(StorageError::Backend(Box::new(std::io::Error::other(
-            source.to_string(),
-        ))))
-    })?;
-
-    let parser = FileParser::new();
-    let reader = StorageNodeLookup(storage);
-    let builder = CodeBuilder::new(&reader);
-    let scope = Scope::Artifact(artifact.clone());
-
-    let mut nodes = Vec::new();
-    let mut edges = Vec::new();
-    let mut evict_file_paths = Vec::new();
-    let mut files_ingested = 0u64;
-    let mut files_skipped = 0u64;
-
-    for file in &walked {
-        if !matches!(file.route, Route::Bage(_)) {
-            files_skipped += 1;
-            continue;
-        }
-        let parsed = match parser.parse_file(&file.path) {
-            Ok(p) => p,
-            Err(_) => {
-                files_skipped += 1;
-                continue;
-            }
+            _ => Err(mapping_conflict(artifact, mapping.snapshot)),
         };
-        let out = builder
-            .build_file(&artifact, version, &parsed)
-            .await
-            .map_err(|source| {
-                FeError::Storage(StorageError::Backend(Box::new(std::io::Error::other(
-                    source.to_string(),
-                ))))
-            })?;
-        nodes.extend(out.nodes);
-        edges.extend(out.edges);
-        evict_file_paths.push(file.path.clone());
-        files_ingested += 1;
     }
 
-    let cs = ChangeSet {
-        scope,
-        evict_file_paths,
-        nodes,
-        edges,
-    };
-    let report = storage.apply(cs).await?;
+    if let Some(active) = checkpoint {
+        let candidate_has_mapping = mappings
+            .iter()
+            .any(|mapping| mapping.snapshot == active.candidate_snapshot);
+        match (active.state, candidate_has_mapping) {
+            (IngestCheckpointState::Applied, false) => return Ok(active.candidate_snapshot),
+            (IngestCheckpointState::Finalized, true) => {}
+            (IngestCheckpointState::Applied, true) | (IngestCheckpointState::Finalized, false) => {
+                return Err(mapping_conflict(artifact, active.candidate_snapshot));
+            }
+        }
+    }
 
-    // AF7(i): ATOMIC band-monotonic advance, NOT a blind `upsert_artifact`. The
-    // single-statement advance folds read+band-compare+write into one op: it
-    // takes `max(existing, candidate)` band (so a concurrent higher advance is
-    // never regressed), PRESERVES an existing `display_name`, and SEEDS a fresh
-    // row with `artifact_id`. The old `upsert_artifact{display_name:
-    // artifact_id, latest_version: version}` did neither — a lost-update race +
-    // a display_name clobber-back. Returned meta unused: monotonicity is the
-    // point. A working-band candidate cannot reach here (gated up front).
-    storage
-        .advance_artifact_latest_version(&artifact, version)
-        .await?;
+    next_committed_snapshot(storage, artifact).await
+}
 
-    Ok(IngestSummary {
-        files_walked: walked.len() as u64,
-        files_ingested,
-        files_skipped,
+fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
+    match error {
+        IngestError::NonCommittedSnapshot { attempted, scale } => {
+            FeError::NonCommittedSnapshot { attempted, scale }
+        }
+        IngestError::NonCommittedMeta { current, scale } => {
+            FeError::NonCommittedMeta { current, scale }
+        }
+        IngestError::ReadArtifact(source)
+        | IngestError::Apply(source)
+        | IngestError::UpsertArtifact(source)
+        | IngestError::ReadCheckpoint(source)
+        | IngestError::ReadCheckpointBase(source)
+        | IngestError::CheckpointApply(source)
+        | IngestError::CheckpointFinalize(source)
+        | IngestError::Reconcile(source) => FeError::Storage(source),
+        other => FeError::Storage(StorageError::Backend(Box::new(other))),
+    }
+}
+
+fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
+    IngestSummary {
+        files_walked: report.files_walked,
+        files_ingested: report.files_ingested,
+        files_skipped: report.files_skipped,
         nodes_written: report.nodes_written,
         edges_written: report.edges_written,
         windows_closed: report.windows_closed,
-    })
+    }
 }
 
 /// The real [`FeApi`] implementation, backed by one shared [`Storage`]
@@ -474,33 +389,21 @@ impl FeApi for LiveFeApi {
         // stays one encoding (else the V4 range resolver mis-orders).
         let version = hylla_model::release::Version::parse_semver(&req.version)?;
 
-        // Snapshot = auto ingest-count committed band (DL-18) — mirrors the CLI /
-        // MCP ingest path, so no fe-api ingest ever writes the raw sub-`SCALE`
-        // band-0 `Snapshot::new(req.version)` a later GDD edit / reconcile sweep
-        // would destroy. The caller's `req.version` is a release identity routed
-        // to the write-once mapping below, NEVER the snapshot axis.
-        let snapshot = next_committed_snapshot(self.storage.as_ref(), &req.artifact).await?;
-        let summary = run_code_ingest(
-            self.storage.as_ref(),
-            &req.repo,
-            req.artifact.clone(),
-            snapshot,
-        )
-        .await?;
-        self.storage
-            .record_snapshot_version(
-                &req.artifact,
-                &SnapshotVersion {
-                    snapshot,
-                    // Explicit-semver fe-api ingest ⇒ SemverBitpack stamp
-                    // (DL-25 Q1: no auto-git path on this surface).
-                    version: Some(hylla_model::ReleaseStamp::semver(version)),
-                    label: None,
-                    git_hash: None,
-                },
-            )
-            .await?;
-        Ok(summary)
+        let release = hylla_model::ReleaseStamp::semver(version);
+        // A matching currently-retained finalized checkpoint selects its exact
+        // candidate for acknowledgement recovery. Otherwise this chooses the next
+        // committed ingest-count band. The full typed mapping is bound directly
+        // into the pipeline request and atomically published with finalization, so
+        // changed repo OR release bytes cannot replay a different winner and a
+        // returned success can never precede mapping durability.
+        let snapshot =
+            select_release_candidate(self.storage.as_ref(), &req.artifact, release).await?;
+        let mapping = exact_release_mapping(snapshot, release);
+        let report = code_only_pipeline(self.storage.clone())
+            .ingest_with_publication(&req.repo, req.artifact.clone(), snapshot, Some(mapping))
+            .await
+            .map_err(map_code_ingest_error)?;
+        Ok(ingest_summary(report))
     }
 
     async fn enrichment_coverage(
@@ -597,11 +500,8 @@ mod tests {
         async fn get_artifact(&self, r: &ArtifactRef) -> Result<ArtifactMeta, StorageError> {
             self.inner.get_artifact(r).await
         }
-        // Explicit forward: the trait DEFAULT is a fail-loud
-        // `ArtifactAdvanceUnsupported`, so a missing forward would break any
-        // ingest routed through this spy (D1c: run_code_ingest now advances the
-        // head atomically instead of a blind upsert). Delegates to the real
-        // band-aware op on the wrapped store.
+        // Explicit forward: the trait default is fail-loud. This spy delegates
+        // to the real band-aware operation on the wrapped store.
         async fn advance_artifact_latest_version(
             &self,
             r: &ArtifactRef,
@@ -746,6 +646,28 @@ mod tests {
             version: SnapshotWindow::open(Snapshot::new(1)),
             enrichment: None,
         }
+    }
+
+    async fn node_history(
+        storage: &dyn Storage,
+        artifact: &ArtifactRef,
+    ) -> Vec<(String, i64, Option<i64>)> {
+        let mut stream = storage.nodes(NodeQuery {
+            scope: Some(Scope::Artifact(artifact.clone())),
+            snapshot: Some(hylla_model::SnapshotPredicate::AtOrAfter(Snapshot::new(0))),
+            ..Default::default()
+        });
+        let mut rows = Vec::new();
+        while let Some(node) = stream.next().await {
+            let node = node.expect("history row");
+            rows.push((
+                node.core.id.to_string(),
+                node.version.version_start.value(),
+                node.version.version_end.map(Snapshot::value),
+            ));
+        }
+        rows.sort();
+        rows
     }
 
     #[tokio::test]
@@ -1196,11 +1118,25 @@ mod tests {
             .snapshot_versions(&artifact)
             .await
             .expect("snapshot_versions");
-        assert_eq!(rows.len(), 1, "one mapping row recorded");
+        let expected_mapping = exact_release_mapping(
+            Snapshot::committed(1).unwrap(),
+            ReleaseStamp::semver(Version::from_semver(1, 2, 3).unwrap()),
+        );
         assert_eq!(
-            rows[0].version,
-            Some(ReleaseStamp::semver(Version::from_semver(1, 2, 3).unwrap())),
-            "fe-api-recorded version == CLI SemverBitpack stamp"
+            rows,
+            vec![expected_mapping.clone()],
+            "return implies the exact mapping is already durable"
+        );
+        let checkpoint = storage
+            .ingest_checkpoint(&artifact)
+            .await
+            .expect("checkpoint")
+            .expect("finalized checkpoint");
+        assert_eq!(checkpoint.state, IngestCheckpointState::Finalized);
+        assert_eq!(
+            checkpoint.publication_mapping,
+            Some(expected_mapping),
+            "finalized checkpoint retains the atomically published mapping"
         );
     }
 
@@ -1314,204 +1250,328 @@ mod tests {
         );
     }
 
-    /// The forward-only guard in [`run_code_ingest`] is auto-satisfied by the
-    /// ingest-count snapshot through `ingest_start` (always band `N+1`), so it is
-    /// exercised directly here: a deliberately non-forward snapshot handed to
-    /// `run_code_ingest` is a LOUD `Err`, never a silent no-op — the guard the
-    /// public path relies on structurally.
+    /// An identical public release retry replays the finalized receipt without
+    /// minting graph history or a second mapping row.
     #[tokio::test]
-    async fn run_code_ingest_rejects_a_non_forward_snapshot() {
+    async fn exact_release_retry_replays_one_mapping_and_unchanged_history() {
+        use hylla_model::release::Version;
+
         let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
         let artifact =
-            ArtifactRef::new("github.com/hylla-io/forward-guard-fixture", "main").unwrap();
-        storage
-            .upsert_artifact(
-                &artifact,
-                &ArtifactMeta {
-                    display_name: "fixture".to_string(),
-                    latest_version: Snapshot::committed(3).unwrap(),
-                },
-            )
-            .await
-            .expect("seed prior committed band 3");
-
+            ArtifactRef::new("github.com/hylla-io/release-retry-fixture", "main").unwrap();
         let dir = TempDir::new().expect("tempdir");
-        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
-        let err = run_code_ingest(
-            storage.as_ref(),
-            &repo,
-            artifact,
-            Snapshot::committed(2).unwrap(),
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            "fn retry_target() -> i32 { 7 }\n",
         )
-        .await
-        .expect_err("a non-forward snapshot must be rejected");
-        assert!(matches!(err, FeError::Storage(_)));
-    }
+        .expect("write fixture");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        let snapshot = Snapshot::committed(1).unwrap();
+        let release = hylla_model::ReleaseStamp::semver(Version::from_semver(1, 2, 3).unwrap());
+        let mapping = exact_release_mapping(snapshot, release);
+        let request = IngestRequest {
+            repo,
+            artifact: artifact.clone(),
+            version: "1.2.3".into(),
+        };
 
-    /// D1c blind-upsert revert MUST fail here: a forward re-ingest goes through
-    /// the ATOMIC `advance_artifact_latest_version`, which PRESERVES a real
-    /// `display_name`. The superseded `upsert_artifact{display_name:
-    /// artifact_id}` clobbered it back to the raw `artifact_id` on every
-    /// re-ingest — this assertion catches exactly that regression.
-    #[tokio::test]
-    async fn re_ingest_preserves_a_real_display_name() {
-        let storage = store().await;
-        let artifact =
-            ArtifactRef::new("github.com/hylla-io/display-name-fixture", "main").unwrap();
-        // Seed a HUMAN-chosen display name at committed band 1 (what an FE
-        // rename / metadata write would set — never the raw artifact_id).
-        storage
-            .upsert_artifact(
-                &artifact,
-                &ArtifactMeta {
-                    display_name: "Human Chosen Name".to_string(),
-                    latest_version: Snapshot::committed(1).unwrap(),
-                },
-            )
+        let expected_summary = api
+            .ingest_start(request.clone())
             .await
-            .expect("seed real display_name");
+            .expect("first atomic release ingest");
+        let history_before = node_history(storage.as_ref(), &artifact).await;
+        let checkpoint_before = storage
+            .ingest_checkpoint(&artifact)
+            .await
+            .expect("checkpoint")
+            .expect("finalized checkpoint");
+        assert_eq!(checkpoint_before.publication_mapping, Some(mapping.clone()));
 
-        let dir = TempDir::new().expect("tempdir");
-        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
-        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        let actual_summary = api
+            .ingest_start(request)
+            .await
+            .expect("exact release retry replays");
 
-        // Forward re-ingest at committed band 2.
-        run_code_ingest(
-            storage.as_ref(),
-            &repo,
-            artifact.clone(),
-            Snapshot::committed(2).unwrap(),
-        )
-        .await
-        .expect("forward re-ingest");
-
-        let meta = storage.get_artifact(&artifact).await.expect("get_artifact");
         assert_eq!(
-            meta.display_name, "Human Chosen Name",
-            "atomic advance PRESERVES display_name (blind upsert clobbered it to artifact_id)"
+            actual_summary, expected_summary,
+            "stored receipt is replayed"
         );
         assert_eq!(
-            meta.latest_version,
-            Snapshot::committed(2).unwrap(),
-            "head advanced to the new committed band"
+            node_history(storage.as_ref(), &artifact).await,
+            history_before,
+            "retry creates no second graph history"
         );
-    }
-
-    /// A working-band (non-committed) ingest snapshot is a LOUD typed reject
-    /// BEFORE any write — `apply` never runs, no artifact row lands. Keeps the
-    /// raw forward guard coherent with the band-aware atomic advance (DL-66).
-    #[tokio::test]
-    async fn run_code_ingest_rejects_a_non_committed_snapshot() {
-        let storage = store().await;
-        let artifact =
-            ArtifactRef::new("github.com/hylla-io/committed-guard-fixture", "main").unwrap();
-
-        let dir = TempDir::new().expect("tempdir");
-        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
-        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
-
-        // `working(1, 5)` = `1_000_005` (% SCALE != 0) — a GDD working-band value
-        // that must never be an ingest snapshot.
-        let working = Snapshot::working(1, 5).unwrap();
-        let err = run_code_ingest(storage.as_ref(), &repo, artifact.clone(), working)
-            .await
-            .expect_err("a working-band snapshot must be rejected up front");
-        assert!(
-            matches!(err, FeError::NonCommittedSnapshot { attempted, .. } if attempted == working.value()),
-            "typed NonCommittedSnapshot reject, got {err:?}"
-        );
-        assert!(
-            matches!(
-                storage.get_artifact(&artifact).await,
-                Err(StorageError::ArtifactNotFound(_))
-            ),
-            "reject preceded every write: no artifact row"
-        );
-    }
-
-    /// PARITY FALSIFIER (was previously ADMITTED): a NEGATIVE exact-band
-    /// snapshot (`Snapshot::new(-SCALE)` — `is_working()` FALSE, so the old
-    /// `if version.is_working()` gate let it through and `apply` applied it as
-    /// head) is a LOUD typed reject BEFORE any write. Mirrors the sibling
-    /// `hylla_ingest::pipeline` `value() < 0` arm.
-    #[tokio::test]
-    async fn run_code_ingest_rejects_a_negative_band_snapshot() {
-        let storage = store().await;
-        let artifact =
-            ArtifactRef::new("github.com/hylla-io/negative-band-fixture", "main").unwrap();
-
-        let dir = TempDir::new().expect("tempdir");
-        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
-        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
-
-        // `-SCALE` = a negative multiple of SCALE: `% SCALE == 0` (so `is_working`
-        // is FALSE) yet not a committed band — the exact shape the old gate missed.
-        let negative = Snapshot::new(-Snapshot::SCALE);
-        assert!(!negative.is_working(), "negative band is NOT is_working");
-        let err = run_code_ingest(storage.as_ref(), &repo, artifact.clone(), negative)
-            .await
-            .expect_err("a negative-band snapshot must be rejected up front");
-        assert!(
-            matches!(err, FeError::NonCommittedSnapshot { attempted, .. } if attempted == negative.value()),
-            "typed NonCommittedSnapshot reject, got {err:?}"
-        );
-        assert!(
-            matches!(
-                storage.get_artifact(&artifact).await,
-                Err(StorageError::ArtifactNotFound(_))
-            ),
-            "reject preceded every write: no artifact row"
-        );
-    }
-
-    /// PARITY FALSIFIER (was previously ABSENT): a persisted head that is itself
-    /// NON-COMMITTED (a negative multiple of SCALE, only reachable via a raw
-    /// out-of-band `upsert_artifact`) is a LOUD `NonCommittedMeta` reject — NOT
-    /// a silent same-band rewrite. Pre-fix, `run_code_ingest` ran
-    /// `is_forward_from` on the UNVALIDATED head: a committed `version` compares
-    /// `>` a negative head, so the ingest would have been ADMITTED and rewritten
-    /// rows. Mirrors the sibling `hylla_ingest::pipeline` `NonCommittedMeta` arm.
-    #[tokio::test]
-    async fn run_code_ingest_rejects_a_non_committed_persisted_head() {
-        let storage = store().await;
-        let artifact =
-            ArtifactRef::new("github.com/hylla-io/polluted-head-fixture", "main").unwrap();
-        // Seed a POLLUTED non-committed head (`-SCALE`) via the raw upsert — the
-        // only path that can persist a non-committed `latest_version`.
-        storage
-            .upsert_artifact(
-                &artifact,
-                &ArtifactMeta {
-                    display_name: "fixture".to_string(),
-                    latest_version: Snapshot::new(-Snapshot::SCALE),
-                },
-            )
-            .await
-            .expect("seed polluted non-committed head");
-
-        let dir = TempDir::new().expect("tempdir");
-        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
-        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
-
-        // A COMMITTED, forward-looking candidate: it compares `>` the negative
-        // head, so WITHOUT the meta guard it would be admitted and rewrite rows.
-        let candidate = Snapshot::committed(1).unwrap();
-        let err = run_code_ingest(storage.as_ref(), &repo, artifact.clone(), candidate)
-            .await
-            .expect_err("a non-committed persisted head must be rejected");
-        assert!(
-            matches!(err, FeError::NonCommittedMeta { current, .. } if current == -Snapshot::SCALE),
-            "typed NonCommittedMeta reject, got {err:?}"
-        );
-        // The polluted head is UNCHANGED — the reject preceded any apply/advance.
         assert_eq!(
             storage
-                .get_artifact(&artifact)
+                .snapshot_versions(&artifact)
                 .await
-                .expect("meta")
-                .latest_version,
-            Snapshot::new(-Snapshot::SCALE),
-            "reject preceded every write: head untouched"
+                .expect("mappings after retry"),
+            vec![mapping],
+            "retry retains exactly one mapping"
         );
+        assert_eq!(
+            storage
+                .ingest_checkpoint(&artifact)
+                .await
+                .expect("checkpoint")
+                .expect("retained finalized checkpoint"),
+            checkpoint_before,
+            "retry leaves the exact retained checkpoint unchanged"
+        );
+    }
+
+    #[tokio::test]
+    async fn changed_repo_cannot_replay_the_same_release() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/release-digest-fixture", "main").unwrap();
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn value() -> i32 { 1 }\n").expect("write");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        let request = IngestRequest {
+            repo: repo.clone(),
+            artifact: artifact.clone(),
+            version: "2.0.0".into(),
+        };
+        api.ingest_start(request.clone())
+            .await
+            .expect("first release ingest");
+        let history_before = node_history(storage.as_ref(), &artifact).await;
+        let artifact_before = storage.get_artifact(&artifact).await.expect("artifact");
+        let checkpoint_before = storage
+            .ingest_checkpoint(&artifact)
+            .await
+            .expect("checkpoint")
+            .expect("finalized checkpoint");
+        let mappings_before = storage
+            .snapshot_versions(&artifact)
+            .await
+            .expect("mappings");
+
+        std::fs::write(dir.path().join("lib.rs"), "fn value() -> i32 { 2 }\n")
+            .expect("change repo");
+        let err = api
+            .ingest_start(request)
+            .await
+            .expect_err("changed repo must not authenticate as the old release");
+        assert!(
+            matches!(
+                err,
+                FeError::Storage(StorageError::IngestDigestConflict { .. })
+            ),
+            "typed digest conflict, got {err:?}"
+        );
+        assert_eq!(
+            node_history(storage.as_ref(), &artifact).await,
+            history_before,
+            "rejected retry leaves graph history unchanged"
+        );
+        assert_eq!(
+            storage.get_artifact(&artifact).await.expect("artifact"),
+            artifact_before,
+            "rejected retry does not advance the artifact head"
+        );
+        assert_eq!(
+            storage
+                .ingest_checkpoint(&artifact)
+                .await
+                .expect("checkpoint")
+                .expect("retained checkpoint"),
+            checkpoint_before,
+            "rejected retry leaves the checkpoint byte-for-byte unchanged"
+        );
+        assert_eq!(
+            storage
+                .snapshot_versions(&artifact)
+                .await
+                .expect("mappings"),
+            mappings_before,
+            "rejected retry leaves mapping history unchanged"
+        );
+    }
+
+    #[tokio::test]
+    async fn finalized_checkpoint_without_atomic_mapping_fails_and_blocks_next_candidate() {
+        let storage = store().await;
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/missing-atomic-mapping", "main").unwrap();
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn value() -> i32 { 1 }\n").expect("write");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        let snapshot = Snapshot::committed(1).unwrap();
+
+        code_only_pipeline(storage.clone())
+            .ingest(&repo, artifact.clone(), snapshot)
+            .await
+            .expect("legacy no-publication ingest finalizes");
+        let checkpoint_before = storage
+            .ingest_checkpoint(&artifact)
+            .await
+            .expect("checkpoint")
+            .expect("finalized checkpoint");
+        assert_eq!(checkpoint_before.state, IngestCheckpointState::Finalized);
+        assert_eq!(checkpoint_before.publication_mapping, None);
+        assert!(
+            storage
+                .snapshot_versions(&artifact)
+                .await
+                .expect("mappings")
+                .is_empty()
+        );
+        let artifact_before = storage.get_artifact(&artifact).await.expect("artifact");
+        let history_before = node_history(storage.as_ref(), &artifact).await;
+
+        let error = LiveFeApi::new(storage.clone())
+            .ingest_start(IngestRequest {
+                repo,
+                artifact: artifact.clone(),
+                version: "2.0.0".into(),
+            })
+            .await
+            .expect_err("finalized-without-mapping state must fail closed");
+        assert!(
+            matches!(
+                error,
+                FeError::Storage(StorageError::SnapshotVersionConflict { .. })
+            ),
+            "typed publication conflict, got {error:?}"
+        );
+        assert_eq!(
+            storage.get_artifact(&artifact).await.expect("artifact"),
+            artifact_before,
+            "missing prior mapping blocks head advancement"
+        );
+        assert_eq!(
+            storage
+                .ingest_checkpoint(&artifact)
+                .await
+                .expect("checkpoint")
+                .expect("retained checkpoint"),
+            checkpoint_before,
+            "failed recovery cannot replace the finalized checkpoint"
+        );
+        assert_eq!(
+            node_history(storage.as_ref(), &artifact).await,
+            history_before,
+            "failed recovery creates no next-candidate graph history"
+        );
+        assert!(
+            storage
+                .snapshot_versions(&artifact)
+                .await
+                .expect("mappings")
+                .is_empty(),
+            "a finalized checkpoint missing its required mapping is never repaired post hoc"
+        );
+    }
+
+    #[tokio::test]
+    async fn next_candidate_waits_for_durable_mapping_and_old_release_fails_loudly() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/stale-release-fixture", "main").unwrap();
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn value() -> i32 { 1 }\n").expect("write");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        api.ingest_start(IngestRequest {
+            repo: repo.clone(),
+            artifact: artifact.clone(),
+            version: "1.0.0".into(),
+        })
+        .await
+        .expect("first release ingest");
+        let first_mappings = storage
+            .snapshot_versions(&artifact)
+            .await
+            .expect("first mapping");
+        assert_eq!(first_mappings.len(), 1);
+        assert_eq!(first_mappings[0].snapshot, Snapshot::committed(1).unwrap());
+        let first_checkpoint = storage
+            .ingest_checkpoint(&artifact)
+            .await
+            .expect("checkpoint")
+            .expect("first finalized checkpoint");
+        assert_eq!(first_checkpoint.state, IngestCheckpointState::Finalized);
+        assert_eq!(
+            first_checkpoint.publication_mapping,
+            Some(first_mappings[0].clone()),
+            "candidate 1 mapping is durable before candidate 2 can be selected"
+        );
+
+        api.ingest_start(IngestRequest {
+            repo: repo.clone(),
+            artifact: artifact.clone(),
+            version: "2.0.0".into(),
+        })
+        .await
+        .expect("second forward release ingest");
+        let mappings = storage
+            .snapshot_versions(&artifact)
+            .await
+            .expect("mappings");
+        assert_eq!(
+            mappings
+                .iter()
+                .map(|mapping| mapping.snapshot)
+                .collect::<Vec<_>>(),
+            vec![
+                Snapshot::committed(1).unwrap(),
+                Snapshot::committed(2).unwrap()
+            ],
+            "candidate advances only after the prior mapping is durable"
+        );
+
+        let err = api
+            .ingest_start(IngestRequest {
+                repo,
+                artifact: artifact.clone(),
+                version: "1.0.0".into(),
+            })
+            .await
+            .expect_err("stale release mapping is not replayable");
+        assert!(
+            matches!(
+                err,
+                FeError::Storage(StorageError::SnapshotVersionConflict { .. })
+            ),
+            "typed mapping conflict, got {err:?}"
+        );
+        assert_eq!(
+            storage
+                .snapshot_versions(&artifact)
+                .await
+                .expect("mappings"),
+            mappings,
+            "stale retry leaves both durable mappings unchanged"
+        );
+    }
+
+    #[tokio::test]
+    async fn code_only_ingest_reports_document_routes_as_skipped() {
+        let storage = store().await;
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/code-only-doc-fixture", "main").unwrap();
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("manual.pdf"), b"%PDF-1.4\nnot parsed\n")
+            .expect("write pdf");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        let summary = LiveFeApi::new(storage)
+            .ingest_start(IngestRequest {
+                repo,
+                artifact,
+                version: "1.0.0".into(),
+            })
+            .await
+            .expect("document route is skipped, not loaded");
+        assert_eq!(summary.files_walked, 1);
+        assert_eq!(summary.files_ingested, 0);
+        assert_eq!(summary.files_skipped, 1);
+        assert_eq!(summary.nodes_written, 0);
+        assert_eq!(summary.edges_written, 0);
     }
 }
