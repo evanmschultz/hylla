@@ -174,6 +174,66 @@ only cross-seam audit does.
    `AuthorityShape::Pair` at `gate.rs:480/525/635`. Do NOT read `WFAUTH-2→WFAUTH-3` in the pending
    chain as un-started: it is written and NON-BLOCKING-reviewed, awaiting commit.
 
+**OPEN QUESTIONS, SUSPICIONS, AND MUST-INVESTIGATE (2026-08-03). Each item is tagged
+VERIFIED / SUSPECTED / UNKNOWN. Do not treat a SUSPECTED item as fact, and do not drop it.**
+
+- **UNKNOWN — what deleted `AGENTS.md`.** Found deleted in the working tree 2026-08-03, restored
+  via `git checkout --`. Last committed `010717b5`. No dispatch was authorized to touch it and no
+  agent reported doing so. **Investigate:** grep the wave transcripts under
+  `~/.claude/projects/<encoded-cwd>/<session>/subagents/**` for `AGENTS.md` writes/deletes. If an
+  agent did it, that is a scope violation and the allowlist enforcement needs review. If nothing
+  did, suspect an orchestrator-side command with broader effect than intended.
+- **VERIFIED — this push had NO local gate.** The workspace `nextest` run was killed mid-flight
+  (exit 143) at developer instruction; hosted CI is the ONLY gate for `81da8226`. This deviates
+  from HYLLA §5's quiet-tree-gate-before-push. If CI is green it is genuine evidence for the test
+  suite, but it does NOT cover the six-partition coverage floor, the size tripwire, or the
+  frontend gate. **Run the full local gate before the next push.**
+- **VERIFIED, CAUSE UNKNOWN — a 6-day-old orphaned MCP stack was holding the corpus DB open.**
+  `lagom serve` → `hylla serve` (PIDs 46533/46535, PPID 46520) ran from 2026-07-28 10:25 until
+  killed 2026-08-03 — through the frozen session and this entire session. A second stack
+  (78733/78734/78735, incl. `graphify.serve`) was 53 minutes old, from this session's `codex exec`
+  canaries. All five killed by exact PID. **SUSPECTED consequences to check:** (a) a long-lived
+  reader on the corpus may have contributed to slow/contended local test runs — several gates this
+  session ran 25-45 minutes; (b) any measurement taken while it ran may be suspect; (c) it is a
+  LIVE instance of the lagom orphan class fixed in lagom 0.1.1 (`LGM-2`), running the OLD binary,
+  so it could never reap itself. **Investigate:** whether hylla itself orphans MCP children, and
+  whether anything else holds the corpus open across sessions.
+- **VERIFIED — the sealed researcher reports 0 nodes.** The lagom-gated `hylla_researcher` MCP
+  initializes and answers, but `hylla_graph_stats` returns a 0-node corpus. **UNKNOWN whether**
+  this is a wrong DB path in `.codex/hylla-researcher.toml`, a genuinely empty corpus, or a
+  scope/branch mismatch. This blocks using hylla to reason about hylla and must be resolved before
+  G12 relies on the researcher for evidence.
+- **VERIFIED, RULING PENDING — ICKPT needs TWO HYLLA amendments.** It adds `apply_ingest_candidate`
+  and `finalize_ingest_candidate` as trait-level write entrypoints, where §1 enumerates
+  `apply` + `apply_cas` + `promote_working` exhaustively; and it REPLACES the ratified structural-
+  ingest crash-recovery model ("atomic apply + run journal → wipe+redo") with durable-checkpoint +
+  idempotent replay — there are zero `journal` references left in `pipeline.rs`. Mitigations are
+  real: `IngestCandidateApply.changes` IS a `ChangeSet`, and both legs reuse the existing apply
+  machinery. Orchestrator recommendation was to RATIFY both; **no developer ruling has been given
+  and the code is now COMMITTED and PUSHED ahead of that ruling.**
+- **VERIFIED, UNRESOLVED — `L2`'s replacement vector assertion has no production-path falsifier.**
+  The verifier rated it MAJOR: the new score bound's discriminating power is argued from the test's
+  own query vector, not proven by suppressing a production write. The tautology it replaced is
+  gone, but the new assertion's strength is unestablished.
+- **VERIFIED, UNRESOLVED — `WFAUTH`'s `AuthorityShape::Pair` removes the fail-closed mint backstop
+  for pair-shaped tools that are NOT WgS**, notably the PRIVILEGED `hylla_ingest`, which has no
+  server-side `AuthorityBinding` gate at all. Currently mitigated ONLY because no shipped profile
+  keeps it — that is a coincidence, not a control. **Investigate before any profile change.**
+- **VERIFIED, PENDING — `ICKPT-M`** (migration backstop; `ALTER TABLE ADD COLUMN` can never install
+  a table-level CHECK, so a pre-fix database keeps a permissive one forever) and **`SVCHK`**
+  (`snapshot_versions` NULL-pairing has no CHECK; a naive one collides with the deliberate F8
+  fail-loud handling of legacy rows — POLICY ruling required, orchestrator rec is keep F8).
+- **SUSPECTED — the recurring defect class is "tests model an assumed contract, not the real
+  producer's output."** Three byte-verified instances this session: the tautological vector
+  assertion; PDF tests that early-return PASS when Pdfium is absent; and PR1a's fixtures feeding
+  the prompt registry its own vocabulary instead of ingest's. **Investigate systematically** — this
+  class is invisible to per-unit QA and is the most likely place further "green but broken"
+  surfaces are hiding.
+- **VERIFIED, DEFERRED (lagom, separate repo)** — `docs/RELEASING.md` still shows `v0.1.0` in its
+  example commands; registry publishing to PyPI/npm/crates.io for 0.1.1 was deliberately NOT done
+  (waiting for the coordinated hylla launch); `MCPID` (hylla's MCP server advertises itself as
+  `rmcp` 2.1.0 because `hylla-mcp` never overrides `get_info`) remains open in THIS repo.
+
 **ORDERED PATH TO DOGFOODING (from the GDD edit-leg audit; supersedes lane-order guessing).**
 Do these before any further MVP-lane work:
 1. **Expose LSP registration** (`hylla lsp set/list/remove`, or make the L2 gate config opt-in).
