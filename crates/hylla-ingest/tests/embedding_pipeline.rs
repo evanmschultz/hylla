@@ -27,12 +27,21 @@ const DIMENSION: u32 = 2;
 
 struct TinyEmbedder {
     calls: AtomicUsize,
+    fail: bool,
 }
 
 impl TinyEmbedder {
     fn new() -> Self {
         Self {
             calls: AtomicUsize::new(0),
+            fail: false,
+        }
+    }
+
+    fn failing() -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            fail: true,
         }
     }
 }
@@ -41,6 +50,9 @@ impl TinyEmbedder {
 impl Embedder for TinyEmbedder {
     async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
         self.calls.fetch_add(1, Ordering::Relaxed);
+        if self.fail {
+            return Err(LlmError::Transport("test provider failure".to_owned()));
+        }
         Ok(inputs.iter().map(|_| vec![0.25, 0.75]).collect())
     }
 
@@ -290,4 +302,83 @@ async fn split_fallback_defers_after_clean_reconcile_without_candidate_artifact_
         Storage::get_artifact(&storage, &artifact).await,
         Err(StorageError::ArtifactNotFound(_))
     ));
+}
+
+#[tokio::test]
+async fn provider_failure_returns_typed_error_after_clean_reconcile_without_candidate_state() {
+    let dimension = NonZeroU32::new(DIMENSION).expect("non-zero dimension");
+    let storage = store(Some(dimension)).await;
+    let (blobs, _blob_dir) = blob_store();
+    let embedder = Arc::new(TinyEmbedder::failing());
+    let runtime = ContentEmbeddingRuntime::new(
+        embedder.clone(),
+        GuardConfig {
+            max_input_tokens: 8_192,
+            margin: 0,
+        },
+        TokenCounter::resolve(CL100K_BASE).expect("cl100k tokenizer"),
+        MODEL,
+        dimension,
+        FallbackPolicy::Reject,
+    )
+    .expect("configured failing runtime is valid");
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+        .with_content_embedding(runtime);
+    let repo = fixture_repo();
+    let artifact = ArtifactRef::new("example/provider-failure", "main").expect("artifact");
+
+    let error = pipeline
+        .ingest(
+            &utf8_root(&repo),
+            artifact.clone(),
+            Snapshot::committed(1).expect("committed snapshot"),
+        )
+        .await
+        .expect_err("provider failure must abort ingest");
+    match error {
+        IngestError::EmbeddingAfterReconcile {
+            reconcile,
+            source: EmbeddingExecutionError::Provider(source),
+        } => {
+            assert_eq!(
+                reconcile,
+                Default::default(),
+                "reconcile must be exactly clean"
+            );
+            assert!(matches!(
+                *source,
+                LlmError::Transport(ref message) if message == "test provider failure"
+            ));
+        }
+        other => panic!("expected provider embedding failure, got {other:?}"),
+    }
+    assert_eq!(embedder.calls.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        storage
+            .graph_head(Some(Scope::Artifact(artifact.clone())))
+            .await
+            .expect("graph head"),
+        Default::default(),
+        "provider failure must stop before structural apply"
+    );
+    assert!(matches!(
+        Storage::get_artifact(&storage, &artifact).await,
+        Err(StorageError::ArtifactNotFound(_))
+    ));
+    assert_eq!(
+        storage
+            .ingest_checkpoint(&artifact)
+            .await
+            .expect("read provider-failure checkpoint"),
+        None,
+        "provider failure must not create a durable checkpoint"
+    );
+    assert_eq!(
+        storage
+            .artifact_mutation_epoch(&artifact)
+            .await
+            .expect("read provider-failure mutation epoch"),
+        0,
+        "a clean reconcile and failed provider must leave no mutation token behind"
+    );
 }

@@ -73,10 +73,45 @@ impl EmbeddingRunReport {
     /// Counts are read exclusively from the source reports; callers cannot
     /// supply independent count fields. A completed content pass admits only
     /// terminal `Reject` fallback events; `Split` stays deferred to B2.
+    #[cfg(test)]
     pub(crate) fn completed(
         preparation: &EmbeddingPreparationReport,
         fallback_events: &[FallbackEvent],
         applied: EmbeddingApplyReport,
+    ) -> Result<Self, EmbeddingRunReportError> {
+        EmbeddingReceiptSeed::completed(preparation, fallback_events)?.finish(applied)
+    }
+}
+
+/// Ingest-owned embedding receipt state captured before storage reports its
+/// atomic vector counters. This is serialized only inside the durable
+/// checkpoint seed; it deliberately has no `embedded` or
+/// `rejected_over_cap` fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum EmbeddingReceiptSeed {
+    Vectorless {
+        nodes_seen: u64,
+    },
+    Completed {
+        nodes_seen: u64,
+        eligible_count: u64,
+        prepared_count: u64,
+        ineligible: Vec<EmbeddingOmissionWire>,
+        invalid_utf8: Vec<EmbeddingInvalidUtf8Wire>,
+        fallback_events: Vec<EmbeddingFallbackWire>,
+    },
+}
+
+impl EmbeddingReceiptSeed {
+    #[must_use]
+    pub(crate) const fn vectorless(nodes_seen: u64) -> Self {
+        Self::Vectorless { nodes_seen }
+    }
+
+    pub(crate) fn completed(
+        preparation: &EmbeddingPreparationReport,
+        fallback_events: &[FallbackEvent],
     ) -> Result<Self, EmbeddingRunReportError> {
         let nodes_seen = checked_usize_to_u64("nodes_seen", preparation.nodes_seen())?;
         let eligible_count = checked_usize_to_u64("eligible_count", preparation.eligible_count())?;
@@ -85,28 +120,97 @@ impl EmbeddingRunReport {
             .ineligible()
             .iter()
             .map(EmbeddingOmission::from)
+            .map(|value| EmbeddingOmissionWire {
+                node: value.node,
+                reason: match value.reason {
+                    EmbeddingOmissionReason::Bookkeeping => {
+                        EmbeddingOmissionReasonWire::Bookkeeping
+                    }
+                    EmbeddingOmissionReason::NoContent => EmbeddingOmissionReasonWire::NoContent,
+                },
+            })
             .collect();
         let invalid_utf8 = preparation
             .invalid_utf8()
             .iter()
             .map(EmbeddingInvalidUtf8::try_from)
+            .map(|result| {
+                result.map(|value| EmbeddingInvalidUtf8Wire {
+                    node: value.node,
+                    path: value.path,
+                    start_byte: value.start_byte,
+                    end_byte: value.end_byte,
+                    valid_up_to: value.valid_up_to,
+                    error_len: value.error_len,
+                })
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let fallback_events = fallback_events
             .iter()
             .map(EmbeddingFallback::try_from)
+            .map(|result| {
+                result.map(|value| EmbeddingFallbackWire {
+                    node: value.node,
+                    field: EmbeddingFallbackFieldWire::Content,
+                    model: value.model,
+                    tokens: value.tokens,
+                    cap: value.cap,
+                    policy: value.policy,
+                    outcome: match value.outcome {
+                        EmbeddingFallbackOutcome::Split => EmbeddingFallbackOutcomeWire::Split,
+                        EmbeddingFallbackOutcome::Reject => EmbeddingFallbackOutcomeWire::Reject,
+                    },
+                    run_id: value.run_id,
+                })
+            })
             .collect::<Result<Vec<_>, _>>()?;
-        Self::from_completed_parts(
+        Ok(Self::Completed {
             nodes_seen,
             eligible_count,
             prepared_count,
             ineligible,
             invalid_utf8,
-            applied.embedded,
-            applied.rejected_over_cap,
             fallback_events,
-        )
+        })
     }
 
+    pub(crate) fn finish(
+        self,
+        applied: EmbeddingApplyReport,
+    ) -> Result<EmbeddingRunReport, EmbeddingRunReportError> {
+        match self {
+            Self::Vectorless { nodes_seen } => {
+                if applied != EmbeddingApplyReport::default() {
+                    return Err(EmbeddingRunReportError::AppliedOutcomeCountMismatch {
+                        prepared_count: 0,
+                        embedded: applied.embedded,
+                        rejected_over_cap: applied.rejected_over_cap,
+                    });
+                }
+                Ok(EmbeddingRunReport::vectorless(nodes_seen))
+            }
+            Self::Completed {
+                nodes_seen,
+                eligible_count,
+                prepared_count,
+                ineligible,
+                invalid_utf8,
+                fallback_events,
+            } => EmbeddingRunReport::from_wire(EmbeddingRunReportWire::Completed {
+                nodes_seen,
+                eligible_count,
+                prepared_count,
+                ineligible,
+                invalid_utf8,
+                embedded: applied.embedded,
+                rejected_over_cap: applied.rejected_over_cap,
+                fallback_events,
+            }),
+        }
+    }
+}
+
+impl EmbeddingRunReport {
     /// Number of supplied nodes, in either capability state.
     #[must_use]
     pub const fn nodes_seen(&self) -> Option<u64> {
@@ -764,25 +868,25 @@ enum EmbeddingRunReportWire {
     Unknown,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-struct EmbeddingOmissionWire {
+pub(crate) struct EmbeddingOmissionWire {
     node: String,
     reason: EmbeddingOmissionReasonWire,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum EmbeddingOmissionReasonWire {
+pub(crate) enum EmbeddingOmissionReasonWire {
     Bookkeeping,
     NoContent,
     #[serde(other)]
     Unknown,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-struct EmbeddingInvalidUtf8Wire {
+pub(crate) struct EmbeddingInvalidUtf8Wire {
     node: String,
     path: Utf8PathBuf,
     start_byte: u64,
@@ -791,9 +895,9 @@ struct EmbeddingInvalidUtf8Wire {
     error_len: Option<u64>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-struct EmbeddingFallbackWire {
+pub(crate) struct EmbeddingFallbackWire {
     node: String,
     field: EmbeddingFallbackFieldWire,
     model: String,
@@ -804,17 +908,17 @@ struct EmbeddingFallbackWire {
     run_id: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum EmbeddingFallbackFieldWire {
+pub(crate) enum EmbeddingFallbackFieldWire {
     Content,
     #[serde(other)]
     Unknown,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum EmbeddingFallbackOutcomeWire {
+pub(crate) enum EmbeddingFallbackOutcomeWire {
     Split,
     Reject,
     #[serde(other)]

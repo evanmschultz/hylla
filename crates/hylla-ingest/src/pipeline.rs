@@ -23,11 +23,20 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use camino::{Utf8Path, Utf8PathBuf};
+use futures::StreamExt;
 use hylla_doc::DocLoader;
-use hylla_model::{ArtifactRef, ChangeSet, Edge, Node, NodeId, Scope, Snapshot};
-use hylla_storage::{BlobStore, Storage, StorageError};
+use hylla_model::{
+    ArtifactRef, ChangeSet, Edge, Node, NodeId, NodeQuery, Scope, Snapshot, SnapshotPredicate,
+};
+use hylla_storage::{
+    BlobStore, INGEST_RECEIPT_PAYLOAD_VERSION, IngestCandidateApply, IngestCheckpoint,
+    IngestCheckpointState, IngestFinalize, SnapshotVersion, Storage, StorageError,
+};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::task::JoinSet;
 
@@ -42,7 +51,7 @@ use crate::embedding::{
     resolve_embedding_inputs,
 };
 use crate::parser::{FileFacts, FileLinkage, FileParser};
-use crate::report::{EmbeddingRunReport, EmbeddingRunReportError, IngestReport, SkippedFile};
+use crate::report::{EmbeddingReceiptSeed, EmbeddingRunReportError, IngestReport, SkippedFile};
 use crate::resolve::{Project, ResolveError};
 use crate::runner::{
     self, BageBuildError, FileBuildOutput, FileOutcome, RunFileError, run_bage_file,
@@ -51,6 +60,14 @@ use crate::surfaces::dockerfile::{DockerfileError, DockerfileWalker};
 use crate::surfaces::gh_actions::{GhActionsError, GhActionsWalker, SurfaceWalker};
 use crate::surfaces::lockfile::{LockfileError, LockfileWalker};
 use crate::walker::{self, WalkError, WalkedFile};
+
+mod checkpoint_digest;
+mod checkpoint_receipt;
+
+use checkpoint_digest::{EmbeddingRequest, RequestDigestInput, request_digest, write_digest};
+use checkpoint_receipt::{
+    ReceiptSeed, assemble_report, decode_result, decode_seed, encode_result, encode_seed,
+};
 
 /// Upper bound on concurrently-building `Route::Bage` files when a caller does
 /// not override it: the host's available parallelism (falling back to `4` when
@@ -62,6 +79,38 @@ pub fn default_concurrency() -> usize {
     std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
+}
+
+/// Binds a surface-owned stable operation identity into the canonical ingest
+/// request without changing the base digest schema used by existing callers.
+///
+/// Length-prefixing the opaque identity keeps concatenation injective. The
+/// output remains the port's canonical lowercase SHA-256 token.
+fn bind_operation_identity(
+    request: hylla_storage::IngestDigest,
+    operation_identity: Option<&[u8]>,
+) -> hylla_storage::IngestDigest {
+    let Some(identity) = operation_identity else {
+        return request;
+    };
+    let mut hash = Sha256::new();
+    hash.update(b"hylla.ingest.operation-identity/v1");
+    hash.update(request.as_str().as_bytes());
+    hash.update(
+        u64::try_from(identity.len())
+            .expect("usize operation-identity length fits u64")
+            .to_be_bytes(),
+    );
+    hash.update(identity);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let digest = hash.finalize();
+    let mut encoded = String::with_capacity(64);
+    for byte in digest {
+        encoded.push(char::from(HEX[usize::from(byte >> 4)]));
+        encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    hylla_storage::IngestDigest::new(encoded)
+        .expect("SHA-256 lower-hex output is a canonical ingest digest")
 }
 
 /// Errors from one [`IngestPipeline::ingest`] call. Generic over the
@@ -124,6 +173,18 @@ where
         /// The scale factor: a committed snapshot is a non-negative multiple.
         scale: i64,
     },
+    /// The optional atomic publication intent targets a different snapshot
+    /// than the structural candidate. Rejected at the entry boundary before
+    /// storage reads/writes, filesystem walking, blob calls, or provider work.
+    #[error(
+        "ingest publication mapping snapshot {mapping_snapshot} does not match candidate snapshot {candidate}"
+    )]
+    PublicationSnapshotMismatch {
+        /// Committed structural snapshot this ingest would apply.
+        candidate: i64,
+        /// Snapshot carried by the rejected publication mapping.
+        mapping_snapshot: i64,
+    },
     /// M-D1b ruling 3 (meta-committedness coherence): the artifact's
     /// PERSISTED `latest_version` read at the forward guard is itself NOT
     /// COMMITTED — a working sub-sequence or a negative multiple of
@@ -157,6 +218,34 @@ where
     /// ([`StorageError::ArtifactAdvanceWorkingBand`]).
     #[error("record artifact metadata: {0}")]
     UpsertArtifact(#[source] StorageError),
+    /// Reading the durable checkpoint failed.
+    #[error("read ingest checkpoint: {0}")]
+    ReadCheckpoint(#[source] StorageError),
+    /// Reading the exact pre-candidate graph view used by builder lookups failed.
+    #[error("read ingest checkpoint base snapshot: {0}")]
+    ReadCheckpointBase(#[source] StorageError),
+    /// The atomic candidate transaction or its idempotent replay failed.
+    #[error("apply ingest checkpoint candidate: {0}")]
+    CheckpointApply(#[source] StorageError),
+    /// Publishing the head and exact result receipt failed.
+    #[error("finalize ingest checkpoint candidate: {0}")]
+    CheckpointFinalize(#[source] StorageError),
+    /// Canonical request/write identity construction rejected the payload.
+    #[error("construct ingest checkpoint digest: {detail}")]
+    CheckpointDigest {
+        /// Canonical encoder invariant which rejected the request.
+        detail: String,
+    },
+    /// The ingest-owned seed/result receipt could not be encoded or validated.
+    #[error("ingest checkpoint receipt: {detail}")]
+    CheckpointReceipt {
+        /// Exact version/kind/encoding/report validation failure.
+        detail: String,
+    },
+    /// Unit-test crash seam after the candidate transaction and before finalize.
+    #[cfg(test)]
+    #[error("test stop after ingest candidate apply and before finalize")]
+    TestStopAfterCandidateApply,
     /// A content-embedding runtime was supplied but this storage adapter exposes
     /// no vector capability. Rejected before reconciliation or candidate work.
     #[error("content embedding configured but storage has no vector capability")]
@@ -315,18 +404,20 @@ pub enum EmbeddingExecutionError {
 /// Owns an `Arc<S>` (not a borrow) so one handle can be cloned into every
 /// parallel build worker's `Send + 'static` `JoinSet` task; the reads are
 /// concurrent, the writes are not (single `apply` after the fan-out).
-struct StorageNodeLookup<S: Storage>(Arc<S>);
+struct StorageNodeLookup {
+    nodes: HashMap<NodeId, Node>,
+}
 
 #[async_trait::async_trait]
-impl<S: Storage> NodeLookup for StorageNodeLookup<S> {
+impl NodeLookup for StorageNodeLookup {
     type Error = StorageError;
 
     async fn lookup(&self, scope: &Scope, id: &NodeId) -> Result<Option<Node>, StorageError> {
-        match self.0.get_node(scope, id).await {
-            Ok(node) => Ok(Some(node)),
-            Err(StorageError::NodeNotFound { .. }) => Ok(None),
-            Err(other) => Err(other),
-        }
+        Ok(self
+            .nodes
+            .get(id)
+            .filter(|node| node.core.scope == *scope)
+            .cloned())
     }
 }
 
@@ -337,7 +428,7 @@ impl<S: Storage> NodeLookup for StorageNodeLookup<S> {
 /// cloning the underlying backend.
 pub struct IngestPipeline<S, L, B>
 where
-    S: Storage,
+    S: Storage + ?Sized,
     L: DocLoader,
     B: BlobStore,
 {
@@ -346,11 +437,13 @@ where
     blobs: Arc<B>,
     parser: Arc<FileParser>,
     content_embedding: Option<ContentEmbeddingRuntime>,
+    #[cfg(test)]
+    stop_after_candidate_apply_once: AtomicBool,
 }
 
 impl<S, L, B> IngestPipeline<S, L, B>
 where
-    S: Storage,
+    S: Storage + ?Sized,
     L: DocLoader,
     B: BlobStore,
 {
@@ -358,13 +451,27 @@ where
     /// reports `Route::Doc` files as skipped rather than failing — see
     /// [`crate::runner::run_file`]'s doc), and `blobs` (used by the doc
     /// pipeline only; harmless to supply even for a code-only ingest).
-    pub fn new(storage: S, doc_loader: Option<L>, blobs: B) -> Self {
+    pub fn new(storage: S, doc_loader: Option<L>, blobs: B) -> Self
+    where
+        S: Sized,
+    {
+        Self::from_shared(Arc::new(storage), doc_loader, blobs)
+    }
+
+    /// Builds a pipeline over an already-shared storage adapter.
+    ///
+    /// Unlike [`Self::new`], this accepts `Arc<dyn Storage>` without wrapping
+    /// the `Arc` as the adapter itself. Existing concrete callers keep using
+    /// `new`; object-safe hosts such as the FE API use this constructor.
+    pub fn from_shared(storage: Arc<S>, doc_loader: Option<L>, blobs: B) -> Self {
         Self {
-            storage: Arc::new(storage),
+            storage,
             doc_loader: doc_loader.map(Arc::new),
             blobs: Arc::new(blobs),
             parser: Arc::new(FileParser::new()),
             content_embedding: None,
+            #[cfg(test)]
+            stop_after_candidate_apply_once: AtomicBool::new(false),
         }
     }
 
@@ -374,6 +481,12 @@ where
     pub fn with_content_embedding(mut self, runtime: ContentEmbeddingRuntime) -> Self {
         self.content_embedding = Some(runtime);
         self
+    }
+
+    #[cfg(test)]
+    fn arm_test_stop_after_candidate_apply(&self) {
+        self.stop_after_candidate_apply_once
+            .store(true, Ordering::Release);
     }
 
     /// Ingests `repo` at `artifact`/`version` with [`default_concurrency`]
@@ -427,6 +540,8 @@ where
             &CancelToken::new(),
             default_concurrency(),
             allow_dirty,
+            None,
+            None,
         )
         .await
     }
@@ -456,6 +571,71 @@ where
             cancel,
             default_concurrency(),
             false,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Ingests with an additional stable operation identity bound into the
+    /// durable logical request digest.
+    ///
+    /// This remains a generic surface-owned idempotency dimension distinct from
+    /// the typed publication mapping. Release publication authority must use
+    /// [`Self::ingest_with_publication`], never opaque identity bytes.
+    pub async fn ingest_with_operation_identity(
+        &self,
+        repo: &Utf8Path,
+        artifact: ArtifactRef,
+        version: Snapshot,
+        operation_identity: &[u8],
+    ) -> Result<IngestReport, IngestError<L::Error>>
+    where
+        S: 'static,
+    {
+        self.ingest_inner(
+            repo,
+            artifact,
+            version,
+            &CancelToken::new(),
+            default_concurrency(),
+            false,
+            None,
+            Some(operation_identity),
+        )
+        .await
+    }
+
+    /// Ingests code with an exact optional snapshot↔release publication intent.
+    ///
+    /// The same typed value is bound directly into the logical request digest,
+    /// retained by candidate application, and carried into finalization. FE
+    /// callers pass `Some(mapping)`; `None` remains explicit for recovery
+    /// surfaces that intentionally publish no mapping.
+    ///
+    /// # Errors
+    /// [`IngestError::PublicationSnapshotMismatch`] is returned before any
+    /// storage, provider, or blob effect when the mapping targets a snapshot
+    /// other than `version`.
+    pub async fn ingest_with_publication(
+        &self,
+        repo: &Utf8Path,
+        artifact: ArtifactRef,
+        version: Snapshot,
+        publication_mapping: Option<SnapshotVersion>,
+    ) -> Result<IngestReport, IngestError<L::Error>>
+    where
+        S: 'static,
+    {
+        self.ingest_inner(
+            repo,
+            artifact,
+            version,
+            &CancelToken::new(),
+            default_concurrency(),
+            false,
+            publication_mapping,
+            None,
         )
         .await
     }
@@ -473,10 +653,20 @@ where
         cancel: &CancelToken,
         concurrency: usize,
         allow_dirty: bool,
+        publication_mapping: Option<SnapshotVersion>,
+        operation_identity: Option<&[u8]>,
     ) -> Result<IngestReport, IngestError<L::Error>>
     where
         S: 'static,
     {
+        if let Some(mapping) = publication_mapping.as_ref()
+            && mapping.snapshot != version
+        {
+            return Err(IngestError::PublicationSnapshotMismatch {
+                candidate: version.value(),
+                mapping_snapshot: mapping.snapshot.value(),
+            });
+        }
         if cancel.is_cancelled() {
             return Err(IngestError::Cancelled);
         }
@@ -535,7 +725,7 @@ where
             }
         }
 
-        let head_band = match self.storage.get_artifact(&artifact).await {
+        let head = match self.storage.get_artifact(&artifact).await {
             Ok(meta) => {
                 // M-D1b ruling 3: the persisted head MUST be committed for the
                 // raw-value forward guard to be coherent. A polluted/legacy
@@ -551,47 +741,75 @@ where
                         scale: Snapshot::SCALE,
                     });
                 }
-                if !version.is_forward_from(head) {
-                    return Err(IngestError::NotForward {
-                        attempted: version.value(),
-                        current: head.value(),
-                    });
-                }
-                head.band()
+                Some(head)
             }
-            Err(StorageError::ArtifactNotFound(_)) => 0,
+            Err(StorageError::ArtifactNotFound(_)) => None,
             Err(other) => return Err(IngestError::ReadArtifact(other)),
         };
+        let checkpoint = self
+            .storage
+            .ingest_checkpoint(&artifact)
+            .await
+            .map_err(IngestError::ReadCheckpoint)?;
+        let same_candidate_checkpoint = checkpoint
+            .as_ref()
+            .filter(|checkpoint| checkpoint.candidate_snapshot == version);
+        let request_base = same_candidate_checkpoint
+            .map(|checkpoint| checkpoint.base_snapshot)
+            .unwrap_or(head);
+
+        if let Some(active) = checkpoint.as_ref()
+            && active.state == IngestCheckpointState::Applied
+            && active.candidate_snapshot != version
+        {
+            return Err(IngestError::CheckpointApply(
+                StorageError::IngestInProgress {
+                    artifact: artifact.clone(),
+                    active_candidate: active.candidate_snapshot.value(),
+                    requested_candidate: version.value(),
+                },
+            ));
+        }
+        if let Some(current) = head {
+            let finalized_recovery = current == version
+                && same_candidate_checkpoint
+                    .is_some_and(|checkpoint| checkpoint.state == IngestCheckpointState::Finalized);
+            if version.value() < current.value() || (version == current && !finalized_recovery) {
+                return Err(IngestError::NotForward {
+                    attempted: version.value(),
+                    current: current.value(),
+                });
+            }
+        }
 
         // A configured runtime is meaningful only against an actual vector
         // capability at the same fixed width. Reject this pure configuration
         // mismatch before reconcile mutates stranded working state.
-        let content_vector = match self.content_embedding.as_ref() {
-            None => None,
-            Some(runtime) => {
-                let vector = self
-                    .storage
-                    .vector()
-                    .ok_or(IngestError::EmbeddingCapabilityUnavailable)?;
-                if vector.dim() != runtime.dimension() {
-                    return Err(IngestError::EmbeddingDimensionMismatch {
-                        runtime: runtime.dimension(),
-                        storage: vector.dim(),
-                    });
-                }
-                Some(vector)
+        if let Some(runtime) = self.content_embedding.as_ref() {
+            let vector = self
+                .storage
+                .vector()
+                .ok_or(IngestError::EmbeddingCapabilityUnavailable)?;
+            if vector.dim() != runtime.dimension() {
+                return Err(IngestError::EmbeddingDimensionMismatch {
+                    runtime: runtime.dimension(),
+                    storage: vector.dim(),
+                });
             }
-        };
+        }
 
         // V7 reconcile: sweep any stranded GDD working-band residue (crashed/
         // abandoned session, F2 divergence, band-ahead crash residual) BEFORE
         // this ingest applies — a partial working state can never survive an
         // ingest. The result is threaded into the report (never silent).
-        let reconcile = self
-            .storage
-            .reconcile_working_band(&artifact, head_band)
-            .await
-            .map_err(IngestError::Reconcile)?;
+        let reconcile = if same_candidate_checkpoint.is_some() {
+            Default::default()
+        } else {
+            self.storage
+                .reconcile_working_band(&artifact, head.map_or(0, Snapshot::band))
+                .await
+                .map_err(IngestError::Reconcile)?
+        };
         if !reconcile.is_clean() {
             // Failure-independent runtime signal: later build/read/provider/
             // storage failures cannot make this cleanup completely quiet.
@@ -607,12 +825,39 @@ where
             );
         }
 
+        // Pin the complete artifact-scoped mutation domain AFTER reconcile (which
+        // is itself a mutation) and BEFORE filesystem walking, graph planning, or
+        // provider work. The candidate transaction compares this exact epoch under
+        // its write lock, closing same-snapshot/in-place races that head or
+        // high-water checks cannot observe. Matching checkpoint replay still reads
+        // the current value here, but storage deliberately ignores the retry-local
+        // epoch in favor of the first retained winner.
+        let expected_mutation_epoch = self
+            .storage
+            .artifact_mutation_epoch(&artifact)
+            .await
+            .map_err(IngestError::ReadCheckpoint)?;
+
         let walked = walker::walk(repo).map_err(|source| IngestError::Walk {
             repo: repo.to_owned(),
             source,
         })?;
 
-        let reader = Arc::new(StorageNodeLookup(Arc::clone(&self.storage)));
+        let mut prior_nodes = HashMap::new();
+        let checkpoint_started_without_base =
+            same_candidate_checkpoint.is_some_and(|checkpoint| checkpoint.base_snapshot.is_none());
+        if !checkpoint_started_without_base {
+            let mut rows = self.storage.nodes(NodeQuery {
+                scope: Some(Scope::Artifact(artifact.clone())),
+                snapshot: request_base.map(SnapshotPredicate::at),
+                ..Default::default()
+            });
+            while let Some(node) = rows.next().await {
+                let node = node.map_err(IngestError::ReadCheckpointBase)?;
+                prior_nodes.insert(node.core.id.clone(), node);
+            }
+        }
+        let reader = Arc::new(StorageNodeLookup { nodes: prior_nodes });
 
         // One slot per walked file, keyed by walk index so results reassemble
         // in walk order regardless of task completion order — this is what
@@ -813,164 +1058,273 @@ where
         nodes.extend(dockerfiles.nodes);
         edges.extend(dockerfiles.edges);
 
-        // Complete every fallible embedding preparation/provider/lowering step
-        // before candidate structural rows are written. The pre-ingest
-        // reconciliation above may already have repaired stranded working state
-        // (and doc builders may already have placed deduplicated CAS blobs), but
-        // failures here cannot land this candidate snapshot, vectors, or head.
-        let (embedding_plan, vectorless_embedding_report) = match self.content_embedding.as_ref() {
-            None => (
-                None,
-                Some(EmbeddingRunReport::vectorless(
-                    u64::try_from(nodes.len())
-                        .expect("usize node count fits the stable u64 wire width"),
-                )),
-            ),
-            Some(runtime) => {
-                let plan = match plan_content_embeddings(
-                    EmbeddingCapability::Configured {
-                        dim: runtime.dimension(),
-                    },
-                    &scope,
-                    &nodes,
-                ) {
-                    Ok(plan) => plan,
-                    Err(source) => {
-                        return Err(IngestError::EmbeddingAfterReconcile {
-                            reconcile,
-                            source: EmbeddingExecutionError::Plan(Box::new(source)),
-                        });
-                    }
-                };
-                let EmbeddingPlan::Ready(plan) = plan else {
-                    unreachable!("configured capability always produces a ready plan")
-                };
-                let batch = match resolve_embedding_inputs(plan, |path| {
-                    read_embedding_source(repo, path)
-                }) {
-                    Ok(batch) => batch,
-                    Err(source) => {
-                        return Err(IngestError::EmbeddingAfterReconcile {
-                            reconcile,
-                            source: EmbeddingExecutionError::Resolve(Box::new(source)),
-                        });
-                    }
-                };
-                let outcomes = {
-                    let inputs: Vec<&str> =
-                        batch.inputs().iter().map(|input| input.text()).collect();
-                    match hylla_llm::guard_embed(
-                        runtime.embedder().as_ref(),
-                        &inputs,
-                        runtime.guard(),
-                        |text| runtime.token_counter().count(text),
-                    )
-                    .await
-                    {
-                        Ok(outcomes) => outcomes,
-                        Err(source) => {
-                            return Err(IngestError::EmbeddingAfterReconcile {
-                                reconcile,
-                                source: EmbeddingExecutionError::Provider(Box::new(source)),
-                            });
-                        }
-                    }
-                };
-                let run_id = embedding_logical_run_id(&artifact, version);
-                let plan = match lower_content_outcomes(
-                    batch,
-                    outcomes,
-                    runtime.fallback(),
-                    runtime.model(),
-                    run_id,
-                ) {
-                    Ok(plan) => plan,
-                    Err(source) => {
-                        return Err(IngestError::EmbeddingAfterReconcile {
-                            reconcile,
-                            source: EmbeddingExecutionError::Lower(Box::new(source)),
-                        });
-                    }
-                };
-                (Some(plan), None)
-            }
-        };
-
-        // Cancellation during provider work is observed before either
-        // persistence stage. Reconciliation/blob effects remain auditable, but
-        // no candidate structural/vector/head state lands.
-        if cancel.is_cancelled() {
-            return Err(IngestError::CancelledAfterReconcile { reconcile });
-        }
-
         let cs = ChangeSet {
             scope,
             evict_file_paths,
             nodes,
             edges,
         };
-        let apply_report = self.storage.apply(cs).await.map_err(IngestError::Apply)?;
 
-        let embedding = match embedding_plan {
-            None => vectorless_embedding_report
-                .expect("vectorless preparation always creates its report"),
-            Some(plan) => {
-                let (scope, writes, fallback_events, preparation_report) = plan.into_parts();
-                let applied = match content_vector
-                    .expect("configured vector capability was preflighted")
-                    .apply_embedding_outcomes(&scope, writes)
-                    .await
-                {
-                    Ok(applied) => applied,
-                    Err(source) => {
-                        return Err(IngestError::EmbeddingAfterReconcile {
-                            reconcile,
-                            source: EmbeddingExecutionError::Apply(source),
-                        });
-                    }
+        // Provider-independent preparation completes before the request digest.
+        // A matching durable checkpoint can therefore be authenticated without
+        // contacting a nondeterministic or costly provider again.
+        let prepared = match self.content_embedding.as_ref() {
+            None => None,
+            Some(runtime) => {
+                let plan = plan_content_embeddings(
+                    EmbeddingCapability::Configured {
+                        dim: runtime.dimension(),
+                    },
+                    &cs.scope,
+                    &cs.nodes,
+                )
+                .map_err(|source| IngestError::EmbeddingAfterReconcile {
+                    reconcile: reconcile.clone(),
+                    source: EmbeddingExecutionError::Plan(Box::new(source)),
+                })?;
+                let EmbeddingPlan::Ready(plan) = plan else {
+                    unreachable!("configured capability always produces a ready plan")
                 };
-                match EmbeddingRunReport::completed(&preparation_report, &fallback_events, applied)
-                {
-                    Ok(report) => report,
-                    Err(source) => {
-                        return Err(IngestError::EmbeddingAfterReconcile {
-                            reconcile,
-                            source: EmbeddingExecutionError::Report(Box::new(source)),
-                        });
-                    }
-                }
+                Some(
+                    resolve_embedding_inputs(plan, |path| read_embedding_source(repo, path))
+                        .map_err(|source| IngestError::EmbeddingAfterReconcile {
+                            reconcile: reconcile.clone(),
+                            source: EmbeddingExecutionError::Resolve(Box::new(source)),
+                        })?,
+                )
             }
         };
 
-        // AF7(i): atomic band-monotonic advance, NOT a blind `upsert_artifact`.
-        // Two concurrent structural ingests on the same `(artifact, branch)` both
-        // read-then-wrote the meta and the LOWER band landing last silently
-        // regressed `latest_version`; the single-statement advance folds
-        // read+band-compare+write into one atomic op so the head only ever moves
-        // forward. Forward-only ingest guarantees `version` is committed +
-        // ahead-of-head, so the band compare advances on the common path; a
-        // pre-existing real `display_name` is PRESERVED (advance never clobbers it
-        // back to `artifact_id`), a fresh row is SEEDED with `artifact_id`. The
-        // returned meta is unused here — the advance's monotonicity is the point.
-        self.storage
-            .advance_artifact_latest_version(&artifact, version)
-            .await
-            .map_err(IngestError::UpsertArtifact)?;
+        let expected_base = request_base;
+        // Mutation epoch is deliberately NOT part of logical request identity.
+        // It is a first-physical-application concurrency precondition: an exact
+        // retry of an Applied/Finalized winner may observe a later epoch and must
+        // still replay the retained request digest and receipt.
+        let request = request_digest(RequestDigestInput {
+            artifact: &artifact,
+            expected_base,
+            candidate: version,
+            publication_mapping: publication_mapping.as_ref(),
+            changes: &cs,
+            embedding: match (self.content_embedding.as_ref(), prepared.as_ref()) {
+                (None, None) => EmbeddingRequest::Vectorless {
+                    nodes_seen: cs.nodes.len(),
+                },
+                (Some(runtime), Some(prepared)) => {
+                    EmbeddingRequest::Configured { runtime, prepared }
+                }
+                _ => unreachable!("embedding runtime and prepared batch stay paired"),
+            },
+        })
+        .map_err(|source| IngestError::CheckpointDigest {
+            detail: source.to_string(),
+        })?;
+        let request = bind_operation_identity(request, operation_identity);
 
-        Ok(IngestReport {
-            files_walked: walked.len() as u64,
+        if let Some(checkpoint) = same_candidate_checkpoint {
+            if checkpoint.request_digest != request {
+                return Err(IngestError::CheckpointApply(
+                    StorageError::IngestDigestConflict {
+                        artifact: artifact.clone(),
+                        candidate: version.value(),
+                        expected_digest: checkpoint.request_digest.clone(),
+                        actual_digest: request,
+                    },
+                ));
+            }
+            Self::validate_checkpoint_payload(checkpoint)?;
+            if checkpoint.state == IngestCheckpointState::Finalized {
+                return Self::decode_finalized_checkpoint(checkpoint);
+            }
+            return self
+                .finalize_checkpoint_report(
+                    &artifact,
+                    version,
+                    publication_mapping.clone(),
+                    &request,
+                    checkpoint,
+                )
+                .await;
+        }
+
+        let (writes, embedding_seed) = match (self.content_embedding.as_ref(), prepared) {
+            (None, None) => (
+                Vec::new(),
+                EmbeddingReceiptSeed::vectorless(
+                    u64::try_from(cs.nodes.len())
+                        .expect("usize node count fits the stable u64 wire width"),
+                ),
+            ),
+            (Some(runtime), Some(prepared)) => {
+                let inputs: Vec<&str> =
+                    prepared.inputs().iter().map(|input| input.text()).collect();
+                let outcomes = hylla_llm::guard_embed(
+                    runtime.embedder().as_ref(),
+                    &inputs,
+                    runtime.guard(),
+                    |text| runtime.token_counter().count(text),
+                )
+                .await
+                .map_err(|source| IngestError::EmbeddingAfterReconcile {
+                    reconcile: reconcile.clone(),
+                    source: EmbeddingExecutionError::Provider(Box::new(source)),
+                })?;
+                let plan = lower_content_outcomes(
+                    prepared,
+                    outcomes,
+                    runtime.fallback(),
+                    runtime.model(),
+                    embedding_logical_run_id(&artifact, version),
+                )
+                .map_err(|source| IngestError::EmbeddingAfterReconcile {
+                    reconcile: reconcile.clone(),
+                    source: EmbeddingExecutionError::Lower(Box::new(source)),
+                })?;
+                let (_scope, writes, fallback_events, preparation_report) = plan.into_parts();
+                let seed = EmbeddingReceiptSeed::completed(&preparation_report, &fallback_events)
+                    .map_err(|source| IngestError::EmbeddingAfterReconcile {
+                    reconcile: reconcile.clone(),
+                    source: EmbeddingExecutionError::Report(Box::new(source)),
+                })?;
+                (writes, seed)
+            }
+            _ => unreachable!("embedding runtime and prepared batch stay paired"),
+        };
+
+        if cancel.is_cancelled() {
+            return Err(IngestError::CancelledAfterReconcile { reconcile });
+        }
+
+        let seed = ReceiptSeed {
+            files_walked: u64::try_from(walked.len())
+                .expect("usize file count fits stable u64 wire width"),
             files_ingested,
-            files_skipped: skipped.len() as u64,
+            files_skipped: u64::try_from(skipped.len())
+                .expect("usize skip count fits stable u64 wire width"),
             skipped,
-            nodes_written: apply_report.nodes_written,
-            edges_written: apply_report.edges_written,
             blobs_stored,
-            windows_closed: apply_report.windows_closed,
             reconcile,
             ignored_project_configs,
             lockfile_dependencies,
-            embedding,
+            embedding: embedding_seed,
+        };
+        let receipt_seed = encode_seed(&seed).map_err(|source| IngestError::CheckpointReceipt {
+            detail: source.to_string(),
+        })?;
+        let write = write_digest(
+            &request,
+            &writes,
+            INGEST_RECEIPT_PAYLOAD_VERSION,
+            &receipt_seed,
+        )
+        .map_err(|source| IngestError::CheckpointDigest {
+            detail: source.to_string(),
+        })?;
+        let outcome = self
+            .storage
+            .apply_ingest_candidate(IngestCandidateApply {
+                artifact: artifact.clone(),
+                expected_base,
+                expected_mutation_epoch,
+                candidate: version,
+                publication_mapping: publication_mapping.clone(),
+                request_digest: request.clone(),
+                write_digest: write,
+                changes: cs,
+                embeddings: writes,
+                payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
+                receipt_seed,
+            })
+            .await
+            .map_err(IngestError::CheckpointApply)?;
+
+        Self::validate_checkpoint_payload(&outcome.checkpoint)?;
+        if outcome.checkpoint.state == IngestCheckpointState::Finalized {
+            return Self::decode_finalized_checkpoint(&outcome.checkpoint);
+        }
+        #[cfg(test)]
+        if outcome.newly_applied
+            && self
+                .stop_after_candidate_apply_once
+                .swap(false, Ordering::AcqRel)
+        {
+            return Err(IngestError::TestStopAfterCandidateApply);
+        }
+
+        self.finalize_checkpoint_report(
+            &artifact,
+            version,
+            publication_mapping,
+            &request,
+            &outcome.checkpoint,
+        )
+        .await
+    }
+
+    fn validate_checkpoint_payload(
+        checkpoint: &IngestCheckpoint,
+    ) -> Result<(), IngestError<L::Error>> {
+        if checkpoint.payload_version != INGEST_RECEIPT_PAYLOAD_VERSION {
+            return Err(IngestError::CheckpointReceipt {
+                detail: format!(
+                    "unsupported stored payload version {}; expected {}",
+                    checkpoint.payload_version, INGEST_RECEIPT_PAYLOAD_VERSION
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    fn decode_finalized_checkpoint(
+        checkpoint: &IngestCheckpoint,
+    ) -> Result<IngestReport, IngestError<L::Error>> {
+        let bytes =
+            checkpoint
+                .result_receipt
+                .as_deref()
+                .ok_or_else(|| IngestError::CheckpointReceipt {
+                    detail: "finalized checkpoint has no result receipt".to_owned(),
+                })?;
+        decode_result(bytes).map_err(|source| IngestError::CheckpointReceipt {
+            detail: source.to_string(),
         })
+    }
+
+    async fn finalize_checkpoint_report(
+        &self,
+        artifact: &ArtifactRef,
+        candidate: Snapshot,
+        publication_mapping: Option<SnapshotVersion>,
+        request_digest: &hylla_storage::IngestDigest,
+        checkpoint: &IngestCheckpoint,
+    ) -> Result<IngestReport, IngestError<L::Error>> {
+        let seed = decode_seed(&checkpoint.receipt_seed).map_err(|source| {
+            IngestError::CheckpointReceipt {
+                detail: source.to_string(),
+            }
+        })?;
+        let report = assemble_report(seed, checkpoint.apply_report, checkpoint.embedding_report)
+            .map_err(|source| IngestError::CheckpointReceipt {
+                detail: source.to_string(),
+            })?;
+        let result_receipt =
+            encode_result(&report).map_err(|source| IngestError::CheckpointReceipt {
+                detail: source.to_string(),
+            })?;
+        let finalized = self
+            .storage
+            .finalize_ingest_candidate(IngestFinalize {
+                artifact: artifact.clone(),
+                candidate,
+                publication_mapping,
+                request_digest: request_digest.clone(),
+                payload_version: INGEST_RECEIPT_PAYLOAD_VERSION,
+                result_receipt,
+            })
+            .await
+            .map_err(IngestError::CheckpointFinalize)?;
+        Self::validate_checkpoint_payload(&finalized.checkpoint)?;
+        Self::decode_finalized_checkpoint(&finalized.checkpoint)
     }
 }
 
@@ -1355,14 +1709,40 @@ where
 }
 
 #[cfg(test)]
+mod vector_apply_retry_tests;
+
+#[cfg(test)]
 mod tests {
+    use std::num::NonZeroU32;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use hylla_blob_fs::FsBlobStore;
     use hylla_doc::PdfiumDocLoader;
+    use hylla_llm::{CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter};
+    use hylla_model::{ReleaseStamp, VersionScheme};
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
 
     use super::*;
+
+    const TEST_EMBEDDING_MODEL: &str = "test/publication-effects-v1";
+
+    struct CountingEmbedder {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl Embedder for CountingEmbedder {
+        async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Ok(vec![vec![0.0, 0.0]; inputs.len()])
+        }
+
+        fn model_id(&self) -> &str {
+            TEST_EMBEDDING_MODEL
+        }
+    }
 
     async fn store() -> LibsqlStorage {
         let s = LibsqlStorage::open_in_memory().await.expect("open");
@@ -1370,10 +1750,40 @@ mod tests {
         s
     }
 
+    async fn vector_store(dimension: NonZeroU32) -> LibsqlStorage {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(dimension)
+            .expect("configure embedding dimension before schema");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+    }
+
     fn blob_store() -> (FsBlobStore, TempDir) {
         let dir = TempDir::new().expect("tempdir");
         let root = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
         (FsBlobStore::new(root), dir)
+    }
+
+    #[test]
+    fn operation_identity_binding_is_stable_and_domain_separates_release_intent() {
+        let base = hylla_storage::IngestDigest::new("42".repeat(32)).expect("canonical digest");
+        let first = bind_operation_identity(base.clone(), Some(b"release-a"));
+        assert_eq!(
+            first,
+            bind_operation_identity(base.clone(), Some(b"release-a")),
+            "an exact operation retry must reconstruct the same digest"
+        );
+        assert_ne!(
+            first,
+            bind_operation_identity(base.clone(), Some(b"release-b")),
+            "a different release identity must not authenticate the checkpoint"
+        );
+        assert_eq!(
+            bind_operation_identity(base.clone(), None),
+            base,
+            "legacy callers preserve their canonical request digest"
+        );
     }
 
     #[test]
@@ -1482,6 +1892,208 @@ mod tests {
         IngestPipeline::new(storage, None, blobs)
     }
 
+    #[tokio::test]
+    async fn applied_checkpoint_retry_finalizes_and_replays_the_exact_report() {
+        let repo = TempDir::new().expect("tempdir");
+        std::fs::write(repo.path().join("lib.rs"), "fn recover() -> i32 { 1 }\n")
+            .expect("write fixture");
+        let root = utf8_root(&repo);
+        let artifact = ArtifactRef::new("github.com/me/applied-recovery", "main").unwrap();
+        let version = Snapshot::committed(1).unwrap();
+        let storage = store().await;
+        let observer = storage.clone();
+        let (blobs, _blob_dir) = blob_store();
+        let pipeline = pipeline(storage, blobs);
+        pipeline.arm_test_stop_after_candidate_apply();
+
+        let stopped = pipeline
+            .ingest_with_operation_identity(&root, artifact.clone(), version, b"release-operation")
+            .await
+            .expect_err("test seam stops after candidate apply");
+        assert!(matches!(stopped, IngestError::TestStopAfterCandidateApply));
+        assert_eq!(
+            observer
+                .ingest_checkpoint(&artifact)
+                .await
+                .expect("checkpoint")
+                .expect("applied checkpoint")
+                .state,
+            IngestCheckpointState::Applied
+        );
+
+        let finalized = pipeline
+            .ingest_with_operation_identity(&root, artifact.clone(), version, b"release-operation")
+            .await
+            .expect("retry finalizes applied candidate");
+        assert_eq!(
+            observer
+                .ingest_checkpoint(&artifact)
+                .await
+                .expect("checkpoint")
+                .expect("finalized checkpoint")
+                .state,
+            IngestCheckpointState::Finalized
+        );
+        let replay = pipeline
+            .ingest_with_operation_identity(&root, artifact, version, b"release-operation")
+            .await
+            .expect("finalized retry replays");
+        assert_eq!(replay, finalized);
+    }
+
+    #[tokio::test]
+    async fn publication_intent_is_exact_across_candidate_finalize_and_retained_replay() {
+        let repo = TempDir::new().expect("tempdir");
+        std::fs::write(repo.path().join("lib.rs"), "fn publish() -> i32 { 1 }\n")
+            .expect("write fixture");
+        let root = utf8_root(&repo);
+        let artifact = ArtifactRef::new("github.com/me/publication-recovery", "main").unwrap();
+        let candidate = Snapshot::committed(1).unwrap();
+        let mapping = SnapshotVersion {
+            snapshot: candidate,
+            version: Some(ReleaseStamp {
+                scheme: VersionScheme::SemverBitpack,
+                value: 42,
+            }),
+            label: Some("v0.0.42".to_owned()),
+            git_hash: Some("0123456789abcdef".to_owned()),
+        };
+        let storage = store().await;
+        let observer = storage.clone();
+        let (blobs, _blob_dir) = blob_store();
+        let pipeline = pipeline(storage, blobs);
+        pipeline.arm_test_stop_after_candidate_apply();
+
+        let stopped = pipeline
+            .ingest_with_publication(&root, artifact.clone(), candidate, Some(mapping.clone()))
+            .await
+            .expect_err("test seam stops after candidate apply");
+        assert!(matches!(stopped, IngestError::TestStopAfterCandidateApply));
+        let applied = observer
+            .ingest_checkpoint(&artifact)
+            .await
+            .expect("checkpoint read")
+            .expect("applied checkpoint");
+        assert_eq!(applied.state, IngestCheckpointState::Applied);
+        assert_eq!(
+            applied.publication_mapping,
+            Some(mapping.clone()),
+            "candidate retains the exact typed publication intent"
+        );
+
+        let finalized = pipeline
+            .ingest_with_publication(&root, artifact.clone(), candidate, Some(mapping.clone()))
+            .await
+            .expect("exact retry finalizes retained candidate");
+        let finalized_checkpoint = observer
+            .ingest_checkpoint(&artifact)
+            .await
+            .expect("checkpoint read")
+            .expect("finalized checkpoint");
+        assert_eq!(
+            finalized_checkpoint.publication_mapping, applied.publication_mapping,
+            "candidate and finalize carry byte-for-byte equal typed intent"
+        );
+        assert_eq!(
+            observer
+                .snapshot_versions(&artifact)
+                .await
+                .expect("published mapping"),
+            vec![mapping.clone()],
+            "finalize publishes exactly the retained mapping"
+        );
+
+        let replay = pipeline
+            .ingest_with_publication(&root, artifact, candidate, Some(mapping))
+            .await
+            .expect("finalized checkpoint replays");
+        assert_eq!(
+            replay, finalized,
+            "retained replay returns the exact receipt"
+        );
+    }
+
+    #[tokio::test]
+    async fn mismatched_publication_snapshot_has_zero_storage_provider_or_blob_effects() {
+        let repo = TempDir::new().expect("tempdir");
+        std::fs::write(repo.path().join("lib.rs"), "fn rejected() -> i32 { 1 }\n")
+            .expect("write fixture");
+        let root = utf8_root(&repo);
+        let artifact = ArtifactRef::new("github.com/me/publication-mismatch", "main").unwrap();
+        let candidate = Snapshot::committed(1).unwrap();
+        let mapping_snapshot = Snapshot::committed(2).unwrap();
+        let mapping = SnapshotVersion {
+            snapshot: mapping_snapshot,
+            version: Some(ReleaseStamp {
+                scheme: VersionScheme::GitOrdinal,
+                value: 2,
+            }),
+            label: None,
+            git_hash: Some("fedcba9876543210".to_owned()),
+        };
+        let dimension = NonZeroU32::new(2).unwrap();
+        let storage = vector_store(dimension).await;
+        let observer = storage.clone();
+        let embedder = Arc::new(CountingEmbedder {
+            calls: AtomicUsize::new(0),
+        });
+        let runtime = ContentEmbeddingRuntime::new(
+            embedder.clone(),
+            GuardConfig {
+                max_input_tokens: 8_192,
+                margin: 0,
+            },
+            TokenCounter::resolve(CL100K_BASE).expect("tokenizer"),
+            TEST_EMBEDDING_MODEL,
+            dimension,
+            FallbackPolicy::Reject,
+        )
+        .expect("validated runtime");
+        let (blobs, blob_dir) = blob_store();
+        let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs)
+            .with_content_embedding(runtime);
+
+        let error = pipeline
+            .ingest_with_publication(&root, artifact.clone(), candidate, Some(mapping))
+            .await
+            .expect_err("mapping mismatch must fail at the entry boundary");
+        assert!(matches!(
+            error,
+            IngestError::PublicationSnapshotMismatch {
+                candidate: actual_candidate,
+                mapping_snapshot: actual_mapping,
+            } if actual_candidate == candidate.value()
+                && actual_mapping == mapping_snapshot.value()
+        ));
+        assert_eq!(
+            embedder.calls.load(Ordering::Relaxed),
+            0,
+            "invalid intent must not contact the provider"
+        );
+        assert!(
+            matches!(
+                Storage::get_artifact(&observer, &artifact).await,
+                Err(StorageError::ArtifactNotFound(_))
+            ),
+            "invalid intent must not create or advance artifact state"
+        );
+        assert_eq!(
+            observer
+                .ingest_checkpoint(&artifact)
+                .await
+                .expect("checkpoint read"),
+            None,
+            "invalid intent must not retain candidate state"
+        );
+        assert!(
+            std::fs::read_dir(blob_dir.path())
+                .expect("read blob root")
+                .next()
+                .is_none(),
+            "invalid intent must not store blobs"
+        );
+    }
+
     /// E2 ACCEPTANCE: a parallel run (concurrency 8) produces a byte-identical
     /// [`IngestReport`] to a forced-serial baseline (concurrency 1) on the same
     /// multi-file fixture — proving the walk-order reassembly makes fan-out
@@ -1503,6 +2115,8 @@ mod tests {
                 &cancel,
                 1,
                 false,
+                None,
+                None,
             )
             .await
             .expect("serial ingest");
@@ -1517,6 +2131,8 @@ mod tests {
                 &cancel,
                 8,
                 false,
+                None,
+                None,
             )
             .await
             .expect("parallel ingest");

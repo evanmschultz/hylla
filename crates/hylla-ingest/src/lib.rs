@@ -4,6 +4,7 @@
 
 pub mod builder;
 pub mod cancel;
+pub mod code_only;
 pub mod embedding;
 pub mod git;
 pub mod parser;
@@ -30,6 +31,10 @@ pub mod surfaces {
 pub mod walker;
 
 pub use cancel::CancelToken;
+pub use code_only::{
+    CodeOnlyBlobStore, CodeOnlyDocLoadError, CodeOnlyDocLoader, CodeOnlyIngestPipeline,
+    code_only_pipeline,
+};
 pub use git::{
     CommitProvenance, GitError, first_parent_ordinal, head_hash, head_provenance, is_dirty,
 };
