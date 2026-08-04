@@ -3821,3 +3821,107 @@ Process lesson recorded in the same commit: on 2026-08-03 the orchestrator found
 missing, inferred an unauthorized deletion, called it a probable scope violation, and RESTORED
 the file — against the developer's deliberate intent. An unexplained state change is a question
 to ask, not a violation to assume.
+
+## DL-142 · Cascade methodology reinstated for Hylla DEVELOPMENT only (dev, 2026-08-04)
+
+`CASCADE_METHODOLOGY.md` (585 lines, last at `b866b04a`) was deleted by `06b64cd8`
+"chore: purge Go-era tree and stale docs for the rust rewrite" on 2026-07-07, and its final
+committed version already carried a HISTORICAL/deprecated banner naming "LEAN + Workflow-driven
+mode" as its successor. Reinstating it is a DELIBERATE REVERSAL by the developer, recorded as a
+ruling rather than a silent recovery. The deprecation was regretted; the successor it named is
+itself now superseded.
+
+Scope, load-bearing: cascade governs how WE build Hylla. It does NOT enter the product, the
+binary, or any user-facing enum, and it is never imposed on users. A marketplace-optional
+workflow later is the only shipping path contemplated.
+
+Corollary ratified the same day: **Hylla supplies ENFORCEMENT; the user supplies the TAXONOMY.**
+Users declare node types, multiplicity, and invariants; Hylla validates against what the user
+declared and ships none of its own. HYLLA.md §1's "declarative typed DAG skeleton" is ambiguous
+about whose types and must be amended to say user-declared explicitly.
+
+## DL-143 · QA density = hybrid by risk tier (dev, 2026-08-04)
+
+Cascade specifies NO LLM QA at droplet level: leaves are gated by a deterministic oracle
+(`cargo xtask ci`), and proof/falsification twins run at PLANNER nodes. HYLLA.md §5 said a pair
+after EVERY dispatch. Ruling: a QA pair at EVERY planner node — so QA exists at every LEVEL of
+the tree — PLUS a pair on any droplet flagged RISKY; routine droplets are ci-gated only.
+
+Rationale: cascade's own dogfood found droplet-level LLM QA pays full cost for near-zero signal,
+BECAUSE code has a deterministic leaf oracle. Risk-tiering keeps §5's protection exactly where it
+was earned without paying a pair per 60-LOC leaf. Builder cap ruled tighter than the recovered
+doc: 1-2 code blocks, NEVER more than 60 prod LOC (doc said 80).
+
+Domain caveat, and the reason this is not a universal rule: research/literature cascades have NO
+deterministic leaf oracle, so QA density INVERTS there — every leaf needs grounding verification.
+Recorded in `docs/ARTICLES.md` E1.
+
+## DL-144 · cas_* agents ship as agent files; --bare bundles are a named unit (dev, 2026-08-04)
+
+`ta_*` personas are converted to `cas_*`. They ship as `main/.claude/agents/*.md`, whose per-agent
+`tools:` allowlists enforce role separation. Cascade's isolation-enforcement section is therefore
+NOT satisfied at ship time and that deviation is recorded honestly in the methodology doc rather
+than papered over: built-in subagents inherit project context by design.
+
+The isolated path lands later as a named unit. Two facts make it worth doing rather than
+abandoning: `hylla-harness` ALREADY implements it (`adapters/claude.rs:90-104` builds
+`--bare -p --output-format stream-json --settings --mcp-config --strict-mcp-config`;
+`spawn.rs:534-537` uses `env_clear()` so even `HOME` is unset) but no workspace crate depends on
+`hylla-harness` — it is built, tested, never wired. And its `--bare` guarantee rests on a prose
+note from 2026-07-12 against CLI 2.1.207 while we now run 2.1.221, so the unit must include a
+real-binary sentinel canary, not a re-assertion.
+
+## DL-145 · Cascade tree state = Tasks live + markdown durable record (dev, 2026-08-04)
+
+Cascade assumes an action-item DB enforcing parent-children-complete, `blocked_by` gating,
+`failed` as a first-class state, and full-snapshot-per-change audit. Nothing here provides that;
+the orchestrator is the dispatcher by hand. Ruling: built-in Task tools drive execution and give
+the developer a live view; `docs/cascades/<name>.md` holds the full node table (kind,
+structural_type, blocked_by, acceptance), written at plan-close and updated at cascade-close.
+
+The markdown is not bookkeeping — it is what the `retro` pass reads alongside the agent-audit
+rows. Without a durable plan artifact there is nothing to compare the audit against.
+
+## DL-146 · Cascade node vocabulary: structural_type + kind + lens + multiplicity (dev, 2026-08-04)
+
+`role` is DROPPED as an axis: it is derivable from `kind` for nearly every value
+(`kind=build` -> builder, `kind=qa-proof` -> qa-proof). The only genuine divergence is FE, where
+`qa-a11y`/`qa-visual` are proof-flavored QA wearing different lenses — a modifier, not an axis.
+
+Shape:
+- `structural_type` — UNIVERSAL across domains, unchanged: cascade / drop / segment / confluence
+  / droplet. The vocabulary is water, not code; a confluence is a synthesis chapter as readily as
+  an integration commit. Strongest axis in the doc for cross-domain framing.
+- `kind` — per-domain CLOSED set (closed within a domain, extensible across them, so plan-QA can
+  still attack misclassification). Our code kinds: plan, build, probe, research, qa-proof,
+  qa-falsification, audit, retro, closeout, human-verify.
+- `lens` — optional modifier on QA kinds (a11y / visual / security / perf).
+- `multiplicity` + fusion strategy — candidate fan-out. FIXED AT 1 for Hylla development;
+  user-settable in the product; the field the divergent-agent research track exercises.
+
+DROPPED: `commit` (illegal twice over — §6 makes git orchestrator-only, and DL-140 bans the
+haiku commit agent), `refinement` and `discussion` (action-item-DB parking spots; `docs/DEFERRED.md`
+already does that job), `design` (no such agent exists). The four QA kinds collapse to two.
+
+ADDED, and the reason matters: `probe` and `audit` exist as kinds so plan-QA can attack their
+ABSENCE. §5 requires an executed probe on every RISKY unit and a full tool-call audit; work that
+is not a node cannot be found missing. `retro` is a cascade-end pass reading the audit data to
+ask which agents underperformed and how the process should change — distinct from Tillsyn's dead
+`refinement`, and the feedback loop that keeps the methodology improving rather than ossifying.
+
+## DL-147 · Divergent (not "entropic") agents are a RESEARCH track, gated on a control (dev, 2026-08-04)
+
+Agents tasked with deliberately orthogonal perspectives, reviewed convergently. Named `divergent`
+after Guilford's divergent/convergent thinking: "entropic"/"entropy" describe randomness, and the
+mechanism wanted is AIMED orthogonality — cheap randomness is already available by raising
+temperature. Convergent framing also pairs with the existing proof/falsification pair, which both
+narrow.
+
+NOT part of Hylla development methodology (multiplicity stays 1 there). Before any claim is
+drafted, four pre-registered arms must run: (1) baseline single agent; (2) N normal agents fused,
+isolating multiplicity; (3) one agent at raised temperature, isolating randomness; (4) divergent +
+convergent review. If arm 4 does not beat arms 2 AND 3, the published finding is "divergence adds
+nothing over multiplicity". Recorded in `docs/ARTICLES.md` B4.
+
+Coherence note: HYLLA.md already blends a UCB exploration bonus into rerank — deliberately
+sampling the under-explored. A divergent agent is the same principle at the agent layer.
