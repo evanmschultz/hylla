@@ -58,6 +58,15 @@ CREATE TABLE IF NOT EXISTS artifacts (
     PRIMARY KEY (artifact_id, branch)
 );
 
+-- Monotonic durable ABA token for every artifact-scoped mutation. Absence is
+-- epoch zero; rows are created only by the first successful mutation.
+CREATE TABLE IF NOT EXISTS artifact_mutation_epochs (
+    artifact_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    epoch INTEGER NOT NULL CHECK (epoch >= 0),
+    PRIMARY KEY (artifact_id, branch)
+);
+
 CREATE TABLE IF NOT EXISTS nodes (
     scope_kind TEXT NOT NULL,
     artifact_id TEXT NOT NULL,
@@ -169,6 +178,112 @@ CREATE TABLE IF NOT EXISTS activation (
     usage_count INTEGER NOT NULL,
     last_used_snapshot INTEGER NOT NULL
 );
+
+-- One retained durable ingest checkpoint per artifact/branch. Absence is the
+-- implicit pre-apply state: candidate structure, embeddings, reports, and the
+-- `applied` row commit in one transaction; head + final receipt commit in the
+-- second. There is deliberately no durable reservation/lease state.
+CREATE TABLE IF NOT EXISTS ingest_checkpoints (
+    artifact_id TEXT NOT NULL CHECK (length(artifact_id) > 0),
+    branch TEXT NOT NULL CHECK (length(branch) > 0),
+
+    candidate_snapshot INTEGER NOT NULL CHECK (
+        candidate_snapshot >= 0
+        AND candidate_snapshot % 1000000 = 0
+    ),
+    base_snapshot INTEGER CHECK (
+        base_snapshot IS NULL
+        OR (
+            base_snapshot >= 0
+            AND base_snapshot % 1000000 = 0
+        )
+    ),
+
+    publication_mapping_present INTEGER NOT NULL DEFAULT 0 CHECK (
+        publication_mapping_present IN (0, 1)
+    ),
+    publication_mapping_snapshot INTEGER,
+    publication_mapping_version INTEGER,
+    publication_mapping_scheme TEXT,
+    publication_mapping_label TEXT,
+    publication_mapping_git_hash TEXT,
+
+    request_digest TEXT NOT NULL CHECK (
+        length(request_digest) = 64
+        AND request_digest NOT GLOB '*[^0-9a-f]*'
+    ),
+    write_digest TEXT NOT NULL CHECK (
+        length(write_digest) = 64
+        AND write_digest NOT GLOB '*[^0-9a-f]*'
+    ),
+
+    state TEXT NOT NULL CHECK (state IN ('applied', 'finalized')),
+    payload_version INTEGER NOT NULL CHECK (payload_version >= 1),
+    receipt_seed BLOB NOT NULL CHECK (length(receipt_seed) > 0),
+
+    nodes_written INTEGER NOT NULL CHECK (nodes_written >= 0),
+    edges_written INTEGER NOT NULL CHECK (edges_written >= 0),
+    windows_closed INTEGER NOT NULL CHECK (windows_closed >= 0),
+    files_evicted INTEGER NOT NULL CHECK (files_evicted >= 0),
+    embeddings_written INTEGER NOT NULL CHECK (embeddings_written >= 0),
+    embeddings_rejected_over_cap INTEGER NOT NULL CHECK (
+        embeddings_rejected_over_cap >= 0
+    ),
+
+    result_receipt BLOB,
+
+    PRIMARY KEY (artifact_id, branch),
+
+    CHECK (
+        base_snapshot IS NULL
+        OR candidate_snapshot > base_snapshot
+    ),
+    -- NULL-SAFE BY CONSTRUCTION. SQLite accepts a CHECK that evaluates to NULL
+    -- (only an explicit FALSE rejects), so every arm must resolve to TRUE/FALSE
+    -- and never NULL. `=` / `>=` / `IN` against a NULL payload column yield
+    -- NULL, which would make a violating row's OR-chain NULL and silently
+    -- ACCEPTED. Each nullable comparand therefore carries an explicit
+    -- `IS NOT NULL` guard FIRST: a NULL comparand makes that conjunct FALSE,
+    -- and `FALSE AND NULL = FALSE`, so the arm collapses to FALSE instead of
+    -- NULL. Do not "simplify" the guards away — they are the enforcement.
+    CHECK (
+        (
+            publication_mapping_present = 0
+            AND publication_mapping_snapshot IS NULL
+            AND publication_mapping_version IS NULL
+            AND publication_mapping_scheme IS NULL
+            AND publication_mapping_label IS NULL
+            AND publication_mapping_git_hash IS NULL
+        )
+        OR
+        (
+            publication_mapping_present = 1
+            AND publication_mapping_snapshot IS NOT NULL
+            AND publication_mapping_snapshot = candidate_snapshot
+            AND publication_mapping_version IS NOT NULL
+            AND publication_mapping_version >= 0
+            AND publication_mapping_scheme IS NOT NULL
+            AND publication_mapping_scheme IN ('semver_bitpack', 'git_ordinal')
+        )
+        OR
+        (
+            publication_mapping_present = 1
+            AND publication_mapping_snapshot IS NOT NULL
+            AND publication_mapping_snapshot = candidate_snapshot
+            AND publication_mapping_version IS NULL
+            AND publication_mapping_scheme IS NULL
+        )
+    ),
+    CHECK (
+        (state = 'applied' AND result_receipt IS NULL)
+        OR
+        (
+            state = 'finalized'
+            AND result_receipt IS NOT NULL
+            AND length(result_receipt) > 0
+        )
+    )
+);
 "#;
 
 /// The three promoted enrichment columns, `(name, sql_type, json_path)`,
@@ -186,6 +301,24 @@ const ENRICHMENT_COLUMNS: &[(&str, &str, &str)] = &[
     ("enrichment_status", "TEXT", "$.status"),
     ("review_due", "INTEGER", "$.review_due"),
     ("review_pass", "INTEGER", "$.review_pass"),
+];
+
+/// Durable optional publication intent added to legacy checkpoint tables.
+///
+/// `publication_mapping_present` is load-bearing: an explicit `Some` mapping
+/// whose release/label/hash are all absent must remain distinct from `None`.
+/// Legacy rows default to truthful absence; hydration rechecks the cross-column
+/// invariants because SQLite cannot add a table-level CHECK via `ALTER TABLE`.
+const INGEST_CHECKPOINT_PUBLICATION_COLUMNS: &[(&str, &str)] = &[
+    (
+        "publication_mapping_present",
+        "INTEGER NOT NULL DEFAULT 0 CHECK (publication_mapping_present IN (0, 1))",
+    ),
+    ("publication_mapping_snapshot", "INTEGER"),
+    ("publication_mapping_version", "INTEGER"),
+    ("publication_mapping_scheme", "TEXT"),
+    ("publication_mapping_label", "TEXT"),
+    ("publication_mapping_git_hash", "TEXT"),
 ];
 
 /// Creates the index over the promoted `enrichment_status` column. Run
@@ -230,14 +363,16 @@ impl LibsqlStorage {
     /// Returns [`LibsqlError::Backend`] if any underlying `execute_batch`
     /// call fails (malformed SQL, IO failure).
     pub async fn ensure_schema(&self) -> Result<(), LibsqlError> {
+        let _write_guard = self.lock_write().await;
         self.conn.execute_batch(SCHEMA_SQL).await?;
         self.ensure_enrichment_columns().await?;
         self.ensure_snapshot_version_scheme_column().await?;
+        self.ensure_ingest_checkpoint_publication_columns().await?;
         self.ensure_veracity_columns().await?;
         self.ensure_embedding_rejected_column().await?;
         self.conn.execute_batch(ENRICHMENT_INDEX_SQL).await?;
-        self.ensure_search_schema().await?;
-        self.ensure_vector_schema().await?;
+        self.ensure_search_schema_ungated().await?;
+        self.ensure_vector_schema_ungated().await?;
         Ok(())
     }
 
@@ -282,6 +417,45 @@ impl LibsqlStorage {
             self.conn
                 .execute("ALTER TABLE snapshot_versions ADD COLUMN scheme TEXT", ())
                 .await?;
+        }
+        Ok(())
+    }
+
+    /// Additively grows a pre-publication-intent checkpoint table.
+    ///
+    /// Existing rows retain exact `None` behavior through the discriminator's
+    /// `DEFAULT 0`; every payload column remains NULL. Fresh databases receive
+    /// the stronger table-level pairing/domain CHECK from [`SCHEMA_SQL`].
+    /// Hydration independently validates both shapes, so a permissive legacy or
+    /// externally-created table can never coerce malformed intent into `None`.
+    ///
+    /// # Errors
+    /// [`LibsqlError::Backend`] if schema inspection or an additive column
+    /// migration fails.
+    async fn ensure_ingest_checkpoint_publication_columns(&self) -> Result<(), LibsqlError> {
+        for (column, definition) in INGEST_CHECKPOINT_PUBLICATION_COLUMNS {
+            let mut present = false;
+            let mut rows = self
+                .conn
+                .query(
+                    "SELECT name FROM pragma_table_info('ingest_checkpoints')",
+                    (),
+                )
+                .await?;
+            while let Some(row) = rows.next().await? {
+                if row.get::<String>(0)? == *column {
+                    present = true;
+                    break;
+                }
+            }
+            if !present {
+                self.conn
+                    .execute(
+                        &format!("ALTER TABLE ingest_checkpoints ADD COLUMN {column} {definition}"),
+                        (),
+                    )
+                    .await?;
+            }
         }
         Ok(())
     }
@@ -457,11 +631,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn schema_creates_all_three_tables() {
+    async fn schema_creates_core_and_checkpoint_tables() {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
 
-        for table in ["artifacts", "nodes", "edges"] {
+        for table in ["artifacts", "nodes", "edges", "ingest_checkpoints"] {
             let mut rows = storage
                 .conn
                 .query(
@@ -477,6 +651,206 @@ mod tests {
                 .unwrap_or_else(|| panic!("table {table} was not created"));
             let name: String = row.get(0).expect("name column");
             assert_eq!(name, table);
+        }
+    }
+
+    /// A database created before the checkpoint protocol gains the new table
+    /// additively, and a second migration remains an idempotent no-op.
+    #[tokio::test]
+    async fn legacy_schema_upgrades_with_ingest_checkpoints_idempotently() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .conn
+            .execute_batch(
+                "CREATE TABLE artifacts (
+                    artifact_id TEXT NOT NULL,
+                    branch TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    latest_version INTEGER NOT NULL,
+                    PRIMARY KEY (artifact_id, branch)
+                );",
+            )
+            .await
+            .expect("legacy artifacts table");
+
+        storage.ensure_schema().await.expect("upgrade schema");
+        storage
+            .ensure_schema()
+            .await
+            .expect("idempotent re-upgrade");
+
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT sql FROM sqlite_master
+                 WHERE type = 'table' AND name = 'ingest_checkpoints'",
+                (),
+            )
+            .await
+            .expect("query sqlite_master");
+        let row = rows
+            .next()
+            .await
+            .expect("row fetch")
+            .expect("checkpoint table");
+        let sql: String = row.get(0).expect("table sql");
+        assert!(sql.contains("PRIMARY KEY (artifact_id, branch)"));
+        assert!(sql.contains("state IN ('applied', 'finalized')"));
+
+        let mut columns = storage
+            .conn
+            .query(
+                "SELECT name FROM pragma_table_info('ingest_checkpoints')",
+                (),
+            )
+            .await
+            .expect("checkpoint columns");
+        let mut names = Vec::new();
+        while let Some(row) = columns.next().await.expect("column row") {
+            names.push(row.get::<String>(0).expect("column name"));
+        }
+        for (column, _) in INGEST_CHECKPOINT_PUBLICATION_COLUMNS {
+            assert!(names.iter().any(|name| name == column), "missing {column}");
+        }
+    }
+
+    #[tokio::test]
+    async fn ingest_checkpoint_schema_rejects_invalid_digest_state_and_payload_cardinality() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+
+        let invalid_rows = [
+            // Non-canonical request digest.
+            "INSERT INTO ingest_checkpoints VALUES (
+                'a', 'main', 2000000, 1000000,
+                0, NULL, NULL, NULL, NULL, NULL, 'ABC',
+                'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                'applied', 1, x'01', 0, 0, 0, 0, 0, 0, NULL
+            )",
+            // Unknown durable state.
+            "INSERT INTO ingest_checkpoints VALUES (
+                'b', 'main', 2000000, 1000000,
+                0, NULL, NULL, NULL, NULL, NULL,
+                'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                'reserved', 1, x'01', 0, 0, 0, 0, 0, 0, NULL
+            )",
+            // Applied rows cannot carry a final receipt.
+            "INSERT INTO ingest_checkpoints VALUES (
+                'c', 'main', 2000000, 1000000,
+                0, NULL, NULL, NULL, NULL, NULL,
+                'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                'applied', 1, x'01', 0, 0, 0, 0, 0, 0, x'02'
+            )",
+            // Finalized rows require a non-empty final receipt.
+            "INSERT INTO ingest_checkpoints VALUES (
+                'd', 'main', 2000000, 1000000,
+                0, NULL, NULL, NULL, NULL, NULL,
+                'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                'finalized', 1, x'01', 0, 0, 0, 0, 0, 0, x''
+            )",
+            // Explicit absence cannot carry mapping payload.
+            "INSERT INTO ingest_checkpoints VALUES (
+                'e', 'main', 2000000, 1000000,
+                0, 2000000, NULL, NULL, NULL, NULL,
+                'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                'applied', 1, x'01', 0, 0, 0, 0, 0, 0, NULL
+            )",
+            // Present mapping release value and scheme are inseparable.
+            "INSERT INTO ingest_checkpoints VALUES (
+                'f', 'main', 2000000, 1000000,
+                1, 2000000, 42, NULL, NULL, NULL,
+                'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                'applied', 1, x'01', 0, 0, 0, 0, 0, 0, NULL
+            )",
+            // Mapping snapshot must be the candidate being published.
+            "INSERT INTO ingest_checkpoints VALUES (
+                'g', 'main', 2000000, 1000000,
+                1, 3000000, NULL, NULL, NULL, NULL,
+                'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                'applied', 1, x'01', 0, 0, 0, 0, 0, 0, NULL
+            )",
+        ];
+
+        for sql in invalid_rows {
+            assert!(
+                storage.conn.execute(sql, ()).await.is_err(),
+                "constraint accepted invalid row: {sql}"
+            );
+        }
+    }
+
+    /// Three-valued-logic lock on the `publication_mapping_*` table CHECK.
+    ///
+    /// SQLite ACCEPTS a CHECK that evaluates to NULL — only an explicit FALSE
+    /// rejects. Before the `IS NOT NULL` guards, arms such as
+    /// `publication_mapping_scheme IN (...)` went NULL on a NULL scheme, so a
+    /// half-populated mapping produced `FALSE OR NULL OR FALSE` = NULL and
+    /// persisted silently. This probes BOTH directions on the SAME table: every
+    /// three-valued hole must reject, and every legitimate mapping shape
+    /// (absent, full release+scheme, release-less label/hash) must still insert
+    /// — so a future "simplification" that drops a guard, or one that
+    /// over-tightens into rejecting real writes, fails here.
+    #[tokio::test]
+    async fn ingest_checkpoint_publication_mapping_check_is_null_safe() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+
+        // Only the six `publication_mapping_*` columns vary; everything else is
+        // a valid `applied` checkpoint at candidate 2000000.
+        let row = |id: &str, mapping: &str| {
+            format!(
+                "INSERT INTO ingest_checkpoints VALUES (
+                    '{id}', 'main', 2000000, 1000000, {mapping},
+                    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                    'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+                    'applied', 1, x'01', 0, 0, 0, 0, 0, 0, NULL
+                )"
+            )
+        };
+
+        // present, snapshot, version, scheme, label, git_hash
+        let rejected = [
+            // Release value without its scheme (the NULL-accepted hole).
+            ("h1", "1, 2000000, 42, NULL, NULL, NULL"),
+            // Scheme without its release value (mirror hole).
+            ("h2", "1, 2000000, NULL, 'semver_bitpack', NULL, NULL"),
+            // Present mapping carrying no snapshot at all.
+            ("h3", "1, NULL, NULL, NULL, NULL, NULL"),
+            ("h4", "1, NULL, 7, 'git_ordinal', NULL, NULL"),
+            // Already-FALSE arms: negative release, unknown scheme.
+            ("h5", "1, 2000000, -1, 'semver_bitpack', NULL, NULL"),
+            ("h6", "1, 2000000, 42, 'bogus', NULL, NULL"),
+        ];
+        for (id, mapping) in rejected {
+            let sql = row(id, mapping);
+            assert!(
+                storage.conn.execute(&sql, ()).await.is_err(),
+                "constraint accepted invalid mapping row: {sql}"
+            );
+        }
+
+        let accepted = [
+            // Truthful absence.
+            ("k1", "0, NULL, NULL, NULL, NULL, NULL"),
+            // Full release identity, both schemes, zero is a valid release.
+            ("k2", "1, 2000000, 0, 'semver_bitpack', NULL, NULL"),
+            ("k3", "1, 2000000, 99, 'git_ordinal', 'v1.2.3', 'deadbeef'"),
+            // Release-less publication intent: label/hash provenance only.
+            ("k4", "1, 2000000, NULL, NULL, 'wip', 'cafebabe'"),
+        ];
+        for (id, mapping) in accepted {
+            let sql = row(id, mapping);
+            storage
+                .conn
+                .execute(&sql, ())
+                .await
+                .unwrap_or_else(|error| panic!("constraint rejected valid row {sql}: {error}"));
         }
     }
 

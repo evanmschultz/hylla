@@ -43,6 +43,7 @@ impl LibsqlStorage {
         if facts.is_empty() {
             return Ok(());
         }
+        let _write_guard = self.lock_write().await;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -110,6 +111,7 @@ impl LibsqlStorage {
         node_id: &hylla_model::NodeId,
     ) -> Result<(), LibsqlError> {
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
+        let _write_guard = self.lock_write().await;
         self.conn
             .execute(
                 "INSERT INTO doi_nodes (doi, scope_kind, artifact_id, branch, node_id)

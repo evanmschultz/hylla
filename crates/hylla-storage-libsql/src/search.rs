@@ -117,6 +117,12 @@ impl LibsqlStorage {
     /// Returns [`LibsqlError::Backend`] if the underlying `execute_batch`
     /// call fails.
     pub async fn ensure_search_schema(&self) -> Result<(), LibsqlError> {
+        let _write_guard = self.lock_write().await;
+        self.ensure_search_schema_ungated().await
+    }
+
+    /// Search-schema body for an outer writer that already owns `write_gate`.
+    pub(crate) async fn ensure_search_schema_ungated(&self) -> Result<(), LibsqlError> {
         self.conn.execute_batch(SEARCH_SCHEMA_SQL).await?;
         Ok(())
     }

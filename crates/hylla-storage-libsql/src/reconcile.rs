@@ -52,7 +52,11 @@ use hylla_model::{ArtifactRef, ChangeSetError, NodeError, Scope, Snapshot};
 use hylla_storage::{AbandonReport, ReconcileReport};
 use libsql::TransactionBehavior;
 
-use crate::{LibsqlError, LibsqlStorage, scope_columns};
+use crate::{
+    LibsqlError, LibsqlStorage,
+    artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
+    scope_columns,
+};
 
 // REOPEN-GUARD conflict predicate (DL-73 ruling 3), spelled identically inside
 // the anomaly SELECT ([`REOPEN_ANOMALY_SQL`]) and the guarded reopen UPDATE
@@ -219,10 +223,12 @@ impl LibsqlStorage {
         let scope = Scope::Artifact(r.clone());
         let (scope_kind, artifact_id, branch) = scope_columns(&scope);
 
+        let _write_guard = self.lock_write().await;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
+        reject_applied_checkpoint(&tx, r, "reconcile_working_band").await?;
 
         // BAND-AHEAD BASELINE (DL-72 ruling 4 + DL-73 ruling 1 unified source):
         // compare against `max(head_committed, head_band, 1)`. The band-ahead
@@ -380,6 +386,13 @@ impl LibsqlStorage {
             )
             .await?;
 
+        if committed_nodes_reopened != 0
+            || committed_edges_reopened != 0
+            || working_nodes_removed != 0
+            || working_edges_removed != 0
+        {
+            bump_mutation_epoch(&tx, r).await?;
+        }
         tx.commit().await?;
         Ok(ReconcileReport {
             // NO SILENT CAP: node + edge deletions folded into the shared,
@@ -439,10 +452,12 @@ impl LibsqlStorage {
         let scope = Scope::Artifact(r.clone());
         let (scope_kind, artifact_id, branch) = scope_columns(&scope);
 
+        let _write_guard = self.lock_write().await;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
+        reject_applied_checkpoint(&tx, r, "abandon_working_band").await?;
 
         // Restore committed HEAD: re-open the first-edit-closed originals (same
         // predicate + REOPEN GUARD as reconcile's leg, DL-72 ruling 1 band-0
@@ -506,6 +521,13 @@ impl LibsqlStorage {
             )
             .await?;
 
+        if committed_nodes_reopened != 0
+            || committed_edges_reopened != 0
+            || nodes_removed != 0
+            || edges_removed != 0
+        {
+            bump_mutation_epoch(&tx, r).await?;
+        }
         tx.commit().await?;
         Ok(AbandonReport {
             nodes_removed,

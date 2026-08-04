@@ -29,8 +29,10 @@ pub mod activation;
 pub mod advance;
 pub mod apply;
 pub mod artifact;
+pub mod artifact_mutation;
 pub mod cursor;
 pub mod external_facts;
+pub mod ingest_checkpoint;
 pub mod mapping;
 pub mod page;
 pub mod promote;
@@ -54,12 +56,14 @@ use hylla_model::{
 use hylla_storage::error::WorkingEdgeConflict;
 use hylla_storage::{
     AbandonReport, Activation, ArtifactMeta, CasExpectation, DoiBinding, ExternalFact, GraphHead,
-    PromoteReport, PromoteWorking, ReconcileReport, SnapshotVersion, Storage, StorageError,
-    VectorIndex, WorkingAdvance, WorkingAdvanceConflict, WorkingAdvanceReport, WorkingBandState,
-    WorkingSetOp,
+    IngestCandidateApply, IngestCandidateOutcome, IngestCheckpoint, IngestCheckpointState,
+    IngestDigest, IngestFinalize, IngestFinalizeOutcome, PromoteReport, PromoteWorking,
+    ReconcileReport, SnapshotVersion, Storage, StorageError, VectorIndex, WorkingAdvance,
+    WorkingAdvanceConflict, WorkingAdvanceReport, WorkingBandState, WorkingSetOp,
 };
 use libsql::{Builder, Connection};
 use thiserror::Error;
+use tokio::sync::{Mutex, MutexGuard};
 
 /// Errors this crate's write-side operations can fail with.
 ///
@@ -169,6 +173,152 @@ pub enum LibsqlError {
     #[error("stored row failed to reconstruct a valid domain value: {0}")]
     CorruptRow(String),
 
+    /// A retained ingest checkpoint violates the port's hydration invariants.
+    #[error("corrupt ingest checkpoint for {artifact}: {detail}")]
+    IngestCheckpointCorrupt {
+        /// Artifact+branch whose retained row is malformed.
+        artifact: ArtifactRef,
+        /// Exact invariant failure; callers branch on the typed variant.
+        detail: String,
+    },
+
+    /// The ingest layer cannot decode the retained opaque receipt encoding.
+    #[error("unsupported ingest checkpoint payload version {version}")]
+    IngestPayloadVersionUnsupported {
+        /// Version stored in the retained checkpoint.
+        version: u32,
+    },
+
+    /// Candidate application/finalization observed a different exact head.
+    #[error("ingest head drift for {artifact}: expected {expected:?}, observed {actual:?}")]
+    IngestHeadDrift {
+        /// Artifact+branch whose head drifted.
+        artifact: ArtifactRef,
+        /// Exact recorded base, including absent.
+        expected: Option<i64>,
+        /// Exact head observed inside the transaction, including absent.
+        actual: Option<i64>,
+    },
+
+    /// Candidate application observed a different durable mutation epoch.
+    #[error(
+        "ingest mutation-epoch drift for {artifact}: expected epoch {expected}, observed {actual}"
+    )]
+    IngestMutationEpochDrift {
+        /// Artifact+branch whose mutation epoch drifted.
+        artifact: ArtifactRef,
+        /// Epoch pinned before candidate planning.
+        expected: u64,
+        /// Epoch observed inside the candidate transaction.
+        actual: u64,
+    },
+
+    /// Candidate application found committed state newer than its published head.
+    #[error(
+        "ingest unpublished-state drift for {artifact}: published head {expected_head:?}, \
+         observed maximum committed state {actual_max}"
+    )]
+    IngestUnpublishedStateDrift {
+        /// Artifact+branch carrying unpublished committed state.
+        artifact: ArtifactRef,
+        /// Exact published head expected by the candidate.
+        expected_head: Option<i64>,
+        /// Maximum committed graph/vector/mapping snapshot observed.
+        actual_max: i64,
+    },
+
+    /// An ordinary mutation raced an applied, unfinalized ingest candidate.
+    #[error(
+        "artifact mutation {operation} blocked for {artifact}: ingest candidate \
+         {active_candidate} is applied but not finalized"
+    )]
+    ArtifactMutationBlockedByIngest {
+        /// Protected artifact+branch.
+        artifact: ArtifactRef,
+        /// Candidate held by the applied checkpoint.
+        active_candidate: i64,
+        /// Stable mutation-door name.
+        operation: String,
+    },
+
+    /// The durable mutation epoch cannot be incremented safely.
+    #[error("artifact mutation epoch overflow for {artifact}: current epoch {current}")]
+    ArtifactMutationEpochOverflow {
+        /// Artifact+branch whose counter is exhausted.
+        artifact: ArtifactRef,
+        /// Current durable epoch.
+        current: u64,
+    },
+
+    /// A different candidate owns an active applied checkpoint.
+    #[error(
+        "ingest already in progress for {artifact}: active candidate {active_candidate}, \
+         requested candidate {requested_candidate}"
+    )]
+    IngestInProgress {
+        /// Artifact+branch carrying the active checkpoint.
+        artifact: ArtifactRef,
+        /// Packed candidate retained by the active checkpoint.
+        active_candidate: i64,
+        /// Packed candidate requested by the losing caller.
+        requested_candidate: i64,
+    },
+
+    /// The same candidate was offered with different logical bytes.
+    #[error(
+        "ingest digest conflict for {artifact} at candidate {candidate}: \
+         checkpoint {expected_digest}, caller {actual_digest}"
+    )]
+    IngestDigestConflict {
+        /// Artifact+branch carrying the checkpoint.
+        artifact: ArtifactRef,
+        /// Packed candidate snapshot.
+        candidate: i64,
+        /// Digest retained by the first winner.
+        expected_digest: IngestDigest,
+        /// Digest supplied by the caller.
+        actual_digest: IngestDigest,
+    },
+
+    /// A checkpoint transition was attempted from the wrong durable state.
+    #[error(
+        "ingest checkpoint state conflict for {artifact} at candidate {candidate}: \
+         expected {expected}, observed {actual}"
+    )]
+    IngestStateConflict {
+        /// Artifact+branch carrying the checkpoint.
+        artifact: ArtifactRef,
+        /// Packed candidate snapshot.
+        candidate: i64,
+        /// State required by the attempted transition.
+        expected: IngestCheckpointState,
+        /// State observed in storage.
+        actual: IngestCheckpointState,
+    },
+
+    /// The operator escape found no retained checkpoint to abandon.
+    #[error(
+        "nothing to abandon for {artifact}: no retained ingest checkpoint at requested \
+         candidate {requested_candidate}"
+    )]
+    IngestNothingToAbandon {
+        /// Artifact+branch the caller believed was wedged.
+        artifact: ArtifactRef,
+        /// Packed candidate the caller asked to destroy.
+        requested_candidate: i64,
+    },
+
+    /// Working-band rows appeared after the pipeline's early reconcile.
+    #[error(
+        "ingest working-state drift for {artifact}: {rows} working rows remain at candidate apply"
+    )]
+    IngestWorkingStateDrift {
+        /// Artifact+branch carrying unexpected working rows.
+        artifact: ArtifactRef,
+        /// Exact working-row count observed in the transaction.
+        rows: u64,
+    },
+
     /// `record_snapshot_version` hit an existing `(artifact_id, branch,
     /// snapshot)` mapping key (SPEC §3.1.2.2, F4 ruling): the mapping is
     /// write-once, so this is a LOUD zero-overwrite reject (double-ingest /
@@ -181,6 +331,19 @@ pub enum LibsqlError {
         /// The artifact key whose mapping already exists.
         artifact: ArtifactRef,
         /// The snapshot value (packed `i64`) that already carries a row.
+        snapshot: i64,
+    },
+
+    /// A snapshot↔version mapping write or hydration observed a negative or
+    /// actual GDD working-band snapshot. Mappings name committed identity;
+    /// DL-71 legacy nonnegative raw band-0 values remain valid.
+    #[error(
+        "snapshot-version mapping for {artifact} requires a committed snapshot, got {snapshot}"
+    )]
+    SnapshotVersionNotCommitted {
+        /// The artifact key whose mapping was rejected or could not hydrate.
+        artifact: ArtifactRef,
+        /// The rejected packed/raw snapshot value.
         snapshot: i64,
     },
 
@@ -349,6 +512,21 @@ pub enum LibsqlError {
         expected: usize,
         /// The dimension of the embedding actually supplied.
         actual: usize,
+    },
+
+    /// An embedding outcome carried a non-finite IEEE-754 component. Rejected
+    /// during zero-write batch prevalidation before a transaction is opened.
+    #[error(
+        "embedding for node {node_id} has a non-finite component at index {index} \
+         (bits {bits:#010x})"
+    )]
+    EmbeddingNonFinite {
+        /// Node whose embedding contained the invalid component.
+        node_id: NodeId,
+        /// Zero-based component index of the first non-finite value.
+        index: usize,
+        /// Exact raw IEEE-754 bits, preserving NaN payload/sign and infinity sign.
+        bits: u32,
     },
 
     /// A vector operation (`top_k`/`upsert_node_embedding`/`ensure_vector_schema`
@@ -546,9 +724,10 @@ pub enum LibsqlError {
 impl From<LibsqlError> for hylla_storage::StorageError {
     /// Converts this adapter's typed errors into the storage-port's typed
     /// errors, preserving the variants callers can meaningfully branch on
-    /// (`ArtifactNotFound`, `Validation`) and wrapping everything else
-    /// opaquely in `Backend` — the same "callers branch on variant, adapters
-    /// don't invent their own error type the port has to know about"
+    /// (including `ArtifactNotFound`, `Validation`, and
+    /// `EmbeddingNonFinite`) and wrapping everything else opaquely in
+    /// `Backend` — the same "callers branch on variant, adapters don't invent
+    /// their own error type the port has to know about"
     /// contract `hylla_storage::StorageError`'s own doc comment describes.
     fn from(err: LibsqlError) -> Self {
         match err {
@@ -560,15 +739,113 @@ impl From<LibsqlError> for hylla_storage::StorageError {
             LibsqlError::CasDrift { id, detail } => {
                 hylla_storage::StorageError::CasDrift { id, detail }
             }
+            LibsqlError::EmbeddingNonFinite {
+                node_id,
+                index,
+                bits,
+            } => hylla_storage::StorageError::EmbeddingNonFinite {
+                node_id,
+                index,
+                bits,
+            },
             LibsqlError::DuplicateBatchIdentity { id, detail } => {
                 hylla_storage::StorageError::DuplicateBatchIdentity { id, detail }
             }
             LibsqlError::SnapshotVersionConflict { artifact, snapshot } => {
                 hylla_storage::StorageError::SnapshotVersionConflict { artifact, snapshot }
             }
+            LibsqlError::SnapshotVersionNotCommitted { artifact, snapshot } => {
+                hylla_storage::StorageError::SnapshotVersionNotCommitted { artifact, snapshot }
+            }
             LibsqlError::SnapshotVersionSchemeMissing { artifact, snapshot } => {
                 hylla_storage::StorageError::SnapshotVersionSchemeMissing { artifact, snapshot }
             }
+            LibsqlError::IngestCheckpointCorrupt { artifact, detail } => {
+                hylla_storage::StorageError::IngestCheckpointCorrupt { artifact, detail }
+            }
+            LibsqlError::IngestPayloadVersionUnsupported { version } => {
+                hylla_storage::StorageError::IngestPayloadVersionUnsupported { version }
+            }
+            LibsqlError::IngestHeadDrift {
+                artifact,
+                expected,
+                actual,
+            } => hylla_storage::StorageError::IngestHeadDrift {
+                artifact,
+                expected,
+                actual,
+            },
+            LibsqlError::IngestMutationEpochDrift {
+                artifact,
+                expected,
+                actual,
+            } => hylla_storage::StorageError::IngestMutationEpochDrift {
+                artifact,
+                expected,
+                actual,
+            },
+            LibsqlError::IngestUnpublishedStateDrift {
+                artifact,
+                expected_head,
+                actual_max,
+            } => hylla_storage::StorageError::IngestUnpublishedStateDrift {
+                artifact,
+                expected_head,
+                actual_max,
+            },
+            LibsqlError::ArtifactMutationBlockedByIngest {
+                artifact,
+                active_candidate,
+                operation,
+            } => hylla_storage::StorageError::ArtifactMutationBlockedByIngest {
+                artifact,
+                active_candidate,
+                operation,
+            },
+            LibsqlError::ArtifactMutationEpochOverflow { artifact, current } => {
+                hylla_storage::StorageError::ArtifactMutationEpochOverflow { artifact, current }
+            }
+            LibsqlError::IngestInProgress {
+                artifact,
+                active_candidate,
+                requested_candidate,
+            } => hylla_storage::StorageError::IngestInProgress {
+                artifact,
+                active_candidate,
+                requested_candidate,
+            },
+            LibsqlError::IngestDigestConflict {
+                artifact,
+                candidate,
+                expected_digest,
+                actual_digest,
+            } => hylla_storage::StorageError::IngestDigestConflict {
+                artifact,
+                candidate,
+                expected_digest,
+                actual_digest,
+            },
+            LibsqlError::IngestStateConflict {
+                artifact,
+                candidate,
+                expected,
+                actual,
+            } => hylla_storage::StorageError::IngestStateConflict {
+                artifact,
+                candidate,
+                expected,
+                actual,
+            },
+            LibsqlError::IngestWorkingStateDrift { artifact, rows } => {
+                hylla_storage::StorageError::IngestWorkingStateDrift { artifact, rows }
+            }
+            LibsqlError::IngestNothingToAbandon {
+                artifact,
+                requested_candidate,
+            } => hylla_storage::StorageError::IngestNothingToAbandon {
+                artifact,
+                requested_candidate,
+            },
             LibsqlError::WorkingAdvance { id, conflict } => {
                 hylla_storage::StorageError::WorkingAdvance { id, conflict }
             }
@@ -617,22 +894,18 @@ impl From<LibsqlError> for hylla_storage::StorageError {
 /// The embedded libsql-backed storage adapter.
 ///
 /// Wraps a single [`libsql::Connection`], a cheap `Clone` over an internal
-/// `Arc` (see libsql's own `Connection` doc). Concurrency contract (AF17,
-/// DEFERRED.md): every clone shares that ONE connection, so a `BEGIN
-/// IMMEDIATE` write txn ([`apply`](Self::apply)/[`apply_cas`](Self::apply_cas)/
-/// [`advance_working_set`](Self::advance_working_set)) excludes only OTHER
-/// connections — it does NOT serialize concurrent writers driving *clones* of
-/// this handle, which would interleave inside one open fold txn (partial-state
-/// reads, observed-then-rolled-back writes). SAFE as wired today: a single
-/// writer per artifact/branch (ingest single-writer apply; GDD CAS one leg at
-/// a time). NOT safe for concurrent multi-writer sharing — a per-op connection
-/// pool or a write-serializing mutex is the ratified-deferred fix (AF17;
-/// blocked on retaining the `db` [`libsql::Database`] handle the `open_*`
-/// constructors currently drop, plus a shared `:memory:` substrate). Cloning
-/// itself is always memory-safe; only concurrent multi-writer is the gap.
+/// `Arc` (see libsql's own `Connection` doc). Every clone shares that ONE
+/// connection and one write gate, so mutating operations serialize for their
+/// full outer transaction/statement sequence and cannot interleave through
+/// aliases of this handle. Independently opened stores retain independent
+/// gates; SQLite/libsql remains the concurrency authority between those
+/// distinct connections.
 #[derive(Clone)]
 pub struct LibsqlStorage {
     pub(crate) conn: Connection,
+    /// Serializes complete write operations across clones that alias `conn`.
+    /// This is deliberately per constructed store, not process-global.
+    pub(crate) write_gate: Arc<Mutex<()>>,
     /// The CONFIGURED vector-index dimensionality (`F32_BLOB(n)` width), or
     /// unset. Dim is a PARAMETER supplied via
     /// [`configure_embedding_dim`](Self::configure_embedding_dim) BEFORE
@@ -666,6 +939,7 @@ impl LibsqlStorage {
         let conn = db.connect()?;
         Ok(Self {
             conn,
+            write_gate: Arc::new(Mutex::new(())),
             embedding_dim: Arc::new(OnceLock::new()),
         })
     }
@@ -680,8 +954,18 @@ impl LibsqlStorage {
         let conn = db.connect()?;
         Ok(Self {
             conn,
+            write_gate: Arc::new(Mutex::new(())),
             embedding_dim: Arc::new(OnceLock::new()),
         })
+    }
+
+    /// Acquires this connection's clone-shared write gate.
+    ///
+    /// Outer mutating entry points acquire exactly once and keep the guard
+    /// across their entire statement sequence or transaction. Helpers that
+    /// run inside a caller-owned transaction must never acquire it again.
+    pub(crate) async fn lock_write(&self) -> MutexGuard<'_, ()> {
+        self.write_gate.lock().await
     }
 
     /// Activates this adapter's vector capability at a CONFIGURED width `dim`,
@@ -753,14 +1037,7 @@ impl Storage for LibsqlStorage {
     async fn ensure_schema(&self) -> Result<(), StorageError> {
         LibsqlStorage::ensure_schema(self)
             .await
-            .map_err(StorageError::from)?;
-        self.ensure_search_schema()
-            .await
-            .map_err(StorageError::from)?;
-        self.ensure_vector_schema()
-            .await
-            .map_err(StorageError::from)?;
-        Ok(())
+            .map_err(StorageError::from)
     }
 
     async fn upsert_artifact(&self, r: &ArtifactRef, m: &ArtifactMeta) -> Result<(), StorageError> {
@@ -783,6 +1060,49 @@ impl Storage for LibsqlStorage {
 
     async fn list_artifacts(&self) -> Result<Vec<(ArtifactRef, ArtifactMeta)>, StorageError> {
         LibsqlStorage::list_artifacts(self)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn ingest_checkpoint(
+        &self,
+        r: &ArtifactRef,
+    ) -> Result<Option<IngestCheckpoint>, StorageError> {
+        LibsqlStorage::ingest_checkpoint(self, r)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn artifact_mutation_epoch(&self, r: &ArtifactRef) -> Result<u64, StorageError> {
+        LibsqlStorage::artifact_mutation_epoch(self, r)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn apply_ingest_candidate(
+        &self,
+        request: IngestCandidateApply,
+    ) -> Result<IngestCandidateOutcome, StorageError> {
+        LibsqlStorage::apply_ingest_candidate(self, request)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn finalize_ingest_candidate(
+        &self,
+        request: IngestFinalize,
+    ) -> Result<IngestFinalizeOutcome, StorageError> {
+        LibsqlStorage::finalize_ingest_candidate(self, request)
+            .await
+            .map_err(StorageError::from)
+    }
+
+    async fn abandon_ingest_candidate(
+        &self,
+        r: &ArtifactRef,
+        candidate: hylla_model::Snapshot,
+    ) -> Result<IngestCheckpoint, StorageError> {
+        LibsqlStorage::abandon_ingest_candidate(self, r, candidate)
             .await
             .map_err(StorageError::from)
     }
@@ -1030,7 +1350,13 @@ pub(crate) fn scope_columns(scope: &Scope) -> (&'static str, &str, &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use hylla_model::Snapshot;
+    use libsql::TransactionBehavior;
     use pretty_assertions::assert_eq;
+    use tokio::sync::oneshot;
+    use tokio::time::timeout;
 
     use super::*;
 
@@ -1044,6 +1370,89 @@ mod tests {
             .execute("CREATE TABLE probe (x INTEGER)", ())
             .await
             .expect("probe table");
+    }
+
+    #[tokio::test]
+    async fn clone_write_waits_for_another_tasks_open_transaction_then_completes() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+
+        let first = storage.clone();
+        let second = storage.clone();
+        let (opened_tx, opened_rx) = oneshot::channel();
+        let (release_tx, release_rx) = oneshot::channel();
+
+        let first_task = tokio::spawn(async move {
+            let _write_guard = first.lock_write().await;
+            let tx = first
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .await
+                .expect("first transaction");
+            tx.execute(
+                "INSERT INTO artifacts
+                    (artifact_id, branch, display_name, latest_version)
+                 VALUES ('first', 'main', 'first', 1)",
+                (),
+            )
+            .await
+            .expect("first write");
+            opened_tx.send(()).expect("announce open transaction");
+            release_rx.await.expect("release first transaction");
+            tx.commit().await.expect("commit first transaction");
+        });
+        timeout(Duration::from_secs(5), opened_rx)
+            .await
+            .expect("first transaction opens")
+            .expect("first transaction announces open");
+
+        let (attempted_tx, attempted_rx) = oneshot::channel();
+        let second_task = tokio::spawn(async move {
+            attempted_tx.send(()).expect("announce second attempt");
+            let artifact = ArtifactRef::new("second", "main").expect("artifact");
+            let meta = ArtifactMeta {
+                display_name: "second".to_owned(),
+                latest_version: Snapshot::new(2),
+            };
+            second.upsert_artifact(&artifact, &meta).await
+        });
+        timeout(Duration::from_secs(5), attempted_rx)
+            .await
+            .expect("second task starts")
+            .expect("second task announces attempt");
+
+        let mut second_task = Box::pin(second_task);
+        assert!(
+            timeout(Duration::from_millis(100), second_task.as_mut())
+                .await
+                .is_err(),
+            "a clone write must remain behind the gate while the first transaction is open"
+        );
+
+        release_tx.send(()).expect("release first writer");
+        timeout(Duration::from_secs(5), first_task)
+            .await
+            .expect("first writer completes")
+            .expect("first writer task succeeds");
+        timeout(Duration::from_secs(5), second_task.as_mut())
+            .await
+            .expect("second writer completes after release")
+            .expect("second writer task succeeds")
+            .expect("second write succeeds");
+
+        let artifacts = storage.list_artifacts().await.expect("list artifacts");
+        assert_eq!(artifacts.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn independently_opened_stores_do_not_share_a_write_gate() {
+        let first = LibsqlStorage::open_in_memory().await.expect("first");
+        let second = LibsqlStorage::open_in_memory().await.expect("second");
+        let _first_guard = first.lock_write().await;
+
+        let _second_guard = timeout(Duration::from_millis(100), second.lock_write())
+            .await
+            .expect("independent store has an independent gate");
     }
 
     #[test]

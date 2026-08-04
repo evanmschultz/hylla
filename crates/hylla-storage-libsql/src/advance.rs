@@ -42,7 +42,7 @@
 //! reject). Opens, advances, and closes mix freely in ONE all-or-nothing fold
 //! (a `move` is one Open for the destination + one Close per source row).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use hylla_model::{
     ChangeSetError, ConfidenceTier, EdgeError, EdgeFamily, Locator, NodeError, NodeId, Scope,
@@ -58,7 +58,11 @@ use hylla_storage::{
 use libsql::{Transaction, TransactionBehavior};
 
 use crate::apply::is_gdd_working_band;
-use crate::{LibsqlError, LibsqlStorage, scope_columns};
+use crate::{
+    LibsqlError, LibsqlStorage,
+    artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
+    scope_columns,
+};
 
 /// Storage token for an edge's `confidence_tier` — a local mirror of
 /// `crate::apply::confidence_tier_str` (apply.rs, out of this unit's scope) so
@@ -1400,10 +1404,21 @@ impl LibsqlStorage {
             }
         }
 
+        let artifacts: BTreeSet<_> = ops
+            .iter()
+            .filter_map(|op| match op.scope() {
+                Scope::Artifact(artifact) => Some(artifact.clone()),
+                Scope::Corpus => None,
+            })
+            .collect();
+        let _write_guard = self.lock_write().await;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
+        for artifact in &artifacts {
+            reject_applied_checkpoint(&tx, artifact, "advance_working_set").await?;
+        }
 
         // VALIDATE ALL (every op's CAS) BEFORE ANY write — a late failure
         // returns here and drops `tx`, leaving zero writes across the fold.
@@ -1449,6 +1464,9 @@ impl LibsqlStorage {
             reports.push(report);
         }
 
+        for artifact in &artifacts {
+            bump_mutation_epoch(&tx, artifact).await?;
+        }
         tx.commit().await?;
         Ok(reports)
     }

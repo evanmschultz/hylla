@@ -5,36 +5,37 @@
 //! identity it corresponds to: an optional release `version` (packed release
 //! `i64`, `NULL` when the artifact has no release notion — §3.1.2.1), an
 //! optional display `label`, and the optional source `git_hash`. Written
-//! write-once at ingest (V6) and `hylla_gdd_commit` (V3); read back by the MCP
-//! temporal-range resolver (V4) that turns a version/hash range into snapshot
-//! bounds. This unit lands the surface + contract lock only — no writer wires
-//! it yet.
+//! first-owner-wins atomically with ingest finalization and by
+//! `hylla_gdd_commit` (V3); read back by the MCP temporal-range resolver (V4)
+//! that turns a version/hash range into snapshot bounds.
 //!
-//! Fail-loud: re-recording an existing `(artifact_id, branch, snapshot)` key is
-//! a typed [`LibsqlError::SnapshotVersionConflict`], NEVER a silent overwrite —
-//! a wrong version/hash silently replacing the mapping would poison the
-//! time-travel deps-context query §3.1.2 names as its consumer. The conflict is
-//! detected by the affected-row count of an `ON CONFLICT DO NOTHING` insert,
-//! not by string-matching a driver constraint error (the exact
-//! substring-error-detection anti-pattern this adapter family exists to kill).
+//! Exact replay is idempotent: re-recording the complete stored mapping returns
+//! success without advancing the artifact mutation epoch. Any field mismatch at
+//! an existing `(artifact_id, branch, snapshot)` key fails loud with typed
+//! [`LibsqlError::SnapshotVersionConflict`] and zero writes — a wrong
+//! version/hash silently replacing the mapping would poison the time-travel
+//! deps-context query §3.1.2 names as its consumer.
 
 use std::str::FromStr;
 
 use hylla_model::{ArtifactRef, ChangeSetError, NodeError, ReleaseStamp, Snapshot, VersionScheme};
 use hylla_storage::SnapshotVersion;
+use libsql::{Transaction, TransactionBehavior};
 
-use crate::{LibsqlError, LibsqlStorage};
+use crate::{
+    LibsqlError, LibsqlStorage,
+    artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
+};
 
 impl LibsqlStorage {
-    /// Records the write-once snapshot↔version mapping row for `r`.
+    /// Records the first-owner-wins snapshot↔version mapping row for `r`.
     ///
-    /// Uses `INSERT ... ON CONFLICT DO NOTHING` and inspects the affected-row
-    /// count rather than parsing a driver constraint-violation string:
-    /// `changes() == 0` means the PK already existed ⇒ typed
-    /// [`LibsqlError::SnapshotVersionConflict`] with zero writes. The insert is
-    /// itself the atomic check-and-write, so no separate read-then-insert TOCTOU
-    /// window exists. Nullable `version`/`scheme`/`label`/`git_hash` bind as SQL
-    /// `NULL` (never coerced to `0`/`""`).
+    /// The existing-key read and conditional insert run inside one
+    /// `BEGIN IMMEDIATE` transaction. An exact, fully hydrated replay commits
+    /// successfully without advancing the mutation epoch. A replay that differs
+    /// in any field returns [`LibsqlError::SnapshotVersionConflict`] with zero
+    /// writes. Nullable `version`/`scheme`/`label`/`git_hash` bind as SQL `NULL`
+    /// (never coerced to `0`/`""`).
     ///
     /// NULL-pairing (DL-25) is enforced BY CONSTRUCTION: `version` +
     /// `scheme` are bound from ONE `Option<ReleaseStamp>` — `None` ⇒ both `NULL`,
@@ -42,10 +43,11 @@ impl LibsqlStorage {
     /// value) row cannot be written from this API at all.
     ///
     /// # Errors
-    /// [`LibsqlError::SnapshotVersionConflict`] if a row already exists for
-    /// `(artifact_id, branch, snapshot)`; [`LibsqlError::DuplicateGitHash`] if a
-    /// row for `(artifact_id, branch)` already carries this non-NULL `git_hash`
-    /// at a DIFFERENT snapshot (injective hash->ordinal, DL-82(3));
+    /// [`LibsqlError::SnapshotVersionConflict`] if an existing row for
+    /// `(artifact_id, branch, snapshot)` differs from the offered mapping;
+    /// [`LibsqlError::DuplicateGitHash`] if a row for `(artifact_id, branch)`
+    /// already carries this non-NULL `git_hash` at a DIFFERENT snapshot
+    /// (injective hash->ordinal, DL-82(3));
     /// [`LibsqlError::Backend`] on a libsql driver failure.
     pub async fn record_snapshot_version(
         &self,
@@ -60,110 +62,20 @@ impl LibsqlStorage {
         r.validate().map_err(|e| {
             LibsqlError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
         })?;
-        // INJECTIVE hash->ordinal INVARIANT at THIS write door (sol BLOCKER):
-        // `promote_working` already pre-reads for a duplicate hash, but this
-        // PUBLIC ingest door (V6 record path, called from CLI + MCP ingest with a
-        // repo's HEAD hash) did NOT — so recording hash H at snapshots 2 AND 3
-        // through here mapped ONE commit to TWO ordinals, which the release build
-        // resolves by SILENT first-match (`resolve_git_hash`) and the debug build
-        // panics on. Close the class at every write door: typed
-        // [`LibsqlError::DuplicateGitHash`] pre-read, ZERO writes, keyed
-        // `(artifact_id, branch, git_hash)` exactly like the promote gate. The
-        // partial UNIQUE INDEX in `schema.rs` is the structural backstop that also
-        // catches the tiny pre-read->insert race (rare — the single-writer apply
-        // discipline serializes this door — and the index guarantees no duplicate
-        // ever PERSISTS). The INSERT below RE-READS on any execute error to
-        // re-surface that index violation as the TYPED `DuplicateGitHash` rather
-        // than a raw driver `Backend`, so the contract stays branchable in the race.
-        if let Some(hash) = mapping.git_hash.as_deref() {
-            let mut existing = self
-                .conn
-                .query(
-                    "SELECT snapshot FROM snapshot_versions
-                      WHERE artifact_id = ?1 AND branch = ?2 AND git_hash = ?3
-                        AND snapshot <> ?4 LIMIT 1",
-                    (
-                        r.artifact_id.as_str(),
-                        r.branch.as_str(),
-                        hash,
-                        mapping.snapshot.value(),
-                    ),
-                )
-                .await?;
-            if let Some(row) = existing.next().await? {
-                let existing_snapshot: i64 = row.get(0)?;
-                return Err(LibsqlError::DuplicateGitHash {
-                    artifact: r.clone(),
-                    git_hash: hash.to_string(),
-                    existing_snapshot,
-                });
-            }
-        }
-        // One Option drives both columns: the pairing is unrepresentable-broken.
-        let version = mapping.version.as_ref().map(|s| s.value);
-        let scheme = mapping.version.as_ref().map(|s| s.scheme.as_str());
-        let affected = match self
+        let _write_guard = self.lock_write().await;
+        let tx = self
             .conn
-            .execute(
-                "INSERT INTO snapshot_versions
-                    (artifact_id, branch, snapshot, version, scheme, label, git_hash)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT(artifact_id, branch, snapshot) DO NOTHING",
-                (
-                    r.artifact_id.as_str(),
-                    r.branch.as_str(),
-                    mapping.snapshot.value(),
-                    version,
-                    scheme,
-                    mapping.label.as_deref(),
-                    mapping.git_hash.as_deref(),
-                ),
-            )
-            .await
-        {
-            Ok(n) => n,
-            Err(e) => {
-                // The (artifact,branch,snapshot) PK uses ON CONFLICT DO NOTHING, so
-                // a HARD execute error here is NEVER the snapshot PK — a UNIQUE
-                // violation can only be the partial `git_hash` index (the tiny
-                // pre-read->insert race a concurrent writer wins). Re-read to surface
-                // the TYPED [`LibsqlError::DuplicateGitHash`] instead of an opaque
-                // driver `Backend`, keeping the injective-hash contract branchable
-                // in the race window; a non-duplicate cause propagates UNCHANGED
-                // (never string-matched against driver internals).
-                if let Some(hash) = mapping.git_hash.as_deref() {
-                    let mut raced = self
-                        .conn
-                        .query(
-                            "SELECT snapshot FROM snapshot_versions
-                              WHERE artifact_id = ?1 AND branch = ?2 AND git_hash = ?3
-                                AND snapshot <> ?4 LIMIT 1",
-                            (
-                                r.artifact_id.as_str(),
-                                r.branch.as_str(),
-                                hash,
-                                mapping.snapshot.value(),
-                            ),
-                        )
-                        .await?;
-                    if let Some(row) = raced.next().await? {
-                        let existing_snapshot: i64 = row.get(0)?;
-                        return Err(LibsqlError::DuplicateGitHash {
-                            artifact: r.clone(),
-                            git_hash: hash.to_string(),
-                            existing_snapshot,
-                        });
-                    }
-                }
-                return Err(e.into());
-            }
-        };
-        if affected == 0 {
-            return Err(LibsqlError::SnapshotVersionConflict {
-                artifact: r.clone(),
-                snapshot: mapping.snapshot.value(),
-            });
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        reject_applied_checkpoint(&tx, r, "record_snapshot_version").await?;
+        let inserted =
+            record_snapshot_version_in_transaction(&tx, r, mapping.snapshot, mapping).await?;
+        if !inserted {
+            tx.commit().await?;
+            return Ok(());
         }
+        bump_mutation_epoch(&tx, r).await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -196,50 +108,247 @@ impl LibsqlStorage {
             .await?;
         let mut out = Vec::new();
         while let Some(row) = rows.next().await? {
-            let snapshot: i64 = row.get(0)?;
-            let version: Option<i64> = row.get(1)?;
-            let scheme: Option<String> = row.get(2)?;
-            let label: Option<String> = row.get(3)?;
-            let git_hash: Option<String> = row.get(4)?;
-            let version = match (version, scheme) {
-                (None, None) => None,
-                (Some(value), Some(scheme)) => {
-                    let scheme = VersionScheme::from_str(&scheme).map_err(|e| {
-                        LibsqlError::CorruptRow(format!(
-                            "snapshot_versions row for {r} at snapshot {snapshot}: {e}"
-                        ))
-                    })?;
-                    Some(ReleaseStamp { scheme, value })
-                }
-                // F8: a version with no scheme is a stale pre-discriminator row.
-                (Some(_), None) => {
-                    return Err(LibsqlError::SnapshotVersionSchemeMissing {
-                        artifact: r.clone(),
-                        snapshot,
-                    });
-                }
-                // A scheme with no version is a pairing this API never writes.
-                (None, Some(scheme)) => {
-                    return Err(LibsqlError::CorruptRow(format!(
-                        "snapshot_versions row for {r} at snapshot {snapshot} has scheme \
-                         {scheme:?} but a NULL version"
-                    )));
-                }
-            };
-            out.push(SnapshotVersion {
-                snapshot: Snapshot::new(snapshot),
-                version,
-                label,
-                git_hash,
-            });
+            out.push(hydrate_snapshot_version(&row, r)?);
         }
         Ok(out)
     }
 }
 
+/// Inserts or exactly verifies one mapping inside a caller-owned transaction.
+///
+/// The caller owns locking, gating, epoch accounting, and commit. This helper
+/// deliberately bypasses the public `Applied` checkpoint gate so ingest
+/// finalization can publish mapping, receipt, epoch, and HEAD atomically.
+/// `Ok(true)` means this transaction inserted the row; `Ok(false)` means an
+/// exact fully hydrated row already existed.
+pub(crate) async fn record_snapshot_version_in_transaction(
+    tx: &Transaction,
+    artifact: &ArtifactRef,
+    candidate: Snapshot,
+    mapping: &SnapshotVersion,
+) -> Result<bool, LibsqlError> {
+    validate_mapping_identity(artifact, candidate, mapping)?;
+    if let Some(existing) =
+        snapshot_version_in_transaction(tx, artifact, mapping.snapshot.value()).await?
+    {
+        if existing == *mapping {
+            return Ok(false);
+        }
+        return Err(mapping_conflict(artifact, mapping.snapshot));
+    }
+
+    // The pre-read gives callers a typed injectivity failure; the partial
+    // UNIQUE index remains the structural race backstop.
+    if let Some(hash) = mapping.git_hash.as_deref()
+        && let Some(existing_snapshot) =
+            duplicate_git_hash_snapshot(tx, artifact, hash, mapping.snapshot).await?
+    {
+        return Err(LibsqlError::DuplicateGitHash {
+            artifact: artifact.clone(),
+            git_hash: hash.to_owned(),
+            existing_snapshot,
+        });
+    }
+
+    // One Option drives both columns: broken version/scheme pairing is
+    // unrepresentable through this write boundary.
+    let version = mapping.version.as_ref().map(|stamp| stamp.value);
+    let scheme = mapping.version.as_ref().map(|stamp| stamp.scheme.as_str());
+    let affected = match tx
+        .execute(
+            "INSERT INTO snapshot_versions
+                (artifact_id, branch, snapshot, version, scheme, label, git_hash)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(artifact_id, branch, snapshot) DO NOTHING",
+            (
+                artifact.artifact_id.as_str(),
+                artifact.branch.as_str(),
+                mapping.snapshot.value(),
+                version,
+                scheme,
+                mapping.label.as_deref(),
+                mapping.git_hash.as_deref(),
+            ),
+        )
+        .await
+    {
+        Ok(affected) => affected,
+        Err(error) => {
+            // A hard error is not the snapshot PK because that conflict is
+            // ignored above. Re-read the only modeled UNIQUE race without
+            // string-matching driver text; propagate any other backend error.
+            if let Some(hash) = mapping.git_hash.as_deref()
+                && let Some(existing_snapshot) =
+                    duplicate_git_hash_snapshot(tx, artifact, hash, mapping.snapshot).await?
+            {
+                return Err(LibsqlError::DuplicateGitHash {
+                    artifact: artifact.clone(),
+                    git_hash: hash.to_owned(),
+                    existing_snapshot,
+                });
+            }
+            return Err(error.into());
+        }
+    };
+    if affected != 1 {
+        return Err(mapping_conflict(artifact, mapping.snapshot));
+    }
+    Ok(true)
+}
+
+/// Requires a finalized publication mapping to remain exactly durable.
+pub(crate) async fn require_snapshot_version_in_transaction(
+    tx: &Transaction,
+    artifact: &ArtifactRef,
+    candidate: Snapshot,
+    mapping: &SnapshotVersion,
+) -> Result<(), LibsqlError> {
+    validate_mapping_identity(artifact, candidate, mapping)?;
+    match snapshot_version_in_transaction(tx, artifact, candidate.value()).await? {
+        Some(existing) if existing == *mapping => Ok(()),
+        Some(_) | None => Err(mapping_conflict(artifact, candidate)),
+    }
+}
+
+async fn snapshot_version_in_transaction(
+    tx: &Transaction,
+    artifact: &ArtifactRef,
+    snapshot: i64,
+) -> Result<Option<SnapshotVersion>, LibsqlError> {
+    let mut rows = tx
+        .query(
+            "SELECT snapshot, version, scheme, label, git_hash
+             FROM snapshot_versions
+             WHERE artifact_id = ?1 AND branch = ?2 AND snapshot = ?3",
+            (
+                artifact.artifact_id.as_str(),
+                artifact.branch.as_str(),
+                snapshot,
+            ),
+        )
+        .await?;
+    let existing = match rows.next().await? {
+        Some(row) => Some(hydrate_snapshot_version(&row, artifact)?),
+        None => None,
+    };
+    if rows.next().await?.is_some() {
+        return Err(LibsqlError::CorruptRow(format!(
+            "multiple snapshot_versions rows for {artifact} at snapshot {snapshot}"
+        )));
+    }
+    Ok(existing)
+}
+
+async fn duplicate_git_hash_snapshot(
+    tx: &Transaction,
+    artifact: &ArtifactRef,
+    hash: &str,
+    snapshot: Snapshot,
+) -> Result<Option<i64>, LibsqlError> {
+    let mut rows = tx
+        .query(
+            "SELECT snapshot FROM snapshot_versions
+             WHERE artifact_id = ?1 AND branch = ?2 AND git_hash = ?3
+               AND snapshot <> ?4 LIMIT 1",
+            (
+                artifact.artifact_id.as_str(),
+                artifact.branch.as_str(),
+                hash,
+                snapshot.value(),
+            ),
+        )
+        .await?;
+    Ok(match rows.next().await? {
+        Some(row) => Some(row.get(0)?),
+        None => None,
+    })
+}
+
+fn validate_mapping_identity(
+    artifact: &ArtifactRef,
+    candidate: Snapshot,
+    mapping: &SnapshotVersion,
+) -> Result<(), LibsqlError> {
+    validate_mapping_snapshot(candidate.value(), artifact)?;
+    validate_mapping_snapshot(mapping.snapshot.value(), artifact)?;
+    if mapping.snapshot != candidate {
+        return Err(LibsqlError::CorruptRow(format!(
+            "snapshot-version mapping for {artifact} names snapshot {}, expected candidate {}",
+            mapping.snapshot.value(),
+            candidate.value()
+        )));
+    }
+    Ok(())
+}
+
+fn mapping_conflict(artifact: &ArtifactRef, snapshot: Snapshot) -> LibsqlError {
+    LibsqlError::SnapshotVersionConflict {
+        artifact: artifact.clone(),
+        snapshot: snapshot.value(),
+    }
+}
+
+fn hydrate_snapshot_version(
+    row: &libsql::Row,
+    artifact: &ArtifactRef,
+) -> Result<SnapshotVersion, LibsqlError> {
+    let snapshot: i64 = row.get(0)?;
+    validate_mapping_snapshot(snapshot, artifact)?;
+    let version: Option<i64> = row.get(1)?;
+    let scheme: Option<String> = row.get(2)?;
+    let label: Option<String> = row.get(3)?;
+    let git_hash: Option<String> = row.get(4)?;
+    let version = match (version, scheme) {
+        (None, None) => None,
+        (Some(value), Some(scheme)) => {
+            let scheme = VersionScheme::from_str(&scheme).map_err(|e| {
+                LibsqlError::CorruptRow(format!(
+                    "snapshot_versions row for {artifact} at snapshot {snapshot}: {e}"
+                ))
+            })?;
+            Some(ReleaseStamp { scheme, value })
+        }
+        // F8: a version with no scheme is a stale pre-discriminator row.
+        (Some(_), None) => {
+            return Err(LibsqlError::SnapshotVersionSchemeMissing {
+                artifact: artifact.clone(),
+                snapshot,
+            });
+        }
+        // A scheme with no version is a pairing this API never writes.
+        (None, Some(scheme)) => {
+            return Err(LibsqlError::CorruptRow(format!(
+                "snapshot_versions row for {artifact} at snapshot {snapshot} has scheme \
+                 {scheme:?} but a NULL version"
+            )));
+        }
+    };
+    Ok(SnapshotVersion {
+        snapshot: Snapshot::new(snapshot),
+        version,
+        label,
+        git_hash,
+    })
+}
+
+/// Rejects values that cannot name committed snapshot↔release identity while
+/// retaining DL-71's nonnegative unscaled band-0 compatibility.
+fn validate_mapping_snapshot(snapshot: i64, artifact: &ArtifactRef) -> Result<(), LibsqlError> {
+    if snapshot < 0 || (snapshot >= Snapshot::SCALE && snapshot % Snapshot::SCALE != 0) {
+        return Err(LibsqlError::SnapshotVersionNotCommitted {
+            artifact: artifact.clone(),
+            snapshot,
+        });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use pretty_assertions::assert_eq;
+    use tokio::sync::Barrier;
 
     use super::*;
 
@@ -251,6 +360,24 @@ mod tests {
 
     fn artifact() -> ArtifactRef {
         ArtifactRef::new("github.com/me/foo", "main").unwrap()
+    }
+
+    async fn mapping_row_count(storage: &LibsqlStorage, artifact: &ArtifactRef) -> i64 {
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT COUNT(*) FROM snapshot_versions
+                 WHERE artifact_id = ?1 AND branch = ?2",
+                (artifact.artifact_id.as_str(), artifact.branch.as_str()),
+            )
+            .await
+            .expect("mapping count query");
+        rows.next()
+            .await
+            .expect("mapping count row")
+            .expect("mapping count exists")
+            .get(0)
+            .expect("mapping count")
     }
 
     #[tokio::test]
@@ -303,7 +430,152 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn re_record_same_key_is_typed_conflict_no_overwrite() {
+    async fn exact_replay_is_idempotent_without_epoch_bump() {
+        let storage = store().await;
+        let r = artifact();
+        let original = SnapshotVersion {
+            snapshot: Snapshot::committed(2).expect("committed(2)"),
+            version: Some(ReleaseStamp::semver_bitpack(42)),
+            label: Some("v1.2.3".into()),
+            git_hash: Some("deadbeef".into()),
+        };
+        storage
+            .record_snapshot_version(&r, &original)
+            .await
+            .expect("first record");
+        assert_eq!(storage.artifact_mutation_epoch(&r).await.unwrap(), 1);
+
+        storage
+            .record_snapshot_version(&r, &original)
+            .await
+            .expect("exact replay is idempotent");
+
+        assert_eq!(
+            storage.artifact_mutation_epoch(&r).await.unwrap(),
+            1,
+            "exact replay must not advance the mutation epoch"
+        );
+        assert_eq!(mapping_row_count(&storage, &r).await, 1);
+        assert_eq!(storage.snapshot_versions(&r).await.unwrap(), vec![original]);
+    }
+
+    #[tokio::test]
+    async fn record_rejects_negative_snapshot_before_any_write_or_epoch() {
+        let storage = store().await;
+        let r = artifact();
+        let offered = SnapshotVersion {
+            snapshot: Snapshot::new(-1),
+            version: None,
+            label: None,
+            git_hash: None,
+        };
+
+        let err = storage
+            .record_snapshot_version(&r, &offered)
+            .await
+            .expect_err("negative mapping snapshot must be rejected");
+        assert!(matches!(
+            err,
+            LibsqlError::SnapshotVersionNotCommitted { artifact, snapshot }
+                if artifact == r && snapshot == -1
+        ));
+        assert_eq!(mapping_row_count(&storage, &r).await, 0);
+        assert_eq!(storage.artifact_mutation_epoch(&r).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn record_rejects_actual_working_snapshot_before_any_write_or_epoch() {
+        let storage = store().await;
+        let r = artifact();
+        let snapshot = Snapshot::working(1, 1).expect("working snapshot");
+        let offered = SnapshotVersion {
+            snapshot,
+            version: None,
+            label: None,
+            git_hash: None,
+        };
+
+        let err = storage
+            .record_snapshot_version(&r, &offered)
+            .await
+            .expect_err("working-band mapping snapshot must be rejected");
+        assert!(matches!(
+            err,
+            LibsqlError::SnapshotVersionNotCommitted { artifact, snapshot: value }
+                if artifact == r && value == snapshot.value()
+        ));
+        assert_eq!(mapping_row_count(&storage, &r).await, 0);
+        assert_eq!(storage.artifact_mutation_epoch(&r).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn record_accepts_legacy_raw_band_zero_and_committed_boundary() {
+        let storage = store().await;
+        let r = artifact();
+        let raw_band_zero = SnapshotVersion {
+            snapshot: Snapshot::new(Snapshot::SCALE - 1),
+            version: None,
+            label: None,
+            git_hash: None,
+        };
+        let committed_boundary = SnapshotVersion {
+            snapshot: Snapshot::committed(1).expect("committed boundary"),
+            version: None,
+            label: None,
+            git_hash: None,
+        };
+
+        storage
+            .record_snapshot_version(&r, &raw_band_zero)
+            .await
+            .expect("DL-71 raw band-0 mapping remains valid");
+        storage
+            .record_snapshot_version(&r, &committed_boundary)
+            .await
+            .expect("exact committed boundary remains valid");
+
+        assert_eq!(
+            storage.snapshot_versions(&r).await.unwrap(),
+            vec![raw_band_zero, committed_boundary]
+        );
+        assert_eq!(storage.artifact_mutation_epoch(&r).await.unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn stored_noncommitted_snapshots_fail_with_the_mapping_typed_error() {
+        for snapshot in [-1, Snapshot::working(1, 1).unwrap().value()] {
+            let storage = store().await;
+            let r = artifact();
+            storage
+                .conn
+                .execute(
+                    "INSERT INTO snapshot_versions
+                        (artifact_id, branch, snapshot, version, scheme, label, git_hash)
+                     VALUES (?1, ?2, ?3, NULL, NULL, NULL, NULL)",
+                    (r.artifact_id.as_str(), r.branch.as_str(), snapshot),
+                )
+                .await
+                .expect("seed corrupt mapping row");
+
+            let err = storage
+                .snapshot_versions(&r)
+                .await
+                .expect_err("stored noncommitted mapping snapshot must fail loud");
+            assert!(matches!(
+                &err,
+                LibsqlError::SnapshotVersionNotCommitted { artifact, snapshot: value }
+                    if artifact == &r && *value == snapshot
+            ));
+            assert!(matches!(
+                hylla_storage::StorageError::from(err),
+                hylla_storage::StorageError::SnapshotVersionNotCommitted { artifact, snapshot: value }
+                    if artifact == r && value == snapshot
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn same_key_field_mismatches_are_typed_conflicts_without_epoch_bump() {
         let storage = store().await;
         let r = artifact();
         let original = SnapshotVersion {
@@ -317,25 +589,142 @@ mod tests {
             .await
             .expect("first record");
 
-        let clobber = SnapshotVersion {
-            version: Some(ReleaseStamp::semver_bitpack(99)),
-            label: Some("WRONG".into()),
-            git_hash: Some("f00dcafe".into()),
-            ..original.clone()
-        };
-        let err = storage
-            .record_snapshot_version(&r, &clobber)
-            .await
-            .expect_err("re-recording the same (artifact,branch,snapshot) must conflict");
-        assert!(matches!(
-            err,
-            LibsqlError::SnapshotVersionConflict { artifact, snapshot }
-                if artifact == r && snapshot == Snapshot::committed(2).unwrap().value()
-        ));
+        let differing = [
+            SnapshotVersion {
+                version: Some(ReleaseStamp::semver_bitpack(99)),
+                ..original.clone()
+            },
+            SnapshotVersion {
+                version: Some(ReleaseStamp::git_ordinal(42)),
+                ..original.clone()
+            },
+            SnapshotVersion {
+                label: Some("WRONG".into()),
+                ..original.clone()
+            },
+            SnapshotVersion {
+                git_hash: Some("f00dcafe".into()),
+                ..original.clone()
+            },
+        ];
+        for offered in differing {
+            let err = storage
+                .record_snapshot_version(&r, &offered)
+                .await
+                .expect_err("any differing field at the occupied key must conflict");
+            assert!(matches!(
+                err,
+                LibsqlError::SnapshotVersionConflict { artifact, snapshot }
+                    if artifact == r && snapshot == original.snapshot.value()
+            ));
+        }
 
         // Fail-loud never overwrote: the original row is byte-intact.
         let rows = storage.snapshot_versions(&r).await.expect("read back");
         assert_eq!(rows, vec![original]);
+        assert_eq!(
+            storage.artifact_mutation_epoch(&r).await.unwrap(),
+            1,
+            "conflicting replays must not advance the mutation epoch"
+        );
+        assert_eq!(mapping_row_count(&storage, &r).await, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_identical_independent_handles_converge_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("mapping-identical-replay.db");
+        let first = LibsqlStorage::open_local(&path)
+            .await
+            .expect("open first handle");
+        first.ensure_schema().await.expect("ensure schema");
+        let second = LibsqlStorage::open_local(&path)
+            .await
+            .expect("open second handle");
+        let r = artifact();
+        let offered = SnapshotVersion {
+            snapshot: Snapshot::committed(2).expect("committed(2)"),
+            version: Some(ReleaseStamp::semver_bitpack(42)),
+            label: Some("v1.2.3".into()),
+            git_hash: Some("deadbeef".into()),
+        };
+        let barrier = Arc::new(Barrier::new(2));
+        let first_barrier = Arc::clone(&barrier);
+        let second_barrier = Arc::clone(&barrier);
+        let first_offer = offered.clone();
+        let second_offer = offered.clone();
+        let (first_result, second_result) = tokio::join!(
+            async {
+                first_barrier.wait().await;
+                first.record_snapshot_version(&r, &first_offer).await
+            },
+            async {
+                second_barrier.wait().await;
+                second.record_snapshot_version(&r, &second_offer).await
+            }
+        );
+
+        first_result.expect("first identical offer");
+        second_result.expect("second identical offer");
+        assert_eq!(mapping_row_count(&first, &r).await, 1);
+        assert_eq!(first.artifact_mutation_epoch(&r).await.unwrap(), 1);
+        assert_eq!(first.snapshot_versions(&r).await.unwrap(), vec![offered]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_conflicting_independent_handles_have_one_owner() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("mapping-conflicting-replay.db");
+        let first = LibsqlStorage::open_local(&path)
+            .await
+            .expect("open first handle");
+        first.ensure_schema().await.expect("ensure schema");
+        let second = LibsqlStorage::open_local(&path)
+            .await
+            .expect("open second handle");
+        let r = artifact();
+        let first_offer = SnapshotVersion {
+            snapshot: Snapshot::committed(2).expect("committed(2)"),
+            version: Some(ReleaseStamp::semver_bitpack(42)),
+            label: Some("first".into()),
+            git_hash: Some("deadbeef".into()),
+        };
+        let second_offer = SnapshotVersion {
+            version: Some(ReleaseStamp::git_ordinal(42)),
+            label: Some("second".into()),
+            git_hash: Some("f00dcafe".into()),
+            ..first_offer.clone()
+        };
+        let barrier = Arc::new(Barrier::new(2));
+        let first_barrier = Arc::clone(&barrier);
+        let second_barrier = Arc::clone(&barrier);
+        let (first_result, second_result) = tokio::join!(
+            async {
+                first_barrier.wait().await;
+                first.record_snapshot_version(&r, &first_offer).await
+            },
+            async {
+                second_barrier.wait().await;
+                second.record_snapshot_version(&r, &second_offer).await
+            }
+        );
+        let winner = match (first_result, second_result) {
+            (Ok(()), Err(LibsqlError::SnapshotVersionConflict { artifact, snapshot })) => {
+                assert_eq!(artifact, r);
+                assert_eq!(snapshot, first_offer.snapshot.value());
+                first_offer
+            }
+            (Err(LibsqlError::SnapshotVersionConflict { artifact, snapshot }), Ok(())) => {
+                assert_eq!(artifact, r);
+                assert_eq!(snapshot, second_offer.snapshot.value());
+                second_offer
+            }
+            pair => panic!("expected exactly one Ok and one typed conflict, got {pair:?}"),
+        };
+
+        assert_eq!(mapping_row_count(&first, &r).await, 1);
+        assert_eq!(first.artifact_mutation_epoch(&r).await.unwrap(), 1);
+        assert_eq!(first.snapshot_versions(&r).await.unwrap(), vec![winner]);
     }
 
     /// F1 injectivity (sol BLOCKER): recording the SAME `git_hash` at a DIFFERENT
@@ -574,6 +963,27 @@ mod tests {
             )
             .await
             .expect("seed stale pre-scheme row");
+
+        let offered = SnapshotVersion {
+            snapshot: Snapshot::committed(2).unwrap(),
+            version: Some(ReleaseStamp::semver_bitpack(42)),
+            label: None,
+            git_hash: None,
+        };
+        let replay_err = storage
+            .record_snapshot_version(&r, &offered)
+            .await
+            .expect_err("replay must fully hydrate and reject the stale stored row");
+        assert!(matches!(
+            replay_err,
+            LibsqlError::SnapshotVersionSchemeMissing { artifact, snapshot }
+                if artifact == r && snapshot == Snapshot::committed(2).unwrap().value()
+        ));
+        assert_eq!(
+            storage.artifact_mutation_epoch(&r).await.unwrap(),
+            0,
+            "failed replay hydration must not advance the mutation epoch"
+        );
 
         let err = storage
             .snapshot_versions(&r)

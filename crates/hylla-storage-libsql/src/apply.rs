@@ -23,7 +23,11 @@ use hylla_storage::traits::InitializeContentExpected;
 use hylla_storage::{CasExpectation, CasIntent, VeracityAnchor};
 use libsql::{Transaction, TransactionBehavior};
 
-use crate::{LibsqlError, LibsqlStorage, scope_columns};
+use crate::{
+    LibsqlError, LibsqlStorage,
+    artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
+    scope_columns,
+};
 
 /// Bounded retry budget for `apply_cas` on transient lock contention
 /// (`SQLITE_BUSY`/`SQLITE_LOCKED`) — each attempt runs on a FRESH transaction
@@ -31,6 +35,28 @@ use crate::{LibsqlError, LibsqlStorage, scope_columns};
 /// handle, bounded"). Small: the embedded store is single-writer, so real
 /// contention is brief; an unbounded loop would mask a genuine deadlock.
 const CAS_BUSY_MAX_ATTEMPTS: u32 = 8;
+
+/// One structurally retired node plus the exact snapshot that closes its
+/// durable embedding window.
+///
+/// Produced by [`evict_paths`] from the same per-identity close decision used
+/// for the node row. [`write_prevalidated_batch`] and committed Structural CAS
+/// consume it in the caller's transaction; working-band Structural CAS and
+/// raw test seeding deliberately do not, so working-band vector windows remain
+/// GDD-owned.
+#[derive(Debug)]
+pub(crate) struct RetiredNodeEmbeddingWindow {
+    pub(crate) node_id: NodeId,
+    pub(crate) close_at: Snapshot,
+}
+
+/// Internal structural write result, including the embedding-close plan that
+/// only committed ordinary/candidate callers may execute.
+#[derive(Debug, Default)]
+struct BatchWriteOutcome {
+    windows_closed: u64,
+    retired_embedding_windows: Vec<RetiredNodeEmbeddingWindow>,
+}
 
 /// `true` for a libsql error that a fresh-transaction retry can plausibly
 /// clear: SQLite `SQLITE_BUSY` (5) / `SQLITE_LOCKED` (6). Every other failure
@@ -80,29 +106,23 @@ impl LibsqlStorage {
     ///   locator/enrichment serialization failure — the transaction is
     ///   dropped without committing, rolling back any partial work.
     pub async fn apply(&self, cs: ChangeSet) -> Result<ApplyReport, LibsqlError> {
-        let batch_version = validate_batch(&cs)?;
-        // DL-63 ruling 1: a duplicate identity in ONE batch is a deterministic
-        // caller bug — the ordered ON CONFLICT upsert would clobber in place and
-        // its `[open, closed]` shape slips the eviction re-add filter (PROBE-D),
-        // stranding a dangling open incident edge. Reject LOUD, ZERO writes, so
-        // per-identity outcome stays well-defined (one row per identity). Checked
-        // before the transaction opens (like `reject_working_band`).
-        if let Some((id, detail)) = find_duplicate_identity(&cs) {
-            return Err(LibsqlError::DuplicateBatchIdentity { id, detail });
-        }
-        reject_working_band(&cs)?;
-        let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
+        let batch_version = prevalidate_apply_batch(&cs)?;
+        let _write_guard = self.lock_write().await;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
-
-        let windows_closed =
-            write_batch(&tx, &cs, scope_kind, artifact_id, branch, batch_version).await?;
-
-        let mut report = ApplyReport::for_changeset(&cs);
-        report.windows_closed = windows_closed;
-
+        let artifact = match &cs.scope {
+            Scope::Artifact(artifact) => Some(artifact),
+            Scope::Corpus => None,
+        };
+        if let Some(artifact) = artifact {
+            reject_applied_checkpoint(&tx, artifact, "apply").await?;
+        }
+        let report = write_prevalidated_batch(&tx, &cs, batch_version).await?;
+        if let Some(artifact) = artifact {
+            bump_mutation_epoch(&tx, artifact).await?;
+        }
         tx.commit().await?;
         Ok(report)
     }
@@ -359,7 +379,12 @@ impl LibsqlStorage {
         }
 
         let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
+        let artifact = match &cs.scope {
+            Scope::Artifact(artifact) => Some(artifact.clone()),
+            Scope::Corpus => None,
+        };
 
+        let _write_guard = self.lock_write().await;
         // Bounded fresh-transaction retry on transient lock contention only —
         // a `CasDrift`/validation/backend error is deterministic and returns
         // immediately.
@@ -396,6 +421,9 @@ impl LibsqlStorage {
                 }
             };
 
+            if let Some(artifact) = &artifact {
+                reject_applied_checkpoint(&tx, artifact, "apply_cas").await?;
+            }
             match cas_gate(
                 &tx,
                 scope_kind,
@@ -469,7 +497,7 @@ impl LibsqlStorage {
                 Err(e) => return Err(e),
             }
 
-            let windows_closed = match write_batch(
+            let write_outcome = match write_batch(
                 &tx,
                 &cs_attempt,
                 scope_kind,
@@ -487,9 +515,39 @@ impl LibsqlStorage {
                 Err(e) => return Err(e),
             };
 
-            let mut report = ApplyReport::for_changeset(&cs_attempt);
-            report.windows_closed = windows_closed;
+            // Structural CAS has two distinct bands. A committed structural
+            // re-ingest owns durable vector retirement just like ordinary
+            // apply/candidate and closes the plan in this SAME transaction.
+            // A working-band GDD edit is an overlay whose reconcile/promote
+            // lifecycle owns its vector state, so it must not close durable
+            // vector history here.
+            if matches!(&expect.intent, CasIntent::Structural { .. })
+                && batch_version.is_some_and(|snapshot| !is_gdd_working_band(snapshot))
+            {
+                match crate::vector::close_retired_embedding_windows(
+                    &tx,
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    &write_outcome.retired_embedding_windows,
+                )
+                .await
+                {
+                    Ok(()) => {}
+                    Err(e) if is_retryable_lock(&e) && attempt < CAS_BUSY_MAX_ATTEMPTS => {
+                        drop(tx);
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
 
+            let mut report = ApplyReport::for_changeset(&cs_attempt);
+            report.windows_closed = write_outcome.windows_closed;
+
+            if let Some(artifact) = &artifact {
+                bump_mutation_epoch(&tx, artifact).await?;
+            }
             match tx.commit().await {
                 Ok(()) => return Ok(report),
                 Err(e) => {
@@ -506,21 +564,33 @@ impl LibsqlStorage {
 
 #[cfg(test)]
 impl LibsqlStorage {
-    /// TEST-ONLY fixture seed: runs `cs` through the SAME `write_batch` column
-    /// path + window-close as [`LibsqlStorage::apply`] but WITHOUT the public
-    /// working-band guard ([`reject_working_band`]), so a test can construct
-    /// pre-existing GDD working-band rows — the crashed/abandoned-session
-    /// residue the guard forbids production writers from ever creating. Rows
-    /// land byte-identically to `apply`; only the guard is skipped. Never
-    /// compiled into the shipping adapter.
+    /// TEST-ONLY fixture seed: runs `cs` through the SAME graph-table
+    /// [`write_batch`] column path + window-close as [`LibsqlStorage::apply`]
+    /// but WITHOUT the public working-band guard ([`reject_working_band`]), so
+    /// a test can construct pre-existing GDD working-band rows — the
+    /// crashed/abandoned-session residue the guard forbids production writers
+    /// from ever creating. It intentionally does NOT consume the returned
+    /// embedding-close plan: raw fixtures must not manufacture production
+    /// vector retirement. Never compiled into the shipping adapter.
     pub(crate) async fn seed_raw(&self, cs: ChangeSet) -> Result<(), LibsqlError> {
         let batch_version = validate_batch(&cs)?;
         let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
+        let _write_guard = self.lock_write().await;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
-        write_batch(&tx, &cs, scope_kind, artifact_id, branch, batch_version).await?;
+        let artifact = match &cs.scope {
+            Scope::Artifact(artifact) => Some(artifact),
+            Scope::Corpus => None,
+        };
+        if let Some(artifact) = artifact {
+            reject_applied_checkpoint(&tx, artifact, "seed_raw").await?;
+        }
+        let _ = write_batch(&tx, &cs, scope_kind, artifact_id, branch, batch_version).await?;
+        if let Some(artifact) = artifact {
+            bump_mutation_epoch(&tx, artifact).await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -1357,10 +1427,58 @@ fn validate_batch(cs: &ChangeSet) -> Result<Option<Snapshot>, LibsqlError> {
     Ok(batch_version)
 }
 
+/// Runs the complete zero-write validation used by ordinary [`LibsqlStorage::apply`]
+/// and the combined ingest-candidate transaction.
+///
+/// Keeping this as one helper prevents the journal path from accepting a
+/// batch shape ordinary `apply` rejects (duplicate identity or working-band
+/// content) while letting both callers open their own transaction boundary.
+pub(crate) fn prevalidate_apply_batch(cs: &ChangeSet) -> Result<Option<Snapshot>, LibsqlError> {
+    let batch_version = validate_batch(cs)?;
+    // DL-63 ruling 1: a duplicate identity in ONE batch is a deterministic
+    // caller bug — the ordered ON CONFLICT upsert would clobber in place and
+    // its `[open, closed]` shape slips the eviction re-add filter (PROBE-D),
+    // stranding a dangling open incident edge. Reject LOUD, ZERO writes, so
+    // per-identity outcome stays well-defined (one row per identity).
+    if let Some((id, detail)) = find_duplicate_identity(cs) {
+        return Err(LibsqlError::DuplicateBatchIdentity { id, detail });
+    }
+    reject_working_band(cs)?;
+    Ok(batch_version)
+}
+
+/// Writes a batch already accepted by [`prevalidate_apply_batch`] into the
+/// caller-owned transaction and returns the exact ordinary-apply report.
+///
+/// This is deliberately the same [`write_batch`] body ordinary `apply` uses;
+/// the ingest checkpoint composes it with vector writes and journal insertion
+/// before committing.
+pub(crate) async fn write_prevalidated_batch(
+    tx: &Transaction,
+    cs: &ChangeSet,
+    batch_version: Option<Snapshot>,
+) -> Result<ApplyReport, LibsqlError> {
+    let (scope_kind, artifact_id, branch) = scope_columns(&cs.scope);
+    let outcome = write_batch(tx, cs, scope_kind, artifact_id, branch, batch_version).await?;
+    crate::vector::close_retired_embedding_windows(
+        tx,
+        scope_kind,
+        artifact_id,
+        branch,
+        &outcome.retired_embedding_windows,
+    )
+    .await?;
+    let mut report = ApplyReport::for_changeset(cs);
+    report.windows_closed = outcome.windows_closed;
+    Ok(report)
+}
+
 /// The transactional body shared by [`LibsqlStorage::apply`] and
 /// [`LibsqlStorage::apply_cas`]: runs `cs`'s evictions, node upserts, and edge
 /// upserts against `tx` (which the caller opened `IMMEDIATE` and commits).
-/// Returns the total number of version windows this batch closed.
+/// Returns graph close counts plus each retired node's exact embedding-close
+/// plan; the caller decides whether its committed/GDD authority may consume
+/// that plan.
 ///
 /// # Errors
 /// [`LibsqlError::Snapshot`] on a backward write, [`LibsqlError::Backend`]/
@@ -1372,25 +1490,29 @@ async fn write_batch(
     artifact_id: &str,
     branch: &str,
     batch_version: Option<Snapshot>,
-) -> Result<u64, LibsqlError> {
-    let mut windows_closed: u64 = 0;
+) -> Result<BatchWriteOutcome, LibsqlError> {
+    let mut outcome = BatchWriteOutcome::default();
 
     // Evictions run first (before this batch's own upserts): they close the
     // retired NODE windows under each path AND the incident EDGE windows anchored
     // to those nodes (WG1 / AF7(a)(b)(e)). Per-row + forward-guarded + re-add-aware
     // — see [`evict_paths`].
     if let Some(version) = batch_version {
-        windows_closed += evict_paths(tx, cs, scope_kind, artifact_id, branch, version).await?;
+        let eviction = evict_paths(tx, cs, scope_kind, artifact_id, branch, version).await?;
+        outcome.windows_closed += eviction.windows_closed;
+        outcome
+            .retired_embedding_windows
+            .extend(eviction.retired_embedding_windows);
     }
 
     for node in &cs.nodes {
-        windows_closed += apply_node(tx, scope_kind, artifact_id, branch, node).await?;
+        outcome.windows_closed += apply_node(tx, scope_kind, artifact_id, branch, node).await?;
     }
     for edge in &cs.edges {
-        windows_closed += apply_edge(tx, scope_kind, artifact_id, branch, edge).await?;
+        outcome.windows_closed += apply_edge(tx, scope_kind, artifact_id, branch, edge).await?;
     }
 
-    Ok(windows_closed)
+    Ok(outcome)
 }
 
 /// Closes the version windows an eviction retires (AF7(a)/(b)/(e), WG1): the
@@ -1429,7 +1551,7 @@ async fn evict_paths(
     artifact_id: &str,
     branch: &str,
     version: Snapshot,
-) -> Result<u64, LibsqlError> {
+) -> Result<BatchWriteOutcome, LibsqlError> {
     let mut windows_closed = 0u64;
     // Identities the batch RE-OPENS — their prior window is `apply_node`'s to
     // close, at the identity's own new version. OUTCOME-AWARE (F-D1-2 item 2):
@@ -1455,6 +1577,10 @@ async fn evict_paths(
     // Node ids this eviction actually RETIRED (absent at HEAD) — seeds the
     // incident-edge close on BOTH endpoints (a retired node dangles either way).
     let mut evicted: BTreeSet<String> = BTreeSet::new();
+    // Exact close snapshot for each retired identity's durable embedding
+    // window. A map de-duplicates repeated eviction paths while preserving a
+    // deterministic NodeId-ordered plan.
+    let mut retired_embedding_windows: BTreeMap<NodeId, Snapshot> = BTreeMap::new();
     // Node ids the batch RE-STATES OPEN (KEPT at HEAD) in an EVICTING batch —
     // seeds the incident-edge close on the OUTBOUND endpoint ONLY (fixB /
     // sol-d1-1). Edge liveness is decided by edge RESTATEMENT, not node
@@ -1525,6 +1651,7 @@ async fn evict_paths(
             // its OTHER incident edges close (node is absent at HEAD once the
             // restatement lands).
             if close_at.value() == open_start {
+                retired_embedding_windows.insert(crate::reads::parse_node_id(&node_id)?, close_at);
                 evicted.insert(node_id);
                 continue;
             }
@@ -1544,6 +1671,7 @@ async fn evict_paths(
             )
             .await?;
             windows_closed += 1;
+            retired_embedding_windows.insert(crate::reads::parse_node_id(&node_id)?, close_at);
             evicted.insert(node_id);
         }
     }
@@ -1563,7 +1691,13 @@ async fn evict_paths(
         )
         .await?;
     }
-    Ok(windows_closed)
+    Ok(BatchWriteOutcome {
+        windows_closed,
+        retired_embedding_windows: retired_embedding_windows
+            .into_iter()
+            .map(|(node_id, close_at)| RetiredNodeEmbeddingWindow { node_id, close_at })
+            .collect(),
+    })
 }
 
 /// Structural-ingest-OWNED OUTBOUND edge kinds — the `(edge_family, relation_kind)`
@@ -3165,6 +3299,40 @@ mod tests {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("ensure_schema");
         storage
+    }
+
+    /// Schema-ready test store with a concrete vector capability.
+    async fn vector_store() -> LibsqlStorage {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(std::num::NonZeroU32::new(8).expect("non-zero"))
+            .expect("configure vector dim");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+    }
+
+    /// Raw vector windows for one artifact identity.
+    async fn embedding_windows(storage: &LibsqlStorage, id: &NodeId) -> Vec<(i64, Option<i64>)> {
+        let scope = Scope::Artifact(artifact());
+        let (scope_kind, artifact_id, branch) = scope_columns(&scope);
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT version_start, version_end FROM node_embeddings
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3 AND node_id = ?4
+                 ORDER BY version_start",
+                (scope_kind, artifact_id, branch, id.as_str()),
+            )
+            .await
+            .expect("embedding windows");
+        let mut windows = Vec::new();
+        while let Some(row) = rows.next().await.expect("embedding window row") {
+            windows.push((
+                row.get(0).expect("version_start"),
+                row.get(1).expect("version_end"),
+            ));
+        }
+        windows
     }
 
     fn artifact() -> ArtifactRef {
@@ -4920,6 +5088,83 @@ mod tests {
             head.core.locator.unwrap().region_hash.as_str(),
             REGION_B,
             "HEAD carries the post-CAS region_hash"
+        );
+    }
+
+    /// A committed Structural CAS is a durable re-ingest and closes the
+    /// evicted node's vector in the same transaction at the exact close
+    /// snapshot.
+    #[tokio::test]
+    async fn committed_structural_cas_closes_evicted_embedding_window() {
+        let storage = vector_store().await;
+        let c1 = Snapshot::committed(1).expect("c1");
+        let c2 = Snapshot::committed(2).expect("c2");
+        let mut victim = located_node_seg("victim", c1.value(), REGION_A);
+        victim.core.locator.as_mut().expect("locator").file_path = "src/victim.rs".into();
+        storage
+            .apply(changeset_with(vec![
+                located_node(c1.value(), REGION_A),
+                victim.clone(),
+            ]))
+            .await
+            .expect("seed anchor and victim");
+        storage
+            .upsert_node_embedding(&Scope::Artifact(artifact()), &victim.core.id, c1, &[1.0; 8])
+            .await
+            .expect("seed victim vector");
+
+        let committed_reingest = ChangeSet {
+            scope: Scope::Artifact(artifact()),
+            evict_file_paths: vec!["src/victim.rs".into()],
+            nodes: vec![located_node(c2.value(), REGION_B)],
+            edges: Vec::new(),
+        };
+        storage
+            .apply_cas(committed_reingest, expectation(c1.value(), REGION_A))
+            .await
+            .expect("committed structural CAS");
+        assert_eq!(
+            embedding_windows(&storage, &victim.core.id).await,
+            vec![(c1.value(), Some(c2.value()))]
+        );
+    }
+
+    /// A working-band Structural CAS is a GDD overlay. Its reversible graph
+    /// eviction must not close durable vector history; promote/reconcile owns
+    /// the working-band lifecycle.
+    #[tokio::test]
+    async fn working_structural_cas_does_not_close_evicted_embedding_window() {
+        let storage = vector_store().await;
+        let c1 = Snapshot::committed(1).expect("c1");
+        let working = Snapshot::working(1, 1).expect("working");
+        let mut victim = located_node_seg("victim", c1.value(), REGION_A);
+        victim.core.locator.as_mut().expect("locator").file_path = "src/victim.rs".into();
+        storage
+            .apply(changeset_with(vec![
+                located_node(c1.value(), REGION_A),
+                victim.clone(),
+            ]))
+            .await
+            .expect("seed anchor and victim");
+        storage
+            .upsert_node_embedding(&Scope::Artifact(artifact()), &victim.core.id, c1, &[1.0; 8])
+            .await
+            .expect("seed victim vector");
+
+        let working_reingest = ChangeSet {
+            scope: Scope::Artifact(artifact()),
+            evict_file_paths: vec!["src/victim.rs".into()],
+            nodes: vec![located_node(working.value(), REGION_B)],
+            edges: Vec::new(),
+        };
+        storage
+            .apply_cas(working_reingest, expectation(c1.value(), REGION_A))
+            .await
+            .expect("working structural CAS");
+        assert_eq!(
+            embedding_windows(&storage, &victim.core.id).await,
+            vec![(c1.value(), None)],
+            "GDD working-band eviction leaves durable vector history open"
         );
     }
 

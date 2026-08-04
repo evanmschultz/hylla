@@ -31,13 +31,17 @@ use hylla_model::{Locator, NodeCore, Scope, SearchHit, Snapshot};
 use hylla_storage::{
     EmbeddingApplyReport, EmbeddingOutcome, EmbeddingWrite, StorageError, VectorIndex,
 };
-use libsql::{Row, TransactionBehavior, Value};
+use libsql::{Row, Transaction, TransactionBehavior, Value};
 
 #[cfg(test)]
 use hylla_model::NodeId;
 
 use crate::search::parse_node_id;
-use crate::{LibsqlError, LibsqlStorage, scope_columns};
+use crate::{
+    LibsqlError, LibsqlStorage,
+    artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
+    scope_columns,
+};
 
 /// Renders the `node_embeddings` table + `libsql_vector_idx` ANN index DDL for
 /// a CONFIGURED width `dim`.
@@ -262,6 +266,12 @@ impl LibsqlStorage {
     ///   present but its `embedding` width is unparseable.
     /// - [`LibsqlError::Backend`] if an underlying query/`execute_batch` fails.
     pub async fn ensure_vector_schema(&self) -> Result<(), LibsqlError> {
+        let _write_guard = self.lock_write().await;
+        self.ensure_vector_schema_ungated().await
+    }
+
+    /// Vector-schema body for an outer writer that already owns `write_gate`.
+    pub(crate) async fn ensure_vector_schema_ungated(&self) -> Result<(), LibsqlError> {
         let Some(dim) = self.embedding_dim() else {
             // Vector-less: no width configured, so create nothing (honest
             // capability-less, not a guessed default width).
@@ -599,6 +609,122 @@ impl LibsqlStorage {
     }
 }
 
+/// Closes durable embedding windows for structurally retired nodes inside the
+/// caller's ordinary/candidate or committed Structural-CAS transaction.
+///
+/// Physical table existence is probed through `tx`, independent of this
+/// handle's configured vector capability: an unconfigured handle must still
+/// retire history created by another configured handle. An absent table is a
+/// valid vectorless store and is a no-op. For each identity, exactly zero or
+/// one open row is valid: an earlier row closes at the structural snapshot, a
+/// same-start row is deleted instead of creating a zero-width window, and a
+/// future or duplicate open row fails loud so the caller rolls back the whole
+/// structural transaction.
+pub(crate) async fn close_retired_embedding_windows(
+    tx: &Transaction,
+    scope_kind: &str,
+    artifact_id: &str,
+    branch: &str,
+    retired: &[crate::apply::RetiredNodeEmbeddingWindow],
+) -> Result<(), LibsqlError> {
+    if retired.is_empty() {
+        return Ok(());
+    }
+
+    let mut table_rows = tx
+        .query(
+            "SELECT 1 FROM sqlite_master
+             WHERE type = 'table' AND name = 'node_embeddings'",
+            (),
+        )
+        .await?;
+    if table_rows.next().await?.is_none() {
+        return Ok(());
+    }
+    drop(table_rows);
+
+    for retirement in retired {
+        if !is_embedding_committed_snapshot(retirement.close_at) {
+            return Err(LibsqlError::CasDrift {
+                id: retirement.node_id.clone(),
+                detail: "structural embedding retirement carries a negative or GDD working-band close snapshot"
+                    .to_string(),
+            });
+        }
+
+        let mut rows = tx
+            .query(
+                "SELECT version_start FROM node_embeddings
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND node_id = ?4 AND version_end IS NULL",
+                (scope_kind, artifact_id, branch, retirement.node_id.as_str()),
+            )
+            .await?;
+        let open_start = match rows.next().await? {
+            Some(row) => Some(row.get::<i64>(0)?),
+            None => None,
+        };
+        if rows.next().await?.is_some() {
+            return Err(LibsqlError::CasDrift {
+                id: retirement.node_id.clone(),
+                detail: "structurally retired node has multiple open embedding rows".to_string(),
+            });
+        }
+        drop(rows);
+
+        let Some(open_start) = open_start else {
+            continue;
+        };
+        let close_at = retirement.close_at.value();
+        if open_start > close_at {
+            return Err(LibsqlError::CasDrift {
+                id: retirement.node_id.clone(),
+                detail: format!(
+                    "structurally retired node has future open embedding row at {open_start}, after close snapshot {close_at}"
+                ),
+            });
+        }
+
+        let changed = if open_start == close_at {
+            tx.execute(
+                "DELETE FROM node_embeddings
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND node_id = ?4 AND version_start = ?5 AND version_end IS NULL",
+                (
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    retirement.node_id.as_str(),
+                    open_start,
+                ),
+            )
+            .await?
+        } else {
+            tx.execute(
+                "UPDATE node_embeddings SET version_end = ?6
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND node_id = ?4 AND version_start = ?5 AND version_end IS NULL",
+                (
+                    scope_kind,
+                    artifact_id,
+                    branch,
+                    retirement.node_id.as_str(),
+                    open_start,
+                    close_at,
+                ),
+            )
+            .await?
+        };
+        if changed != 1 {
+            return Err(LibsqlError::CasDrift {
+                id: retirement.node_id.clone(),
+                detail: "structurally retired embedding row changed during close".to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl VectorIndex for LibsqlStorage {
     /// The CONFIGURED `F32_BLOB(n)` width. The `Storage::vector` probe only
@@ -753,44 +879,104 @@ impl LibsqlStorage {
     /// # Errors
     /// [`LibsqlError::CasDrift`] for duplicate ids, ineligible/non-committed
     /// targets, exact-anchor drift, corrupt duplicate HEADs, or a newer vector
-    /// HEAD; typed vector configuration/dimension/driver errors otherwise.
+    /// HEAD; [`LibsqlError::EmbeddingNonFinite`] for a non-finite component;
+    /// typed vector configuration/dimension/driver errors otherwise.
     async fn apply_embedding_outcomes(
         &self,
         scope: &Scope,
         writes: Vec<EmbeddingWrite>,
     ) -> Result<EmbeddingApplyReport, LibsqlError> {
+        self.prevalidate_embedding_outcomes(&writes).await?;
         if writes.is_empty() {
             return Ok(EmbeddingApplyReport::default());
         }
 
+        let _write_guard = self.lock_write().await;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        let artifact = match scope {
+            Scope::Artifact(artifact) => Some(artifact),
+            Scope::Corpus => None,
+        };
+        if let Some(artifact) = artifact {
+            reject_applied_checkpoint(&tx, artifact, "apply_embedding_outcomes").await?;
+        }
+        let report = self
+            .write_prevalidated_embedding_outcomes(&tx, scope, &writes)
+            .await?;
+        if let Some(artifact) = artifact {
+            bump_mutation_epoch(&tx, artifact).await?;
+        }
+        tx.commit().await?;
+        Ok(report)
+    }
+
+    /// Runs the complete zero-write batch/configuration validation shared by
+    /// ordinary vector application and the combined ingest-candidate
+    /// transaction.
+    pub(crate) async fn prevalidate_embedding_outcomes(
+        &self,
+        writes: &[EmbeddingWrite],
+    ) -> Result<(), LibsqlError> {
+        if writes.is_empty() {
+            return Ok(());
+        }
+
         let dim = self.require_vector_ready().await?;
         let mut ids = BTreeSet::new();
-        for write in &writes {
+        for write in writes {
             if !ids.insert(write.node_id.clone()) {
                 return Err(LibsqlError::CasDrift {
                     id: write.node_id.clone(),
                     detail: "embedding outcome batch carries a duplicate node identity".to_string(),
                 });
             }
-            if let EmbeddingOutcome::Embedded(embedding) = &write.outcome
-                && embedding.len() != dim
-            {
-                return Err(LibsqlError::EmbeddingDimensionMismatch {
-                    expected: dim,
-                    actual: embedding.len(),
-                });
+            if let EmbeddingOutcome::Embedded(embedding) = &write.outcome {
+                if embedding.len() != dim {
+                    return Err(LibsqlError::EmbeddingDimensionMismatch {
+                        expected: dim,
+                        actual: embedding.len(),
+                    });
+                }
+                if let Some((index, value)) = embedding
+                    .iter()
+                    .enumerate()
+                    .find(|(_, value)| !value.is_finite())
+                {
+                    return Err(LibsqlError::EmbeddingNonFinite {
+                        node_id: write.node_id.clone(),
+                        index,
+                        bits: value.to_bits(),
+                    });
+                }
             }
         }
+        Ok(())
+    }
 
+    /// Runs exact-anchor/vector-head preflight and all vector/reject writes
+    /// inside a caller-owned transaction.
+    ///
+    /// `writes` must already have passed
+    /// [`Self::prevalidate_embedding_outcomes`]. Ordinary vector application
+    /// and the ingest checkpoint both call this same body, so their mutation
+    /// semantics cannot drift.
+    pub(crate) async fn write_prevalidated_embedding_outcomes(
+        &self,
+        tx: &Transaction,
+        scope: &Scope,
+        writes: &[EmbeddingWrite],
+    ) -> Result<EmbeddingApplyReport, LibsqlError> {
+        if writes.is_empty() {
+            return Ok(EmbeddingApplyReport::default());
+        }
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .await?;
         let mut vector_heads = Vec::with_capacity(writes.len());
 
         // PRE-FLIGHT every sibling before the first mutation.
-        for write in &writes {
+        for write in writes {
             let mut rows = tx
                 .query(
                     "SELECT version_start, locator_json, kind, name, content
@@ -1051,7 +1237,6 @@ impl LibsqlStorage {
             }
         }
 
-        tx.commit().await?;
         Ok(report)
     }
 
@@ -1110,10 +1295,18 @@ impl LibsqlStorage {
         let (scope_kind, artifact_id, branch) = scope_columns(scope);
         let literal = vector_literal(embedding);
 
+        let _write_guard = self.lock_write().await;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
+        let artifact = match scope {
+            Scope::Artifact(artifact) => Some(artifact),
+            Scope::Corpus => None,
+        };
+        if let Some(artifact) = artifact {
+            reject_applied_checkpoint(&tx, artifact, "upsert_node_embedding").await?;
+        }
 
         // AF8 coherence guard: the `(scope, node_id)` identity MUST exist in
         // `nodes` (ANY window) before an embedding is filed under it. An embedding
@@ -1240,6 +1433,9 @@ impl LibsqlStorage {
             }
         }
 
+        if let Some(artifact) = artifact {
+            bump_mutation_epoch(&tx, artifact).await?;
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -2769,6 +2965,46 @@ mod tests {
         node
     }
 
+    /// Content-bearing node with a real file locator, so structural
+    /// `evict_file_paths` can retire it.
+    fn located_eligible_node(
+        artifact: &ArtifactRef,
+        segment: &str,
+        snapshot: Snapshot,
+        file_path: &str,
+    ) -> hylla_model::Node {
+        let mut node = eligible_node(artifact, segment, snapshot);
+        let hash = hylla_model::HashHex::parse("aaaaaaaaaaaaaaaa").expect("fixture hash");
+        node.core.locator = Some(Locator {
+            file_path: file_path.into(),
+            start_byte: 0,
+            end_byte: 10,
+            start_line: 1,
+            start_col: 0,
+            end_line: 1,
+            end_col: 0,
+            region_hash: hash.clone(),
+            file_raw_hash: hash.clone(),
+            file_norm_hash: hash,
+        });
+        node
+    }
+
+    /// Ordinary committed structural eviction carrying one unrelated marker
+    /// that supplies the exact batch close snapshot.
+    fn eviction_changeset(
+        artifact: &ArtifactRef,
+        file_path: &str,
+        snapshot: Snapshot,
+    ) -> hylla_model::ChangeSet {
+        hylla_model::ChangeSet {
+            scope: Scope::Artifact(artifact.clone()),
+            evict_file_paths: vec![file_path.into()],
+            nodes: vec![eligible_node(artifact, "eviction-marker", snapshot)],
+            edges: Vec::new(),
+        }
+    }
+
     fn embedded_write(node: &hylla_model::Node, axis: usize) -> EmbeddingWrite {
         let mut embedding = vec![0.0_f32; TEST_DIM];
         embedding[axis] = 1.0;
@@ -3140,6 +3376,79 @@ mod tests {
         assert!(!raw_rejected_flag(&storage, &scope, &second.core.id).await);
     }
 
+    /// A driver abort at the second vector insert rolls back the first sibling's
+    /// already-written vector and leaves both terminal flags unchanged.
+    #[tokio::test]
+    async fn batch_rolls_back_after_a_late_sibling_vector_insert_error() {
+        let storage = store().await;
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/embed-vector-insert-rollback", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let first = eligible_node(&artifact, "first", s1());
+        let second = eligible_node(&artifact, "second", s1());
+        apply_nodes(&storage, scope.clone(), vec![first.clone(), second.clone()]).await;
+
+        storage
+            .conn
+            .execute_batch(&format!(
+                "CREATE TRIGGER rollback_after_first_vector_insert
+                 BEFORE INSERT ON node_embeddings
+                 WHEN NEW.node_id = '{}' AND EXISTS (
+                     SELECT 1 FROM node_embeddings
+                     WHERE node_id = '{}' AND version_end IS NULL
+                 )
+                 BEGIN
+                     SELECT RAISE(ABORT, 'second vector insert after first sibling write');
+                 END",
+                second.core.id.as_str(),
+                first.core.id.as_str(),
+            ))
+            .await
+            .expect("install late vector-insert rollback trigger");
+
+        let error = storage
+            .apply_embedding_outcomes(
+                &scope,
+                vec![embedded_write(&first, 0), embedded_write(&second, 1)],
+            )
+            .await
+            .expect_err("second vector insert aborts after first sibling write");
+        assert!(
+            matches!(error, LibsqlError::Backend(_)),
+            "trigger must surface as a typed backend/driver error: {error:?}"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("second vector insert after first sibling write"),
+            "trigger must prove the first sibling vector insert executed: {error:?}"
+        );
+        storage
+            .conn
+            .execute_batch("DROP TRIGGER rollback_after_first_vector_insert")
+            .await
+            .expect("remove temporary trigger");
+
+        assert_eq!(
+            embedding_windows(&storage, &scope, &first.core.id).await,
+            Vec::new(),
+            "first sibling vector window must roll back exactly"
+        );
+        assert_eq!(
+            embedding_windows(&storage, &scope, &second.core.id).await,
+            Vec::new(),
+            "second sibling vector window must remain absent"
+        );
+        assert!(
+            !raw_rejected_flag(&storage, &scope, &first.core.id).await,
+            "first sibling rejected flag must stay clear"
+        );
+        assert!(
+            !raw_rejected_flag(&storage, &scope, &second.core.id).await,
+            "second sibling rejected flag must stay clear"
+        );
+    }
+
     /// A valid sibling first cannot conceal duplicate committed node HEADs;
     /// the corrupt target and every sibling remain untouched.
     #[tokio::test]
@@ -3297,6 +3606,108 @@ mod tests {
         assert!(!rejected_flag(&storage, &scope, &b.core.id).await);
     }
 
+    /// Non-finite vector coordinates are typed prevalidation failures. A valid
+    /// sibling before the bad target proves the complete batch remains zero-write.
+    #[tokio::test]
+    async fn batch_non_finite_preflight_is_typed_and_zero_write() {
+        let cases = [
+            ("nan", f32::from_bits(0x7fc0_1234)),
+            ("positive-infinity", f32::INFINITY),
+            ("negative-infinity", f32::NEG_INFINITY),
+        ];
+        const INVALID_INDEX: usize = 3;
+
+        for (label, invalid_value) in cases {
+            let storage = store().await;
+            let artifact =
+                ArtifactRef::new(format!("github.com/hylla-io/embed-{label}"), "main").unwrap();
+            let scope = Scope::Artifact(artifact.clone());
+            let sibling = eligible_node(&artifact, "valid-sibling", s1());
+            let target = eligible_node(&artifact, "invalid-target", s1());
+            apply_nodes(
+                &storage,
+                scope.clone(),
+                vec![sibling.clone(), target.clone()],
+            )
+            .await;
+            let mut invalid = embedded_write(&target, 1);
+            let EmbeddingOutcome::Embedded(embedding) = &mut invalid.outcome else {
+                unreachable!("embedded_write always creates Embedded")
+            };
+            embedding[INVALID_INDEX] = invalid_value;
+            embedding[INVALID_INDEX + 2] = f32::NAN;
+
+            let error = storage
+                .apply_embedding_outcomes(&scope, vec![embedded_write(&sibling, 0), invalid])
+                .await
+                .expect_err("non-finite component rejects the complete batch");
+            assert!(
+                matches!(
+                    &error,
+                    LibsqlError::EmbeddingNonFinite {
+                        node_id,
+                        index,
+                        bits,
+                    } if node_id == &target.core.id
+                        && *index == INVALID_INDEX
+                        && *bits == invalid_value.to_bits()
+                ),
+                "{label}: adapter error preserves exact node/index/bits: {error:?}"
+            );
+            let port_error = StorageError::from(error);
+            assert!(
+                matches!(
+                    port_error,
+                    StorageError::EmbeddingNonFinite {
+                        ref node_id,
+                        index,
+                        bits,
+                    } if node_id == &target.core.id
+                        && index == INVALID_INDEX
+                        && bits == invalid_value.to_bits()
+                ),
+                "{label}: port mapping preserves exact node/index/bits"
+            );
+            for node in [&sibling, &target] {
+                assert_eq!(
+                    embedding_windows(&storage, &scope, &node.core.id).await,
+                    Vec::new(),
+                    "{label}: every sibling remains vector-free"
+                );
+                assert!(
+                    !raw_rejected_flag(&storage, &scope, &node.core.id).await,
+                    "{label}: every sibling rejection flag remains clear"
+                );
+            }
+        }
+    }
+
+    /// IEEE-754 negative zero is finite and remains a valid vector component.
+    #[tokio::test]
+    async fn batch_negative_zero_component_is_accepted() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/embed-negative-zero", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let target = eligible_node(&artifact, "target", s1());
+        apply_nodes(&storage, scope.clone(), vec![target.clone()]).await;
+        let mut write = embedded_write(&target, 0);
+        let EmbeddingOutcome::Embedded(embedding) = &mut write.outcome else {
+            unreachable!("embedded_write always creates Embedded")
+        };
+        embedding[3] = -0.0;
+
+        let report = storage
+            .apply_embedding_outcomes(&scope, vec![write])
+            .await
+            .expect("negative zero is finite");
+        assert_eq!(report.embedded, 1);
+        assert_eq!(
+            embedding_windows(&storage, &scope, &target.core.id).await,
+            vec![(s1().value(), None)]
+        );
+        assert!(!raw_rejected_flag(&storage, &scope, &target.core.id).await);
+    }
+
     /// Target drift on one sibling is detected during the preflight phase; no
     /// earlier sibling vector or flag is written.
     #[tokio::test]
@@ -3447,5 +3858,231 @@ mod tests {
             rejected, has_vector,
             "durable state is exactly vector XOR rejected"
         );
+    }
+
+    /// Committed structural eviction closes vector history at the exact node
+    /// close snapshot. Re-add at c3 opens fresh history without fabricating a
+    /// c2→c3 row, and the closed vector is absent from HEAD `top_k`.
+    #[tokio::test]
+    async fn structural_eviction_closes_raw_vector_history_and_preserves_readd_gap() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/vector-eviction-gap", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).expect("c1");
+        let c2 = Snapshot::committed(2).expect("c2");
+        let c3 = Snapshot::committed(3).expect("c3");
+        let victim = located_eligible_node(&artifact, "victim", c1, "src/victim.rs");
+        apply_nodes(&storage, scope.clone(), vec![victim.clone()]).await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&victim, 0)])
+            .await
+            .expect("seed victim embedding");
+        assert_eq!(scoped_hits(&storage, &scope).await[0].id, victim.core.id);
+
+        storage
+            .apply(eviction_changeset(&artifact, "src/victim.rs", c2))
+            .await
+            .expect("evict victim at c2");
+        assert_eq!(
+            embedding_windows(&storage, &scope, &victim.core.id).await,
+            vec![(c1.value(), Some(c2.value()))],
+            "durable vector window closes at the structural node close"
+        );
+        assert!(
+            scoped_hits(&storage, &scope).await.is_empty(),
+            "closed victim vector is absent from HEAD top_k"
+        );
+
+        let readded = located_eligible_node(&artifact, "victim", c3, "src/victim.rs");
+        apply_nodes(&storage, scope.clone(), vec![readded.clone()]).await;
+        storage
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&readded, 1)])
+            .await
+            .expect("embed re-added victim");
+        assert_eq!(
+            embedding_windows(&storage, &scope, &victim.core.id).await,
+            vec![(c1.value(), Some(c2.value())), (c3.value(), None)],
+            "history is [c1,c2), no row over [c2,c3), then [c3,HEAD)"
+        );
+    }
+
+    /// Vectorless stores remain valid: eviction probes physical table absence
+    /// and commits the ordinary structural change without requiring capability.
+    #[tokio::test]
+    async fn structural_eviction_succeeds_when_vector_table_is_absent() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("ensure graph schema");
+        let artifact = ArtifactRef::new("github.com/hylla-io/vectorless-eviction", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).expect("c1");
+        let c2 = Snapshot::committed(2).expect("c2");
+        let victim = located_eligible_node(&artifact, "victim", c1, "src/victim.rs");
+        apply_nodes(&storage, scope.clone(), vec![victim.clone()]).await;
+
+        storage
+            .apply(eviction_changeset(&artifact, "src/victim.rs", c2))
+            .await
+            .expect("vector-table-absent eviction succeeds");
+        assert!(
+            storage.get_node(&scope, &victim.core.id).await.is_err(),
+            "victim is structurally retired"
+        );
+        let mut rows = storage
+            .conn
+            .query(
+                "SELECT 1 FROM sqlite_master
+                 WHERE type = 'table' AND name = 'node_embeddings'",
+                (),
+            )
+            .await
+            .expect("physical table probe");
+        assert!(rows.next().await.expect("probe row").is_none());
+    }
+
+    /// A vector opened exactly at the structural close snapshot is removed,
+    /// never retained as a zero-width `[c2,c2)` history row.
+    #[tokio::test]
+    async fn structural_eviction_deletes_same_start_open_embedding() {
+        let storage = store().await;
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/vector-eviction-same-start", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).expect("c1");
+        let c2 = Snapshot::committed(2).expect("c2");
+        let victim = located_eligible_node(&artifact, "victim", c1, "src/victim.rs");
+        apply_nodes(&storage, scope.clone(), vec![victim.clone()]).await;
+        storage
+            .upsert_node_embedding(&scope, &victim.core.id, c2, &[1.0; TEST_DIM])
+            .await
+            .expect("seed same-start vector");
+
+        storage
+            .apply(eviction_changeset(&artifact, "src/victim.rs", c2))
+            .await
+            .expect("same-start eviction");
+        assert!(
+            embedding_windows(&storage, &scope, &victim.core.id)
+                .await
+                .is_empty(),
+            "same-start open vector is deleted rather than closed to zero width"
+        );
+    }
+
+    /// A future vector head is corruption relative to the structural close.
+    /// The loud failure rolls back the already-executed node close and marker
+    /// insert from the same ordinary transaction.
+    #[tokio::test]
+    async fn structural_eviction_rejects_future_embedding_and_rolls_back_graph_write() {
+        let storage = store().await;
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/vector-eviction-future", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).expect("c1");
+        let c2 = Snapshot::committed(2).expect("c2");
+        let c3 = Snapshot::committed(3).expect("c3");
+        let victim = located_eligible_node(&artifact, "victim", c1, "src/victim.rs");
+        let marker = eligible_node(&artifact, "eviction-marker", c2);
+        apply_nodes(&storage, scope.clone(), vec![victim.clone()]).await;
+        storage
+            .upsert_node_embedding(&scope, &victim.core.id, c3, &[1.0; TEST_DIM])
+            .await
+            .expect("seed future vector head");
+
+        let error = storage
+            .apply(eviction_changeset(&artifact, "src/victim.rs", c2))
+            .await
+            .expect_err("future vector head must fail loud");
+        assert!(
+            matches!(&error, LibsqlError::CasDrift { id, detail }
+                if id == &victim.core.id && detail.contains("future open embedding row")),
+            "future vector drift names the exact victim: {error:?}"
+        );
+        assert!(
+            storage.get_node(&scope, &victim.core.id).await.is_ok(),
+            "victim node close rolled back"
+        );
+        assert!(
+            storage.get_node(&scope, &marker.core.id).await.is_err(),
+            "eviction marker insert rolled back"
+        );
+        assert_eq!(
+            embedding_windows(&storage, &scope, &victim.core.id).await,
+            vec![(c3.value(), None)],
+            "future vector remains byte-logically unchanged"
+        );
+    }
+
+    /// Duplicate open vector rows fail loud and roll back the ordinary graph
+    /// eviction; neither corrupt row is normalized or silently selected.
+    #[tokio::test]
+    async fn structural_eviction_rejects_multiple_open_embeddings_without_writes() {
+        let storage = store().await;
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/vector-eviction-duplicate", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).expect("c1");
+        let c2 = Snapshot::committed(2).expect("c2");
+        let c3 = Snapshot::committed(3).expect("c3");
+        let victim = located_eligible_node(&artifact, "victim", c1, "src/victim.rs");
+        apply_nodes(&storage, scope.clone(), vec![victim.clone()]).await;
+        storage
+            .upsert_node_embedding(&scope, &victim.core.id, c1, &[1.0; TEST_DIM])
+            .await
+            .expect("seed first open vector");
+        insert_raw_vector_head(&storage, &scope, &victim.core.id, c2.value()).await;
+
+        let error = storage
+            .apply(eviction_changeset(&artifact, "src/victim.rs", c3))
+            .await
+            .expect_err("multiple opens must fail loud");
+        assert!(
+            matches!(&error, LibsqlError::CasDrift { id, detail }
+                if id == &victim.core.id && detail.contains("multiple open embedding rows")),
+            "duplicate-open drift names the exact victim: {error:?}"
+        );
+        assert!(storage.get_node(&scope, &victim.core.id).await.is_ok());
+        assert_eq!(
+            embedding_windows(&storage, &scope, &victim.core.id).await,
+            vec![(c1.value(), None), (c2.value(), None)],
+            "both corrupt opens survive the rolled-back eviction unchanged"
+        );
+    }
+
+    /// Physical history, not the mutating handle's configured capability,
+    /// controls retirement: an unconfigured second handle closes the vector
+    /// table created and populated by the configured first handle.
+    #[tokio::test]
+    async fn unconfigured_handle_still_closes_existing_physical_vector_history() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("physical-vector-eviction.db");
+        let configured = LibsqlStorage::open_local(&path).await.expect("configured");
+        configured
+            .configure_embedding_dim(NonZeroU32::new(TEST_DIM as u32).expect("dim"))
+            .expect("configure");
+        configured.ensure_schema().await.expect("schema");
+        let unconfigured = LibsqlStorage::open_local(&path)
+            .await
+            .expect("unconfigured");
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/physical-vector-eviction", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let c1 = Snapshot::committed(1).expect("c1");
+        let c2 = Snapshot::committed(2).expect("c2");
+        let victim = located_eligible_node(&artifact, "victim", c1, "src/victim.rs");
+        apply_nodes(&configured, scope.clone(), vec![victim.clone()]).await;
+        configured
+            .apply_embedding_outcomes(&scope, vec![embedded_write(&victim, 0)])
+            .await
+            .expect("seed configured vector");
+
+        unconfigured
+            .apply(eviction_changeset(&artifact, "src/victim.rs", c2))
+            .await
+            .expect("unconfigured handle closes physical history");
+        assert_eq!(
+            embedding_windows(&configured, &scope, &victim.core.id).await,
+            vec![(c1.value(), Some(c2.value()))]
+        );
+        assert!(scoped_hits(&configured, &scope).await.is_empty());
     }
 }

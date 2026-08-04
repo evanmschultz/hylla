@@ -52,7 +52,11 @@ use hylla_model::{ChangeSetError, NodeError, Snapshot};
 use hylla_storage::{PromoteReport, PromoteWorking};
 use libsql::TransactionBehavior;
 
-use crate::{LibsqlError, LibsqlStorage, scope_columns};
+use crate::{
+    LibsqlError, LibsqlStorage,
+    artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
+    scope_columns,
+};
 
 impl LibsqlStorage {
     /// Promotes GDD working band `N` (`req.band`) to committed band `N+1`
@@ -125,10 +129,12 @@ impl LibsqlStorage {
         let scope = hylla_model::Scope::Artifact(req.artifact.clone());
         let (scope_kind, artifact_id, branch) = scope_columns(&scope);
 
+        let _write_guard = self.lock_write().await;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
+        reject_applied_checkpoint(&tx, &req.artifact, "promote_working").await?;
 
         // FORWARD GUARD (DL-72 ruling 2): the resulting committed(N+1) MUST be
         // STRICTLY forward of the artifact's committed HEAD band. Promoting band
@@ -472,6 +478,7 @@ impl LibsqlStorage {
         )
         .await?;
 
+        bump_mutation_epoch(&tx, &req.artifact).await?;
         tx.commit().await?;
         Ok(PromoteReport {
             committed_snapshot,

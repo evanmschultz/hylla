@@ -9,8 +9,13 @@
 
 use hylla_model::{ArtifactRef, ChangeSetError, NodeError, Snapshot};
 use hylla_storage::ArtifactMeta;
+use libsql::TransactionBehavior;
 
-use crate::{LibsqlError, LibsqlStorage, apply::is_gdd_working_band};
+use crate::{
+    LibsqlError, LibsqlStorage,
+    apply::is_gdd_working_band,
+    artifact_mutation::{bump_mutation_epoch, reject_applied_checkpoint},
+};
 
 impl LibsqlStorage {
     /// Inserts or updates the bookkeeping row for `r`. An existing row (same
@@ -37,21 +42,28 @@ impl LibsqlStorage {
         r.validate().map_err(|e| {
             LibsqlError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
         })?;
-        self.conn
-            .execute(
-                "INSERT INTO artifacts (artifact_id, branch, display_name, latest_version)
+        let _write_guard = self.lock_write().await;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        reject_applied_checkpoint(&tx, r, "upsert_artifact").await?;
+        tx.execute(
+            "INSERT INTO artifacts (artifact_id, branch, display_name, latest_version)
                  VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(artifact_id, branch) DO UPDATE SET
                      display_name = excluded.display_name,
                      latest_version = excluded.latest_version",
-                (
-                    r.artifact_id.as_str(),
-                    r.branch.as_str(),
-                    m.display_name.as_str(),
-                    m.latest_version.value(),
-                ),
-            )
-            .await?;
+            (
+                r.artifact_id.as_str(),
+                r.branch.as_str(),
+                m.display_name.as_str(),
+                m.latest_version.value(),
+            ),
+        )
+        .await?;
+        bump_mutation_epoch(&tx, r).await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -84,12 +96,13 @@ impl LibsqlStorage {
     ///
     /// # Errors
     /// Returns [`LibsqlError::Validation`] (via [`ArtifactRef::validate`]) on an
-    /// empty-field `r` — F1 close-the-class: an ArtifactRef-keyed durable write
-    /// outside any `ChangeSet::validate` path must reject a phantom key BEFORE any
-    /// statement runs (ZERO effect), [`LibsqlError::ArtifactAdvanceWorkingBand`] on a
-    /// working-band candidate, [`LibsqlError::Backend`] on a libsql driver failure, or
-    /// [`LibsqlError::ArtifactNotFound`] only if the row vanished between the
-    /// upsert and the read-back (a concurrent `delete_artifact`).
+    /// empty-field `r`, or [`LibsqlError::ArtifactAdvanceWorkingBand`] on a
+    /// working-band candidate; both are rejected before dispatching a statement and
+    /// therefore have ZERO write effect. Once the `INSERT ... RETURNING` statement
+    /// is dispatched, a [`LibsqlError::Backend`] can leave the write outcome
+    /// indeterminate. [`LibsqlError::CorruptRow`] reports the impossible case where
+    /// the single-row `RETURNING` statement yields zero or any count other than one
+    /// after its cursor is fully drained.
     pub async fn advance_artifact_latest_version(
         &self,
         r: &ArtifactRef,
@@ -107,8 +120,14 @@ impl LibsqlStorage {
                 candidate: candidate.value(),
             });
         }
-        self.conn
-            .execute(
+        let _write_guard = self.lock_write().await;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        reject_applied_checkpoint(&tx, r, "advance_artifact_latest_version").await?;
+        let mut rows = tx
+            .query(
                 "INSERT INTO artifacts (artifact_id, branch, display_name, latest_version)
                  VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(artifact_id, branch) DO UPDATE SET
@@ -116,7 +135,8 @@ impl LibsqlStorage {
                          WHEN excluded.latest_version / ?5 > latest_version / ?5
                          THEN excluded.latest_version
                          ELSE latest_version
-                     END",
+                     END
+                 RETURNING display_name, latest_version",
                 (
                     r.artifact_id.as_str(),
                     r.branch.as_str(),
@@ -126,7 +146,30 @@ impl LibsqlStorage {
                 ),
             )
             .await?;
-        self.get_artifact(r).await
+        let row = rows.next().await?.ok_or_else(|| {
+            LibsqlError::CorruptRow(
+                "advance_artifact_latest_version RETURNING yielded no row".to_owned(),
+            )
+        })?;
+        let display_name: String = row.get(0)?;
+        let latest_version: i64 = row.get(1)?;
+        let mut row_count = 1_u64;
+        while rows.next().await?.is_some() {
+            row_count += 1;
+        }
+        if row_count != 1 {
+            return Err(LibsqlError::CorruptRow(format!(
+                "advance_artifact_latest_version RETURNING yielded {row_count} rows"
+            )));
+        }
+        let meta = ArtifactMeta {
+            display_name,
+            latest_version: Snapshot::new(latest_version),
+        };
+        drop(rows);
+        bump_mutation_epoch(&tx, r).await?;
+        tx.commit().await?;
+        Ok(meta)
     }
 
     /// Reads the bookkeeping row for `r`.
@@ -173,12 +216,19 @@ impl LibsqlStorage {
         r.validate().map_err(|e| {
             LibsqlError::Validation(ChangeSetError::Node(NodeError::InvalidScope(e)))
         })?;
-        self.conn
-            .execute(
-                "DELETE FROM artifacts WHERE artifact_id = ?1 AND branch = ?2",
-                (r.artifact_id.as_str(), r.branch.as_str()),
-            )
+        let _write_guard = self.lock_write().await;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .await?;
+        reject_applied_checkpoint(&tx, r, "delete_artifact").await?;
+        tx.execute(
+            "DELETE FROM artifacts WHERE artifact_id = ?1 AND branch = ?2",
+            (r.artifact_id.as_str(), r.branch.as_str()),
+        )
+        .await?;
+        bump_mutation_epoch(&tx, r).await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -324,12 +374,34 @@ mod tests {
             .expect("seed advance");
         assert_eq!(seeded.latest_version, Snapshot::committed(3).unwrap());
         assert_eq!(seeded.display_name, a.artifact_id.as_str());
+        assert_eq!(
+            seeded,
+            storage.get_artifact(&a).await.expect("seeded later get"),
+            "the returned meta must equal the stored row"
+        );
 
         // Give it a real display_name via the normal upsert path.
         storage
             .upsert_artifact(&a, &meta("Foo", Snapshot::committed(3).unwrap().value()))
             .await
             .unwrap();
+
+        // Discard a same-candidate success, then retry it: the retry returns the
+        // same current meta/name, not a stale or fabricated value.
+        storage
+            .advance_artifact_latest_version(&a, Snapshot::committed(3).unwrap())
+            .await
+            .expect("discarded same-candidate success");
+        let retried = storage
+            .advance_artifact_latest_version(&a, Snapshot::committed(3).unwrap())
+            .await
+            .expect("same-candidate retry");
+        assert_eq!(
+            retried,
+            meta("Foo", Snapshot::committed(3).unwrap().value()),
+            "same-candidate retry returns the current meta/name"
+        );
+        assert_eq!(retried, storage.get_artifact(&a).await.expect("retry get"));
 
         // A LOWER candidate is a no-op: head stays at 3, name preserved.
         let regressed = storage
@@ -350,6 +422,15 @@ mod tests {
             .expect("higher advance");
         assert_eq!(advanced.latest_version, Snapshot::committed(7).unwrap());
         assert_eq!(advanced.display_name, "Foo");
+
+        let lower_retry = storage
+            .advance_artifact_latest_version(&a, Snapshot::committed(1).unwrap())
+            .await
+            .expect("lower retry after higher");
+        assert_eq!(
+            lower_retry, advanced,
+            "retrying lower after a higher head must return the higher current meta"
+        );
     }
 
     /// AF7(i) concurrency lock (F-D1-2 item 4): `advance_artifact_latest_version`
@@ -379,16 +460,19 @@ mod tests {
             let storage = storage.clone();
             let a = a.clone();
             set.spawn(async move {
-                storage
-                    .advance_artifact_latest_version(&a, Snapshot::committed(band).unwrap())
-                    .await
+                let candidate = Snapshot::committed(band).unwrap();
+                let result = storage.advance_artifact_latest_version(&a, candidate).await;
+                (candidate, result)
             });
         }
 
         while let Some(joined) = set.join_next().await {
-            joined
-                .expect("advance task must not panic")
-                .expect("every concurrent advance must succeed (zero errors)");
+            let (candidate, returned) = joined.expect("advance task must not panic");
+            let returned = returned.expect("every concurrent advance must succeed (zero errors)");
+            assert!(
+                returned.latest_version.band() >= candidate.band(),
+                "each concurrent return must be at least its own candidate band"
+            );
         }
 
         let head = storage.get_artifact(&a).await.expect("final head");
@@ -396,6 +480,102 @@ mod tests {
             head.latest_version,
             Snapshot::committed(N).unwrap(),
             "concurrent mixed-band advances must converge on the MAX band, never a lost update"
+        );
+    }
+
+    /// Independent on-disk handles must observe the same monotonic head across
+    /// concurrent advances, fresh readers, and a close/reopen durability boundary.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn advance_latest_version_is_durable_across_independent_local_handles() {
+        use std::sync::Arc;
+
+        use tokio::sync::Barrier;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("artifact-advance.db");
+        let first_handle = LibsqlStorage::open_local(&path)
+            .await
+            .expect("open first handle");
+        let second_handle = LibsqlStorage::open_local(&path)
+            .await
+            .expect("open second handle");
+        first_handle.ensure_schema().await.expect("first schema");
+        second_handle.ensure_schema().await.expect("second schema");
+        let a = artifact();
+        let lower = Snapshot::committed(3).expect("lower committed candidate");
+        let higher = Snapshot::committed(7).expect("higher committed candidate");
+        let barrier = Arc::new(Barrier::new(2));
+
+        let first_barrier = barrier.clone();
+        let second_barrier = barrier.clone();
+        let (first_result, second_result) = tokio::join!(
+            async {
+                first_barrier.wait().await;
+                first_handle
+                    .advance_artifact_latest_version(&a, lower)
+                    .await
+            },
+            async {
+                second_barrier.wait().await;
+                second_handle
+                    .advance_artifact_latest_version(&a, higher)
+                    .await
+            }
+        );
+        for (candidate, returned) in [(lower, first_result), (higher, second_result)] {
+            let returned = returned.expect("independent handle advance");
+            assert!(
+                returned.latest_version.band() >= candidate.band(),
+                "each returned head must be at least its own candidate band"
+            );
+        }
+
+        first_handle
+            .advance_artifact_latest_version(&a, higher)
+            .await
+            .expect("discarded same-candidate success");
+        let retry = second_handle
+            .advance_artifact_latest_version(&a, higher)
+            .await
+            .expect("same-candidate retry through the other handle");
+        assert!(
+            retry.latest_version.band() >= higher.band(),
+            "retry returns the current or a higher head"
+        );
+        assert_eq!(retry.display_name, a.artifact_id.as_str());
+
+        let fresh_reader = LibsqlStorage::open_local(&path)
+            .await
+            .expect("open fresh reader");
+        fresh_reader
+            .ensure_schema()
+            .await
+            .expect("fresh reader schema");
+        let final_meta = fresh_reader
+            .get_artifact(&a)
+            .await
+            .expect("fresh final read");
+        assert_eq!(
+            final_meta, retry,
+            "fresh handle sees the retry's current meta"
+        );
+        assert_eq!(
+            final_meta.latest_version, higher,
+            "fresh handle sees max band"
+        );
+
+        drop(fresh_reader);
+        drop(first_handle);
+        drop(second_handle);
+
+        let reopened = LibsqlStorage::open_local(&path)
+            .await
+            .expect("reopen after close");
+        reopened.ensure_schema().await.expect("reopened schema");
+        assert_eq!(
+            reopened.get_artifact(&a).await.expect("durable final read"),
+            final_meta,
+            "max head and metadata survive closing every prior handle"
         );
     }
 

@@ -54,6 +54,7 @@ impl LibsqlStorage {
         if ids.is_empty() {
             return Ok(());
         }
+        let _write_guard = self.lock_write().await;
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
