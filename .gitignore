@@ -97,3 +97,16 @@ fixtures/papers/
 # graphify + playwright spike artifacts
 .playwright-mcp/
 app/.playwright-mcp/
+
+# Codex CLI runtime state written when CODEX_HOME points at main/.codex
+# (sessions, sqlite state/logs/memories, installation id, tmp). Config files
+# under .codex/ are tracked deliberately; this ignores only the runtime spill.
+.codex/.tmp/
+.codex/tmp/
+.codex/sessions/
+.codex/skills/
+.codex/*.sqlite
+.codex/*.sqlite-shm
+.codex/*.sqlite-wal
+.codex/installation_id
+.codex/.sandbox_migration

@@ -282,6 +282,21 @@ every report/verdict/closing comment. No filler, no restating, no hedging.
   "pass" is not authoritative: parent verifies real bytes, diffs, and named test/probe output;
   missing required edits/tests = did not happen → re-dispatch. Zero graphify-first calls =
   process violation. Builders return plain text; do not give them output schemas (K5).
+- **ORCHESTRATOR DOC OUTPUT GETS THE SAME ADVERSARIAL QA AS A BUILDER DIFF (HARD, 2026-08-03).**
+  The orchestrator's own writing to `docs/HANDOFF_NEXT_SESSION.md` §0-NOW, `HYLLA.md`,
+  `AGENTS.md`, `CLAUDE.md`, and `docs/MVP_DECISIONS_LOG.md` is NOT self-certifying. Before a
+  handoff or governance edit is treated as done, dispatch a read-only QA pass that byte-verifies
+  every factual claim, every cited path/symbol/line/SHA, every count, and every status word
+  against real bytes and real `git` state — and separately hunts CONTRADICTIONS with older blocks
+  still present in the same file. Verdicts are severity-gated per DL-139. Evidence this is
+  load-bearing: on 2026-08-03 a QA pass over a freshly-written handoff returned BLOCKING with
+  seven byte-verified errors in the orchestrator's own text, including a flatly false
+  "zero callers" claim about a surface with landed devserver + Tauri + FE CRUD, a stale tree
+  inventory off by seven commits, a paragraph describing a file that had already been deleted, a
+  defect described as un-started that was already fixed in the tree, and — most seriously — an
+  UNRECORDED DELETION of `AGENTS.md`, the Codex runtime authority, which the same document cited
+  as live in five places. A resume document is acted on WITHOUT re-derivation, so a false claim in
+  it is more dangerous than a missing one. The handoff is a deliverable, not a memo.
 - **ORCHESTRATOR FULL TOOL-CALL AUDIT (HARD RULE):** before accepting ANY delegated result,
   the orchestrator audits EVERY chronological tool call and result made by the delegate,
   including built-in runtime subagents, CLI/headless agents, Hylla-MCP-spawned agents,

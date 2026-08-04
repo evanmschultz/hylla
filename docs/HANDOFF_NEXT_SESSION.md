@@ -1,4 +1,4 @@
-# HANDOFF — next session (2026-07-27 · E4C-1B0 pushed + exact-SHA CI green · resume = §0-NOW)
+# HANDOFF — next session (2026-08-03 · GDD edit leg is UNREACHABLE in production · resume = §0-NOW)
 
 ## 0-NOW. RESUME 2026-07-27 (permanently supersedes the archived remainder)
 
@@ -111,8 +111,140 @@ GATED, PUSHED, AND EXACT-SHA CI-GREEN)**:
   Explorer/Theme/branding/FEQ1 checkpoint, not the remaining frontend graph-renderer lane
   or the MVP.
 
+**SESSION 2026-07-29/08-03 — THE DECISIVE FINDING: BUILT, TESTED, NEVER WIRED (READ THIS FIRST).**
+Four capabilities are implemented and green in isolation and are NOT REACHABLE IN PRODUCTION.
+This — not unit count — is why hylla cannot be dogfooded yet. Per-unit QA cannot find it;
+only cross-seam audit does.
+
+1. **You cannot edit one line of hylla CODE through hylla today.** QA-confirmed twice:
+   `SettingsDb::lsp_set` (`crates/hylla-settings/src/lsp.rs:63`) has ZERO production callers —
+   every call site is under `#[cfg(test)]` (`lsp.rs:189-409`, `lib.rs:254`,
+   `hylla-mcp/src/tools/gdd.rs:5751` beneath the `#[cfg(test)]` at `:5707`). There is no
+   `hylla lsp` CLI subcommand and no devserver/Tauri write route. So `lsp_gate` fail-closes and
+   every `edit_region`, `create_file`, and `move_file`-destination on a `.rs` file is REFUSED.
+   **Important scope nuance:** non-code files ARE writable by design —
+   `crates/hylla-mcp/src/tools/gdd.rs:3506-3515` and `:3539`
+   (`if grammar_class(path) != GrammarClass::Code { return Ok(()); }`) deliberately exempt
+   Markdown/Text/Json/Yaml/Toml/Xml/Makefile because "G12 dogfood depends on plain + config files
+   being writable". So GDD is usable for docs/config TODAY and dead for code. The product
+   thesis — agents editing CODE through hylla — is switched off with no switch to turn it on.
+2. **Prompt templates are WRITE-ONLY with respect to generation.** Corrected 2026-08-03 after QA
+   refuted an earlier overstatement: `crates/hylla-settings/src/prompt.rs` DOES have landed
+   production CRUD surfaces — devserver `/prompt` (`crates/hylla-fe-api/src/bin/devserver.rs:526-527`,
+   handlers `:937/:963/:984`) and Tauri `hylla_prompt_*` (`app/src-tauri/src/settings_cmds.rs:271-359`),
+   with FE coverage in `app/tests/e2e/settings-prompts.spec.ts`. The true and narrower defect:
+   **NO generation path ever READS a settings prompt template.** Separately, `hylla-llm`'s built-in
+   registry is consumed outside its crate only by concept code
+   (`hylla-concept/src/analogy/verdict.rs`), and `crates/hylla-mcp/src/tools/enrich.rs`'s
+   `EnrichmentContextOutput` has NO prompt field at all — its `algo_provenance`/`algo_version` are
+   agent free-text. So enrichment cannot produce grounded summaries even though the templates are
+   editable end to end.
+3. **The prompt registry is keyed on a vocabulary structural ingest never emits — ROOT CAUSE
+   BYTE-VERIFIED 2026-08-03.** `crates/hylla-ingest/src/builder/code.rs:695` mints declaration
+   kinds as `format!("code.{}", block.kind)` where `block.kind` is the RAW TREE-SITTER GRAMMAR
+   KIND (`crates/hylla-ingest/src/parser.rs:102-103`). So ingest emits `code.function_item`,
+   `code.struct_item`, `code.impl_item`. But `hylla-llm`'s `from_bage_kind`
+   (`crates/hylla-llm/src/prompts/mod.rs:83-99`) expects a NORMALIZED taxonomy —
+   `"function"`, `"struct"`, `"trait"` — so `function_item` matches nothing and returns
+   `PromptError::UnknownNodeType`. `code.File` works ONLY because it is hardcoded at
+   `builder/code.rs:651`. Every declaration in every supported language fails with
+   `prompt-unregistered` EXCEPT Ruby's bare `method`/`class`/`module`, which coincidentally match
+   `from_bage_kind`'s aliases (verified against `tree-sitter-ruby-0.23.1/src/node-types.json`).
+   That per-language accident STRENGTHENS the root cause: a coincidence in one grammar is exactly
+   why a mapping patch does not converge.
+   **Why this is not a mapping patch:** grammar kinds are per-language and unbounded
+   (`function_item` Rust, `function_declaration` Go, `function_definition` Python), so teaching
+   `from_bage_kind` the grammar vocabulary does not converge. Meanwhile `builder/code.rs:345`
+   shows TIER-2 sites ALREADY use a canonical `code.<Family>` taxonomy. The real defect is that
+   tier-1 declarations never adopted that canonical taxonomy while the prompt registry was
+   written against it. Normalizing tier-1 kinds touches NODE IDENTITY (`kind` is part of a
+   node's structural identity), so this is a design unit, not a fix.
+   PR1a is **BLOCKING** and its three files were REVERTED from the tree 2026-08-03
+   (`hylla-llm/src/prompts/mod.rs`, `hylla-llm/src/lib.rs`, `hylla-mcp/src/tools/enrich.rs`).
+   Tests passed while real data would fail — the exact green-tests/broken-product shape, because
+   the fixtures fed the registry its own vocabulary instead of the producer's output.
+4. **`hylla serve` with no authority tuple binds UNRESTRICTED** — STILL TRUE in the tree:
+   `crates/hylla-cli/src/cmd/serve.rs:90-92` "With no tuple the binding is unrestricted (manual
+   full-surface serving)". All narrowing comes from lagom arg-pins only.
+   Second clause CORRECTED 2026-08-03: "request authority never reaches the upstream argv" was
+   true at committed HEAD but is **already fixed by the uncommitted WFAUTH-2/3 in tree** —
+   `crates/hylla-harness/src/workflow.rs:106-110` now documents per-request appending, the
+   production call site is `workflow.rs:331` `materialize_authority_upstream(&scope, &route.upstream, session_id)`,
+   `bind_gdd_identity` is at `:122`, and the implementation is `gate.rs:786` with
+   `AuthorityShape::Pair` at `gate.rs:480/525/635`. Do NOT read `WFAUTH-2→WFAUTH-3` in the pending
+   chain as un-started: it is written and NON-BLOCKING-reviewed, awaiting commit.
+
+**ORDERED PATH TO DOGFOODING (from the GDD edit-leg audit; supersedes lane-order guessing).**
+Do these before any further MVP-lane work:
+1. **Expose LSP registration** (`hylla lsp set/list/remove`, or make the L2 gate config opt-in).
+   Nothing else matters until this lands — everything downstream is untestable on real Rust.
+2. **Add `hylla_gdd_read{node_id}`** returning region bytes + current `region_hash` (plus a
+   whole-file variant). Without it "agents never use built-in file tools" is unimplementable and
+   every edit is a blind rewrite.
+3. **Add a parse floor** — reject an edit whose post-edit tree has ERROR nodes before commit, and
+   stop `ScopeLost` from silently closing a node when the real cause is a syntax error.
+4. **Mint new declarations in the fold** — emit `WorkingSetOp::Open` for post-edit blocks with no
+   pre-edit row, or at minimum fail loud with the untracked count. Silent under-representation is
+   the biggest threat to graph quality once editing starts.
+5. **Non-destructive exit** for disk-landed/graph-rejected: a path-scoped `hylla_gdd_rederive`.
+6. Wire `rename_changeset` into `move_file` (G10) · 7. `hylla_gdd_status` · 8. `G12b` regenerate
+`packaging/lagom/gdd-editor.toml` from the live registry · 9. strengthen the concurrency lock
+(disk-hash-vs-graph `file_raw_hash` equality, not XOR) · 10. reconcile GDD docs (strike the
+`next_version` bug note; the 2026-07-12 "~35% built" verdict badly understates the tree).
+
+**SEQUENCING RULING: dogfooding does NOT require MVP feature-complete.** The concept lane
+(`E7b-2B`/`E7c`/`E8`), `FE3d`, `Q4`, `GPAR-PRE`, and `PR1b`/`PR1c` are NOT needed to use GDD.
+A working dogfood loop is roughly 11 units (GDD items 1-5, `WFAUTH-2/3`, `G12b`, `NCA-2/3/4`,
+`WF5C`) versus ~28 for full MVP feature-complete. Build the remaining lanes THROUGH hylla so the
+rest of the roadmap becomes dogfood evidence instead of a separate G12 exercise.
+
+**CURRENT STATE 2026-08-03 (measured, supersedes every earlier count in this file).** HEAD is
+`b14ab9c0`; `origin/main` is `1c0897e6`; **19 commits unpushed**. Working tree: **30 modified +
+4 untracked**, compiles clean (`cargo check --workspace --all-targets`, zero errors). The 4
+untracked are `crates/hylla-ingest/src/code_only.rs`, `crates/hylla-ingest/src/pipeline/`,
+`crates/hylla-storage-libsql/src/artifact_mutation.rs`,
+`crates/hylla-storage-libsql/src/ingest_checkpoint.rs`.
+**`AGENTS.md` was found DELETED in the working tree on 2026-08-03 and RESTORED** via
+`git checkout -- AGENTS.md`; no deletion was ever authorized and the cause is UNKNOWN (last
+committed in `010717b5`). `HYLLA.md` and `CLAUDE.md` both name it the Codex runtime authority, so
+a Codex session started from that tree would have loaded no runtime policy. If it disappears
+again, treat it as a scope violation and find the actor.
+**`uv.toml` was DELETED 2026-08-03** on a developer-approved recommendation (untracked, sole
+content `offline = true`, referenced nowhere, a latent offline-forcing trap for any `uv` command
+run from `main/`). Any earlier paragraph in this file saying it was "left in place pending a
+ruling" is superseded.
+
+**UNCOMMITTED WORK IN TREE.** ICKPT plus this
+session's four units. Review status: `L1` artifact-lock escape NON-BLOCKING (explicit
+`abandon_ingest_candidate`; byte-verified inverse; refuses `Finalized` to protect forward-only;
+a not-actually-dead ingest fails loud rather than resurrecting) · `L2` vector-test replacement
+NON-BLOCKING with a MAJOR (the new score bound has no production-path falsifier) · `WFAUTH-2/3`
+NON-BLOCKING with a MAJOR (`AuthorityShape::Pair` removes the fail-closed mint backstop for
+pair-shaped NON-WgS tools, notably privileged `hylla_ingest`, which has no server-side
+`AuthorityBinding` gate; mitigated only because no shipped profile keeps it) · `PR1a` **BLOCKING**
+per finding 3 — do not commit PR1a's `hylla-llm`/`enrich.rs` changes without the vocabulary fix.
+
+**LAGOM 0.1.1 RELEASED (separate repo, DONE).** Six defects fixed and gated: `tools/list`
+projection bypass (id-representation, downstream-controlled), no-timeouts/orphaned children,
+name-variant forwarding past a `drop` policy, silently-ungated policy, `validate_only`+`Teardown`,
+and preflight JSON-RPC error replies replacing an opaque EOF. Pushed `dc6c447..5c7ac1a`; tags
+`v0.1.1` + `go/v0.1.1`; `just ci` 202 passed/0 failed/1 ignored; parity 18 cases/3 faces/zero drift.
+**Privacy:** the committed wasm blob leaked the developer's macOS username 71× as panic-location
+metadata; fixed via `--remap-path-prefix` with a build-time tripwire, verified zero in the
+proxy-served `go/v0.1.1` artifact. The published `go/v0.1.0` copy is IMMUTABLE on
+proxy.golang.org and cannot be recalled — accepted knowingly (no users yet).
+
+**GOVERNANCE ADDED THIS SESSION:** DL-137 (lagom review + DL-136 corrections), DL-138 (Fable owns
+planning and plan-proof QA; plan QA MUST byte-verify every cited path — a dispatch shipped two
+fabricated paths), DL-139 (refuter verdicts are severity-gated `BLOCKING`/`NON-BLOCKING`; a
+14-agent wave returned 8/8 REFUTED while severity triage found only 6 MAJOR, 5 of them prose).
+
 **SESSION FREEZE + RECOVERY 2026-07-29 (DL-133..136; READ FIRST).** The 2026-07-28 session
-froze mid-unit. State on recovery: `bbb21d26` is HEAD with **twelve commits past the last
+froze mid-unit. *(HISTORICAL SNAPSHOT — the figures in this paragraph describe 2026-07-29
+recovery time, NOT the current tree. Current state is the measured block above: HEAD `b14ab9c0`,
+19 unpushed. Seven commits landed after `bbb21d26`: `010717b5`, `e3b22688`, `16c78e2b`,
+`007c500b`, `0bb17211`, `34a2407a`, `b14ab9c0`.)*
+State on recovery: `bbb21d26` was HEAD with **twelve commits past the last
 pushed/CI-green checkpoint `5c0bef94`** (E4C-1B0F `b3018ba1`, E4C-1B1E `4b42a187..ae4d9d58`,
 E4C-1B1R `8acb6350..bbb21d26`) — none gated, pushed, CI-verified, or documented. On top of
 that sits a large **uncommitted, unreviewed** working tree registered as `ICKPT` in
@@ -151,8 +283,8 @@ MVP_EXECUTION_PLAN §0-A. Do NOT commit `ICKPT` wholesale; only `ICKPT-CHK` is r
   the explicit `--offline` in the Codex graphify args plus an unwarmed pinned `.uv-cache`, and
   `uv.toml` is redundant with that flag. It IS a latent diagnostic trap: it silently forces
   offline for ANY `uv` command run from `main/`, so a manual reproduction from `main/` can
-  behave differently from one run elsewhere. **Left in place pending a keep/drop ruling — not
-  deleted without approval.**
+  behave differently from one run elsewhere. **RESOLVED 2026-08-03: deleted on a
+  developer-approved recommendation. The file no longer exists; do not go looking for it.**
 
 The audited pending product chain is now
 `ICKPT review slices→ICKPT-M` ∥
