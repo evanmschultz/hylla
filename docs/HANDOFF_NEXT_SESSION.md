@@ -1,4 +1,4 @@
-# HANDOFF — next session (2026-08-03 · GDD edit leg is UNREACHABLE in production · resume = §0-NOW)
+# HANDOFF — next session (2026-08-04 · CI RED at 81da8226 · GDD edit leg unreachable for code · resume = §0-NOW)
 
 ## 0-NOW. RESUME 2026-07-27 (permanently supersedes the archived remainder)
 
@@ -173,6 +173,72 @@ only cross-seam audit does.
    `bind_gdd_identity` is at `:122`, and the implementation is `gate.rs:786` with
    `AuthorityShape::Pair` at `gate.rs:480/525/635`. Do NOT read `WFAUTH-2→WFAUTH-3` in the pending
    chain as un-started: it is written and NON-BLOCKING-reviewed, awaiting commit.
+
+**CI IS RED AT `81da8226` — READ BEFORE ANYTHING ELSE (2026-08-04).** GitHub Actions run
+30881203945 FAILED both jobs. Root cause, from the log:
+`Ingest(ReadCheckpoint(IngestCheckpointUnsupported))` — five tests in
+`crates/hylla-mcp/src/tools/ingest.rs` (`:572`, `:673`, `:748`, `:859`, `:952`), a crate the
+push never touched. ICKPT made the checkpoint protocol MANDATORY in the ingest pipeline, but
+only `LibsqlStorage` implements it; the `InMemoryStorage` port double in `hylla-test-support`
+has NO `ingest_checkpoint` / `apply_ingest_candidate` / `finalize_ingest_candidate` /
+`artifact_mutation_epoch`, so it hits the fail-loud default. The DEFAULT IS CORRECT — do not
+"fix" this by letting the pipeline degrade when checkpoints are unsupported; that trades
+fail-loud for green. `cargo clippy --all-targets --all-features --workspace -- -D warnings` also
+failed; the captured log contained only the step header, so **the clippy diagnostic itself is
+still UNRETRIEVED — fetch it before assuming the two failures share a cause.**
+This push had NO local gate (killed at exit 143 by developer instruction); a full local run
+would have caught it. Do not repeat that.
+
+**ARCHITECTURAL FINDING — THE PORT DOUBLE IS DUPLICATED LOGIC, NOT AN INTERFACE (dev-raised
+2026-08-04, orchestrator-verified).** The developer asked whether "the double must mirror the
+port" means we are hand-writing the same semantics twice instead of writing them once behind an
+interface. **The developer is substantially right.** Measured:
+- `InMemoryStorage` appears in exactly TWO files: `crates/hylla-test-support/src/contract.rs`
+  and `crates/hylla-test-support/tests/self_test.rs`. **No other crate consumes it.**
+- Every other crate's tests already use `LibsqlStorage::open_in_memory()` — the REAL adapter,
+  in-memory (verified across `hylla-search/src/{keyword,vector,analytics/*}.rs` and others).
+- So the double is NOT buying fast tests for the codebase. Its only consumers are the contract
+  suite and the self-test that proves it is a faithful mirror. `contract.rs` (7,410 lines) +
+  `self_test.rs` (2,779) is ~10,000 lines largely dedicated to maintaining and verifying a
+  duplicate of an implementation nobody else calls.
+- Every port method must therefore be written TWICE, and the semantics (CAS, epochs, forward-only
+  windows, checkpoint state machine) are genuinely reimplemented, not merely re-signatured. The
+  contract suite exists BECAUSE the two can drift — an admission the duplication is real.
+- **ICKPT is the concrete cost:** four new port methods, the double silently did not mirror them,
+  and a crate nobody touched went red in CI.
+The nuance that is NOT a defence of the double: the CONTRACT SUITE itself is justified — it is
+the conformance harness for the SPEC-planned second adapter (Nebula), and HYLLA §3's
+"traits-as-ports only at real seams" is satisfied by libsql + planned Nebula, independent of
+testing. **The suite can and should survive; the hand-written double is the questionable part.**
+**PROPOSED (needs a developer ruling, do NOT execute unasked):** delete `InMemoryStorage` and run
+`storage_contract_suite` against `LibsqlStorage::open_in_memory()` today and against Nebula when
+it lands. That removes ~10k lines, eliminates an entire drift class, and makes the contract suite
+test a REAL adapter rather than a stand-in. Risks to weigh first: `self_test.rs` deliberately
+implements a CHEATING impl to prove the suite detects cheating — that value is real and must be
+preserved some other way; and a libsql-backed suite is slower than a HashMap-backed one, so
+measure before committing.
+
+**NIX — DECIDED 2026-08-04: KEEP.** `app/flake.nix` and `app/nix/package.nix` (100 lines total)
+arrived with `2a8c5161 feat(app): vendor terax v0.8.5 as FE base`. Nothing in hylla depends on
+them. The developer has ruled to KEEP them. Do not propose deleting them again.
+
+**CODE-SIZE ACCOUNTING (measured 2026-08-04; the raw totals are misleading).** `rak .` reports
+223,287 Rust lines and ~93k TS/TSX, which reads as enormous. Actual decomposition:
+- Rust `223,634` tracked lines = **`92,110` (41.2%) inside `#[cfg(test)]` blocks** (brace-matched,
+  not heuristic) + `21,399` in integration `tests/` dirs + `7,540` in `hylla-test-support`.
+- `54,672` Rust lines (~24.5%) are COMMENTS — HYLLA §8 mandates dense rustdoc on every public item.
+- Net production logic is therefore roughly **85-95k lines**, not 223k.
+- TS/TSX is largely NOT written here: `2a8c5161` vendored terax v0.8.5 as **93,567 insertions
+  across 630 files**.
+Caution for whoever re-measures: a naive "first `#[cfg(test)]` to EOF" heuristic is WRONG — files
+like `crates/hylla-mcp/src/tools/gdd.rs` carry `#[cfg(test)]` on interspersed helpers from line 81,
+which inflates that file from a true 60.4% to a false 99.4%. Use brace matching.
+
+**GRAPHIFY IS STALE (2026-08-04).** `graphify update .` REFUSED to overwrite: new extraction
+15,732 nodes vs existing `graph.json` 16,256, suspecting missing chunk files. The shrink is
+PLAUSIBLY legitimate (PR1a was reverted, removing symbols) but was NOT byte-verified, so
+`--force` was deliberately not used per the standing rule (inspect the delta first; force only
+when the shrink is expected AND verified). **Verify the 524-node delta before forcing.**
 
 **OPEN QUESTIONS, SUSPICIONS, AND MUST-INVESTIGATE (2026-08-03). Each item is tagged
 VERIFIED / SUSPECTED / UNKNOWN. Do not treat a SUSPECTED item as fact, and do not drop it.**
