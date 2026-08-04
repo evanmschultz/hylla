@@ -61,7 +61,8 @@ use hylla_workflow::{
 use crate::adapters::{AdapterError, HarnessKind, SeedFile, adapter_for};
 use crate::gate::{
     CapabilityGap, GateError, Policy, SnapshotPin, SpawnScope, ToolDef, UpstreamCommand,
-    compile_authority_overlay, load_mint, mint_and_seed, verify_authority_pins,
+    compile_authority_overlay, load_mint, materialize_authority_upstream, mint_and_seed,
+    verify_authority_pins, verify_upstream_authority,
 };
 use crate::outcome::{OutcomeStatus, RunOutcome};
 use crate::parse::parser_for_mode;
@@ -102,8 +103,23 @@ pub struct AgentRoute {
     /// Live `tools/list` [`ToolDef`]s the authority compiler reads to detect the
     /// authority shape and lagom `validate` confirms pins against.
     pub pin_tools: Vec<ToolDef>,
-    /// The upstream command the minted refire seed wraps (e.g. `hylla serve`).
+    /// The upstream command the minted refire seed wraps (e.g. `hylla serve`). The
+    /// per-request authority tuple is APPENDED to it at spawn
+    /// ([`materialize_authority_upstream`]) — a route that hand-writes an authority
+    /// flag here is a fail-loud [`GateError::UpstreamAuthorityPresent`].
     pub upstream: UpstreamCommand,
+    /// Opt-in (WFAUTH-3): bind a FIXED GDD write identity on the upstream —
+    /// `--session-id <child_run_id>`. REQUIRED for any route whose sealed base keeps
+    /// a `WgS` write tool: `hylla-mcp::authority_gate::enforce_write_authority`
+    /// refuses a bound write whose serve-side identity is absent
+    /// (`McpError::WriteIdentityRequired`). Left `false` for read-only routes so a
+    /// researcher/enrichment spawn pins no session band.
+    ///
+    /// The id is the fresh per-spawn `child_run_id`, so each spawn owns its OWN
+    /// working band; a band another still-pinned session owns is a fail-loud
+    /// `SessionIdentityMismatch` (cleared only by `hylla_gdd_resume`/`_abandon`) —
+    /// never a silent adoption.
+    pub bind_gdd_identity: bool,
     /// Spawn-time auth (NON-serialized; redacted Debug) reconciled by the adapter.
     pub credentials: SpawnCredentials,
     /// Extra OPAQUE files seeded into the run tree BEFORE spawn (DL-88 usage-skills wiring,
@@ -303,21 +319,33 @@ async fn spawn_one(
     let compiled = compile_authority_overlay(&scope, &route.base_policy, &route.pin_tools)
         .map_err(as_spawn)?;
     surface_capability_gaps(&child_run_id, &compiled.capability_gaps);
+    // (3b) WFAUTH-2: materialize THIS request's authority into the UPSTREAM argv, so
+    // the wrapped `hylla serve` binds its own server-side authority instead of
+    // serving unrestricted. The route's `upstream` is STATIC (one recipe, every
+    // spawn); the scope is per-request, so the bound argv is minted here and the
+    // refire seed carries it (`seed_mcp_config` reads `record.resolved.upstream`).
+    // A GDD route additionally binds THIS spawn's fixed write identity (WFAUTH-3);
+    // read-only routes bind none.
+    let session_id = route.bind_gdd_identity.then_some(child_run_id.as_str());
+    let bound_upstream =
+        materialize_authority_upstream(&scope, &route.upstream, session_id).map_err(as_spawn)?;
     let gate = mint_and_seed(
         &seeded,
         child_run_id.clone(),
         &route.base_policy,
         Some(&compiled.overlay),
-        route.upstream.clone(),
+        bound_upstream,
         SERVER_NAME,
     )
     .await
     .map_err(as_spawn)?;
-    // Verify pins against the PERSISTED record (loaded from disk, not the in-memory
-    // return) — a tampered/drifted mint never serves trusted-as-is.
+    // Verify pins AND the bound upstream argv against the PERSISTED record (loaded
+    // from disk, not the in-memory return) — a tampered/drifted mint never serves
+    // trusted-as-is, on either the agent-visible pins or the server-side binding.
     let persisted = load_mint(&gate.record_path).await.map_err(as_spawn)?;
     verify_authority_pins(&scope, &route.base_policy, &route.pin_tools, &persisted)
         .map_err(as_spawn)?;
+    verify_upstream_authority(&scope, &route.upstream, session_id, &persisted).map_err(as_spawn)?;
 
     // (4) Build the spawn plan: cwd + every config/auth target forced under the
     // seeded tree; the minted lagom seed replaces the route's placeholder mcp_seed.

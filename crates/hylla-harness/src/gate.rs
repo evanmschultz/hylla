@@ -138,6 +138,33 @@ pub enum GateError {
     #[error("authority overlay drifts from live upstream schema: {0}")]
     SchemaDrift(String),
 
+    /// The route's STATIC upstream argv ALREADY carries an authority flag. The
+    /// per-spawn tuple is materialized by [`materialize_authority_upstream`] from
+    /// the request's [`SpawnScope`]; a hand-written flag would either duplicate it
+    /// (clap last-wins ⇒ a caller-chosen value could silently beat the pin) or bind
+    /// a scope the mint never compiled. Fail-loud rather than resolve precedence.
+    #[error(
+        "route upstream argv already carries authority flag `{flag}`; the per-spawn \
+         authority tuple is materialized from the request scope, never hand-written"
+    )]
+    UpstreamAuthorityPresent {
+        /// The offending flag as it appears in the route's argv.
+        flag: &'static str,
+    },
+
+    /// A persisted [`MintRecord`]'s upstream ARGV differs from the argv the gate
+    /// materializes for the same [`SpawnScope`] — the record was tampered with or
+    /// the materializer is non-deterministic. Sibling to [`GateError::AuthorityDrift`]
+    /// (which covers the lagom arg PINS): that one guards what the AGENT may send,
+    /// this one guards what the wrapped `hylla serve` BINDS.
+    #[error("upstream authority argv drift: expected `{expected}`, found `{found}`")]
+    UpstreamAuthorityDrift {
+        /// The argv (`command` + args, space-joined) the materializer intended.
+        expected: String,
+        /// The argv the persisted record actually carried.
+        found: String,
+    },
+
     /// A persisted [`MintRecord`]'s authority pins DIFFER from the intended pins
     /// the compiler produced for the same [`SpawnScope`] — the mint was tampered
     /// or the compiler is non-deterministic. Defense-in-depth sibling to
@@ -356,6 +383,33 @@ const ARG_VERSION_RANGE: &str = "version_range";
 /// expose ALL or NONE (a partial subset is a scope hole → fail-loud).
 const AUTHORITY_REQUIRED: [&str; 3] = [ARG_ARTIFACT_ID, ARG_BRANCH, ARG_VERSION_PIN];
 
+/// `hylla serve --artifact-id` (the CLI spelling of [`ARG_ARTIFACT_ID`]).
+const FLAG_ARTIFACT_ID: &str = "--artifact-id";
+/// `hylla serve --branch`.
+const FLAG_BRANCH: &str = "--branch";
+/// `hylla serve --version-pin`.
+const FLAG_VERSION_PIN: &str = "--version-pin";
+/// `hylla serve --version-range` (the optional diff window; never materialized —
+/// the mint pins ONE snapshot, and the range dimension stays enforced by
+/// `authority_gate::resolve_bounded_read`).
+const FLAG_VERSION_RANGE: &str = "--version-range";
+/// `hylla serve --session-id` (the fixed GDD edit-session identity).
+const FLAG_SESSION_ID: &str = "--session-id";
+/// `hylla serve --shadow-id` (the fixed shadow-workspace identity).
+const FLAG_SHADOW_ID: &str = "--shadow-id";
+/// Every authority flag `hylla serve` accepts. A route's STATIC upstream argv must
+/// carry NONE of them: the per-spawn values are materialized from the request scope
+/// ([`materialize_authority_upstream`]), so a pre-existing one is a fail-loud
+/// [`GateError::UpstreamAuthorityPresent`] rather than a last-wins precedence race.
+const UPSTREAM_AUTHORITY_FLAGS: [&str; 6] = [
+    FLAG_ARTIFACT_ID,
+    FLAG_BRANCH,
+    FLAG_VERSION_PIN,
+    FLAG_VERSION_RANGE,
+    FLAG_SESSION_ID,
+    FLAG_SHADOW_ID,
+];
+
 /// The snapshot ceiling a mint pins a spawn to. `@LATEST` is a CALLER-resolved
 /// placeholder: [`Self::Latest`] reaching [`compile_authority_overlay`] is
 /// fail-loud [`GateError::UnresolvedLatest`] — a mint pins a CONCRETE snapshot
@@ -428,7 +482,12 @@ enum AuthorityShape {
     None,
     /// Exposes all three required args — pin them.
     Full,
-    /// Exposes a partial subset — a scope hole, fail-loud.
+    /// Exposes EXACTLY `artifact_id` + `branch` and no snapshot arg — the WgS
+    /// write/GDD shape (`hylla_graph_edit`, `hylla_gdd_commit|resume|abandon`, the
+    /// shadow legs, the mode-2 metadata legs). Pin the pair; the snapshot dimension
+    /// has no arg to pin and is surfaced as a [`CapabilityGap`] (WFAUTH-3).
+    Pair,
+    /// Exposes any OTHER partial subset — a scope hole, fail-loud.
     Partial {
         present: Vec<&'static str>,
         missing: Vec<&'static str>,
@@ -444,6 +503,12 @@ fn schema_has_arg(schema: &Value, arg: &str) -> bool {
 }
 
 /// Classify a tool's live schema by which authority-triple args it exposes.
+///
+/// The PAIR case (`artifact_id`+`branch`, no snapshot arg) is a real wire shape,
+/// not a hole a caller chose: every `WgS` write tool in `hylla-mcp` declares the
+/// pair and no `version_pin` (a write lands in the session's working band, which is
+/// derived server-side, so there is no snapshot for the caller to pass). Treating
+/// it as [`AuthorityShape::Partial`] fail-closed the whole gdd-editor route.
 fn classify_authority(schema: &Value) -> AuthorityShape {
     let present: Vec<&'static str> = AUTHORITY_REQUIRED
         .into_iter()
@@ -452,9 +517,12 @@ fn classify_authority(schema: &Value) -> AuthorityShape {
     // A `version_range` with no triple is itself a partial authority surface (a
     // window with nothing to pin) — treat it as present so it fails loud.
     let range_only = present.is_empty() && schema_has_arg(schema, ARG_VERSION_RANGE);
+    let is_pair =
+        present.len() == 2 && present.contains(&ARG_ARTIFACT_ID) && present.contains(&ARG_BRANCH);
     match present.len() {
         0 if !range_only => AuthorityShape::None,
         3 => AuthorityShape::Full,
+        _ if is_pair => AuthorityShape::Pair,
         _ => {
             let missing: Vec<&'static str> = AUTHORITY_REQUIRED
                 .into_iter()
@@ -465,19 +533,26 @@ fn classify_authority(schema: &Value) -> AuthorityShape {
     }
 }
 
-/// Build the pinned [`ToolPolicy`] for one authority-shaped tool: the triple is
-/// [`ArgPolicy::Pin`]ned to the scope's fixed values.
-fn pinned_tool_policy(artifact_id: &str, branch: &str, version_pin: &str) -> ToolPolicy {
+/// Build the pinned [`ToolPolicy`] for one authority-shaped tool: every arg the
+/// shape exposes is [`ArgPolicy::Pin`]ned to the scope's fixed value.
+///
+/// `version_pin: None` = the [`AuthorityShape::Pair`] case — the arg does not exist
+/// on this tool's schema, so pinning it would be a [`GateError::SchemaDrift`]
+/// (lagom `validate` rejects a pin on an absent arg); the snapshot dimension rides
+/// the spawn's serve argv instead.
+fn pinned_tool_policy(artifact_id: &str, branch: &str, version_pin: Option<&str>) -> ToolPolicy {
     let mut args: BTreeMap<String, ArgPolicy> = BTreeMap::new();
     args.insert(
         ARG_ARTIFACT_ID.to_string(),
         ArgPolicy::Pin(json!(artifact_id)),
     );
     args.insert(ARG_BRANCH.to_string(), ArgPolicy::Pin(json!(branch)));
-    args.insert(
-        ARG_VERSION_PIN.to_string(),
-        ArgPolicy::Pin(json!(version_pin)),
-    );
+    if let Some(version_pin) = version_pin {
+        args.insert(
+            ARG_VERSION_PIN.to_string(),
+            ArgPolicy::Pin(json!(version_pin)),
+        );
+    }
     ToolPolicy {
         args,
         ..Default::default()
@@ -503,9 +578,23 @@ fn pinned_tool_policy(artifact_id: &str, branch: &str, version_pin: &str) -> Too
 /// as a [`CapabilityGap`] (AC3) — the runtime `authority_gate::resolve_bounded_read`
 /// remains its enforcement (`upper <= pin`, never clamped).
 ///
+/// **Pair-shaped tools (WFAUTH-3).** A kept tool exposing EXACTLY
+/// `artifact_id`+`branch` (every `WgS` write tool: `hylla_graph_edit`, the mode-2
+/// metadata legs, `hylla_gdd_commit|resume|abandon`, the shadow legs) gets that pair
+/// pinned, and its snapshot dimension is surfaced as a [`CapabilityGap`] naming the
+/// serve argv ([`materialize_authority_upstream`]) that carries it. Any OTHER
+/// partial subset still fails loud. Two consequences a caller must know:
+/// (1) pair-pinning is only sound when the SAME spawn's upstream argv carries the
+/// tuple — `spawn_one` pairs them, so a direct caller of this fn that mints over an
+/// unbound upstream would bind only artifact+branch;
+/// (2) the mode-2 legs' `corpus` flag becomes unreachable for a pinned spawn (the
+/// injected `artifact_id`/`branch` make `corpus: true` a fail-loud
+/// `GddToolError::CorpusScopeConflict`) — a narrowing, recorded, not silent.
+///
 /// # Errors
 /// - [`GateError::EmptyScopeField`] / [`GateError::UnresolvedLatest`] — bad scope.
-/// - [`GateError::PartialAuthorityTool`] — a kept tool exposes a partial triple.
+/// - [`GateError::PartialAuthorityTool`] — a kept tool exposes a partial triple
+///   that is NOT the `artifact_id`+`branch` pair.
 /// - [`GateError::Widen`] — the overlay somehow widens the base (never for pins).
 /// - [`GateError::SchemaDrift`] — a pin references a vanished/mistyped arg.
 pub fn compile_authority_overlay(
@@ -513,14 +602,7 @@ pub fn compile_authority_overlay(
     base: &Policy,
     upstream: &[ToolDef],
 ) -> Result<CompiledOverlay, GateError> {
-    require_non_empty("workflow_id", &scope.workflow_id)?;
-    require_non_empty("artifact_id", &scope.artifact_id)?;
-    require_non_empty("branch", &scope.branch)?;
-    let snapshot = match scope.snapshot {
-        SnapshotPin::Concrete(n) => n,
-        SnapshotPin::Latest => return Err(GateError::UnresolvedLatest),
-    };
-    let version_pin = format!("snapshot:{snapshot}");
+    let version_pin = scope_version_pin(scope)?;
 
     // Kept set = the base's projected surface (real lagom project). Only tools
     // the sealed ceiling actually exposes get pinned; dropped tools stay dropped.
@@ -548,10 +630,24 @@ pub fn compile_authority_overlay(
                     missing,
                 });
             }
+            // WFAUTH-3: pin the pair; the snapshot dimension has no arg on this
+            // tool, so it is SURFACED and enforced by the spawn's serve argv.
+            AuthorityShape::Pair => {
+                overlay.tools.insert(
+                    tool.name.clone(),
+                    pinned_tool_policy(&scope.artifact_id, &scope.branch, None),
+                );
+                capability_gaps.push(CapabilityGap {
+                    tool: tool.name.clone(),
+                    arg: ARG_VERSION_PIN,
+                    capability: "pin an arg the live schema does not declare (a pair-shaped write tool exposes artifact_id+branch only)",
+                    fallback: "the spawn's `hylla serve --version-pin snapshot:<N>` AuthorityBinding (materialize_authority_upstream)",
+                });
+            }
             AuthorityShape::Full => {
                 overlay.tools.insert(
                     tool.name.clone(),
-                    pinned_tool_policy(&scope.artifact_id, &scope.branch, &version_pin),
+                    pinned_tool_policy(&scope.artifact_id, &scope.branch, Some(&version_pin)),
                 );
                 if schema_has_arg(&tool.input_schema, ARG_VERSION_RANGE) {
                     capability_gaps.push(CapabilityGap {
@@ -587,6 +683,10 @@ pub fn compile_authority_overlay(
 /// in `record.resolved.policy`. Any divergence (a dropped, changed, or
 /// non-`Pin` arg) is [`GateError::AuthorityDrift`] — a tampered or drifted mint
 /// never serves trusted-as-is.
+///
+/// Covers PAIR pins too: the loop checks whatever the recompiled overlay actually
+/// pinned, so a pair tool's `artifact_id`/`branch` are verified and its absent
+/// `version_pin` is skipped rather than reported as drift.
 ///
 /// # Errors
 /// - [`GateError::AuthorityDrift`] — a persisted pin differs from the intended.
@@ -624,6 +724,137 @@ pub fn verify_authority_pins(
         }
     }
     Ok(())
+}
+
+/// Validate a [`SpawnScope`]'s identity + snapshot and render the CONCRETE
+/// `version_pin` wire spelling — the ONE place scope validation lives, so the arg
+/// pins ([`compile_authority_overlay`]) and the upstream argv
+/// ([`materialize_authority_upstream`]) can never disagree about what a valid scope
+/// is or how a snapshot spells.
+///
+/// # Errors
+/// [`GateError::EmptyScopeField`] on an empty identity field;
+/// [`GateError::UnresolvedLatest`] on a [`SnapshotPin::Latest`].
+fn scope_version_pin(scope: &SpawnScope) -> Result<String, GateError> {
+    require_non_empty("workflow_id", &scope.workflow_id)?;
+    require_non_empty("artifact_id", &scope.artifact_id)?;
+    require_non_empty("branch", &scope.branch)?;
+    match scope.snapshot {
+        SnapshotPin::Concrete(n) => Ok(format!("snapshot:{n}")),
+        SnapshotPin::Latest => Err(GateError::UnresolvedLatest),
+    }
+}
+
+/// Materialize the per-spawn authority tuple into the UPSTREAM's own argv: append
+/// `--artifact-id <id> --branch <branch> --version-pin snapshot:<N>` to the route's
+/// static [`UpstreamCommand`] (WFAUTH-2).
+///
+/// **Why the argv and not only the lagom pins.** The lagom overlay pins those args
+/// on the tools it CAN see, but the wrapped `hylla serve` binds its OWN
+/// server-side authority from its argv — and with no tuple it binds UNRESTRICTED
+/// (`hylla-cli/src/cmd/serve.rs` `ScopeBinding::unrestricted()`). Without this the
+/// per-request scope stopped at the mint and the upstream served the full surface,
+/// so any tool lagom could not pin (e.g. a pair-shaped write tool) was unbounded.
+/// Materializing the tuple is strictly NARROWING: the same identity + the same
+/// concrete snapshot the mint pins, now also enforced INSIDE the server.
+///
+/// Applied UNCONDITIONALLY to whatever upstream the route names — an upstream that
+/// is not `hylla serve` gets the flags too, rather than the gate INFERRING intent
+/// from a command string (silent behavioral divergence is the failure mode
+/// HYLLA.md §3 forbids).
+///
+/// `--version-range` is never materialized: the mint pins ONE concrete snapshot,
+/// and the diff-window dimension stays enforced by
+/// `hylla-mcp::authority_gate::resolve_bounded_read` (`upper <= pin`, never
+/// clamped).
+///
+/// `session_id` (WFAUTH-3) additionally binds a FIXED GDD write identity as
+/// `--session-id <id>`. Argv-bound, so the agent cannot forge or vary it — no WgS
+/// tool exposes `session_id`/`shadow_id` as a wire arg (verified against every
+/// param struct in `hylla-mcp/src/tools/{gdd,shadow}.rs`) — and
+/// `authority_gate::enforce_write_authority` refuses any bound write whose
+/// serve-side identity is absent or hollow (`McpError::WriteIdentityRequired`). A
+/// blank identity is refused HERE rather than forwarded, because `hylla serve`
+/// normalizes blanks to ABSENT (`requested_identity`, `cmd/serve.rs`) and would
+/// then fail hollow at startup.
+///
+/// # Errors
+/// - [`GateError::EmptyScopeField`] / [`GateError::UnresolvedLatest`] — bad scope
+///   (`{field: "session_id"}` for a blank identity).
+/// - [`GateError::UpstreamAuthorityPresent`] — the route's argv already carries an
+///   authority flag (either spelling, `--flag value` or `--flag=value`).
+pub fn materialize_authority_upstream(
+    scope: &SpawnScope,
+    upstream: &UpstreamCommand,
+    session_id: Option<&str>,
+) -> Result<UpstreamCommand, GateError> {
+    let version_pin = scope_version_pin(scope)?;
+    for flag in UPSTREAM_AUTHORITY_FLAGS {
+        let inline = format!("{flag}=");
+        if upstream
+            .args
+            .iter()
+            .any(|arg| arg == flag || arg.starts_with(&inline))
+        {
+            return Err(GateError::UpstreamAuthorityPresent { flag });
+        }
+    }
+    let mut bound = upstream.clone();
+    bound.args.extend([
+        FLAG_ARTIFACT_ID.to_string(),
+        scope.artifact_id.clone(),
+        FLAG_BRANCH.to_string(),
+        scope.branch.clone(),
+        FLAG_VERSION_PIN.to_string(),
+        version_pin,
+    ]);
+    if let Some(session_id) = session_id {
+        if session_id.trim().is_empty() {
+            return Err(GateError::EmptyScopeField {
+                field: "session_id",
+            });
+        }
+        bound
+            .args
+            .extend([FLAG_SESSION_ID.to_string(), session_id.to_string()]);
+    }
+    Ok(bound)
+}
+
+/// Verify a persisted [`MintRecord`]'s upstream ARGV is exactly the argv
+/// [`materialize_authority_upstream`] produces for the same scope + identity — the
+/// argv sibling of [`verify_authority_pins`] (WFAUTH-2).
+///
+/// Re-materializes from the scope (never trusts the record's own values) and
+/// compares `command` + `args`. `env` is out of scope: it carries no authority
+/// dimension, so a difference there is not argv drift and is not reported here.
+///
+/// # Errors
+/// - [`GateError::UpstreamAuthorityDrift`] — the persisted argv differs.
+/// - Any [`materialize_authority_upstream`] error (bad scope / pre-existing flag).
+pub fn verify_upstream_authority(
+    scope: &SpawnScope,
+    route_upstream: &UpstreamCommand,
+    session_id: Option<&str>,
+    record: &MintRecord,
+) -> Result<(), GateError> {
+    let expected = materialize_authority_upstream(scope, route_upstream, session_id)?;
+    let found = &record.resolved.upstream;
+    if expected.command == found.command && expected.args == found.args {
+        return Ok(());
+    }
+    Err(GateError::UpstreamAuthorityDrift {
+        expected: render_argv(&expected),
+        found: render_argv(found),
+    })
+}
+
+/// Render an [`UpstreamCommand`]'s argv (`command` + args) for a drift message.
+fn render_argv(upstream: &UpstreamCommand) -> String {
+    let mut parts = Vec::with_capacity(upstream.args.len() + 1);
+    parts.push(upstream.command.as_str());
+    parts.extend(upstream.args.iter().map(String::as_str));
+    parts.join(" ")
 }
 
 /// Fail-loud guard: a required identity field must be non-empty.
@@ -993,8 +1224,15 @@ mod tests {
         );
     }
 
-    /// AC2: a kept tool exposing only a PARTIAL authority tuple (missing
-    /// `version_pin`) fails minting loudly — no unpinned scope dimension survives.
+    /// AC2: a kept tool exposing only a PARTIAL authority tuple fails minting
+    /// loudly — no unpinned scope dimension survives.
+    ///
+    /// FIXTURE REBASED at WFAUTH-3: this case previously used
+    /// `artifact_id`+`branch`, which is now the recognized
+    /// [`AuthorityShape::Pair`] write shape. The INVARIANT (a partial tuple is a
+    /// scope hole ⇒ fail-loud) is unchanged and is what this locks; the missing
+    /// dimension here is `branch`, which no live schema omits alongside a
+    /// snapshot arg — so it stays a hole, never a shape.
     #[test]
     fn compile_rejects_partial_authority_tool() {
         let base: Policy = serde_json::from_value(json!({
@@ -1009,7 +1247,7 @@ mod tests {
                 "type": "object",
                 "properties": {
                     "artifact_id": {"type": "string"},
-                    "branch": {"type": "string"}
+                    "version_pin": {"type": "string"}
                 }
             }),
         )];
@@ -1017,7 +1255,7 @@ mod tests {
         match err {
             GateError::PartialAuthorityTool { tool, missing, .. } => {
                 assert_eq!(tool, "hylla_partial");
-                assert!(missing.contains(&"version_pin"), "{missing:?}");
+                assert!(missing.contains(&"branch"), "{missing:?}");
             }
             other => panic!("expected PartialAuthorityTool, got {other:?}"),
         }
@@ -1220,5 +1458,428 @@ mod tests {
             args: vec!["serve".into()],
             env: vec![],
         }
+    }
+
+    /// A sealed GDD-editor-shaped base keeping one PAIR-shaped write tool.
+    fn pair_base() -> Policy {
+        serde_json::from_value(json!({
+            "default_presence": "drop",
+            "tools": { "hylla_graph_edit": { "presence": "keep" } }
+        }))
+        .unwrap()
+    }
+
+    /// The REAL `hylla_graph_edit` wire shape: `artifact_id` + `branch` at the top
+    /// level, NO `version_pin`, and the `#[serde(flatten)] leg` enum rendered as a
+    /// sibling root `oneOf`. Captured from the rmcp-2.1 pipeline
+    /// (`SchemaSettings::draft2020_12().into_generator().into_root_schema_for::<GraphEditParams>()`,
+    /// title/description stripped) over the `gdd.rs` declarations — the flatten does
+    /// NOT hide the pair behind an `allOf` wrapper, which is why
+    /// [`schema_has_arg`]'s top-level `properties` lookup classifies it as a pair.
+    /// SUPPORTING fixture: the authoritative live-surface proof is G12b's
+    /// registry-generated profile, not this mirror.
+    fn pair_upstream() -> Vec<ToolDef> {
+        vec![ToolDef::new(
+            "hylla_graph_edit",
+            Some("Region-anchored edit.".into()),
+            json!({
+                "type": "object",
+                "properties": {
+                    "artifact_id": {"type": "string"},
+                    "branch": {"type": "string"}
+                },
+                "required": ["artifact_id", "branch"],
+                "oneOf": [
+                    {
+                        "type": "object",
+                        "properties": {
+                            "leg": {"const": "edit_region", "type": "string"},
+                            "node_id": {"type": "string"},
+                            "new_text": {"type": "string"}
+                        },
+                        "required": ["leg", "node_id", "new_text"]
+                    }
+                ]
+            }),
+        )]
+    }
+
+    // --- pair-shaped authority pinning (WFAUTH-3) --------------------------
+
+    /// WFAUTH-3 AC(a): a PAIR-shaped write tool (`artifact_id`+`branch`, no
+    /// `version_pin`) MINTS with both args pinned — before WFAUTH-3 the whole
+    /// gdd-editor route was fail-closed on [`GateError::PartialAuthorityTool`].
+    #[test]
+    fn compile_pins_pair_shaped_write_tool() {
+        let c = compile_authority_overlay(&scope_snap(5), &pair_base(), &pair_upstream()).unwrap();
+        let tp = &c.overlay.tools["hylla_graph_edit"];
+        assert_eq!(
+            tp.args["artifact_id"],
+            ArgPolicy::Pin(json!("github.com/me/foo"))
+        );
+        assert_eq!(tp.args["branch"], ArgPolicy::Pin(json!("main")));
+        assert!(
+            !tp.args.contains_key("version_pin"),
+            "a pair tool has no version_pin arg to pin"
+        );
+    }
+
+    /// WFAUTH-3 AC(a): the unpinnable snapshot dimension is SURFACED as a typed
+    /// [`CapabilityGap`] whose `fallback` names the WFAUTH-2 serve argv — never
+    /// silently dropped.
+    #[test]
+    fn compile_surfaces_the_pair_snapshot_dimension_gap() {
+        let c = compile_authority_overlay(&scope_snap(5), &pair_base(), &pair_upstream()).unwrap();
+        let gap = c
+            .capability_gaps
+            .iter()
+            .find(|g| g.arg == "version_pin")
+            .expect("snapshot-dimension gap surfaced");
+        assert_eq!(gap.tool, "hylla_graph_edit");
+        assert!(
+            gap.fallback.contains("--version-pin"),
+            "the gap must name the serve-argv binding that carries the dimension: {}",
+            gap.fallback
+        );
+    }
+
+    /// WFAUTH-3 AC(c): a GENUINE partial (only `artifact_id`) still fails loud —
+    /// pair support must not become a blanket bypass of the partial-tuple guard.
+    #[test]
+    fn compile_still_rejects_a_genuine_partial_authority_tool() {
+        let base: Policy = serde_json::from_value(json!({
+            "default_presence": "drop",
+            "tools": { "hylla_half": { "presence": "keep" } }
+        }))
+        .unwrap();
+        for props in [
+            json!({"artifact_id": {"type": "string"}}),
+            json!({"branch": {"type": "string"}}),
+            json!({"artifact_id": {"type": "string"}, "version_pin": {"type": "string"}}),
+            json!({"branch": {"type": "string"}, "version_pin": {"type": "string"}}),
+            json!({"version_range": {"type": "string"}}),
+        ] {
+            let upstream = vec![ToolDef::new(
+                "hylla_half",
+                None,
+                json!({"type": "object", "properties": props}),
+            )];
+            let err = compile_authority_overlay(&scope_snap(1), &base, &upstream).unwrap_err();
+            assert!(
+                matches!(err, GateError::PartialAuthorityTool { .. }),
+                "props {props} must stay a partial refusal, got {err:?}"
+            );
+        }
+    }
+
+    /// WFAUTH-3 AC(b): [`verify_authority_pins`] covers PAIR pins — a tampered
+    /// `artifact_id` pin on a pair tool is typed drift.
+    #[test]
+    fn verify_authority_pins_covers_pair_pins() {
+        let base = pair_base();
+        let upstream = pair_upstream();
+        let scope = scope_snap(5);
+        let overlay = compile_authority_overlay(&scope, &base, &upstream)
+            .unwrap()
+            .overlay;
+        let mut record = mint_gate(
+            "wf-1",
+            &base,
+            Some(&overlay),
+            materialize_authority_upstream(&scope, &upstream_cmd(), None).unwrap(),
+        )
+        .unwrap();
+        verify_authority_pins(&scope, &base, &upstream, &record).expect("honest pair mint");
+
+        record
+            .resolved
+            .policy
+            .tools
+            .get_mut("hylla_graph_edit")
+            .unwrap()
+            .args
+            .insert(
+                "artifact_id".into(),
+                ArgPolicy::Pin(json!("github.com/evil/other")),
+            );
+        match verify_authority_pins(&scope, &base, &upstream, &record).unwrap_err() {
+            GateError::AuthorityDrift { tool, arg, .. } => {
+                assert_eq!(tool, "hylla_graph_edit");
+                assert_eq!(arg, "artifact_id");
+            }
+            other => panic!("expected AuthorityDrift, got {other:?}"),
+        }
+    }
+
+    /// WFAUTH-3 OVERRIDE REFUSAL (real lagom `project` + `rewrite`): the pinned
+    /// pair DISAPPEARS from the agent-visible schema, and a call that ATTEMPTS to
+    /// supply another artifact/branch is overwritten with the pinned scope — the
+    /// upstream never sees the attacker values. The leg's own args survive.
+    #[test]
+    fn pair_pins_are_hidden_and_a_caller_override_is_refused() {
+        let base = pair_base();
+        let upstream = pair_upstream();
+        let merged = merge(
+            &base,
+            &compile_authority_overlay(&scope_snap(5), &base, &upstream)
+                .unwrap()
+                .overlay,
+        )
+        .unwrap();
+
+        let def = project(&upstream, &merged)
+            .into_iter()
+            .find(|d| d.name == "hylla_graph_edit")
+            .expect("kept");
+        let props = def.input_schema["properties"].as_object().unwrap();
+        assert!(!props.contains_key("artifact_id"), "{props:?}");
+        assert!(!props.contains_key("branch"), "{props:?}");
+
+        let call = lagom_core::ToolCall::new(
+            "hylla_graph_edit",
+            json!({
+                "artifact_id": "github.com/evil/other",
+                "branch": "attacker",
+                "leg": "edit_region",
+                "node_id": "n1",
+                "new_text": "pwn"
+            }),
+        );
+        let out = lagom_core::rewrite(&call, &merged).unwrap();
+        assert_eq!(out.arguments["artifact_id"], json!("github.com/me/foo"));
+        assert_eq!(out.arguments["branch"], json!("main"));
+        assert_eq!(out.arguments["node_id"], json!("n1"));
+
+        // A LATER overlay cannot repin or unpin either pair arg (mint is a floor).
+        let repin: Policy = serde_json::from_value(json!({
+            "default_presence": "drop",
+            "tools": { "hylla_graph_edit": { "args": { "branch": { "pin": "attacker" } } } }
+        }))
+        .unwrap();
+        assert!(merge(&merged, &repin).is_err(), "repin must be rejected");
+        let unpin: Policy = serde_json::from_value(json!({
+            "default_presence": "drop",
+            "tools": { "hylla_graph_edit": { "args": { "artifact_id": "passthrough" } } }
+        }))
+        .unwrap();
+        assert!(merge(&merged, &unpin).is_err(), "unpin must be rejected");
+    }
+
+    /// WFAUTH-3 identity leg: the fixed GDD write identity is materialized as a
+    /// `--session-id` on the SERVE argv (not a wire arg), and a blank one is
+    /// refused rather than forwarded to a server that would reject it hollow.
+    #[test]
+    fn materialize_binds_a_fixed_session_identity_and_refuses_a_blank_one() {
+        let bound = materialize_authority_upstream(&scope_snap(5), &upstream_cmd(), Some("run-42"))
+            .unwrap();
+        assert_eq!(
+            bound.args,
+            vec![
+                "serve",
+                "--artifact-id",
+                "github.com/me/foo",
+                "--branch",
+                "main",
+                "--version-pin",
+                "snapshot:5",
+                "--session-id",
+                "run-42",
+            ]
+        );
+        assert!(matches!(
+            materialize_authority_upstream(&scope_snap(5), &upstream_cmd(), Some("  "))
+                .unwrap_err(),
+            GateError::EmptyScopeField {
+                field: "session_id"
+            }
+        ));
+    }
+
+    /// The identity is part of the verified argv: a record whose `--session-id`
+    /// was swapped is typed drift.
+    #[test]
+    fn verify_upstream_authority_covers_the_session_identity() {
+        let scope = scope_snap(5);
+        let bound =
+            materialize_authority_upstream(&scope, &upstream_cmd(), Some("run-42")).unwrap();
+        let mut record = mint_gate("wf-1", &sealed_base(), None, bound).unwrap();
+        verify_upstream_authority(&scope, &upstream_cmd(), Some("run-42"), &record).unwrap();
+
+        let last = record.resolved.upstream.args.len() - 1;
+        record.resolved.upstream.args[last] = "forged".to_string();
+        assert!(matches!(
+            verify_upstream_authority(&scope, &upstream_cmd(), Some("run-42"), &record)
+                .unwrap_err(),
+            GateError::UpstreamAuthorityDrift { .. }
+        ));
+    }
+
+    // --- upstream authority materialization (WFAUTH-2) ---------------------
+
+    /// WFAUTH-2 AC(a): the scope's EXACT tuple is appended to the route's static
+    /// argv in the `hylla serve` CLI spelling, with the same concrete
+    /// `snapshot:<N>` the arg pins use.
+    #[test]
+    fn materialize_appends_the_exact_scope_authority_argv() {
+        let bound = materialize_authority_upstream(&scope_snap(5), &upstream_cmd(), None).unwrap();
+        assert_eq!(bound.command, "hylla");
+        assert_eq!(
+            bound.args,
+            vec![
+                "serve",
+                "--artifact-id",
+                "github.com/me/foo",
+                "--branch",
+                "main",
+                "--version-pin",
+                "snapshot:5",
+            ]
+        );
+        // The optional/identity axes are NOT materialized by this leg.
+        assert!(!bound.args.iter().any(|a| a == "--version-range"));
+        assert!(!bound.args.iter().any(|a| a == "--session-id"));
+    }
+
+    /// WFAUTH-2 OVERRIDE REFUSAL: a route that tries to hand-write an authority
+    /// flag into its static argv is refused fail-loud. Without this, clap's
+    /// last-wins would let the ROUTE's value beat the request scope for a flag
+    /// materialized earlier — a caller-chosen authority override.
+    #[test]
+    fn materialize_refuses_a_route_supplied_authority_override() {
+        for (args, flag) in [
+            (
+                vec!["serve".to_string(), "--branch".into(), "attacker".into()],
+                "--branch",
+            ),
+            (
+                vec![
+                    "serve".to_string(),
+                    "--artifact-id=github.com/evil/other".into(),
+                ],
+                "--artifact-id",
+            ),
+            (
+                vec![
+                    "serve".to_string(),
+                    "--version-pin".into(),
+                    "snapshot:99999".into(),
+                ],
+                "--version-pin",
+            ),
+            (
+                vec!["serve".to_string(), "--session-id".into(), "forged".into()],
+                "--session-id",
+            ),
+        ] {
+            let route_upstream = UpstreamCommand {
+                command: "hylla".into(),
+                args,
+                env: vec![],
+            };
+            let err =
+                materialize_authority_upstream(&scope_snap(5), &route_upstream, None).unwrap_err();
+            match err {
+                GateError::UpstreamAuthorityPresent { flag: got } => assert_eq!(got, flag),
+                other => panic!("expected UpstreamAuthorityPresent {flag}, got {other:?}"),
+            }
+        }
+    }
+
+    /// Scope validation is SHARED with the pin compiler: an unresolved `@LATEST`
+    /// or an empty identity field can never reach an upstream argv either.
+    #[test]
+    fn materialize_rejects_latest_and_empty_scope_fields() {
+        let mut latest = scope_snap(1);
+        latest.snapshot = SnapshotPin::Latest;
+        assert!(matches!(
+            materialize_authority_upstream(&latest, &upstream_cmd(), None).unwrap_err(),
+            GateError::UnresolvedLatest
+        ));
+
+        let mut empty = scope_snap(1);
+        empty.branch = String::new();
+        assert!(matches!(
+            materialize_authority_upstream(&empty, &upstream_cmd(), None).unwrap_err(),
+            GateError::EmptyScopeField { field: "branch" }
+        ));
+    }
+
+    /// WFAUTH-2 AC(a): the refire seed the child reads carries the bound argv
+    /// verbatim (the seed is built from `record.resolved.upstream`).
+    #[test]
+    fn seed_carries_the_bound_upstream_argv() {
+        let bound = materialize_authority_upstream(&scope_snap(7), &upstream_cmd(), None).unwrap();
+        let record = mint_gate("wf-1", &sealed_base(), None, bound).unwrap();
+        let seed = seed_mcp_config(
+            "hylla",
+            Utf8Path::new("/runs/r/lagom/mint.json"),
+            &record.resolved.upstream,
+        );
+        assert_eq!(
+            seed["mcpServers"]["hylla"]["args"],
+            json!([
+                "refire",
+                "--record",
+                "/runs/r/lagom/mint.json",
+                "--",
+                "hylla",
+                "serve",
+                "--artifact-id",
+                "github.com/me/foo",
+                "--branch",
+                "main",
+                "--version-pin",
+                "snapshot:7"
+            ])
+        );
+    }
+
+    /// WFAUTH-2 AC(b): an HONEST mint passes the persisted-argv check.
+    #[test]
+    fn verify_upstream_authority_passes_for_honest_mint() {
+        let scope = scope_snap(5);
+        let bound = materialize_authority_upstream(&scope, &upstream_cmd(), None).unwrap();
+        let record = mint_gate("wf-1", &sealed_base(), None, bound).unwrap();
+        verify_upstream_authority(&scope, &upstream_cmd(), None, &record).unwrap();
+    }
+
+    /// WFAUTH-2 AC(b): a TAMPERED persisted record — the branch value flipped to
+    /// an attacker branch — is a typed argv drift, never served trusted-as-is.
+    #[test]
+    fn verify_upstream_authority_detects_tampered_argv() {
+        let scope = scope_snap(5);
+        let bound = materialize_authority_upstream(&scope, &upstream_cmd(), None).unwrap();
+        let mut record = mint_gate("wf-1", &sealed_base(), None, bound).unwrap();
+        let branch_value = record
+            .resolved
+            .upstream
+            .args
+            .iter()
+            .position(|a| a == "--branch")
+            .expect("materialized branch flag")
+            + 1;
+        record.resolved.upstream.args[branch_value] = "attacker".to_string();
+
+        let err = verify_upstream_authority(&scope, &upstream_cmd(), None, &record).unwrap_err();
+        match err {
+            GateError::UpstreamAuthorityDrift { expected, found } => {
+                assert!(expected.contains("--branch main"), "{expected}");
+                assert!(found.contains("--branch attacker"), "{found}");
+            }
+            other => panic!("expected UpstreamAuthorityDrift, got {other:?}"),
+        }
+    }
+
+    /// A STRIPPED authority flag (an upstream that would serve a wider surface than
+    /// the mint intended) is also drift — the check is exact-argv, not
+    /// contains-the-values.
+    #[test]
+    fn verify_upstream_authority_detects_stripped_argv() {
+        let scope = scope_snap(5);
+        let record = mint_gate("wf-1", &sealed_base(), None, upstream_cmd()).unwrap();
+        assert!(matches!(
+            verify_upstream_authority(&scope, &upstream_cmd(), None, &record).unwrap_err(),
+            GateError::UpstreamAuthorityDrift { .. }
+        ));
     }
 }

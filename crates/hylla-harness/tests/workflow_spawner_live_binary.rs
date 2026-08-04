@@ -175,6 +175,8 @@ fn claude_route(home: &Utf8PathBuf, api_key: String) -> AgentRoute {
             args: vec!["-c".into(), "exit 0".into()],
             env: vec![],
         },
+        // Read-only researcher route: no GDD write identity is bound.
+        bind_gdd_identity: false,
         credentials: SpawnCredentials::None,
         extra_seed_files: Vec::new(),
     }

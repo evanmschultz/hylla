@@ -64,6 +64,25 @@ fn capture_and_emit_script(capture: &Utf8Path, lines: &[&str]) -> String {
     parts.join("; ")
 }
 
+/// Like [`emit_script`] but FIRST copies the run's GENERATED claude MCP config to
+/// `capture` so a test can assert the exact `lagom refire -- <upstream>` argv the
+/// child was actually handed. The script's cwd is the seeded `workspace/`, so the
+/// adapter's generated config is the sibling `../claude/mcp.json`
+/// (`adapters/claude.rs` writes `<run>/claude/mcp.json`) — copied BEFORE the run
+/// ends because the rundir is GC'd after promotion.
+fn capture_mcp_config_and_emit(capture: &Utf8Path, lines: &[&str]) -> String {
+    let mut parts = vec![format!(
+        "cat ../claude/mcp.json > {}",
+        sh_quote(capture.as_str())
+    )];
+    parts.extend(
+        lines
+            .iter()
+            .map(|l| format!("printf '%s\\n' {}", sh_quote(l))),
+    );
+    parts.join("; ")
+}
+
 /// Emit a valid transcript, then `chmod 000` the run's transcript file (at
 /// `../transcript.ndjson` relative to the seeded `workspace/` cwd). The engine's
 /// already-open write fd is unaffected, but spawn_one's later post-terminal READ is
@@ -148,6 +167,46 @@ fn authority_upstream() -> Vec<ToolDef> {
     ]
 }
 
+/// Sealed gdd-editor-shaped base keeping ONE pair-shaped write tool.
+fn gdd_base() -> Policy {
+    serde_json::from_value(json!({
+        "default_presence": "drop",
+        "tools": { "hylla_graph_edit": { "presence": "keep" } }
+    }))
+    .unwrap()
+}
+
+/// The REAL `hylla_graph_edit` wire shape (WgS): `artifact_id`+`branch` top-level,
+/// NO `version_pin`, with the `#[serde(flatten)] leg` enum as a sibling root
+/// `oneOf` — captured from the rmcp-2.1 schema pipeline over the `gdd.rs`
+/// declarations. SUPPORTING mirror; the live-surface proof is G12b's generated
+/// profile.
+fn pair_pin_tools() -> Vec<ToolDef> {
+    vec![ToolDef::new(
+        "hylla_graph_edit",
+        Some("Region-anchored edit.".into()),
+        json!({
+            "type": "object",
+            "properties": {
+                "artifact_id": {"type": "string"},
+                "branch": {"type": "string"}
+            },
+            "required": ["artifact_id", "branch"],
+            "oneOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "leg": {"const": "edit_region", "type": "string"},
+                        "node_id": {"type": "string"},
+                        "new_text": {"type": "string"}
+                    },
+                    "required": ["leg", "node_id", "new_text"]
+                }
+            ]
+        }),
+    )]
+}
+
 fn upstream_cmd() -> UpstreamCommand {
     UpstreamCommand {
         command: "hylla".into(),
@@ -166,6 +225,8 @@ fn route(profile: hylla_harness::HarnessProfile, base_policy: Policy) -> AgentRo
         base_policy,
         pin_tools: authority_upstream(),
         upstream: upstream_cmd(),
+        // Read-only researcher route: no GDD write identity is bound.
+        bind_gdd_identity: false,
         credentials: SpawnCredentials::None,
         extra_seed_files: Vec::new(),
     }
@@ -569,6 +630,114 @@ async fn empty_inputs_deliver_task_text_with_no_fence() {
     assert!(
         !got.contains("⟪HYLLA_DATA⟫"),
         "empty inputs ⇒ no fence: {got}"
+    );
+}
+
+/// WFAUTH-2 ACCEPTANCE: the REQUEST's authority reaches the upstream's own argv.
+/// The seeded `.mcp.json` the child is handed launches
+/// `lagom refire --record <mint.json> -- hylla serve --artifact-id <req> --branch
+/// <req> --version-pin snapshot:<req>`, so the wrapped `hylla serve` binds its own
+/// server-side [`AuthorityBinding`] instead of serving the UNRESTRICTED surface
+/// (`hylla-cli/src/cmd/serve.rs` binds unrestricted with no tuple). Proven from the
+/// bytes the CHILD read, not from the in-memory seed.
+#[tokio::test]
+async fn seeded_mcp_config_carries_the_request_authority_argv() {
+    let cap_tmp = tempfile::tempdir().expect("cap tempdir");
+    let capture = Utf8PathBuf::from_path_buf(cap_tmp.path().join("mcp.json")).expect("utf8");
+    let script = capture_mcp_config_and_emit(&capture, &[INIT_LINE, RESULT_OK]);
+    let mut routes = HashMap::new();
+    routes.insert(
+        "enrichment".to_string(),
+        route(claude_wrapper_profile(&script, 30_000), authority_base()),
+    );
+    let (_tmp, _base, _audit, spawner) = harness(routes, 4).await;
+
+    spawner
+        .spawn(req("enrichment", "root/argv"), CancelToken::new())
+        .await
+        .expect("spawn ok");
+
+    let got = tokio::fs::read_to_string(capture.as_std_path())
+        .await
+        .expect("child-visible mcp.json capture");
+    let cfg: serde_json::Value = serde_json::from_str(&got).expect("generated mcp config is json");
+    let args: Vec<String> = cfg["mcpServers"]["hylla"]["args"]
+        .as_array()
+        .expect("lagom argv array")
+        .iter()
+        .map(|v| v.as_str().expect("argv string").to_string())
+        .collect();
+
+    // The record path is run-scoped; everything else is exact.
+    assert_eq!(args[0], "refire", "{args:?}");
+    assert_eq!(args[1], "--record", "{args:?}");
+    assert!(args[2].ends_with("/lagom/mint.json"), "{args:?}");
+    assert_eq!(
+        &args[3..],
+        [
+            "--",
+            "hylla",
+            "serve",
+            "--artifact-id",
+            "github.com/me/foo",
+            "--branch",
+            "main",
+            "--version-pin",
+            "snapshot:5",
+        ],
+        "the upstream argv must carry THIS request's authority tuple"
+    );
+}
+
+/// WFAUTH-3 ACCEPTANCE: a GDD route (`bind_gdd_identity: true`) over a PAIR-shaped
+/// write tool mints — before WFAUTH-3 the pair was `PartialAuthorityTool` and the
+/// route was fail-closed — and the seeded config carries the FIXED per-spawn write
+/// identity as a serve flag. The identity IS this run's audit id, so the pinned
+/// band is traceable to one audited run, and no wire arg can vary it.
+#[tokio::test]
+async fn gdd_route_binds_pair_pins_and_a_fixed_session_identity() {
+    let cap_tmp = tempfile::tempdir().expect("cap tempdir");
+    let capture = Utf8PathBuf::from_path_buf(cap_tmp.path().join("mcp.json")).expect("utf8");
+    let script = capture_mcp_config_and_emit(&capture, &[INIT_LINE, RESULT_OK]);
+    let mut r = route(claude_wrapper_profile(&script, 30_000), gdd_base());
+    r.pin_tools = pair_pin_tools();
+    r.bind_gdd_identity = true;
+    let mut routes = HashMap::new();
+    routes.insert("gdd".to_string(), r);
+    let (_tmp, _base, _audit, spawner) = harness(routes, 4).await;
+
+    let out = spawner
+        .spawn(req("gdd", "root/gdd"), CancelToken::new())
+        .await
+        .expect("a pair-shaped GDD route mints");
+    let audit_id = out.audit_run_id.expect("promoted child audit id");
+
+    let got = tokio::fs::read_to_string(capture.as_std_path())
+        .await
+        .expect("child-visible mcp.json capture");
+    let cfg: serde_json::Value = serde_json::from_str(&got).expect("generated mcp config is json");
+    let args: Vec<String> = cfg["mcpServers"]["hylla"]["args"]
+        .as_array()
+        .expect("lagom argv array")
+        .iter()
+        .map(|v| v.as_str().expect("argv string").to_string())
+        .collect();
+    assert_eq!(
+        &args[3..],
+        [
+            "--",
+            "hylla",
+            "serve",
+            "--artifact-id",
+            "github.com/me/foo",
+            "--branch",
+            "main",
+            "--version-pin",
+            "snapshot:5",
+            "--session-id",
+            audit_id.as_str(),
+        ],
+        "the GDD upstream must bind the tuple PLUS this run's fixed write identity"
     );
 }
 
