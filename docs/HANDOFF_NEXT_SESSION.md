@@ -63,29 +63,107 @@ Corollary: **Hylla supplies ENFORCEMENT; the user supplies the TAXONOMY.**
 `docs/ARTICLES.md` maps 16 articles across 6 tracks, each with claim, preconditions, test
 protocol, and falsification condition.
 
-### OPEN — needs a developer ruling before it can be scoped
+### TERMINOLOGY RULINGS (dev, 2026-08-05) — SPEC §4.20 is the authority
 
-**`Community` → `ConceptGroup` rename.** `crates/hylla-search/src/analytics/community.rs:7`
-states it verbatim: *"A community IS a `concept.Concept` node plus every node with an `expresses`
-edge pointing at it."* There is **no Louvain/Leiden/modularity anywhere in the workspace** —
-Hylla does no structural community detection and borrowed graphify's name for a different
-construct. Established terminology should win. Breaking wire change (`hylla_community`), though
-DL-45 set the clean-break-no-aliases precedent. **Blocks `docs/ARTICLES.md` D2 and undermines
-D4's parity claim.**
+- **Topological community detection is an MVP FEATURE.** Recommended, ruled in, **NOT designed and
+  NOT scheduled.** SPEC §4.20.3 lists six research+planning items that MUST complete before any
+  design begins. Hylla today has no Louvain/Leiden/modularity/Infomap/SBM code at all.
+- **`Community`/`get_community`/`hylla_community` are RENAMED** (`ConceptGroup` proposed; final
+  name pending research). Clean break, no aliases, per DL-45. The name `community` is RESERVED
+  for genuine topological detection.
+- **`concept` is KEPT**, but its academic grounding still needs verification and a `/grill` pass —
+  see the honesty warning immediately below.
 
-### NEXT, in order
+### ⚠️ HONESTY WARNING — EVERY TERMINOLOGY CLAIM IN THESE DOCS IS UNVERIFIED TRAINING RECALL
 
-1. Push (needs consent) + watch exact-SHA hosted CI.
-2. `cas_*` agents + `/cascade` skill (`ta_*` → `cas_*` conversion).
-3. Audit-recorder unit — `PreToolUse`/`PostToolUse` DO fire inside subagents carrying `agent_id`;
-   current matchers (`Bash`, `Agent`) miss every internal call. Needs a separate lightweight
-   recorder, NOT a matcher widening — `agent_audit.py` injects `additionalContext` uncapped and
-   grows O(n²).
-4. HYLLA.md single-pass trim (45,377 ch, over the ~40,000 warning threshold). Batch ALL edits into
-   one write: editing an always-loaded memory file mid-session re-injects the whole file.
-5. Doc contradiction sweep · `MEMORY.md` prune (79 entries, ~30 self-labelled superseded).
-6. Fresh-DB G12 e2e with model tiering (small/low-effort for block summaries, larger/high-effort
-   for concept connections; OpenRouter for embeddings).
+The ISO 1087/704, W3C SKOS, WordNet/synset, entity-resolution, Formal-Concept-Analysis,
+Newman–Girvan, Louvain, Leiden, Infomap, Karrer–Newman, Peixoto, and Fortunato–Barthélemy
+references in SPEC §4.20 and `docs/ARTICLES.md` came from an LLM's training data. **NOT ONE was
+looked up. NOT ONE has a verified primary source, clause number, or access date.** They are
+research LEADS.
+
+**Before any of it appears in a published article, a code comment, or a claim to a third party:
+verify against the PRIMARY source, quote the actual text, record URL + access date.** A wrong ISO
+clause number is a citation error that HYLLA.md §1's paper posture does not tolerate. Treat a
+confident-sounding citation from a model as a hypothesis, not a fact.
+
+---
+
+## 0-NEXT. MANDATE FOR THE NEXT SESSION (dev-ruled 2026-08-05)
+
+The next session is a **research + hardening + planning** session. It does NOT build product
+features. Its deliverable is a repo whose docs are true and minimal, plus a cascade setup and a
+handoff that a following session can execute against to reach MVP feature-complete.
+
+### Phase 1 — Real research (no training recall)
+
+1. Verify every terminology claim in SPEC §4.20 against primary sources. Correct SPEC and
+   `docs/ARTICLES.md` where the training recall was wrong. Record URL + access date for each.
+2. `/grill` the `concept` model itself: does Hylla's concept node, `expresses` edge, alias model,
+   and `sense_id` actually match established practice, and does it do everything intended?
+   Surface mismatches as findings, not reassurance.
+3. Research the SPEC §4.20.3 items for topological community detection and turn them into a
+   design proposal with stated tradeoffs. Do not choose an objective by popularity.
+
+### Phase 2 — Doc hardening and TOKEN REDUCTION (measure before/after)
+
+Current always-loaded cost ≈ 20,500 tok. The read-first set §13 mandates ≈ 71,700 tok.
+
+1. **`docs/HANDOFF_NEXT_SESSION.md` is 133 KB / 1,716 lines and MUST SHRINK HARD.** Keep ONLY
+   what the next session needs. Everything historical belongs in `git log` and
+   `docs/MVP_DECISIONS_LOG.md` — a handoff that needs 133 KB has stopped being a handoff. Target
+   ≤10 KB. Delete the historical publication-evidence blocks outright; they are already recorded
+   in the decisions log.
+2. **`HYLLA.md` is 45,377 ch, over the ~40,000 large-memory-file warning threshold.** Trim §9 and
+   §1 status prose (commit SHAs, CI run IDs, millisecond measurements, test counts — that is a
+   changelog, not a constitution) and §10's per-crate gotcha duplication. **Cut no rule.** Correct
+   §10's `hylla-search` row, which says "community projections" and is now misleading.
+   **Batch ALL HYLLA.md edits into ONE write** — editing an always-loaded memory file mid-session
+   re-injects the entire file (~11.3k tok).
+3. Sweep contradictions across `SPEC.md` / `HYLLA.md` / plan docs. Stale terms to hunt:
+   `as_of_version` → `as_of` (8 files), `dgraph` (in
+   `docs/REMEDIATION_AND_ENRICHMENT_PLAN.md`), `hylla-edit` (5 files, crate never existed),
+   `turso` → `libsql` prose. Mark `docs/MVP_BUILD_PLAN.md`, `docs/WAVE2_PLAN.md`,
+   `docs/GROUP_D_PLAN.md` superseded or delete — nothing references them.
+4. `~/.claude/projects/-Users-evanschultz-Developer-hylla-hylla/memory/MEMORY.md` — 79 entries,
+   ~30 self-labelled SUPERSEDED. Prune. Costs ~4,200 tok every session.
+5. `docs/DEV.md` is a 72-byte title with no body. Resolve or delete.
+6. **Report measured before/after token counts.** This phase is judged on numbers, not effort.
+
+### Phase 3 — Cascade setup
+
+1. `cas_*` agents in `main/.claude/agents/`, converting and REPLACING the nine `ta_*` personas.
+   Per DL-143/146: builder cap **1–2 blocks, ≤60 prod LOC**; `kind` set is plan/build/probe/
+   research/qa-proof/qa-falsification/audit/retro/closeout/human-verify; `role` axis is gone.
+2. `/cascade` skill at `main/.claude/skills/cascade/SKILL.md`, **per-skill symlinked** from the
+   bare root per the bare `CLAUDE.md` discipline block. Never duplicate.
+3. Audit-recorder unit. `PreToolUse`/`PostToolUse` DO fire inside subagents carrying `agent_id`;
+   current matchers (`Bash`, `Agent`) miss every internal call. **Do NOT simply widen the matcher
+   to `.*`** — that fires a cold `python3` on every main-loop call and `agent_audit.py` injects
+   `additionalContext` uncapped with O(n²) growth. Needs a separate lightweight recorder that
+   writes to disk only when `agent_id` is present and injects nothing.
+4. `Community` → `ConceptGroup` rename unit (code + MCP wire name + docs), scoped per SPEC §4.20.
+
+### Phase 4 — Plan to MVP feature-complete, then hand off
+
+Produce a plan a following session can `/cascade` straight through. Must include the fresh-DB G12
+e2e with the dev-ruled model tiering: **smaller model + less thinking for block summaries; larger
+model + more thinking for concept connections** (codex terra/sol preferred; sonnet/opus only if
+those cannot serve the openai-compat adapter — verify, do not assume). **Embeddings via
+OpenRouter/OpenAI.** Old dogfood DB is DELETED and rebuilt fresh per HYLLA.md §3's G12 preflight —
+that preflight has exact identity/hash requirements and is not optional. Verify every artifact
+type actually parses such that embeddings can happen; a silent parse gap invalidates the whole
+run. The e2e must be designed to genuinely PROVE OR DISPROVE what has been built — findings that
+could not come out negative are not findings.
+
+### Standing constraints
+
+- **Every governance/doc edit gets a Sol falsification pass before it is treated as done**
+  (DL-140, HYLLA.md §5). Orchestrator doc output is NOT self-certifying; this session's
+  orchestrator contradicted a correct handoff claim on a compile-only signal.
+- Line numbers from ANY source — graph, handoff, dispatch brief — are hints to RE-DERIVE. Two
+  dispatches on 2026-08-04 found real drift in otherwise-accurate briefings.
+- Never push without explicit consent. Hosted CI has not run on the current commits.
 
 **HISTORICAL — PARENT PRODUCT CHECKPOINT EVIDENCE (2026-07-27, superseded)**: full SHA
 `940636236da5d3672bdc1f4a1736b12f91ffeedd` is pushed to `origin/main`; exact GitHub

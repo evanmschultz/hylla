@@ -1212,6 +1212,88 @@ When any node has `enrichment_review_due=true` and the spawn's cadence is `disab
 
 `algo_scope` entry format defers to the algorithm registry definition at §4.3.
 
+### 4.20 Topological community detection — MVP FEATURE, research + planning REQUIRED (dev-ruled 2026-08-05)
+
+**Status: RECOMMENDED FOR MVP. NOT designed, NOT scheduled, NOT implemented.** This subsection
+records the ruling and the terminology correction. It is NOT a design. **No implementation may
+begin before the research and planning named below are complete.**
+
+#### 4.20.1 The terminology defect being corrected
+
+`crates/hylla-search/src/analytics/community.rs:7` states verbatim: *"A community IS a
+`concept.Concept` node ... plus every node with an `expresses` edge pointing at it."* That type is
+a concept plus its members. **It is not a community**, and the workspace contains no Louvain,
+Leiden, modularity, Infomap, or stochastic-block-model code of any kind.
+
+In network science a **community** is a vertex subset more densely connected internally than
+externally, and detection is **topology-only** — computable from the adjacency structure alone,
+with no semantics. Hylla's concept groups are the opposite: membership is decided by embeddings
+prefilter + LLM pairwise verdict over grounded summaries, and members may share no edges at all.
+Two different objects wearing one name.
+
+**Rulings:**
+- `Community` / `get_community` / MCP `hylla_community` are RENAMED (`ConceptGroup` proposed;
+  final name pending the §4.20.3 research). Clean break, no aliases, per DL-45 precedent.
+- The name `community` is RESERVED for genuine topological detection per this subsection.
+- `concept` is KEPT — see §4.20.2.
+
+#### 4.20.2 Why `concept` is kept — and what must still be verified
+
+`concept` appears to be the correct established term rather than a coinage, and Hylla's
+one-concept-many-expressions shape appears to match standard models. **Every claim in this
+paragraph originates from an LLM's training data and NONE of it has been verified against a
+primary source.** It is recorded as a RESEARCH LEAD, not as fact:
+
+- ISO 1087 / ISO 704 terminology science — *concept* as a unit of knowledge, *designations*
+  denoting it. Claimed to match `expresses`.
+- W3C SKOS — `skos:Concept`, `skos:prefLabel` / `skos:altLabel`. Claimed to match the immutable
+  slug + alias model.
+- Lexical semantics — *sense* / *synset*; Hylla's existing `sense_id` claimed to be correct usage.
+- The cross-artifact grouping OPERATION claimed to be entity resolution / cross-document
+  coreference resolution / cross-document sense alignment.
+- **Formal Concept Analysis (Ganter & Wille) explicitly does NOT apply.** FCA concepts are
+  (extent, intent) pairs derived by a Galois connection — deterministic and lattice-derived.
+  Hylla's are LLM-adjudicated. Citing FCA would overclaim a formal guarantee Hylla lacks. This
+  exclusion also requires verification.
+
+**Mandatory before any of the above is repeated in code comments, docs, or any published
+article:** verify each against the PRIMARY source (exact ISO clause numbers, the W3C SKOS
+recommendation itself, WordNet's own documentation), quote the actual text, and record the URL and
+access date. A wrong clause number in a paper is a citation error the project's comms posture
+(§1 paper-posture) does not tolerate.
+
+#### 4.20.3 Research + planning required BEFORE design
+
+1. **Objective choice.** Modularity (Newman–Girvan, optimized by Louvain/Leiden), description
+   length (Infomap map equation), or Bayesian SBM (Karrer–Newman, Peixoto). Each has different
+   failure modes; modularity's resolution limit (Fortunato–Barthélemy) is a known and contested
+   weakness. **Verify all of these against primary literature — they are unverified training
+   recall.** Choose with stated reasoning, not by popularity.
+2. **Which graph.** Communities over WHICH edge set — containment, imports, both, weighted?
+   Different edge sets yield different partitions and the choice is a semantic commitment.
+3. **Versioning interaction.** Communities are computed over a graph that time-travels. Are they
+   recomputed per snapshot, cached, or versioned as first-class nodes? Interacts with §3.1's
+   three-tier temporal model and the atomic `apply()` window-closing contract.
+4. **Relationship to concept groups.** Do topological communities and semantic concept groups
+   cross-validate each other? A concept whose members also form a community is differently
+   evidenced than one whose members are topologically scattered. **This is potentially the most
+   interesting finding in the whole system and must not be designed away by accident.**
+5. **Cost + scale.** Leiden on 15k–100k+ nodes, and whether it runs at ingest, on demand, or
+   background. NO SILENT CAPS (§1.1.22) applies.
+6. **Dependency policy.** Any graph-clustering crate follows §2's verification rules — concrete
+   version, release date, yank/advisory status, recorded in `docs/DEPENDENCIES.md`.
+
+#### 4.20.4 Downstream consequences
+
+- `docs/ARTICLES.md` **D2** is blocked on the terminology ruling.
+- `docs/ARTICLES.md` **D4** (graphify-vs-Hylla parity) is currently INVALID as framed: both tools
+  expose `get_community` while computing different objects. That is a name collision, not parity.
+  After the rename, D4 must compare Hylla concept groups against graphify's SEMANTIC output, and —
+  once §4.20 ships — Hylla communities against graphify's STRUCTURAL communities, as two separate
+  comparisons.
+- `HYLLA.md` §10's `hylla-search` row reads "FTS/vector/community projections", which is
+  misleading under this ruling and must be corrected in the next HYLLA.md pass.
+
 ---
 
 ## 5. Capability axes + dynamic stdio MCP

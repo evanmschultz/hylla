@@ -245,10 +245,25 @@ orchestrator bloat.
 
 ## Open questions blocking specific articles
 
-- **Concept vs community terminology.** If Hylla's "concept nodes" are the same construct as
-  community detection in network science, established terminology should win and we rename in
-  code AND docs. If they differ (concepts appear to be LLM-adjudicated cross-artifact sense
-  groups, whereas communities are structural graph partitions), we keep "concept" and state
-  the distinction explicitly. **Blocks D2. Must be resolved before any concept article.**
+- **⚠️ EVERY academic citation in this file and in SPEC §4.20 is UNVERIFIED TRAINING RECALL.**
+  ISO 1087/704, W3C SKOS, WordNet, Formal Concept Analysis, Newman–Girvan, Louvain, Leiden,
+  Infomap, Karrer–Newman, Peixoto, Fortunato–Barthélemy — none were looked up, none have a
+  verified clause number, URL, or access date. They are research LEADS. **Verify every one
+  against its primary source before publication.** A wrong ISO clause number is exactly the
+  citation error §0's posture forbids.
+- **Concept vs community — RESOLVED 2026-08-05, see SPEC §4.20.** They are different objects:
+  communities are topology-only (computable from the adjacency matrix alone); Hylla's concept
+  groups are semantically adjudicated and their members may share no edges. `concept` is KEPT;
+  Hylla's misnamed `Community` type is RENAMED; the name `community` is RESERVED for genuine
+  topological detection, which is now an MVP feature pending research (SPEC §4.20.3).
+  **D2 unblocked once the rename lands.**
+- **D4 is INVALID as currently framed.** Both Hylla and graphify expose `get_community` while
+  computing different objects — that is a name collision, not parity. After the rename D4 must
+  become TWO comparisons: Hylla concept groups vs graphify's semantic output, and (once §4.20
+  ships) Hylla communities vs graphify's structural communities.
+- **A new article is now possible: do topological communities and semantic concept groups
+  cross-validate each other?** A concept whose members also form a community is differently
+  evidenced than one whose members are topologically scattered. Potentially the most interesting
+  result in the system. Blocked on §4.20 shipping. Needs a pre-registered agreement metric.
 - **"Novel" must be operationalized before E2 runs.** No definition, no run.
 - **B3 needs a real control arm.** One incident is not a finding.
