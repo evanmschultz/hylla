@@ -1,7 +1,7 @@
 # Remediation + Enrichment Implementation Plan (2026-07-12)
 
 > Historical unit-spec source, partially landed. Built from the Go-era-carryover audit +
-> enrichment-parallelism gap analysis. `docs/HANDOFF_NEXT_SESSION.md` §0-NOW and
+> enrichment-parallelism gap analysis. `docs/HANDOFF.md` §0-NOW and
 > `docs/MVP_EXECUTION_PLAN.md` §0-A supersede every completion, sequencing, wave, and model-tier
 > statement below. Tier columns record the 2026-07-12 process and are not executable runtime
 > policy; use `AGENTS.md` for Codex or `CLAUDE.md` for Claude Code.

@@ -1,7 +1,7 @@
 # MVP EXECUTION PLAN — unit specs + tracks
 
 > Drafted 2026-07-12. Historical wave framing is SUPERSEDED by
-> `docs/HANDOFF_NEXT_SESSION.md` §0-NOW; this document remains authoritative for unit
+> `docs/HANDOFF.md` §0-NOW; this document remains authoritative for unit
 > specifications/tracks S/Sk/Em/Hs/V/Q/G.
 
 > Integrates `docs/PLATFORM_VISION.md` (items 1–8 = MVP scope; 9–13 roadmap-excluded) with

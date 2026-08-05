@@ -15,7 +15,7 @@
 > `docs/research/PAPER_PARSING_RESEARCH.md` (open questions tracked there).
 
 > **Active implementation checkpoint (2026-07-26; non-product execution overlay):**
-> `docs/HANDOFF_NEXT_SESSION.md` §0-NOW and `docs/MVP_EXECUTION_PLAN.md` §0-A are the
+> `docs/HANDOFF.md` §0-NOW and `docs/MVP_EXECUTION_PLAN.md` §0-A are the
 > completion/sequencing authorities. AF32 and QJS1 are pushed/CI-green under DL-115 at
 > checkpoint `0c25dc1`, exact run 30148178750. CS1 A-E2 is locally committed through
 > `e848422` under DL-116/DL-117 and its quiet gate is green at 2,349 tests, 94.81% line
@@ -1212,9 +1212,11 @@ When any node has `enrichment_review_due=true` and the spawn's cadence is `disab
 
 `algo_scope` entry format defers to the algorithm registry definition at §4.3.
 
-### 4.20 Topological community detection — MVP FEATURE, research + planning REQUIRED (dev-ruled 2026-08-05)
+### 4.20 Topological community detection — MVP FEATURE; literature research DONE, rulings R1–R4 OPEN (dev-ruled 2026-08-05)
 
-**Status: RECOMMENDED FOR MVP. NOT designed, NOT scheduled, NOT implemented.** This subsection
+**Status: RULED INTO MVP (dev, 2026-08-05). NOT designed, NOT scheduled, NOT implemented.** The
+heading's "dev-ruled" and this line agree: inclusion is decided; everything below the ruling —
+objective, edge set, versioning, dependency — is open. This subsection
 records the ruling and the terminology correction. It is NOT a design. **No implementation may
 begin before the research and planning named below are complete.**
 
@@ -1233,44 +1235,181 @@ Two different objects wearing one name.
 
 **Rulings:**
 - `Community` / `get_community` / MCP `hylla_community` are RENAMED (`ConceptGroup` proposed;
-  final name pending the §4.20.3 research). Clean break, no aliases, per DL-45 precedent.
+  final name still pending — the §4.20.3 research is COMPLETE as of 2026-08-05 and did not
+  displace `ConceptGroup`, so what remains is a developer ratification, not more research).
+  Clean break, no aliases, per DL-45 precedent.
 - The name `community` is RESERVED for genuine topological detection per this subsection.
 - `concept` is KEPT — see §4.20.2.
 
-#### 4.20.2 Why `concept` is kept — and what must still be verified
+#### 4.20.2 Why `concept` is kept — sources RETRIEVED 2026-08-05 (mixed PRIMARY/SECONDARY)
 
-`concept` appears to be the correct established term rather than a coinage, and Hylla's
-one-concept-many-expressions shape appears to match standard models. **Every claim in this
-paragraph originates from an LLM's training data and NONE of it has been verified against a
-primary source.** It is recorded as a RESEARCH LEAD, not as fact:
+`concept` is the correct established term, not a coinage. Every quote below was **retrieved in
+this session on 2026-08-05** and is verbatim. The prior version was unverified training recall and
+**three of its claims were wrong** — see the naming bullet.
 
-- ISO 1087 / ISO 704 terminology science — *concept* as a unit of knowledge, *designations*
-  denoting it. Claimed to match `expresses`.
-- W3C SKOS — `skos:Concept`, `skos:prefLabel` / `skos:altLabel`. Claimed to match the immutable
-  slug + alias model.
-- Lexical semantics — *sense* / *synset*; Hylla's existing `sense_id` claimed to be correct usage.
-- The cross-artifact grouping OPERATION claimed to be entity resolution / cross-document
-  coreference resolution / cross-document sense alignment.
-- **Formal Concept Analysis (Ganter & Wille) explicitly does NOT apply.** FCA concepts are
-  (extent, intent) pairs derived by a Galois connection — deterministic and lattice-derived.
-  Hylla's are LLM-adjudicated. Citing FCA would overclaim a formal guarantee Hylla lacks. This
-  exclusion also requires verification.
+**RETRIEVAL PROVENANCE — read before citing any of this externally.** Not every source below is
+PRIMARY, and the difference is load-bearing under §1 paper-posture:
+- **PRIMARY, retrieved:** W3C SKOS Reference (w3.org). ISO 1087:2019 and ISO 704:2022 — ISO-authored
+  text carrying the © ISO notice, but obtained from ISO's official preview samples via a
+  standards-reseller CDN because `iso.org/obp` returned HTTP 403. For publication, cite a licensed
+  copy by page.
+- **SECONDARY, stands in for a primary that could NOT be retrieved:** WordNet (Princeton's own
+  `wngloss(7WN)` text, via the Ubuntu redistribution; wordnet.princeton.edu is behind a Cloudflare
+  challenge). Formal Concept Analysis (Galasso, arXiv:2508.06668, restating and citing Ganter &
+  Wille — **the book's own text was NOT retrieved**).
+- **NOT independently labelled below, and must be before external use:** the CDCR, Euzenat &
+  Shvaiko, and word-sense-induction entries in the naming bullet carry URLs but no PRIMARY/SECONDARY
+  label or access-date field. Treat them as retrieved-but-unclassified until someone does that pass.
 
-**Mandatory before any of the above is repeated in code comments, docs, or any published
-article:** verify each against the PRIMARY source (exact ISO clause numbers, the W3C SKOS
-recommendation itself, WordNet's own documentation), quote the actual text, and record the URL and
-access date. A wrong clause number in a paper is a citation error the project's comms posture
-(§1 paper-posture) does not tolerate.
+Nothing here may be described as "primary-source verified" wholesale. That phrasing was used in an
+earlier draft of this subsection and was itself the exact self-certification error the policy at
+the end of this subsection prohibits.
+
+- **ISO 1087:2019** (*Terminology work and terminology science — Vocabulary*, 2nd ed., 2019-09),
+  entry **3.2.7**: "concept — unit of knowledge created by a unique combination of characteristics
+  (3.2.1)". Entry **3.4.1**: "designation / designator — representation of a concept (3.2.7) by a
+  sign which denotes it in a domain (3.1.4) or subject (3.1.5)".
+  **CITATION ROUTING CORRECTED:** ISO 704:2022 Clause 3 states "the terms and definitions given in
+  ISO 1087 and the following apply" — **ISO 704 does NOT define `concept` or `designation`.** Cite
+  ISO 1087:2019 3.2.7/3.4.1 for the definitions; cite ISO 704:2022's Introduction only for the
+  model ("Objects are perceived or conceived and abstracted into concepts. Concepts are
+  represented by designations and/or definitions.").
+  **SCOPE LIMIT on the `expresses` analogy:** an ISO designation is a *sign/term*. Hylla's
+  `expresses` sources are code and document nodes, not terms (`handlers/submit.rs` accepts any
+  live artifact node kind). `expresses` is closer to instantiation/exemplification than to
+  designation. State it as an analogy; do NOT claim Hylla's members *are* designations.
+  Sources (official ISO preview samples; `iso.org/obp` returned HTTP 403):
+  `https://cdn.standards.iteh.ai/samples/62330/f8493dfbf02f4f23b9d9524832aa0b9b/ISO-1087-2019.pdf`,
+  `https://cdn.standards.iteh.ai/samples/79077/2dd50250582e4a9fa3420af5da705572/ISO-704-2022.pdf`.
+  Accessed 2026-08-05.
+
+- **W3C SKOS Reference**, W3C Recommendation **18 August 2009**. §3: "The class `skos:Concept` is
+  the class of SKOS concepts. A SKOS concept can be viewed as an idea or notion; a unit of
+  thought." §5.4 statement **S14**: "A resource has no more than one value of skos:prefLabel per
+  language tag." §5.3 **S13**: "skos:prefLabel, skos:altLabel and skos:hiddenLabel are pairwise
+  disjoint properties." Cite **§3.3 S1, §5.3 S10/S13, §5.4 S14** — never bare "SKOS".
+  `https://www.w3.org/TR/2009/REC-skos-reference-20090818/` — accessed 2026-08-05.
+  **Known divergences to settle before claiming a SKOS match** (raised by the 2026-08-05 concept
+  grill): Hylla has exactly one label per sense and no `prefLabel`/`altLabel` distinction on the
+  concept row; no language tags anywhere in `NodeCore`; no `skos:broader`/`narrower`/`related`;
+  no `skos:ConceptScheme`/`Collection` container. Hylla's "alias" is a node + redirect edge, not
+  an RDF literal — functionally a merge tombstone, so the word `alias` may itself be misapplied.
+
+- **WordNet** (Princeton), `wngloss(7WN)`: "synset — A synonym set; a set of words that are
+  interchangeable in some context without changing the truth value of the preposition in which
+  they are embedded." "sense — A meaning of a word in WordNet. Each sense of a word is in a
+  different synset." Retrieved from the Ubuntu redistribution of Princeton's man page
+  (`https://manpages.ubuntu.com/manpages/jammy/man7/wngloss.7WN.html`) because
+  wordnet.princeton.edu sits behind a Cloudflare challenge. Accessed 2026-08-05.
+  **OPEN — possible inversion:** if WordNet *sense* = a (word, synset) pairing and *synset* = the
+  meaning, then Hylla's `ConceptSenseId` names the **synset** (the meaning node), not the sense.
+  Resolve before `sense_id` appears in any published article.
+
+- **Formal Concept Analysis (Ganter & Wille) does NOT apply — CONFIRMED, and the reason is
+  sharper than previously stated.** An FCA formal concept is "a pair C = (E, I), with E ⊆ O and
+  I ⊆ A, verifying α(E) = I and β(I) = E", over sets sharing a Galois connection. The decisive
+  property is **canonicity**: "The concept lattice is a canonical structure, i.e., only one
+  concept lattice is associated with a given formal context", together with "All extracted
+  clusters are maximal, and all maximal clusters are extracted." Hylla's groups are
+  LLM-adjudicated: non-canonical, not maximality-guaranteed, not reproducible across models or
+  thresholds. Citing FCA would claim exactly the determinism those properties assert and Hylla
+  lacks. Verified via Galasso, arXiv:2508.06668 §2.3, which restates and cites Ganter & Wille,
+  *Formal Concept Analysis: Mathematical Foundations* (Springer, 1999); the book's own text was
+  NOT retrieved — cite both. `https://arxiv.org/pdf/2508.06668` — accessed 2026-08-05.
+
+- **Naming the cross-artifact grouping OPERATION — all three previous candidates were WRONG.**
+  - *entity resolution* — **REJECTED.** Getoor & Machanavajjhala, PVLDB 5(12):2018–2019 (2012):
+    "Entity resolution (ER), the problem of extracting, matching and resolving **entity mentions**
+    in structured and unstructured data". ER targets instance-level mentions; Hylla groups
+    types/senses. `http://vldb.org/pvldb/vol5/p2018_lisegetoor_vldb2012.pdf`
+  - *cross-document coreference resolution* — **REJECTED.** CDCR is "the task of identifying and
+    linking expressions that refer to the same entities or events across multiple documents"
+    (arXiv:2603.00621v2). Reference identity of mentions, not concept identity of summaries.
+  - *cross-document sense alignment* — **UNVERIFIED**; no authoritative definition found. Treat as
+    a non-established phrase; do not cite it.
+  - **Closest established analogue: ontology matching / alignment.** Euzenat & Shvaiko, *Ontology
+    Matching*, 2nd ed. (Springer): "Ontology matching aims at finding correspondences between
+    semantically related entities of different ontologies. These correspondences may stand for
+    equivalence as well as other relations…"; results are "called alignments". Concept-level and
+    cross-source — the right shape — but Hylla's inputs are corpus summaries, not two formal
+    ontologies. **Analogy only.**
+  - Secondary analogue: **word sense induction** — "the task of automatically identifying the
+    senses of words in texts, without the need of handcrafted resources or manually annotated
+    data" (arXiv:1310.1425). Matches the no-fixed-inventory posture; differs in operating on
+    words rather than declarations.
+  - **RECOMMENDED TERM, pending developer ratification** (naming is dev-ruled per §4.20.1):
+    *cross-artifact **concept alignment*** — LLM-adjudicated grouping of grounded summaries by
+    shared concept — presented as analogous in aim to ontology matching and word sense induction,
+    and explicitly distinguished from entity resolution and cross-document coreference resolution,
+    which both target instance-level mention identity. **Never write "entity resolution" or
+    "cross-document coreference resolution" for this operation** — both are byte-verified wrong.
+
+**Standing rule:** any citation added here later follows the same bar — primary source, verbatim
+quote, exact clause/section, URL, access date, and a PRIMARY/SECONDARY label. A confident-sounding
+citation from a model is a hypothesis, not a fact. A wrong clause number in a paper is a citation
+error the project's comms posture (§1 paper-posture) does not tolerate.
 
 #### 4.20.3 Research + planning required BEFORE design
 
-1. **Objective choice.** Modularity (Newman–Girvan, optimized by Louvain/Leiden), description
-   length (Infomap map equation), or Bayesian SBM (Karrer–Newman, Peixoto). Each has different
-   failure modes; modularity's resolution limit (Fortunato–Barthélemy) is a known and contested
-   weakness. **Verify all of these against primary literature — they are unverified training
-   recall.** Choose with stated reasoning, not by popularity.
-2. **Which graph.** Communities over WHICH edge set — containment, imports, both, weighted?
-   Different edge sets yield different partitions and the choice is a semantic commitment.
+**STATUS 2026-08-05: the LITERATURE research (items 1, 5, 6) is COMPLETE — see §4.20.3a. What
+remains is not research but four DEVELOPER RULINGS, R1–R4, and R1 gates the rest.** Items 2, 3, and
+4 are design decisions, not lookups.
+
+1. **Objective choice — literature retrieved and quoted 2026-08-05.** Three families:
+   - **Modularity Q** — Newman & Girvan, "Finding and evaluating community structure in
+     networks", *Phys. Rev. E* **69**, 026113 (2004), DOI `10.1103/PhysRevE.69.026113`,
+     arXiv:cond-mat/0308217. `Q = Σi(eii − ai²) = Tr e − ‖e²‖`. **Do NOT cite Girvan & Newman,
+     PNAS 99, 7821 (2002) for modularity** — that paper introduced betweenness-based DETECTION
+     and does not contain the word "modularity" (verified: zero occurrences in the arXiv full
+     text). The two are routinely conflated; we will not. Optimized by Louvain (Blondel et al.,
+     *J. Stat. Mech.* (2008) P10008, DOI `10.1088/1742-5468/2008/10/P10008`, arXiv:0803.0476) and
+     Leiden (Traag, Waltman & van Eck, *Sci. Rep.* **9**:5233 (2019),
+     DOI `10.1038/s41598-019-41695-z`, arXiv:1810.08473). Leiden fixes a Louvain defect its
+     authors state as: "the Louvain algorithm may yield arbitrarily badly connected communities …
+     up to 25% of the communities are badly connected and up to 16% are disconnected", and which
+     is "independent from the issue of the resolution limit". Leiden also supports CPM, which IS
+     provably resolution-limit-free (Traag, Van Dooren & Nesterov, *Phys. Rev. E* **84**, 016114
+     (2011), DOI `10.1103/PhysRevE.84.016114`, arXiv:1104.3083).
+   - **Description length / map equation** — Rosvall & Bergstrom, *PNAS* **105**, 1118–1123
+     (2008), DOI `10.1073/pnas.0706851105`, arXiv:0707.0609. Minimizes
+     `L(M) = q↷H(Q) + Σi pi H(Pi)`, the expected per-step description length of a random walk.
+     **This is a FLOW objective, not a density objective** — load-bearing for item 2.
+   - **Bayesian SBM** — degree-corrected: Karrer & Newman, *Phys. Rev. E* **83**, 016107 (2011),
+     DOI `10.1103/PhysRevE.83.016107`, arXiv:1008.3926. Nested/hierarchical: Peixoto,
+     "Hierarchical block structures and high-resolution model selection in large networks",
+     *Phys. Rev. X* **4**, 011047 (2014), DOI `10.1103/PhysRevX.4.011047`, arXiv:1310.4377.
+     Microcanonical nonparametric: Peixoto, *Phys. Rev. E* **95**, 012317 (2017),
+     DOI `10.1103/PhysRevE.95.012317`, arXiv:1610.02703. **"Peixoto" alone is NOT a citation** —
+     it names three distinct contributions.
+
+   **Resolution limit — THE PRIOR WORDING WAS WRONG.** Fortunato & Barthélemy, *PNAS* **104**(1)
+   36–41 (2007), DOI `10.1073/pnas.0605965104`, arXiv:physics/0607100: "modularity optimization
+   may fail to identify modules smaller than a scale which depends on the total number L of links
+   … The probability that a module conceals well-defined substructures is the highest if the
+   number of links internal to the module is of the order of √(2L) or smaller." The limit itself
+   is **established and NOT contested** — this subsection previously called it "known and
+   contested", which is false. What is contested is the REMEDY: multiresolution modularity was
+   proposed (Arenas, Fernández & Gómez, *New J. Phys.* **10**, 053039 (2008),
+   DOI `10.1088/1367-2630/10/5/053039`) and then refuted (Lancichinetti & Fortunato,
+   *Phys. Rev. E* **84**, 066122 (2011), DOI `10.1103/PhysRevE.84.066122` — "the simultaneous
+   elimination of both biases is not possible … likely to be a general problem of methods based
+   on global optimization"). MDL/Bayesian inference is NOT exempt: Peixoto 2014 shows the
+   non-hierarchical SBM merges blocks once `B > B* ≃ µ(⟨k⟩)√N`; the NESTED model is what
+   overcomes it. Choose with stated reasoning, not by popularity.
+2. **Which graph. THIS OUTRANKS ITEM 1 AND MUST BE DECIDED FIRST (ruling R1 below).**
+   Communities over WHICH edge set — containment, imports, both, weighted? Different edge sets
+   yield different partitions and the choice is a semantic commitment.
+   **The objective choice is not well-posed until this is fixed.** State the reason precisely,
+   because a stronger version of this claim was asserted here on 2026-08-05 and REFUTED the same
+   day: it is FALSE that a tree "has no density contrast" or "induces no flow." Counterexample —
+   the 4-node path `0-1-2-3` is a tree, and the partition `{0,1}|{2,3}` scores `Q = 0.1667 > 0`;
+   an undirected random walk on it has a well-defined stationary arc flow of `1/(2m)`. Both
+   objectives are perfectly well-DEFINED on a tree.
+   The real objection is INFORMATIONAL, not mathematical: over `contains` alone, the maximizing
+   partition largely re-derives the directory/containment hierarchy that Hylla already stores
+   explicitly, so the result is near-tautological rather than degenerate — it tells the consumer
+   something they could read off the graph for free. Whether containment should be directed,
+   symmetrized, weighted, or excluded entirely is exactly what R1 must settle.
 3. **Versioning interaction.** Communities are computed over a graph that time-travels. Are they
    recomputed per snapshot, cached, or versioned as first-class nodes? Interacts with §3.1's
    three-tier temporal model and the atomic `apply()` window-closing contract.
@@ -1278,10 +1417,89 @@ access date. A wrong clause number in a paper is a citation error the project's 
    cross-validate each other? A concept whose members also form a community is differently
    evidenced than one whose members are topologically scattered. **This is potentially the most
    interesting finding in the whole system and must not be designed away by accident.**
-5. **Cost + scale.** Leiden on 15k–100k+ nodes, and whether it runs at ingest, on demand, or
-   background. NO SILENT CAPS (§1.1.22) applies.
-6. **Dependency policy.** Any graph-clustering crate follows §2's verification rules — concrete
-   version, release date, yank/advisory status, recorded in `docs/DEPENDENCIES.md`.
+5. **Cost + scale — RESOLVED AS A NON-CONSTRAINT at MVP scale, pending a local probe.** Louvain
+   is "linear on typical and sparse data" (Blondel 2008); Infomap and Louvain are "essentially
+   linear in the network size" (Lancichinetti & Fortunato, *Phys. Rev. E* **80**, 056117 (2009),
+   arXiv:0908.1062). Measured anchor: Leiden averaged **22.52 s** on a **3,222,623-node /
+   27,352,653-edge** graph (Sliwa, Kušen & Strembeck, TempWeb'24). Hylla's graph is ~204× smaller
+   in nodes and ~623× smaller in edges, so a single Leiden run is expected in the low tens of
+   milliseconds. **Consequence: "at ingest vs on demand vs background" stops being a performance
+   question and becomes purely a versioning/caching-semantics question (item 3).** NO SILENT CAPS
+   (§1.1.22) is satisfiable with no cap at all. **This is an extrapolation from larger-scale
+   published measurements, NOT a measurement at Hylla's scale** — a real probe on the actual graph
+   is required before any number appears in a doc or an article.
+   Also relevant to item 1: at 50k–100k nodes Infomap's accuracy is "stable and does not seem to
+   be affected" while Louvain's degrades (Lancichinetti & Fortunato 2009) — that is Hylla's
+   growth range.
+6. **Dependency policy — survey VERIFIED 2026-08-05** via crates.io API v1, GitHub REST API, and
+   OSV (`crates.io` ecosystem, positive-control passed). **docs.rs display dates are NOT
+   §2-acceptable** — they contradicted crates.io for both `petgraph` and `infomap-rs`; use
+   crates.io `created_at`.
+   - **No Rust crate implements stochastic block model inference.** crates.io returns zero
+     graph-inference results. Choosing Bayesian SBM means writing it from scratch or shelling out
+     to Python `graph-tool` — the latter breaks the local-first single-binary posture. **This is a
+     hard input to the item-1 objective choice, not a footnote.**
+   - `petgraph` **0.8.3**, released 2025-09-30, not yanked, MIT OR Apache-2.0, 0 OSV advisories,
+     1,454 reverse deps, repo pushed 2026-04-04. Ships **NO** community detection (full `algo`
+     inventory verified). Recommended graph substrate.
+   - `graphrs` 0.11.16, released 2025-12-05, not yanked, MIT, 0 advisories. Has
+     `algorithms::community::{leiden, louvain}`. Best third-party provenance; no Infomap, no SBM.
+   - `leiden-rs` 0.8.1, released 2026-05-15, not yanked, MIT OR Apache-2.0, 0 advisories, supports
+     Modularity + CPM + RBConfiguration + RBER and an optional `petgraph ^0.8` adapter.
+     **BLOCKER:** repo is on gitcode.com, which exposes no commit API — **last-commit date
+     UNVERIFIED** — and the crate is ~4 months old with 5 versions in 33 days. Source audit
+     required before adoption.
+   - **REJECTED:** `infomap-rs` 0.1.1 — declared repo returns HTTP 404 · `rust-igraph` 0.7.0 —
+     GPL-2.0-or-later, incompatible with Hylla's Apache-2.0 · `graphina` 0.4.0-alpha.5 — no stable
+     release has ever existed (`max_stable_version` null), though it is the best-looking Rust
+     Infomap source · `single-clustering` 0.7.0 — released 2026-08-04, violates §2's >72h rule
+     outright · `scirs2-graph` — SciPy-clone umbrella, hostile to the §3 size posture ·
+     `rune-leiden` 0.1.0 — 0 stars, 32 downloads.
+   - Whatever is chosen — **including "implement Leiden+CPM directly on `petgraph`"** — is recorded
+     in `docs/DEPENDENCIES.md` with the exact pin, release date, yank/advisory status, and a dated
+     re-evaluation trigger, per §2.
+
+#### 4.20.3a Recommendation and OPEN DEVELOPER RULINGS (research complete 2026-08-05)
+
+**This recommendation is CONDITIONAL ON R1 and is not a decision.** R1 (which edge set) must be
+settled first; the objective choice is only well-posed afterwards. What follows is what the cited
+literature supports IF the edge set includes a non-tree relation such as `imports`.
+
+**Conditional default: Leiden with CPM, implemented directly against `petgraph` 0.8.3.** Reasoning
+from cited failure modes, not popularity: Louvain's badly-connected-community defect is proven and
+unfixable within Louvain, so use Leiden, which *proves* connectivity; plain modularity Q has an
+established resolution limit whose multiresolution "fix" is refuted, so do not use Q; CPM is in the
+provably resolution-limit-free class. Direct implementation beats adopting a crate here because
+Traag et al. 2019 Appendix A supplies both the pseudocode AND the exact invariants (γ-separation,
+γ-connectivity, subset optimality) that §3's invariant-locking-test bar wants — the correctness
+evidence is *better* than an unaudited dependency, with zero new supply-chain surface.
+Strongest challenger: **Infomap**, because the map equation is the semantically right objective for
+`imports` (a flow), and it holds accuracy at 50k–100k where Louvain degrades. Its Rust availability
+is bad (404 repo / alpha-only), so it likely means FFI or from-scratch.
+
+**These four need a developer ruling. Do NOT let an implementer settle them by default:**
+
+- **R1 — RULED 2026-08-05 (dev): IMPORTS-WEIGHTED.** Communities are computed over the `imports`
+  edge set, weighted; containment carries **low or zero weight**. Rationale: containment is already
+  stored explicitly, so spending the algorithm on re-deriving it buys nothing — the signal worth
+  detecting is where imports cut ACROSS the containment hierarchy. Recorded as DL-149.
+  *(Superseded framing, kept for provenance: modularity/CPM on containment alone is
+  near-tautological, and the map equation over a pure containment tree yields flow reflecting only
+  that hierarchy. Neither is mathematically ill-defined — see item 2's counterexample.)*
+  **Item 1 is now unblocked and may be finalized.** Note the ruled edge set is a genuine flow graph,
+  which strengthens the Infomap/map-equation case relative to the earlier CPM-leaning
+  recommendation in §4.20.3a — **re-weigh R2 against this ruling rather than inheriting it.**
+- **R2.** Density objective (CPM) vs flow objective (map equation) is a genuine semantic
+  commitment about what "a community of code" MEANS — dense mutual reference vs shared information
+  flow. The literature does not settle it; it depends on what communities should mean to the agent
+  consuming them.
+- **R3.** Does item 4's cross-validation goal require statistical significance? Modularity/CPM
+  partitions **cannot** answer "is this structure real or noise?" — Newman & Girvan 2004 itself
+  warns partitions appear even in random networks with no community structure. Only the SBM family
+  can. If item 4 is load-bearing, the objective decision changes and SBM belongs on the roadmap.
+- **R4.** CPM's γ resolution parameter must be a user/orch-visible setting per §1.1.22 and
+  per-model-thresholds discipline. There is no defensible universal constant, and
+  Lancichinetti & Fortunato 2011 proves no single γ recovers heterogeneous cluster sizes.
 
 #### 4.20.4 Downstream consequences
 
@@ -1291,8 +1509,10 @@ access date. A wrong clause number in a paper is a citation error the project's 
   After the rename, D4 must compare Hylla concept groups against graphify's SEMANTIC output, and —
   once §4.20 ships — Hylla communities against graphify's STRUCTURAL communities, as two separate
   comparisons.
-- `HYLLA.md` §10's `hylla-search` row reads "FTS/vector/community projections", which is
-  misleading under this ruling and must be corrected in the next HYLLA.md pass.
+- ~~`HYLLA.md` §10's `hylla-search` row reads "FTS/vector/community projections"~~ **DONE
+  2026-08-05** — that row now reads "FTS/vector/CONCEPT-GROUP projections". Original wording, which
+  was
+  misleading under this ruling. **CORRECTED 2026-08-05** — no further action.
 
 ---
 

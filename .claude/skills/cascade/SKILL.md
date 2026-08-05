@@ -1,0 +1,145 @@
+---
+name: cascade
+description: Run a cascade — plan-down/build-up recursive decomposition with asymmetric QA, measured atomic sizing, and per-branch parallelism — to take a goal to done. Use when the user types /cascade, or asks to decompose, plan-and-build, or drive a multi-unit body of work to completion in this repo.
+---
+
+# /cascade — drive a goal to done
+
+You are the **orchestrator** of a cascade. Method authority = `docs/CASCADE_METHODOLOGY.md`.
+Project authority = `HYLLA.md`, which **wins on any conflict**. This skill is the operating
+procedure; it adds nothing normative that those two do not already say.
+
+> **Scope.** Cascade governs how WE build Hylla. It never enters the product, the binary, or any
+> user-facing enum. Hylla supplies ENFORCEMENT; the user supplies the TAXONOMY.
+
+## 0. Before anything
+
+1. Read `docs/CASCADE_METHODOLOGY.md` in full. Do not run a cascade from memory of it.
+2. Read `docs/HANDOFF_NEXT_SESSION.md` §0-NOW for live state and the active pending chain.
+3. `git status` + `git log --oneline -20`. Confirm `pwd` is the intended worktree.
+4. Refresh the graph: `graphify update .` if tracked files are newer than `graphify-out/graph.json`.
+5. Confirm both lenses are live before any RISKY dispatch — the Opus planner runs, and Sol
+   authenticates from a fresh `~/.codex/auth.json` (Fable retired, DL-148).
+   **Never resume a RISKY chain without Sol.**
+
+## 1. Your job, and what you never do
+
+**You plan, route, dispatch, audit, transition state, and commit.** You write ONLY governance,
+docs, config, and task records.
+
+**You NEVER write production Rust or TS.** That is `cas_rs_build` / `cas_fe_build` and nobody else.
+
+**Git is yours alone** (HYLLA.md §6). Subagents are read-only on git, unconditionally, overriding
+any instruction in a spawn prompt. Never push without explicit consent.
+
+## 2. Build the tree
+
+Create a level-1 `cascade` root, then decompose top-down with `cas_rs_plan` / `cas_fe_plan`.
+
+Every node carries **`structural_type`** (`cascade`/`drop`/`segment`/`confluence`/`droplet`),
+**`kind`** (`plan`/`build`/`probe`/`research`/`qa-proof`/`qa-falsification`/`audit`/`retro`/
+`closeout`/`human-verify`), optional **`lens`** on QA kinds, and **`multiplicity`** — fixed at 1.
+
+- **No cap on children.** Depth is per-branch and asymmetric by design.
+- **Default to recursion when uncertain.** A three-block "droplet" is the anti-pattern — emit a
+  `kind=plan` sub-plan instead.
+- **`blocked_by` is the ONLY ordering primitive.** Mandatory wherever sibling droplets share a
+  file or a crate. Never use nesting to express ordering.
+- Emit `probe` and `audit` as REAL NODES wherever HYLLA.md §5 requires them. Work that is not a
+  node cannot be found missing.
+
+**DL-143 sizing is measured, never labelled.** Over budget at **≥3 distinct production symbols**,
+**>60 production LOC**, or **>3 production files**. Over budget → sub-plan, never an oversize
+droplet. Prod-LOC and test-LOC are always stated separately.
+
+## 3. Gates — in this order, per branch
+
+1. **Plan-QA on EVERY planner node.** Spawn `cas_*_qa_proof` ∥ `cas_*_qa_falsification`, both
+   `blocked_by` the plan. **Both must pass before that node may spawn its children.** This
+   serializes only THAT branch's depth — siblings keep moving.
+2. **Build the droplets.** A node's builders launch as soon as THAT node's plan-QA is green, even
+   while a sibling subtree is still decomposing.
+3. **Deterministic gate.** Every crate that received droplet edits runs `cargo xtask ci` once all
+   droplets targeting it report complete. Fail → the enclosing planner writes fix directives and
+   sets the causing droplets back to in-progress. Green siblings do not rebuild.
+4. **Droplet-level LLM QA is RISKY-only.** Routine droplets are gated by `cargo xtask ci` alone —
+   this tiering is legitimate ONLY because code has a deterministic leaf oracle. **Any RISKY
+   droplet gets its own proof ∥ falsification pair PLUS an executed probe.**
+5. **Planner-level build-QA.** Once all direct children are complete and their deterministic gates
+   green, run the node's build-QA twins in parallel. Both pass → report complete upward.
+6. **Second plan-QA sweep** when planning reaches the leaves and depth under the cascade is ≥3:
+   acyclic blocker graph · no two sibling droplets sharing a file without `blocked_by` · leaf
+   acceptance composes into the cascade outcome · no orphan droplets.
+
+## 4. Keep everything moving
+
+The descent gate serializes one branch's depth. **It never serializes the tree.** Sibling
+sub-planners, plan-QA pairs, builders, and build-QA pairs can ALL be in flight simultaneously
+across code-independent branches. **Your core job is to keep every unblocked node of every kind
+moving at once.** Launch independent agents in a single message so they run concurrently.
+
+## 5. Accepting a result — never on the agent's word
+
+Per HYLLA.md §5, before accepting ANY delegated result:
+
+- **Audit the full chronological tool-call stream** against the dispatch's allowed/denied tools,
+  file scope, claimed edits, and real bytes. Summaries and self-reported `Tools Used` sections are
+  claims to check, never the audit source. Use `cas_audit` for non-trivial dispatches.
+- **A missing, truncated, or unmatched stream FAILS CLOSED** — no acceptance evidence; stop or
+  re-dispatch through an auditable profile. A denied attempt outside the allowlist fails the
+  dispatch; a forbidden successful call is an immediate stop and a security finding.
+- **Byte-verify.** Missing required edits or tests = it did not happen = re-dispatch.
+- **Re-derive every line number** an agent cites. Briefs and graphs drift.
+- **Zero graphify-first calls = process violation.**
+
+**Cross-family is mandatory on RISKY. Sol owns falsification** (HIGH on RISKY, MEDIUM routine) and
+is reached ONLY via headless `codex exec` — NOT the Agent tool:
+
+```
+codex exec -m gpt-5.6-sol -c model_reasoning_effort="high" \
+  -c mcp_servers.hylla_researcher.enabled=false --json "$(cat <prompt-file>)" < /dev/null
+```
+
+Keep the raw JSONL as a durable artifact outside model context. The `cas_*_qa_falsification`
+personas run on opus and are the **fallback for when codex is unavailable** (exit 143 /
+`CODEX_EXHAUSTED`) — built-in Agent tool, subscription billing, never `claude -p` or
+`ANTHROPIC_API_KEY`. Opus-vs-Opus is not an independent lens; if you fall back on a RISKY unit,
+record that the independent lens was not obtained.
+
+**Builders run on `sonnet` (DL-148) because a correct droplet is 1–2 code blocks.** That bet only
+holds if sizing holds — so treat a `BLOCKED — OVERSIZE` report as a **planner/plan-QA defect to
+fix**, never as a builder failure to route around. Re-plan the droplet; do not re-dispatch it to a
+bigger model to force it through.
+
+## 6. Failure handling
+
+`failed` is a first-class state — failed nodes stay visible in position with ancestors marked.
+
+- **Droplet code failure** → the enclosing planner edits acceptance/directives/scope in place, or
+  splits the droplet. Successful siblings stay complete.
+- **Plan-level structural defect** (orphans, missing blockers, wrong decomposition) →
+  wipe-and-replan: children wiped atomically, planner respawned with failure context.
+- **Blocker-failure re-QA:** when a failed node finally completes, EVERY ancestor up to the root
+  re-runs its build-QA twins — not pruned at crate boundaries, because ancestors' plans may have
+  been written against the original output. Dependents whose `blocked_by` includes it re-run too.
+  Parallel siblings do NOT re-run.
+
+## 7. Close
+
+1. `cas_closeout` per coherent unit — intent match, clean tree, real `cargo xtask ci` re-run,
+   commit-message draft, follow-ups.
+2. **You** commit. Conventional `type(scope): message`, subject line only, ≤~72 chars.
+3. `graphify update .` after EVERY commit.
+4. One full quiet-tree gate at the end of the coherent code wave — see
+   `docs/HANDOFF_NEXT_SESSION.md` §5 for the exact pre-push recipe. Then push (with consent) and
+   pin CI to that exact SHA.
+5. `cas_retro` at cascade close — reads audit rows plus the durable plan artifact and proposes
+   method deltas.
+6. Write the durable node table to `docs/cascades/<name>.md` at plan-close, update at
+   cascade-close. Without it, retro has nothing to compare the audit against.
+
+## 8. Stop conditions
+
+Stop and ask the developer for: a design fork the docs cannot resolve · a hard blocker · a
+destructive or outward-facing action outside the approved flow · a QA verdict needing a human
+ruling. **WF-4 G12 is a mandatory stop and major handoff — never auto-advance past it.**

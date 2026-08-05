@@ -3925,3 +3925,67 @@ nothing over multiplicity". Recorded in `docs/ARTICLES.md` B4.
 
 Coherence note: HYLLA.md already blends a UCB exploration bonus into rerank — deliberately
 sampling the under-explored. A divergent agent is the same principle at the agent layer.
+
+## DL-148 · Model policy: fable retired, thinking-level over model-family, sonnet for true 1-2-block droplets (dev, 2026-08-05)
+
+Amends DL-140. **HYLLA.md §5 remains the ONLY model policy**; this entry records the reasoning.
+
+**Fable is retired.** Planning is no longer "fable AND sol HIGH" — it is **opus (high thinking) AND
+sol HIGH**, still BOTH, still two independent lenses on every plan before any builder is
+dispatched. The two-lens requirement is untouched; only the Anthropic-side family changed.
+
+**Vary THINKING LEVEL, not model family.** Opus is the floor for every role except the sonnet
+carve-out below. Match reasoning effort to task weight rather than reaching for a weaker model.
+
+**Sol keeps falsification, at MEDIUM routine / HIGH on RISKY**, reached via headless `codex exec`.
+Sol is NOT available through the Agent tool, so the `cas_*_qa_falsification` personas necessarily
+run on opus and are the **documented fallback for when codex is unavailable** (exit 143 /
+`CODEX_EXHAUSTED`). That fallback goes through the BUILT-IN Agent tool — subscription billing —
+and never `claude -p` or `ANTHROPIC_API_KEY`. Using opus as the PRIMARY falsification lens on a
+RISKY unit violates policy and must be declared in the verdict's first line, because opus-vs-opus
+is a measured blind spot (2026-08-04).
+
+**`sonnet` is authorized for cascade builders, conditionally.** A correct cascade droplet IS
+**1–2 code blocks, maximum** (DL-143: over budget at ≥3 production symbols, >60 production LOC, or
+>3 production files). At that size a small fast model is the right tool, and using opus for it is
+waste.
+
+**The condition is what makes this safe, and it is not optional.** The builder MUST stop and report
+**`BLOCKED — OVERSIZE`** — with measured symbol count, prod LOC, file count, and a recommended
+split — rather than build past the budget. **An oversize droplet reaching a builder is a PLANNER or
+plan-QA defect, and flagging it is the entire point.** A builder that quietly stretches to finish
+hides the exact failure DL-143's measured sizing exists to catch, and hands sonnet work it was not
+scoped for. Non-cascade or unsized work stays on opus.
+
+Haiku and luna remain banned outright.
+
+**Known gap, stated rather than implied:** Claude Code agent frontmatter exposes `model:` but no
+documented reasoning-effort field, so "high thinking" is currently expressed as policy prose in
+HYLLA.md §5 and in each persona body, NOT mechanically enforced per-agent. If a frontmatter field
+exists, wiring it is a follow-up unit.
+
+## DL-149 · R1 ruled: communities are computed IMPORTS-WEIGHTED (dev, 2026-08-05)
+
+Closes the blocking ruling recorded at SPEC §4.20.3a R1.
+
+**Ruling: compute communities over the `imports` edge set, weighted. Containment carries LOW OR
+ZERO weight.**
+
+**Why.** Containment is already stored explicitly and is directly readable from the graph. A
+partition that mostly re-derives it returns something the consumer could have had for free. The
+signal actually worth detecting is where `imports` edges cut ACROSS the containment hierarchy —
+modules that depend on each other despite living in different subtrees. That is information the
+stored structure does not carry.
+
+**What this unblocks and what it changes.** SPEC §4.20.3 item 1 (objective choice) was explicitly
+not well-posed until the edge set was fixed; it is now unblocked. **But the ruled edge set is a
+genuine FLOW graph**, and Rosvall & Bergstrom's map equation is the objective built for flow,
+whereas §4.20.3a's conditional recommendation (Leiden + CPM) reasoned from density. **R2 must be
+re-weighed against this ruling, not inherited from the pre-ruling draft.** Working against Infomap
+remains its poor Rust availability (`infomap-rs`'s declared repo 404s; `graphina` is alpha-only),
+so the practical choice may still land on Leiden+CPM over a weighted imports graph — but that must
+be argued, not assumed.
+
+Unchanged and still open: R2 (density vs flow objective), R3 (does concept/community
+cross-validation require statistical significance, which only the SBM family can provide), R4
+(γ resolution parameter must be a user/orch-visible setting per §1.1.22).

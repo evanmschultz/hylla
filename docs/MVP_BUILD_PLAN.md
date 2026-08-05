@@ -1,9 +1,17 @@
 # MVP BUILD PLAN — historical rewrite unit design
 
+> **SUPERSEDED 2026-08-05. RETAINED, NOT DELETED.** Active sequencing =
+> `docs/HANDOFF.md` §0-NOW; active unit specs = `docs/MVP_EXECUTION_PLAN.md`;
+> architecture/quality authority = `HYLLA.md`. Nothing here is current guidance.
+> **Do not delete this file:** 13 production source files (plus one test) cite it as spec provenance
+> (`rg -l MVP_BUILD_PLAN crates/ app/`), so removing it would orphan those citations.
+> Terminology inside is frozen at its writing date and may use retired names
+> (e.g. `as_of_version`, a `hylla-edit` crate that was never built).
+
 > **NON-EXECUTABLE STATUS/WAVE OVERLAY (2026-07-23):** this file preserves original rewrite
 > rulings and unit acceptance designs. Its wave order, dependency pre-steps, test-model tiers,
 > completion language, and model names are historical. Current authority is
-> `docs/HANDOFF_NEXT_SESSION.md` §0-NOW/§0-GATE +
+> `docs/HANDOFF.md` §0-NOW/§0-GATE +
 > `docs/MVP_EXECUTION_PLAN.md` §0-A + `HYLLA.md` + the active runtime file (`AGENTS.md` for
 > Codex, `CLAUDE.md` for Claude Code).
 >

@@ -1,5 +1,11 @@
 # WAVE-2 PLAN — unit decks + resolved OQs (planned 2026-07-13, workflow wf_b5a3599f; ratifications = MVP_DECISIONS_LOG DL-10)
 
+> **SUPERSEDED 2026-08-05. RETAINED, NOT DELETED.** The wave framing is superseded by the
+> handoff groups in `docs/HANDOFF.md` §0-NOW. **Do not delete:** referenced by
+> `crates/hylla-workflow/src/audit_agent.rs`, `docs/DEFERRED.md`, and `docs/MVP_DECISIONS_LOG.md`.
+> W7's "bage region-anchor surface (exists, hylla-edit)" names a crate that was never built —
+> the GDD edit leg lives entirely in `hylla-gdd` (HYLLA.md §10).
+
 Sources read: SPEC.md §1.1.28/§14.1/§14.2/§14.5 (ln 63-66, 2382-2497) · docs/MVP_EXECUTION_PLAN.md:50,155 · docs/DEFERRED.md OQ5/OQ6/OQ8, EG2 · docs/PLATFORM_VISION.md §G,§RULINGS · docs/MVP_DECISIONS_LOG.md DL-1..9 · docs/DEPENDENCIES.md:121-131 (rquickjs 0.12.1 / quickjs-ng 0.15.1) · tillsyn docs FOUND at /Users/evanschultz/Developer/hylla/tillsyn/main/RESTART/{PLAN_V0.1.0.md,BEST_OF_CURRENT.md,INVENTORY_KEEP_DELETE_ALTER.md} (OQ6 mined below) · arXiv 2503.13657 v3 HTML fetched (OQ5 resolved below).
 
 # LANE A — WORKFLOW-ENGINE UNIT DECK (W1–W9)

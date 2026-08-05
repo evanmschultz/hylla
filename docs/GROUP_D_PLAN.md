@@ -1,5 +1,9 @@
 # GROUP D PLAN — GDD critical path → G12 dogfood proof (byte-verified 2026-07-18, main=961c1f2)
 
+> **SUPERSEDED 2026-08-05. RETAINED, NOT DELETED.** The current GDD-to-dogfood ordering is
+> `docs/HANDOFF.md` §5 ("ordered path to dogfooding"). **Do not delete:**
+> referenced by `crates/hylla-mcp/src/tools/gdd.rs` and `docs/MVP_DECISIONS_LOG.md`.
+
 > Two fable planners, ~205k tokens, all file:line byte-verified. **GDD_GAP_INVENTORY.md (~35%,
 > 2026-07-12) is STALE** — Track V advanced its whole L0. This deck supersedes it for Group D.
 > ORCH: ratify the unknowns (§Forks) before dispatching each gated unit, log a DL, then run the

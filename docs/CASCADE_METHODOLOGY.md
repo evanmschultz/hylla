@@ -266,8 +266,18 @@ Agents carry the `cas_` prefix and live in `main/.claude/agents/` (DL-144). Per-
 allowlists enforce role separation: **planners never edit code; builders never spawn agents; QA
 agents read and verify but never edit.**
 
-Model policy is **HYLLA.md §5 (DL-140) and nowhere else.** The Go-era doc's table (sonnet/haiku
-builders, haiku commit agent) is VOID — those models are banned outright.
+Model policy is **HYLLA.md §5 and nowhere else** (DL-140, amended by **DL-148** 2026-08-05).
+Two changes DL-148 makes that matter here:
+
+- **Fable is retired.** Planning is Opus (high thinking) AND an independent Sol HIGH review —
+  still two lenses, never one. Vary THINKING LEVEL, not model family, to match task weight.
+- **`sonnet` is authorized for builders — but ONLY under cascade sizing, and that is not a
+  loosening, it is a bet on this methodology.** A correct droplet IS 1–2 code blocks (§3), so a
+  small model is the right tool. The bet only holds if the sizing holds, which makes the builder's
+  **`BLOCKED — OVERSIZE`** flag load-bearing: a droplet exceeding 1–2 blocks must be REFUSED and
+  reported, never absorbed. An oversize droplet reaching a builder is a **planner or plan-QA
+  defect**, and the flag is how it gets found. A builder that quietly stretches to finish hides
+  exactly the failure §3's measured sizing exists to catch. Haiku and luna remain banned outright.
 
 **Isolation deviation, stated honestly (DL-144):** cascade's original isolation rule required
 `claude --bare` bundles with zero inherited context. `cas_*` agents ship as built-in agent files,
