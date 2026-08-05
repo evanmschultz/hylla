@@ -1,6 +1,30 @@
-# HANDOFF — next session (2026-08-05 · research+hardening session complete · resume = §0-NOW)
+# HANDOFF (2026-08-05 · research+hardening session complete · resume = START HERE, then §0-NOW)
 
-> Prior handoff: `git show 6a599c3f:docs/HANDOFF.md`. History lives in `git log` and
+## START HERE — do these in this order
+
+1. **Run the §6 quiet-tree gate, then push (with consent) and pin CI to the exact SHA.** Do this
+   BEFORE new work. `main` is 10 commits ahead of origin and **hosted CI has validated none of
+   them.** Origin is currently RED only because the fix for it (`6323571b`) is among those
+   unpushed commits — see §0-NEXT item 2. Nothing in the 2026-08-05 session touched Rust, so the
+   gate measures the pre-existing stack, not the docs work.
+2. **Then ONE `/cascade` with parallel branches, no `blocked_by` between them:** F1 (§0-NEXT item 3)
+   ∥ GDD dogfood units 1–5 (§5) ∥ `Community → ConceptGroup` rename (§3) ∥ the two hardening units
+   (gate bypass + recorder redaction, §4).
+   **Start with GDD unit 1 (LSP registration) and treat it partly as a PROBE** — §1 lists four
+   capabilities that were built, green, and unreachable. If wiring LSP surfaces a fifth of the same
+   class, that changes the estimate, and it is far better to learn it now than at G12.
+3. **Then PR1a** (blocking, touches node identity, last attempt reverted) **→ G12.**
+4. **Do NOT start community detection.** R1 is ruled (DL-149, imports-weighted) but R2/R3/R4 are
+   open, and none of it is needed to dogfood. Dogfooding does NOT require MVP feature-complete —
+   ~11 units vs ~28. Build the remaining lanes THROUGH Hylla so the roadmap becomes dogfood
+   evidence.
+
+---
+
+> Prior handoff (when this file was still named `HANDOFF_NEXT_SESSION.md`):
+> `git show 6a599c3f:docs/HANDOFF_NEXT_SESSION.md`. **The file was renamed to `docs/HANDOFF.md` on
+> 2026-08-05** — `git log --follow docs/HANDOFF.md` crosses the rename.
+> History lives in `git log` and
 > `docs/MVP_DECISIONS_LOG.md`, not here. **Everything below is CURRENT and ACTIONABLE.** If a block
 > stops being actionable, DELETE it rather than marking it historical. This file was cut from
 > 143 KB on 2026-08-05 — do not let it regrow.
