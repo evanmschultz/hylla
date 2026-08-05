@@ -8,26 +8,41 @@ A into C.
 
 ### SESSION A — green the CI, then ONE small cascade as a machinery test
 
-**A1. Gate and push FIRST, before any new work.** Run the §6 quiet-tree gate, then push (with
-consent) and pin CI to the exact SHA. `main` is 11 commits ahead of origin and **hosted CI has
-validated NONE of them.** Origin is RED only because the fix (`6323571b`) sits among those unpushed
-commits — see §0-NEXT item 2. The 2026-08-05 session touched no Rust, so the gate measures the
-pre-existing stack, not the docs work.
+**A1. Gate and push the EXISTING stack FIRST. Make NO source edits before this.** Run the §6
+quiet-tree gate on the tree exactly as you find it, then push (with the developer's explicit
+consent — pushing always requires it) and pin CI to the exact SHA. **Re-derive the ahead-count with
+`git rev-list --count origin/main..HEAD`; do not trust any number written here.** Hosted CI has
+validated NONE of those commits. Origin is RED only because the fix (`6323571b`) sits among them —
+see §0-NEXT item 2. The 2026-08-05 session touched no Rust, so the gate measures the pre-existing
+stack, not that session's docs work.
+*(A1 has no ordering conflict with A2/A3: those come AFTER the push, in their own wave. The
+2026-08-05 docs were already Sol-falsified three times — nothing doc-side is owed before A1.)*
 **Falsifier, do not skip:** after CI runs, confirm the five named `hylla-mcp tools::ingest::tests`
-went green. If they still fail on a tree containing `6323571b`, the diagnosis in §0-NEXT item 2 was
-WRONG and it becomes a real unit. A green overall checkmark is not the check — those five are.
+went green. If they still fail on a tree that contains `6323571b`, the §0-NEXT item 2 diagnosis was
+WRONG and it becomes a real unit. A green overall checkmark is NOT the check — those five are.
 
-**A2. Docs reconciliation** (rides with A1's wave, no separate gate): fix
-`crates/hylla-ingest/tests/builder_code.rs:245` (`as_of_version` → `as_of`, message string only),
-and the two genuinely stale `hylla-edit` refs at `WAVE2_PLAN.md:71` and `GDD_GAP_INVENTORY.md:52`.
+**A2. Docs reconciliation** — do this AFTER A1's push, and let it ride with A3's wave so it is
+gated alongside real code: fix `crates/hylla-ingest/tests/builder_code.rs:245` (`as_of_version` →
+`as_of`, assertion-message string only), and the two genuinely stale `hylla-edit` refs at
+`WAVE2_PLAN.md:71` and `GDD_GAP_INVENTORY.md:52`.
 
 **A3. ONE small `/cascade` — a MACHINERY TEST, not a feature.**
-**Recommended unit: the self-loop guard in `Edge::validate`** (`crates/hylla-model/src/edge.rs`).
-Chosen deliberately: it is exactly ONE production symbol (well inside DL-143), it is genuinely
-valuable rather than busywork — it closes the whole F1 corruption CLASS, not just one path — and
-being RISKY it exercises the full machinery end to end: plan → plan-QA twins → droplet → sonnet
-builder → `cargo xtask ci` → build-QA twins → Sol falsification → executed probe → closeout.
-It also has a clean falsifier: a test asserting a self-loop edge is rejected.
+**Unit: reject self-loop edges in `Edge::validate`** (`crates/hylla-model/src/edge.rs`).
+
+**Sizing — do NOT pre-assume one symbol; the planner must re-derive it.** `EdgeError`
+(`edge.rs:126-171`) currently has **no self-loop variant**, and `Edge::validate` (`edge.rs:234-264`)
+has no existing error that fits. A typed implementation therefore likely touches **two** production
+symbols (the new `EdgeError` variant + the `validate` arm), still inside DL-143's ≥3 threshold but
+NOT the "exactly one" this document previously claimed. **Unspecified and needing a decision during
+planning:** the exact error variant name and message, and **whether ALL edge families forbid
+self-loops or only `depends_on`/`expresses`** — that is a real semantic question, not a detail.
+
+**Why this unit:** it is genuinely valuable rather than busywork, and being RISKY (it gates graph
+writes) it exercises the full machinery end to end — plan → plan-QA twins → droplet → sonnet builder
+→ `cargo xtask ci` → build-QA twins → Sol falsification → executed probe → closeout. Clean
+falsifier: a test asserting a self-loop edge is rejected.
+**Scope honesty:** this closes the **self-loop** class only. It does **NOT** fix F1's slug collapse
+or its dangling-endpoint arm — those are droplets B and C (§0-NEXT item 3).
 
 **What A3 is really measuring — report on each explicitly:**
 - Did the sonnet builder stay inside budget, and would it have raised `BLOCKED — OVERSIZE`?
@@ -50,17 +65,29 @@ over A3's audit rows — that is what it is for.
 
 ### SESSION C — cascade to MVP feature-complete, mostly unattended
 
-Run the full cascade. **STOP AND ASK THE DEVELOPER ONLY FOR:**
-- a **vague or genuinely open ARCHITECTURAL or FEATURE question** — something the docs cannot
-  resolve and where different readings produce materially different products;
-- a design fork with no ruling;
-- a destructive or outward-facing action outside the approved flow;
-- a QA verdict needing a human ruling;
-- **WF-4 G12 — mandatory stop and major handoff, never auto-advance past it.**
+Run the full cascade. **The test for stopping is MECHANICAL, so apply it instead of judging "is
+this important":**
 
-**Do NOT stop for:** routine QA/commit/state-flip, an oversize droplet (re-plan it), a failing gate
-(diagnose and fix), or anything already ruled in `HYLLA.md`/`SPEC.md`/`docs/MVP_DECISIONS_LOG.md`.
-Read the rulings before asking — DL-1..149 exist so these questions do not need re-asking.
+> **STOP if, and only if, BOTH are true:**
+> **(1)** you searched `HYLLA.md`, `SPEC.md`, and `docs/MVP_DECISIONS_LOG.md` (DL-1..149) and found
+> **no ruling** that settles it — say what you searched; **AND**
+> **(2)** two defensible readings would produce **materially different shipped products, schemas,
+> wire contracts, or user-visible behaviour** — not merely different code.
+>
+> Plus these unconditional stops, no test needed: a **destructive or outward-facing action** outside
+> the approved flow (push, delete, anything leaving the machine); **WF-4 G12** — mandatory stop and
+> major handoff, never auto-advance past it.
+
+**Worked examples, so the boundary is not re-litigated:**
+- **STOP** — "should self-loops be forbidden for ALL edge families or only `depends_on`?" (no
+  ruling; changes the graph contract). "R2: density or flow objective?" (explicitly open).
+- **DO NOT STOP** — an oversize droplet (re-plan it, that is the designed response). A failing gate
+  (diagnose and fix). A QA finding you can act on. Choosing an error variant's name. Anything
+  answered by DL-148/149 or §4.20.3a. Deciding whether to commit (yes, routinely; just never push).
+
+**A QA verdict alone is NOT a stop** — only escalate one when it surfaces a conflict meeting BOTH
+conditions above. Previous wording said "a QA verdict needing a human ruling", which was circular
+and would have licensed stopping at will.
 
 ### The parallelism map for Session C
 
@@ -83,10 +110,20 @@ The other pairings share no files:
 | **F1 corruption fix** | `hylla-concept/src/handlers/link.rs`, `hylla-model/src/edge.rs` | §0-NEXT item 3. If A3 landed the guard, only droplets B+C remain. RISKY. |
 | **GDD dogfood 1–5** | `hylla-settings`, `hylla-gdd`, `hylla-mcp/src/tools/gdd.rs`, `hylla-cli` | §5. **Start here and treat unit 1 as a PROBE** — §1 lists four capabilities built, green, and unreachable; if LSP wiring exposes a fifth, that changes the estimate, and learning it now beats learning it at G12. |
 | **`Community`→`ConceptGroup`** | `hylla-search/analytics/`, `hylla-mcp/src/tools/analytics.rs`, `hylla-fe-api`, `app/` | §3 inventory: ~148 sites, 21 files, 1 file rename. Mechanical. **Wire-breaking for FE** — `communities` / `include_communities`. |
-| **Hardening** | `.claude/hooks/subagent_gate.py`, `.claude/hooks/agent_record.py` | §4: the `command git commit` bypass, and recorder redaction + retention. Shallow leaf. |
+| **Hardening** | `.claude/hooks/subagent_gate.py`, `.claude/hooks/agent_record.py` | §4: the `command git commit` bypass, and recorder redaction + retention. Shallow leaf, no Rust. |
 
-**Serial after those:** PR1a (§1.3 — BLOCKING, touches node identity, last attempt reverted because
-fixtures fed the registry its own vocabulary) → **G12**.
+**⚠ The GDD and rename rows above list only their DISTINCT files. Both ALSO touch
+`crates/hylla-mcp/src/registry.rs` and `crates/hylla-mcp/src/lib.rs` — see the collision box. Do
+not derive file ownership from those two rows alone.**
+
+**Then, still inside the dogfood scope (§5), NOT skippable:** GDD units **6–10** (`rename_changeset`
+into `move_file`, `hylla_gdd_status`, G12b profile regeneration, the disk-hash-vs-graph lock
+strengthening, GDD doc reconciliation) plus **`WFAUTH-2/3`, `G12b`, `NCA-2/3/4`, `WF5C`**. §5 puts
+the working dogfood loop at ~11 units total — units 1–5 are the START of that branch, not the whole
+of it.
+
+**Serial after ALL of the above:** PR1a (§1.3 — BLOCKING, touches node identity, last attempt
+reverted because fixtures fed the registry its own vocabulary) → **G12**.
 
 **Do NOT start community detection.** R1 is ruled (DL-149, imports-weighted) but **R2/R3/R4 remain
 open**, and none of it is needed to dogfood. Dogfooding does NOT require MVP feature-complete —
@@ -104,7 +141,7 @@ open**, and none of it is needed to dogfood. Dogfooding does NOT require MVP fea
 
 ## 0-NOW. CURRENT STATE
 
-- **`main` is 11 commits ahead of `origin/main`, UNPUSHED** (was 9 at session start; this session
+- **`main` is AHEAD of `origin/main` and UNPUSHED — **re-derive the count, never quote one** (this session
   added 2 docs/config commits). **Re-derive with `git rev-list --count origin/main..HEAD` — do not
   quote this number.** Plus, at the moment of writing, this session's uncommitted
   docs/config work. HEAD at session start `6a599c3f`. **Hosted CI has NOT run any of it.**
@@ -150,7 +187,7 @@ live deterministic silent-graph-corruption bug**, not a design question.
 - `HYLLA.md` trimmed; §10's `hylla-search` row corrected per SPEC §4.20.4 (now reads
   "FTS/vector/CONCEPT-GROUP projections"). **Trim measured 45,377 → 42,130 BYTES (`wc -c`), −7.2%**
   — bytes, not characters (`wc -m`: 45,116 → 41,858). **DL-148's model-policy rewrite then grew it
-  back to 43,264 bytes**, so the net change this session is ≈ −2,100 bytes. Re-measure, do not
+  back up again**; net change this session is roughly −2,100 bytes. Re-measure, do not
   quote.
   **The ~36,000 target was NOT met, and the byte evidence says it is unreachable under "cut no
   rule" — treat that target as RETIRED, not outstanding.** Stripping every SHA, run ID, ms value,
@@ -194,12 +231,12 @@ second consecutive session in which orchestrator doc output failed its own QA (H
 
 ### 1. Finish what this session did not
 
-- **`HYLLA.md` is 43,264 bytes, still over the ~40,000 warning threshold — but do NOT re-run a
+- **`HYLLA.md` is over the ~40,000 warning threshold — but do NOT re-run a
   generic "trim" on it.** That was tried and the measurement above shows the non-normative text is
   exhausted. Closing the remaining ~2,100 ch requires a DEVELOPER RULING on which rules may move
   out of the always-loaded file (e.g. relocating §10's TOON to a pointer-loaded doc, or splitting
   §3's G12 preflight into `docs/`). **Do not let an agent decide that by cutting.**
-- **Sol falsification pass on every doc edit this session is STILL OWED** (DL-140, HYLLA.md §5).
+- **Sol falsification: DONE, three passes, all BLOCKING, all folded in** (DL-140, HYLLA.md §5).
   SPEC §4.20.2/§4.20.3/§4.20.3a, HYLLA.md, this file, and the 13 `cas_*` agents were all written
   by the orchestrator and are NOT self-certifying. Codex 0.146.1 is installed and
   `~/.codex/auth.json` is present. Disable the researcher MCP for QA spawns.
@@ -228,28 +265,33 @@ hylla-mcp tools::ingest::tests::tools_ingest_mints_committed_bands_by_ingest_cou
 ```
 
 **That is the known `StorageAdapter` checkpoint-forwarding bug, and the fix is commit `6323571b`
-— which is UNPUSHED.** The scheduled job runs against `origin/main`, which is 11 commits behind and
+— which is UNPUSHED.** The scheduled job runs against `origin/main`, which is behind by the count above and
 therefore still lacks it. Coverage succeeded on 08-02, 08-03, and 08-04 and first failed on 08-05,
 consistent with the bug landing on origin before the fix did. The four `ci` failures on 2026-08-04
 are the same class on pre-fix commits.
 
 **Action: none, beyond pushing.** Do NOT open a parallel investigation or a cascade unit for this —
 it is already root-caused and already fixed locally. **Verify by pinning CI to the exact SHA after
-the next push**; if these five still fail on a tree containing `6323521b`'s successor `6323571b`,
+the next push**; if these five still fail on a tree containing `6323571b`,
 THEN it is a new problem and worth a unit. *(This block was written after the developer flagged a
 suspected coverage failure; the suspicion was correct that CI is red, but the cause is not
 coverage.)*
 
 ### 3. F1 — fix via cascade, IN PARALLEL (dev-ruled 2026-08-05)
 
-§3's **F1 is a live silent-corruption bug**, not a design question, and the developer ruled it be
-fixed **in parallel** via `/cascade` next session — not serialized ahead of other work.
+§3's **F1 is a live silent-corruption bug**, not a design question. The developer ruled it be fixed
+**in parallel** via `/cascade` — not serialized ahead of other work.
 
-**It parallelizes cleanly.** F1 touches `crates/hylla-concept/src/handlers/link.rs` and a guard in
-`crates/hylla-model/src/edge.rs`; it shares no files with the GDD dogfood path (§5 units 1–5,
-`hylla-settings`/`hylla-gdd`/`hylla-mcp/tools/gdd.rs`) or with the `Community → ConceptGroup`
-rename (`hylla-search/analytics/`, `hylla-mcp/tools/analytics.rs`, FE). Those three can run as
-sibling branches under one cascade with **no `blocked_by` between them.**
+**Staging, so this does not conflict with START HERE:** droplet A (the self-loop guard) is pulled
+forward into **Session A3** as the cascade machinery test. **Session C's F1 branch is then droplets
+B and C only.** Check `Edge::validate` for the guard before planning; if A3 did not land it, C
+carries all three.
+
+**F1 parallelizes cleanly against the other branches.** It touches
+`crates/hylla-concept/src/handlers/link.rs` and `crates/hylla-model/src/edge.rs`, which the GDD and
+rename branches do not. **But note the GDD ∩ rename collision on
+`crates/hylla-mcp/src/{registry.rs,lib.rs}` documented in START HERE — those two are NOT mutually
+free, and that pair needs a `blocked_by` or a shared shallow leaf.** F1 vs either of them is free.
 
 **Recommended shape** — the self-loop guard is the cheap high-value piece and closes the whole
 class, not just this path:
@@ -422,7 +464,8 @@ genuine attempt to break it. These are the edges.
   id/scope/kind/name"; `hylla-concept/src/mint.rs:147` persists
   `content: Some(concept.summary...)` and a passing test proves it. Every `hylla_community` and FE
   `GraphView` response ships the slug while the real grounded summary sits unread.
-- **F4 — agent-produced `expresses` edges are stamped `human-curated`.** `submit.rs:556` with
+- **F4 — agent-produced `expresses` edges are stamped `human-curated`.** `submit.rs:556`
+  (`algo_provenance`), with `submit.rs:557`'s
   `confidence: 1.0`, on an agent-facing MCP tool. SPEC:663 defines
   `algo_provenance_allowlist=[human-curated]` as the filter for consumers that trust only
   human-curated edges. **That filter is defeated** — it returns every LLM-extracted edge.
@@ -490,7 +533,8 @@ a DIFFERENT PRODUCT and out of scope.**
   corpus `4364df1a…`, settings `7d37c79f…`. Neither matches. Stale record, or a different file —
   not chased.
 - **CAUTION on the "15,808 nodes" figure.** That is **graphify's** graph (`graphify-out/graph.json`,
-  which reports `edges: 0`), NOT a Hylla corpus. The populated Hylla corpora are
+  whose edge key is `links`, not `edges` — reading `edges` yields nothing, which is NOT the same as
+  the graph having no edges), NOT a Hylla corpus. The populated Hylla corpora are
   `dogfood-fe3b-e4c0.db` / `dogfood.db` at ~182,801 nodes. Do not compare the two as if they
   measured the same thing — this handoff did exactly that before being corrected.
 - **VERIFIED, RULING PENDING — ICKPT needs TWO HYLLA amendments.** It adds
@@ -569,10 +613,15 @@ CI to that exact SHA. Documentation-only changes ride with the next code wave.
    verified-clean target, never the saturated default:
    `CARGO_TARGET_DIR=$(mktemp -d) cargo clippy --all-targets --all-features --workspace -- -D warnings`
 2. Standalone discovery with a second fresh target:
-   `CARGO_TARGET_DIR=$(mktemp -d) cargo nextest run --workspace --all-features --no-run`, require
-   exit 0. Never silently fall back to the HK8-saturated default.
-3. Foreground, serially N=1..6, reusing the clean compiled target:
-   `cargo nextest run --workspace --all-features --partition count:N/6 --test-threads=8 --no-fail-fast`
+   **Capture the dir in a variable so step 3 can reuse it — an inline `CARGO_TARGET_DIR=$(mktemp -d)`
+   exists only for that one command, and step 3 would then silently fall back to the saturated
+   default this step exists to avoid:**
+   `export GATE_TARGET=$(mktemp -d)` then
+   `CARGO_TARGET_DIR=$GATE_TARGET cargo nextest run --workspace --all-features --no-run`,
+   require exit 0. Never silently fall back to the HK8-saturated default.
+3. Foreground, serially N=1..6, **reusing that same clean compiled target — the env var is
+   mandatory on every partition**:
+   `CARGO_TARGET_DIR=$GATE_TARGET cargo nextest run --workspace --all-features --partition count:N/6 --test-threads=8 --no-fail-fast`
 4. `cargo xtask coverage` and `cargo xtask size`. **A reported SKIP is not a false pass.**
 5. Affected non-Rust gates. Orchestrator commits, runs `graphify update .` after every commit,
    refreshes this handoff, then pushes and pins CI. `git add -N` untracked files before diff review;
