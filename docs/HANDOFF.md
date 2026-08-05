@@ -137,9 +137,18 @@ they are easy to conflate:**
   **`NCA-2/3/4`**, **`WF5C`**. *(`G12b` and "GDD unit 8" are THE SAME UNIT — count it once.)*
   This set is what unlocks building the remaining lanes THROUGH Hylla.
 - **GDD units 6, 7, 9, 10** (`rename_changeset` into `move_file`; `hylla_gdd_status`; the
-  disk-hash-vs-graph lock strengthening; GDD doc reconciliation) are in §5's ordered path and are
-  needed for **MVP feature-complete**, but are NOT part of the minimal loop. Sequence them after
-  the loop closes unless one turns out to block it.
+  disk-hash-vs-graph lock strengthening; GDD doc reconciliation) are in §5's path and are needed for
+  **MVP feature-complete**, but are NOT in §5's own minimal-loop list.
+
+> **⚠ UNRESOLVED SEQUENCING CONFLICT — do not silently pick a side; settle it in Session B.**
+> §5 presents units 1→10 as an **ORDERED** path, but §5's own minimal-loop list pulls unit **8**
+> (`G12b`) in while leaving 6, 7, 9, 10 out — so the two statements in §5 disagree about whether 8
+> may precede 6 and 7. **This is not merely editorial:** G12b regenerates
+> `packaging/lagom/gdd-editor.toml` **from the LIVE registry**, so running it before unit 7
+> (`hylla_gdd_status`) registers its tool would emit a profile missing that tool and require a
+> second regeneration. Either the minimal loop must also include 6 and 7, or G12b must be
+> re-run after them, or G12b is not truly in the minimal loop. **Resolve before Session C plans the
+> GDD branch** — an unattended run would otherwise pick one reading and bake it in.
 
 **Serial after ALL of the above:** PR1a (§1.3 — BLOCKING, touches node identity, last attempt
 reverted because fixtures fed the registry its own vocabulary) → **G12**.
@@ -636,28 +645,45 @@ step — including the `xtask` steps.** `xtask/src/size.rs` falls back to `<work
 an unexported step silently measures the HK8-saturated default — the exact failure this recipe
 exists to prevent. Prefix PATH so rustc/llvm-cov/llvm-profdata come from ONE rustup toolchain (§7).
 
+**⚠ THE GATE MUST FAIL LOUD. An earlier version of this block ended `|| echo "PARTITION $N FAILED"`,
+which SWALLOWS the failure: when it was executed literally, partition 6 failed, `cargo xtask
+coverage` exited 100, and the whole block still returned exit 0.** A fresh agent would have read
+that as green and pushed a red tree. The block below records every failure and exits non-zero.
+**`GATE_RESULT: PASS` with exit 0 is the ONLY pass. Anything else is a red gate — do not push.**
+(`cargo fmt` is the one command with no `CARGO_TARGET_DIR`: it neither builds nor reads a target
+dir. Every Cargo command that COMPILES carries it.)
+
 ```bash
+set -o pipefail
 export PATH="/Users/evanschultz/.cargo/bin:$PATH"
 export GATE_TARGET="$(mktemp -d)"
-echo "GATE_TARGET=$GATE_TARGET"          # record it; every step below needs it
+echo "GATE_TARGET=$GATE_TARGET"          # record it; every compiling step below needs it
+GATE_FAILURES=""
+step() { echo "=== $1 ==="; shift; "$@" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: $*"; }
 
 # 1. env + format + clippy
-CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask env-guard
-cargo fmt --all -- --check
-CARGO_TARGET_DIR="$GATE_TARGET" cargo clippy --all-targets --all-features --workspace -- -D warnings
+step env-guard env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask env-guard
+step fmt       cargo fmt --all -- --check
+step clippy    env CARGO_TARGET_DIR="$GATE_TARGET" cargo clippy --all-targets --all-features --workspace -- -D warnings
 
-# 2. standalone discovery — must exit 0, never fall back to the default target
-CARGO_TARGET_DIR="$GATE_TARGET" cargo nextest run --workspace --all-features --no-run
+# 2. standalone discovery — must exit 0, never fall back to the saturated default target
+step discovery env CARGO_TARGET_DIR="$GATE_TARGET" cargo nextest run --workspace --all-features --no-run
 
 # 3. six partitions, FOREGROUND and SERIAL, reusing the same compiled target
 for N in 1 2 3 4 5 6; do
-  CARGO_TARGET_DIR="$GATE_TARGET" cargo nextest run --workspace --all-features \
-    --partition "count:$N/6" --test-threads=8 --no-fail-fast || echo "PARTITION $N FAILED"
+  step "partition $N/6" env CARGO_TARGET_DIR="$GATE_TARGET" cargo nextest run \
+    --workspace --all-features --partition "count:$N/6" --test-threads=8 --no-fail-fast
 done
 
 # 4. coverage + size — these MUST also carry the target dir
-CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
-CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask size
+step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
+step size     env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask size
+
+if [ -n "$GATE_FAILURES" ]; then
+  printf 'GATE_RESULT: FAIL%b\n' "$GATE_FAILURES"; false
+else
+  echo "GATE_RESULT: PASS"
+fi
 ```
 
 **A reported SKIP is not a false pass — but it is not a pass either; name every skipped tier.**
