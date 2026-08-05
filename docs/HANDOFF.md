@@ -24,7 +24,7 @@ WRONG and it becomes a real unit. A green overall checkmark is NOT the check —
 **A2. Docs reconciliation** — do this AFTER A1's push, and let it ride with A3's wave so it is
 gated alongside real code: fix `crates/hylla-ingest/tests/builder_code.rs:245` (`as_of_version` →
 `as_of`, assertion-message string only), and the two genuinely stale `hylla-edit` refs at
-`WAVE2_PLAN.md:71` and `GDD_GAP_INVENTORY.md:52`.
+`docs/WAVE2_PLAN.md:71` and `docs/GDD_GAP_INVENTORY.md:52` (repo-root-relative paths).
 
 **A3. ONE small `/cascade` — a MACHINERY TEST, not a feature.**
 **Unit: reject self-loop edges in `Edge::validate`** (`crates/hylla-model/src/edge.rs`).
@@ -34,8 +34,13 @@ gated alongside real code: fix `crates/hylla-ingest/tests/builder_code.rs:245` (
 has no existing error that fits. A typed implementation therefore likely touches **two** production
 symbols (the new `EdgeError` variant + the `validate` arm), still inside DL-143's ≥3 threshold but
 NOT the "exactly one" this document previously claimed. **Unspecified and needing a decision during
-planning:** the exact error variant name and message, and **whether ALL edge families forbid
-self-loops or only `depends_on`/`expresses`** — that is a real semantic question, not a detail.
+planning:** the exact error variant name and message, and **which EDGE FAMILIES forbid self-loops.**
+`EdgeFamily` (`crates/hylla-model/src/edge.rs:33-44`) has exactly three variants — `Contains`,
+`DependsOn`, `DefinesValueOf`. **`expresses` and `analogous-to` are NOT families; they are
+`relation_kind` verbs under `DependsOn`** (`edge.rs:37-40`). So the real question is
+**all three families, or `DependsOn` only** — and note that scoping the guard to the
+`expresses` relation kind alone would **NOT** close F1, whose bad edge is `analogous-to`. A real
+semantic decision, not a detail.
 
 **Why this unit:** it is genuinely valuable rather than busywork, and being RISKY (it gates graph
 writes) it exercises the full machinery end to end — plan → plan-QA twins → droplet → sonnet builder
@@ -68,18 +73,26 @@ over A3's audit rows — that is what it is for.
 Run the full cascade. **The test for stopping is MECHANICAL, so apply it instead of judging "is
 this important":**
 
-> **STOP if, and only if, BOTH are true:**
-> **(1)** you searched `HYLLA.md`, `SPEC.md`, and `docs/MVP_DECISIONS_LOG.md` (DL-1..149) and found
-> **no ruling** that settles it — say what you searched; **AND**
+> **RULE 1 — ALWAYS STOP, no test applied:** a **destructive or outward-facing action** outside the
+> approved flow (push, delete, anything leaving the machine); **WF-4 G12** — mandatory stop and
+> major handoff, never auto-advance past it.
+>
+> **RULE 2 — otherwise, stop ONLY if BOTH hold:**
+> **(1)** you searched **THIS FILE**, `HYLLA.md`, `SPEC.md`, and `docs/MVP_DECISIONS_LOG.md`
+> (DL-1..149) and found **no ruling** — say what you searched. **This handoff counts as a ruling
+> source**: it settles things the other three do not (e.g. `hylla_gdd_read`'s whole-file variant is
+> defined in §5 and appears nowhere else). Searching only the other three would wrongly report
+> "no ruling". **AND**
 > **(2)** two defensible readings would produce **materially different shipped products, schemas,
 > wire contracts, or user-visible behaviour** — not merely different code.
 >
-> Plus these unconditional stops, no test needed: a **destructive or outward-facing action** outside
-> the approved flow (push, delete, anything leaving the machine); **WF-4 G12** — mandatory stop and
-> major handoff, never auto-advance past it.
+> **When (2) is genuinely close, do not agonise — pick the reading that preserves the most
+> capability and is easiest to reverse, WRITE DOWN the assumption and its alternative, and keep
+> going.** Surface it in the closing report. A wrong-but-recorded assumption is cheap; a stalled
+> unattended run is not.
 
 **Worked examples, so the boundary is not re-litigated:**
-- **STOP** — "should self-loops be forbidden for ALL edge families or only `depends_on`?" (no
+- **STOP** — "should self-loops be forbidden for all three edge families or `DependsOn` only?" (no
   ruling; changes the graph contract). "R2: density or flow objective?" (explicitly open).
 - **DO NOT STOP** — an oversize droplet (re-plan it, that is the designed response). A failing gate
   (diagnose and fix). A QA finding you can act on. Choosing an error variant's name. Anything
@@ -91,7 +104,7 @@ and would have licensed stopping at will.
 
 ### The parallelism map for Session C
 
-Four branches. **Three are fully independent; ONE real collision exists and needs a `blocked_by`:**
+Four branches. **F1 and Hardening are independent of everything; GDD and the rename COLLIDE and need a `blocked_by`:**
 
 > **⚠ COLLISION — GDD dogfood ∩ `Community`→`ConceptGroup`, in `crates/hylla-mcp/`.** Both edit
 > **`src/registry.rs` and `src/lib.rs`**: the rename changes the `hylla_community` wire name and the
@@ -148,7 +161,7 @@ open**, and none of it is needed to dogfood. Dogfooding does NOT require MVP fea
 ## 0-NOW. CURRENT STATE
 
 - **`main` is AHEAD of `origin/main` and UNPUSHED — **re-derive the count, never quote one** (this session
-  added 2 docs/config commits). **Re-derive with `git rev-list --count origin/main..HEAD` — do not
+  added several docs/config commits). **Re-derive with `git rev-list --count origin/main..HEAD` — do not
   quote this number.** Plus, at the moment of writing, this session's uncommitted
   docs/config work. HEAD at session start `6a599c3f`. **Hosted CI has NOT run any of it.**
 - Last reported green gate: `cargo xtask ci` exit 0 at `a9fb7785`, coverage 93.20%, full CLI
@@ -228,7 +241,7 @@ second consecutive session in which orchestrator doc output failed its own QA (H
   `crates/hylla-ingest/tests/builder_code.rs` is the test); `WAVE2_PLAN.md` from
   `hylla-workflow/src/audit_agent.rs`; `GROUP_D_PLAN.md` from `hylla-mcp/src/tools/gdd.rs`.
   **Deleting them would have orphaned 16 code citations.** They were marked superseded instead.
-  Genuinely stale `hylla-edit` refs remain at `WAVE2_PLAN.md:71` (W7) and `GDD_GAP_INVENTORY.md:52`
+  Genuinely stale `hylla-edit` refs remain at `docs/WAVE2_PLAN.md:71` (W7) and `docs/GDD_GAP_INVENTORY.md:52`
   (the latter says HYLLA.md needs a fix that has already landed).
 
 ---
@@ -299,9 +312,11 @@ rename branches do not. **But note the GDD ∩ rename collision on
 `crates/hylla-mcp/src/{registry.rs,lib.rs}` documented in START HERE — those two are NOT mutually
 free, and that pair needs a `blocked_by` or a shared shallow leaf.** F1 vs either of them is free.
 
-**Recommended shape** — the self-loop guard is the cheap high-value piece and closes the whole
-class, not just this path:
-- droplet A: self-loop guard in `Edge::validate` (1 symbol, well under DL-143 budget).
+**Recommended shape** — droplet A is the cheap piece and closes the **self-loop class only**; the
+slug-collapse and dangling-endpoint arms need B and C:
+- droplet A: self-loop guard in `Edge::validate`. **Likely TWO production symbols** (a new
+  `EdgeError` variant + the `validate` arm) — see START HERE A3 for the full contract question,
+  including the fact that `expresses`/`analogous-to` are relation kinds, not edge families.
   **⚠ SEQUENCING — droplet A is ALSO the Session-A3 cascade machinery test (see START HERE).**
   It is deliberately the same unit, not a duplicate. If A3 landed it, **Session C's F1 branch is
   droplets B and C ONLY** — do not re-plan A. If A3 did not land it (cascade defect, or A3 was
@@ -615,23 +630,41 @@ Run only when all builders/reviewers are idle and no other Cargo process is acti
 accumulate into one coherent code wave; run this once on the final combined tree, then push and pin
 CI to that exact SHA. Documentation-only changes ride with the next code wave.
 
-1. `cargo xtask env-guard` + `cargo fmt --all -- --check`. Clippy ONLY with an explicit fresh or
-   verified-clean target, never the saturated default:
-   `CARGO_TARGET_DIR=$(mktemp -d) cargo clippy --all-targets --all-features --workspace -- -D warnings`
-2. Standalone discovery with a second fresh target:
-   **Capture the dir in a variable so step 3 can reuse it — an inline `CARGO_TARGET_DIR=$(mktemp -d)`
-   exists only for that one command, and step 3 would then silently fall back to the saturated
-   default this step exists to avoid:**
-   `export GATE_TARGET=$(mktemp -d)` then
-   `CARGO_TARGET_DIR=$GATE_TARGET cargo nextest run --workspace --all-features --no-run`,
-   require exit 0. Never silently fall back to the HK8-saturated default.
-3. Foreground, serially N=1..6, **reusing that same clean compiled target — the env var is
-   mandatory on every partition**:
-   `CARGO_TARGET_DIR=$GATE_TARGET cargo nextest run --workspace --all-features --partition count:N/6 --test-threads=8 --no-fail-fast`
-4. `cargo xtask coverage` and `cargo xtask size`. **A reported SKIP is not a false pass.**
-5. Affected non-Rust gates. Orchestrator commits, runs `graphify update .` after every commit,
-   refreshes this handoff, then pushes and pins CI. `git add -N` untracked files before diff review;
-   subagents never stage.
+**Copy-pasteable. `GATE_TARGET` must be exported ONCE and then carried by EVERY Cargo-invoking
+step — including the `xtask` steps.** `xtask/src/size.rs` falls back to `<workspace>/target` when
+`CARGO_TARGET_DIR` is unset, and `xtask/src/main.rs` launches coverage with whatever it inherits, so
+an unexported step silently measures the HK8-saturated default — the exact failure this recipe
+exists to prevent. Prefix PATH so rustc/llvm-cov/llvm-profdata come from ONE rustup toolchain (§7).
+
+```bash
+export PATH="/Users/evanschultz/.cargo/bin:$PATH"
+export GATE_TARGET="$(mktemp -d)"
+echo "GATE_TARGET=$GATE_TARGET"          # record it; every step below needs it
+
+# 1. env + format + clippy
+CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask env-guard
+cargo fmt --all -- --check
+CARGO_TARGET_DIR="$GATE_TARGET" cargo clippy --all-targets --all-features --workspace -- -D warnings
+
+# 2. standalone discovery — must exit 0, never fall back to the default target
+CARGO_TARGET_DIR="$GATE_TARGET" cargo nextest run --workspace --all-features --no-run
+
+# 3. six partitions, FOREGROUND and SERIAL, reusing the same compiled target
+for N in 1 2 3 4 5 6; do
+  CARGO_TARGET_DIR="$GATE_TARGET" cargo nextest run --workspace --all-features \
+    --partition "count:$N/6" --test-threads=8 --no-fail-fast || echo "PARTITION $N FAILED"
+done
+
+# 4. coverage + size — these MUST also carry the target dir
+CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
+CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask size
+```
+
+**A reported SKIP is not a false pass — but it is not a pass either; name every skipped tier.**
+Then: affected non-Rust gates; orchestrator commits and runs `graphify update .` after every
+commit; refreshes this handoff; then pushes (explicit consent) and pins CI to the exact SHA.
+The ORCHESTRATOR may `git add -N` untracked files before diff review — **subagents never stage**
+(HYLLA.md §6).
 
 Sandbox note: loopback-bind tests fail under sandbox solely because local port binding is denied —
 rerun the exact partition outside the sandbox for the authoritative result.
