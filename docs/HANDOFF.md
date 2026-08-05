@@ -95,8 +95,9 @@ Four branches. **Three are fully independent; ONE real collision exists and need
 
 > **⚠ COLLISION — GDD dogfood ∩ `Community`→`ConceptGroup`, in `crates/hylla-mcp/`.** Both edit
 > **`src/registry.rs` and `src/lib.rs`**: the rename changes the `hylla_community` wire name and the
-> registry parity table, while GDD unit 2 (`hylla_gdd_read`) and unit 7 (`hylla_gdd_status`)
-> REGISTER NEW TOOLS in the same two files. `tools/gdd.rs` vs `tools/analytics.rs` do NOT collide —
+> registry parity table, while GDD unit 2 (`hylla_gdd_read`) and later unit 7 (`hylla_gdd_status`)
+> REGISTER NEW TOOLS in the same two files. **Unit 2 is in the minimal dogfood loop, so this
+> collision bites EARLY — it is not deferrable to the tail of the branch.** `tools/gdd.rs` vs `tools/analytics.rs` do NOT collide —
 > the registry does. **Set `blocked_by` on whichever runs second, or split the registry edits into
 > a shared shallow leaf both depend on** (the methodology's preferred shape, §1: a shared thing
 > several siblings need is emitted as a SHALLOW leaf). Do not let two builders touch `registry.rs`
@@ -116,11 +117,16 @@ The other pairings share no files:
 `crates/hylla-mcp/src/registry.rs` and `crates/hylla-mcp/src/lib.rs` — see the collision box. Do
 not derive file ownership from those two rows alone.**
 
-**Then, still inside the dogfood scope (§5), NOT skippable:** GDD units **6–10** (`rename_changeset`
-into `move_file`, `hylla_gdd_status`, G12b profile regeneration, the disk-hash-vs-graph lock
-strengthening, GDD doc reconciliation) plus **`WFAUTH-2/3`, `G12b`, `NCA-2/3/4`, `WF5C`**. §5 puts
-the working dogfood loop at ~11 units total — units 1–5 are the START of that branch, not the whole
-of it.
+**The GDD branch does NOT end at unit 5. Read §5 carefully — it defines two different sets, and
+they are easy to conflate:**
+- **The MINIMAL working dogfood loop (~11 units)** = GDD **1–5**, plus GDD unit **8** (`G12b`,
+  regenerate `packaging/lagom/gdd-editor.toml` from the live registry), plus **`WFAUTH-2/3`**,
+  **`NCA-2/3/4`**, **`WF5C`**. *(`G12b` and "GDD unit 8" are THE SAME UNIT — count it once.)*
+  This set is what unlocks building the remaining lanes THROUGH Hylla.
+- **GDD units 6, 7, 9, 10** (`rename_changeset` into `move_file`; `hylla_gdd_status`; the
+  disk-hash-vs-graph lock strengthening; GDD doc reconciliation) are in §5's ordered path and are
+  needed for **MVP feature-complete**, but are NOT part of the minimal loop. Sequence them after
+  the loop closes unless one turns out to block it.
 
 **Serial after ALL of the above:** PR1a (§1.3 — BLOCKING, touches node identity, last attempt
 reverted because fixtures fed the registry its own vocabulary) → **G12**.
