@@ -1,23 +1,96 @@
 # HANDOFF (2026-08-05 · research+hardening session complete · resume = START HERE, then §0-NOW)
 
-## START HERE — do these in this order
+## START HERE — THREE STAGED SESSIONS (dev-ruled 2026-08-05)
 
-1. **Run the §6 quiet-tree gate, then push (with consent) and pin CI to the exact SHA.** Do this
-   BEFORE new work. `main` is 10 commits ahead of origin and **hosted CI has validated none of
-   them.** Origin is currently RED only because the fix for it (`6323571b`) is among those
-   unpushed commits — see §0-NEXT item 2. Nothing in the 2026-08-05 session touched Rust, so the
-   gate measures the pre-existing stack, not the docs work.
-2. **Then ONE `/cascade` with parallel branches, no `blocked_by` between them:** F1 (§0-NEXT item 3)
-   ∥ GDD dogfood units 1–5 (§5) ∥ `Community → ConceptGroup` rename (§3) ∥ the two hardening units
-   (gate bypass + recorder redaction, §4).
-   **Start with GDD unit 1 (LSP registration) and treat it partly as a PROBE** — §1 lists four
-   capabilities that were built, green, and unreachable. If wiring LSP surfaces a fifth of the same
-   class, that changes the estimate, and it is far better to learn it now than at G12.
-3. **Then PR1a** (blocking, touches node identity, last attempt reverted) **→ G12.**
-4. **Do NOT start community detection.** R1 is ruled (DL-149, imports-weighted) but R2/R3/R4 are
-   open, and none of it is needed to dogfood. Dogfooding does NOT require MVP feature-complete —
-   ~11 units vs ~28. Build the remaining lanes THROUGH Hylla so the roadmap becomes dogfood
-   evidence.
+Deliberately staged. **Session A is small on purpose** — it validates that the cascade machinery
+actually works before Session C is trusted to run unattended to MVP feature-complete. Do not merge
+A into C.
+
+### SESSION A — green the CI, then ONE small cascade as a machinery test
+
+**A1. Gate and push FIRST, before any new work.** Run the §6 quiet-tree gate, then push (with
+consent) and pin CI to the exact SHA. `main` is 11 commits ahead of origin and **hosted CI has
+validated NONE of them.** Origin is RED only because the fix (`6323571b`) sits among those unpushed
+commits — see §0-NEXT item 2. The 2026-08-05 session touched no Rust, so the gate measures the
+pre-existing stack, not the docs work.
+**Falsifier, do not skip:** after CI runs, confirm the five named `hylla-mcp tools::ingest::tests`
+went green. If they still fail on a tree containing `6323571b`, the diagnosis in §0-NEXT item 2 was
+WRONG and it becomes a real unit. A green overall checkmark is not the check — those five are.
+
+**A2. Docs reconciliation** (rides with A1's wave, no separate gate): fix
+`crates/hylla-ingest/tests/builder_code.rs:245` (`as_of_version` → `as_of`, message string only),
+and the two genuinely stale `hylla-edit` refs at `WAVE2_PLAN.md:71` and `GDD_GAP_INVENTORY.md:52`.
+
+**A3. ONE small `/cascade` — a MACHINERY TEST, not a feature.**
+**Recommended unit: the self-loop guard in `Edge::validate`** (`crates/hylla-model/src/edge.rs`).
+Chosen deliberately: it is exactly ONE production symbol (well inside DL-143), it is genuinely
+valuable rather than busywork — it closes the whole F1 corruption CLASS, not just one path — and
+being RISKY it exercises the full machinery end to end: plan → plan-QA twins → droplet → sonnet
+builder → `cargo xtask ci` → build-QA twins → Sol falsification → executed probe → closeout.
+It also has a clean falsifier: a test asserting a self-loop edge is rejected.
+
+**What A3 is really measuring — report on each explicitly:**
+- Did the sonnet builder stay inside budget, and would it have raised `BLOCKED — OVERSIZE`?
+- Did plan-QA re-derive the sizing rather than accept the label?
+- Did Sol reach via `codex exec`, or did it silently fall back to the opus persona?
+- Did the `.*` recorder actually capture the subagents' internal tool calls
+  (`.claude/agent-records/<session>/`)? **This has never been exercised.**
+- Did `cas_closeout` run the real gate rather than trusting the builder?
+- Anything in the 13 personas or `/cascade` that was wrong, ambiguous, or unused in practice.
+
+**A3 is allowed to FAIL.** A methodology defect found here is the entire point — it is far cheaper
+than finding it during Session C.
+
+### SESSION B — fix what A3 exposed, then prepare the big run
+
+Fold A3's findings back into `docs/CASCADE_METHODOLOGY.md`, the `cas_*` personas, and
+`.claude/skills/cascade/SKILL.md`. **Then rewrite this handoff** so Session C can run unattended:
+concrete unit list, explicit `blocked_by` graph, and the stop conditions below. Run `cas_retro`
+over A3's audit rows — that is what it is for.
+
+### SESSION C — cascade to MVP feature-complete, mostly unattended
+
+Run the full cascade. **STOP AND ASK THE DEVELOPER ONLY FOR:**
+- a **vague or genuinely open ARCHITECTURAL or FEATURE question** — something the docs cannot
+  resolve and where different readings produce materially different products;
+- a design fork with no ruling;
+- a destructive or outward-facing action outside the approved flow;
+- a QA verdict needing a human ruling;
+- **WF-4 G12 — mandatory stop and major handoff, never auto-advance past it.**
+
+**Do NOT stop for:** routine QA/commit/state-flip, an oversize droplet (re-plan it), a failing gate
+(diagnose and fix), or anything already ruled in `HYLLA.md`/`SPEC.md`/`docs/MVP_DECISIONS_LOG.md`.
+Read the rulings before asking — DL-1..149 exist so these questions do not need re-asking.
+
+### The parallelism map for Session C
+
+Four branches. **Three are fully independent; ONE real collision exists and needs a `blocked_by`:**
+
+> **⚠ COLLISION — GDD dogfood ∩ `Community`→`ConceptGroup`, in `crates/hylla-mcp/`.** Both edit
+> **`src/registry.rs` and `src/lib.rs`**: the rename changes the `hylla_community` wire name and the
+> registry parity table, while GDD unit 2 (`hylla_gdd_read`) and unit 7 (`hylla_gdd_status`)
+> REGISTER NEW TOOLS in the same two files. `tools/gdd.rs` vs `tools/analytics.rs` do NOT collide —
+> the registry does. **Set `blocked_by` on whichever runs second, or split the registry edits into
+> a shared shallow leaf both depend on** (the methodology's preferred shape, §1: a shared thing
+> several siblings need is emitted as a SHALLOW leaf). Do not let two builders touch `registry.rs`
+> concurrently — `U5` requires registry↔router bidirectional parity, so a lost update there is a
+> silent contract break, not a merge conflict.
+
+The other pairings share no files:
+
+| Branch | Scope | Notes |
+|---|---|---|
+| **F1 corruption fix** | `hylla-concept/src/handlers/link.rs`, `hylla-model/src/edge.rs` | §0-NEXT item 3. If A3 landed the guard, only droplets B+C remain. RISKY. |
+| **GDD dogfood 1–5** | `hylla-settings`, `hylla-gdd`, `hylla-mcp/src/tools/gdd.rs`, `hylla-cli` | §5. **Start here and treat unit 1 as a PROBE** — §1 lists four capabilities built, green, and unreachable; if LSP wiring exposes a fifth, that changes the estimate, and learning it now beats learning it at G12. |
+| **`Community`→`ConceptGroup`** | `hylla-search/analytics/`, `hylla-mcp/src/tools/analytics.rs`, `hylla-fe-api`, `app/` | §3 inventory: ~148 sites, 21 files, 1 file rename. Mechanical. **Wire-breaking for FE** — `communities` / `include_communities`. |
+| **Hardening** | `.claude/hooks/subagent_gate.py`, `.claude/hooks/agent_record.py` | §4: the `command git commit` bypass, and recorder redaction + retention. Shallow leaf. |
+
+**Serial after those:** PR1a (§1.3 — BLOCKING, touches node identity, last attempt reverted because
+fixtures fed the registry its own vocabulary) → **G12**.
+
+**Do NOT start community detection.** R1 is ruled (DL-149, imports-weighted) but **R2/R3/R4 remain
+open**, and none of it is needed to dogfood. Dogfooding does NOT require MVP feature-complete —
+~11 units vs ~28. Build the remaining lanes THROUGH Hylla so the roadmap becomes dogfood evidence.
 
 ---
 
@@ -31,7 +104,9 @@
 
 ## 0-NOW. CURRENT STATE
 
-- **`main` is 9 commits ahead of `origin/main`, UNPUSHED**, plus this session's uncommitted
+- **`main` is 11 commits ahead of `origin/main`, UNPUSHED** (was 9 at session start; this session
+  added 2 docs/config commits). **Re-derive with `git rev-list --count origin/main..HEAD` — do not
+  quote this number.** Plus, at the moment of writing, this session's uncommitted
   docs/config work. HEAD at session start `6a599c3f`. **Hosted CI has NOT run any of it.**
 - Last reported green gate: `cargo xtask ci` exit 0 at `a9fb7785`, coverage 93.20%, full CLI
   37.55/38 MiB, Homebrew-shadow workaround applied, slim sidecar SKIPPED pending Q4.
@@ -153,7 +228,7 @@ hylla-mcp tools::ingest::tests::tools_ingest_mints_committed_bands_by_ingest_cou
 ```
 
 **That is the known `StorageAdapter` checkpoint-forwarding bug, and the fix is commit `6323571b`
-— which is UNPUSHED.** The scheduled job runs against `origin/main`, which is 9 commits behind and
+— which is UNPUSHED.** The scheduled job runs against `origin/main`, which is 11 commits behind and
 therefore still lacks it. Coverage succeeded on 08-02, 08-03, and 08-04 and first failed on 08-05,
 consistent with the bug landing on origin before the fix did. The four `ci` failures on 2026-08-04
 are the same class on pre-fix commits.
@@ -178,14 +253,19 @@ sibling branches under one cascade with **no `blocked_by` between them.**
 
 **Recommended shape** — the self-loop guard is the cheap high-value piece and closes the whole
 class, not just this path:
-- droplet A: self-loop guard in `Edge::validate` (1 symbol, well under DL-143 budget)
+- droplet A: self-loop guard in `Edge::validate` (1 symbol, well under DL-143 budget).
+  **⚠ SEQUENCING — droplet A is ALSO the Session-A3 cascade machinery test (see START HERE).**
+  It is deliberately the same unit, not a duplicate. If A3 landed it, **Session C's F1 branch is
+  droplets B and C ONLY** — do not re-plan A. If A3 did not land it (cascade defect, or A3 was
+  skipped), Session C's F1 branch carries all three. **Check `Edge::validate` for the guard before
+  planning this branch.**
 - droplet B: stop `handlers/link.rs` collapsing homonyms through the slug `HashMap`; carry exact
   sense ids instead
 - droplet C: regression test using two opaque `{mode:"new"}` homonym senses — the current 3
   `link_corpus` tests use none, which is why this survived
 - **RISKY: yes** — it writes graph edges. Needs proof ∥ Sol falsification plus an executed probe.
 
-### 3b. Get the remaining concept findings ruled on
+#### 3 (cont.) — the remaining concept findings still need a ruling
 
 §3's **F1 is a live silent-corruption bug**, not a design question. It needs a build unit.
 
