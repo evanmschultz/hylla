@@ -132,7 +132,8 @@ not derive file ownership from those two rows alone.**
 
 **The GDD branch does NOT end at unit 5. Read §5 carefully — it defines two different sets, and
 they are easy to conflate:**
-- **The MINIMAL working dogfood loop (~11 units)** = GDD **1–5**, plus GDD unit **8** (`G12b`,
+- **The MINIMAL working dogfood loop (~11 units)** = GDD **1–5**, plus GDD unit **8** (`G12b` —
+  position disputed, see the ⚠ box below;
   regenerate `packaging/lagom/gdd-editor.toml` from the live registry), plus **`WFAUTH-2/3`**,
   **`NCA-2/3/4`**, **`WF5C`**. *(`G12b` and "GDD unit 8" are THE SAME UNIT — count it once.)*
   This set is what unlocks building the remaining lanes THROUGH Hylla.
@@ -140,15 +141,37 @@ they are easy to conflate:**
   disk-hash-vs-graph lock strengthening; GDD doc reconciliation) are in §5's path and are needed for
   **MVP feature-complete**, but are NOT in §5's own minimal-loop list.
 
-> **⚠ UNRESOLVED SEQUENCING CONFLICT — do not silently pick a side; settle it in Session B.**
-> §5 presents units 1→10 as an **ORDERED** path, but §5's own minimal-loop list pulls unit **8**
-> (`G12b`) in while leaving 6, 7, 9, 10 out — so the two statements in §5 disagree about whether 8
-> may precede 6 and 7. **This is not merely editorial:** G12b regenerates
+> **⚠ G12b's POSITION IS THE WRONG QUESTION — orchestrator recommendation below, PENDING A
+> DEVELOPER RULING (recorded like R2–R4; not decided).**
+>
+> The conflict: §5 presents units 1→10 as an ORDERED path, but §5's own minimal-loop list pulls
+> unit **8** (`G12b`) in while leaving 6, 7, 9, 10 out. Not merely editorial — G12b regenerates
 > `packaging/lagom/gdd-editor.toml` **from the LIVE registry**, so running it before unit 7
-> (`hylla_gdd_status`) registers its tool would emit a profile missing that tool and require a
-> second regeneration. Either the minimal loop must also include 6 and 7, or G12b must be
-> re-run after them, or G12b is not truly in the minimal loop. **Resolve before Session C plans the
-> GDD branch** — an unattended run would otherwise pick one reading and bake it in.
+> (`hylla_gdd_status`) emits a profile missing that tool.
+>
+> **Diagnosis: G12b is not a unit at a position, it is a DERIVED ARTIFACT.** It goes stale whenever
+> a unit registers a tool — and **three do: unit 2 (`hylla_gdd_read`), unit 5
+> (`hylla_gdd_rederive`), unit 7 (`hylla_gdd_status`).** Any fixed slot is wrong for at least one of
+> them. That is why §5 contradicts itself: it is assigning a linear position to a non-linear thing.
+>
+> **RECOMMENDATION (a) — model it as a `confluence`, not a droplet.** The cascade vocabulary already
+> has this exact shape: *"a merge point where streams rejoin, MUST have non-empty `blocked_by`"*
+> (`docs/CASCADE_METHODOLOGY.md` §4.1). Make profile regeneration `blocked_by` EVERY tool-registering
+> unit. It then runs once, last, correct by construction — and the 6-vs-7-vs-8 ordering question
+> dissolves instead of being answered. Whether unit 7 is inside the minimal loop stops mattering.
+>
+> **RECOMMENDATION (b) — add a profile DRIFT CHECK to the gate.** Assert the committed
+> `gdd-editor.toml` byte-matches what the live registry would generate. Precedent is direct:
+> **GENERATED TOOL DOCS is one of HYLLA.md §1's five invariants**, and this is the same class — a
+> generated artifact currently kept correct by remembering to regenerate it. A drift check converts
+> "someone forgot" into a loud failure and retires this question permanently. Silent profile
+> staleness is exactly the §1 "built, green, unreachable" class: an agent cannot call a tool its
+> lagom profile omits.
+>
+> **THE OPEN CALL FOR THE DEVELOPER:** hard gate failure vs warning. Hard is more correct and matches
+> the invariant, but any tool-registry change without a regen turns CI red mid-cascade.
+> Orchestrator recommends HARD. This is a real tradeoff, not an obvious one — do not let an
+> unattended Session C decide it by default.
 
 **Serial after ALL of the above:** PR1a (§1.3 — BLOCKING, touches node identity, last attempt
 reverted because fixtures fed the registry its own vocabulary) → **G12**.
@@ -624,7 +647,10 @@ a DIFFERENT PRODUCT and out of scope.**
 4. **Mint new declarations in the fold** — emit `WorkingSetOp::Open` for post-edit blocks with no
    pre-edit row, or at minimum fail loud with the untracked count.
 5. **Non-destructive exit** for disk-landed/graph-rejected: a path-scoped `hylla_gdd_rederive`.
-6. Wire `rename_changeset` into `move_file` (G10) · 7. `hylla_gdd_status` · 8. G12b regenerate
+6. Wire `rename_changeset` into `move_file` (G10) · 7. `hylla_gdd_status` · 8. **G12b — see the
+   ⚠ box in START HERE: its numbered POSITION here is disputed. It is a derived artifact that goes
+   stale whenever units 2, 5, or 7 register a tool; recommendation is to model it as a `confluence`
+   blocked_by all three, plus a gate drift check. Pending a developer ruling.** G12b regenerates
    `packaging/lagom/gdd-editor.toml` from the live registry · 9. strengthen the concurrency lock
    (disk-hash-vs-graph `file_raw_hash` equality, not XOR) · 10. reconcile GDD docs.
 
