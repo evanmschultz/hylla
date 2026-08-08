@@ -799,9 +799,25 @@ impl VectorIndex for LibsqlStorage {
         // undercount (SPEC §1.1.22). WG6 makes this unconditional even for
         // UNSCOPED calls: closed-window rows occupy ANN slots that would
         // otherwise crowd out open rows.
+        //
+        // `COUNT(node_id)` — NOT `COUNT(*)` — DELIBERATELY, do not "simplify".
+        // `node_embeddings_vec_idx` is an EXPRESSION index on
+        // `libsql_vector_idx(embedding)` whose b-tree is EMPTY BY DESIGN (the
+        // ANN payload lives in `node_embeddings_vec_idx_shadow`), yet the
+        // planner still treats it as a covering index for a bare `COUNT(*)`:
+        // `EXPLAIN QUERY PLAN` shows `SCAN node_embeddings USING COVERING INDEX
+        // node_embeddings_vec_idx` → 0 on a fully populated table (stock
+        // sqlite3 does exactly this; libsql 0.9.30 currently does not).
+        // Naming a real non-null column forces the plan onto
+        // `sqlite_autoindex_node_embeddings_1` (the PK), so the count cannot
+        // depend on planner whim across `ANALYZE`, `PRAGMA optimize`, or a
+        // libsql bump. The failure this prevents is SILENT and total: `total ==
+        // 0` early-returns `Ok(vec![])`, i.e. EVERY vector search reports "no
+        // results" with no error, and any non-zero undercount silently shrinks
+        // the ANN candidate pool (SPEC §1.1.22 NO SILENT CAPS).
         let mut count_rows = self
             .conn
-            .query("SELECT COUNT(*) FROM node_embeddings", ())
+            .query("SELECT COUNT(node_id) FROM node_embeddings", ())
             .await
             .map_err(LibsqlError::from)?;
         let total: i64 = match count_rows.next().await.map_err(LibsqlError::from)? {
@@ -1651,6 +1667,43 @@ mod tests {
             .await
             .expect("top_k");
         assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, id);
+    }
+
+    /// Locks the candidate-pool COUNT against the EMPTY expression index.
+    /// `ANALYZE` + `PRAGMA optimize` populate `sqlite_stat1`, which is exactly
+    /// what can push the planner onto `node_embeddings_vec_idx` (empty b-tree)
+    /// as a covering index for a bare `COUNT(*)` → `total == 0` → silent
+    /// `Ok(vec![])` from every vector search. Real embedded libsql, real
+    /// `configure_embedding_dim`, populated table: hits MUST still come back.
+    #[tokio::test]
+    async fn top_k_survives_analyze_populating_planner_stats() {
+        let storage = store().await;
+        let artifact = ArtifactRef::new("github.com/hylla-io/vector-analyze", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let mut query = [0.0_f32; TEST_DIM];
+        query[0] = 1.0;
+        let id = NodeIdBuilder::new(&artifact).segment("analyzed").build();
+        seed_node(&storage, &scope, &id).await;
+        storage
+            .upsert_node_embedding(&scope, &id, s1(), &query)
+            .await
+            .expect("upsert analyzed");
+
+        storage
+            .conn
+            .execute_batch("ANALYZE; PRAGMA optimize;")
+            .await
+            .expect("ANALYZE + PRAGMA optimize");
+
+        let k = NonZeroU32::new(1).unwrap();
+        let hits = storage.top_k(&query, k, Some(&scope)).await.expect("top_k");
+        assert_eq!(
+            hits.len(),
+            1,
+            "post-ANALYZE top_k returned nothing: the candidate-pool COUNT hit the empty vector expression index"
+        );
         assert_eq!(hits[0].id, id);
     }
 
