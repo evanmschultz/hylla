@@ -1,10 +1,21 @@
 # HYLLA.md — the constitution
 
-> Loaded as common project memory from workspace root by any harness. **THIS FILE IS THE
-> SINGLE AUTHORITY** for architecture, quality, safety, sequencing, AND dispatch/model policy.
+> Loaded as common project memory from workspace root by any harness. **THIS FILE IS THE OPERATIVE
+> AUTHORITY** for architecture, quality, safety, sequencing, AND dispatch/model policy: where it and
+> another doc conflict on HOW TO EXECUTE, this file wins.
+>
+> **PRECEDENCE — INTENT vs EXECUTION.** This file SUMMARIZES ratified rulings, and a summary can
+> lose a clause. **The ratification record governs INTENT; this file governs EXECUTION.** Records,
+> in order: `docs/MVP_DECISIONS_LOG.md` (dated rulings, most recent wins) then
+> `docs/PLATFORM_VISION.md`. **If this file is NARROWER than the record it summarizes, the record
+> wins and THIS file is what must be corrected. A clause present in a record and absent here is a
+> DEFECT HERE, never a repeal — reversal requires a new dated ruling naming what it supersedes.**
+> Any §1 edit summarizing a ruling cites the record's `file:line` and is diffed clause-by-clause
+> against it. `docs/PLATFORM_VISION.md:200-202` is PROTECTED — do not edit.
+>
 > `AGENTS.md` was DELETED 2026-08-04 (developer decision); do not recreate it. `CLAUDE.md` in
 > both bare root and `main/` = POINTER to this file, carries no independent rules. Any other
-> document contradicting this one loses.
+> document contradicting this one on EXECUTION loses.
 > Read-first set: `docs/HANDOFF.md` §0-NOW (ACTIVE pending-chain sequencing) ·
 > `docs/MVP_EXECUTION_PLAN.md` (unit specs/tracks; wave framing superseded by handoff groups) ·
 > `docs/PLATFORM_VISION.md` (ratified rulings) · `docs/DEFERRED.md` (everything postponed +
@@ -19,6 +30,28 @@ desktop app (terax fork). Users BYO harness (Claude Code, Codex, omp, …) + API
 builds NO LLM infrastructure.
 
 Decided, load-bearing every wave:
+
+- **HYLLA HARDCODES NOTHING — IT ENFORCES DECLARATIONS AND FAILS LOUD. This is the first rule;
+  everything below is subordinate to it.** No workflow, no fusion, no review process, no hook, no
+  isolation policy, no taxonomy is compiled in. **Users DECLARE; Hylla type-checks the declaration,
+  runs it, ENFORCES that what was declared actually happened — and HARD-FAILS passing the real
+  error UP, never hiding or papering over it.** Our own defaults ship as **downloadable,
+  user-editable DEFINITIONS**, never as compiled-in behaviour. The analogy is a type-safe language:
+  do nearly anything, but be told when you broke your OWN stated intention, or when something
+  silent happened. This is SPEC §1.1.4 *primitives-not-policy* generalized from agent kinds to
+  workflow/fusion/hook/isolation/taxonomy kinds.
+  **Calling an agent is JUST running a CLI command.** ONE `argv` list the user declares, with
+  user-written placeholders Hylla substitutes (run dir, settings path, MCP config). Harnesses change
+  fast, so nothing about them is compiled in — a new harness needs a definition, never a recompile.
+  **Isolation is NOT an exception**: per-agent settings/CLAUDE.md/MCP is our shipped DEFAULT
+  workflow, tested to prove it hardens. Users run agents wherever they want; the shared-context
+  problem only arises when agents share a directory. If a user wants a harness's built-in workflows,
+  they keep them — THEY decide. Our defaults strip that bloat from spawned-agent context, and we
+  suggest the same to anyone running Hylla with their own orchestrator.
+  **Lagom is dual-purpose AND cross-harness**: authority gating (narrow-only merge) plus per-agent
+  settings/instruction TRANSLATION between harnesses (Claude Code ↔ Codex ↔ any grouping), with the
+  translations themselves user-definable. The gating half exists; **the translation half is not
+  built** and is a named unit.
 
 - **Provider-not-decider CORE (SPEC §1.1.20, amended 2026-07-12).** Core crates supply grounded
   graph context; skills return graph-group + findings + `suggested_next` + UNKNOWNS — NEVER
@@ -76,33 +109,36 @@ Decided, load-bearing every wave:
   path (stranded working rows → fail-loud report + auto-clean). Per-edit integer minting =
   superseded BUG (gdd.rs next_version); Phase A interim until G6/G9: live-graph edit leg,
   contained-arm ambiguity = typed fail-loud error.
-- **Workflows (ratified)**: declarative typed DAG skeleton (serde JSON, settings.db,
-  FE-renderable, auto-triggers typed agents) + rquickjs-sandboxed JS hooks (capability-scoped:
-  injected hylla ops only; ops/memory/timeout caps). Fusion = both paths user-selectable (naive
-  judge-compose + bage unit-level); per-agent contribution % logged; end-of-workflow audit agent
-  (MAST taxonomy).
+- **Workflows**: declarative **USER-DECLARED**-typed DAG skeleton (serde JSON, settings.db,
+  FE-renderable, auto-triggers user-declared agent types) + rquickjs-sandboxed JS hooks
+  (capability-scoped: injected hylla ops only; ops/memory/timeout caps). **Node PRIMITIVES**:
+  `agent | parallel | pipeline | conditional | loop | reduce`. **`judge` and `fusion` are NOT
+  primitives** — they are shipped workflow DEFINITIONS composed from those primitives, exactly as a
+  user composes their own; adding a composite needs no recompile. Hook kinds are likewise an OPEN
+  registry supplied by the definition.
+  **Fusion = both paths user-selectable (naive judge-compose + bage unit-level); full
+  customizability, lock-in nothing — users can design their own fusion/judge compositions**
+  (`docs/PLATFORM_VISION.md:200-202`). Per-agent contribution % logged (generic audit substrate,
+  independent of whether anyone fuses). End-of-workflow audit agent classifies against the
+  DECLARED failure taxonomy; MAST ships as our default taxonomy definition, user-replaceable.
+  **The FE is a viewer/editor over definitions — never a second workflow engine.**
 - **Harness runner + universal agent isolation (ratified; SPEC §1.1.30, §14.1)**: EVERY agent
   Hylla launches — workflow, fusion, judge, AND hylla-internal enrichment/summary +
   concept-mapping — runs in its OWN short-lived isolated tmp dir w/ own settings.json + own
-  lagom-gated MCP config. **⛔ FRAMING SUPERSEDED 2026-08-07: this is our shipped DEFAULT WORKFLOW,
-  NOT a compiled-in invariant.** Users run agents wherever they want; the shared-context problem
-  only arises when agents run in the SAME directory. Our job is to ship a good default, ENFORCE
-  whatever the user declared, and TEST that our default actually hardens. Re-rule before treating
-  any of this as immutable product policy.
-  **ZERO PARENT INHERITANCE = TARGET, NOT CURRENT STATE (HA3/HA4):** the
-  adapter routes generated settings/MCP + a RunDir cwd, but `--settings` loads ADDITIONAL settings
-  so omitted keys still inherit, and `--bare`'s suppression was removed (DL-155, it forced
-  API-key auth). Not implemented, not canary-proven — do NOT cite this bullet as evidence it holds. **Lagom = DUAL purpose**: context minimality
+  lagom-gated MCP config — **our shipped DEFAULT workflow definition, which we test to prove it
+  hardens.** Users declare otherwise if they want; Hylla enforces whatever was declared.
+  **NOT YET TRUE, do not cite as evidence:** zero parent inheritance. The adapter routes generated
+  settings/MCP + a RunDir cwd, but `--settings` loads ADDITIONAL settings so omitted keys still
+  inherit. Unproven until the isolation canary is green. **Lagom = DUAL purpose**: context minimality
   (everything the agent needs) AND authority gating (structurally nothing more, READS included);
   minting policies right IS the authority model — policies pin branch + snapshot/version bounds
   as fixed tool args → agents structurally cannot read OR write other branches. Internal agents
   reach code ONLY via gated GDD MCP — never a real-project `cwd` (`cwd` = RunDir-relative only;
-  cwd-escape designed out); **agent-authority floor (DL-156 — ⛔ DIRECTION SUPERSEDED 2026-08-07,
-  DO NOT BUILD, RE-RULE FIRST)**: DL-156 specified a NON-OVERRIDABLE compiled-in allowlist; the
-  developer then ruled **Hylla hardcodes NOTHING** — the tight allowlist belongs in our shipped
-  DEFAULT WORKFLOW definition, with Hylla ENFORCING whatever the user declared and FAILING LOUD
-  when it cannot. Deny-by-name ≠ capability boundary (measured bypass) still holds and still
-  justifies a tight DEFAULT. Per-adapter caveat: omp has NO structural tool-removal surface. GDD MCP =
+  cwd-escape designed out); **agent tool authority**: our shipped DEFAULT profile declares a tight
+  ALLOWLIST (never a denylist — deny-by-name is not a capability boundary, measured bypass), and
+  Hylla enforces whatever the user declared, failing loud when it cannot. Per-adapter reality: omp
+  has NO structural tool-removal surface, so the declaration is unenforceable there and MUST fail
+  loud rather than pretend. Default profile: GDD MCP =
   only file surface, `hylla_gdd_commit` = only commit surface; dirty-git-tree ingest = typed
   reject default + explicit `allow_dirty`. ONLY the orchestrating consumer harness runs from
   project cwd. Isolation-by-construction = the authority model (orphan reap + cwd-escape are
@@ -124,8 +160,10 @@ Decided, load-bearing every wave:
 - **Prompts fully customizable**: per node-TYPE × ACTION registered templates (NO generic
   fallback — missing type = fail-loud), editable FE + orch MCP, persisted in settings.db;
   untrusted content fenced ⟪HYLLA_DATA⟫ (helper in hylla-llm).
-- **FIVE INVARIANTS (SPEC §1.1.22–26)**: NO SILENT CAPS · SEARCH-FIRST · AGENT-DRIVEN
-  ENRICHMENT default · PER-MODEL THRESHOLDS · GENERATED TOOL DOCS.
+- **SIX INVARIANTS**: NO SILENT CAPS · SEARCH-FIRST · AGENT-DRIVEN ENRICHMENT default ·
+  PER-MODEL THRESHOLDS · GENERATED TOOL DOCS (SPEC §1.1.22–26) · **ENFORCE-THE-DECLARATION** —
+  Hylla hardcodes no workflow/fusion/review/hook/isolation/taxonomy policy; it enforces what the
+  user declared and hard-fails, surfacing the real error, when it cannot.
 - **Embeddings guard + tiering + usage skills (ratified 2026-07-14, DL-41)**: per-model
   `max_input_tokens` pre-flight guard, typed per-item InputTooLong, batch isolates offender,
   reported (never silent) resummarize|split|reject fallback (SPEC §6.3.2); node-split op user+

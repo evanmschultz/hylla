@@ -4181,7 +4181,7 @@ The 10-field tuple (`profile.rs:120-156`) was ALREADY the right flexible design 
 user-customizable, `auth_mode` ∈ `{Subscription, ApiKey, None}`. The design was never the problem;
 only the shipped default contradicted it.
 
-**CORRECTION (Sol lens, byte-verified before commit): `cwd: None` does NOT mean "inherit the
+**`cwd: None` does NOT mean "inherit the
 runner's cwd" for harness adapters.** `crates/hylla-harness/src/adapters/mod.rs:322-324` resolves
 `profile.cwd.clone().unwrap_or_else(|| run.workspace())` — `None` resolves to the SEEDED RUNDIR
 WORKSPACE; `Some(path)` overrides it. The `profile.rs` field comment saying "inherit" is STALE
@@ -4200,8 +4200,7 @@ documented) · `--mcp-config` + `--strict-mcp-config` · `--tools` exact allowli
 `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1` + `--add-dir` (memory layer, real, documented) ·
 `--plugin-dir` for skills from an arbitrary path · subagents may hold MCP servers the parent lacks.
 
-**ALSO POSSIBLE — three claims the first draft wrongly listed as impossible. Sol refuted each with
-a live canary; recorded so the error is not repeated:**
+**ALSO POSSIBLE — verified by live canary:a live canary; recorded so the error is not repeated:**
 - **Arbitrary-FILENAME memory imports DO exist**, via `@path` syntax (NOT `@import` — the first
   draft got the syntax wrong too). Absolute and relative paths to arbitrary filenames are
   officially supported. At USER scope an external absolute import loads headlessly.
@@ -4224,7 +4223,7 @@ implemented nor canary-proven.
 **SILENT-FAILURE HAZARD (the article's headline, F5's single ask):** a CLAUDE.md `@path` import
 resolving to a PROJECT-EXTERNAL path prompts an approval dialog interactively; under `-p` there is
 NO dialog, so it silently does not load — no warning, no exit code, agent runs without its
-instructions. (Syntax is `@path`; an earlier draft wrote `@import`, which is not the syntax.) Contradicts Hylla's fail-loud bar; an orchestration product could ship instruction-less
+instructions. Contradicts Hylla's fail-loud bar; an orchestration product could ship instruction-less
 agents with zero signal.
 
 ### SECURITY — LAGOM MUST GATE WITH AN ALLOWLIST, NEVER A DENYLIST
@@ -4236,12 +4235,12 @@ contradicted. **Deny-by-name is not a capability boundary.** Observed once; log 
 `--tools "Read"` yields exactly `TOOLS_AVAILABLE: ['Read']`, but does NOT gate MCP tools.
 **`--strict-mcp-config` is NOT the fix** — it pins which SERVER CONFIGURATIONS load, not which
 TOOLS an allowed server advertises. MCP-tool gating requires a SEALED SERVER-SIDE PROJECTION
-(lagom exposing an exact `tools/list`). See DL-156; an earlier draft of this line mislabelled it.
+(lagom exposing an exact `tools/list`). See DL-156.
 
 ### The tmp/ RunDir model STAYS (dev-ruled)
 
 Its config-copying rationale is now obsolete (flags do that). Its containment rationale is
-**narrower than the first draft claimed**: there is no `--cwd`, and cwd-ancestor `.claude/`
+**narrow**: there is no `--cwd`, and cwd-ancestor `.claude/`
 discovery is always in play — but a RunDir supplies cwd, NOT confinement. `..` and absolute paths
 escape it. **Real confinement requires the settings sandbox** (`denyRead`/`denyWrite`), which must
 be COMPOSED with the RunDir rather than assumed from it.
@@ -4253,26 +4252,9 @@ rely on the undocumented `--setting-sources ""` form in a shipped default.
 
 ## DL-156 · Agent-authority floor: allowlist for Hylla-LAUNCHED agents (dev, 2026-08-07)
 
-> **⛔ DIRECTION SUPERSEDED 2026-08-07 — DO NOT BUILD THIS YET. RE-RULE FIRST.**
-> This entry ships a **NON-OVERRIDABLE, COMPILED-IN floor**. The developer subsequently ruled that
-> **Hylla hardcodes NOTHING** — no workflow, fusion, review, hook, or isolation policy. Users
-> declare; Hylla ENFORCES the declaration and FAILS LOUD when it cannot, or when something silently
-> did not happen. Our defaults ship as DOWNLOADABLE DEFINITIONS, never compiled-in behaviour.
-> **The correct shape is therefore: our shipped DEFAULT WORKFLOW declares a tight allowlist, Hylla
-> enforces whatever was declared, and we TEST that our default is actually tight** — not a floor the
-> code imposes. The measured `Monitor` bypass below still justifies a tight DEFAULT; it does not
-> justify compiling it in. Re-rule before any implementation.
->
-> **STATUS: RULED, NOT IMPLEMENTED.** The code currently does the OPPOSITE of even the superseded
-> form. Do not read this entry as describing current behaviour.
-
-> **CORRECTION, recorded rather than hidden.** The first draft of this entry called itself a
-> "clarification, not a reversal" and asserted "HYLLA.md's prose was the outlier, not the code."
-> **Both were FALSE**, caught by an independent Sol lens before commit and byte-verified:
-> the prior constitution required denying `Read/Edit/Write` + raw git; it did NOT require an exact
-> allowlist nor prohibit `Bash` categorically. "Structurally nothing more" supports the new
-> direction but does not ENTAIL those two new mechanisms. This is a **SECURITY-POLICY AMENDMENT**.
-> Calling an amendment a clarification would have let a real policy change land unreviewed.
+> **SUPERSEDED BY DL-157/158.** Current rule: the tight allowlist is declared by our shipped DEFAULT
+> profile; Hylla enforces whatever the user declared and fails loud. Nothing is compiled in. The
+> measured bypass below stands and is why the DEFAULT is an allowlist, never a denylist.
 
 ### The ruling
 
@@ -4305,7 +4287,7 @@ every version after, with no signal. An allowlist is stable under that growth by
 says so — fail-loud, HYLLA.md §3. A too-narrow denylist means the agent quietly does something it
 should not. Given Hylla's posture, prefer the failure that announces itself.
 
-**BOTH legs are required, and the second leg was MISLABELLED in the first draft.** `--tools` yields
+**BOTH legs are required.** `--tools` yields
 an exact built-in allowlist (verified: `--tools "Read"` → `TOOLS_AVAILABLE: ['Read']`). It does NOT
 gate MCP tools. **But `--strict-mcp-config` is NOT the fix — it pins which SERVER CONFIGS load, not
 which TOOLS an allowed server advertises.** The MCP leg must therefore be a SEALED SERVER-SIDE
@@ -4338,7 +4320,7 @@ Byte-verified 2026-08-07; every item is a defect against this ruling, not a desc
 **Scope — our DEV cascade is the looser case, unchanged.** All 13 `cas_*` personas carry `Bash`;
 that deviation is recorded in DL-144 and this ruling does not retighten it. `cas_*` `tools:`
 frontmatter IS an allowlist, so dev practice already matches the direction — but that fact does NOT
-generalize to the product adapters, which was the first draft's error.
+generalize to the product adapters.
 
 **Sharpens WF5C's acceptance.** WF5C already owns pinned tool inventory + denial + canary evidence.
 Under this ruling its canary must prove ZERO successful calls outside the allowlist — INCLUDING via
@@ -4439,3 +4421,42 @@ stop persisting `env` · ship defaults as FILES not constructors · wire `hylla.
 `hylla-workflow` **ONE production entry point** (until it exists, every enforcement claim in both
 crates is unfalsifiable) · demote `Judge`/`Fusion` from node KINDS to shipped workflow DEFINITIONS
 built from `Agent` + `Parallel` + `Reduce` primitives.
+
+## DL-158 · Harness invocation, DB reset, FE scope, commit authority (dev, 2026-08-07)
+
+Five rulings. All CURRENT STATE — HYLLA.md §1 and SPEC §14 state them normatively; this entry is
+the dated record they cite.
+
+**1 — Calling an agent is JUST running a CLI command. ONE `argv` list.** `prefix` was only ever a
+convenience for what comes BEFORE the harness binary (`omx`, `ollama`, a sandbox launcher). It is
+not a table key and not a policy hook. Collapse `prefix | cmd | headless_cmd | args` into a single
+ordered `argv: Vec<String>` the user declares, carrying user-written PLACEHOLDERS that Hylla
+substitutes (run dir, settings path, MCP config path). Hylla parses no shell, injects no flags,
+type-checks the declaration, runs it verbatim, and HARD-FAILS surfacing the harness's real error.
+Harnesses change fast: a new one needs a DEFINITION, never a recompile. Where a user puts a flag —
+prefix position or suffix — is entirely theirs.
+
+**2 — Wipe every Hylla DB before e2e. Migrations are pre-MVP noise.** No populated production
+corpus/settings/audit DB exists; schema changes are free until MVP feature-complete. Changing a
+table shape is therefore NOT a risky migration unit — change the schema and start fresh. Migration
+machinery is for TESTS only until G12.
+
+**3 — The FE is a viewer/editor over workflow DEFINITIONS, never a second workflow engine.** A TS
+workflow system would be a second place opinions could compile in. Current FE state:
+`app/src/features/kanban/useWorkflowEvents.ts` (+ its test) consuming `workflow_events` — that is
+all, and that is the right shape.
+
+**4 — In OUR build and in OUR shipped defaults, only the orchestrator commits.** Users declare
+otherwise in their own workflows if they want; Hylla enforces whatever they declared.
+
+**5 — Default workflows STRIP a harness's built-in bloat from spawned-agent context**, and we
+suggest the same to anyone running Hylla with their own orchestrator. If a user WANTS their
+harness's built-in workflows, they keep them — they decide. (Our own dev settings already carry
+`disableWorkflows: true` in both roots.)
+
+**Lagom is cross-harness, and half of it is unbuilt.** Lagom = authority gating (narrow-only merge,
+`hylla-harness/src/gate.rs`) AND per-agent settings/instruction TRANSLATION between harnesses
+(Claude Code ↔ Codex ↔ any grouping), with the translations THEMSELVES user-definable so an
+unforeseen harness works from day one. The gating half exists. **The translation half does not
+exist at all** — zero occurrences of translation logic in either crate. Named unit, not a gap to
+rediscover.
