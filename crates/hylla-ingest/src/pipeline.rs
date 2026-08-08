@@ -1752,7 +1752,9 @@ mod tests {
 
     use hylla_blob_fs::FsBlobStore;
     use hylla_doc::PdfiumDocLoader;
-    use hylla_llm::{CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter};
+    use hylla_llm::{
+        BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter,
+    };
     use hylla_model::{ReleaseStamp, VersionScheme};
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
@@ -2072,7 +2074,7 @@ mod tests {
             calls: AtomicUsize::new(0),
         });
         let runtime = ContentEmbeddingRuntime::new(
-            embedder.clone(),
+            BoundedEmbedder::from_untimed_for_tests(embedder.clone()),
             GuardConfig {
                 max_input_tokens: 8_192,
                 margin: 0,

@@ -700,7 +700,9 @@ mod tests {
 
     use async_trait::async_trait;
     use camino::Utf8PathBuf;
-    use hylla_llm::{CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter};
+    use hylla_llm::{
+        BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter,
+    };
     use hylla_model::{NodeIdBuilder, ReleaseStamp, SnapshotWindow, VersionScheme};
     use smol_str::SmolStr;
 
@@ -1280,9 +1282,9 @@ mod tests {
         let prepared =
             resolve_embedding_inputs(plan, |_| panic!("direct content needs no read")).unwrap();
         let runtime = ContentEmbeddingRuntime::new(
-            Arc::new(FakeEmbedder {
+            BoundedEmbedder::from_untimed_for_tests(Arc::new(FakeEmbedder {
                 model: "provider/model".to_owned(),
-            }),
+            })),
             GuardConfig {
                 max_input_tokens: 8192,
                 margin: 32,

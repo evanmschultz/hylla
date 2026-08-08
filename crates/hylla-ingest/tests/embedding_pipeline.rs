@@ -16,7 +16,9 @@ use hylla_ingest::{
     embedding::{ContentEmbeddingRuntime, EmbeddingLowerError},
     pipeline::{EmbeddingExecutionError, IngestError},
 };
-use hylla_llm::{CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter};
+use hylla_llm::{
+    BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter,
+};
 use hylla_model::{ArtifactRef, Scope, Snapshot};
 use hylla_storage::{Storage, StorageError};
 use hylla_storage_libsql::LibsqlStorage;
@@ -127,7 +129,7 @@ async fn configured_pipeline_persists_vectors_and_reports_completed_counts() {
     let storage = store(Some(dimension)).await;
     let (blobs, _blob_dir) = blob_store();
     let runtime = ContentEmbeddingRuntime::new(
-        Arc::new(TinyEmbedder::new()),
+        BoundedEmbedder::from_untimed_for_tests(Arc::new(TinyEmbedder::new())),
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,
@@ -201,7 +203,7 @@ async fn runtime_storage_dimension_mismatch_rejects_before_provider_or_candidate
     let (blobs, _blob_dir) = blob_store();
     let embedder = Arc::new(TinyEmbedder::new());
     let runtime = ContentEmbeddingRuntime::new(
-        embedder.clone(),
+        BoundedEmbedder::from_untimed_for_tests(embedder.clone()),
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,
@@ -255,7 +257,7 @@ async fn split_fallback_defers_after_clean_reconcile_without_candidate_artifact_
     let (blobs, _blob_dir) = blob_store();
     let embedder = Arc::new(TinyEmbedder::new());
     let runtime = ContentEmbeddingRuntime::new(
-        embedder.clone(),
+        BoundedEmbedder::from_untimed_for_tests(embedder.clone()),
         GuardConfig {
             max_input_tokens: 1,
             margin: 0,
@@ -311,7 +313,7 @@ async fn provider_failure_returns_typed_error_after_clean_reconcile_without_cand
     let (blobs, _blob_dir) = blob_store();
     let embedder = Arc::new(TinyEmbedder::failing());
     let runtime = ContentEmbeddingRuntime::new(
-        embedder.clone(),
+        BoundedEmbedder::from_untimed_for_tests(embedder.clone()),
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,

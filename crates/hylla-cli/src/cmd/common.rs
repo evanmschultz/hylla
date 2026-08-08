@@ -19,7 +19,7 @@
 //! for anything that needs to branch on it, e.g. this module's own tests).
 
 use std::num::NonZeroU32;
-use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
 use camino::Utf8Path;
@@ -296,18 +296,30 @@ pub fn resolve_content_embedding_runtime(
     );
     let wire = resolved.route.wire_model.as_str();
     let base_url = resolved.provider.base_url.value.as_str();
-    let embedder = match &resolved.provider.key_env_var {
+    let api_key = match &resolved.provider.key_env_var {
         Some(name) => {
             // Through `hylla-config`, never `std::env` here: that crate is the
             // SOLE env reader (SPEC §14.3, `cargo xtask env-guard`). The typed
             // error names the VARIABLE only; the value goes straight into the
             // client and is never logged, stored, or re-rendered.
-            let key = resolve_secret_from_env(&name.value)
-                .context("read the embedding API key named by providers.<p>.key_env_var")?;
-            OpenAiCompat::with_api_key(base_url, wire, key)
+            Some(
+                resolve_secret_from_env(&name.value)
+                    .context("read the embedding API key named by providers.<p>.key_env_var")?,
+            )
         }
-        None => OpenAiCompat::new(base_url, wire),
+        None => None,
     };
+    // Timeouts are DECLARED, never defaulted here: both are required
+    // `Resolved<NonZeroU64>` on the provider, and `bounded` is the only ctor
+    // that mints the `BoundedEmbedder` the runtime demands (HYLLA §8).
+    let embedder = OpenAiCompat::bounded(
+        base_url,
+        wire,
+        api_key,
+        Duration::from_millis(resolved.provider.timeout_ms.value.get()),
+        Duration::from_millis(resolved.provider.connect_timeout_ms.value.get()),
+    )
+    .context("build the timeout-bounded embedding client for models.embed_content")?;
     let tokenizer = entry
         .tokenizer
         .as_ref()
@@ -329,14 +341,8 @@ pub fn resolve_content_embedding_runtime(
     // that could silently drift as either domain grows.
     let fallback = FallbackPolicy::from_token(fallback.value.as_str())
         .context("map models.embed_content.fallback_policy onto the embedding fallback domain")?;
-    let runtime = ContentEmbeddingRuntime::new(
-        Arc::new(embedder),
-        guard,
-        counter,
-        wire,
-        dim.value,
-        fallback,
-    )?;
+    let runtime =
+        ContentEmbeddingRuntime::new(embedder, guard, counter, wire, dim.value, fallback)?;
     Ok(Some(runtime))
 }
 

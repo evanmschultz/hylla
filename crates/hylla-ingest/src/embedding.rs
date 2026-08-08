@@ -17,7 +17,7 @@ use bage::{
 };
 use camino::{Utf8Path, Utf8PathBuf};
 use hylla_llm::{
-    EmbedOutcome, Embedder, GuardConfig, TokenCounter,
+    BoundedEmbedder, EmbedOutcome, Embedder, GuardConfig, TokenCounter,
     fallback::{
         FallbackAction, FallbackEvent, FallbackField, FallbackMatrixError, FallbackPolicy,
         resolve_fallback,
@@ -500,8 +500,14 @@ pub fn validate_content_fallback(
 /// This carrier deliberately performs no embedding, I/O, configuration lookup,
 /// or persistence; a later execution unit consumes these already-validated
 /// dependencies.
+///
+/// TIMEOUT BOUNDING IS TYPE-LEVEL, NOT GREP-LEVEL: the field is a
+/// [`BoundedEmbedder`], whose ctor is crate-private to `hylla-llm`, so an
+/// unbounded `Arc<dyn Embedder>` has NO path into this carrier (HYLLA §8 —
+/// outbound HTTP always sets `timeout` + `connect_timeout`). An allowlist scan
+/// is one-shot and evadable; the compiler is neither.
 pub struct ContentEmbeddingRuntime {
-    embedder: Arc<dyn Embedder>,
+    embedder: BoundedEmbedder,
     guard: GuardConfig,
     token_counter: TokenCounter,
     model: String,
@@ -541,8 +547,12 @@ impl ContentEmbeddingRuntime {
     /// Content `resummarize` is rejected by [`validate_content_fallback`] and
     /// retained as its original [`FallbackMatrixError`] source. No provider,
     /// configuration, filesystem, network, or storage operation occurs here.
+    ///
+    /// The [`BoundedEmbedder`] parameter is the enforcement point: callers
+    /// CANNOT pass a raw `Arc<dyn Embedder>` — it does not coerce, and the
+    /// wrapper is unforgeable outside `hylla-llm`'s timeout-setting ctors.
     pub fn new(
-        embedder: Arc<dyn Embedder>,
+        embedder: BoundedEmbedder,
         guard: GuardConfig,
         token_counter: TokenCounter,
         model: impl Into<String>,
@@ -553,7 +563,7 @@ impl ContentEmbeddingRuntime {
         if model.trim().is_empty() {
             return Err(EmbeddingRuntimeError::BlankModel);
         }
-        let embedder_model = embedder.model_id().to_owned();
+        let embedder_model = embedder.as_arc().model_id().to_owned();
         if model != embedder_model {
             return Err(EmbeddingRuntimeError::ModelMismatch {
                 configured_model: model,
@@ -572,9 +582,12 @@ impl ContentEmbeddingRuntime {
     }
 
     /// The exact injected embedder; callers cannot replace it after validation.
+    ///
+    /// Still `&Arc<dyn Embedder>`: reading the port out is harmless, since the
+    /// control is that CONSTRUCTION takes the bounded wrapper.
     #[must_use]
     pub fn embedder(&self) -> &Arc<dyn Embedder> {
-        &self.embedder
+        self.embedder.as_arc()
     }
 
     /// Per-model input guard bound to the injected embedder identity.
@@ -1235,6 +1248,7 @@ mod tests {
             Arc,
             atomic::{AtomicUsize, Ordering},
         },
+        time::Duration,
     };
 
     use super::*;
@@ -1302,7 +1316,7 @@ mod tests {
         let embedder = fake_embedder("provider/embed-v1");
         let same_embedder = Arc::clone(&embedder);
         let runtime = ContentEmbeddingRuntime::new(
-            embedder,
+            BoundedEmbedder::from_untimed_for_tests(embedder),
             guard,
             runtime_counter(),
             "provider/embed-v1",
@@ -1326,7 +1340,7 @@ mod tests {
     fn content_embedding_runtime_rejects_blank_and_mismatched_models() {
         for model in ["", " \t\n"] {
             let error = ContentEmbeddingRuntime::new(
-                fake_embedder("provider/embed-v1"),
+                BoundedEmbedder::from_untimed_for_tests(fake_embedder("provider/embed-v1")),
                 runtime_guard(),
                 runtime_counter(),
                 model,
@@ -1342,7 +1356,7 @@ mod tests {
         }
 
         let error = ContentEmbeddingRuntime::new(
-            fake_embedder("provider/embed-v1"),
+            BoundedEmbedder::from_untimed_for_tests(fake_embedder("provider/embed-v1")),
             runtime_guard(),
             runtime_counter(),
             "provider/other-v1",
@@ -1366,7 +1380,7 @@ mod tests {
         });
         let embedder: Arc<dyn Embedder> = fake.clone();
         let error = ContentEmbeddingRuntime::new(
-            embedder,
+            BoundedEmbedder::from_untimed_for_tests(embedder),
             runtime_guard(),
             runtime_counter(),
             "provider/configured-model",
@@ -1392,7 +1406,7 @@ mod tests {
             (FallbackPolicy::Reject, ContentFallback::Reject),
         ] {
             let runtime = ContentEmbeddingRuntime::new(
-                fake_embedder("provider/embed-v1"),
+                BoundedEmbedder::from_untimed_for_tests(fake_embedder("provider/embed-v1")),
                 runtime_guard(),
                 runtime_counter(),
                 "provider/embed-v1",
@@ -1407,7 +1421,7 @@ mod tests {
     #[test]
     fn content_embedding_runtime_preserves_the_exact_fallback_matrix_source() {
         let error = ContentEmbeddingRuntime::new(
-            fake_embedder("provider/embed-v1"),
+            BoundedEmbedder::from_untimed_for_tests(fake_embedder("provider/embed-v1")),
             runtime_guard(),
             runtime_counter(),
             "provider/embed-v1",
@@ -1424,7 +1438,7 @@ mod tests {
     #[test]
     fn content_embedding_runtime_debug_redacts_provider_internals_and_input() {
         let runtime = ContentEmbeddingRuntime::new(
-            fake_embedder("provider/embed-v1"),
+            BoundedEmbedder::from_untimed_for_tests(fake_embedder("provider/embed-v1")),
             runtime_guard(),
             runtime_counter(),
             "provider/embed-v1",
@@ -1441,6 +1455,51 @@ mod tests {
         assert!(!debug.contains("SENTINEL_RUNTIME_PROVIDER_SECRET"));
         assert!(!debug.contains("SENTINEL_RUNTIME_PROVIDER_INPUT"));
         assert!(!debug.contains("0.0"));
+    }
+
+    /// Locks the type-level bound: `new` takes a [`BoundedEmbedder`] ONLY.
+    ///
+    /// The negative half is a COMPILE-TIME guarantee, unexpressible as an
+    /// assertion — `Arc<dyn Embedder>` has no coercion to `BoundedEmbedder`,
+    /// and the wrapper's field + `new` are private to `hylla-llm`, so the sole
+    /// non-test mint is a timeout-setting ctor. What IS runtime-checkable is
+    /// asserted here: the real production mint (`OpenAiCompat::bounded`) is
+    /// accepted, and the wrapper round-trips the SAME `Arc` back out — no
+    /// re-wrap, no substitution between construction and use.
+    #[test]
+    fn content_embedding_runtime_takes_only_a_bounded_embedder_and_round_trips_it() {
+        let embedder = fake_embedder("provider/embed-v1");
+        let runtime = ContentEmbeddingRuntime::new(
+            BoundedEmbedder::from_untimed_for_tests(Arc::clone(&embedder)),
+            runtime_guard(),
+            runtime_counter(),
+            "provider/embed-v1",
+            NonZeroU32::new(8).unwrap(),
+            FallbackPolicy::Reject,
+        )
+        .unwrap();
+        assert!(Arc::ptr_eq(runtime.embedder(), &embedder));
+
+        // The production ctor is the only non-test source of the wrapper, so
+        // prove it actually satisfies this parameter (no network occurs).
+        let bounded = hylla_llm::OpenAiCompat::bounded(
+            "http://127.0.0.1:1/v1",
+            "provider/embed-v1",
+            None,
+            Duration::from_millis(30_000),
+            Duration::from_millis(5_000),
+        )
+        .unwrap();
+        let from_production = ContentEmbeddingRuntime::new(
+            bounded,
+            runtime_guard(),
+            runtime_counter(),
+            "provider/embed-v1",
+            NonZeroU32::new(8).unwrap(),
+            FallbackPolicy::Reject,
+        )
+        .unwrap();
+        assert_eq!(from_production.embedder().model_id(), "provider/embed-v1");
     }
 
     fn scope() -> Scope {

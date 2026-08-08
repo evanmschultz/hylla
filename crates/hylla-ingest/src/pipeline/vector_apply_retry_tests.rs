@@ -8,7 +8,9 @@ use camino::Utf8PathBuf;
 use futures::StreamExt;
 use hylla_blob_fs::FsBlobStore;
 use hylla_doc::PdfiumDocLoader;
-use hylla_llm::{CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter};
+use hylla_llm::{
+    BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter,
+};
 use hylla_model::{
     ArtifactRef, Edge, EdgeQuery, Node, NodeQuery, Scope, Snapshot, SnapshotPredicate,
 };
@@ -125,7 +127,7 @@ async fn applied_checkpoint_retry_finalizes_without_provider_or_temporal_drift()
         calls: AtomicUsize::new(0),
     });
     let runtime = ContentEmbeddingRuntime::new(
-        embedder.clone(),
+        BoundedEmbedder::from_untimed_for_tests(embedder.clone()),
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,
