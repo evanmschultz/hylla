@@ -106,10 +106,14 @@ personas run on opus and are the **fallback for when codex is unavailable** (exi
 `ANTHROPIC_API_KEY`. Opus-vs-Opus is not an independent lens; if you fall back on a RISKY unit,
 record that the independent lens was not obtained.
 
-**Builders run on `sonnet` (DL-148) because a correct droplet is 1–2 code blocks.** That bet only
-holds if sizing holds — so treat a `BLOCKED — OVERSIZE` report as a **planner/plan-QA defect to
-fix**, never as a builder failure to route around. Re-plan the droplet; do not re-dispatch it to a
-bigger model to force it through.
+**Builders run on `opus` with LOW thinking effort (DL-152, supersedes DL-148's sonnet carve-out).**
+The builder does NOT author its own size measurement — the planner sets it, plan-QA and build-QA
+re-derive it. Treat a `BLOCKED — OVERSIZE` report as a **planner/plan-QA defect to fix**, never as
+a builder failure to route around. Re-plan the droplet; do not force it through.
+
+**Before concluding a model cannot do a job, exhaust flags, settings, and prompt structure**
+(dev-ruled 2026-08-07). Writing off a model without searching the configuration space proves
+nothing — and matters doubly for fusion, where it discards an arm of a comparison.
 
 ## 6. Failure handling
 

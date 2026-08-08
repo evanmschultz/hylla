@@ -406,8 +406,48 @@ either already in `HYLLA.md`/this file or genuinely dead, **except these two:**
   count, byte size, and SHA-256 match against `docs/fixtures/G12_LEGACY_DOGFOOD_DELETE.json`.
   Pre-authorized means "do not re-ask for permission", not "skip the verification".
 
+### 6. NEW UNITS opened 2026-08-07 — harness authority + isolation
+
+All four came out of a research + adversarial pass whose first draft was BLOCKING. **None is
+implemented; do not read the governing DLs as descriptions of current behaviour.**
+
+- **HA1 — replace the deny set with the DL-156 allowlist floor.** `adapters/claude.rs` emits
+  `permissions.deny` from `DEFAULT_DENY_TOOLS`; DL-156 requires a non-overridable exact built-in
+  allowlist + a SEALED SERVER-SIDE MCP projection (note: `--strict-mcp-config` pins server CONFIGS,
+  NOT the tools a server advertises — it is not an MCP-tool allowlist). `profile.rs::validate()`
+  performs no capability check, so nothing structurally prevents widening today. **WF5C is the
+  implementing/proving unit.** Per-adapter caveat: `adapters/omp.rs` has NO structural
+  tool-removal surface ("these tools STAY ADVERTISED") — the floor is UNENFORCEABLE on omp until
+  upstream provides one. Record it; do not pretend otherwise.
+- **HA2 — ADOPT the settings sandbox.** `sandbox.filesystem.denyRead`/`denyWrite` are OS-enforced
+  and ship today; Hylla uses NEITHER (`grep denyRead|denyWrite crates/hylla-harness/` → nothing).
+  Canary evidence: the `Monitor` denylist bypass returned `cat: ./secret.txt: Operation not
+  permitted` under sandbox, and the secret without it. A RunDir supplies cwd, NOT confinement —
+  `..` and absolute paths escape it. This was wrongly written up as an upstream gap; it is OURS.
+- **HA3 — replace `--bare`'s suppression without breaking OAuth.** `--bare` is out of the shipped
+  defaults (DL-155) because it forces API-key auth, but its settings/hooks/plugin suppression went
+  with it. **`--safe-mode` is the leading candidate** — documented as disabling
+  CLAUDE.md/skills/plugins/hooks/MCP while "auth, model selection, built-in tools, and permissions
+  work normally." Its composition with explicitly injected settings/MCP/plugins is UNVERIFIED.
+  Do NOT use `--setting-sources ""` in a shipped default: the empty-string form is undocumented.
+- **HA4 — the F2/F5 real-binary isolation canary.** "No parent inheritance" is NEITHER implemented
+  NOR proven: the adapter appends only `--settings --mcp-config --strict-mcp-config`, and
+  `--settings` is ADDITIONAL settings, so omitted keys still inherit. The canary must inject
+  sentinels into every context source and assert absence in the spawned process's real payload.
+  Gates ARTICLES.md F2 and F5.
+
 ### Standing constraints
 - Every governance/doc edit gets a Sol falsification pass before it is done (DL-140, §5).
+  **This has now caught BLOCKING errors in orchestrator doc output three sessions running** —
+  most recently three CRITICAL false claims, including a vendor-gap ask for a capability that
+  already ships. Treat it as load-bearing, never a formality.
+- **Capability-ABSENCE claims are BLOCKED from any doc** until an accept-vs-control probe plus a
+  second independent lens have attempted refutation (`docs/CASCADE_METHODOLOGY.md` §11.2).
+  `--help` is NOT a sufficient oracle for the Claude CLI — real flags are hidden from it.
+- **Refresh graphify BEFORE dispatching any drop/wave**, not only after commits
+  (`docs/CASCADE_METHODOLOGY.md` §11.1). Measured in A3: 12/17 agents called graphify first,
+  ZERO called it last, and the graph only rebuilds on commit — so within a wave agents query a
+  graph predating all uncommitted work.
 - Line numbers from ANY source — graph, handoff, dispatch brief — are hints to RE-DERIVE.
 - Never push without explicit consent. Never bulk-delete without explicit consent.
 

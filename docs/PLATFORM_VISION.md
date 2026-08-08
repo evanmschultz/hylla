@@ -130,7 +130,16 @@ Full synthesis: session scratchpad; per-agent reports in workflow journal. Verdi
 - **C harness matrix.** omp = omp.sh (Pi fork over can1357/oh-my-pi Rust core; CONFIRM vs oh-omp
   collision). Headless: `claude -p` / `codex exec` / `omp -p`. Isolation: Codex `CODEX_HOME` clean
   single-root (best); Claude `CLAUDE_CONFIG_DIR` undocumented + leaks local .claude (#3833), clean
-  path = `--bare -p --settings --mcp-config` (bare skips OAuth → needs API key); omp OMP_PROFILE
+  path = `--bare -p --settings --mcp-config` (bare skips OAuth → needs API key) **[SUPERSEDED BY
+  DL-155, 2026-08-07: the parenthetical was CORRECT and the code contradicted it. `--bare` is NOT
+  our clean path — it forces API-key auth, and Hylla's default is OAuth/subscription. `--bare`
+  removed from `default_claude()`; users may still opt into it via the tuple. What the adapter
+  ACTUALLY appends is `--settings --mcp-config --strict-mcp-config` (`adapters/claude.rs:90-101`)
+  and a RunDir cwd — that is config ROUTING, NOT zero-inheritance: `--settings` is "additional"
+  settings, so omitted keys still inherit, and a RunDir gives cwd but NOT confinement.
+  `--safe-mode` (auth-preserving) and the settings sandbox (`denyRead`/`denyWrite`, OS-enforced,
+  currently unused by Hylla) are the candidate replacements; composition UNVERIFIED. Named
+  follow-up, needs a real-binary canary]**; omp OMP_PROFILE
   only, AUTO-INHERITS .claude/.codex MCP on first run = isolation hazard. Output: claude json /
   codex JSONL (broken w/ MCP active #15451) / omp text (flag unknown). **Tuple must grow 5→~10
   fields:** + env{}, cwd, config_dir + MCP-seed step, output_mode, timeout_ms; api-info →

@@ -84,16 +84,29 @@ Decided, load-bearing every wave:
 - **Harness runner + universal agent isolation (ratified; SPEC §1.1.30, §14.1)**: EVERY agent
   Hylla launches — workflow, fusion, judge, AND hylla-internal enrichment/summary +
   concept-mapping — runs in its OWN short-lived isolated tmp dir w/ own settings.json + own
-  lagom-gated MCP config, no parent inheritance. **Lagom = DUAL purpose**: context minimality
+  lagom-gated MCP config. **⛔ FRAMING SUPERSEDED 2026-08-07: this is our shipped DEFAULT WORKFLOW,
+  NOT a compiled-in invariant.** Users run agents wherever they want; the shared-context problem
+  only arises when agents run in the SAME directory. Our job is to ship a good default, ENFORCE
+  whatever the user declared, and TEST that our default actually hardens. Re-rule before treating
+  any of this as immutable product policy.
+  **ZERO PARENT INHERITANCE = TARGET, NOT CURRENT STATE (HA3/HA4):** the
+  adapter routes generated settings/MCP + a RunDir cwd, but `--settings` loads ADDITIONAL settings
+  so omitted keys still inherit, and `--bare`'s suppression was removed (DL-155, it forced
+  API-key auth). Not implemented, not canary-proven — do NOT cite this bullet as evidence it holds. **Lagom = DUAL purpose**: context minimality
   (everything the agent needs) AND authority gating (structurally nothing more, READS included);
   minting policies right IS the authority model — policies pin branch + snapshot/version bounds
   as fixed tool args → agents structurally cannot read OR write other branches. Internal agents
   reach code ONLY via gated GDD MCP — never a real-project `cwd` (`cwd` = RunDir-relative only;
-  cwd-escape designed out); agent profiles deny built-in Read/Edit/Write AND raw git — GDD MCP =
+  cwd-escape designed out); **agent-authority floor (DL-156 — ⛔ DIRECTION SUPERSEDED 2026-08-07,
+  DO NOT BUILD, RE-RULE FIRST)**: DL-156 specified a NON-OVERRIDABLE compiled-in allowlist; the
+  developer then ruled **Hylla hardcodes NOTHING** — the tight allowlist belongs in our shipped
+  DEFAULT WORKFLOW definition, with Hylla ENFORCING whatever the user declared and FAILING LOUD
+  when it cannot. Deny-by-name ≠ capability boundary (measured bypass) still holds and still
+  justifies a tight DEFAULT. Per-adapter caveat: omp has NO structural tool-removal surface. GDD MCP =
   only file surface, `hylla_gdd_commit` = only commit surface; dirty-git-tree ingest = typed
   reject default + explicit `allow_dirty`. ONLY the orchestrating consumer harness runs from
-  project cwd. Isolation-by-construction = the authority model (orphan reap, config
-  non-inherit, cwd-escape all structural). 10-field tuple in settings.db; secrets = NAMES
+  project cwd. Isolation-by-construction = the authority model (orphan reap + cwd-escape are
+  structural TODAY; config non-inherit is PENDING per HA3/HA4 — see the target note above). 10-field tuple in settings.db; secrets = NAMES
   persist, resolved values spawn-time-only never serialized. Embeddings = own openai-compat
   adapter (user-configured); everything customizable.
 - **Agent tool-call audit (ratified; SPEC §1.1.31, §14.5)**: every hylla-spawned agent's full
@@ -259,15 +272,22 @@ roles[7]{role,model,notes}:
   qa-falsification,"sol — HIGH on RISKY, MEDIUM routine","SOL OWNS FALSIFICATION, via headless codex exec. Never run falsification on the same family as the builder"
   qa-falsification-FALLBACK,"opus","ONLY when codex exec is unavailable (exit 143 / CODEX_EXHAUSTED). Fallback is the BUILT-IN Agent tool = subscription billing; NEVER claude -p or ANTHROPIC_API_KEY. Using opus as the primary falsification lens on a RISKY unit violates this policy and MUST be declared in the verdict's first line"
   qa-proof,opus,"proof/verification QA stays Opus"
-  builder,"sonnet for a TRUE 1-2-block cascade droplet; opus otherwise","DL-148. Sonnet is authorized ONLY under cascade sizing, because a correct droplet IS 1-2 code blocks (DL-143: over budget at >=3 symbols / >60 prod LOC / >3 prod files). The builder MUST STOP and report BLOCKED-OVERSIZE rather than build past that. An oversize droplet reaching a builder is a PLANNER/plan-QA defect and MUST be flagged, never absorbed — the flag is the point. Non-cascade or unsized work = opus"
+  builder,"opus LOW thinking","DL-152 (2026-08-07) SUPERSEDES DL-148's sonnet carve-out. Sonnet's OUTPUT was fine; its SELF-MEASUREMENT was not (~30 prod LOC claimed vs 36 actual), and measured sizing is the ENTIRE basis on which a smaller model was authorized — circular. The builder NO LONGER authors the authoritative size: planner sets it, plan-QA and build-QA re-derive it. Builder still MUST STOP and report BLOCKED-OVERSIZE rather than build past DL-143 budget (>=3 symbols / >100 prod LOC hard, >60 needs written justification / >3 prod files); an oversize droplet reaching a builder is a PLANNER/plan-QA defect and the flag is the point"
   research,opus,"version checks, docs lookup, multi-source comparisons"
   everything-else,opus,"closeout, synthesis, milestone review, doc QA, audits"
-BANNED[1]: "NEVER haiku or luna. Sonnet ONLY under the builder row's cascade-sizing condition. Fable retired 2026-08-05"
+BANNED[1]: "NEVER haiku or luna. Fable retired 2026-08-05. No sonnet carve-out remains (DL-152)"
 ```
 
-  **Vary THINKING LEVEL, not model family, to match task weight (DL-148).** Opus is the floor for
-  everything except the sonnet carve-out above; reach for more or less reasoning effort rather than
-  a weaker model.
+  **Vary THINKING LEVEL, not model family, to match task weight (DL-148).** Opus is the floor
+  everywhere; reach for more or less reasoning effort rather than a weaker model.
+
+  **BEFORE writing off a model, exhaust FLAGS, SETTINGS, and PROMPT STRUCTURE (dev-ruled
+  2026-08-07).** A review phase that concludes "this model can't do the job" without first
+  searching the configuration space has proven nothing — and DL-152 is the cautionary case: it
+  bundled a process fix (stop letting builders self-measure) with a model swap, and the process fix
+  alone may have sufficed. This matters most for FUSION, where writing off a model wrongly discards
+  a whole arm of a comparison. Any published claim that a model underperforms MUST show the
+  flag/setting/prompt space was searched first, or it is unfalsifiable.
 
   **WHY BOTH LENSES, WHY SOL OWNS FALSIFICATION:** same-family review has a PROVEN blind spot —
   measured 2026-08-04, round 2 of two consecutive Opus QA passes over one handoff refuted round 1

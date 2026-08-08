@@ -20,8 +20,10 @@ Non-negotiable, and the reason article A0 ships first:
 5. **Name the confound.** GDD harness-drift caveat wherever agent behavior is measured.
 6. **N is stated, always.** Anecdote is labeled anecdote.
 
-**Count: 16 articles across 6 tracks.** 1 writable now, 3 gated on cascade dogfood,
-5 gated on MVP code, 4 gated on G12/corpus, 3 gated on research runs.
+**Count: 20 articles across 6 tracks** (verified `grep -cE '^### [A-F][0-9]+ ·'` = 20 —
+a prior line claimed 17 and was byte-false; recount before editing this number).
+**1 writable now: A0.** F5 is placed next to F2 because they share a canary, not in numeric order.
+Everything else is gated — see each entry's Preconditions, and Sequencing below.
 
 ---
 
@@ -198,7 +200,9 @@ dependency graph — not re-detection.
 ### F1 · Lagom: authority as context minimality
 **TLDR:** Minting a policy right IS the authority model — pin branch and snapshot bounds as
 fixed tool args and the agent structurally cannot read or write outside them.
-**Preconditions:** WF5C denial + canary evidence · pinned tool inventory.
+**Preconditions:** WF5C non-overridable built-in allowlist + sealed server-side MCP projection +
+canary evidence · pinned tool inventory. (DL-156: "denial" was the pre-2026-08-07 framing; a
+denylist is not a capability boundary.)
 **Test:** deterministic canary attempts every forbidden operation; assert zero successes and a
 complete permitted-call stream.
 **Falsifier:** any successful out-of-scope read or write.
@@ -206,12 +210,87 @@ complete permitted-call stream.
 ### F2 · Universal agent isolation
 **TLDR:** Every spawned agent gets its own dir, settings, and MCP config — no parent
 inheritance — so isolation is structural rather than promised.
-**Preconditions:** **a real-binary canary test.** Today the `--bare` guarantee rests on a
-prose note from 2026-07-12 against CLI 2.1.207 while we run 2.1.221. That gap is itself worth
-reporting.
+**Preconditions:** **a real-binary canary test.** UPDATED 2026-08-07: the prose note this
+previously rested on (2026-07-12, CLI 2.1.207) is now doubly stale — we run **2.1.223**, and
+`--bare` has been REMOVED from our default claude profile because it forces API-key auth
+(see F5). The canary is therefore MORE necessary, not less: whatever replaces `--bare`'s
+suppression must be proven, not assumed.
 **Test:** inject sentinel strings into every context source (user memory, project memory,
 skills, hooks, output styles); assert absent from the spawned process's actual payload.
 **Falsifier:** any sentinel that leaks.
+
+### F5 · The config-isolation surface, and where it fails SILENTLY
+**TLDR:** A harness-of-harnesses must give every agent its own instructions, tools, and MCP set
+without dictating the user's auth, cwd, or flags. Most of that is now achievable by flag — but
+the remaining gaps fail *silently*, which is the actual hazard for anything launching agents
+programmatically.
+
+**Status: NOT WRITABLE YET.** An earlier draft of this entry called itself "writable now"; an
+adversarial pass returned BLOCKING and refuted three of its central claims. Preliminary evidence
+exists (2026-08-07, CLI **2.1.223**, macOS, three lenses) but the entry is gated on: the F2 canary ·
+**N stated separately for EVERY arm** · retained commands/output/controls as durable artifacts ·
+second-version replication. Several arms are N=1 and one (`Monitor`) is N≥2.
+
+> **This entry's own history is the strongest argument for its evidentiary bar, and belongs IN the
+> article.** The first draft asserted that filesystem confinement did not exist, that
+> arbitrary-filename memory imports did not exist, and that no code depended on deny-framing.
+> **All three were false and were caught by an independent lens before publication.** The recurring
+> error shape was *asserting capability-ABSENCE from insufficient probing* — specifically, grepping
+> `--help` for a CLI that deliberately hides real flags from it. Any article claiming a vendor gap
+> must survive that failure mode; ours did not, twice, until an adversarial pass forced it to.
+
+**What is POSSIBLE — publish this first, so the gap section is not mistaken for whining:**
+- Settings: `--settings <file>` + `--setting-sources`. Empty-string form suppresses all scopes
+  (**empirically verified, NOT documented** — flag that).
+- MCP: `--mcp-config` + `--strict-mcp-config` pins the set (project `.mcp.json` exclusion
+  directly observed; **user-scope exclusion is doc-only, UNVERIFIED**).
+- Tools: `--tools` yields an exact allowlist.
+- Instructions: `--append-system-prompt-file <abs path>` — true arbitrary path, arbitrary
+  filename, **fails loud** on a missing file.
+- Memory layer: `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1` + `--add-dir <abs dir>`.
+- Skills: `--plugin-dir` from an arbitrary path.
+
+**THE ASK — exactly ONE upstream defect. Everything else below is ours, or discoverability.**
+
+**The defect: a project-external memory import is dropped SILENTLY in non-interactive mode.**
+A CLAUDE.md `@path` import resolving outside the working directory requires approval — documented,
+correct security behaviour. Interactively a dialog appears. Under `-p` there is no dialog, so the
+import is omitted with **no warning, no diagnostic, and exit status 0**; the agent runs without its
+instructions and nothing signals it. Verified N=2, absent from text, JSON, stream-JSON, and
+import-specific debug output. **The fix asked for is a non-interactive diagnostic (warning or
+non-zero status) or an explicit pre-approval mechanism — not removal of the approval requirement.**
+Note precisely: *the approval gate is not the bug; the silence is.* An earlier draft called the
+approval behaviour itself a correctness bug — that was wrong, and conflating fail-closed security
+with a defect is exactly how a vendor ask loses credibility.
+
+**NOT gaps — corrected after an adversarial pass refuted them:**
+- ~~No filesystem confinement~~ — **FALSE.** Settings-based `sandbox.filesystem.denyRead`/
+  `denyWrite` are OS-enforced and ship today. Canary: the `Monitor` bypass returned `cat:
+  ./secret.txt: Operation not permitted` under sandbox. **Hylla simply does not use it** — an
+  adoption gap of ours, not a vendor gap. A RunDir supplies cwd, never confinement.
+- ~~No arbitrary-filename memory route~~ — **FALSE.** `@path` imports accept arbitrary absolute
+  filenames and load at user scope.
+- ~~Denylist gating is a vendor defect~~ — **reframed.** The `Monitor` bypass (N≥2) is real and
+  worth reporting, but the lesson is a BUILDER lesson: gate with an allowlist and compose the
+  sandbox. Deny-by-name decays as the tool surface grows; that is inherent, not a bug to file.
+
+**Genuine friction, worth reporting but NOT asked as fixes:** no per-subagent `settings.json` ·
+no `--cwd`/`--chdir` · `--settings` merges rather than replaces, so "no inheritance" needs proof
+not assumption · `--strict-mcp-config` pins server CONFIGS, not the TOOLS a server advertises ·
+several load-bearing flags (`--system-prompt-file`, `--append-system-prompt-file`,
+`--append-subagent-system-prompt`) are hidden from `--help` while being officially documented,
+so **`--help` is not a sufficient oracle** — a discoverability defect that directly caused two of
+our own false conclusions · `--bare` forces API-key auth, which is why it cannot be a
+subscription-authenticated tool's isolation default.
+
+**Test:** for every mechanism above, a behavioral canary that does not depend on model
+self-report (a codeword the model must emit, or an out-of-band `sqlite3`/`cat` check) plus a
+negative control with the mechanism removed.
+**Falsifier:** any mechanism we call impossible turning out to exist, or any silent failure we
+report turning out to emit a warning we missed. **Both already fired once during research and
+were caught** — that is the standard this entry is held to.
+**Honest scoping:** single CLI version, single OS, several items observed once (marked above).
+State N. Do not generalize to other harnesses — we have not tested them.
 
 ### F3 · Auditing agents you don't trust
 **TLDR:** Durable tool-call streams as ground truth — an agent's self-report is a claim to
@@ -235,13 +314,18 @@ orchestrator bloat.
 ## Sequencing
 
 1. **A0 now.** Sets the bar.
-2. **B1–B3 as cascade dogfoods accumulate.** They are a byproduct of working, not extra work.
-3. **F2, F4 next** — cheap, and they gate honest claims everywhere else.
-4. **D1, D3 after G12.**
-5. **C1–C3 after the GDD edit leg is reachable.**
-6. **E1 once one research cascade has run** — likely the highest-impact article.
-7. **D2, D4, E2, E3, F1, F3 last** — each blocked on substantial code.
-8. **B4 whenever the four arms can be run.** Never before.
+2. **F5 after its gates close, not before.** It is the one entry asking an UPSTREAM fix, which
+   raises its bar rather than lowering it: a wrong vendor ask is worse than a late one, and this
+   entry's first draft already had three central claims refuted. Needs the F2 canary, per-arm N,
+   retained artifacts, and second-version replication.
+3. **B1–B3 as cascade dogfoods accumulate.** They are a byproduct of working, not extra work.
+4. **F2, F4 next** — cheap, and they gate honest claims everywhere else. F2's canary is shared
+   with F5, so run them together.
+5. **D1, D3 after G12.**
+6. **C1–C3 after the GDD edit leg is reachable.**
+7. **E1 once one research cascade has run** — likely the highest-impact article.
+8. **D2, D4, E2, E3, F1, F3 last** — each blocked on substantial code.
+9. **B4 whenever the four arms can be run.** Never before.
 
 ## Open questions blocking specific articles
 

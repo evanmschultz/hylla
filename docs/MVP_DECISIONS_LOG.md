@@ -4150,3 +4150,292 @@ the guard's last remaining bypass: no fresh-INSERT path escapes `ChangeSet::vali
 **Interaction with DL-150a.** Until this lands, `ResolveSenseError::AliasCycle`'s self-arm stays
 live defence in depth and MUST NOT be deleted as dead code. After it lands, re-assess whether the
 resolve-time arm is still reachable at all before touching it.
+
+## DL-155 · OAuth is the default, Hylla never dictates auth; harness-surface facts recorded (dev, 2026-08-07)
+
+### The ruling
+
+**Hylla is a harness of harnesses. For USER-DEFINED agents it NEVER dictates auth mode, cwd, flags,
+or workflow.** It supplies good defaults, passes everything through, and fails loud. Users call
+whatever harness they want, for whatever agent they define, with whatever flags and workflow they
+choose.
+
+**SCOPE, added after review — the unqualified "NEVER dictates" was too absolute.** HYLLA.md §1
+deliberately DOES constrain the agents HYLLA ITSELF launches: RunDir cwd, pinned MCP authority,
+GDD-only mutation, and (per DL-156) a non-overridable tool floor. That is the authority model, not
+a contradiction of this ruling. The line is WHO LAUNCHES: consumer/user-defined agents are
+unrestricted; Hylla-launched agents get the floor.
+
+**Our defaults are OAuth/subscription** — and downloadable GitHub workflows we ship often rely on
+that. Hylla is NOT an API-key-only product.
+
+**Consequence, and the defect that prompted this:** `crates/hylla-harness/src/defaults.rs`
+`default_claude()` declared `auth_mode: Subscription` with an EMPTY `key_env_var` while passing
+`--bare`, whose help states verbatim *"Anthropic auth is strictly ANTHROPIC_API_KEY or apiKeyHelper
+via --settings (OAuth and keychain are never read)."* That default could authenticate by NEITHER
+path. `--bare` is removed from the default; users who want it set it themselves through the tuple's
+user-customizable `args`/`headless_cmd`. `default_codex()` was already correct (no `--bare`;
+ChatGPT auth via an isolated `CODEX_HOME`); `default_omp()`'s `ApiKey` is correct by design.
+
+The 10-field tuple (`profile.rs:120-156`) was ALREADY the right flexible design — `args`
+user-customizable, `auth_mode` ∈ `{Subscription, ApiKey, None}`. The design was never the problem;
+only the shipped default contradicted it.
+
+**CORRECTION (Sol lens, byte-verified before commit): `cwd: None` does NOT mean "inherit the
+runner's cwd" for harness adapters.** `crates/hylla-harness/src/adapters/mod.rs:322-324` resolves
+`profile.cwd.clone().unwrap_or_else(|| run.workspace())` — `None` resolves to the SEEDED RUNDIR
+WORKSPACE; `Some(path)` overrides it. The `profile.rs` field comment saying "inherit" is STALE
+relative to adapter behaviour and should be corrected in code. Users still choose where their
+agents run — via `Some(path)` — but the default is the RunDir, not the caller's cwd.
+
+### Verified Claude Code surface — measured 2026-08-07 against **2.1.223**, three lenses
+
+Recorded so this is not re-researched. **`--help` is NOT a sufficient oracle for this CLI** — several
+load-bearing flags are hidden from it while being officially documented. Two research passes in one
+session wrongly concluded flags were ABSENT by grepping `--help`; use accept-vs-control probes.
+
+POSSIBLE: `--settings` + `--setting-sources` (empty-string suppresses all scopes — empirical, NOT
+documented) · `--mcp-config` + `--strict-mcp-config` · `--tools` exact allowlist ·
+`--append-system-prompt-file <abs path>` (arbitrary path AND filename, fails loud) ·
+`CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1` + `--add-dir` (memory layer, real, documented) ·
+`--plugin-dir` for skills from an arbitrary path · subagents may hold MCP servers the parent lacks.
+
+**ALSO POSSIBLE — three claims the first draft wrongly listed as impossible. Sol refuted each with
+a live canary; recorded so the error is not repeated:**
+- **Arbitrary-FILENAME memory imports DO exist**, via `@path` syntax (NOT `@import` — the first
+  draft got the syntax wrong too). Absolute and relative paths to arbitrary filenames are
+  officially supported. At USER scope an external absolute import loads headlessly.
+- **`--safe-mode` exists** and is auth-PRESERVING: it disables CLAUDE.md/skills/plugins/hooks/MCP
+  while "auth, model selection, built-in tools, and permissions work normally." **This is the
+  leading candidate to replace `--bare`'s suppression without breaking OAuth** — its composition
+  with explicitly injected settings/MCP/plugins is UNVERIFIED and must be tested before adoption.
+- **Filesystem confinement EXISTS** — settings-based `sandbox.filesystem.denyRead`/`denyWrite`,
+  OS-enforced. Canary: the `Monitor` bypass returned `cat: ./secret.txt: Operation not permitted`
+  under sandbox, and the secret without it. **Hylla uses NEITHER today** (`grep denyRead|denyWrite
+  crates/hylla-harness/` → nothing). This converts a claimed upstream gap into an ADOPTION unit.
+
+STILL NOT POSSIBLE: per-subagent `settings.json` · `--cwd`/`--chdir`.
+**NOT PROVEN, do not claim:** "no parent inheritance". The adapter appends only `--settings`,
+`--mcp-config`, `--strict-mcp-config` (`adapters/claude.rs:90-101`) — it does NOT append
+`--append-system-prompt-file` despite `defaults.rs`'s docstring saying so, and real help calls
+`--settings` "ADDITIONAL settings", so OMITTED KEYS STILL INHERIT. Zero-inheritance is neither
+implemented nor canary-proven.
+
+**SILENT-FAILURE HAZARD (the article's headline, F5's single ask):** a CLAUDE.md `@path` import
+resolving to a PROJECT-EXTERNAL path prompts an approval dialog interactively; under `-p` there is
+NO dialog, so it silently does not load — no warning, no exit code, agent runs without its
+instructions. (Syntax is `@path`; an earlier draft wrote `@import`, which is not the syntax.) Contradicts Hylla's fail-loud bar; an orchestration product could ship instruction-less
+agents with zero signal.
+
+### SECURITY — LAGOM MUST GATE WITH AN ALLOWLIST, NEVER A DENYLIST
+
+Measured: with `--disallowed-tools "Read,Bash,Grep,Glob"` the named tools were removed, and the
+agent read the target file anyway via `Monitor`, which executes shell (`TOOL_USE: Monitor
+{'command': 'cat ./secret.txt'}`). The model's prose then narrated a clean run the tool stream
+contradicted. **Deny-by-name is not a capability boundary.** Observed once; log retained.
+`--tools "Read"` yields exactly `TOOLS_AVAILABLE: ['Read']`, but does NOT gate MCP tools.
+**`--strict-mcp-config` is NOT the fix** — it pins which SERVER CONFIGURATIONS load, not which
+TOOLS an allowed server advertises. MCP-tool gating requires a SEALED SERVER-SIDE PROJECTION
+(lagom exposing an exact `tools/list`). See DL-156; an earlier draft of this line mislabelled it.
+
+### The tmp/ RunDir model STAYS (dev-ruled)
+
+Its config-copying rationale is now obsolete (flags do that). Its containment rationale is
+**narrower than the first draft claimed**: there is no `--cwd`, and cwd-ancestor `.claude/`
+discovery is always in play — but a RunDir supplies cwd, NOT confinement. `..` and absolute paths
+escape it. **Real confinement requires the settings sandbox** (`denyRead`/`denyWrite`), which must
+be COMPOSED with the RunDir rather than assumed from it.
+Keep building for it; test and revisit later. Per HYLLA.md §1 isolation-by-construction remains the
+authority model — a flag is a promise, a directory boundary is a fact. **Users still choose where
+their agents run.** Removing `--bare` DOES lose its settings/hooks suppression; replacing that
+suppression is a NAMED FOLLOW-UP requiring a real-binary canary (ARTICLES.md F2/F5), and must not
+rely on the undocumented `--setting-sources ""` form in a shipped default.
+
+## DL-156 · Agent-authority floor: allowlist for Hylla-LAUNCHED agents (dev, 2026-08-07)
+
+> **⛔ DIRECTION SUPERSEDED 2026-08-07 — DO NOT BUILD THIS YET. RE-RULE FIRST.**
+> This entry ships a **NON-OVERRIDABLE, COMPILED-IN floor**. The developer subsequently ruled that
+> **Hylla hardcodes NOTHING** — no workflow, fusion, review, hook, or isolation policy. Users
+> declare; Hylla ENFORCES the declaration and FAILS LOUD when it cannot, or when something silently
+> did not happen. Our defaults ship as DOWNLOADABLE DEFINITIONS, never compiled-in behaviour.
+> **The correct shape is therefore: our shipped DEFAULT WORKFLOW declares a tight allowlist, Hylla
+> enforces whatever was declared, and we TEST that our default is actually tight** — not a floor the
+> code imposes. The measured `Monitor` bypass below still justifies a tight DEFAULT; it does not
+> justify compiling it in. Re-rule before any implementation.
+>
+> **STATUS: RULED, NOT IMPLEMENTED.** The code currently does the OPPOSITE of even the superseded
+> form. Do not read this entry as describing current behaviour.
+
+> **CORRECTION, recorded rather than hidden.** The first draft of this entry called itself a
+> "clarification, not a reversal" and asserted "HYLLA.md's prose was the outlier, not the code."
+> **Both were FALSE**, caught by an independent Sol lens before commit and byte-verified:
+> the prior constitution required denying `Read/Edit/Write` + raw git; it did NOT require an exact
+> allowlist nor prohibit `Bash` categorically. "Structurally nothing more" supports the new
+> direction but does not ENTAIL those two new mechanisms. This is a **SECURITY-POLICY AMENDMENT**.
+> Calling an amendment a clarification would have let a real policy change land unreviewed.
+
+### The ruling
+
+**Every Hylla-LAUNCHED agent receives a NON-OVERRIDABLE exact built-in allowlist excluding
+shell/exec/direct-file tools, plus a sealed server-side MCP projection. User configuration may
+NARROW this floor, never WIDEN it.**
+
+**CONSUMER orchestrators remain unrestricted** — this does NOT retract DL-155. The distinction is
+who launches the agent: users stay free to call any harness, any flags, any auth, any cwd for
+THEIR OWN agents; the floor binds only agents HYLLA itself launches. DL-155's "never dictates" was
+written too absolutely and is scoped by this entry.
+
+**The measurement that forces it (2026-08-07, Claude Code 2.1.223).** An agent launched with
+`--disallowed-tools "Read,Bash,Grep,Glob"` had those tools correctly removed from its available
+set — and read the target file anyway:
+
+```
+TOOL_USE: Monitor {'command': 'cat ./secret.txt', ...}
+```
+
+`Monitor` executes shell and was not on the denylist. Worse, the model's prose then narrated a
+clean run that its own tool stream contradicted — a second reminder that only the stream is
+evidence. **Observed once; log retained.**
+
+**Why a denylist can never be repaired by adding names.** The built-in tool surface GROWS every CLI
+release, so any enumeration decays silently — it is correct on the day it is written and weaker
+every version after, with no signal. An allowlist is stable under that growth by construction.
+
+**Failure modes point the right way.** A too-narrow allowlist means the agent cannot do its job and
+says so — fail-loud, HYLLA.md §3. A too-narrow denylist means the agent quietly does something it
+should not. Given Hylla's posture, prefer the failure that announces itself.
+
+**BOTH legs are required, and the second leg was MISLABELLED in the first draft.** `--tools` yields
+an exact built-in allowlist (verified: `--tools "Read"` → `TOOLS_AVAILABLE: ['Read']`). It does NOT
+gate MCP tools. **But `--strict-mcp-config` is NOT the fix — it pins which SERVER CONFIGS load, not
+which TOOLS an allowed server advertises.** The MCP leg must therefore be a SEALED SERVER-SIDE
+PROJECTION: lagom exposes an exact `tools/list` and nothing more. Strict config alone is not an
+MCP-tool allowlist and must never be documented as one.
+
+**Hylla-launched agents get NO Bash.** GDD MCP is the only file surface, `hylla_gdd_commit` the only
+commit surface, so such an agent has no legitimate shell need. This retires a structural weakness
+rather than patching it: HYLLA.md §6's orchestrator-only-git rule rests on
+`.claude/hooks/subagent_gate.py`, which `docs/HANDOFF.md` §4 records as bypassable
+(`command git commit` passes). An agent that never holds shell cannot reach that bypass.
+
+### What must change — this ruling is NOT satisfied by current code
+
+Byte-verified 2026-08-07; every item is a defect against this ruling, not a description of it:
+- `crates/hylla-harness/src/adapters/claude.rs` — `DEFAULT_DENY_TOOLS` and a generated
+  `permissions.deny` block. This is a DENYLIST and must become an allowlist.
+- `crates/hylla-harness/src/adapters/omp.rs` — states "approval-deny IS the mechanism" and admits
+  omp has NO structural tool-removal surface: the tools "STAY ADVERTISED". **The floor is
+  UNENFORCEABLE on omp** until upstream provides a removal surface. Record the caveat; do not
+  pretend the floor holds there.
+- `crates/hylla-harness/src/profile.rs` — `args` is arbitrary and `validate()` performs no
+  capability check, so nothing structurally prevents widening.
+- `docs/MVP_EXECUTION_PLAN.md` — CORRECTED in this same pass (the DENY instruction now carries the
+  pending allowlist floor). Implementation still rides WF5C.
+- **WF5C is the implementing unit** and is still PENDING. Its canary must prove ZERO successful
+  calls outside the allowlist INCLUDING via tools nobody enumerated — the exact case `Monitor`
+  exposed. Strictly stronger than what the same canary would prove against a denylist.
+
+**Scope — our DEV cascade is the looser case, unchanged.** All 13 `cas_*` personas carry `Bash`;
+that deviation is recorded in DL-144 and this ruling does not retighten it. `cas_*` `tools:`
+frontmatter IS an allowlist, so dev practice already matches the direction — but that fact does NOT
+generalize to the product adapters, which was the first draft's error.
+
+**Sharpens WF5C's acceptance.** WF5C already owns pinned tool inventory + denial + canary evidence.
+Under this ruling its canary must prove ZERO successful calls outside the allowlist — INCLUDING via
+tools nobody enumerated, which is the exact case `Monitor` exposed. Strictly stronger than what the
+same canary would have proven against a denylist.
+
+## DL-157 · Hylla hardcodes NOTHING — enforcement engine, not opinion provider (dev, 2026-08-07)
+
+> **GOVERNING RULING. Supersedes the DIRECTION of DL-156, and scopes DL-155. Blocks the
+> intent-restoration cascade, which must land BEFORE any further harness/workflow implementation.**
+
+### The ruling
+
+**Hylla is a harness of harnesses. It hardcodes NO workflow, NO fusion, NO review process, NO hook,
+NO isolation policy.** Users call ANY harness via `prefix + cmd + args` (all flags pass through
+verbatim). Users design their own hooks and workflows. **Hylla's job is to ENFORCE that what the
+user DECLARED actually happened and that the RIGHT thing happened — and to FAIL LOUD when it cannot
+enforce, or when something silently did not happen.** Our own defaults ship as **fast downloadable
+definitions** (workflows, hooks, profiles), NEVER compiled-in behaviour.
+
+**The analogy is a type-safe language:** it lets you do nearly anything, and tells you when you
+broke your OWN stated intention, or when something silent (a leak) happened. Hylla is that, for
+agent orchestration. It is not a standard library of opinions.
+
+**Isolation is NOT an exception.** It is our shipped DEFAULT WORKFLOW, which we test against to
+prove it hardens well. The shared-context problem only arises when agents run in the SAME
+directory; users may run agents wherever they want. A user opting into `--bare`, or any other flag,
+is their call — Hylla enforces the declaration, never overrules it.
+
+### The drift — traced, byte-verified, never ruled
+
+**The intent landed INTACT and was lost 43 minutes later to lossy summarization.**
+- `48ce45fb` 2026-07-12 **13:25:54** — `docs/PLATFORM_VISION.md:200-202` records the ratification
+  verbatim, and STILL DOES: *"fusion = BOTH paths, user-selectable — … full customizability,
+  lock-in nothing. **Users can design their own fusion/judge compositions.**"*
+- `34f404e1` 2026-07-12 **14:08:12** — `HYLLA.md` is born carrying only the first half.
+  `grep "lock-in nothing\|design their own" HYLLA.md` → **0**. The sentence entered once and stood
+  **26 days unmodified** (`git log -S`). Never argued, never reversed, never ruled.
+- `2dfccae1` 2026-07-14 — the code lands, faithfully implementing the drifted doc.
+
+**ROOT CAUSE — a precedence bug, and it will recur unless fixed.** `HYLLA.md` declares itself
+supreme over `docs/PLATFORM_VISION.md`, but PLATFORM_VISION is the **RATIFICATION RECORD**. A
+SUMMARY outranks its own SOURCE, so a dropped clause silently became authoritative.
+**FIX: where HYLLA.md summarizes a ratified ruling, the ratification record governs INTENT and
+HYLLA.md governs EXECUTION.** Any correction that skips this drifts again.
+
+**DL-142 already ordered part of the fix on 2026-08-04** — HYLLA.md's "declarative typed DAG
+skeleton" *"must be amended to say user-declared explicitly."* `grep "user-declared" HYLLA.md` →
+**0**. Overdue; needs no new ruling.
+
+**The irony, recorded so it is not repeated:** cascade — genuinely OUR internal methodology — was
+correctly quarantined out of the product as marketplace-optional. Fusion and the workflow node
+kinds — which the ratification record says USERS should define — were compiled into a
+`#[serde(deny_unknown_fields)]` enum.
+
+### Measured state of the implementation (2026-08-07)
+
+- **`hylla-harness` and `hylla-workflow` have ZERO production callers** — nothing outside those two
+  crates depends on either. Nothing enforces anything because nothing runs. "Enforce what the user
+  declared" is not partially implemented; it is vacuously unimplemented.
+- **TWO incompatible types both named `HarnessProfile`** (`hylla_settings::harness` vs
+  `hylla_harness::profile`) differ in `prefix`, `headless_cmd`, `output_mode` tokens, and
+  `mcp_seed`. **Every shipped default row is un-spawnable by construction.** The `settings_boundary`
+  doc-test passes only by round-tripping `default_claude()` through itself — a fixture modelling an
+  assumed contract, the §2 landmine class.
+- **SECURITY: `env` values ARE persisted** (`hylla-settings/src/harness.rs:140` →
+  `PROFILE_COLUMNS` includes `env`), contradicting §1's "secrets = NAMES persist, resolved values
+  never serialized". The sibling `hylla_harness` type gets it right via `#[serde(skip)]`. The guard
+  test destructures `env: _` and asserts only on COLUMN NAMES, so a real key stays green.
+- **User-declared `cwd` is SILENTLY DISCARDED** (`hylla-workflow` spawn path sets `profile.cwd =
+  None`); the fail-loud variant already exists for omp and is unused on the main path. Same for
+  `mcp_seed` and `config_dir`.
+- **`hylla.log` — the only observation verb the hook sandbox grants — is a no-op.**
+- **Fusion is unwired either way:** the engine's `Fusion` arm calls `run_leaf`, never
+  `fusion::fuse`; `HookKind::Reduce` (the user-definable reducer) has ZERO call sites. Neither our
+  path nor the user path reaches the engine — **the cheapest possible moment to correct direction.**
+- Enforce-vs-provide ratio ≈ **1:4**. `gate.rs`'s narrow-only merge with persisted-record
+  re-verification is the ONE correct primitive and is the template for the rest.
+
+### Ordered restoration — docs FIRST, precedence FIRST
+
+1. **HYLLA.md §1**: new leading bullet stating this ruling; discharge DL-142's `user-declared`
+   amendment; **fix the precedence rule**.
+2. **HYLLA.md fusion bullet**: restore PLATFORM_VISION's dropped clause; mark the engine-wiring gap
+   as OPEN, not shipped.
+3. **SPEC §14.2 / §14.1 / §1.1.30**: re-derive from the corrected §1. Separate the evidence-backed
+   tight DEFAULT from compiled-in policy.
+4. **`docs/WAVE2_PLAN.md` W7 · `docs/MVP_EXECUTION_PLAN.md`**: re-scope AFTER §14.2 settles.
+5. **`docs/CASCADE_METHODOLOGY.md:12-13`**: becomes a REFERENCE to §1; it is currently the best
+   articulation in the repo and is the drafting source for step 1.
+
+**DO NOT EDIT `docs/PLATFORM_VISION.md:200-202`** — it is the intact ratification record and the
+source everything else is restored FROM.
+
+### Code, in leverage order
+Collapse the two `HarnessProfile` types · turn the silent `cwd` override into a typed refusal ·
+stop persisting `env` · ship defaults as FILES not constructors · wire `hylla.log` · give
+`hylla-workflow` **ONE production entry point** (until it exists, every enforcement claim in both
+crates is unfalsifiable) · demote `Judge`/`Fusion` from node KINDS to shipped workflow DEFINITIONS
+built from `Agent` + `Parallel` + `Reduce` primitives.

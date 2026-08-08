@@ -271,20 +271,42 @@ Two changes DL-148 makes that matter here:
 
 - **Fable is retired.** Planning is Opus (high thinking) AND an independent Sol HIGH review —
   still two lenses, never one. Vary THINKING LEVEL, not model family, to match task weight.
-- **`sonnet` is authorized for builders — but ONLY under cascade sizing, and that is not a
-  loosening, it is a bet on this methodology.** A correct droplet IS 1–2 code blocks (§3), so a
-  small model is the right tool. The bet only holds if the sizing holds, which makes the builder's
-  **`BLOCKED — OVERSIZE`** flag load-bearing: a droplet exceeding 1–2 blocks must be REFUSED and
-  reported, never absorbed. An oversize droplet reaching a builder is a **planner or plan-QA
-  defect**, and the flag is how it gets found. A builder that quietly stretches to finish hides
-  exactly the failure §3's measured sizing exists to catch. Haiku and luna remain banned outright.
+- **Builders run on OPUS with LOW thinking effort (DL-152, 2026-08-07 — SUPERSEDES DL-148's sonnet
+  carve-out).** Sonnet's output was good across A3's dispatches; what failed was its
+  SELF-MEASUREMENT (~30 prod LOC claimed vs 36 actual). Measured sizing is the ENTIRE basis on
+  which a smaller model was authorized, so a builder under-reporting its own size erodes the only
+  evidence justifying its use — circular, and the circularity is the defect. Removing the lone
+  family-level exception restores DL-148's own principle: **vary THINKING LEVEL, not model family.**
+  **The builder no longer authors the authoritative size**; the planner sets it and plan-QA and
+  build-QA re-derive it independently. The builder still MUST refuse and report
+  **`BLOCKED — OVERSIZE`** rather than stretch — an oversize droplet reaching a builder is a
+  planner/plan-QA defect and the flag is how it gets found. Haiku and luna remain banned outright.
 
-**Isolation deviation, stated honestly (DL-144):** cascade's original isolation rule required
-`claude --bare` bundles with zero inherited context. `cas_*` agents ship as built-in agent files,
-which **inherit project context by design**. The isolated path lands later as a named unit;
-`hylla-harness` already implements it (`adapters/claude.rs`, `spawn.rs` `env_clear()`) but is
-wired into nothing, and its `--bare` guarantee rests on a 2026-07-12 prose note against CLI
-2.1.207 while we run 2.1.221. That unit must include a real-binary sentinel canary.
+**Isolation deviation, stated honestly (DL-144, AMENDED by DL-155 2026-08-07):** cascade's
+original isolation rule required `claude --bare` bundles with zero inherited context. `cas_*`
+agents ship as built-in agent files, which **inherit project context by design**. The isolated path
+lands later as a named unit. **`hylla-harness` PARTIALLY implements it, and the earlier claim that
+it "already implements it" was byte-refuted:** `adapters/claude.rs:90-101` appends only
+`--settings`, `--mcp-config`, `--strict-mcp-config` — it does NOT append
+`--append-system-prompt-file` despite a docstring saying so, and real help calls `--settings`
+"ADDITIONAL settings", so omitted keys STILL INHERIT. **Zero inherited context is neither
+implemented nor canary-proven.** The adapter routes generated settings/MCP files and a cwd; that is
+not the same claim.
+
+**`--bare` CANNOT be that path for OUR development work, and the reason is billing, not
+isolation.** Measured against CLI 2.1.223: `--bare`'s own help states *"Anthropic auth is strictly
+ANTHROPIC_API_KEY or apiKeyHelper via --settings (OAuth and keychain are never read)."* HYLLA.md §5
+and the rule rescued into `docs/HANDOFF.md` §0-NEXT item 5 forbid `ANTHROPIC_API_KEY` for our
+dev-time fallback — subscription billing only. So the original `--bare` design collides head-on
+with the model policy, and nobody had noticed.
+
+**The distinction that resolves it:** for the PRODUCT, a user choosing `--bare` + their own API key
+is entirely legitimate — Hylla dictates nothing (DL-155). For OUR dev cascade, `--bare` is
+off-limits. Same flag, opposite verdicts depending on which side of the product boundary it sits.
+
+The prose note this previously rested on (2026-07-12, CLI 2.1.207) is now doubly stale — we run
+**2.1.223**. That unit must include a real-binary sentinel canary; several isolation flags are
+hidden from `--help`, so **`--help` is not a sufficient oracle** — use accept-vs-control probes.
 
 ## 11. Evidence ordering — GRAPHIFY-FIRST
 
@@ -298,6 +320,60 @@ doc's "Hylla mandate," which predates Hylla being the thing under construction.
 Line numbers from any source — graph, handoff, or dispatch brief — are **hints to re-derive, not
 facts.** Two dispatches on 2026-08-04 found real line drift in briefings that were otherwise
 accurate.
+
+### 11.1 Graph freshness is per-DROP, not per-commit (measured gap, A3)
+
+**Measured from the recorder, not asserted. Figures corrected 2026-08-07 after an adversarial pass
+caught a misattribution — the first draft said "12 of 17 in A3", which was a mid-session aggregate
+spanning A3 PLUS later work, not A3:**
+- **A3 population (8 agents): 7 called graphify FIRST, 0 called it LAST.** The single miss is the
+  audit node, which opened on `Bash` to read JSONL streams — defensible in substance, a miss by the
+  letter of §7.
+- **Whole session to date (18 agents): 13 first, 0 last.**
+
+**Zero-called-it-last holds in every population, and that is the load-bearing finding.**
+
+The graph is refreshed by a background rebuild on COMMIT; manual `graphify update` and watch modes
+also exist, so it is not *inherently* commit-granular — but our cascade has **no automatic refresh
+for uncommitted drops**, so within a wave agents query a graph predating landed-but-uncommitted
+work. In A3, D2 and D3 queried a graph without D1's changes.
+
+**Rules:**
+1. **Before dispatching any drop/wave**, the orchestrator refreshes the graph if any tracked file is
+   newer than `graphify-out/graph.json`. HYLLA.md §7(b) already required this; A3 violated it and
+   nothing detected the violation.
+2. **After any droplet that CHANGES code**, the graph is stale for every dependent sibling. Either
+   refresh before the next dependent dispatch, or state in that brief that the graph predates the
+   change so the agent weights bytes over graph.
+3. **CALL ORDERING is recorder-checkable today** (the stream carries ts/tool/input/output, so
+   graphify-first and graphify-last are directly countable — that is how the figures above were
+   derived). **FRESHNESS IS NOT** — the recorder captures no graph hash or file mtimes, and
+   historical freshness cannot be reconstructed after files change. **Freshness becomes checkable
+   only once dispatch records the graph hash/mtime and the max tracked-file mtime**; that is a
+   required unit before any paper asserts graph-guided development, not something the current
+   recorder can be read to support.
+
+**Honest scope for the papers — sequence corrected 2026-08-07 to match real bytes.** Hylla's GDD
+design edits and RE-INGESTS into working-band rows; `hylla_gdd_commit` then performs the git commit
+followed by atomic promotion (`crates/hylla-mcp/src/tools/gdd.rs:4022-4026`). So re-ingest happens
+BEFORE commit, into working state — not after. **Graphify has no analogous transactional
+working-state model**, and our cascade has no automatic refresh for uncommitted drops (manual
+`update`/watch exist, so "commit-granular" was too strong a word for the tool; it is accurate about
+our PROCESS). **A cascade paper claiming per-drop graph currency would be FALSE today.** Keep the
+GDD claim and the cascade claim strictly separate; neither inherits the other's properties.
+
+### 11.2 Capability-ABSENCE claims need a control probe and a second lens
+
+**Recurring measured failure, three sessions running.** Orchestrator docs repeatedly asserted a
+capability did not exist, from insufficient probing — including "no filesystem confinement" (false:
+an OS-enforced sandbox ships), "no arbitrary-filename memory route" (false), and two flags declared
+absent by grepping `--help` on a CLI that deliberately hides real flags from it.
+
+**Rule: any claim of the form "X is impossible / absent / unsupported" is BLOCKED from entering a
+document until (a) an accept-vs-control probe distinguishes "rejected" from "unknown to me", and
+(b) a second, independent lens has attempted to refute it.** Presence claims are cheap to verify and
+self-correcting; absence claims are not, and they are the shape that keeps shipping wrong. This
+applies with double force to anything asserting an external vendor gap.
 
 ## 12. State, audit, and retro
 
