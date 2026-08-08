@@ -117,6 +117,69 @@ that was EXECUTED and failed.**
 carve-out · zero other EMB2-lane files touched · `cargo nextest run -p hylla-settings` green.
 **FAILS CLOSED on any missing artifact.**
 
+## PLAN-QA ROUND 1 — AMENDMENTS (these OVERRIDE the text above where they conflict)
+
+**B1 RULED — d4 MOVES INTO `crates/hylla-settings/src/migrate.rs` under `#[cfg(test)]`.** Case (B) as
+written was NOT BUILDABLE: `DDL_V1..DDL_V9` are PRIVATE consts (`migrate.rs:44,93,114,153,176,207,236,
+251,274,285` — zero `pub`), `mod migrate;` is private (`lib.rs:26`), and an integration test under
+`tests/` is an EXTERNAL crate that cannot name them (same for `column_exists:297`, `user_version:316`).
+Of the three options — (a) in-crate test, (b) inline a verbatim COPY of the v9 DDL, (c) make the consts
+`pub` — **(a) is ruled.** (b) duplicates ~75 SQL lines that WILL drift from the real constants and
+silently stop testing the real shape; (c) widens the production API for a test and breaks d4's 0-prod-LOC
+property. (a) preserves 0 prod LOC and tests the REAL constants. **d1 stays an integration test** — it
+needs only the public API.
+
+**B2 RULED — d4 case (A) needs a stated PRECONDITION.** As written it was internally inconsistent: an
+upsert with non-empty `env` returns `Err` and writes NO ROW, so `api_key_env_var` never lands and the
+declared POSITIVE CONTROL cannot be found — (A) could never pass. **Required sequence:** FIRST a
+successful upsert with EMPTY `env` carrying `api_key_env_var: Some("OPENROUTER_API_KEY")` (or invoke
+`seed_default_harness_profiles`, which seeds `omp` with exactly that at `harness.rs:403`) to establish
+the control row; THEN the non-empty-`env` upsert that must fail loud. Both assertions then hold.
+**Corollary, stated plainly: with no row written, (A) proves only fail-loud — the entire SANITIZE proof
+rests on case (B).** That is why B1 had to be ruled and not left to a builder.
+
+**M1 RULED — NO new dependency. `uuid` is NOT available** (`hylla-settings` dev-deps are `tempfile` and
+`pretty_assertions` only), and builders never add deps (§2). Use a **dep-free unique sentinel** —
+e.g. `sk-PROBE-` plus `SystemTime::now().duration_since(UNIX_EPOCH)` nanos and the test's own name.
+Uniqueness per run is all the acceptance needs.
+
+**M2 — d1 cannot read `PRAGMA journal_mode` through the public API.** `SettingsDb::conn()` is
+`pub(crate)` (`lib.rs:123`) and `settings.rs` exposes only the KV surface. d1 opens its OWN
+`libsql::Builder::new_local(path)` connection (`libsql` is a direct dependency, so `tests/` links it).
+**Sequence it explicitly: open that connection AFTER the grep, or against a COPY** — a second connection
+can itself create sidecars and perturb the very artifacts being grepped.
+
+**M3 — the `rg '\b9\b'` sanctioned set is 18 lines, not 11.** The 11-ASSERTION claim is VERIFIED and all
+11 really are inside `#[cfg(test)]`. The other 7 are non-assertion sites: `migrate.rs:25` (the const),
+`:395` (comment), `:480,544,606,667` (`expect("migrate 4 -> 9")` messages), `lib.rs:228` (comment).
+**FIVE of those go STALE at v10 and only `:395` was in d3's carry-forward** — d3 must own all of them,
+and d2/d6's grep acceptance must enumerate the sanctioned set explicitly rather than say "sanctioned".
+
+**M4 — d3 must ALSO remap `prefix` → `name` across CRUD.** FORK-2 adopts `name TEXT PRIMARY KEY` while
+the struct field stays `prefix`, so d3 additionally owns `harness.rs:150-161` (INSERT +
+`ON CONFLICT(prefix)`), `:191` (`WHERE prefix=?1`), `:209` (DELETE), `:227` (`ORDER BY prefix`),
+`:251-255` (seed INSERT + conflict target), `:281-282` (`PROFILE_COLUMNS`), `:294` (`row.get(0)`).
+Changed-symbol set grows to ~14 and prod LOC to ~150-200 — **still correctly a `plan` node**, 4 files,
+within the file cap.
+
+**M5 — d4 test-LOC is ~230-250, not ~150** under the in-crate ruling. Still 0 prod ⇒ no DL-143 breach.
+
+**m1 CORRECTION — "the seeding path leaks" OVERSTATED it, and the correction is mine.** All three
+`default_profiles()` hardcode `env: BTreeMap::new()` (`harness.rs:360,378,396`), so the seed writes
+`"{}"` and **leaks nothing today**. The scope requirement stands for a DIFFERENT reason: `:252`/`:261`
+NAME the dropped column, so post-v10 they would fail at runtime with `no such column`. Right fix, wrong
+justification.
+
+**m2 — (B)'s positive control is weak as stated.** `OPENROUTER_API_KEY` is also the NAME stored in
+`migration.v10.env_dropped`, so "control found" could be satisfied by the KV row alone. Add a DISTINCT
+salvaged non-secret string (e.g. `api_base_url`) as the control.
+
+**m3 — the replay hole extends past RENAME/CREATE.** A crash after the legacy-table DROP but before the
+v10 stamp re-enters the step with no legacy table; salvage must TOLERATE that, and
+`migration.v10.env_dropped` must merge IDEMPOTENTLY, never overwrite. Add to d3's carry-forward.
+
+**m4 — `docs/evidence/` does not exist yet.** The orchestrator creates it when persisting d1's baseline.
+
 ## LANE
 Own worktree + branch + `CARGO_TARGET_DIR`. Scope is `crates/hylla-settings/**` only, which is
 file-disjoint from every EMB2 lane. **Live-wire consequence, not a defect:** `devserver.rs:893
