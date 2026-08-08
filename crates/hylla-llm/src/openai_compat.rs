@@ -9,8 +9,12 @@
 //! ([`OpenAiCompat::with_api_key`]) so an authless local endpoint and an
 //! authed hosted one share this code.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 
+use crate::bounded::BoundedEmbedder;
 use crate::traits::{ChatModel, Embedder, LlmError};
 
 /// An OpenAI-compatible HTTP client bound to one `base_url` and one model.
@@ -33,11 +37,16 @@ pub struct OpenAiCompat {
 }
 
 impl OpenAiCompat {
+    /// E8-OWNED, UNBOUNDED — do not use on any new path.
+    ///
     /// Builds an AUTHLESS adapter for `base_url` (e.g. Ollama's
-    /// `http://host:11434/v1`) using `model` for every request. Use
-    /// [`OpenAiCompat::with_api_key`] for bearer-authed endpoints (OpenAI/vLLM).
+    /// `http://host:11434/v1`) using `model` for every request. Its client sets
+    /// NO timeouts (HYLLA §8 violation), survived only for the E8-owned authless
+    /// concept path that has no provider table to declare from (DL-162 F4).
+    /// New callers take [`OpenAiCompat::bounded`].
     pub fn new(base_url: impl Into<String>, model: impl Into<String>) -> Self {
         Self {
+            // TIMEOUT-GUARD-EXEMPT: E8-owned authless concept path (concepts.rs:766-767), DL-162 F4
             client: reqwest::Client::new(),
             base_url: base_url.into(),
             model: model.into(),
@@ -45,20 +54,55 @@ impl OpenAiCompat {
         }
     }
 
+    /// E8-OWNED, UNBOUNDED — do not use on any new path.
+    ///
     /// Builds a bearer-authed adapter — required for hosted providers (OpenAI:
     /// `https://api.openai.com/v1`). `api_key` is the resolved secret value;
     /// pass it spawn-time from the caller's key env var, never persist it.
+    /// Sets NO timeouts; retained alongside [`OpenAiCompat::new`] for the same
+    /// E8 carve-out (DL-162 F4). New callers take [`OpenAiCompat::bounded`].
     pub fn with_api_key(
         base_url: impl Into<String>,
         model: impl Into<String>,
         api_key: impl Into<String>,
     ) -> Self {
         Self {
+            // TIMEOUT-GUARD-EXEMPT: E8-owned authless concept path (concepts.rs:766-767), DL-162 F4
             client: reqwest::Client::new(),
             base_url: base_url.into(),
             model: model.into(),
             api_key: Some(api_key.into()),
         }
+    }
+
+    /// The ONLY ctor that can mint a [`BoundedEmbedder`] — both timeouts are
+    /// REQUIRED positionally, so an unbounded client cannot reach an embedding
+    /// runtime by construction rather than by grep (HYLLA §8).
+    ///
+    /// `api_key` covers BOTH auth arms (`None` = authless local endpoint), so
+    /// there is one bounded ctor, not two. Timeouts arrive as resolved VALUES:
+    /// this fn never invents or defaults one (§1 no-hardcoded-policy); the
+    /// caller's declaration is the sole source.
+    ///
+    /// Errors: [`LlmError::Transport`] iff the reqwest TLS/resolver build fails.
+    pub fn bounded(
+        base_url: impl Into<String>,
+        model: impl Into<String>,
+        api_key: Option<String>,
+        request_timeout: Duration,
+        connect_timeout: Duration,
+    ) -> Result<BoundedEmbedder, LlmError> {
+        let client = reqwest::Client::builder()
+            .timeout(request_timeout)
+            .connect_timeout(connect_timeout)
+            .build()
+            .map_err(|e| LlmError::Transport(format!("bounded client build failed: {e}")))?;
+        Ok(BoundedEmbedder::new(Arc::new(Self {
+            client,
+            base_url: base_url.into(),
+            model: model.into(),
+            api_key,
+        })))
     }
 
     /// Applies bearer auth iff this instance was built with a key — keeps the
@@ -504,5 +548,20 @@ mod tests {
     fn model_id_returns_constructed_model() {
         let adapter = OpenAiCompat::new("http://localhost:11434/v1", "qwen3-embedding:8b");
         assert_eq!(Embedder::model_id(&adapter), "qwen3-embedding:8b");
+    }
+
+    /// `bounded()` mints the wrapper on the authless arm and carries the model
+    /// through — the ONE path by which a `BoundedEmbedder` can exist in prod.
+    #[test]
+    fn bounded_mints_wrapper_carrying_the_constructed_model() {
+        let bounded = OpenAiCompat::bounded(
+            "http://localhost:11434/v1",
+            "m",
+            None,
+            Duration::from_secs(30),
+            Duration::from_secs(5),
+        )
+        .expect("bounded client builds");
+        assert_eq!(bounded.as_arc().model_id(), "m");
     }
 }

@@ -25,14 +25,6 @@ impl BoundedEmbedder {
     /// Mint from an already-timeout-bounded impl. Crate-private ON PURPOSE: a
     /// public un-gated ctor would re-import grep-as-control, which is exactly
     /// what this type replaces.
-    // `expect`, never `allow`: the ONLY in-crate caller lands with the bounded
-    // `openai_compat` ctor (EMB2-J2b). When it does, this attribute becomes an
-    // unfulfilled-expectation error under `-D warnings` and must be deleted —
-    // self-clearing scaffolding rather than a permanent silencer.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "in-crate bounded ctor arrives in EMB2-J2b")
-    )]
     pub(crate) fn new(inner: Arc<dyn Embedder>) -> Self {
         Self(inner)
     }
