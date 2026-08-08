@@ -477,8 +477,8 @@ mod tests {
         .await
         .expect("seed legacy row");
 
-        migrate(&conn).await.expect("migrate 4 -> 9");
-        assert_eq!(user_version(&conn).await.expect("uv"), 9);
+        migrate(&conn).await.expect("migrate 4 -> current");
+        assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
         for col in ["artifact_id", "reserve_refs", "bound_durable"] {
             assert!(
                 column_exists(&conn, "trusted_paths", col)
@@ -508,7 +508,7 @@ mod tests {
         // Idempotent re-run: no guarded ALTER re-fires (would raise "duplicate
         // column"), so a second migrate is a clean no-op.
         migrate(&conn).await.expect("re-migrate is idempotent");
-        assert_eq!(user_version(&conn).await.expect("uv2"), 9);
+        assert_eq!(user_version(&conn).await.expect("uv2"), SCHEMA_VERSION);
     }
 
     /// F2 point-7 upgrade lock: a real v5-shaped db (`user_version = 5`, base +
@@ -541,8 +541,8 @@ mod tests {
         .await
         .expect("seed bound v5 row");
 
-        migrate(&conn).await.expect("migrate 5 -> 9");
-        assert_eq!(user_version(&conn).await.expect("uv"), 9);
+        migrate(&conn).await.expect("migrate 5 -> current");
+        assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
 
         // Bound row survives; `reserve_refs` defaults to 0, but `bound_durable`
         // backfills to 1 — a v5 binding is a real prior claim, so it is durable by
@@ -603,8 +603,8 @@ mod tests {
         .await
         .expect("seed legacy v7 pin");
 
-        migrate(&conn).await.expect("migrate 7 -> 9");
-        assert_eq!(user_version(&conn).await.expect("uv"), 9);
+        migrate(&conn).await.expect("migrate 7 -> current");
+        assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
         assert!(
             column_exists(&conn, "gdd_sessions", "generation")
                 .await
@@ -627,7 +627,7 @@ mod tests {
         assert_eq!(generation, 0, "generation backfills to 0 for a pre-v8 pin");
 
         migrate(&conn).await.expect("re-migrate is idempotent");
-        assert_eq!(user_version(&conn).await.expect("uv2"), 9);
+        assert_eq!(user_version(&conn).await.expect("uv2"), SCHEMA_VERSION);
     }
 
     /// DL-88 upgrade lock (acceptance d): a real v8-shaped db (`user_version = 8`, every table
@@ -664,8 +664,8 @@ mod tests {
         .await
         .expect("seed settings row");
 
-        migrate(&conn).await.expect("migrate 8 -> 9");
-        assert_eq!(user_version(&conn).await.expect("uv"), 9);
+        migrate(&conn).await.expect("migrate 8 -> current");
+        assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
 
         // usage_skills now exists.
         let mut t = conn
@@ -690,6 +690,6 @@ mod tests {
         assert_eq!(value, "\"kept\"", "pre-v9 data preserved");
 
         migrate(&conn).await.expect("re-migrate is idempotent");
-        assert_eq!(user_version(&conn).await.expect("uv2"), 9);
+        assert_eq!(user_version(&conn).await.expect("uv2"), SCHEMA_VERSION);
     }
 }

@@ -189,13 +189,11 @@ mod tests {
         let err = crate::migrate::migrate(db.conn())
             .await
             .expect_err("must reject future version");
-        assert!(matches!(
-            err,
-            SettingsError::UnsupportedSchemaVersion {
-                found: 999,
-                supported: 9
-            }
-        ));
+        let SettingsError::UnsupportedSchemaVersion { found, supported } = err else {
+            panic!("expected UnsupportedSchemaVersion, got {err:?}");
+        };
+        assert_eq!(found, 999);
+        assert_eq!(supported, SCHEMA_VERSION);
     }
 
     /// A real on-disk v1 file (base tables + `user_version = 1`, no
@@ -227,7 +225,7 @@ mod tests {
 
         // Open migrates 1 -> 9 (through the v2..v9 steps).
         let db = SettingsDb::open(&path).await.expect("open v1 file");
-        assert_eq!(pragma_user_version(&db).await, 9);
+        assert_eq!(pragma_user_version(&db).await, SCHEMA_VERSION);
 
         // trusted_paths now exists and the trust API works.
         db.trust_set(
@@ -259,7 +257,7 @@ mod tests {
 
         // Re-open: idempotent no-op, still v9, data preserved.
         let db2 = SettingsDb::open(&path).await.expect("reopen");
-        assert_eq!(pragma_user_version(&db2).await, 9);
+        assert_eq!(pragma_user_version(&db2).await, SCHEMA_VERSION);
         assert_eq!(
             db2.trust_check("/seed/repo/y").await.expect("check2"),
             crate::TrustDecision::Trusted
