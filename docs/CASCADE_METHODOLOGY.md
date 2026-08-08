@@ -88,6 +88,62 @@ separate worktrees — it surfaces at merge instead of at build. Plan-QA's "no t
 a file without `blocked_by`" check is what keeps lanes genuinely independent; worktrees do not repeal
 it. The GDD ∩ Community-rename collision on `hylla-mcp/{registry.rs,lib.rs}` is the live example.
 
+## 2.2 LANE INTEGRATION — the gate-keeping that makes wide parallelism safe
+
+Wide lanes are only worth it if integration is cheap. Three failure modes make it expensive, and each
+has a specific control. **The orchestrator owns all three — this is the core orchestrator job in a wide
+cascade, not the building.**
+
+### 2.2.1 DUPLICATED ABSTRACTIONS — the highest parallel risk
+
+**Measured: this repo has THREE confirmed instances of the same defect class, all created SERIALLY** —
+two incompatible `HarnessProfile` types, two `FallbackPolicy` enums
+(`hylla-config/src/models.rs:154` vs `hylla-llm/src/fallback.rs:65`), and a prompt-key vocabulary split
+where the producer emits `code.<raw grammar kind>` and the registry expects normalized kinds.
+**Parallel lanes multiply this risk**: two lanes that cannot see each other will independently invent
+the same helper, and neither build fails.
+
+Controls, mandatory:
+1. **PRE-DECLARE shared abstractions.** A planner that intends a NEW shared type, trait, helper, error
+   variant, or constant DECLARES it in its plan output before any builder runs. The orchestrator holds
+   the list across lanes and rejects a second lane proposing the same concept under a different name.
+2. **Shared things get a SHALLOW LEAF LANE of their own**, landed and merged FIRST, with the consuming
+   lanes `blocked_by` it. Never let two lanes each build "their own" copy to reconcile later.
+3. **A cross-lane DUPLICATION AUDIT is a required `confluence`/`audit` node before merge.** It greps
+   the union of lane diffs for: same-named types in different crates · two functions with the same
+   shape · a vocabulary defined twice · a constant triplicated. `EMBED_CONTENT_ALGO` is already
+   triplicated across three files — that is what an unaudited merge produces.
+4. **Builders NEVER add dependencies** (HYLLA.md §2). A lane needing a new dep surfaces it to the
+   orchestrator, who decides once for all lanes.
+
+### 2.2.2 SIMPLE BUT RIGHT — YAGNI restrains speculation, not the spec
+
+Per HYLLA.md §3: smallest concrete design; traits-as-ports ONLY at real seams (≥2 impls existing or
+SPEC-planned); fail-loud always. In a wide cascade the specific temptations are: a lane inventing a
+generic abstraction for its single use; a lane adding a compatibility shim instead of a clean break; a
+lane widening a trait to fit its case. **Build-QA falsification attacks exactly these**, and a
+"one coherent concern" label is never an exception to the sizing budget.
+
+Note the asymmetry that keeps this honest: **fully-planned spec'd features get their designed structure
+completely** — YAGNI is not licence to under-build a ratified design.
+
+### 2.2.3 PR / MERGE HYGIENE
+
+- **Every lane is gated BEFORE it merges** — `cargo xtask ci` on that lane, plus the workspace checks a
+  per-crate run does NOT cover. **`cargo xtask env-guard` is the measured example: a builder ran
+  check + nextest + clippy per-crate, all green, and still shipped a `std::env::var` outside
+  `hylla-config` that turned the full gate red.** Per-crate green is not lane-green.
+- **One INTEGRATION gate after the merges**, on the combined tree, before any push. Lane gates do not
+  compose — two individually-green lanes can be red together.
+- **Read the literal `GATE_RESULT` line, never the shell's exit status.** Measured twice: an earlier
+  recipe ended `|| echo`, swallowing a partition failure and a `coverage` exit-100 while returning 0;
+  and piping the gate to `tail` made the harness report exit 0 while `GATE_RESULT` said FAIL.
+- **Docs-only changes after a gate do NOT invalidate it** — verify with
+  `git diff --name-only <gated-sha>..HEAD | grep -v '^docs/'` and say so explicitly.
+- **Rebase/merge/worktree-removal are consent-gated** (HYLLA.md §12) and orchestrator-only.
+- **Refresh graphify after each lane merges** — the next lane's planner reads that map to decide what
+  is still independent.
+
 ## 3. Atomic sizing is MEASURED, not labelled
 
 "Small enough for one shot" is operationalized as a COUNT so planners and plan-QA apply the same

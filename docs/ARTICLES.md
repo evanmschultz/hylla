@@ -88,6 +88,52 @@ multiplicity · (3) one normal agent at raised temperature — isolates cheap ra
 **Falsifier:** if arm 4 does not beat arms 2 AND 3, the finding is "divergence adds nothing
 over multiplicity" and we publish that. NOT part of Hylla dev methodology — research track only.
 
+### B5 · The instruments lie: false-green and false-red in agent verification
+**TLDR:** Every verification instrument in this project has, at least once, returned a CONFIDENT
+WRONG reading — not an error, a plausible answer that happened to be false. The interesting claim is
+not "bugs exist"; it is that **the standard verification moves an agent reaches for are exactly the
+ones with silent failure modes**, and that the surviving defence is reading the instrument's OWN
+declared result rather than a proxy for it.
+**Claim:** in agent-driven development, verification instruments fail SILENTLY and ASYMMETRICALLY —
+false-green is far more common than false-red, because the cheap check is usually the one that
+short-circuits.
+**Preconditions:** every instance below is MEASURED and reproducible from this repo's history. No
+instance may be included on recollection. The article must state how many verification steps ran in
+total, not only the ones that misfired — otherwise it is survivorship bias dressed as a finding.
+**The measured instances (2026-08-08 unless noted):**
+1. **Shell exit code vs. declared result.** The pre-push gate piped to `tail`; the harness reported
+   **exit 0** while the gate's own output said `GATE_RESULT: FAIL`. An earlier recipe version ended
+   `|| echo "PARTITION $N FAILED"`, swallowing a real partition failure AND a `cargo xtask coverage`
+   exit-100 while still returning 0. **Defence: read the instrument's declared verdict line, never the
+   pipeline's status.**
+2. **`count(*)` on a vector-indexed table.** `SELECT COUNT(*) FROM node_embeddings` returns **0 on a
+   fully populated table** via external `sqlite3`: the `libsql_vector_idx(embedding)` EXPRESSION index
+   has an empty b-tree by design and the planner picks it as a covering index. `count(node_id)` reads
+   correctly. This produced a near-published "embeddings failed" conclusion when embeddings were
+   working — and the same query sat in PRODUCTION code (`vector.rs`) guarding an early
+   `return Ok(Vec::new())`, i.e. one planner change away from silently disabling all vector search.
+3. **Per-crate green is not workspace green.** A builder ran `cargo check`, `nextest`, and `clippy`
+   scoped to its crate — all green — and shipped a `std::env::var` call outside the sole env-reader
+   crate, which only the workspace-level `cargo xtask env-guard` detects.
+4. **A test that cannot fail.** A secret-leak guard destructured `env: _` and asserted only on COLUMN
+   NAMES, so a real credential written to disk kept it green. Separately, a proposed replacement was
+   `blocked_by` the fix itself, meaning it could never be observed red.
+5. **Doc-as-instrument.** The active resume document asserted CI was RED (stale by days, since fixed
+   and green), contradicted itself about whether a guard had shipped, and cited a diagnostic string
+   (`prompt-unregistered`) that **does not exist anywhere in the codebase**.
+6. **Second-hand reasoning.** An academic framing (Formal Concept Analysis) was proposed for a data
+   structure the author had never opened, on the strength of one agent's one-line summary. It was
+   withdrawn — the formalism required a lattice derivation the system does not perform.
+**Test:** classify every verification step in a bounded window as true-green / false-green /
+true-red / false-red, with the ground truth established independently. Report the base rate.
+**Falsifier:** if false readings are rare relative to total verification steps, this is anecdote, not
+a finding — publish the base rate either way. **Second falsifier:** if the same misfires occur at the
+same rate in human-driven development, the "agent" framing is wrong and the finding is simply about
+verification instruments.
+**Honest scope:** several instances were caught by an adversarial cross-family pass rather than by
+process, so this entry partially depends on B3, whose own evidence base is thin. Do not present the
+two as independent confirmations of each other.
+
 ---
 
 ## Track C — GDD (graph-driven development)
