@@ -28,11 +28,22 @@ was an `EMB2-Z` allowlist grep. Sol refuted it and it does not hold: the grep is
 through aliases, helper functions, crates added later or excluded from the scan, or simply a DIFFERENT
 unbounded `Embedder` — and `ContentEmbeddingRuntime::new` (`embedding.rs:544`) accepts ANY
 `Arc<dyn Embedder>`, so nothing structurally stops an unbounded client entering the runtime.
-**REQUIRED: a bounded marker/newtype that ONLY the bounded constructors can produce, required at the
-`ContentEmbeddingRuntime` boundary.** E8's unbounded type then becomes structurally incapable of
-entering that runtime — the compiler enforces it, not a reviewer. The Z grep is retained as
-defence-in-depth, never as the primary control. This is EMB2-J's responsibility and raises its scope;
-its sub-planner owns the marker's shape.
+**REQUIRED, and BUILD-SCOPED (Sol round 2): an OPAQUE `hylla_llm::BoundedEmbedder` NEWTYPE that WRAPS
+the exact embedder, has PRIVATE internals, and is produced ONLY by the timeout-requiring constructors.
+`ContentEmbeddingRuntime::new` must REQUIRE that newtype.** A bare marker TOKEN is insufficient — it
+could authorize a substituted unbounded `Arc<dyn Embedder>` alongside it; the bound must travel WITH
+the embedder it bounds. `embedding.rs:544` is today
+`pub fn new(embedder: Arc<dyn Embedder>, …)`, so **structural exclusion REQUIRES changing that
+signature ⇒ EMB2-J necessarily edits `crates/hylla-ingest/src/embedding.rs` and its file count rises to
+≥3.** **EMB2-A-const ALSO edits `embedding.rs` (the `derive(Clone)`), so `A-const blocked_by J`** — see
+the node table. The Z grep is retained as defence-in-depth ONLY, never as the primary control.
+
+**TYPED TIMEOUT DISCRIMINATOR (Sol round 2, load-bearing for EMB2-P).** `openai_compat.rs:141` maps
+EVERY send failure to `LlmError::Transport(e.to_string())` (`traits.rs:25`), so **a timeout and an
+`ECONNREFUSED` are the SAME Rust variant** and no probe can discriminate by error class. EMB2-J must
+either add a typed timeout/connect-timeout variant to `LlmError` — in which case
+`crates/hylla-llm/src/traits.rs` joins J's scope — or define another machine-checkable class oracle.
+Without one, EMB2-P's "assert the error class" acceptance is unexecutable.
 
 ## PROD-LOC CONVENTION
 **CHURN = added + deleted production lines** (`crates/**`, `app/src-tauri/**`), rustdoc INCLUDED
@@ -75,16 +86,16 @@ Each worktree gets its own branch and its own `CARGO_TARGET_DIR`.
 ## NODES
 | id | struct | kind | blocked_by | sym | prod churn / test LOC | files | RISKY |
 |---|---|---|---|---|---|---|---|
-| EMB2-J | drop | plan | — | ≥3 | over budget | 2 | YES |
+| EMB2-J | drop | plan | — | ≥3 | over budget | **≥3** (providers.rs, openai_compat.rs, embedding.rs, +traits.rs if typed variant) | YES |
 | EMB2-A-err-core | droplet | build | — | 1 | ~40 / ~12 | 2 | no |
 | EMB2-A-err-payload | droplet | build | A-err-core | **1** | ~40 / ~13 | 1 | no |
-| EMB2-A-const | droplet | build | A-err-payload | 2 | ~8 / ~10 | 2 | no |
+| EMB2-A-const | droplet | build | A-err-payload, **J** (both edit `embedding.rs`) | 2 | ~8 / ~10 | 2 | no |
 | EMB2-A-fn | drop | **plan** | J, A-err-payload, A-const | 1 | **~100 — at the HARD cap, no headroom** | 2 | YES |
 | EMB2-B | drop | plan | A-fn | ≥4 | over budget | 2 | YES |
 | EMB2-C | drop | plan | A-fn, B | ≥4 | over budget (~150) | 2 | YES |
 | EMB2-D | drop | plan | A-fn, B, C | ≥4 | over budget | 3 | YES |
 | EMB2-F1 | droplet | build | A-err-payload, A-const, A-fn | 1 | ~18 / ~20 | 1 | no |
-| EMB2-F4 | drop | plan | F1, B | 4 | over budget | 2 | YES |
+| EMB2-F4 | drop | plan | F1, B | **≥5** (`IngestSummary`, `ingest_summary`, `LiveFeApi`, `LiveFeApi::new`, `LiveFeApi::ingest_start`) | over budget | 2 | YES |
 | EMB2-F2 | drop | **plan** | F1, F4 | **3 — HARD over** | ~55 / ~40 | 1 | no |
 | EMB2-F3 | droplet | build | F1, F4 | 2 | ~55 / ~40 | 1 | no |
 | EMB2-P | droplet | probe | J | 0 | 0 / ~60 | 0 | — |
@@ -140,7 +151,10 @@ per payload variant proving the variable NAME (never a secret VALUE) is what sur
 `format!("{err:?}")` on the key-resolution variant does NOT contain the key value.
 **`cargo check --locked -q -p hylla-ingest` succeeds with the enum having NO constructor yet** — this
 is the direct falsifier of the earlier "splitting fn from error yields a non-compiling intermediate"
-claim. Two `Display` assertions prove a variable NAME (never a secret value) is what surfaces.
+claim. **(The stale "Two `Display` assertions" clause that previously sat here is DELETED — it
+contradicted A-err-payload's one-assertion-per-payload-variant requirement above. The authoritative
+acceptance is: A-err-core = ONE `Display` assertion; A-err-payload = ONE per payload variant PLUS the
+secret-safe `{err:?}` assertion. Re-estimate A-err-payload test LOC upward from ~13 accordingly.)**
 
 **EMB2-A-const** — `pub const EMBED_CONTENT_ALGO: &str = "embed_content";` exported from
 `hylla_ingest`. `ContentEmbeddingRuntime` gains `#[derive(Clone)]`; `cargo check -p hylla-ingest` green
@@ -255,7 +269,9 @@ EMB2-P and EMB2-H artifacts exist and are non-empty.
 
 ## OPEN
 - EMB2-J's sub-plan must not widen into E8 (`concepts.rs:766-767`) — ruled option (a) above.
-- F2/F3 sit at ~55 prod churn each; if plan-QA re-derives >60, split each into
-  `delete-const + fail-loud` / `resolve + inject`.
+- **F2 decomposition is MANDATORY, not conditional** — it is a proven THREE-symbol hard overage
+  (const deletion + `open_corpus_storage` + `main`), independent of churn. Split into
+  `delete-const + fail-loud storage` then `resolve + inject in main`, ordered. **The `>60` conditional
+  applies to F3 ONLY.**
 - Zero new crate deps required. `hylla-fe-api` already deps `hylla-ingest` and `hylla-config`;
   `hylla-ingest` already deps `hylla-config` (orch-applied) and `hylla-llm`.
