@@ -57,6 +57,37 @@ Concretely, all of these run concurrently across code-independent branches:
 The only two ordering constraints are `blocked_by` (real code dependency) and the per-node gates.
 **The orchestrator's job is to keep every unblocked node of every kind moving at once.**
 
+## 2.1 PARALLELISM IS PHYSICAL — one WORKTREE per independent lane (dev-ruled 2026-08-08)
+
+**The bare-root layout exists so lanes can run in parallel, and cascade is meant to exploit it.**
+`/Users/evanschultz/Developer/hylla/hylla` is a BARE repo; `main/` is one worktree. Independent drops
+get **their own git worktree on their own branch**, so builders in different lanes never contend.
+
+**Why this is load-bearing, measured 2026-08-08:** running every lane inside `main/` serialized work
+that had no logical dependency — a builder and an orchestrator `cargo run` deadlocked on the same
+Cargo lock for ~30 minutes, and lanes that shared no files still queued behind each other. `blocked_by`
+expresses LOGICAL ordering; a shared worktree imposes PHYSICAL ordering the plan never asked for.
+
+**Rules:**
+1. **One worktree per independent lane**, branched from the current `main`. File-disjoint drops (per
+   plan-QA's shared-file analysis) are exactly the lanes that qualify.
+2. **Each lane gets its own `CARGO_TARGET_DIR`.** Sharing one re-imposes the lock contention the
+   worktrees exist to remove (and see HK8/DL-100 on saturated target dirs).
+3. **The ORCHESTRATOR owns every worktree operation** — create, merge, remove — exactly as it owns all
+   other git state (HYLLA.md §6). Subagents remain read-only on git, unconditionally.
+4. **The orchestrator resolves planning conflicts and integrates the lanes.** That integration — not
+   the building — is the orchestrator's core job in a wide cascade.
+5. **Refresh the graph per lane before dispatching into it.** `graphify-out/graph.json` is the
+   planner's map of what is independent; a stale map produces false-independent lanes and lost
+   updates. The graph rebuilds on commit, so a lane that has committed has moved the map.
+6. **Worktree completion is CONSENT-GATED** (HYLLA.md §12): fetch/pull/merge/rebase/push/remove and
+   `branch -d` all require explicit developer approval.
+
+**Known collision class to plan around:** two lanes editing the same file is a lost update even in
+separate worktrees — it surfaces at merge instead of at build. Plan-QA's "no two sibling droplets share
+a file without `blocked_by`" check is what keeps lanes genuinely independent; worktrees do not repeal
+it. The GDD ∩ Community-rename collision on `hylla-mcp/{registry.rs,lib.rs}` is the live example.
+
 ## 3. Atomic sizing is MEASURED, not labelled
 
 "Small enough for one shot" is operationalized as a COUNT so planners and plan-QA apply the same
