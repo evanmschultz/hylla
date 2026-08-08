@@ -4099,8 +4099,54 @@ agents measured the SAME droplet and returned 2, 2, "2 edit blocks", and 1, beca
 auditing sizing counted only NEW symbols. Under §3's own wording 2 is correct. Fix the wording;
 a metric that the sizing auditor reads differently from the planner cannot be load-bearing.
 
-**OPEN, pending a developer number.** The prod-LOC threshold moves from DL-143's hard 60 to a
-FLUID band — direction ruled (roughly 50-60, possibly ~100, context-dependent), exact figure NOT
-yet given and deliberately NOT invented here. Intended shape: LOC becomes a SOFT threshold that
-triggers a split conversation, while `>3 production files` and the symbol count stay HARD stops.
-Do not treat any number as ruled until it is recorded here.
+**Ruling (d), RULED 2026-08-07 — the prod-LOC band.** DL-143's flat hard 60 becomes a SOFT/HARD
+pair. `>3 production files` and `>=3 production symbols` stay HARD stops, unchanged.
+
+```
+prod LOC <= 60    -> proceed
+prod LOC 61..100  -> ALLOWED, but the planner MUST justify it in the droplet spec,
+                     and plan-QA re-derives and attacks that justification
+prod LOC > 100    -> HARD split, no discretion
+```
+
+**Why a pair and not a single number.** A flat 100 would let a 95-LOC droplet pass unexamined —
+roughly 3x what A3's real droplet needed (36) — so the budget would stop being evidence of
+atomicity. Keeping 60 as the point where a justification becomes MANDATORY preserves that evidence
+while allowing genuine 61-100 cases through on the record. "Fluid" must stay auditable, never
+discretionary.
+
+## DL-153 · `link_corpus` pre-filters self-loops with a reported count (dev, 2026-08-07)
+
+Surfaced by Sol's build-falsification during A3. `crates/hylla-concept/src/handlers/link.rs:189`
+submits all accepted analogies as ONE `ChangeSet`, so after DL-150 a single self-loop edge rejects
+the whole batch and rolls back otherwise-valid analogies.
+
+**Ruling: partition before submit.** Apply the valid edges; return the rejected ones with an
+explicit COUNT and per-edge reasons. Silent dropping is forbidden — this is HYLLA.md §1.1.22
+NO SILENT CAPS, and a partition that quietly discarded rejects would be a worse defect than the
+rollback it replaces.
+
+**ORDERING IS PART OF THE RULING: droplet B FIRST.** Droplet B removes the `link.rs:117` last-wins
+slug collapse that PRODUCES the self-loop. Pre-filtering before that lands would paper over the
+cause and could mask F1 rather than fix it. Re-assess after B: if B makes the shape unreachable
+from this path, the pre-filter may reduce to a defensive assertion rather than a partition.
+
+## DL-154 · Crash-recovery reopen paths must validate the rows they reopen (dev, 2026-08-07)
+
+New Session-C unit. **RISKY** — touches ratified crash-recovery behaviour; scope it deliberately,
+do not rush it, and it needs its own executed probe.
+
+**The gap.** Three raw-SQL sites mutate `edges` WITHOUT constructing an `Edge` or calling
+`Edge::validate` (all re-derived and byte-verified 2026-08-07):
+`crates/hylla-storage-libsql/src/promote.rs:381` (`UPDATE edges SET version_start`),
+`reconcile.rs:167` (`REOPEN_EDGE_GUARDED_SQL`), `ingest_checkpoint.rs:542`
+(`UPDATE edges SET version_end = NULL`).
+
+**Why this is not merely legacy compat — the load-bearing detail.** Two of the three are
+CRASH-RECOVERY paths. So a recovery reopen against a corpus that predates DL-150's guard can
+resurrect a self-referential edge on a RUNNING system, not only in a historical corpus. They are
+the guard's last remaining bypass: no fresh-INSERT path escapes `ChangeSet::validate`.
+
+**Interaction with DL-150a.** Until this lands, `ResolveSenseError::AliasCycle`'s self-arm stays
+live defence in depth and MUST NOT be deleted as dead code. After it lands, re-assess whether the
+resolve-time arm is still reachable at all before touching it.
