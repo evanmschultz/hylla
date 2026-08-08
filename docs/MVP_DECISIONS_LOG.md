@@ -3989,3 +3989,118 @@ be argued, not assumed.
 Unchanged and still open: R2 (density vs flow objective), R3 (does concept/community
 cross-validation require statistical significance, which only the SBM family can provide), R4
 (γ resolution parameter must be a user/orch-visible setting per §1.1.22).
+
+## DL-150 · Self-loop edges rejected by family, with an exact `calls` carve-out (dev, 2026-08-05)
+
+Ruled during Session A3 while planning the `Edge::validate` self-loop guard. `docs/HANDOFF.md`
+START HERE A3 flagged this as a genuine semantic fork ("all three families, or `DependsOn` only")
+and Session C's RULE-2 worked examples list it as a STOP, so it was put to the developer rather
+than defaulted.
+
+**Ruling.** `Edge::validate` rejects `from == to` for `Contains` and `DefinesValueOf`
+unconditionally, and for `DependsOn` EXCEPT when `relation_kind == "calls"`, which is ALLOWED.
+
+**Why the carve-out is VERB-scoped, not family-scoped.** The only defensible self-loop is direct
+recursion, and recursion lives at `depends_on`/`calls`. Banning self-loops across all of
+`DependsOn` would make a recursive call edge unrepresentable; guarding only `Contains` /
+`DefinesValueOf` would leave F1 open, because F1's corrupt edge is `analogous-to` — a `DependsOn`
+verb. Note that `expresses` and `analogous-to` are relation kinds under `DependsOn`, NOT families
+(`crates/hylla-model/src/edge.rs:33-44`), so a family-scoped rule cannot express this.
+
+**Match is byte-exact and case-sensitive.** `"Calls"`, `"calls "`, and `"call"` are rejected, locked
+by a near-miss test — a case-insensitive, trimmed, or prefix implementation would otherwise pass the
+carve-out test while violating the ruling.
+
+**Evidence it costs nothing today.** A real corpus (`main/.hylla/dogfood-fe3b-e4c0.db`) has **0
+self-loop edges across 74,656 edges**, and structural ingest already drops self-import edges
+(`crates/hylla-ingest/src/builder/code.rs:1412`). `docs/DEFERRED.md:124` HK6's "graph has 2
+self-loop edges" refers to graphify's graph, NOT a Hylla corpus; that row should be reworded to say
+which graph it means.
+
+**Scope.** Closes the self-loop class ONLY. F1's slug-collapse arm
+(`crates/hylla-concept/src/handlers/link.rs:117`) and dangling-endpoint arm remain Session-C
+droplets B and C. Implemented at `crates/hylla-model/src/edge.rs` as `EdgeError::SelfLoop`; the
+guard's placement is a documented PRECEDENCE choice, not a type-level necessity.
+
+### DL-150a · AMENDMENT — the ruling also outlaws `alias-of` self-edges (dev, 2026-08-07)
+
+NOT foreseen when DL-150 was written; surfaced only by the full-workspace gate, after six lenses
+had passed the unit on a crate-scoped run. `alias-of` is a `DependsOn` non-`calls` verb, so the
+guard rejects `alias_edge(&alias, &alias)` at `apply`. That broke
+`crates/hylla-concept/tests/handlers_libsql.rs`, which seeded exactly such an edge to drive
+`ResolveSenseError::AliasCycle` — `seed_registry` panicked before `resolve_exact` ran, killing all
+five cases in the loop, not just the `self` one.
+
+**Ruling (option a): KEEP THE GUARD, FIX THE TEST.** An `alias-of` self-edge is unwritable through
+`apply`. Prevention at write time is stronger than detection at resolve time. `alias-of` is NOT
+added to the carve-out — only `calls` is.
+
+**`ResolveSenseError::AliasCycle`'s self-arm is NOT dead code, and this is load-bearing.** Raw-SQL
+paths mutate `edges` WITHOUT constructing an `Edge` or calling `Edge::validate`, so they can reopen
+a pre-existing self-referential alias: `crates/hylla-storage-libsql/src/promote.rs:381`
+(`UPDATE edges SET version_start`), `reconcile.rs:167` (`REOPEN_EDGE_GUARDED_SQL`),
+`ingest_checkpoint.rs:542` (`UPDATE edges SET version_end = NULL`) — all three re-derived and
+byte-verified 2026-08-07. **Two of those are CRASH-RECOVERY paths, not merely legacy compat**, so a
+recovery reopen on a pre-guard corpus can resurrect the shape on a RUNNING system. Resolve-time
+detection therefore stays live defence in depth. Whether the recovery paths should validate what
+they reopen is a PRODUCTION question, deliberately left open here.
+
+## DL-151 · G12b = confluence; profile drift check starts WARNING, MVP ships HARD (dev, 2026-08-07)
+
+Closes the pending call recorded in `docs/HANDOFF.md` START HERE.
+
+**(a) G12b is a `confluence`, not a droplet at a position.** It regenerates
+`packaging/lagom/gdd-editor.toml` from the LIVE registry, so it goes stale whenever a unit registers
+a tool — and three do (GDD unit 2 `hylla_gdd_read`, unit 5 `hylla_gdd_rederive`, unit 7
+`hylla_gdd_status`). Model it per `docs/CASCADE_METHODOLOGY.md` §4.1 with non-empty `blocked_by`
+naming all three. It then runs once, last, correct by construction, and the 6-vs-7-vs-8 ordering
+question dissolves rather than being answered.
+
+**(b) The gate drift check (committed `gdd-editor.toml` byte-matches what the live registry would
+generate) starts as a WARNING and is PROMOTED TO HARD.**
+
+**PROMOTION TRIGGER, stated so "temporary" cannot silently become permanent: HARD after the check
+has run clean across ONE full wave.** **Shipping MVP is HARD, not warning** — that matches
+HYLLA.md §1's GENERATED TOOL DOCS invariant, and silent profile staleness is exactly the §1
+"built, green, unreachable" class (an agent cannot call a tool its lagom profile omits).
+
+**Why not HARD immediately**, against the orchestrator's original recommendation: the check has
+never executed even once. A generated-artifact gate whose first real act is reddening CI mid-cascade
+gets bypassed rather than obeyed, which would cost the invariant permanently to save it briefly.
+
+
+## DL-152 · Builders move to opus-low; builders stop self-measuring (dev, 2026-08-07)
+
+Amends DL-148's sonnet carve-out, ruled after the A3 machinery test.
+
+**What A3 measured.** The sonnet builder's OUTPUT was good across two dispatches: correct
+implementation, zero scope violations, zero git mutations, mutation-proven tests, and it correctly
+adopted the falsification lens's refutation instead of restating the planner's false rationale. Its
+one defect was **self-measurement** — it reported ~30 production LOC against an actual 36
+(re-derived independently and identically by the orchestrator, `cas_rs_qa_proof`, and Sol).
+
+**Why that single defect outranks the good output.** Measured sizing is the ENTIRE basis on which
+DL-148 authorized a smaller model. A builder that under-reports its own size erodes the only
+evidence justifying its use — the argument is circular, and the circularity is the problem.
+
+**Ruling (a): builders run on OPUS with LOW thinking effort.** This is not a reversal of DL-148, it
+is DL-148's own principle applied consistently — *vary THINKING LEVEL, not model family*. Sonnet was
+the lone family-level exception; removing it makes the policy uniform. Haiku and luna stay banned.
+
+**Ruling (b): the builder no longer self-measures.** A builder has a standing incentive to make the
+work fit its budget. Sizing is owned by the planner and re-derived independently by plan-QA and
+build-QA — all three did so correctly and independently in A3. The builder still MUST report
+`BLOCKED — OVERSIZE` and refuse to build past budget; it just does not author the authoritative
+number.
+
+**Ruling (c): the symbol-count metric must be disambiguated before any threshold is loosened.** Four
+agents measured the SAME droplet and returned 2, 2, "2 edit blocks", and 1, because
+`docs/CASCADE_METHODOLOGY.md` §3 says "new/changed top-level production symbol" while the lens
+auditing sizing counted only NEW symbols. Under §3's own wording 2 is correct. Fix the wording;
+a metric that the sizing auditor reads differently from the planner cannot be load-bearing.
+
+**OPEN, pending a developer number.** The prod-LOC threshold moves from DL-143's hard 60 to a
+FLUID band — direction ruled (roughly 50-60, possibly ~100, context-dependent), exact figure NOT
+yet given and deliberately NOT invented here. Intended shape: LOC becomes a SOFT threshold that
+triggers a split conversation, while `>3 production files` and the symbol count stay HARD stops.
+Do not treat any number as ruled until it is recorded here.
