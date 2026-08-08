@@ -26,6 +26,14 @@ FAIL-CLOSED IS THE READER'S JOB, NOT THIS FILE'S. Silence here means "not record
 "nothing happened". `cas_audit` treats a missing or truncated stream as NO ACCEPTANCE EVIDENCE
 (HYLLA.md §5). This file must never be read as proof a subagent behaved -- only as evidence of
 what it was observed doing.
+
+RECORD FIDELITY, three properties a reader depends on:
+  - `input_role` disambiguates `input`. Pre = REQUESTED, Post = EXECUTED; they are NOT the same
+    text (see `_INPUT_ROLE`).
+  - `_trim` keeps HEAD AND TAIL. Verdict bytes live at the tail (test summaries, exit lines);
+    head-only truncation destroyed exactly the evidence the audit needs.
+  - The oversize fallback still carries a trimmed input + `input_sha256`, so an over-ceiling
+    call stays auditable instead of degrading to a name-only stub.
 """
 
 import hashlib
@@ -42,6 +50,16 @@ ROOT = os.path.join(
     ".claude",
     "agent-records",
 )
+
+
+# `tool_input` means DIFFERENT things per event and the difference is not cosmetic: wrapper hooks
+# rewrite commands AFTER PreToolUse fires (measured: 23 of 78 matched Bash pairs in one run, e.g.
+# `git status` -> `rtk git status`). Pre = what the model ASKED for, Post = what actually RAN. An
+# auditor reconciling claimed-vs-actual against unlabeled Pre records reads pre-rewrite text and
+# cannot tell. Labeling is the whole fix.
+# DO NOT make this hook read back the Pre record to diff the two -- that is a file read on the hot
+# path of EVERY tool call. The READER joins Pre/Post by `tool_use_id` offline; the hook only labels.
+_INPUT_ROLE = {"PreToolUse": "requested", "PostToolUse": "executed"}
 
 
 def _agent_id(payload):
@@ -92,10 +110,20 @@ def _trim(value, limit=4096):
     """Bound a single field so one giant Write payload cannot blow up the record.
 
     Truncation is REPORTED, never silent (HYLLA.md §1.1.22 NO SILENT CAPS): the marker
-    carries the original length so a reader can tell elision from a short value.
+    carries both the elided count and the original length.
+
+    KEEPS HEAD AND TAIL, never head-only. Command output puts its verdict at the TAIL --
+    `cargo nextest`'s `Summary [...] N tests run: N passed` is the last line. Head-only
+    truncation ate exactly that, so a builder's claimed pass count could not be confirmed from
+    the record and needed an out-of-band re-run. Total stays bounded by `limit`: raising the cap
+    was rejected as it inflates every record to fix a tail-only problem.
     """
     if isinstance(value, str) and len(value) > limit:
-        return value[:limit] + "...[TRUNCATED %d chars]" % len(value)
+        head = (limit * 3) // 4  # head skews larger: args/prologue carry the call's identity
+        tail = limit - head
+        return "%s...[TRUNCATED %d chars of %d]...%s" % (
+            value[:head], len(value) - head - tail, len(value), value[-tail:]
+        )
     if isinstance(value, dict):
         return {k: _trim(v, limit) for k, v in value.items()}
     if isinstance(value, list):
@@ -114,14 +142,18 @@ def main():
         return 0  # main loop: the orchestrator's own stream is already in context
 
     session = payload.get("session_id") or "unknown-session"
+    event = payload.get("hook_event_name")
     record = {
         "ts": time.time(),
-        "event": payload.get("hook_event_name"),
+        "event": event,
         "agent_id": agent_id,
         "tool": payload.get("tool_name"),
         "tool_use_id": payload.get("tool_use_id"),
         "cwd": payload.get("cwd"),
+        # Field name `input` is LOAD-BEARING -- existing jq readers key on it; never rename.
         "input": _trim(payload.get("tool_input")),
+        # Unknown event => "unknown", never a guessed role: a wrong label is worse than no label.
+        "input_role": _INPUT_ROLE.get(event, "unknown"),
     }
 
     # PostToolUse carries the result. Record success/failure explicitly -- an ATTEMPTED
@@ -142,9 +174,19 @@ def main():
         # Bound the WHOLE record, not just individual fields. `_trim` caps each string but a
         # record with many trimmed fields still exceeded 8 KiB in testing.
         if len(line) > 16384:
+            # A name-only stub is UNAUDITABLE, so the fallback still carries the input: hard-trimmed
+            # for a bound, plus a digest of the FULL original so a reader can still prove WHICH input
+            # this was. Serialized first (`input_serialized` flags the type change) because trimming
+            # one string is deterministically bounded, whereas per-field trim of a wide dict is not.
+            raw_input = json.dumps(
+                payload.get("tool_input"), ensure_ascii=False, sort_keys=True, default=str
+            )
             line = json.dumps({
                 "ts": record["ts"], "event": record["event"], "agent_id": agent_id,
                 "tool": record.get("tool"), "tool_use_id": record.get("tool_use_id"),
+                "input_role": record["input_role"],
+                "input": _trim(raw_input, 1024), "input_serialized": True,
+                "input_sha256": hashlib.sha256(raw_input.encode("utf-8", "replace")).hexdigest(),
                 "oversize_record_bytes": len(line),
             }, ensure_ascii=False)
         # O_APPEND + ONE write syscall. NOTE: this is best-effort, NOT a guarantee --
