@@ -312,6 +312,35 @@ async fn column_exists(
     Ok(false)
 }
 
+/// Turns ON `PRAGMA secure_delete` for THIS connection and PROVES it took.
+///
+/// The pragma is per-connection and OFF by default (probed:
+/// `docs/evidence/D2A_V10_MECHANISM.txt` — `secure_delete_default=0`, and
+/// `secure_delete=1` once set), so nothing inherits it from the file and the
+/// migration connection must set it ITSELF. The READ-BACK is the load-bearing
+/// half: with the pragma off, that same probe found a dropped 100 KB secret
+/// still readable at byte 130059 of the live `.db` at EVERY scan point,
+/// including after close. A future libsql that silently ignored the pragma
+/// would make every downstream byte-erasure claim vacuous — asserting the
+/// read-back turns that into a typed, detectable failure instead.
+///
+/// # Errors
+/// Driver failures, a missing pragma row, or a read-back other than `1`
+/// ([`SettingsError::SecureDeleteUnavailable`]).
+async fn enable_secure_delete(conn: &Connection) -> Result<(), SettingsError> {
+    conn.execute_batch("PRAGMA secure_delete=ON").await?;
+    let mut rows = conn.query("PRAGMA secure_delete", ()).await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| SettingsError::CorruptRow("PRAGMA secure_delete returned no row".into()))?;
+    let observed: i64 = row.get(0)?;
+    if observed != 1 {
+        return Err(SettingsError::SecureDeleteUnavailable { observed });
+    }
+    Ok(())
+}
+
 /// Reads the current `PRAGMA user_version` (0 on a fresh file).
 async fn user_version(conn: &Connection) -> Result<i64, SettingsError> {
     let mut rows = conn.query("PRAGMA user_version", ()).await?;
@@ -329,8 +358,14 @@ async fn user_version(conn: &Connection) -> Result<i64, SettingsError> {
 /// [`SettingsError::UnsupportedSchemaVersion`].
 ///
 /// # Errors
-/// Driver failures, or a `user_version` above [`SCHEMA_VERSION`].
+/// Driver failures, a `user_version` above [`SCHEMA_VERSION`], or an
+/// unavailable `secure_delete` ([`SettingsError::SecureDeleteUnavailable`]).
 pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
+    // FIRST, ahead of the version read: `secure_delete` is per-connection, so
+    // an ALREADY-CURRENT file (which skips every step below) needs it just as
+    // much as an upgrading one, and it must be established before ANY page of
+    // this connection's lifetime can be freed.
+    enable_secure_delete(conn).await?;
     let current = user_version(conn).await?;
     if current > SCHEMA_VERSION {
         return Err(SettingsError::UnsupportedSchemaVersion {
@@ -691,5 +726,59 @@ mod tests {
 
         migrate(&conn).await.expect("re-migrate is idempotent");
         assert_eq!(user_version(&conn).await.expect("uv2"), SCHEMA_VERSION);
+    }
+
+    /// Reads `PRAGMA secure_delete` back off a live connection. Deliberately
+    /// INDEPENDENT of `enable_secure_delete`'s own read-back so the assertions
+    /// below observe the connection, never the setter's return value.
+    async fn read_secure_delete(conn: &Connection) -> i64 {
+        let mut rows = conn
+            .query("PRAGMA secure_delete", ())
+            .await
+            .expect("query secure_delete");
+        let row = rows.next().await.expect("next").expect("pragma row");
+        row.get(0).expect("secure_delete value")
+    }
+
+    /// Acceptance (1): a FILE-backed `SettingsDb::open` leaves the connection
+    /// with `secure_delete = 1`. Asserts the OBSERVED pragma, never that the
+    /// call merely returned `Ok` — the pragma is per-connection and off by
+    /// default, so an un-read "success" would be vacuous evidence.
+    #[tokio::test]
+    async fn open_file_leaves_secure_delete_on() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        let db = crate::SettingsDb::open(&path).await.expect("open");
+        assert_eq!(read_secure_delete(db.conn()).await, 1);
+
+        // Re-open: an ALREADY-CURRENT file skips every migration step, so this
+        // is what proves the pragma precedes the `user_version` read.
+        let db2 = crate::SettingsDb::open(&path).await.expect("re-open");
+        assert_eq!(read_secure_delete(db2.conn()).await, 1);
+    }
+
+    /// Acceptance (2): same guarantee on the in-memory substrate.
+    #[tokio::test]
+    async fn open_in_memory_leaves_secure_delete_on() {
+        let db = crate::SettingsDb::open_in_memory().await.expect("open");
+        assert_eq!(read_secure_delete(db.conn()).await, 1);
+    }
+
+    /// S8 PERMANENT LOCK. `column_exists` on a table that does not exist is
+    /// `Ok(false)`, NOT `Err` — probed as `missing_table_rows=0
+    /// missing_table_err=none` (`docs/evidence/D2A_V10_MECHANISM.txt` P5:
+    /// `PRAGMA table_info(<missing>)` returns an EMPTY result set, no error).
+    /// The guarded-ALTER replay model for v5/v6/v8 and the coming v10 step all
+    /// rest on this; nothing else locks it.
+    #[tokio::test]
+    async fn column_exists_missing_table_returns_false() {
+        let db = Builder::new_local(":memory:").build().await.expect("build");
+        let conn = db.connect().expect("connect");
+        assert!(
+            !column_exists(&conn, "no_such_table_d2a", "x")
+                .await
+                .expect("missing table must not error"),
+        );
     }
 }
