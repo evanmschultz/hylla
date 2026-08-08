@@ -17,9 +17,26 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum LlmError {
     /// The transport (HTTP request/response) failed outright — network error,
-    /// connection refused, timeout, etc.
+    /// connection refused, DNS failure, TLS failure. NOT timeouts: those get
+    /// [`LlmError::Timeout`] so callers (and tests) can tell "the declared
+    /// bound fired" apart from "the peer refused".
     #[error("llm transport error: {0}")]
     Transport(String),
+
+    /// The call exceeded its DECLARED timeout (§8 requires both `timeout` and
+    /// `connect_timeout` on every outbound client). Separate from `Transport`
+    /// because a stringized message is not branchable: without this variant a
+    /// timeout and an `ECONNREFUSED` are the same value, so nothing can assert
+    /// that the bound — rather than the network — is what fired.
+    ///
+    /// `connect_phase` is DIAGNOSTIC ONLY, sourced from `reqwest::Error::
+    /// is_connect()`. reqwest 0.13's docs do not state whether a connect-phase
+    /// timeout sets it, so it is recorded, never relied upon for control flow.
+    #[error("llm call exceeded its declared timeout (connect_phase={connect_phase})")]
+    Timeout {
+        /// Whether reqwest also classified the failure as connect-phase.
+        connect_phase: bool,
+    },
 
     /// The endpoint responded but with a non-success status code; the body is
     /// preserved so callers can log the provider's error detail.

@@ -115,6 +115,22 @@ impl OpenAiCompat {
     }
 }
 
+/// Discriminates a reqwest failure into [`LlmError::Timeout`] vs
+/// [`LlmError::Transport`] — the SOLE conversion for send/body failures.
+///
+/// Why a fn and not inline closures: every send site must classify identically,
+/// or "the declared timeout fired" becomes unassertable at one of them.
+/// `connect_phase` is recorded (see [`LlmError::Timeout`]), never branched on.
+fn map_transport(e: reqwest::Error) -> LlmError {
+    if e.is_timeout() {
+        LlmError::Timeout {
+            connect_phase: e.is_connect(),
+        }
+    } else {
+        LlmError::Transport(e.to_string())
+    }
+}
+
 /// Request body for `POST /v1/embeddings`.
 #[derive(Debug, Serialize)]
 struct EmbeddingsRequest<'a> {
@@ -182,13 +198,10 @@ impl Embedder for OpenAiCompat {
             .authed(self.client.post(&url).json(&body))
             .send()
             .await
-            .map_err(|e| LlmError::Transport(e.to_string()))?;
+            .map_err(map_transport)?;
 
         let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| LlmError::Transport(e.to_string()))?;
+        let text = resp.text().await.map_err(map_transport)?;
         if !status.is_success() {
             return Err(LlmError::Status {
                 status: status.as_u16(),
@@ -233,13 +246,10 @@ impl ChatModel for OpenAiCompat {
             .authed(self.client.post(&url).json(&body))
             .send()
             .await
-            .map_err(|e| LlmError::Transport(e.to_string()))?;
+            .map_err(map_transport)?;
 
         let status = resp.status();
-        let text = resp
-            .text()
-            .await
-            .map_err(|e| LlmError::Transport(e.to_string()))?;
+        let text = resp.text().await.map_err(map_transport)?;
         if !status.is_success() {
             return Err(LlmError::Status {
                 status: status.as_u16(),
@@ -417,6 +427,63 @@ mod tests {
         let adapter = OpenAiCompat::new("http://127.0.0.1:0", "qwen3-embedding:8b");
 
         let err = adapter.embed(&["hello"]).await.expect_err("must error");
+
+        assert!(matches!(err, LlmError::Transport(_)), "got {err:?}");
+    }
+
+    /// A server that ACCEPTS and never replies must surface
+    /// `LlmError::Timeout`, not `Transport` — the declared bound firing is a
+    /// distinct, assertable class. `connect_phase` is deliberately NOT
+    /// asserted (reqwest 0.13 does not document its value here).
+    #[tokio::test]
+    async fn bounded_embed_maps_declared_timeout_to_timeout_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
+        let addr = listener.local_addr().expect("read bound addr");
+        // Hold the accepted stream so the peer stays connected but silent;
+        // the listener must outlive the call or the OS would refuse instead.
+        std::thread::spawn(move || {
+            let held = listener.accept();
+            std::thread::sleep(Duration::from_secs(5));
+            drop(held);
+        });
+
+        let bounded = OpenAiCompat::bounded(
+            format!("http://{addr}"),
+            "qwen3-embedding:8b",
+            None,
+            Duration::from_millis(150),
+            Duration::from_millis(150),
+        )
+        .expect("bounded client builds");
+
+        let err = bounded
+            .as_arc()
+            .embed(&["hello"])
+            .await
+            .expect_err("silent peer must time out");
+
+        assert!(matches!(err, LlmError::Timeout { .. }), "got {err:?}");
+    }
+
+    /// The discriminator's REASON FOR EXISTING: a refused connection must stay
+    /// `Transport`. Without this arm the `Timeout` variant proves nothing —
+    /// mapping every failure to `Timeout` would also pass the timeout test.
+    #[tokio::test]
+    async fn bounded_embed_keeps_connection_refused_as_transport_error() {
+        let bounded = OpenAiCompat::bounded(
+            "http://127.0.0.1:1",
+            "qwen3-embedding:8b",
+            None,
+            Duration::from_millis(150),
+            Duration::from_millis(150),
+        )
+        .expect("bounded client builds");
+
+        let err = bounded
+            .as_arc()
+            .embed(&["hello"])
+            .await
+            .expect_err("closed port must error");
 
         assert!(matches!(err, LlmError::Transport(_)), "got {err:?}");
     }
