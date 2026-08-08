@@ -130,6 +130,35 @@ pub enum SettingsError {
         language: String,
     },
 
+    /// A caller tried to persist a [`crate::HarnessProfile`] carrying a
+    /// non-empty `env`. Resolved env VALUES are secrets and must never reach
+    /// disk (HYLLA.md §12: key NAMES persist, values stay in the environment
+    /// and are resolved at spawn time only) — the pre-existing plaintext `env`
+    /// column was a live defect, so the write is refused fail-loud rather than
+    /// silently dropped, which would hide a caller still expecting persistence.
+    /// `names` carries ONLY the offending keys' NAMES — never their values —
+    /// so the error itself cannot leak what the column would have.
+    #[error("harness profile {prefix:?} cannot persist env values; offending names: {names:?}")]
+    EnvValuesNotPersistable {
+        /// The offending profile's prefix.
+        prefix: String,
+        /// NAMES of the populated `env` entries. Values deliberately omitted.
+        names: Vec<String>,
+    },
+
+    /// `PRAGMA secure_delete=ON` was issued but read back as something other
+    /// than `1`. The pragma is per-connection and OFF by default (probed:
+    /// `docs/evidence/D2A_V10_MECHANISM.txt` — `secure_delete_default=0`, and
+    /// the pragma IS honoured today), so every downstream claim that dropped
+    /// secret bytes were actually zeroed rests on it. A future libsql that
+    /// silently ignored the pragma would make those erase claims vacuous;
+    /// asserting the read-back turns that into a detectable, typed failure.
+    #[error("PRAGMA secure_delete read back as {observed} (expected 1); byte erasure unavailable")]
+    SecureDeleteUnavailable {
+        /// The value the connection actually reported for `secure_delete`.
+        observed: i64,
+    },
+
     /// An underlying libsql driver failure (SQL, IO, or a `CHECK`/constraint
     /// violation — e.g. `json_valid` rejecting a malformed `definition`).
     #[error("settings.db backend error: {0}")]
