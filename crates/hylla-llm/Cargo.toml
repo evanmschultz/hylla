@@ -19,6 +19,14 @@ thiserror = { workspace = true }
 tiktoken-rs = { workspace = true }
 tracing = { workspace = true }
 
+# EMB2-J2a: the ONLY way to mint a `BoundedEmbedder` from an unbounded impl. Gated
+# because a public escape hatch would re-import grep-as-control, which is exactly
+# what the type-level guard replaces. Dev-dep-only: under resolver v2/v3 this is
+# NOT unified into a `cargo build` of the binary, so the hatch cannot exist in a
+# shipped artifact — a structural guarantee, not a convention.
+[features]
+test-doubles = []
+
 [dev-dependencies]
 pretty_assertions = { workspace = true }
 

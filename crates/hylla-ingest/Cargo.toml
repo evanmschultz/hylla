@@ -38,6 +38,10 @@ reqwest = { workspace = true }
 hylla-llm = { version = "0.1.0", path = "../hylla-llm" }
 
 [dev-dependencies]
+# EMB2-J4: the six fake `Embedder` impls must still reach `ContentEmbeddingRuntime::new`
+# once it requires a `BoundedEmbedder`. Dev-dep-only feature ⇒ the hatch is absent from
+# any shipped binary.
+hylla-llm = { path = "../hylla-llm", features = ["test-doubles"] }
 hylla-storage-libsql = { path = "../hylla-storage-libsql" }
 hylla-test-support = { path = "../hylla-test-support" }
 tempfile = { workspace = true }
