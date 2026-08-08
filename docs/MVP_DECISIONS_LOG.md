@@ -4724,8 +4724,16 @@ would have been 3 copies → 2 copies + 1 new definition, i.e. the plan ADDING a
 claiming to remove one (CASCADE_METHODOLOGY §2.2.1). F2 and F3 get explicit deletion clauses.
 
 **UNASSIGNED SURFACE — `hylla-ingest/src/code_only.rs:78-79` `code_only_pipeline`** is a PUBLIC
-production constructor that hardcodes `content_embedding: None`, so it can hand any future caller a
-vector-less pipeline regardless of call-site fixes. Owned by the EMB2-B library-invariant sub-plan.
+production constructor that yields a vector-less pipeline, so it can hand any future caller one
+regardless of call-site fixes. Owned by the EMB2-B library-invariant sub-plan.
+**CORRECTION 2026-08-08 (plan-QA, byte-verified):** an earlier version of this entry said
+`code_only.rs:79` contains `content_embedding: None`. **FALSE.** The line is
+`IngestPipeline::from_shared(storage, None, CodeOnlyBlobStore)` and that `None` is the **DOC LOADER**
+(`from_shared(storage, doc_loader, blobs)`, `pipeline.rs:490`). `rg -n 'content_embedding: None'
+crates app/src-tauri` returns **exactly ONE production hit: `pipeline.rs:496`.** Any acceptance grep
+written against the false pre-state would already return the post-condition value for `code_only.rs`
+and could never detect a builder that fixed `pipeline.rs:496` while leaving `code_only_pipeline`
+vector-less. The surface is still correctly owned by B via its compile/typed-error clause.
 
 **CONFLUENCE — `EMB2-Z.blocked_by` omitted J and B**, so the audit could have certified EMB2 complete
 with a DL-162-mandated ruling and the library-level invariant still outstanding. Both added.

@@ -56,9 +56,10 @@ Each lane gets its own git worktree, branch, and `CARGO_TARGET_DIR`.
 | id | struct | kind | blocked_by | sym | prod churn / test LOC | files | RISKY |
 |---|---|---|---|---|---|---|---|
 | EMB2-J | drop | plan | — | ≥3 | over budget | 2 | YES |
-| EMB2-A-err | droplet | build | — | 1 | ~55 / ~25 | 2 | no |
-| EMB2-A-const | droplet | build | A-err | 2 | ~12 / ~10 | 2 | no |
-| EMB2-A-fn | droplet | build | J, A-err, A-const | 1 | ~90 / ~110 | 2 | YES |
+| EMB2-A-err-core | droplet | build | — | 1 | ~40 / ~12 | 2 | no |
+| EMB2-A-err-payload | droplet | build | A-err-core | 0 (variants) | ~40 / ~13 | 1 | no |
+| EMB2-A-const | droplet | build | A-err-payload | 2 | ~8 / ~10 | 2 | no |
+| EMB2-A-fn | droplet | build | J, A-err-payload, A-const | 1 | ~100 / ~110 | 2 | YES |
 | EMB2-B | drop | plan | A-fn | ≥4 | over budget | 2 | YES |
 | EMB2-C | drop | plan | A-fn, B | ≥4 | over budget (~150) | 2 | YES |
 | EMB2-D | drop | plan | A-fn, B, C | ≥4 | over budget | 3 | YES |
@@ -75,17 +76,42 @@ unbounded client.**
 
 ## ACCEPTANCE (falsifiable; the full text QA must verify)
 
-**EMB2-J** — `rg -n "Client::new\(\)" crates/hylla-llm/src/openai_compat.rs` returns ZERO hits on any
-constructor reachable from the shared resolver. A cascade declaring `[providers.p]` WITHOUT
-`timeout_ms` is a typed `ConfigError` naming the missing key, NOT a fallback.
+**EMB2-J** — **DECIDABLE call-site guard (an earlier `rg 'Client::new\(\)'` clause was NOT falsifiable:
+it returns TWO hits permanently, `openai_compat.rs:41,57`, because the ORCH ruling KEEPS both
+constructors, and "reachable from the shared resolver" is a human judgement no grep performs):**
+```
+rg -n 'OpenAiCompat::(new|with_api_key)\(' crates/hylla-ingest/src crates/hylla-cli/src \
+   crates/hylla-fe-api/src crates/hylla-mcp/src app/src-tauri/src
+```
+MUST yield **exactly** `crates/hylla-mcp/src/tools/concepts.rs:766` and `:767` (the E8 carve-out) and
+nothing else. A cascade declaring `[providers.p]` WITHOUT `timeout_ms` is a typed `ConfigError` naming
+the missing key, NOT a fallback.
+**DO NOT COPY the reference implementation's CONSTANTS:** `retraction/mod.rs:30,34` are
+`Duration::from_secs(30)`/`(10)` — compiled-in defaults. It is the correct client SHAPE and the WRONG
+declaration policy; J's own guard grep must keep excluding it.
 `rg -n "from_secs|from_millis|Duration::" crates/hylla-config/src/providers.rs
 crates/hylla-llm/src/openai_compat.rs` shows ZERO literal duration constants (§1 GUARD). Per the ORCH
 ruling above, the unbounded `new`/`with_api_key` survive with an `E8-OWNED, UNBOUNDED` rustdoc.
 `cargo nextest run -p hylla-config -p hylla-llm` green.
 
-**EMB2-A-err** — `ContentRuntimeError` is `#[derive(Debug, Error)]` with ≥10 variants covering every
-failure branch presently at `common.rs:285,288,289-296,305-306,311-314,315,316,317-322,323-326,
-330-331,332-339`. `rg -n "anyhow" crates/hylla-ingest/src/content_runtime.rs` = ZERO.
+**EMB2-A-err SPLIT (plan-QA F1).** The ~55 prod figure was arithmetically unsupported by DL-163's OWN
+calibration: `EmbeddingRuntimeError` (`embedding.rs:516-535`) = 20 LOC / 3 variants = **6.67
+LOC/variant**, and 12 variants are required ⇒ **~80 before** the new module's `//!` header and `use`
+block. Re-derived floor **~76**, realistic ~85-100 — over the 60-line justification line with no
+headroom under the 100 HARD line. Split into two droplets, each comfortably in budget:
+
+**EMB2-A-err-core** — module skeleton + `ContentRuntimeError` enum shell with the SIX simple (payloadless
+or single-field) variants. `rg -n "anyhow" crates/hylla-ingest/src/content_runtime.rs` = ZERO.
+**`cargo check --locked -q -p hylla-ingest` succeeds with the enum having NO constructor yet** — the
+direct falsifier of the earlier "splitting fn from error yields a non-compiling intermediate" claim
+(a `pub enum` re-exported from `lib.rs` triggers no `dead_code`). One `Display` assertion.
+
+**EMB2-A-err-payload** — the SIX payload-carrying variants, `blocked_by A-err-core`, same file.
+`DimensionMismatch` alone carries four values and TWO provenances (per `common.rs:289-296`); the set
+must cover every fallible branch presently at
+`common.rs:285,288,289-296,305,311,315,316,318,320,323,330,332`. Acceptance: one `Display` assertion
+per payload variant proving the variable NAME (never a secret VALUE) is what surfaces, and
+`format!("{err:?}")` on the key-resolution variant does NOT contain the key value.
 **`cargo check --locked -q -p hylla-ingest` succeeds with the enum having NO constructor yet** — this
 is the direct falsifier of the earlier "splitting fn from error yields a non-compiling intermediate"
 claim. Two `Display` assertions prove a variable NAME (never a secret value) is what surfaces.
@@ -96,15 +122,23 @@ claim. Two `Display` assertions prove a variable NAME (never a secret value) is 
 
 **EMB2-A-fn** — signature returns `Result<ContentEmbeddingRuntime, ContentRuntimeError>`, **NOT
 `Option`** (DL-161: missing declaration is a REJECT, not a `None`). Taking `&Cascade` rather than a
-config path is what **kills the `serve.rs:132`/`:158` width mismatch by construction** — two
-independently-built cascades can no longer disagree because only one is passed. Tests (real cascade, no
+config path is what **kills the width mismatch by construction** — two independently-built cascades can
+no longer disagree because only one is passed. **Correct citation:** the two independent cascade builds
+are `common.rs:244` and `common.rs:284`; `serve.rs:132,136,142,150,157` each pass `config_path` and
+build their own, while `serve.rs:158` is `HyllaServer::with_gdd_wal(...)` — a constructor call, not a
+cascade build (an earlier draft cited `:158` as the second site; that was wrong). Tests (real cascade, no
 network): declared+agreeing → `Ok`; `embedding_dim` disagreeing with the passed width → typed
 `DimensionMismatch` naming BOTH provenances; absent `tokenizer`/`max_input_tokens`/`fallback_policy` →
 three distinct variants; `auth_mode="api_key"` with the named var unset → error naming the VARIABLE
 only, and `format!("{err:?}")` does NOT contain the key value.
 
-**EMB2-B** — after B, `rg -n "content_embedding: None" crates/hylla-ingest/src` returns ZERO in
-production (currently `code_only.rs:79`, `pipeline.rs:496`). `code_only_pipeline` can no longer produce
+**EMB2-B** — **CORRECTED PRE-STATE:** `rg -n 'content_embedding: None' crates app/src-tauri` returns
+**exactly ONE production hit today — `pipeline.rs:496`.** `code_only.rs:79`'s `None` is the **DOC
+LOADER** (`from_shared(storage, doc_loader, blobs)`, `pipeline.rs:490`), NOT the embedding runtime; an
+acceptance grep written against the false two-site pre-state would already read as satisfied for
+`code_only.rs` and could never catch a builder that fixed `pipeline.rs:496` alone. After B that grep
+returns ZERO in production. **The `code_only_pipeline` surface is covered by the COMPILE/TYPED-ERROR
+clause below, not by the grep.** `code_only_pipeline` can no longer produce
 a vector-less pipeline from a caller supplying no runtime — falsifier: such a test must FAIL TO COMPILE
 or return a typed error. An ingest over a fixture with ≥1 eligible content node and no runtime → typed
 error AND storage shows ZERO new nodes (no partial publication). **DL-161 exemption locked by test:** a
@@ -117,9 +151,13 @@ error. `hylla ingest` on eligible content with NO `[models.embed_content]` → *
 names the missing key, corpus `count(node_id)` unchanged. WITH the declaration → exit 0 and
 `count(node_id) > 0`.
 
-**EMB2-D** — `HyllaServer` field is `content_embedding: ContentEmbeddingRuntime` (**NOT `Option`**),
-resolved at `build_server` per DL-162; `rg -n "content_embedding: Option" crates/hylla-mcp/src/lib.rs`
-→ ZERO. `build_server` with no declaration returns `Err` **before `serve_stdio` is reached** —
+**EMB2-D** — `HyllaServer` (`crates/hylla-mcp/src/lib.rs:288`) gains a field
+`content_embedding: ContentEmbeddingRuntime` (**NOT `Option`**), resolved at `build_server` per DL-162.
+**POSITIVE assertion required:** `rg -n 'content_embedding: ContentEmbeddingRuntime'
+crates/hylla-mcp/src/lib.rs` → exactly ONE hit. (A negative `rg 'content_embedding: Option'` clause is
+VACUOUS — `HyllaServer` has fields `scope/storage/gdd/trust/audit/settings` and no `content_embedding`
+at all pre-drop, so that grep is already zero and cannot distinguish "D landed" from "D did nothing".)
+`build_server` with no declaration returns `Err` **before `serve_stdio` is reached** —
 falsifier: no byte is served. The `hylla_ingest` tool output carries the receipt derived from
 `IngestReport.embedding.embedded()` — no new report type.
 
@@ -144,7 +182,9 @@ acceptable evidence.
 
 **EMB2-P** (executed probe, artifact retained) — stand a listener that accepts TCP and never responds;
 call the bounded embedder; assert it returns a timeout error within the DECLARED `timeout_ms` (+
-tolerance) rather than hanging. Second leg: a blackholed connect address → `connect_timeout_ms` fires.
+tolerance) rather than hanging. Second leg: connect to the CONCRETE non-routable address
+**`10.255.255.1:9`** (never "a blackholed address" — that is environment-dependent and unreproducible)
+→ `connect_timeout_ms` fires.
 
 **EMB2-H** (qa-proof) — **Row verification uses `count(node_id)` or explicit row enumeration.
 `count(*)` and `count(rowid)` on `node_embeddings` are FORBIDDEN — both return 0 on a fully populated
@@ -164,8 +204,12 @@ Negative leg, all four: remove the declaration → every surface REJECTS before 
 `rg -n 'EMBED_CONTENT_ALGO: &str' crates app/src-tauri` → **exactly ONE hit**, in
 `crates/hylla-ingest/src/content_runtime.rs`. **Pre-drop baseline: THREE. The required transition is
 3→1, never 3→2+1** (that near-miss is why §2.2.1 exists).
-`rg -n 'Client::new\(\)' crates/hylla-llm/src/openai_compat.rs` → zero on any path reachable from S4.
-`rg -n 'content_embedding: None' crates` → zero in production.
+`rg -n 'OpenAiCompat::(new|with_api_key)\(' crates/hylla-ingest/src crates/hylla-cli/src
+crates/hylla-fe-api/src crates/hylla-mcp/src app/src-tauri/src` → **exactly** `concepts.rs:766,767`
+(the E8 carve-out) and nothing else. **Do NOT use `rg 'Client::new\(\)'` — it returns two permanent
+hits by design and decides nothing.**
+`rg -n 'content_embedding: None' crates app/src-tauri` → zero in production (**pre-drop baseline is
+ONE, `pipeline.rs:496` — not two**).
 `rg -n "hylla-ingest" app/src-tauri/Cargo.toml` → zero (DL-163 held).
 No compiled-in provider/model/dimension/timeout literal added anywhere by this drop.
 EMB2-P and EMB2-H artifacts exist and are non-empty.
