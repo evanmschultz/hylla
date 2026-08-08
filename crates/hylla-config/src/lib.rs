@@ -39,7 +39,7 @@ pub use provenance::{Provenance, Resolved};
 pub use providers::{
     EnvVarName, ProviderAuthMode, ProviderBaseUrl, ProviderConfig, ProviderModelRoute, ProviderRef,
     ResolvedProviderModel, WireModel, resolve_provider, resolve_provider_model,
-    split_provider_model,
+    resolve_secret_from_env, split_provider_model,
 };
 pub use thresholds::{ModelThresholds, ThresholdTable};
 pub use weights::{WEIGHTS_DEFAULTS_TOML, WeightsConfig, resolve_weights_config};
@@ -353,4 +353,15 @@ pub enum ConfigError {
          (expected [A-Z_][A-Z0-9_]* outside the reserved HYLLA_ config prefix)"
     )]
     InvalidProviderKeyEnvVar { provider: String },
+
+    /// A DECLARED secret variable resolved to nothing usable at call time.
+    ///
+    /// Only the NAME is stored: the variable may hold a live credential, and a
+    /// blank/absent read is equally undiagnosable from its value. Unset and
+    /// not-unicode collapse here deliberately — both mean "export it".
+    #[error(
+        "environment variable `{var}` is unset or blank; export the secret it names \
+         (its value is never logged, stored, or placed in an error)"
+    )]
+    SecretEnvVarUnset { var: String },
 }

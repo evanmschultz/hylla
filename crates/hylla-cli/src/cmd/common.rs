@@ -26,7 +26,7 @@ use camino::Utf8Path;
 use hylla_config::{
     Cascade, DataDirs, Layer, PathProvenance, Resolved, ResolvedPath, WEIGHTS_DEFAULTS_TOML,
     WeightsConfig, models, resolve_data_dirs, resolve_git_identity, resolve_provider_model,
-    resolve_weights_config,
+    resolve_secret_from_env, resolve_weights_config,
 };
 use hylla_ingest::embedding::ContentEmbeddingRuntime;
 use hylla_llm::{FallbackPolicy, GuardConfig, OpenAiCompat, TokenCounter};
@@ -298,15 +298,12 @@ pub fn resolve_content_embedding_runtime(
     let base_url = resolved.provider.base_url.value.as_str();
     let embedder = match &resolved.provider.key_env_var {
         Some(name) => {
-            let name = name.value.as_str();
-            // `VarError` is DELIBERATELY dropped (`.ok()`): unset and
-            // not-unicode collapse to the same operator action, and keeping the
-            // source would let a future `{err:?}` render a partially-decoded
-            // secret. The variable NAME carries all the diagnosis.
-            let key = std::env::var(name)
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-                .with_context(|| format!("read the embedding API key from ${name} (unset or blank); the value itself is never logged"))?;
+            // Through `hylla-config`, never `std::env` here: that crate is the
+            // SOLE env reader (SPEC §14.3, `cargo xtask env-guard`). The typed
+            // error names the VARIABLE only; the value goes straight into the
+            // client and is never logged, stored, or re-rendered.
+            let key = resolve_secret_from_env(&name.value)
+                .context("read the embedding API key named by providers.<p>.key_env_var")?;
             OpenAiCompat::with_api_key(base_url, wire, key)
         }
         None => OpenAiCompat::new(base_url, wire),

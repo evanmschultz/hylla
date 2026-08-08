@@ -3,8 +3,10 @@
 //! `models.<algo_id>.model = "<provider>/<wire-model>"` selects exactly one
 //! `[providers.<provider>]` table. This module resolves that route and the
 //! provider's public connection metadata without ever reading an API-key
-//! VALUE: `key_env_var` is only a validated environment-variable NAME for a
-//! later adapter boundary to resolve.
+//! VALUE: `key_env_var` is only a validated environment-variable NAME.
+//!
+//! [`resolve_secret_from_env`] is the ONE function here that reads a value, and
+//! it hands it straight back to the caller — nothing in this module stores one.
 
 use url::Url;
 
@@ -119,7 +121,8 @@ pub struct ProviderModelRoute {
 /// Resolved public provider configuration.
 ///
 /// This type cannot contain a secret value: `key_env_var` holds only a
-/// validated NAME and no function in this module reads that variable.
+/// validated NAME. Resolving it is a separate, caller-driven step
+/// ([`resolve_secret_from_env`]) whose result is NEVER stored back here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderConfig {
     /// Canonical provider key.
@@ -241,6 +244,32 @@ pub fn resolve_provider_model(
         route,
         provider,
     })
+}
+
+/// Resolves a DECLARED secret variable NAME to its value, at call time.
+///
+/// WHY HERE: `hylla-config` is the SOLE reader of the process environment
+/// (SPEC §14.3, enforced by `cargo xtask env-guard`, which allowlists nothing).
+/// Adapter boundaries that need an API key call THIS instead of `std::env::var`.
+///
+/// WHY SAFE: the value is RETURNED, never retained. It is not a field of
+/// [`ProviderConfig`] or any other serializable type, never reaches a log, and
+/// never reaches an error — [`ConfigError::SecretEnvVarUnset`] carries the NAME
+/// only. Do NOT "tidy" this result onto a config struct: that is precisely the
+/// plaintext-persistence defect this split exists to prevent.
+///
+/// # Errors
+/// [`ConfigError::SecretEnvVarUnset`] when unset, non-unicode, or whitespace-only.
+pub fn resolve_secret_from_env(var: &EnvVarName) -> Result<String, ConfigError> {
+    // `VarError` is DELIBERATELY dropped (`.ok()`): unset and not-unicode
+    // collapse to the same operator action, and keeping the source would let a
+    // future `{err:?}` render a partially-decoded secret.
+    std::env::var(var.as_str())
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| ConfigError::SecretEnvVarUnset {
+            var: var.as_str().to_owned(),
+        })
 }
 
 fn validate_wire_model(wire_model: &str) -> Result<(), ConfigError> {
@@ -520,6 +549,33 @@ mod tests {
         assert!(
             !rendered.contains("sk-live-secret"),
             "a rejected key value must not survive into Debug or Display"
+        );
+    }
+
+    /// Locks the sole-env-reader escape hatch: names the VARIABLE on failure,
+    /// returns the VALUE on success, and leaks no value into either rendering.
+    /// `PATH` stands in for a set secret so nothing mutates process env (racy,
+    /// and `set_var` is unsafe in this edition).
+    #[test]
+    fn secret_resolution_returns_the_value_but_only_ever_names_the_variable() {
+        const ABSENT: &str = "HYLLA_CONFIG_TEST_ABSENT_SECRET";
+        assert!(std::env::var_os(ABSENT).is_none(), "{ABSENT} must be unset");
+
+        let present = resolve_secret_from_env(&EnvVarName("PATH".to_owned()))
+            .expect("PATH is set in every test process");
+        assert_eq!(present, std::env::var("PATH").unwrap());
+        assert!(!present.trim().is_empty());
+
+        let err = resolve_secret_from_env(&EnvVarName(ABSENT.to_owned())).unwrap_err();
+        assert!(matches!(err, ConfigError::SecretEnvVarUnset { ref var } if var == ABSENT));
+        let rendered = format!("{err} {err:?}");
+        assert!(
+            rendered.contains(ABSENT),
+            "the variable is named: {rendered}"
+        );
+        assert!(
+            !rendered.contains(&present),
+            "no resolved secret value may reach Display or Debug"
         );
     }
 
