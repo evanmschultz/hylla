@@ -237,7 +237,7 @@ Hylla is a **flexible primitives provider for graph-driven development across mu
 - **§1.1.27 WEIGHT SEPARATION (dev ruling 2026-07-12).** Three orthogonal axes, never merged: **veracity** (truth status; durable external fact sourced ONLY from provenance-anchored external data, DOI-keyed retraction sources; written via `apply()` → versioned/time-travelable) ≠ **confidence/confidence_tier** (provenance-sourcing trust, existing) ≠ **activation** (usage reinforcement/decay; NON-versioned side-table owned by the search layer, updated out-of-band, NEVER through `apply()`). Derived trust propagation (TrustRank) = regenerable side-table, never in ChangeSet; eval-gated before it biases traversal. *Falsifiable: an activation/trust write through `apply()`; veracity set from an LLM/agent assertion; the three axes collapsed into one field.* (Full model: §14.4.)
 - **§1.1.28 SANDBOXED WORKFLOW HOOKS.** User/agent-authored workflow hook code executes only in the capability-scoped in-process JS sandbox (rquickjs): callable surface = injected hylla ops ONLY (no fs/net/env/ambient authority), with ALL FOUR guardrails set at runtime construction — memory limit, max stack, interrupt handler (ops budget), gc threshold. QJS1 is a pre-G12 safety prerequisite: until an audited upstream fix closes UB5, validation must fail loud for the proven quickjs-ng host-crash `memory_bytes` band around `[1,970,000, 2,040,000]` bytes instead of constructing an in-process runtime in that band. This is a safety boundary, not an optimization target. *Falsifiable: a hook path with ambient I/O access; a hook runtime constructed missing any guardrail; or, before audited UB5 closure, an accepted memory limit inside the proven host-crash band.* (Engine spec: §14.2.)
 - **§1.1.29 GDD-ONLY EDITS FOR SPAWNED AGENTS.** Agents spawned by the Hylla workflow engine perform file mutations exclusively through Hylla's GDD (bage-based) tools; built-in read/edit/create file tools are not granted by default profiles. Default profiles also deny RAW GIT; `hylla_gdd_commit` (§6.7.6.3) is the ONLY commit surface and the GDD MCP the ONLY file surface (dev ruling 2026-07-13). *Falsifiable: a default harness profile seeding a spawned agent with built-in file-edit tools or raw git; a workflow-spawned agent's mutation reaching disk outside the GDD coordinator; a spawned agent committing outside `hylla_gdd_commit`.* (Harness spec: §14.1.)
-- **§1.1.30 EVERY HYLLA-SPAWNED AGENT IS ISOLATED (dev ruling 2026-07-12).** Every agent Hylla launches — workflow, fusion, judge, enrichment/summary, concept-mapping, audit — runs in its OWN short-lived isolated tmp dir with its OWN settings.json + OWN MCP config, lagom-gated, via `hylla-harness` (§14.1); it reaches the real corpus/codebase ONLY through the gated GDD MCP, never a real-project `cwd`. The ORCHESTRATING harness (the consumer's Claude Code / etc.) runs from the project cwd; HYLLA-INTERNAL agents never do. This makes process-level isolation (orphan reaping, config non-inheritance, cwd-escape) structural, not a patch. *Falsifiable: any Hylla-spawned internal agent sharing a dir/settings/MCP with another or with the parent; any such agent handed the project path as cwd.* (Full spec: §14.1; audit: §14.5.)
+- **§1.1.30 SPAWN POLICY IS DECLARED, ENFORCED, FAIL-LOUD.** Every agent Hylla launches — workflow, fusion, judge, enrichment/summary, concept-mapping, audit — spawns through `hylla-harness` (§14.1), which type-checks the declared spawn policy, runs it verbatim, ENFORCES that what was declared actually happened, and HARD-FAILS surfacing the harness's real error when it cannot. No isolation policy is compiled in: this is §1.1.4 primitives-not-policy generalized from agent kinds to isolation policy. The SHIPPED DEFAULT declaration is full isolation — own short-lived tmp dir, own settings, own lagom-gated MCP config, `cwd` pinned to the RunDir, real corpus/codebase reached only through gated GDD MCP — a downloadable user-editable definition we test to prove it hardens, never compiled-in behaviour. Users may declare otherwise; Hylla enforces whatever they declared and NEVER silently substitutes a value they set. The ORCHESTRATING consumer harness runs from the project cwd — the consumer's declaration, not Hylla's policy. *Falsifiable: a declared spawn policy the runner does not enforce; an enforcement failure that does not fail loud; an isolation policy that cannot change without recompiling; a user-declared `cwd`/`config_dir`/`mcp_seed` silently replaced.* Nothing outside `hylla-harness`/`hylla-workflow` depends on either crate, so this clause is DESIGN and not runtime-falsifiable today. (Full spec: §14.1; audit: §14.5.)
 - **§1.1.31 FULL AGENT TOOL-CALL AUDIT (dev ruling 2026-07-12).** Every Hylla-spawned agent's complete tool-call stream is captured verbatim and persisted to a durable `audit.db` (distinct from corpus + settings dbs) for a config-settable retention window; queryable per workflow/agent/run; the record is ground truth for honesty checks against self-reported verdicts. *Falsifiable: a spawned agent whose tool calls are unlogged; audit rows in the corpus graph; retention pruning that is silent or unbounded-by-config.* (Full spec: §14.5.)
 
 ### 1.2 Soft invariants (target metrics)
@@ -2903,61 +2903,97 @@ This SPEC commits to satisfying SKETCH §7.1 through §7.13 at drop close. Build
 
 ### 14.1 Harness runner (`hylla-harness` + lagom gate)
 
-**MANDATORY SPAWN PATH FOR EVERY HYLLA-LAUNCHED AGENT (dev ruling 2026-07-12).** Not just
-thinking/summary agents — enrichment/summary agents (§6.3), concept-node analogy-linking agents
-(§4.11), and workflow/fusion/audit agents (§14.2) ALL spawn ONLY through this runner: each in its
-OWN isolated per-run tmp dir + OWN settings.json + OWN MCP config, lagom-gated, ZERO parent
-inheritance. No agent Hylla spawns ever runs in a shared or inherited context. *Falsifiable: any
-Hylla-spawned agent (enrichment, concept, workflow, fusion) running outside an isolated RunDir, or
-inheriting the caller's HOME/settings/MCP.*
+**MANDATORY ENFORCEMENT PATH FOR EVERY HYLLA-LAUNCHED AGENT.** Not just thinking/summary agents —
+enrichment/summary agents (§6.3), concept-node analogy-linking agents (§4.11), and
+workflow/fusion/audit agents (§14.2) ALL spawn ONLY through this runner. The runner type-checks the
+declared spawn policy, runs it verbatim, ENFORCES that what was declared actually happened, and
+HARD-FAILS passing the harness's real error UP — never hiding it, never papering over it. No spawn
+policy is compiled in; this is §1.1.4 primitives-not-policy generalized to isolation policy.
+*Falsifiable: a declared spawn policy the runner does not enforce; an enforcement failure that is
+swallowed instead of failing loud; a spawn policy that cannot change without recompiling Hylla.*
+Nothing outside `hylla-harness` and `hylla-workflow` depends on either crate, so every enforcement
+clause in this section is DESIGN and cannot be falsified at runtime until a production entry point
+exists.
 
-**NO REAL-PROJECT WORKING DIR (dev ruling 2026-07-12).** A Hylla-spawned agent NEVER receives the
-user's project path as `cwd`. It touches the real codebase EXCLUSIVELY through the lagom-gated
-Hylla GDD MCP tools (bage-based, §1.1.29) — never direct filesystem access. `cwd` is therefore
-structurally the isolated RunDir workspace (or none); there is no "point the agent at the repo"
-capability, so the omp/cwd escape class is designed-out, not patched. lagom bounds exactly which
-MCP tools that agent's lifecycle may call. (Retires the tuple's free-form `cwd` real-path use:
-`cwd` = RunDir-relative only.)
+**DEFAULT DECLARATION = FULL ISOLATION (a shipped definition, not compiled behaviour).** Own
+per-run tmp dir + own settings + own lagom-gated MCP config; `cwd` pinned to the RunDir; the real
+codebase reached EXCLUSIVELY through lagom-gated Hylla GDD MCP tools (bage-based, §1.1.29) — never
+direct filesystem access; built-in Read/Edit/Write and raw git denied (§1.1.29); `hylla_gdd_commit`
+(§6.7.6.3) the only commit surface. It ships as a downloadable, user-editable definition and we
+test against it to prove it hardens. Zero parent inheritance is the TARGET, not a current fact:
+`--settings` loads ADDITIONAL settings, so keys the generated file omits still inherit from the
+user's environment — unproven until the isolation canary is green.
 
-lagom is DUAL-PURPOSE (ratified 2026-07-13): **context minimality** — everything the agent
-needs — AND **authority gating** — structurally nothing more, READS included; orchs/users
-minting policies correctly IS the authority model and the name's meaning. Policies pin `branch` +
+**NO SILENT SUBSTITUTION.** A user MAY declare a project `cwd`, a `config_dir`, or an `mcp_seed`;
+Hylla then enforces that declaration explicitly and RECORDS it. Hylla never silently replaces a
+value the user set — a discarded declaration is a defect, not a safety measure. What the default
+definition pins, it pins visibly.
+
+**lagom is DUAL-PURPOSE and CROSS-HARNESS.** (a) **Context minimality** — everything the agent
+needs — AND **authority gating** — structurally nothing more, READS included; orchs/users minting
+policies correctly IS the authority model and the name's meaning. Policies pin `branch` +
 snapshot/version bounds (`scope_binding.version_pin`/`version_range`, §3.1.3) as FIXED tool args
-per spawn — agents structurally cannot read OR write other branches; graph/GDD tools expose
-these filter params uniformly so pinning is structural (§5.1). Spawned-agent profiles deny
-built-in Read/Edit/Write AND raw git (§1.1.29); `hylla_gdd_commit` (§6.7.6.3) is the only
-commit surface.
+per spawn — agents structurally cannot read OR write other branches; graph/GDD tools expose these
+filter params uniformly so pinning is structural (§5.1). (b) **Per-agent settings/instruction
+TRANSLATION between harnesses** (Claude Code ↔ Codex ↔ any grouping), with the translations
+themselves user-definable so an unforeseen harness works from day one. The gating half exists
+(`hylla-harness/src/gate.rs` narrow-only merge + persisted-record re-verification); **the
+translation half is not built** — a named unit, not a gap to rediscover.
 
-Per-harness isolation primitives: codex `CODEX_HOME`; claude
-`--bare -p --settings --mcp-config` (+API key — bare skips OAuth); omp `OMP_PROFILE`.
-The runner seeds a clean profile BEFORE first run (defeats omp ~/.claude+~/.codex MCP
-auto-inherit).
-Config = 10-field tuple in settings.db (per-harness, fully user-customizable, FE-editable):
-`prefix | cmd | headless_cmd | args | env{} | cwd(RunDir-relative only) | config_dir+mcp_seed |
-output_mode | timeout_ms | api{auth_mode, key_env_var, base_url}`. Secrets: key NAMES persist, values stay in
-env/keychain. Defaults ship for claude+codex (subscription) and omp (OpenRouter, good OSS
-model); ingestion default = mid-tier cheaper model. Embeddings = Hylla's own openai-compat
-adapter (works vs ANY openai-compat endpoint, user-configured; terax has none — verified).
-*Acceptance: isolation e2e proves a spawned run sees zero parent MCP servers; output_mode
-parsers cover claude json / codex JSONL (w/ #15451 workaround) / text.*
+**Calling an agent is JUST running a CLI command.** The harness definition carries ONE ordered
+`argv` list the user writes, holding user-written PLACEHOLDERS that Hylla substitutes (run dir,
+settings path, MCP config path). Hylla parses no shell, injects no flags, runs `argv` verbatim, and
+hard-fails surfacing the harness's real error. Where a user puts a flag — before the binary
+(`omx`, `ollama`, a sandbox launcher) or after it — is entirely theirs. Isolation primitives are
+DECLARED per harness definition; ships-with examples: codex `CODEX_HOME`, claude
+`--settings`/`--mcp-config`, omp `OMP_PROFILE` — examples, never a closed set. Harnesses change
+fast: a new one needs a DEFINITION, never a recompile. Declaration in settings.db (per-harness,
+user-authored, FE-editable): `argv[] | env{} | cwd | config_dir+mcp_seed | output_mode |
+timeout_ms | api{auth_mode, key_env_var, base_url}`. Secrets: key NAMES persist, values stay in
+env/keychain. Example definitions ship for claude, codex, and omp; ingestion default = mid-tier
+cheaper model. Embeddings = Hylla's own openai-compat adapter (works vs ANY openai-compat
+endpoint, user-configured; terax has none — verified).
+*Acceptance: isolation e2e proves a spawned run under the default definition sees zero parent MCP
+servers; a declared value that the runner cannot honor produces a typed hard failure, never a
+substitution; output_mode parsers cover claude json / codex JSONL (w/ #15451 workaround) / text.*
 
 ### 14.2 Workflow engine (`hylla-workflow`)
 
-Definition = HYBRID: declarative typed DAG skeleton (serde JSON; node kinds: agent | parallel |
-pipeline | judge | fusion | conditional | loop; persisted in settings.db; statically validated;
-FE-renderable; typed-agent auto-trigger) + rquickjs JS hooks at extension points (conditional
-predicates, dynamic fan-out producers, custom fusion/judge reducers) per §1.1.28. Engine:
-resume/replay over recorded step results; kanban event stream (agent honesty/oversight surface);
-orch agent composes + monitors + audits, system auto-triggers. Fusion = BOTH user-selectable
-paths: (a) naive judge-compose (panel → temp-0 judge emits structured
+Definition = HYBRID: declarative USER-DECLARED typed DAG skeleton (serde JSON; persisted in
+settings.db; statically validated; FE-renderable; auto-triggers user-declared agent types) +
+rquickjs JS hooks at extension points per §1.1.28. The FE is a viewer/editor over definitions —
+never a second workflow engine.
+
+**Node PRIMITIVES: `agent | parallel | pipeline | conditional | loop | reduce`.** `judge` and
+`fusion` are NOT primitives: they are shipped workflow DEFINITIONS composed from those primitives,
+exactly as a user composes their own, and adding a composite requires no recompile. Hook kinds are
+likewise an OPEN registry supplied by the definition (ships-with: predicate, producer, reducer).
+This is §1.1.4 primitives-not-policy generalized from agent kinds to workflow, hook, and taxonomy
+kinds. *Falsifiable: a node kind, hook kind, or composite a user cannot add without recompiling
+Hylla.*
+
+Engine: resume/replay over recorded step results; kanban event stream (agent honesty/oversight
+surface); orch agent composes + monitors + audits, system auto-triggers.
+
+Fusion = BOTH user-selectable paths: (a) naive judge-compose (panel → temp-0 judge emits structured
 consensus/conflicts/coverage-gaps/blind-spots JSON BEFORE composing); (b) bage unit-level fusion
 (decompose candidates via bage → align by identity-triple/region-anchor → per-unit
 embeddings-prefilter+LLM-pairwise score → recompose best units → gap re-query) — eval-gated
-promotion (DEFERRED.md EG2). Per-agent contribution % via region-anchor provenance, logged
-per workflow. End-of-workflow audit agent: tool-call stream review, contribution %,
-prompting-issue vs model-issue classification (MAST taxonomy), report → orch. Spawned agents:
-GDD-tools-only per §1.1.29. *Acceptance: golden DAG runs replay deterministically; hook cap
-tests (fs/net/env denied, budget trips); fusion blind-eval harness exists before (b) defaults.*
+promotion (DEFERRED.md EG2). **Full customizability, lock-in nothing: users can design their own
+fusion/judge compositions** (`docs/PLATFORM_VISION.md:200-202`). Per-agent contribution % via
+region-anchor provenance, logged per workflow — a generic audit substrate, independent of whether
+anyone fuses.
+
+End-of-workflow audit agent: tool-call stream review, contribution %, prompting-issue vs
+model-issue classification against the DECLARED failure taxonomy; MAST ships as our default
+taxonomy definition, user-replaceable — never a closed enum. Report → orch. Spawned agents follow
+their declared spawn policy (§14.1); the default profile is GDD-tools-only per §1.1.29.
+
+Wiring status: neither composition path reaches the engine — the engine's `Fusion` arm never calls
+`fusion::fuse`, and `HookKind::Reduce` has zero call sites outside its own module and tests.
+`hylla-workflow` has no production caller, so everything above is DESIGN until one exists.
+*Acceptance: golden DAG runs replay deterministically; hook cap tests (fs/net/env denied, budget
+trips); fusion blind-eval harness exists before (b) defaults.*
 
 ### 14.3 Persistence + modes (`hylla-settings` + hylla-config)
 

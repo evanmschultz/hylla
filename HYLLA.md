@@ -141,8 +141,10 @@ Decided, load-bearing every wave:
   loud rather than pretend. Default profile: GDD MCP =
   only file surface, `hylla_gdd_commit` = only commit surface; dirty-git-tree ingest = typed
   reject default + explicit `allow_dirty`. ONLY the orchestrating consumer harness runs from
-  project cwd. Isolation-by-construction = the authority model (orphan reap + cwd-escape are
-  structural TODAY; config non-inherit is PENDING per HA3/HA4 — see the target note above). 10-field tuple in settings.db; secrets = NAMES
+  project cwd — that is the CONSUMER's declaration, not Hylla policy. Enforcement-by-construction =
+  the authority model: orphan reap and cwd-escape are structural today; config non-inherit is not
+  yet established. Declaration = `argv[]` (user-written placeholders) + env · cwd · config-seed ·
+  output-mode · timeout · api, persisted in settings.db; secrets = NAMES
   persist, resolved values spawn-time-only never serialized. Embeddings = own openai-compat
   adapter (user-configured); everything customizable.
 - **Agent tool-call audit (ratified; SPEC §1.1.31, §14.5)**: every hylla-spawned agent's full
@@ -494,8 +496,8 @@ crates[24]{crate,role,invariants_gotchas}:
   hylla-fe-api,"FE contract crate","U7: sync ingest_start (fake-async deleted); storage adapter dep belongs in devserver bin ONLY (task #8); typed FeError (U8)"
   hylla-test-support,"real-data fixtures, shared harnesses, storage port contract suite + InMemoryStorage port double","acceptance semantics stay real-adapter (§3); double stays a FAITHFUL port mirror through the shared contract suite (DL-43 M4)"
   hylla-settings,"settings.db (settings, harness tuples, prompt templates, workflow defs, trusted_paths)","migrate.rs versioned schema; trust.rs trust_set/revoke/list/check (NFC + case-fold rules per DL-14)"
-  hylla-harness,"harness runner: 10-field tuple, isolated RunDir spawns, lagom gate","isolation contract per §1/§14.1; orphan reap = libc::killpg (CI2)"
-  hylla-workflow,"DAG engine + rquickjs hooks + fusion (naive/bage) + kanban events + MAST audit agent","HookLimits 8MiB default; QJS1 must fail-loud reject UB5's proven quickjs host-crash band until audited upstream closure; schemars schema = generated artifact only, serde+validate() = runtime gate (DL-42)"
+  hylla-harness,"harness runner: declared `argv[]` + env/cwd/config-seed/output-mode/timeout/api declaration, isolated RunDir spawns, lagom gate","isolation contract per §1/§14.1; orphan reap = libc::killpg (CI2)"
+  hylla-workflow,"DAG engine (primitives: agent|parallel|pipeline|conditional|loop|reduce) + rquickjs hooks + kanban events; judge/fusion/MAST = shipped DEFINITIONS, not compiled kinds","ZERO production callers today — one entry point is a named unit; engine never calls fusion::fuse; HookKind::Reduce has no engine call site; HookLimits 8MiB default; QJS1 must fail-loud reject UB5's proven quickjs host-crash band until audited upstream closure; schemars schema = generated artifact only, serde+validate() = runtime gate (DL-42)"
   hylla-audit,"audit.db store: agent tool-call streams, per workflow/agent/run query","third db; retention default 30d settable, 'forever' allowed (OQ7); rundir transcript promotes on completion before GC"
   hylla-blob-fs,"content-addressed BlobStore filesystem impl","split out of hylla-doc; lossless doc bytes"
   hylla-skill,"graph-pull/graph-nav primitive (Sk1 rename landed)","wire names hylla_skill_run/hylla_skill_list; types SkillDef/SkillResult, BUILTIN_SKILLS; contract per §1 skill bullet"
