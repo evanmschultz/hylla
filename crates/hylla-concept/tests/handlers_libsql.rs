@@ -34,9 +34,9 @@ use hylla_llm::{
     AnalogyJudge, CL100K_BASE, ConceptCard, Embedder, GuardConfig, LlmError, TokenCounter, Verdict,
 };
 use hylla_model::{
-    ArtifactRef, ChangeSet, ConfidenceTier, Cursor, DriftFinding, Edge, EdgeFamily, EdgeQuery,
-    Enrichment, EnrichmentStatus, Node, NodeCore, NodeId, NodeQuery, Page, Scope, SearchHit,
-    SearchQuery, Snapshot, SnapshotWindow,
+    ArtifactRef, ChangeSet, ChangeSetError, ConfidenceTier, Cursor, DriftFinding, Edge, EdgeError,
+    EdgeFamily, EdgeQuery, Enrichment, EnrichmentStatus, Node, NodeCore, NodeId, NodeQuery, Page,
+    Scope, SearchHit, SearchQuery, Snapshot, SnapshotWindow,
 };
 use hylla_storage::{ArtifactMeta, CasExpectation, CasIntent, Storage, StorageError, VectorIndex};
 use hylla_storage_libsql::{LibsqlError, LibsqlStorage};
@@ -110,7 +110,13 @@ fn alias_edge(from: &ConceptSenseId, to: &ConceptSenseId) -> Edge {
     }
 }
 
-async fn seed_registry(store: &LibsqlAdapter, nodes: Vec<Node>, edges: Vec<Edge>) {
+/// Fallible seed: lets a case assert that a shape is rejected by the real
+/// write path itself rather than by a downstream reader.
+async fn try_seed_registry(
+    store: &LibsqlAdapter,
+    nodes: Vec<Node>,
+    edges: Vec<Edge>,
+) -> Result<(), StorageError> {
     store
         .apply(ChangeSet {
             scope: Scope::Corpus,
@@ -118,6 +124,14 @@ async fn seed_registry(store: &LibsqlAdapter, nodes: Vec<Node>, edges: Vec<Edge>
             nodes,
             edges,
         })
+        .await
+        // Seed helper: only the error arm is asserted on; `ApplyReport` counts
+        // are covered by the storage contract suite, not by these handler tests.
+        .map(|_report| ())
+}
+
+async fn seed_registry(store: &LibsqlAdapter, nodes: Vec<Node>, edges: Vec<Edge>) {
+    try_seed_registry(store, nodes, edges)
         .await
         .expect("seed concept registry");
 }
@@ -235,8 +249,8 @@ async fn resolve_legacy_alias_uses_its_one_authoritative_exact_edge() {
 }
 
 #[tokio::test]
-async fn resolve_alias_rejects_zero_multiple_dangling_self_and_alias_targets() {
-    let cases = ["zero", "multiple", "dangling", "self", "alias-target"];
+async fn resolve_alias_rejects_zero_multiple_dangling_and_alias_targets() {
+    let cases = ["zero", "multiple", "dangling", "alias-target"];
     for (index, case) in cases.into_iter().enumerate() {
         let store = store().await;
         let alias = sense_id(1000 + index as u64);
@@ -253,7 +267,6 @@ async fn resolve_alias_rejects_zero_multiple_dangling_self_and_alias_targets() {
                 edges.push(alias_edge(&alias, &other));
             }
             "dangling" => edges.push(alias_edge(&alias, &target)),
-            "self" => edges.push(alias_edge(&alias, &alias)),
             "alias-target" => {
                 nodes.push(alias_node(&target, "other-alias", Some("x")));
                 edges.push(alias_edge(&alias, &target));
@@ -272,12 +285,48 @@ async fn resolve_alias_rejects_zero_multiple_dangling_self_and_alias_targets() {
                     "multiple",
                     ResolveSenseError::AliasEdgeCardinality { actual: 2, .. }
                 ) | ("dangling", ResolveSenseError::AliasDangling { .. })
-                    | ("self", ResolveSenseError::AliasCycle { .. })
                     | ("alias-target", ResolveSenseError::AliasCycle { .. })
             ),
             "unexpected error for {case}"
         );
     }
+}
+
+/// Self-referential `alias-of` is now unwritable: `Edge::validate`
+/// (`hylla-model/src/edge.rs`) rejects every self-loop except
+/// `DependsOn`+`"calls"`, so the shape is prevented at WRITE time instead of
+/// detected at resolve time. Prevention > detection, hence the assertion moved
+/// here rather than being deleted.
+///
+/// WHY `ResolveSenseError::AliasCycle`'s self-arm is NOT dead code: maintenance
+/// SQL bypasses `Edge::validate` and can re-open pre-existing invalid rows —
+/// `hylla-storage-libsql/src/promote.rs:381` (`UPDATE edges SET version_start`),
+/// `reconcile.rs:167` (`REOPEN_EDGE_GUARDED_SQL`), `ingest_checkpoint.rs:542`
+/// (`UPDATE edges SET version_end = NULL`). An already-ingested corpus can
+/// therefore still surface a self-referential alias; resolve-time detection
+/// stays defence in depth.
+#[tokio::test]
+async fn alias_self_edge_is_rejected_by_the_write_path() {
+    let store = store().await;
+    let alias = sense_id(1003);
+    let error = try_seed_registry(
+        &store,
+        vec![alias_node(&alias, "self", Some("legacy-target"))],
+        vec![alias_edge(&alias, &alias)],
+    )
+    .await
+    .expect_err("alias-of self-loop must not be writable");
+    assert!(
+        matches!(
+            error,
+            StorageError::Validation(ChangeSetError::Edge(EdgeError::SelfLoop {
+                family: EdgeFamily::DependsOn,
+                relation_kind: Some(ref kind),
+                ref node,
+            })) if kind == "alias-of" && node == alias.as_node_id()
+        ),
+        "unexpected write-path error: {error:?}"
+    );
 }
 
 #[tokio::test]

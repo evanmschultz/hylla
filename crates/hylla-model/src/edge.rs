@@ -169,6 +169,24 @@ pub enum EdgeError {
     /// NOT `#[from]` — that impl is [`Self::InvalidWindow`]'s.
     #[error("edge scope invalid: {0}")]
     InvalidScope(ModelError),
+    /// `from == to`. Rejected by family, EXCEPT `depends_on`/`calls` (a symbol
+    /// legitimately calls itself — recursion). The carve-out is VERB-scoped,
+    /// not family-scoped: other `depends_on` verbs (`imports`, `cites`,
+    /// `analogous-to`, …) self-referencing are still nonsensical and rejected.
+    /// Closes F1's self-loop arm: a slug-collapsed `analogous-to` edge landing
+    /// A→A when two distinct senses wrongly resolved to one slug.
+    #[error(
+        "{family} edge {node} is a self-loop (relation_kind={relation_kind:?}); only \
+         depends_on/calls may self-loop"
+    )]
+    SelfLoop {
+        /// The offending edge's family.
+        family: EdgeFamily,
+        /// The offending edge's relation_kind, if any.
+        relation_kind: Option<SmolStr>,
+        /// The shared `from`/`to` node.
+        node: NodeId,
+    },
 }
 
 /// A directed, provenance-carrying relationship between two nodes.
@@ -243,6 +261,24 @@ impl Validate for Edge {
         // (§4.1:673, §2.10:298) — single-sourced with the remove_edge GDD leg.
         self.edge_family
             .validate_relation_kind(self.relation_kind.as_deref())?;
+        // Placement here is a PRECEDENCE choice, not a type-level necessity:
+        // validate_relation_kind produces no refined type this guard depends
+        // on, and the match below classifies (family, relation_kind) on its
+        // own. Ordering fixes error PRECEDENCE only — RelationKind* errors win
+        // over SelfLoop, and SelfLoop wins over the value-range checks below.
+        if self.from == self.to {
+            match (self.edge_family, self.relation_kind.as_deref()) {
+                (EdgeFamily::DependsOn, Some("calls")) => {}
+                (EdgeFamily::DependsOn, _)
+                | (EdgeFamily::Contains | EdgeFamily::DefinesValueOf, _) => {
+                    return Err(EdgeError::SelfLoop {
+                        family: self.edge_family,
+                        relation_kind: self.relation_kind.clone(),
+                        node: self.from.clone(),
+                    });
+                }
+            }
+        }
         if self.algo_provenance.is_empty() {
             return Err(EdgeError::EmptyAlgoProvenance);
         }
@@ -294,6 +330,191 @@ mod tests {
     #[test]
     fn well_formed_edge_validates() {
         assert!(edge().validate().is_ok());
+    }
+
+    #[test]
+    fn depends_on_calls_self_loop_is_allowed() {
+        // The carve-out: recursion is a legitimate depends_on/calls self-edge.
+        let mut e = edge();
+        e.to = e.from.clone();
+        e.relation_kind = Some(SmolStr::from("calls"));
+        assert!(e.validate().is_ok());
+    }
+
+    #[test]
+    fn depends_on_non_calls_self_loop_is_rejected() {
+        // "analogous-to" is the F1 case: a slug-collapsed concept edge landing
+        // A->A when two distinct senses wrongly resolved to one slug.
+        for verb in ["analogous-to", "imports", "cites", "expresses"] {
+            let mut e = edge();
+            e.to = e.from.clone();
+            e.relation_kind = Some(SmolStr::from(verb));
+            assert_eq!(
+                e.validate().unwrap_err(),
+                EdgeError::SelfLoop {
+                    family: EdgeFamily::DependsOn,
+                    relation_kind: Some(SmolStr::from(verb)),
+                    node: e.from.clone(),
+                },
+                "verb={verb}"
+            );
+        }
+    }
+
+    #[test]
+    fn contains_self_loop_is_rejected() {
+        let mut e = edge();
+        e.edge_family = EdgeFamily::Contains;
+        e.relation_kind = None;
+        e.to = e.from.clone();
+        assert_eq!(
+            e.validate().unwrap_err(),
+            EdgeError::SelfLoop {
+                family: EdgeFamily::Contains,
+                relation_kind: None,
+                node: e.from.clone(),
+            }
+        );
+    }
+
+    #[test]
+    fn defines_value_of_self_loop_is_rejected() {
+        let mut e = edge();
+        e.edge_family = EdgeFamily::DefinesValueOf;
+        e.relation_kind = None;
+        e.to = e.from.clone();
+        assert_eq!(
+            e.validate().unwrap_err(),
+            EdgeError::SelfLoop {
+                family: EdgeFamily::DefinesValueOf,
+                relation_kind: None,
+                node: e.from.clone(),
+            }
+        );
+    }
+
+    #[test]
+    fn self_loop_near_miss_verbs_are_still_rejected() {
+        // Kills a case-insensitive / trimmed / prefix-matched "calls" check
+        // that would otherwise wrongly allow these through.
+        for verb in ["Calls", "calls ", "call"] {
+            let mut e = edge();
+            e.to = e.from.clone();
+            e.relation_kind = Some(SmolStr::from(verb));
+            assert_eq!(
+                e.validate().unwrap_err(),
+                EdgeError::SelfLoop {
+                    family: EdgeFamily::DependsOn,
+                    relation_kind: Some(SmolStr::from(verb)),
+                    node: e.from.clone(),
+                },
+                "verb={verb:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn self_loop_precedence_over_confidence_range() {
+        let mut e = edge();
+        e.to = e.from.clone();
+        e.relation_kind = Some(SmolStr::from("imports"));
+        e.confidence = 1.5;
+        assert_eq!(
+            e.validate().unwrap_err(),
+            EdgeError::SelfLoop {
+                family: EdgeFamily::DependsOn,
+                relation_kind: Some(SmolStr::from("imports")),
+                node: e.from.clone(),
+            }
+        );
+    }
+
+    #[test]
+    fn self_loop_precedence_over_empty_algo_provenance() {
+        // Locks the SelfLoop > EmptyAlgoProvenance precedence arm (previously
+        // untested — a falsification lens showed moving the self-loop guard
+        // after the algo_provenance check would still pass all prior tests).
+        let mut e = edge();
+        e.to = e.from.clone();
+        e.relation_kind = Some(SmolStr::from("imports"));
+        e.algo_provenance = SmolStr::default();
+        assert_eq!(
+            e.validate().unwrap_err(),
+            EdgeError::SelfLoop {
+                family: EdgeFamily::DependsOn,
+                relation_kind: Some(SmolStr::from("imports")),
+                node: e.from.clone(),
+            }
+        );
+    }
+
+    #[test]
+    fn self_loop_precedence_over_veracity_range() {
+        // Locks the SelfLoop > VeracityOutOfRange precedence arm.
+        let mut e = edge();
+        e.to = e.from.clone();
+        e.relation_kind = Some(SmolStr::from("imports"));
+        e.veracity = Some(1.5);
+        assert_eq!(
+            e.validate().unwrap_err(),
+            EdgeError::SelfLoop {
+                family: EdgeFamily::DependsOn,
+                relation_kind: Some(SmolStr::from("imports")),
+                node: e.from.clone(),
+            }
+        );
+    }
+
+    #[test]
+    fn self_loop_precedence_over_invalid_window() {
+        // Locks the SelfLoop > InvalidWindow precedence arm.
+        let mut e = edge();
+        e.to = e.from.clone();
+        e.relation_kind = Some(SmolStr::from("imports"));
+        e.version = SnapshotWindow {
+            version_start: Snapshot::new(5),
+            version_end: Some(Snapshot::new(3)),
+        };
+        assert_eq!(
+            e.validate().unwrap_err(),
+            EdgeError::SelfLoop {
+                family: EdgeFamily::DependsOn,
+                relation_kind: Some(SmolStr::from("imports")),
+                node: e.from.clone(),
+            }
+        );
+    }
+
+    #[test]
+    fn invalid_scope_wins_over_self_loop() {
+        // The OTHER precedence direction: InvalidScope is checked before the
+        // self-loop guard, so it wins even on an otherwise self-loop edge.
+        let mut e = edge();
+        e.to = e.from.clone();
+        e.scope = Scope::Artifact(ArtifactRef {
+            artifact_id: SmolStr::default(),
+            branch: SmolStr::from("main"),
+        });
+        assert_eq!(
+            e.validate().unwrap_err(),
+            EdgeError::InvalidScope(crate::ModelError::EmptyArtifactId)
+        );
+    }
+
+    #[test]
+    fn depends_on_self_loop_without_relation_kind_still_reports_relation_kind_required() {
+        let mut e = edge();
+        e.to = e.from.clone();
+        e.relation_kind = None;
+        assert_eq!(e.validate().unwrap_err(), EdgeError::RelationKindRequired);
+    }
+
+    #[test]
+    fn depends_on_self_loop_with_empty_relation_kind_still_reports_empty_relation_kind() {
+        let mut e = edge();
+        e.to = e.from.clone();
+        e.relation_kind = Some(SmolStr::default());
+        assert_eq!(e.validate().unwrap_err(), EdgeError::EmptyRelationKind);
     }
 
     #[test]
