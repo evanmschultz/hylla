@@ -21,8 +21,18 @@ from, and is **E8-owned** (DL-162). Forcing it would either widen E8 into this d
 compiled-in default there — both forbidden.
 **RULED: add NEW bounded constructors that REQUIRE declared `timeout_ms`/`connect_timeout_ms`. The
 existing `new`/`with_api_key` remain, marked in rustdoc `E8-OWNED, UNBOUNDED — do not use on any new
-path`.** Mitigation against the footgun: `EMB2-Z` asserts no path reachable from the shared resolver
-constructs an unbounded client, so the unbounded form cannot silently spread. Revisit when E8 lands.
+path`.**
+
+**AMENDED after Sol plan-QA — the control must be TYPE-LEVEL, not a grep.** The original mitigation
+was an `EMB2-Z` allowlist grep. Sol refuted it and it does not hold: the grep is ONE-TIME and evadable
+through aliases, helper functions, crates added later or excluded from the scan, or simply a DIFFERENT
+unbounded `Embedder` — and `ContentEmbeddingRuntime::new` (`embedding.rs:544`) accepts ANY
+`Arc<dyn Embedder>`, so nothing structurally stops an unbounded client entering the runtime.
+**REQUIRED: a bounded marker/newtype that ONLY the bounded constructors can produce, required at the
+`ContentEmbeddingRuntime` boundary.** E8's unbounded type then becomes structurally incapable of
+entering that runtime — the compiler enforces it, not a reviewer. The Z grep is retained as
+defence-in-depth, never as the primary control. This is EMB2-J's responsibility and raises its scope;
+its sub-planner owns the marker's shape.
 
 ## PROD-LOC CONVENTION
 **CHURN = added + deleted production lines** (`crates/**`, `app/src-tauri/**`), rustdoc INCLUDED
@@ -34,7 +44,7 @@ where a child deletes (EMB2-C deletes ~95 lines).
 |---|---|---|
 | S1 | `ProviderConfig.timeout_ms` / `.connect_timeout_ms` (+ carrier type) | EMB2-J |
 | S2 | bounded `OpenAiCompat` constructor(s) | EMB2-J |
-| S3 | `hylla_ingest::ContentRuntimeError` (thiserror) | EMB2-A-err |
+| S3 | `hylla_ingest::ContentRuntimeError` (thiserror) | EMB2-A-err-core (shell) → EMB2-A-err-payload |
 | S4 | `hylla_ingest::resolve_content_embedding_runtime(&Cascade, &Resolved<NonZeroU32>)` | EMB2-A-fn |
 | S5 | `pub const hylla_ingest::EMBED_CONTENT_ALGO` (the ONE definition) | EMB2-A-const |
 | S6 | `hylla_fe_api` re-export of S3/S4/S5 + `ContentEmbeddingRuntime` | EMB2-F1 |
@@ -44,32 +54,42 @@ New module for S3/S4/S5: `crates/hylla-ingest/src/content_runtime.rs` — NOT `e
 lines; B edits its neighbours).
 
 ## WORKTREE LANES (§2.1)
-- **LANE-1 `emb2-core`** — `hylla-config`, `hylla-llm`, `hylla-ingest`. J → A-err → A-const → A-fn → B.
-- **LANE-2 `emb2-cli-mcp`** — `hylla-cli`, `hylla-mcp`. ONE lane: `serve.rs:132,136,142,150,157` call
-  `common::*` helpers EMB2-C rewrites.
-- **LANE-3 `emb2-fe`** — `hylla-fe-api`, `app/src-tauri`. Disjoint from 1/2, but fully SERIAL through
-  F4 (`LiveFeApi` signature); F2 ∥ F3 only after F4 lands.
+**A worktree does NOT create ordering — `blocked_by` is the only ordering primitive. Nodes sharing a
+worktree execute SERIALLY in `blocked_by` order; two nodes that are genuinely parallel need SEPARATE
+worktrees.** (An earlier draft claimed F2 ∥ F3 inside one worktree, and drew LANE-1 as
+`J → A-err-core` when `A-err-core` has ZERO predecessors — both contradicted the edge set. Lane arrows
+below now mirror actual edges.)
 
-Each lane gets its own git worktree, branch, and `CARGO_TARGET_DIR`.
+- **LANE-1 `emb2-core`** — `hylla-config`, `hylla-llm`, `hylla-ingest`. Two independent roots:
+  `J` and `A-err-core` (neither blocks the other). Chain: `A-err-core → A-err-payload → A-const`, and
+  `{J, A-err-payload, A-const} → A-fn → B`. Run `J` and the `A-err-*` chain in SEPARATE worktrees if
+  they are to overlap; otherwise serialize them in one.
+- **LANE-2 `emb2-cli-mcp`** — `hylla-cli`, `hylla-mcp`. ONE lane, serial: `serve.rs:132,136,142,150,157`
+  call `common::*` helpers EMB2-C rewrites, and `D blocked_by C`.
+- **LANE-3 `emb2-fe`** — `hylla-fe-api`, `app/src-tauri`. Disjoint from 1/2, SERIAL through F4
+  (`LiveFeApi` signature). **F2 and F3 are file-disjoint from each other, so they may overlap ONLY in
+  separate worktrees; in a single LANE-3 worktree they run serially.**
+
+Each worktree gets its own branch and its own `CARGO_TARGET_DIR`.
 
 ## NODES
 | id | struct | kind | blocked_by | sym | prod churn / test LOC | files | RISKY |
 |---|---|---|---|---|---|---|---|
 | EMB2-J | drop | plan | — | ≥3 | over budget | 2 | YES |
 | EMB2-A-err-core | droplet | build | — | 1 | ~40 / ~12 | 2 | no |
-| EMB2-A-err-payload | droplet | build | A-err-core | 0 (variants) | ~40 / ~13 | 1 | no |
+| EMB2-A-err-payload | droplet | build | A-err-core | **1** | ~40 / ~13 | 1 | no |
 | EMB2-A-const | droplet | build | A-err-payload | 2 | ~8 / ~10 | 2 | no |
-| EMB2-A-fn | droplet | build | J, A-err-payload, A-const | 1 | ~100 / ~110 | 2 | YES |
+| EMB2-A-fn | drop | **plan** | J, A-err-payload, A-const | 1 | **~100 — at the HARD cap, no headroom** | 2 | YES |
 | EMB2-B | drop | plan | A-fn | ≥4 | over budget | 2 | YES |
 | EMB2-C | drop | plan | A-fn, B | ≥4 | over budget (~150) | 2 | YES |
 | EMB2-D | drop | plan | A-fn, B, C | ≥4 | over budget | 3 | YES |
-| EMB2-F1 | droplet | build | A-err, A-const, A-fn | 1 | ~18 / ~20 | 1 | no |
+| EMB2-F1 | droplet | build | A-err-payload, A-const, A-fn | 1 | ~18 / ~20 | 1 | no |
 | EMB2-F4 | drop | plan | F1, B | 4 | over budget | 2 | YES |
-| EMB2-F2 | droplet | build | F1, F4 | 2 | ~55 / ~40 | 1 | no |
+| EMB2-F2 | drop | **plan** | F1, F4 | **3 — HARD over** | ~55 / ~40 | 1 | no |
 | EMB2-F3 | droplet | build | F1, F4 | 2 | ~55 / ~40 | 1 | no |
 | EMB2-P | droplet | probe | J | 0 | 0 / ~60 | 0 | — |
 | EMB2-H | segment | qa-proof | C, D, F2, F3, F4, B, J | 0 | 0 | 0 | — |
-| EMB2-Z | confluence | audit | J, A-err, A-const, A-fn, B, C, D, F1, F2, F3, F4, P, H | 0 | 0 | 0 | — |
+| EMB2-Z | confluence | audit | J, A-err-core, A-err-payload, A-const, A-fn, B, C, D, F1, F2, F3, F4, P, H | 0 | 0 | 0 | — |
 
 Blocker graph acyclic. **J has zero predecessors and precedes A-fn ⇒ no surface is ever wired to an
 unbounded client.**
@@ -89,8 +109,12 @@ the missing key, NOT a fallback.
 **DO NOT COPY the reference implementation's CONSTANTS:** `retraction/mod.rs:30,34` are
 `Duration::from_secs(30)`/`(10)` — compiled-in defaults. It is the correct client SHAPE and the WRONG
 declaration policy; J's own guard grep must keep excluding it.
-`rg -n "from_secs|from_millis|Duration::" crates/hylla-config/src/providers.rs
-crates/hylla-llm/src/openai_compat.rs` shows ZERO literal duration constants (§1 GUARD). Per the ORCH
+**§1 no-default guard — the grep is NOT decisive and is retained only as a smoke check.**
+`rg -n "from_secs|from_millis|Duration::"` cannot distinguish a numeric DEFAULT from a legitimate
+CONVERSION of a declared `ProviderConfig` field, and scanning two files misses a default introduced in
+`content_runtime.rs`. **REQUIRED: an AST/static guard over ALL changed production code that rejects
+numeric timeout initialization or defaulting while permitting conversion from `ProviderConfig`
+fields.** J's sub-planner owns its shape. Per the ORCH
 ruling above, the unbounded `new`/`with_api_key` survive with an `E8-OWNED, UNBOUNDED` rustdoc.
 `cargo nextest run -p hylla-config -p hylla-llm` green.
 
@@ -106,7 +130,9 @@ or single-field) variants. `rg -n "anyhow" crates/hylla-ingest/src/content_runti
 direct falsifier of the earlier "splitting fn from error yields a non-compiling intermediate" claim
 (a `pub enum` re-exported from `lib.rs` triggers no `dead_code`). One `Display` assertion.
 
-**EMB2-A-err-payload** — the SIX payload-carrying variants, `blocked_by A-err-core`, same file.
+**EMB2-A-err-payload** (`sym=1` — it CHANGES the existing top-level `ContentRuntimeError` enum; an
+earlier draft recorded `0 (variants)`, which understates it) — the SIX payload-carrying variants,
+`blocked_by A-err-core`, same file.
 `DimensionMismatch` alone carries four values and TWO provenances (per `common.rs:289-296`); the set
 must cover every fallible branch presently at
 `common.rs:285,288,289-296,305,311,315,316,318,320,323,330,332`. Acceptance: one `Display` assertion
@@ -139,8 +165,10 @@ acceptance grep written against the false two-site pre-state would already read 
 `code_only.rs` and could never catch a builder that fixed `pipeline.rs:496` alone. After B that grep
 returns ZERO in production. **The `code_only_pipeline` surface is covered by the COMPILE/TYPED-ERROR
 clause below, not by the grep.** `code_only_pipeline` can no longer produce
-a vector-less pipeline from a caller supplying no runtime — falsifier: such a test must FAIL TO COMPILE
-or return a typed error. An ingest over a fixture with ≥1 eligible content node and no runtime → typed
+a vector-less pipeline from a caller supplying no runtime. **Falsifier must be ONE deterministic
+oracle, not a choice:** either a NAMED `trybuild` compile-fail fixture, or a concrete `Result::Err`
+test — the sub-planner picks one and states which. "Fails to compile OR returns a typed error" is two
+different oracles and is not executable as written. An ingest over a fixture with ≥1 eligible content node and no runtime → typed
 error AND storage shows ZERO new nodes (no partial publication). **DL-161 exemption locked by test:** a
 contentless fixture SUCCEEDS with zero `node_embeddings` rows and that is a PASS.
 
@@ -182,19 +210,30 @@ acceptable evidence.
 
 **EMB2-P** (executed probe, artifact retained) — stand a listener that accepts TCP and never responds;
 call the bounded embedder; assert it returns a timeout error within the DECLARED `timeout_ms` (+
-tolerance) rather than hanging. Second leg: connect to the CONCRETE non-routable address
-**`10.255.255.1:9`** (never "a blackholed address" — that is environment-dependent and unreproducible)
-→ `connect_timeout_ms` fires.
+tolerance) rather than hanging. Second leg: **`10.255.255.1:9` is NOT acceptable — it is RFC1918 and
+VPNs, corporate networks, and containers may route it, reject it immediately, or return `ENETUNREACH`,
+none of which proves `connect_timeout_ms` fired.** Use a CONTROLLED SYN-blackhole: a network namespace
+with an explicit DROP rule, or an equivalent controlled fixture. Assert BOTH the elapsed time (≈ the
+declared `connect_timeout_ms`) AND the error CLASS — a fast `ECONNREFUSED` must FAIL the probe, since
+it would pass a naive "returned an error" check while proving nothing.
 
-**EMB2-H** (qa-proof) — **Row verification uses `count(node_id)` or explicit row enumeration.
-`count(*)` and `count(rowid)` on `node_embeddings` are FORBIDDEN — both return 0 on a fully populated
-table (measured false negative; the vector expression index has an empty b-tree by design).**
+**EMB2-H** (qa-proof) — **Row verification uses `count(node_id)` or explicit row enumeration;
+`count(*)` and `count(rowid)` on `node_embeddings` are FORBIDDEN.** Precise mechanism, not overstated:
+the `libsql_vector_idx` EXPRESSION index has an empty b-tree by design, and **stock external `sqlite3`
+misplans `count(*)`/`count(rowid)` over it and returns 0 on a fully populated table**. Pinned libsql
+0.9.30 currently plans it correctly, and `count(rowid)` can become correct once statistics exist — so
+this is an **external-sqlite/query-plan hazard**, not a universal "these always return 0". The
+`count(node_id)` rule is safe under every observed plan state and is what the acceptance requires.
 Four surfaces on a shared fixture, each with ONE declared `[models.embed_content]`:
 1. CLI — `hylla ingest`, then `count(node_id) > 0`.
 2. **MCP over stdio** — spawn `hylla serve`, drive `hylla_ingest` through the stdio JSON-RPC
    transport. **Driving the CLI instead does not test this surface and is a FAIL.**
 3. devserver — `POST /ingest`, then `count(node_id) > 0`.
-4. Tauri — `cd app/src-tauri && cargo nextest run --locked`.
+4. Tauri — **a NAMED test performing all three legs (eligible / contentless / declaration-removed) and
+   asserting the receipt plus `count(node_id)`. A whole-suite `cd app/src-tauri && cargo nextest run
+   --locked` green is VACUOUS as evidence** — the existing Tauri ingest test (`hylla.rs:652,666`)
+   invokes `ingest_start_impl` but asserts only graph-head growth, so it would pass with embeddings
+   entirely absent. The suite run is the GATE; the named test is the EVIDENCE.
 **DL-161 EXEMPTION, explicit:** for each surface, a second run over a contentless / zero-eligible
 fixture MUST produce ZERO rows and **that is a PASS**. Only eligible content published with no
 embedding and no persisted reported rejection is a failure.
