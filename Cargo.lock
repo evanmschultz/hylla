@@ -2572,6 +2572,7 @@ dependencies = [
  "futures",
  "gix",
  "hylla-blob-fs",
+ "hylla-config",
  "hylla-deps",
  "hylla-doc",
  "hylla-llm",

@@ -5,6 +5,7 @@
 pub mod builder;
 pub mod cancel;
 pub mod code_only;
+pub mod content_runtime;
 pub mod embedding;
 pub mod git;
 pub mod parser;
@@ -35,6 +36,7 @@ pub use code_only::{
     CodeOnlyBlobStore, CodeOnlyDocLoadError, CodeOnlyDocLoader, CodeOnlyIngestPipeline,
     code_only_pipeline,
 };
+pub use content_runtime::ContentRuntimeError;
 pub use git::{
     CommitProvenance, GitError, first_parent_ordinal, head_hash, head_provenance, is_dirty,
 };
