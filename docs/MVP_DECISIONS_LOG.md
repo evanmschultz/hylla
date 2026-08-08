@@ -4690,6 +4690,44 @@ FE ingest paths is a named blocker for the demos, not a nice-to-have.**
 The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
 **authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
 
+## DL-165 · D2-α: `prefix→name` DROPPED; drop-column probed, not argued (orch, 2026-08-08)
+
+**FORK-B REVERSED — DL-164's `name TEXT PRIMARY KEY` adoption is WITHDRAWN.** The d3 sub-planner
+refused to take it silently and was right. `prefix` is **ALREADY `TEXT PRIMARY KEY NOT NULL`**
+(`hylla-settings/src/migrate.rs:52`), so the rename is **purely cosmetic** — yet it is the single
+largest size driver in the drop, dragging in `harness_get:191`, `harness_delete:209`,
+`harness_list:227`, `PROFILE_COLUMNS:281`, `row_to_profile:294` and both `ON CONFLICT` targets: ~6 extra
+changed symbols plus a whole class of read-path INDEX-DRIFT risk, **for zero security value**. Its only
+functional role was serving as the migration's replay probe, and `column_exists(…, "env")` is a MORE
+DIRECT probe for the same thing. Dropped.
+
+**FORK-A — `ALTER TABLE … DROP COLUMN env` vs RENAME+CREATE+copy: decided by an EXECUTED PROBE (d3.0),
+not by argument.** If `DROP COLUMN` is permitted it is strictly better and DISSOLVES three of DL-164's
+constraints: no legacy table ⇒ **the "crash between RENAME and CREATE stamps v10 with no active table"
+hole CANNOT EXIST**; no row copy ⇒ no salvage-field drift and no risk of silently replacing user rows
+with defaults; every `CHECK`/`NOT NULL` and `mcp_seed` nullability preserved by construction; and the
+guard becomes the SAME already-shipped guarded-ALTER pattern used by v5/v6/v8 (`migrate.rs:365,373,376,
+387`), so replay safety is INHERITED rather than invented. **Open question the probe settles:** SQLite
+refuses `DROP COLUMN` on a column used in an index/PK/CHECK/generated expression, and `env` carries its
+own `CHECK(json_valid(env))` (`migrate.rs:56`) — whether it may be dropped alongside its own CHECK is
+UNVERIFIED. If refused, d3.6 becomes a `kind=plan` sub-plan (6-7 symbols), never a droplet.
+
+**REFRAMING that changes the release story — `d3.5` is the earliest commit that CLOSES the live
+defect.** Once both writers stop binding `profile.env` (`harness.rs:140`, `:247`), no secret can reach
+disk, still at `SCHEMA_VERSION == 9`. **The v10 column drop is HISTORICAL-DATA cleanup, not the fix.**
+**⚠ LANE CONSTRAINT: no intermediate state of d3.4→d3.6 may be RELEASED** — shipping the stamp without
+the drop permanently strands any DB migrated at that commit, because it never re-enters the `9 =>` arm.
+
+**Corrections the sub-planner supplied to my brief:** the carve-out range is `settings_cmds.rs:566-586`
++ `:590-625`, not `:567-606` (use FILE NAMES, not line ranges, in the closeout subset check) · the stale
+`\b9\b` set is now **4**, not M3's 7, because d2 already fixed the `expect("migrate 4 -> 9")` strings ·
+`app/` is workspace-EXCLUDED so `cargo nextest run -p hylla-settings` does NOT cover the carve-out —
+verification is `cd app/src-tauri && cargo nextest run --locked`.
+
+**Live-wire, not a defect:** from d3.3 onward, `hylla-fe-api/src/bin/devserver.rs:842` (`env: p.env`)
+and the FE harness form return the typed error on a non-empty `env` until D2-δ maps it. Verified: no
+fe-api integration tests and no non-empty-`env` e2e fixture exist, so nothing else goes red.
+
 ## DL-164 · D2-α forks ruled; the leak has TWO write paths (orch, 2026-08-08)
 
 **FORK-1 — O1: drop the column IN-CRATE, fail loud, persist NAMES.** The plaintext `env` column cannot
