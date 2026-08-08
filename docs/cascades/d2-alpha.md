@@ -1,0 +1,130 @@
+# D2-α — SCHEMA v10 + SECRET ELIMINATION — durable node table
+
+**A LIVE SECURITY DEFECT: a resolved API key is written to disk in plaintext today.**
+Plan-close artifact (CASCADE_METHODOLOGY §12). Line numbers are hints — RE-DERIVE.
+
+## The defect, byte-verified
+`hylla-settings/src/harness.rs:140` does `serde_json::to_string(&profile.env)?` and `:151`/`:156` put
+`env` in the upsert columns, so a resolved `OPENROUTER_API_KEY` VALUE lands in a plaintext `env` column
+(`migrate.rs:56`). **TWO write paths, not one:** `harness_upsert` (`:140`,`:151`,`:156`) AND
+`seed_default_harness_profiles` (`:247`,`:261`). A fix covering only the first leaves the seeding path
+leaking. **The existing guard is vacuous:** `no_secret_value_field` (`harness.rs:519-564`) destructures
+`env: _` at `:526` and asserts only on PRAGMA COLUMN NAMES, so a real credential on disk keeps it green.
+
+## Rulings (DL-160, DL-164)
+- **RENAME-only was ruled then REVERSED.** Renaming to `harness_profiles_legacy_v1` PRESERVES the leak.
+  **v10 must SANITIZE legacy `env` before reporting success**, then checkpoint/truncate journal/WAL and
+  PROVE the sentinel absent from `.db`, `-wal`, `-shm`, `-journal`. `api_key_env_var` is the POSITIVE
+  CONTROL — it must still be findable, proving the search works and the absence is real.
+- **FORK-1 → O1 (in-crate).** Column dropped in v10; `harness_upsert`/`seed_*` FAIL LOUD with typed
+  `SettingsError::EnvValuesNotPersistable{prefix, names}` on non-empty `env`; `row_to_profile` yields an
+  empty map; legacy VALUES destroyed, **NAMES persisted** to `settings` KV `migration.v10.env_dropped`.
+  Struct SHAPE unchanged ⇒ `devserver.rs`/`settings_cmds.rs` still compile. Rejected O2 (`env` →
+  `env_var_names`) as D2-β/δ scope. Accepted cost: env-override unavailable until D2-γ.
+- **FORK-2 → `mcp_seed` stays NULLABLE.** `CHECK (mcp_seed IS NULL OR json_valid(mcp_seed))`;
+  `NOT NULL` would require removing `Option<Json>` (`harness.rs:107`), out of scope.
+  `name TEXT PRIMARY KEY NOT NULL` IS adopted — the replay guard probes for the ABSENCE of `prefix`.
+- **FORK-3 → narrow carve-out.** `app/src-tauri/src/settings_cmds.rs:567-569,575,605-606` is a test that
+  ASSERTS THE DEFECT and goes RED under O1. EMB2-F3's scope is `app/src-tauri/src/hylla.rs` — a
+  DIFFERENT FILE — so there is no lost-update risk. D2-α owns that one test; F3 must not touch it.
+- **`DDL_V10` is NOT crash-replay-safe as one batch.** `migrate.rs:28-32` documents that `execute_batch`
+  statements autocommit INDEPENDENTLY: a crash after RENAME but before CREATE leaves the replay probe
+  seeing no `prefix`, so a guarded pair SKIPS the CREATE and stamps v10 with NO active table.
+  **Split `DDL_V10_RENAME` (guarded by `column_exists`, `migrate.rs:297`) from `DDL_V10_CREATE`
+  (unconditional `IF NOT EXISTS`), stamp LAST.**
+- **`DDL_V1` is NOT edited** — `migrate.rs:465,528,585,643` execute it to build v4/v5/v7/v8-shaped DBs.
+- **All 11 literal `9` assertions are inside `#[cfg(test)]`** (`migrate.rs:446`, `lib.rs:128`) ⇒
+  de-hardcoding them is 100% TEST churn, 0 production LOC.
+
+## PROD-LOC CONVENTION
+`prod LOC` = lines ADDED + MODIFIED outside `#[cfg(test)]`/`tests/`, rustdoc INCLUDED (§8 makes
+docstrings production output); deletions counted separately as `-N`. `test LOC` = same measure inside
+test regions. Symbols = distinct new/changed top-level production symbols.
+
+## NODES
+| id | struct | kind | blocked_by | sym | prod / test LOC | RISKY |
+|---|---|---|---|---|---|---|
+| d1 | droplet | probe | — | 0 | 0 / ~95 | no |
+| d2 | droplet | build | — | 0 | 0 / ~13 test-changed | no |
+| d3 | segment | **plan** | d1, d2 | ~10-11 | ~140-180 / ~120 | YES |
+| d4 | droplet | qa-proof | d3 | 0 | 0 / ~150 | YES |
+| d5 | droplet | qa-falsification (security) | d3 | 0 | 0 / 0 | YES |
+| d6 | confluence | closeout | d4, d5 | 0 | 0 / 0 | no |
+
+Ordering is mandated: **probe → sweep → migration → verification ∥ falsification → closeout.**
+
+## ACCEPTANCE (falsifiable)
+
+**d1 — RED BASELINE, runs BEFORE any schema change.** NEW `crates/hylla-settings/tests/secret_on_disk.rs`,
+test-only, no src touched. `#[ignore = "one-shot pre-v10 RED baseline; ASSERTS THE DEFECT"]`. Opens a
+**file-backed** `SettingsDb::open(tempdir/settings.db)` — **never `open_in_memory` (`lib.rs:115`)**;
+upserts `env={"OPENROUTER_API_KEY":"sk-PROBE-<uuid-v4>"}` with
+`api_key_env_var=Some("OPENROUTER_API_KEY")`; DROPS the handle; then byte-greps `settings.db`,
+`-wal`, `-shm`, `-journal` for (a) the sentinel and (b) the positive control. **ASSERTS PRESENCE of
+(a)** — fails closed if the leak is absent. Prints one machine-parseable line each:
+`journal_mode=<PRAGMA journal_mode>`, per-file `found=<bool> offset=<n> size=<bytes>`, `uuid=<sentinel>`.
+Builder runs `cargo nextest run -p hylla-settings --run-ignored all -E 'test(secret_on_disk)'
+--no-capture` at HEAD (SCHEMA_VERSION=9) and returns raw stdout verbatim; **the ORCHESTRATOR persists it
+to `docs/evidence/D2A_SECRET_BASELINE.txt`** (orch owns doc writes). FAILS if: not executed · sentinel
+not found · `journal_mode` unrecorded · an in-memory DB was used.
+
+**d2 — de-hardcode the version assertions; tree stays green at 9.** Replace 10 of 11 literal `9`s with
+`SCHEMA_VERSION`: `migrate.rs:481,511,545,607,630,668,693` and `lib.rs:230,262`; `lib.rs:196` becomes
+bind-and-compare. **`lib.rs:145` STAYS literal** — the deliberate single tripwire forcing a human to
+consciously update the number (it becomes `10` in d3). `PRAGMA user_version = 4/5/7/8` seeds at
+`migrate.rs:469,533,595,655` STAY literal (they pin historical shapes). ACCEPTANCE:
+`cargo nextest run -p hylla-settings` GREEN with `SCHEMA_VERSION` still `= 9`; `rg -n '\b9\b'` over
+`{migrate,lib}.rs` returns EXACTLY the sanctioned set. FAILS if any assertion changes behaviour or the
+const value moved.
+
+**d3 — sub-plan (OVER BUDGET: ~10-11 symbols, ~140-180 prod LOC, 3-4 files).** Sub-planner MUST carry
+forward: the two-statement split with the guard on RENAME only and CREATE unconditional, stamping LAST ·
+`DDL_V1` untouched · legacy `env` SANITIZED before success · non-secret salvage (`prefix→name`, `cmd`,
+`headless_cmd`, `args`, `cwd`, `config_dir`, `mcp_seed`, `output_mode`, `timeout_ms`, `api_*`,
+`updated_at`) with env VAR NAMES recorded to `migration.v10.env_dropped`, **never silently replacing
+user rows with defaults** · `9 => {}` match arm, `migrate.rs:395` comment and the `//! Nine versions
+today` module doc updated · **BOTH write paths fixed (`:140`/`:151`/`:156` AND `:247`/`:261`)** ·
+**MUST VERIFY, not assume: `PRAGMA table_info(<missing table>)` returns ZERO ROWS rather than erroring
+in libsql** — the entire replay guard rests on it.
+
+**d4 — prove the secret is GONE and the search still works.** Rewrites `tests/secret_on_disk.rs`,
+un-ignored (permanent CI locks). **(A) fresh v10:** upsert with non-empty `env` → typed `Err`; after
+close the sentinel is ABSENT from all four files while `OPENROUTER_API_KEY` (**POSITIVE CONTROL**) IS
+still found — proving the absence is real, not vacuous. **(B) legacy v9 upgrade:** build a real v9 file
+via frozen `DDL_V1..DDL_V9` + `PRAGMA user_version = 9`, raw-INSERT a row carrying
+`env='{"OPENROUTER_API_KEY":"sk-PROBE-<uuid>"}'`, open through `SettingsDb::open`, close, then assert
+the sentinel ABSENT from ALL FOUR files, `migration.v10.env_dropped` contains the NAME, and every
+non-secret salvaged field matches byte-for-byte. **Must ASSERT `PRAGMA journal_mode` and grep the
+sidecars unconditionally**, so a future WAL switch cannot turn "not found" into a vacuous pass.
+**RED-ABILITY IS THE ACCEPTANCE:** the verdict MUST cite `docs/evidence/D2A_SECRET_BASELINE.txt` and
+state that case (B) against pre-d3 code FINDS the sentinel. **A test that cannot go RED against the
+pre-fix tree is REJECTED.**
+
+**d5 — Sol HIGH, independent lens, read-only.** Hunts, each a named `file:line` finding: a surviving env
+VALUE on ANY path (including the second write path at `:247`/`:261`) · the crash-replay hole (kill
+between RENAME and CREATE → v10 stamped with no active table) · `PRAGMA table_info` on a missing table
+erroring instead of returning empty · the grep going vacuous (sentinel never written / wrong file /
+handle not closed before grep / positive control absent) · silent loss of a salvageable user field ·
+`migration.v10.env_dropped` containing a VALUE · any missed `9` literal · any file outside
+`crates/hylla-settings/**` touched without a ruling (the `settings_cmds.rs` carve-out is the ONE
+sanctioned exception). **Verdict is not PASS unless it names at least one concrete falsification ATTEMPT
+that was EXECUTED and failed.**
+
+**d6 — closeout, read-only.** Byte-verifies: baseline artifact exists showing `found=true` · d4 shows
+`found=false` on all four files WITH the positive control still `true` · `SCHEMA_VERSION == 10` and
+`rg '\b9\b'` returns only sanctioned sites · `git diff --name-only` is a SUBSET of
+`crates/hylla-settings/{src/{migrate,harness,lib,error}.rs, tests/secret_on_disk.rs}` plus the one ruled
+carve-out · zero other EMB2-lane files touched · `cargo nextest run -p hylla-settings` green.
+**FAILS CLOSED on any missing artifact.**
+
+## LANE
+Own worktree + branch + `CARGO_TARGET_DIR`. Scope is `crates/hylla-settings/**` only, which is
+file-disjoint from every EMB2 lane. **Live-wire consequence, not a defect:** `devserver.rs:893
+harness_upsert` starts returning the typed error on a non-empty `env` until D2-δ maps it.
+
+## NOTES
+- §1 GUARD clear: no child compiles in a workflow/fusion/taxonomy/hook/tool/isolation policy; v10 is
+  pure persistence shape.
+- Deps: NONE. `tempfile` already used (`lib.rs:137,207`).
+- No new shared abstraction (§2.2.1) — nothing here is reusable by EMB2.
+- Total production surface is entirely inside d3; everything else is test or evidence.
