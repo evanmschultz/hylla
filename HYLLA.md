@@ -150,8 +150,11 @@ Decided, load-bearing every wave:
   only file surface, `hylla_gdd_commit` = only commit surface; dirty-git-tree ingest = typed
   reject default + explicit `allow_dirty`. ONLY the orchestrating consumer harness runs from
   project cwd — that is the CONSUMER's declaration, not Hylla policy. Enforcement-by-construction =
-  the authority model: orphan reap and cwd-escape are structural today; config non-inherit is not
-  yet established. Declaration = `argv[]` (user-written placeholders) + env · cwd · config-seed ·
+  the authority model. **CURRENT ISOLATION STATE, stated precisely:** orphan reap is structural; a
+  RunDir supplies a cwd but is NOT filesystem confinement (`..` and absolute paths escape it, and
+  the claude/codex adapters accept an arbitrary declared cwd through `resolve_cwd`). Real
+  confinement needs the settings sandbox (`denyRead`/`denyWrite`, OS-enforced, currently unused).
+  Config non-inherit is not established. Declaration = `argv[]` (user-written placeholders) + env · cwd · config-seed ·
   output-mode · timeout · api, persisted in settings.db. **SECRETS — CURRENT DEFECT, do not claim
   otherwise:** `hylla-settings` serializes the WHOLE `env` map to a plaintext `env` column
   (`crates/hylla-settings/src/harness.rs`), so an arbitrary env VALUE lands on disk. API-key fields

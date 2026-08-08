@@ -2911,9 +2911,12 @@ HARD-FAILS passing the harness's real error UP — never hiding it, never paperi
 policy is compiled in; this is §1.1.4 primitives-not-policy generalized to isolation policy.
 *Falsifiable: a declared spawn policy the runner does not enforce; an enforcement failure that is
 swallowed instead of failing loud; a spawn policy that cannot change without recompiling Hylla.*
-Nothing outside `hylla-harness` and `hylla-workflow` depends on either crate, so every enforcement
-clause in this section is DESIGN and cannot be falsified at runtime until a production entry point
-exists.
+Falsifiability is SPLIT, and conflating the two halves is itself an error. **Runner behaviour IS
+falsifiable NOW** through the library seam and live tests — a declared value silently substituted, a
+swallowed enforcement failure, or a policy needing a recompile can each be demonstrated today.
+**What is NOT yet falsifiable is the UNIVERSAL routing claim** ("every Hylla-launched agent spawns
+through this runner"): nothing outside `hylla-harness`/`hylla-workflow` depends on either crate, so
+there is no production spawn to observe. Test the former; do not assert the latter.
 
 **DEFAULT DECLARATION = FULL ISOLATION (a shipped definition, not compiled behaviour).** Own
 per-run tmp dir + own settings + own lagom-gated MCP config; `cwd` pinned to the RunDir; the real
