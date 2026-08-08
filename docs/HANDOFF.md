@@ -4,19 +4,26 @@
 
 **THE ONE RULE THAT GOVERNS EVERYTHING BELOW (HYLLA.md §1, first bullet):**
 **Hylla hardcodes NOTHING. Users DECLARE; Hylla type-checks, runs, ENFORCES that what was declared
-actually happened, and HARD-FAILS surfacing the real error.** Our defaults ship as downloadable,
+actually happened, and HARD-FAILS surfacing the real error.** Defaults ship as downloadable,
 user-editable DEFINITIONS. Calling an agent is just running a CLI command — ONE `argv` list with
 user-written placeholders. Isolation, fusion, review taxonomies, hooks: all DEFAULTS we ship and
 test, never compiled-in policy.
 
+**⚠ THAT IS THE GOVERNING CONTRACT, NOT CURRENT BEHAVIOUR. The implementation does NOT conform**,
+and the gap IS the work below. Still compiled in: closed `HarnessKind`, split
+`prefix/cmd/headless_cmd/args`, default-profile constructors, a closed `Node` enum with
+`deny_unknown_fields` carrying `Judge`/`Fusion`, closed `HookKind`, closed 14-value MAST.
+
 **If a unit you are about to build would compile in a workflow, fusion, review taxonomy, hook kind,
-tool policy, or isolation posture — STOP. It is wrong, even if SPEC currently says to.** SPEC §14 is
-mid-restoration (D1 below). Both plan personas carry an interim guard; do not remove it until D1
-lands.
+tool policy, or isolation posture — STOP. It is wrong.** Both plan personas carry an interim guard;
+remove it only once the code conforms, NOT merely because the docs now do.
 
-### D1 — SPEC §14 re-derivation. BLOCKS EVERYTHING. Do this first.
+### D1 — DONE (`c7f451bd`). Docs now state the contract; code does not follow it yet.
 
-HYLLA.md §1 and the decisions log are already correct. SPEC is not, and SPEC is what planners cite.
+`HYLLA.md` §1, `SPEC.md` §1.1.30/§14.1/§14.2, and the decisions log all state the contract and
+flag the implementation as nonconforming. **Remaining doc debt, small:** `SPEC.md` §6.14 still
+enumerates a closed three-harness destination matrix, and the FIVE-vs-SIX invariant count needs
+reconciling (HYLLA.md says SIX, adding ENFORCE-THE-DECLARATION). **The real work is now D2.**
 
 - **§14.2 node kinds** — the single highest-leverage line in the repo. Currently
   `agent|parallel|pipeline|judge|fusion|conditional|loop` in a `#[serde(deny_unknown_fields)]` enum

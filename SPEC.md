@@ -2949,8 +2949,10 @@ DECLARED per harness definition; ships-with examples: codex `CODEX_HOME`, claude
 `--settings`/`--mcp-config`, omp `OMP_PROFILE` — examples, never a closed set. Harnesses change
 fast: a new one needs a DEFINITION, never a recompile. Declaration in settings.db (per-harness,
 user-authored, FE-editable): `argv[] | env{} | cwd | config_dir+mcp_seed | output_mode |
-timeout_ms | api{auth_mode, key_env_var, base_url}`. Secrets: key NAMES persist, values stay in
-env/keychain. Example definitions ship for claude, codex, and omp; ingestion default = mid-tier
+timeout_ms | api{auth_mode, key_env_var, base_url}`. **Secrets — TARGET: key NAMES persist, values
+stay in env/keychain. CURRENT DEFECT:** `hylla-settings` serializes the whole `env` map into a
+plaintext `env` column, so an arbitrary env VALUE is written to disk. Named unit; do not claim
+value non-persistence until that path drops `env`. Example definitions ship for claude, codex, and omp; ingestion default = mid-tier
 cheaper model. Embeddings = Hylla's own openai-compat adapter (works vs ANY openai-compat
 endpoint, user-configured; terax has none — verified).
 *Acceptance: isolation e2e proves a spawned run under the default definition sees zero parent MCP

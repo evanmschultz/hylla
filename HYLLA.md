@@ -32,8 +32,16 @@ builds NO LLM infrastructure.
 Decided, load-bearing every wave:
 
 - **HYLLA HARDCODES NOTHING — IT ENFORCES DECLARATIONS AND FAILS LOUD. This is the first rule;
-  everything below is subordinate to it.** No workflow, no fusion, no review process, no hook, no
-  isolation policy, no taxonomy is compiled in. **Users DECLARE; Hylla type-checks the declaration,
+  everything below is subordinate to it.**
+  **⚠ GOVERNING CONTRACT — THE CURRENT IMPLEMENTATION DOES NOT YET CONFORM.** This states what
+  Hylla MUST be, not what it is. Still compiled in today and each a pending defect: closed
+  `HarnessKind` (`adapters/mod.rs`) · split `prefix/cmd/headless_cmd/args` (`profile.rs`) ·
+  default-profile CONSTRUCTORS rather than files (`defaults.rs`) · closed `Node` enum with
+  `deny_unknown_fields` carrying `Judge`/`Fusion` (`hylla-workflow/def.rs`) · closed `HookKind`
+  (`hooks.rs`) · closed 14-value MAST `FailureMode` (`audit_agent.rs`). **Cite this bullet as the
+  contract to build toward; NEVER as evidence of shipped behaviour.**
+  No workflow, no fusion, no review process, no hook, no
+  isolation policy, no taxonomy MAY be compiled in. **Users DECLARE; Hylla type-checks the declaration,
   runs it, ENFORCES that what was declared actually happened — and HARD-FAILS passing the real
   error UP, never hiding or papering over it.** Our own defaults ship as **downloadable,
   user-editable DEFINITIONS**, never as compiled-in behaviour. The analogy is a type-safe language:
@@ -144,8 +152,12 @@ Decided, load-bearing every wave:
   project cwd — that is the CONSUMER's declaration, not Hylla policy. Enforcement-by-construction =
   the authority model: orphan reap and cwd-escape are structural today; config non-inherit is not
   yet established. Declaration = `argv[]` (user-written placeholders) + env · cwd · config-seed ·
-  output-mode · timeout · api, persisted in settings.db; secrets = NAMES
-  persist, resolved values spawn-time-only never serialized. Embeddings = own openai-compat
+  output-mode · timeout · api, persisted in settings.db. **SECRETS — CURRENT DEFECT, do not claim
+  otherwise:** `hylla-settings` serializes the WHOLE `env` map to a plaintext `env` column
+  (`crates/hylla-settings/src/harness.rs`), so an arbitrary env VALUE lands on disk. API-key fields
+  are name-only, and the unwired `hylla_harness` type does use `#[serde(skip)]` — but the shipped
+  persistence path does not. TARGET: names persist, resolved values spawn-time-only, never
+  serialized. Fixing this is a named unit. Embeddings = own openai-compat
   adapter (user-configured); everything customizable.
 - **Agent tool-call audit (ratified; SPEC §1.1.31, §14.5)**: every hylla-spawned agent's full
   tool-call stream → durable `audit.db` (third db, distinct from corpus + settings), settable
