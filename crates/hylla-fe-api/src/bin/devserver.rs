@@ -597,7 +597,13 @@ impl IntoResponse for SettingsHttpError {
                     SettingsError::RelativeTrustPath { .. }
                     | SettingsError::UnknownTrustDecision { .. }
                     | SettingsError::TrustPathTooBroad { .. }
-                    | SettingsError::InvalidTimeout { .. } => StatusCode::BAD_REQUEST,
+                    | SettingsError::InvalidTimeout { .. }
+                    // Client sent a profile carrying resolved env VALUES, which
+                    // Hylla refuses to persist by design (HYLLA.md §12) → bad
+                    // input, not a server fault. `e.to_string()` below renders
+                    // only the prefix + NAMES the variant carries; no env VALUE
+                    // exists in the error, so none can reach the body or a log.
+                    | SettingsError::EnvValuesNotPersistable { .. } => StatusCode::BAD_REQUEST,
                     SettingsError::PromptNotFound { .. }
                     | SettingsError::LspNotRegistered { .. } => StatusCode::NOT_FOUND,
                     // Refcounted trust-reserve CAS races (F2): a rival artifact
@@ -611,7 +617,12 @@ impl IntoResponse for SettingsHttpError {
                     SettingsError::UnsupportedSchemaVersion { .. }
                     | SettingsError::CorruptRow(_)
                     | SettingsError::Backend(_)
-                    | SettingsError::Json(_) => StatusCode::INTERNAL_SERVER_ERROR,
+                    | SettingsError::Json(_)
+                    // Storage could not guarantee secure deletion — a backend
+                    // condition the caller's request cannot cause or correct.
+                    | SettingsError::SecureDeleteUnavailable { .. } => {
+                        StatusCode::INTERNAL_SERVER_ERROR
+                    }
                 };
                 (status, e.to_string())
             }

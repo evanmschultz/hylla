@@ -133,6 +133,27 @@ completely** — YAGNI is not licence to under-build a ratified design.
   per-crate run does NOT cover. **`cargo xtask env-guard` is the measured example: a builder ran
   check + nextest + clippy per-crate, all green, and still shipped a `std::env::var` outside
   `hylla-config` that turned the full gate red.** Per-crate green is not lane-green.
+- **A LANE'S FILE SCOPE DOES NOT BOUND ITS BLAST RADIUS. Adding a `pub` enum variant breaks EXHAUSTIVE
+  MATCHES in every consuming crate** — measured 2026-08-08: a droplet scoped to
+  `crates/hylla-settings/**` added two `SettingsError` variants, passed `-p hylla-settings` green, and
+  turned the workspace red at `crates/hylla-fe-api/src/bin/devserver.rs:596`, a file in a DIFFERENT
+  lane. **Before a droplet adds a `pub` variant to a matched enum, the PLANNER enumerates every
+  out-of-crate `match` on that type and either scopes them in or emits an explicit follow-on droplet.**
+  `rg -n '<EnumName>::' crates app/src-tauri --glob '!*/<owning-crate>/*'` is the enumeration command.
+  **Do NOT "fix" such a break by adding a wildcard `_ =>` arm** — the exhaustive match is what converted
+  a would-be runtime defect into a compile error, and a wildcard would delete that property permanently
+  to save one edit.
+- **A droplet's acceptance MUST include `cargo check --workspace --all-targets --all-features`**
+  whenever it changes a `pub` type, signature, or enum in a crate other crates depend on. Per-crate
+  evidence is not sufficient for a cross-crate change, and the builder cannot know it is cross-crate
+  unless the planner says so.
+  **`--all-features` IS LOAD-BEARING, measured 2026-08-08:** `cargo check --workspace --all-targets`
+  PASSED on the tree that the full gate rejected, because `hylla-fe-api`'s `devserver` bin is
+  `required-features = ["devserver"]` and is therefore NOT built by the default feature set — the bin
+  AND its whole `#[cfg(test)]` suite are invisible to the shorter command. An earlier version of THIS
+  bullet specified the shorter form and was itself a false green.
+- **Feature-gated targets are a blind spot in every scoped check.** Before trusting any `cargo check`
+  as cross-crate evidence, confirm the affected target is actually built by the feature set in use.
 - **One INTEGRATION gate after the merges**, on the combined tree, before any push. Lane gates do not
   compose — two individually-green lanes can be red together.
 - **Read the literal `GATE_RESULT` line, never the shell's exit status.** Measured twice: an earlier
