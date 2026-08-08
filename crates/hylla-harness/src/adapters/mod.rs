@@ -16,7 +16,7 @@
 //! a live process. The engine owns the actual write (real files, no mocks).
 //!
 //! The default profiles (unit H7, [`crate::defaults`]) carry the harness-fixed
-//! flags in `headless_cmd` (`--bare -p --output-format stream-json --verbose` for
+//! flags in `headless_cmd` (`-p --output-format stream-json --verbose` for
 //! claude, `exec --json --skip-git-repo-check` for codex, `-p` for omp — the last
 //! two moved from test-only workarounds in unit W9-B). The adapter appends ONLY the flags it
 //! must generate at spawn time — the ones that need a per-run [`SeededRunDir`]
@@ -24,12 +24,18 @@
 //!
 //! ## Isolation contract (SPEC §14.1, tillsyn HANDOFF decision 7)
 //!
-//! Each harness runs HEADLESS in the seeded per-run dir with ZERO parent-config
-//! inheritance. The adapter owns the harness-specific isolation primitive:
-//! - **claude** `--bare -p` skips ALL auto-discovery (`~/.claude`, hooks,
-//!   skills, plugins, memory, CLAUDE.md, keychain/OAuth); the adapter appends
-//!   `--settings <gen> --mcp-config <gen> --strict-mcp-config`; auth via the
-//!   `ANTHROPIC_API_KEY` value the caller resolved into `profile.env`.
+//! Each harness runs HEADLESS in the seeded per-run dir. ZERO parent-config
+//! inheritance is the TARGET, not a claim these adapters currently establish —
+//! see the per-harness caveats. The adapter owns the harness-specific isolation
+//! primitive:
+//! - **claude** the adapter appends `--settings <gen> --mcp-config <gen>
+//!   --strict-mcp-config` (`adapters/claude.rs`). The MCP server set IS pinned
+//!   shut; settings are NOT — `claude --help` documents `--settings` as loading
+//!   ADDITIONAL settings, so omitted keys still resolve from user/project scope,
+//!   and `--bare`'s auto-discovery suppression is out of the default (it forces
+//!   API-key auth; `defaults.rs:52-81`). Auth: Subscription = claude's own OAuth
+//!   session; ApiKey = the `ANTHROPIC_API_KEY` value the caller resolved into
+//!   `profile.env`.
 //! - **codex** `CODEX_HOME=<rundir>/codex-home` + a generated `config.toml`
 //!   (`codex exec`); MCP servers land as `[mcp_servers.*]` TOML.
 //! - **omp** `OMP_PROFILE`=fresh isolated-profile name + `PI_CODING_AGENT_DIR`
@@ -72,7 +78,7 @@ pub use omp::OmpAdapter;
 /// identity are orthogonal (omp emits plaintext today yet is its own harness).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HarnessKind {
-    /// Claude Code (`claude --bare -p`).
+    /// Claude Code (`claude -p`).
     Claude,
     /// OpenAI Codex CLI (`codex exec`).
     Codex,
@@ -262,7 +268,7 @@ pub(crate) mod support {
     /// - `auth_json_dest = Some(dest)` ⇒ this harness copies a subscription
     ///   `auth.json` into its isolated home (codex → `CODEX_HOME/auth.json`);
     ///   `None` ⇒ the harness authenticates subscription differently and needs no
-    ///   copy (claude `--bare`, omp isolated profile).
+    ///   copy (claude → its own OAuth session, omp isolated profile).
     /// - **ApiKey**: the resolved key VALUE must already sit in `profile.env`
     ///   under `key_env_var`; a subscription source here is a mismatch.
     /// - **Subscription**: a source yields one [`SensitiveCopy`] when the harness

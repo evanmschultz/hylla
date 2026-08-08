@@ -45,7 +45,7 @@ pub const GEN_CLOSE: &str = "<!-- HYLLA:/GENERATED:tools -->";
 /// claude/omp receive the full `tools/list` up front.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkillHarness {
-    /// Claude Code (`claude --bare -p`) — tools auto-injected.
+    /// Claude Code (`claude -p`) — tools auto-injected.
     Claude,
     /// OpenAI Codex CLI (`codex exec`) — lazy MCP loading, needs `tool_search`.
     Codex,

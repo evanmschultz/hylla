@@ -1,25 +1,28 @@
-//! Claude Code adapter — `claude --bare -p` fully-isolated tier.
+//! Claude Code adapter — per-run generated `--settings` / `--mcp-config` tier.
 //!
-//! Isolation mechanism (verified vs installed `claude 2.1.207`, `claude --help`
-//! run 2026-07-12): `--bare` = "Minimal mode: skip hooks, LSP, plugin …
-//! CLAUDE.md dirs" and auto-discovery (`~/.claude`, keychain/OAuth), while STILL
-//! composing with `--settings`, `--mcp-config`, and `--strict-mcp-config` (all
-//! three present in `claude --help` for 2.1.207; changelog v2.1.178 confirms
-//! `--mcp-config`/`--strict-mcp-config` are respected under `--bare`). Auth
-//! therefore comes from the `ANTHROPIC_API_KEY` value the caller resolved into
-//! `profile.env` (bare skips OAuth) — never from a generated file. Ref: tillsyn
-//! HANDOFF decision 7; code.claude.com/docs cli-reference + headless.
+//! The default profile ([`crate::defaults::default_claude`]) carries
+//! `-p --output-format stream-json --verbose` in `headless_cmd` (`--verbose` is
+//! REQUIRED by `--output-format stream-json` under `-p`, else the CLI errors
+//! before streaming — moved from a test-only workaround to the H7 default, unit
+//! W9-B). This adapter appends ONLY the path-bearing isolation flags it must
+//! generate per run: `--settings <run>/claude/settings.json --mcp-config
+//! <run>/claude/mcp.json --strict-mcp-config` (argv construction below), then
+//! user `args`, then the prompt as the final positional argument (the H3 engine
+//! spawns with a null stdin, so the prompt rides argv — `claude -p "<prompt>"`).
+//! All three flags verified present in `claude --help` for the installed
+//! `claude 2.1.207` (run 2026-07-12); ref code.claude.com/docs cli-reference +
+//! headless.
 //!
-//! The default profile ([`crate::defaults::default_claude`]) already carries
-//! `--bare -p --output-format stream-json --verbose` in `headless_cmd`
-//! (`--verbose` is REQUIRED by `--output-format stream-json` under `-p`, else the
-//! CLI errors before streaming — moved from a test-only workaround to the H7
-//! default, unit W9-B). This adapter
-//! appends ONLY the path-bearing isolation flags it must generate per run:
-//! `--settings <run>/claude/settings.json --mcp-config <run>/claude/mcp.json
-//! --strict-mcp-config`, then user `args`, then the prompt as the final
-//! positional argument (the H3 engine spawns with a null stdin, so the prompt
-//! rides argv — `claude -p "<prompt>"`).
+//! SCOPE, stated honestly: `--strict-mcp-config` pins the MCP server set shut to
+//! the generated `--mcp-config`, but `claude --help` documents `--settings` as
+//! loading ADDITIONAL settings — keys the generated file omits still resolve
+//! from user/project scope, so ZERO parent-config inheritance is NOT
+//! established. `--bare` (which did suppress auto-discovery) is deliberately OUT
+//! of the shipped default because it forces API-key auth while Hylla's claude
+//! default is OAuth/subscription — rationale + `claude --help` quote at
+//! `crates/hylla-harness/src/defaults.rs:52-81`. A user wanting `--bare` adds it
+//! through the tuple's user-customizable `headless_cmd`/`args`, and this adapter
+//! composes with it unchanged.
 
 use super::support::{base_argv, mcp_servers, resolve_auth, resolve_cwd, spawn_request};
 use super::{AdapterError, HarnessAdapter, HarnessKind, PreparedSpawn, SeedFile};
@@ -55,10 +58,11 @@ impl HarnessAdapter for ClaudeAdapter {
         // fail; empty map = valid zero-servers isolation).
         let servers = mcp_servers(&profile.config_seed.mcp_seed)?;
 
-        // Auth (unit W9-B): claude authenticates subscription via `--bare` (skips
-        // OAuth/keychain) — no auth.json copy leg (dest = None) — and api-key via
-        // the ANTHROPIC_API_KEY value in profile.env (verified here). Fail-loud on
-        // an absent key value or an auth-mode/credential mismatch.
+        // Auth (unit W9-B): Subscription rides claude's OWN OAuth/keychain
+        // session — nothing for Hylla to materialize, hence no auth.json copy leg
+        // (dest = None, unlike codex). ApiKey rides the ANTHROPIC_API_KEY value in
+        // profile.env (presence verified here). Fail-loud on an absent key value
+        // or an auth-mode/credential mismatch.
         let sensitive_copies = resolve_auth(profile, credentials, None)?;
 
         let claude_dir = run.claude();

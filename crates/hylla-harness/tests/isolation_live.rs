@@ -185,10 +185,25 @@ async fn claude_bare_run_loads_only_seeded_servers_and_smoke_succeeds() {
     // Clean seed = ZERO servers ⇒ the EXACTLY-seeded set is the empty set. Any
     // sentinel that reaches the loaded set would be inheritance from the polluted
     // fake $HOME — which `--bare` + `--strict-mcp-config` must defeat.
+    //
+    // `--bare` is set HERE, not inherited: it is OUT of `default_claude()`
+    // because it forces API-key auth (`defaults.rs:52-79`). This test is an
+    // API-key test by construction — it is `#[ignore]`d behind
+    // HYLLA_TEST_HARNESS=1 + a required ANTHROPIC_API_KEY — so it opts into the
+    // `--bare` path users may still opt into, and declares ApiKey auth_mode to
+    // match (Subscription + `--bare` = the contradiction defaults.rs guards).
     let mut env = base_env(&home);
     env.insert("ANTHROPIC_API_KEY".to_string(), key);
+    let mut headless_cmd = hylla_harness::default_claude().headless_cmd;
+    headless_cmd.insert(0, "--bare".to_string());
     let profile = HarnessProfile {
         env,
+        headless_cmd,
+        api: hylla_harness::profile::ApiConfig {
+            auth_mode: hylla_harness::profile::AuthMode::ApiKey,
+            key_env_var: "ANTHROPIC_API_KEY".to_string(),
+            base_url: None,
+        },
         config_seed: hylla_harness::profile::ConfigSeed {
             config_dir: run.claude(),
             mcp_seed: serde_json::json!({ "mcpServers": {} }),
@@ -197,9 +212,9 @@ async fn claude_bare_run_loads_only_seeded_servers_and_smoke_succeeds() {
     };
     profile.validate().expect("profile validates");
 
-    // claude `--bare` = Subscription auth_mode with NO auth.json copy leg (the
-    // ANTHROPIC_API_KEY value rides env; `--bare` skips OAuth/keychain), so the
-    // W9-B contract call carries no spawn credentials.
+    // ApiKey auth_mode ⇒ the ANTHROPIC_API_KEY value rides `profile.env` and
+    // there is no auth.json copy leg, so the W9-B contract call carries no spawn
+    // credentials.
     let prep = ClaudeAdapter
         .prepare_with_credentials(&profile, &run, SMOKE_PROMPT, &SpawnCredentials::None)
         .expect("prepare claude");

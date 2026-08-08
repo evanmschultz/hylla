@@ -49,7 +49,7 @@ pub enum OutputMode {
 /// Authentication mode for a harness's underlying model provider.
 ///
 /// Orthogonal to [`ApiConfig::key_env_var`]: `Subscription` uses the harness's
-/// own OAuth/subscription session (claude `--bare` skips OAuth; omp profile),
+/// own OAuth/subscription session (claude keychain/OAuth; omp profile),
 /// `ApiKey` requires a named env var carrying the key, `None` = no auth
 /// (local/offline provider). Wire form is `snake_case`
 /// (`subscription` / `api_key` / `none`).
@@ -124,7 +124,8 @@ pub struct HarnessProfile {
     /// The harness executable (argv[0] after `prefix`), e.g. `claude`, `codex`.
     pub cmd: String,
     /// Headless-mode subcommand/flags fixed for this harness (e.g.
-    /// `["--bare", "-p"]` for claude); appended after `cmd`, before `args`.
+    /// `["-p", "--output-format", "stream-json", "--verbose"]` for claude);
+    /// appended after `cmd`, before `args`.
     pub headless_cmd: Vec<String>,
     /// Per-invocation extra args (user-customizable) appended last.
     pub args: Vec<String>,
@@ -135,8 +136,13 @@ pub struct HarnessProfile {
     /// it at spawn; empty on a freshly-deserialized profile.
     #[serde(skip)]
     pub env: BTreeMap<String, String>,
-    /// Working directory for the spawned process; `None` = inherit the
-    /// runner's cwd.
+    /// Working directory for the spawned process. `None` ⇒ the SEEDED RunDir
+    /// workspace — never the runner's cwd: every SPAWN PATH resolves it that way
+    /// (`adapters/mod.rs` `resolve_cwd`, used by claude/codex;
+    /// `spawn.rs:208` same `unwrap_or_else(|| dir.workspace())`). `Some(p)`
+    /// overrides, EXCEPT omp, which accepts only `p == workspace` and otherwise
+    /// fails loud `OmpCwdEscapesRunTree` (`adapters/omp.rs:117-121`) because omp
+    /// auto-discovers config FROM cwd.
     pub cwd: Option<Utf8PathBuf>,
     /// Clean isolated-profile seed (config dir + MCP config).
     pub config_seed: ConfigSeed,
