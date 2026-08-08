@@ -53,19 +53,37 @@ fn openrouter_base_url() -> Url {
 ///
 /// **No `base_url` ever** — Claude Code's subscription auth path only speaks to
 /// Anthropic's own endpoint; pointing it at OpenRouter is unsupported (SPEC UB4).
-/// `--bare -p` = full isolation tier (skips hooks/skills/plugins/`.mcp.json`/`CLAUDE.md`/
-/// `~/.claude` discovery; PLAN_V0.1.0.md decision 7); `--output-format stream-json --verbose`
-/// pairs with [`OutputMode::ClaudeJson`] (`--verbose` is required to stream under `-p`, unit
-/// W9-B). Path-bearing isolation flags (`--settings`,
-/// `--mcp-config`, `--strict-mcp-config`, `--append-system-prompt-file`) are NOT included
-/// here — they need a [`crate::rundir::SeededRunDir`]'s generated paths, so the spawn
-/// adapter (H4) appends them at spawn time, not this default.
+///
+/// **No `--bare` — deliberate (dev ruling 2026-08-07).** `claude --help`: under `--bare`
+/// "Anthropic auth is strictly ANTHROPIC_API_KEY or apiKeyHelper via --settings (OAuth and
+/// keychain are never read)". Pairing it with [`AuthMode::Subscription`] + empty
+/// `key_env_var` left this default authenticable by NEITHER path. Hylla is a harness of
+/// harnesses: subscription/OAuth = the default, and for CONSUMER / USER-DEFINED profiles Hylla
+/// never dictates auth mode/cwd/flags — a user wanting `--bare` (hence API-key auth) adds it via
+/// the tuple's user-customizable `headless_cmd`/`args` ([`HarnessProfile`] docs). Scoped
+/// deliberately: the agents Hylla LAUNCHES ITSELF are constrained (RunDir cwd, pinned MCP seed,
+/// tool floor) — this seed is the consumer surface, not that one.
+///
+/// COST, stated plainly: dropping `--bare` also drops the settings/hooks/skills/plugin/
+/// `.mcp.json`/`CLAUDE.md`/`~/.claude` auto-discovery suppression it provided. Replacing that
+/// suppression by non-auth-breaking means is a FOLLOW-UP unit, not done here.
+///
+/// What remains today is config ROUTING, NOT zero-inheritance. The
+/// [`crate::rundir::SeededRunDir`] cwd + EXACTLY three path-bearing flags the H4 spawn adapter
+/// appends at spawn time — `--settings <path>`, `--mcp-config <path>`, `--strict-mcp-config`
+/// (verbatim argv construction: `crates/hylla-harness/src/adapters/claude.rs:94-105`; they carry
+/// per-run generated paths, hence absent from this default; NO other flag is appended). Scope of
+/// what that buys: `--strict-mcp-config` pins the MCP server set shut, but `claude --help`
+/// documents `--settings` as loading ADDITIONAL settings — keys the generated file omits still
+/// resolve from user/project scope. Parent context is therefore NOT established as suppressed.
+///
+/// `--output-format stream-json --verbose` pairs with [`OutputMode::ClaudeJson`] (`--verbose`
+/// is required to stream under `-p`, unit W9-B).
 pub fn default_claude() -> HarnessProfile {
     HarnessProfile {
         prefix: Vec::new(),
         cmd: "claude".to_string(),
         headless_cmd: vec![
-            "--bare".to_string(),
             "-p".to_string(),
             "--output-format".to_string(),
             "stream-json".to_string(),
@@ -217,6 +235,28 @@ mod tests {
                 .headless_cmd
                 .contains(&"--skip-git-repo-check".to_string())
         );
+    }
+
+    #[test]
+    fn no_subscription_default_combines_bare_with_subscription_auth() {
+        // AUTH CONTRADICTION GUARD (dev ruling 2026-08-07): `--bare` makes claude read
+        // ONLY ANTHROPIC_API_KEY/apiKeyHelper — OAuth+keychain never read. A profile that
+        // declares AuthMode::Subscription (and carries no key_env_var) while passing
+        // `--bare` can authenticate by NEITHER path. Covers EVERY exposed default so a
+        // future one cannot silently reintroduce it.
+        for (name, profile) in [
+            ("claude", default_claude()),
+            ("codex", default_codex()),
+            ("omp", default_omp()),
+            ("ingestion", default_ingestion()),
+        ] {
+            if profile.api.auth_mode == AuthMode::Subscription {
+                assert!(
+                    !profile.headless_cmd.contains(&"--bare".to_string()),
+                    "{name} default: --bare disables OAuth, contradicting Subscription auth"
+                );
+            }
+        }
     }
 
     #[test]

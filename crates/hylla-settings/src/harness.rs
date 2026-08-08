@@ -336,13 +336,27 @@ fn row_to_profile(row: &Row) -> Result<HarnessProfile, SettingsError> {
 fn default_profiles() -> Vec<HarnessProfile> {
     let epoch = OffsetDateTime::UNIX_EPOCH;
     vec![
-        // claude: subscription auth, isolated via config_dir + clean MCP seed;
-        // headless `--bare -p` skips OAuth (HYLLA.md §11).
+        // claude: subscription/OAuth auth (the DEFAULT — dev ruling 2026-08-07),
+        // isolated via config_dir + clean MCP seed.
+        // NO `--bare`, deliberate: `claude --help` states that under `--bare`
+        // "Anthropic auth is strictly ANTHROPIC_API_KEY or apiKeyHelper via
+        // --settings (OAuth and keychain are never read)" — seeding it alongside
+        // ApiAuthMode::Subscription + api_key_env_var: None yields a row that can
+        // authenticate by NEITHER path, and this seed PERSISTS into settings.db.
+        // Hylla is a harness of harnesses: for CONSUMER / USER-DEFINED profiles
+        // like this seed it never dictates auth mode/flags — a user wanting
+        // `--bare` (hence API-key auth) edits this user-customizable tuple
+        // themselves. Distinct from the agents Hylla LAUNCHES ITSELF, which it
+        // deliberately DOES constrain (RunDir cwd, pinned MCP, tool floor).
+        // COST, stated plainly: dropping `--bare` also drops the settings/hooks/
+        // skills/plugin/`.mcp.json`/`CLAUDE.md`/`~/.claude` suppression it gave.
+        // Replacing that suppression = follow-up unit, needs a real-binary canary.
+        // NOT `--setting-sources`: its empty-string form is undocumented.
         HarnessProfile {
             prefix: "claude".into(),
             cmd: "claude".into(),
             headless_cmd: "claude".into(),
-            args: vec!["--bare".into(), "-p".into()],
+            args: vec!["-p".into()],
             env: BTreeMap::new(),
             cwd: None,
             config_dir: Utf8PathBuf::from("claude"),
@@ -475,6 +489,26 @@ mod tests {
         let after = db.harness_get("claude").await.expect("get").expect("some");
         assert_eq!(after.timeout_ms, 5_000);
         assert_eq!(after.args, vec!["--custom".to_string()]);
+    }
+
+    /// AUTH CONTRADICTION GUARD (dev ruling 2026-08-07). `--bare` makes claude
+    /// read ONLY `ANTHROPIC_API_KEY`/apiKeyHelper — OAuth + keychain never read.
+    /// A seed declaring [`ApiAuthMode::Subscription`] while passing `--bare`
+    /// authenticates by NEITHER path, and a seed PERSISTS into settings.db.
+    /// Covers EVERY seeded profile so a future edit cannot reintroduce it.
+    #[test]
+    fn no_seeded_subscription_profile_passes_bare() {
+        let profiles = default_profiles();
+        assert!(!profiles.is_empty(), "seed must not be empty");
+        for p in &profiles {
+            if p.api_auth_mode == ApiAuthMode::Subscription {
+                assert!(
+                    !p.args.iter().any(|a| a == "--bare"),
+                    "{}: --bare disables OAuth, contradicting Subscription auth",
+                    p.prefix
+                );
+            }
+        }
     }
 
     /// Acceptance (e), type-level proof: destructuring EVERY field of
