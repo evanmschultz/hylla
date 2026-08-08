@@ -89,7 +89,7 @@ Each worktree gets its own branch and its own `CARGO_TARGET_DIR`.
 | EMB2-J | drop | plan | — | ≥3 | over budget | **≥3** (providers.rs, openai_compat.rs, embedding.rs, +traits.rs if typed variant) | YES |
 | EMB2-A-err-core | droplet | build | — | 1 | ~40 / ~12 | 2 | no |
 | EMB2-A-err-payload | droplet | build | A-err-core | **1** | ~40 / ~13 | 1 | no |
-| EMB2-A-const | droplet | build | A-err-payload, **J** (both edit `embedding.rs`) | 2 | ~8 / ~10 | 2 | no |
+| EMB2-A-const | droplet | build | A-err-payload, **J4** (both edit `embedding.rs`) | 2 | ~8 / ~10 | 2 | no |
 | EMB2-A-fn | drop | **plan** | J, A-err-payload, A-const | 1 | **~100 — at the HARD cap, no headroom** | 2 | YES |
 | EMB2-B | drop | plan | A-fn | ≥4 | over budget | 2 | YES |
 | EMB2-C | drop | plan | A-fn, B | ≥4 | over budget (~150) | 2 | YES |
@@ -98,7 +98,7 @@ Each worktree gets its own branch and its own `CARGO_TARGET_DIR`.
 | EMB2-F4 | drop | plan | F1, B | **≥5** (`IngestSummary`, `ingest_summary`, `LiveFeApi`, `LiveFeApi::new`, `LiveFeApi::ingest_start`) | over budget | 2 | YES |
 | EMB2-F2 | drop | **plan** | F1, F4 | **3 — HARD over** | ~55 / ~40 | 1 | no |
 | EMB2-F3 | droplet | build | F1, F4 | 2 | ~55 / ~40 | 1 | no |
-| EMB2-P | droplet | probe | J | 0 | 0 / ~60 | 0 | — |
+| EMB2-P | droplet | probe | **J1, J2b, J3** (NOT J wholesale — P needs declared values, a bounded client, and the class oracle; it does NOT need J4/J5) | 0 | 0 / ~60 | 0 | — |
 | EMB2-H | segment | qa-proof | C, D, F2, F3, F4, B, J | 0 | 0 | 0 | — |
 | EMB2-Z | confluence | audit | J, A-err-core, A-err-payload, A-const, A-fn, B, C, D, F1, F2, F3, F4, P, H | 0 | 0 | 0 | — |
 

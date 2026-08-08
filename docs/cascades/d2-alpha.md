@@ -117,6 +117,34 @@ that was EXECUTED and failed.**
 carve-out · zero other EMB2-lane files touched · `cargo nextest run -p hylla-settings` green.
 **FAILS CLOSED on any missing artifact.**
 
+## ✅ FORK-A RESOLVED BY EXECUTED PROBE (d3.0) — the erase sequence is now PROVEN, not designed
+
+Evidence: `docs/evidence/D2A_V10_MECHANISM.txt`. **`FORK-A = DROP-COLUMN`, AMENDED.**
+
+**MINIMAL PROVEN SEQUENCE — all three steps, in this order:**
+```
+PRAGMA secure_delete=ON   ->   ALTER TABLE harness_profiles DROP COLUMN env   ->   wal_checkpoint(TRUNCATE)
+```
+
+**`DROP COLUMN` ALONE DOES NOT ERASE.** The `secure_delete=OFF` control leg found the sentinel at byte
+130059 **at every scan point, including after close** — the table rebuild leaves the old overflow pages
+readable. **And even with `secure_delete=ON` the secret was STILL LIVE in `.db` before checkpointing**
+(the scrubbed pages sat in a 107152-byte WAL); it disappeared only after `wal_checkpoint(TRUNCATE)`, and
+then it was gone WITH THE HANDLE STILL LIVE. **A v10 step that drops the column and returns without
+checkpointing leaves the key readable at byte 130060.** The checkpoint is a hard acceptance item on
+d3.6, not an optimization.
+
+Also measured: `secure_delete` default is `0` (OFF) and the pragma IS honoured, per-connection and NOT
+persistent — the migration connection must set it itself · `DROP COLUMN` succeeds despite `env`'s own
+`CHECK(json_valid(env))`, leaving 13 columns, PK `prefix`, and the `timeout_ms > 0` CHECK still enforced
+· `PRAGMA table_info(<missing>)` returns an EMPTY SET and does not error, confirming Sol S8 and
+validating the guarded-ALTER replay model for v5/v6/v8 AND v10.
+
+**d3.6 stays a DROPLET** (no RENAME+CREATE+copy needed), but gains the checkpoint. **NOT measured, carry
+as risk:** non-default `page_size`, much larger legacy DBs, `secure_delete=FAST` (does NOT zero freed
+pages — never substitute it), and a crash between DROP and checkpoint (leaves the secret readable with a
+scrubbed WAL pending — feeds S6).
+
 ## ⚠ SOL FALSIFICATION — THE FIX AS PLANNED WOULD LEAVE REAL SECRETS ON DISK
 
 **These three were found by EXECUTED probes, not analysis. They override everything below.**
