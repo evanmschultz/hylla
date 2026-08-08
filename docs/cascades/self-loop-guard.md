@@ -33,6 +33,8 @@ planning that branch and NOT re-plan droplet A.
 | QP1 | `segment` | qa-proof | `cas_rs_qa_proof` (opus) | P1 | PASS-WITH-FINDINGS |
 | QF1 | `segment` | qa-falsification | **Sol** `gpt-5.6-sol` HIGH via `codex exec` | P1 | PASS-WITH-FINDINGS |
 | D1 | `droplet` | build | `cas_rs_build` (**sonnet**) | QP1, QF1 | +149/−0, 8 tests, 178 pass |
+| D2 | `droplet` | build | `cas_rs_build` (**sonnet**) | D1 · `re_work_of: D1`, cause `bad-build` | test-only, +4 precedence tests, 182 pass |
+| D3 | `droplet` | build | `cas_rs_build` (**opus**, DL-152) | CO1 · `re_work_of: D1`, cause `ruling-consequence` | test-only, fixes `alias-of` seed, gate green |
 | PB1 | `segment` | probe | `cas_probe` (opus) | D1 | executed experiment |
 | QP2 | `segment` | qa-proof | `cas_rs_qa_proof` (opus) | D1 | — |
 | QF2 | `segment` | qa-falsification | **Sol** via `codex exec` | D1 | — |
@@ -41,6 +43,15 @@ planning that branch and NOT re-plan droplet A.
 | RT1 | `segment` | retro | `cas_retro` (opus) | CO1 | — |
 
 Depth under cascade = 2, so §5.5's second plan-QA sweep was not triggered.
+
+> **⚠ `blocked_by` above conflates TWO relations, and that is a defect the retro named (F9).**
+> Methodology §7 defines `blocked_by` as a REAL CODE DEPENDENCY — and the planner's own spec
+> correctly set D1 `blocked_by: []`. What this table records for D1 (`QP1, QF1`) is the §5.3
+> DESCENT GATE, not a code dependency. Two meanings in one field, in the same run.
+> **Consequence:** §7 calls `blocked_by` "the fan-out enabler", so a tool computing parallelism
+> from this graph would serialize work that is genuinely parallel. **Delta: `blocked_by` = code
+> dependency ONLY; gate edges are implicit from `kind` + parent and are never written into the
+> field.** Left visible here rather than silently corrected, because the conflation is the finding.
 
 ## What the independent lens caught that the same-family lens did not
 
@@ -73,8 +84,10 @@ identities rather than an `Edge`, so the planner's YAGNI conclusion (no helper m
 
 ## Machinery findings (the actual A3 deliverable)
 
-1. **`.claude/skills/cascade/SKILL.md:18,134,139` reference `docs/HANDOFF_NEXT_SESSION.md`**, renamed
-   to `docs/HANDOFF.md` on 2026-08-05. §0 step 2 sends the orchestrator to a nonexistent file.
+1. **`.claude/skills/cascade/SKILL.md:18` and `:134` reference `docs/HANDOFF_NEXT_SESSION.md`**,
+   renamed to `docs/HANDOFF.md` on 2026-08-05. §0 step 2 sends the orchestrator to a nonexistent
+   file. (This entry originally also cited `:139`; the retro byte-checked it — `rg -n
+   HANDOFF_NEXT_SESSION` returns exactly two hits, 18 and 134. Corrected 2026-08-07.)
 2. **A denied tool call is recorded as `PreToolUse` with no `PostToolUse`, and nothing marks it
    denied.** `ok` exists only on `PostToolUse`, so denial is indistinguishable from a still-running
    call or a genuine recording gap — precisely the distinction HYLLA.md §5 makes load-bearing.
@@ -89,7 +102,15 @@ identities rather than an `Edge`, so the planner's YAGNI conclusion (no helper m
    fail-closed warning about 140 nodes from 2 files that left the scan corpus. The known
    under-report-deletions gotcha; the handoff's counts should not be treated as a stable baseline.
 
-## ⛔ OUTCOME: NOT MERGED — the full gate is RED, and that is the headline result
+## Status: SUPERSEDED-BY DL-150a — closed green, merged at `8cb2a9a3`
+
+> **Mandatory status line** (retro F3 delta). Values: `OPEN | CLOSED-GREEN | CLOSED-RED-STOP |
+> SUPERSEDED-BY <sha|DL-id>`. Updated by the same commit that resolves the stop. **A retro node MUST
+> reconcile this line against `git log` before trusting any other line in this file** — this file
+> previously asserted NOT MERGED for nine seconds *after* the merge commit, and the retro would have
+> reported a false cascade outcome from it had it not checked git.
+
+## The gate WAS red — that was the headline finding, and it is now resolved
 
 `cas_closeout` ran the REAL `cargo xtask ci` instead of trusting reported numbers, and it went red.
 **One regression workspace-wide**, byte-verified and independently reproduced:
@@ -111,12 +132,45 @@ panics before `resolve_exact` is ever reached — killing all five cases in the 
 unbudgeted CONSEQUENCE of the ruling that nobody in the cascade saw, and it needs a developer call
 (see "Open ruling" below).
 
-**Why every lens missed it — the most valuable process finding in this run.** P1, D1, D2, PB1, QP2
-and QF2 all validated against **`-p hylla-model` only**. A change to a validation gate in
-`hylla-model` is workspace-wide BY CONSTRUCTION, because every crate's writes flow through
-`ChangeSet::validate`. Only the closeout's full-workspace gate could see it.
-**Method delta for Session B: any edit to a `hylla-model` validation gate must force a
-full-workspace `nextest`, not a crate-scoped one, at EVERY lens — not just at closeout.**
+**Why every lens missed it — CORRECTED 2026-08-07 by the retro, which byte-refuted the original
+diagnosis written here.**
+
+The original text claimed "P1, D1, D2, PB1, QP2 and QF2 all validated against `-p hylla-model`
+only." **That is FALSE for QP2**, and the retro proved it from QP2's own tool stream:
+
+```
+CARGO_TARGET_DIR=/private/tmp/hylla-qp2-target cargo nextest run \
+  -p hylla-ingest -p hylla-storage-libsql -p hylla-gdd
+  -> Summary [1.601s] 756 tests run: 756 passed, 3 skipped
+```
+
+QP2 DID leave the crate. It hand-picked three dependent crates — and did not pick `hylla-concept`,
+the one that broke. **So the real failure mode is not "the lens stayed in-crate." It is "the lens
+picked a plausible dependent subset by INTUITION instead of DERIVING it."**
+
+That correction matters because the rule originally proposed here was wrong in both directions:
+too NARROW in trigger (it named `hylla-model` + "validation gate", but the real hazard class is any
+domain-NARROWING diff anywhere — a tightened parse in `hylla-config`, a stricter assert in the
+contract suite; meanwhile purely ADDITIVE `hylla-model` changes break nobody), and too BROAD in
+cost (7 lenses x a 2604-test workspace run for a 36-LOC droplet, when CO1's single run sufficed).
+It also named the wrong command: under the real full run, coverage floor / storage contract suite /
+size tripwire never executed, so "full-workspace nextest" is NOT `cargo xtask ci`.
+
+**Method delta, as corrected:** a droplet whose diff makes a previously-VALID input INVALID (new
+reject arm, tightened parse/assert, removed carve-out) in a crate other crates depend on is
+automatically RISKY. Acceptance = ONE `cargo nextest run --workspace --all-features --no-fail-fast`
+run by the BUILDER before it reports, re-run by `cas_closeout`. Crate-scoped runs are not acceptance
+evidence for narrowing diffs. Plan-QA must DERIVE the dependent set (`cargo tree -i -p <crate>` or
+graphify reverse edges) and paste it into the spec; a hand-listed subset is not evidence.
+
+**Mechanical root cause, also from the retro.** The planner DID run workspace-wide ban-greps for
+constructions the new rule would reject — but one used a hand-typed helper-name alternation
+`(edge|mk_edge|make_edge|dep_edge|contains_edge)`. The offending fixture calls `alias_edge(&alias,
+&alias)`, and `alias_edge` was not in that guessed list. The struct-literal pattern missed it too,
+because the literal lives inside the helper, not at the call site. **Delta: a ban-grep for a
+narrowing droplet must not use a hand-typed helper alternation — derive the set of functions
+returning the affected type, then search each derived name for identical-argument call sites. Test
+fixtures are in scope and are the most likely hit.**
 
 This also directly answers A3's question "did `cas_closeout` run the real gate rather than trusting
 the builder?" — YES, and it was the only node that caught the defect. It was additionally honest
