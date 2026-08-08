@@ -1,184 +1,125 @@
-# HANDOFF (2026-08-05 · research+hardening session complete · resume = START HERE, then §0-NOW)
+# HANDOFF (2026-08-07 · intent restored, Session A complete · resume = START HERE, then §0-NOW)
 
-## START HERE — THREE STAGED SESSIONS (dev-ruled 2026-08-05)
+## START HERE — RESTORE INTENT, THEN CASCADE TO MVP FEATURE-COMPLETE
 
-Deliberately staged. **Session A is small on purpose** — it validates that the cascade machinery
-actually works before Session C is trusted to run unattended to MVP feature-complete. Do not merge
-A into C.
+**THE ONE RULE THAT GOVERNS EVERYTHING BELOW (HYLLA.md §1, first bullet):**
+**Hylla hardcodes NOTHING. Users DECLARE; Hylla type-checks, runs, ENFORCES that what was declared
+actually happened, and HARD-FAILS surfacing the real error.** Our defaults ship as downloadable,
+user-editable DEFINITIONS. Calling an agent is just running a CLI command — ONE `argv` list with
+user-written placeholders. Isolation, fusion, review taxonomies, hooks: all DEFAULTS we ship and
+test, never compiled-in policy.
 
-### SESSION A — green the CI, then ONE small cascade as a machinery test
+**If a unit you are about to build would compile in a workflow, fusion, review taxonomy, hook kind,
+tool policy, or isolation posture — STOP. It is wrong, even if SPEC currently says to.** SPEC §14 is
+mid-restoration (D1 below). Both plan personas carry an interim guard; do not remove it until D1
+lands.
 
-**A1. Gate and push the EXISTING stack FIRST. Make NO source edits before this.** Run the §6
-quiet-tree gate on the tree exactly as you find it, then push (with the developer's explicit
-consent — pushing always requires it) and pin CI to the exact SHA. **Re-derive the ahead-count with
-`git rev-list --count origin/main..HEAD`; do not trust any number written here.** Hosted CI has
-validated NONE of those commits. Origin is RED only because the fix (`6323571b`) sits among them —
-see §0-NEXT item 2. The 2026-08-05 session touched no Rust, so the gate measures the pre-existing
-stack, not that session's docs work.
-*(A1 has no ordering conflict with A2/A3: those come AFTER the push, in their own wave. The
-2026-08-05 docs were already Sol-falsified three times — nothing doc-side is owed before A1.)*
-**Falsifier, do not skip:** after CI runs, confirm the five named `hylla-mcp tools::ingest::tests`
-went green. If they still fail on a tree that contains `6323571b`, the §0-NEXT item 2 diagnosis was
-WRONG and it becomes a real unit. A green overall checkmark is NOT the check — those five are.
+### D1 — SPEC §14 re-derivation. BLOCKS EVERYTHING. Do this first.
 
-**A2. Docs reconciliation** — do this AFTER A1's push, and let it ride with A3's wave so it is
-gated alongside real code: fix `crates/hylla-ingest/tests/builder_code.rs:245` (`as_of_version` →
-`as_of`, assertion-message string only), and the two genuinely stale `hylla-edit` refs at
-`docs/WAVE2_PLAN.md:71` and `docs/GDD_GAP_INVENTORY.md:52` (repo-root-relative paths).
+HYLLA.md §1 and the decisions log are already correct. SPEC is not, and SPEC is what planners cite.
 
-**A3. ONE small `/cascade` — a MACHINERY TEST, not a feature.**
-**Unit: reject self-loop edges in `Edge::validate`** (`crates/hylla-model/src/edge.rs`).
+- **§14.2 node kinds** — the single highest-leverage line in the repo. Currently
+  `agent|parallel|pipeline|judge|fusion|conditional|loop` in a `#[serde(deny_unknown_fields)]` enum
+  (`crates/hylla-workflow/src/def.rs`). **Primitives are `agent|parallel|pipeline|conditional|loop|
+  reduce`; `judge` and `fusion` become shipped DEFINITIONS composed from them.** A user cannot
+  declare a node kind today — that is where "the user supplies the taxonomy" dies.
+- **§14.1 MANDATORY SPAWN PATH → MANDATORY ENFORCEMENT PATH.** Isolation is the shipped default
+  declaration, enforced and fail-loud; not an immutable invariant. Same for **§1.1.30**.
+- **§14.1 harness primitives** — stop enumerating a closed harness set; isolation primitives are
+  declared per harness definition. Also stale: it still names `--bare`, removed from defaults.
+- **Ground it on SPEC §1.1.4 `primitives-not-policy`**, which already ratifies this for agent kinds.
+  You are generalizing an existing rule, not inventing one.
+- **Record the missing half of lagom**: authority gating exists (`gate.rs`); **per-agent
+  settings/instruction TRANSLATION between harnesses does not exist at all** (zero occurrences).
+  User-definable translations, so an unforeseen harness works from day one.
 
-**Sizing — do NOT pre-assume one symbol; the planner must re-derive it.** `EdgeError`
-(`edge.rs:126-171`) currently has **no self-loop variant**, and `Edge::validate` (`edge.rs:234-264`)
-has no existing error that fits. A typed implementation therefore likely touches **two** production
-symbols (the new `EdgeError` variant + the `validate` arm), still inside DL-143's ≥3 threshold but
-NOT the "exactly one" this document previously claimed. **Unspecified and needing a decision during
-planning:** the exact error variant name and message, and **which EDGE FAMILIES forbid self-loops.**
-`EdgeFamily` (`crates/hylla-model/src/edge.rs:33-44`) has exactly three variants — `Contains`,
-`DependsOn`, `DefinesValueOf`. **`expresses` and `analogous-to` are NOT families; they are
-`relation_kind` verbs under `DependsOn`** (`edge.rs:37-40`). So the real question is
-**all three families, or `DependsOn` only** — and note that scoping the guard to the
-`expresses` relation kind alone would **NOT** close F1, whose bad edge is `analogous-to`. A real
-semantic decision, not a detail.
+### D2 — code, in leverage order. `blocked_by: D1`.
 
-**Why this unit:** it is genuinely valuable rather than busywork, and being RISKY (it gates graph
-writes) it exercises the full machinery end to end — plan → plan-QA twins → droplet → sonnet builder
-→ `cargo xtask ci` → build-QA twins → Sol falsification → executed probe → closeout. Clean
-falsifier: a test asserting a self-loop edge is rejected.
-**Scope honesty:** this closes the **self-loop** class only. It does **NOT** fix F1's slug collapse
-or its dangling-endpoint arm — those are droplets B and C (§0-NEXT item 3).
+Migrations are pre-MVP noise (DL-158): **no populated DB exists, so changing a schema is free.**
+Wipe every Hylla DB before e2e. Nothing here is a risky migration.
 
-**What A3 is really measuring — report on each explicitly:**
-- Did the sonnet builder stay inside budget, and would it have raised `BLOCKED — OVERSIZE`?
-- Did plan-QA re-derive the sizing rather than accept the label?
-- Did Sol reach via `codex exec`, or did it silently fall back to the opus persona?
-- Did the `.*` recorder actually capture the subagents' internal tool calls
-  (`.claude/agent-records/<session>/`)? **This has never been exercised.**
-- Did `cas_closeout` run the real gate rather than trusting the builder?
-- Anything in the 13 personas or `/cascade` that was wrong, ambiguous, or unused in practice.
+1. **Collapse `prefix|cmd|headless_cmd|args` into ONE `argv: Vec<String>`** with declared
+   placeholders. Kills the two-incompatible-`HarnessProfile` bug in the same stroke: today
+   `hylla_settings` uses `prefix: String` as a table key while `hylla_harness` uses
+   `prefix: Vec<String>` as an argv wrapper, so **every shipped default profile row is
+   un-spawnable by construction.** The settings row needs its own `name` column.
+2. **Stop persisting `env`.** `crates/hylla-settings/src/harness.rs` serializes `profile.env` into
+   an `env` column; a user key lands on disk in plaintext. `hylla_harness` gets this right with
+   `#[serde(skip)]`. The guard test destructures `env: _` and asserts only on column names — rewrite
+   it to write a real key and grep the DB file.
+3. **Ship defaults as FILES, not constructors** (`defaults.rs` returns literal structs), and
+   actually call `lagom_config::load` on `packaging/lagom/*.toml` — those files are the right shape
+   and are currently loaded by nothing.
+4. **Typed refusal for silently discarded declarations.** The spawn path sets `profile.cwd = None`
+   and overwrites `mcp_seed`/`config_dir`. The fail-loud variant already exists for omp and is
+   unused on the main path. **A silently overridden declaration is the exact opposite of the
+   product.**
+5. **ONE production entry point for `hylla-workflow`.** `hylla-harness` and `hylla-workflow` have
+   **ZERO production callers** — nothing outside those two crates depends on either. Until one
+   exists, every enforcement claim in both crates is unfalsifiable and no dogfood evidence about
+   them means anything.
+6. **Wire `hylla.log`** — the only observation verb the hook sandbox grants is a no-op.
 
-**A3 is allowed to FAIL.** A methodology defect found here is the entire point — it is far cheaper
-than finding it during Session C.
+### D3 — parallel, NOT blocked by D1/D2
 
-### SESSION B — fix what A3 exposed, then prepare the big run
+File-disjoint from both crates; their dogfood evidence is real today because the GDD loop is the
+consumer-driven path where Hylla spawns nothing.
 
-Fold A3's findings back into `docs/CASCADE_METHODOLOGY.md`, the `cas_*` personas, and
-`.claude/skills/cascade/SKILL.md`. **Then rewrite this handoff** so Session C can run unattended:
-concrete unit list, explicit `blocked_by` graph, and the stop conditions below. Run `cas_retro`
-over A3's audit rows — that is what it is for.
+**F1 droplets B+C** (droplet A landed — check `Edge::validate` before planning) · **GDD 1-5, 6, 7,
+9, 10** (start with unit 1 as a PROBE) · **`Community`→`ConceptGroup`** (~148 sites/21 files;
+wire-breaking for FE) · **hardening** (`subagent_gate.py` wrapper-builtin bypass; recorder redaction
++ retention) · **NCA-2/3/4** (the durable audit substrate — nothing can be enforced without it).
 
-### SESSION C — cascade to MVP feature-complete, mostly unattended
+> **⚠ COLLISION unchanged:** GDD ∩ rename both edit `crates/hylla-mcp/{registry.rs,lib.rs}`. U5
+> requires registry↔router parity, so a lost update is a silent contract break. `blocked_by` on
+> whichever runs second, or split the registry edits into a shared shallow leaf.
 
-Run the full cascade. **The test for stopping is MECHANICAL, so apply it instead of judging "is
-this important":**
+### D4 — genuinely blocked on D2
 
-> **RULE 1 — ALWAYS STOP, no test applied:** a **destructive or outward-facing action** outside the
-> approved flow (push, delete, anything leaving the machine); **WF-4 G12** — mandatory stop and
-> major handoff, never auto-advance past it.
->
-> **RULE 2 — otherwise, stop ONLY if BOTH hold:**
-> **(1)** you searched **THIS FILE**, `HYLLA.md`, `SPEC.md`, and `docs/MVP_DECISIONS_LOG.md`
-> (DL-1..149) and found **no ruling** — say what you searched. **This handoff counts as a ruling
-> source**: it settles things the other three do not (e.g. `hylla_gdd_read`'s whole-file variant is
-> defined in §5 and appears nowhere else). Searching only the other three would wrongly report
-> "no ruling". **AND**
-> **(2)** two defensible readings would produce **materially different shipped products, schemas,
-> wire contracts, or user-visible behaviour** — not merely different code.
->
-> **When (2) is genuinely close, do not agonise — pick the reading that preserves the most
-> capability and is easiest to reverse, WRITE DOWN the assumption and its alternative, and keep
-> going.** Surface it in the closing report. A wrong-but-recorded assumption is cheap; a stalled
-> unattended run is not.
+**WF5C · the isolation canary · G12b's profile-parity claim · G12's "every other Hylla workflow/
+agent path" clause.** Running WF5C today would validate a profile shape the settings row cannot
+produce — a false PASS of the "fixtures model an assumed contract" class. Then **PR1a** (BLOCKING,
+touches node identity) → **G12** (mandatory stop).
 
-**Worked examples, so the boundary is not re-litigated:**
-- **STOP** — "should self-loops be forbidden for all three edge families or `DependsOn` only?" (no
-  ruling; changes the graph contract). "R2: density or flow objective?" (explicitly open).
-- **DO NOT STOP** — an oversize droplet (re-plan it, that is the designed response). A failing gate
-  (diagnose and fix). A QA finding you can act on. Choosing an error variant's name. Anything
-  answered by DL-148/149 or §4.20.3a. Deciding whether to commit (yes, routinely; just never push).
+### Rewrite these units before building them (they would compile in an opinion)
 
-**A QA verdict alone is NOT a stop** — only escalate one when it surfaces a conflict meeting BOTH
-conditions above. Previous wording said "a QA verdict needing a human ruling", which was circular
-and would have licensed stopping at will.
+`HA1` (drop "non-overridable" — ship the allowlist as a profile definition) · `HA2` (say WHERE the
+sandbox policy lives) · `HA3` (`--safe-mode` goes in the definition; the unit's deliverable is
+proving suppression took effect) · `WF5C` (forbidden set read from the definition) ·
+`MVP_EXECUTION_PLAN` lane/harness + lane/workflow-engine rows · `WAVE2_PLAN` W7 (two named
+algorithms with acceptance criteria — the case that started the drift) · W8/MAST (a closed 14-value
+enum; ship `mast.json` instead) · `EG2` framing · `PR1a` (state that settings.db is prompt
+authority, the in-code registry a seed). **KILL as scoped: `WG4`** — it deepens the compiled-in
+fusion path; re-open against the reducer substrate after W7 is demoted.
 
-### The parallelism map for Session C
+### Open rulings
 
-Four branches. **F1 and Hardening are independent of everything; GDD and the rename COLLIDE and need a `blocked_by`:**
+**R2** (density vs flow objective — re-weigh against DL-149's imports-weighted edge set, do not
+inherit the pre-ruling draft) · **R3** · **R4** · whether `hylla_gdd_commit`-as-sole-commit-surface
+is a genuine data-safety invariant (out-of-band commits break the snapshot↔version ordinal mapping)
+rather than a default · which surface is `hylla-workflow`'s one production entry point (CLI vs MCP
+vs Tauri — it decides who may trigger a workflow, hence the authority model).
 
-> **⚠ COLLISION — GDD dogfood ∩ `Community`→`ConceptGroup`, in `crates/hylla-mcp/`.** Both edit
-> **`src/registry.rs` and `src/lib.rs`**: the rename changes the `hylla_community` wire name and the
-> registry parity table, while GDD unit 2 (`hylla_gdd_read`) and later unit 7 (`hylla_gdd_status`)
-> REGISTER NEW TOOLS in the same two files. **Unit 2 is in the minimal dogfood loop, so this
-> collision bites EARLY — it is not deferrable to the tail of the branch.** `tools/gdd.rs` vs `tools/analytics.rs` do NOT collide —
-> the registry does. **Set `blocked_by` on whichever runs second, or split the registry edits into
-> a shared shallow leaf both depend on** (the methodology's preferred shape, §1: a shared thing
-> several siblings need is emitted as a SHALLOW leaf). Do not let two builders touch `registry.rs`
-> concurrently — `U5` requires registry↔router bidirectional parity, so a lost update there is a
-> silent contract break, not a merge conflict.
+**Do NOT start community detection.** R1 is ruled (DL-149); R2/R3/R4 are open and none of it is
+needed to dogfood. **Note `Community` is a MISNOMER** (HYLLA.md §10) — it computes a concept plus
+its `expresses` members, with no Louvain/Leiden/modularity code anywhere. A graphify-parity
+benchmark before the rename would compare two different things and produce a number that looks
+meaningful and is not.
 
-The other pairings share no files:
+### Standing constraints
 
-| Branch | Scope | Notes |
-|---|---|---|
-| **F1 corruption fix** | `hylla-concept/src/handlers/link.rs`, `hylla-model/src/edge.rs` | §0-NEXT item 3. If A3 landed the guard, only droplets B+C remain. RISKY. |
-| **GDD dogfood 1–5** | `hylla-settings`, `hylla-gdd`, `hylla-mcp/src/tools/gdd.rs`, `hylla-cli` | §5. **Start here and treat unit 1 as a PROBE** — §1 lists four capabilities built, green, and unreachable; if LSP wiring exposes a fifth, that changes the estimate, and learning it now beats learning it at G12. |
-| **`Community`→`ConceptGroup`** | `hylla-search/analytics/`, `hylla-mcp/src/tools/analytics.rs`, `hylla-fe-api`, `app/` | §3 inventory: ~148 sites, 21 files, 1 file rename. Mechanical. **Wire-breaking for FE** — `communities` / `include_communities`. |
-| **Hardening** | `.claude/hooks/subagent_gate.py`, `.claude/hooks/agent_record.py` | §4: the `command git commit` bypass, and recorder redaction + retention. Shallow leaf, no Rust. |
-
-**⚠ The GDD and rename rows above list only their DISTINCT files. Both ALSO touch
-`crates/hylla-mcp/src/registry.rs` and `crates/hylla-mcp/src/lib.rs` — see the collision box. Do
-not derive file ownership from those two rows alone.**
-
-**The GDD branch does NOT end at unit 5. Read §5 carefully — it defines two different sets, and
-they are easy to conflate:**
-- **The MINIMAL working dogfood loop (~11 units)** = GDD **1–5**, plus GDD unit **8** (`G12b` —
-  position disputed, see the ⚠ box below;
-  regenerate `packaging/lagom/gdd-editor.toml` from the live registry), plus **`WFAUTH-2/3`**,
-  **`NCA-2/3/4`**, **`WF5C`**. *(`G12b` and "GDD unit 8" are THE SAME UNIT — count it once.)*
-  This set is what unlocks building the remaining lanes THROUGH Hylla.
-- **GDD units 6, 7, 9, 10** (`rename_changeset` into `move_file`; `hylla_gdd_status`; the
-  disk-hash-vs-graph lock strengthening; GDD doc reconciliation) are in §5's path and are needed for
-  **MVP feature-complete**, but are NOT in §5's own minimal-loop list.
-
-> **⚠ G12b's POSITION IS THE WRONG QUESTION — orchestrator recommendation below, PENDING A
-> DEVELOPER RULING (recorded like R2–R4; not decided).**
->
-> The conflict: §5 presents units 1→10 as an ORDERED path, but §5's own minimal-loop list pulls
-> unit **8** (`G12b`) in while leaving 6, 7, 9, 10 out. Not merely editorial — G12b regenerates
-> `packaging/lagom/gdd-editor.toml` **from the LIVE registry**, so running it before unit 7
-> (`hylla_gdd_status`) emits a profile missing that tool.
->
-> **Diagnosis: G12b is not a unit at a position, it is a DERIVED ARTIFACT.** It goes stale whenever
-> a unit registers a tool — and **three do: unit 2 (`hylla_gdd_read`), unit 5
-> (`hylla_gdd_rederive`), unit 7 (`hylla_gdd_status`).** Any fixed slot is wrong for at least one of
-> them. That is why §5 contradicts itself: it is assigning a linear position to a non-linear thing.
->
-> **RECOMMENDATION (a) — model it as a `confluence`, not a droplet.** The cascade vocabulary already
-> has this exact shape: *"a merge point where streams rejoin, MUST have non-empty `blocked_by`"*
-> (`docs/CASCADE_METHODOLOGY.md` §4.1). Make profile regeneration `blocked_by` EVERY tool-registering
-> unit. It then runs once, last, correct by construction — and the 6-vs-7-vs-8 ordering question
-> dissolves instead of being answered. Whether unit 7 is inside the minimal loop stops mattering.
->
-> **RECOMMENDATION (b) — add a profile DRIFT CHECK to the gate.** Assert the committed
-> `gdd-editor.toml` byte-matches what the live registry would generate. Precedent is direct:
-> **GENERATED TOOL DOCS is one of HYLLA.md §1's five invariants**, and this is the same class — a
-> generated artifact currently kept correct by remembering to regenerate it. A drift check converts
-> "someone forgot" into a loud failure and retires this question permanently. Silent profile
-> staleness is exactly the §1 "built, green, unreachable" class: an agent cannot call a tool its
-> lagom profile omits.
->
-> **THE OPEN CALL FOR THE DEVELOPER:** hard gate failure vs warning. Hard is more correct and matches
-> the invariant, but any tool-registry change without a regen turns CI red mid-cascade.
-> Orchestrator recommends HARD. This is a real tradeoff, not an obvious one — do not let an
-> unattended Session C decide it by default.
-
-**Serial after ALL of the above:** PR1a (§1.3 — BLOCKING, touches node identity, last attempt
-reverted because fixtures fed the registry its own vocabulary) → **G12**.
-
-**Do NOT start community detection.** R1 is ruled (DL-149, imports-weighted) but **R2/R3/R4 remain
-open**, and none of it is needed to dogfood. Dogfooding does NOT require MVP feature-complete —
-~11 units vs ~28. Build the remaining lanes THROUGH Hylla so the roadmap becomes dogfood evidence.
+- **Every governance/doc edit gets a Sol falsification pass before it is done.** This caught
+  BLOCKING errors in orchestrator doc output three sessions running — including a vendor-gap
+  article asking for a capability that already ships. Never a formality.
+- **Capability-ABSENCE claims are BLOCKED** from any doc until an accept-vs-control probe plus a
+  second independent lens have tried to refute them (`docs/CASCADE_METHODOLOGY.md` §11.2).
+  `--help` is NOT a sufficient oracle for the Claude CLI — real flags are hidden from it.
+- **Refresh graphify BEFORE dispatching any drop**, not only after commits (§11.1). Measured: zero
+  agents have ever called graphify last, and the graph only rebuilds on commit.
+- **Docs state CURRENT TRUTH ONLY.** No superseded-banner archaeology, no correction narratives —
+  that is context bloat. The decisions log carries dated rulings; everything else states what IS.
+- Line numbers from ANY source are hints to RE-DERIVE.
+- Never push without explicit consent. Never bulk-delete without explicit consent.
 
 ---
 
@@ -192,20 +133,19 @@ open**, and none of it is needed to dogfood. Dogfooding does NOT require MVP fea
 
 ## 0-NOW. CURRENT STATE
 
-- **`main` is AHEAD of `origin/main` and UNPUSHED — **re-derive the count, never quote one** (this session
-  added several docs/config commits). **Re-derive with `git rev-list --count origin/main..HEAD` — do not
-  quote this number.** Plus, at the moment of writing, this session's uncommitted
-  docs/config work. HEAD at session start `6a599c3f`. **Hosted CI has NOT run any of it.**
-- Last reported green gate: `cargo xtask ci` exit 0 at `a9fb7785`, coverage 93.20%, full CLI
-  37.55/38 MiB, Homebrew-shadow workaround applied, slim sidecar SKIPPED pending Q4.
-  **CAVEAT — these numbers are SELF-REPORTED, not byte-verified.** `a9fb7785` is a settings-only
-  commit (`.claude/settings.json | 11 +-`) and `rg '93\.20|37\.55/38'` finds them only in handoff
-  prose, never in a durable gate artifact. Re-run the gate rather than trusting them.
-- **This session ran NO Rust gate — it changed no Rust.** Docs/config only, so it rides the next
-  code wave per HYLLA.md §5. Do not push docs alone.
-- Graphify, measured live 2026-08-05: **15,808 nodes / 43,905 edges / 625 communities**
-  (97% EXTRACTED / 3% INFERRED). The prior handoff's "15,802 / 43,899 / 634" was stale — the
-  community count moved by 9, so do not treat that figure as a fixed baseline.
+- **Re-derive the unpushed count** with `git rev-list --count origin/main..HEAD`; never quote one
+  from prose. Hosted CI was last green at `16ff57f4` (2607/2607 passed, 17 skipped).
+- **Last VERIFIED full gate: `cargo xtask ci` exit 0** — 2607/2607 tests, coverage 94.81%, full CLI
+  37.59/38 MiB, slim sidecar SKIPPED pending Q4, Homebrew-shadow PATH workaround applied. Re-run
+  rather than trusting any number written here.
+- **Session A is COMPLETE**: CI greened and pushed · docs reconciled · the A3 cascade machinery
+  test ran end to end and shipped the `Edge::validate` self-loop guard (`8cb2a9a3`). Its findings
+  are folded into `docs/CASCADE_METHODOLOGY.md` §11.1/§11.2 and the `cas_*` personas.
+- **The audit recorder is fixed and verified** — labelled Pre/Post inputs, tail-aware truncation,
+  oversize records keep input + hash, and a `SubagentStop` pass stamps unresolved calls explicitly
+  (a denied call is no longer indistinguishable from a recording gap).
+- Graphify: re-measure with `graphify update .`; treat any node/edge/community figure in prose as
+  stale. It rebuilds on commit only — refresh BEFORE dispatching a drop (§11.1).
 
 ### What this session did (2026-08-05, research + hardening + planning)
 
