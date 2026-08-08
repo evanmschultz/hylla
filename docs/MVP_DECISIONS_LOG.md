@@ -4690,14 +4690,51 @@ FE ingest paths is a named blocker for the demos, not a nice-to-have.**
 The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
 **authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
 
-**⚠ VERIFICATION LANDMINE — `count(*)` ON `node_embeddings` RETURNS 0 WHILE ROWS EXIST.** Measured:
-`select count(*) from node_embeddings` → `0`; `select count(node_id) from node_embeddings` → `8`;
-enumerating rows → 8. Bare `count(*)` via the system `sqlite3` binary against libsql's `F32_BLOB`
-vector-indexed table reports zero. **Anyone verifying embeddings with `count(*)` will conclude they
-failed and be WRONG** — this orchestrator nearly recorded exactly that false negative. Always use
-`count(<column>)` or enumerate. Candidate root cause (UNVERIFIED): an optimized count path over the
-`node_embeddings_vec_idx_shadow` / `libsql_vector_meta_shadow` tables that the system sqlite3
-misreads. Worth its own unit — if a PRODUCTION read path uses `count(*)` here it is silently wrong.
+## DL-161 · EMBEDDINGS REQUIRED is a product/graph-validity invariant (dev, 2026-08-08)
+
+Every production ingest surface REJECTS a missing embedding declaration and may NOT publish a wholly
+vector-less result when eligible content exists. **Provider, model, dimension, guards, and fallback
+remain USER-DECLARED — Hylla chooses none**, so this is a graph-validity invariant, not a hardcoded
+provider policy, and it does not breach §1's HARDCODES-NOTHING rule. Contentless nodes and
+zero-eligible ingests are EXEMPT and may legitimately yield zero embedding rows. Production corpus
+adapters MUST expose vector capability; a vector-less adapter may satisfy the abstract storage seam
+but ingest rejects it before mutation. **This supersedes the CLI's absent-config vector-less success
+behaviour.** Rationale: graphify has no embedding/vector backend at all, so parity is the FLOOR;
+and the embeddings prefilter is load-bearing for concept mapping (SPEC §4.3.2).
+
+**⚠ VERIFICATION HAZARD — `count(*)` ON `node_embeddings` READ 0 WHILE ROWS EXISTED. NOT AN OBSERVED
+BUG ON PINNED LIBSQL 0.9.30; A REAL PRODUCTION FRAGILITY, REMOVED BY `0786ff45`.** Measured via the system `sqlite3` binary: `count(*)` → `0`, `count(rowid)` →
+`0`, `count(node_id)` → `8`, `count(rowid)` on `node_embeddings_vec_idx_shadow` → `8`.
+
+**Root cause (orchestrator-verified via `EXPLAIN QUERY PLAN`):**
+`CREATE INDEX node_embeddings_vec_idx ON node_embeddings (libsql_vector_idx(embedding))` is an
+EXPRESSION index whose b-tree is empty by design — the payload lives in
+`node_embeddings_vec_idx_shadow`. Stock sqlite3 plans `count(*)`/`count(rowid)` as
+`SCAN … USING COVERING INDEX node_embeddings_vec_idx` and scans that empty b-tree → 0.
+`count(node_id)` plans over `sqlite_autoindex_node_embeddings_1` → 8. **libsql's own engine plans and
+serves it correctly.**
+
+**This was escalated to a SEV-1 candidate and then REFUTED by an executed probe.** The scare was real:
+`crates/hylla-storage-libsql/src/vector.rs` DID run `SELECT COUNT(*) FROM node_embeddings` with
+`if total == 0 { return Ok(Vec::new()) }`, so a genuine misread would have made vector search return
+empty on EVERY corpus. **Production now uses `COUNT(node_id)` (`vector.rs:820`, commit `0786ff45`)** —
+do not read the sentences above as describing current code. Precision on the hazard, independently
+re-probed: on an UNANALYZED db, stock SQLite planned BOTH `count(*)` and `count(rowid)` over the empty
+expression index → 0; AFTER libsql-generated stats, stock SQLite still gave `count(*)=0` but
+`count(rowid)` moved back to the PK and read correctly — so "both ALWAYS report 0" is FALSE, and only
+`count(*)` was unsafe across every probed state. The post-`ANALYZE` test at `vector.rs:1680` is a
+FORWARD-COMPATIBILITY smoke test, NOT a pre-fix regression test: pre-fix `COUNT(*)` would also pass on
+libsql 0.9.30, so it does not lock the query change. Probe result on real libsql
+0.9.30: fresh prod-path corpus → `COUNT(*)` = 3 and `top_k` = 3 hits with the exact-match node ranked
+first; the REAL ingest corpus → `COUNT(*)` = 8 and production `top_k` = 5 hits, exact match ranked #1.
+`fetch_k = total` is therefore the full pool, not a silent shrink. **Vector search is ALIVE.**
+
+**Standing rule for humans and agents:** NEVER audit embedding presence with the external `sqlite3`
+binary's `count(*)` or `count(rowid)` — both report 0 on a fully populated table. Use
+`count(node_id)`, enumerate rows, or `count(rowid) FROM node_embeddings_vec_idx_shadow`. This
+orchestrator nearly published "zero vectors, embeddings failed" from exactly that false negative.
+Residual UNKNOWN, not chased: whether some other libsql build, or an `ANALYZE`/`PRAGMA optimize`-
+influenced plan, could make libsql itself pick the empty covering index. Pin 0.9.30 does not.
 
 **Outstanding finding from EMB1, not fixed:** `hylla-llm/src/openai_compat.rs:41,57` build
 `reqwest::Client::new()` with NO `timeout` and NO `connect_timeout`, which HYLLA.md §8 requires on

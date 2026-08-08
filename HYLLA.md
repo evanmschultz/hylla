@@ -92,7 +92,10 @@ Decided, load-bearing every wave:
   delete working residue in ONE txn; Track V unit V3). ChangeSet = only GENERAL write unit; reads
   cursor-drained by default; explicit `limit` = only truncation, always reported. Search tools =
   thin projections over storage search capability. Nebula seam guard: no caller assumes
-  libsql-FTS5/free-transaction semantics; tolerate vector-less adapters.
+  libsql-FTS5/free-transaction semantics. **Production corpus adapters MUST expose vector
+  capability** (EMBEDDINGS REQUIRED, below): a vector-less adapter may satisfy the ABSTRACT storage
+  seam, but ingest REJECTS it before mutation — the old "tolerate vector-less adapters" phrasing is
+  superseded and applied only to the seam, never to a shipped corpus.
 - **Versioning = REAL time-travel**: window-closing in atomic `apply()`, typed temporal
   predicates (snapshot =/&lt;=/&gt;=/&lt;/&gt;, version ranges, git-hash-range→ordinal; `as_of` = sugar —
   was `as_of_version`), forward-only ingest, identity-triple upserts, persistent slug registry +
@@ -111,10 +114,14 @@ Decided, load-bearing every wave:
   Hylla's bage-based GDD tools, never their built-in file tools.** GDD working states = scaled
   i64 snapshots (`N*SCALE+seq`, SCALE~10^6; committed = integer×SCALE); working rows UPDATEd in
   place (no per-edit history); CAS/ABA = advancing seq + region_hash; promotion =
-  `hylla_gdd_commit` MCP tool (MVP — git commit runs THROUGH Hylla, hash→ordinal recorded,
-  pre-session rows close at (N+1)×SCALE, working residue deleted, ONE atomic apply); abandon =
-  delete working rows + git restore; external-commit detection = roadmap, ingest = reconcile
-  path (stranded working rows → fail-loud report + auto-clean). Per-edit integer minting =
+  `hylla_gdd_commit` MCP tool (MVP — git commit runs THROUGH Hylla; **GDD promotion records
+  git-hash PROVENANCE ONLY — the INGEST path records the `GitOrdinal` release stamp**, and an
+  explicit `--release-version` records `SemverBitpack` instead; pre-session rows close at
+  (N+1)×SCALE, working residue deleted, ONE atomic apply); abandon = delete working rows + git
+  restore; **PROACTIVE external-commit detection = roadmap (RM16); REACTIVE commit-leg detection
+  SHIPS** (`GddToolError::UnmappedGitHead`, zero-mutation, test-locked) subject to documented
+  orphan/external-HEAD residuals; ingest = reconcile path (stranded working rows → fail-loud
+  report + auto-clean). Per-edit integer minting =
   superseded BUG (gdd.rs next_version); Phase A interim until G6/G9: live-graph edit leg,
   contained-arm ambiguity = typed fail-loud error.
 - **Workflows**: declarative **USER-DECLARED**-typed DAG skeleton (serde JSON, settings.db,
@@ -147,7 +154,9 @@ Decided, load-bearing every wave:
   Hylla enforces whatever the user declared, failing loud when it cannot. Per-adapter reality: omp
   has NO structural tool-removal surface, so the declaration is unenforceable there and MUST fail
   loud rather than pretend. Default profile: GDD MCP =
-  only file surface, `hylla_gdd_commit` = only commit surface; dirty-git-tree ingest = typed
+  only file surface, `hylla_gdd_commit` = only commit surface — **a shipped DEFAULT declaration, NOT
+  mandatory policy: users MAY declare other file/git surfaces and Hylla enforces + audits exactly
+  what they declared (DL-160)**; dirty-git-tree ingest = typed
   reject default + explicit `allow_dirty`. ONLY the orchestrating consumer harness runs from
   project cwd — that is the CONSUMER's declaration, not Hylla policy. Enforcement-by-construction =
   the authority model. **CURRENT ISOLATION STATE, stated precisely:** orphan reap is structural; a
@@ -177,18 +186,47 @@ Decided, load-bearing every wave:
 - **Prompts fully customizable**: per node-TYPE × ACTION registered templates (NO generic
   fallback — missing type = fail-loud), editable FE + orch MCP, persisted in settings.db;
   untrusted content fenced ⟪HYLLA_DATA⟫ (helper in hylla-llm).
-- **SIX INVARIANTS**: NO SILENT CAPS · SEARCH-FIRST · AGENT-DRIVEN ENRICHMENT default ·
+- **SEVEN INVARIANTS**: NO SILENT CAPS · SEARCH-FIRST · AGENT-DRIVEN ENRICHMENT default ·
   PER-MODEL THRESHOLDS · GENERATED TOOL DOCS (SPEC §1.1.22–26) · **ENFORCE-THE-DECLARATION** —
   Hylla hardcodes no workflow/fusion/review/hook/isolation/taxonomy policy; it enforces what the
-  user declared and hard-fails, surfacing the real error, when it cannot.
+  user declared and hard-fails, surfacing the real error, when it cannot — · **EMBEDDINGS ALWAYS**
+  (dev-ruled 2026-08-08, below).
+- **EMBEDDINGS REQUIRED is a GRAPH-VALIDITY invariant, NOT a hardcoded provider/model/workflow
+  policy (dev-ruled 2026-08-08, DL-161).** The distinction is load-bearing and must stay explicit,
+  because the first bullet makes HARDCODES-NOTHING supreme. Every production corpus adapter MUST
+  expose vector capability. **Users declare provider, model, dimension, guards, and fallback; Hylla
+  chooses NONE of them.** A MISSING declaration is invalid input and every ingest surface rejects it
+  BEFORE publication. Every ELIGIBLE content node exits with an embedding, or with the persisted,
+  REPORTED rejection §6.3.2 permits; an ingest containing eligible content MUST HARD-FAIL rather
+  than publish a wholly vector-less result. **Contentless nodes and zero-eligible ingests may
+  legitimately produce zero embedding rows** — the invariant is about eligible content, never a raw
+  row count. This SUPERSEDES the CLI's absent-config vector-less SUCCESS behaviour.
+  **WHY:** vector search IS the differentiator — graphify (probed at 0.9.32: token-seeded BFS/DFS
+  query, no embedding/vector backend) cannot do vector search at all, so parity is the FLOOR and
+  embeddings are how we pass it; and the embeddings PREFILTER is load-bearing for concept mapping
+  (SPEC §4.3.2 = prefilter AND LLM verdict, never slug-match alone).
+  **CURRENT STATE, do not cite as shipped:** exactly ONE production `with_content_embedding` call
+  exists (`hylla-cli/src/cmd/ingest.rs:191`). CONFIGURED CLI ingest embeds — proven. **CLI ingest
+  with NO embedding declaration still returns vector-less SUCCESS**, and MCP + `hylla-fe-api`/
+  Tauri/devserver never attach a runtime at all and return success DTOs that OMIT the vector-less
+  receipt. Named blocker.
+  *Falsifiable: an ingest containing ELIGIBLE content nodes that publishes with no embedding and no
+  reported rejection; a surface accepting a missing embedding declaration; Hylla selecting a
+  provider, model, or dimension the user did not declare.*
+  **VERIFY BY READING ROWS, never a success report — and never with the external `sqlite3` binary's
+  `count(*)`/`count(rowid)` on `node_embeddings`: both report 0 on a fully populated table** (the
+  vector expression index has an empty b-tree by design; use `count(node_id)` or enumerate).
 - **Embeddings guard + tiering + usage skills (ratified 2026-07-14, DL-41)**: per-model
   `max_input_tokens` pre-flight guard, typed per-item InputTooLong, batch isolates offender,
   reported (never silent) resummarize|split|reject fallback (SPEC §6.3.2); node-split op user+
   orch-decidable, FE + orch MCP only (§6.10); per-algo model + reasoning-effort tiering keys
   editable FE + orch MCP, gated agent MCP config-mutation-free (§7.7/§5.4); Hylla ships harness
   usage skills — agent-protocol skill seeded into every spawned RunDir + user onboarding skill,
-  tool docs from generated registry (§6.14). OUR dev/tests embeddings = OpenAI API; contributors
-  BYO (no bundled default, fail-loud unset).
+  tool docs from generated registry (§6.14). **OUR dev/tests embeddings = an OpenAI embedding model
+  reached via OpenRouter** (`providers.openrouter` + `models.embed_content =
+  "openrouter/openai/text-embedding-3-small"`, 1536-dim) — PROVEN end-to-end on the CLI ingest path
+  2026-08-08; OpenAI-direct remains an equivalent route. Contributors BYO (no bundled default,
+  fail-loud unset).
 - **Trust boundary (ratified 2026-07-13, amended same day)**: TWO surfaces, distinct rules.
   (1) **Ingestion** — MAY target untrusted sources (deps, third-party repos, arbitrary PDFs):
   git clone + STATIC ANALYSIS ONLY, NEVER runs code and NEVER runs code-executing git ops (no
@@ -447,7 +485,8 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   support narrower unit assertions under the §3 correctness taxonomy. LLM-quality/semantic
   acceptance uses a real configured openai-compat model; deterministic HTTP fixtures may test
   wire decoding, timeouts, error mapping without claiming model behavior. OUR canonical
-  embedding/dev-corpus evidence uses the OpenAI API (DL-41).
+  embedding/dev-corpus evidence uses **OpenRouter-hosted `openai/text-embedding-3-small`** (the
+  measured 2026-08-08 run); OpenAI-direct is an equivalent supported route, not the evidence source.
 - Docstrings MANDATORY, dense (rustdoc; TSDoc in app/): telegraphic, why > what. Missing OR
   verbose-narrative = QA finding.
 - No silent caps anywhere. Reference lookups (Context7/docs.rs) before unfamiliar APIs and

@@ -22,8 +22,32 @@ remove it only once the code conforms, NOT merely because the docs now do.
 
 `HYLLA.md` §1, `SPEC.md` §1.1.30/§14.1/§14.2, and the decisions log all state the contract and
 flag the implementation as nonconforming. **Remaining doc debt, small:** `SPEC.md` §6.14 still
-enumerates a closed three-harness destination matrix, and the FIVE-vs-SIX invariant count needs
-reconciling (HYLLA.md says SIX, adding ENFORCE-THE-DECLARATION). **The real work is now D2.**
+enumerates a closed three-harness destination matrix. (The invariant count is now **SEVEN** —
+ENFORCE-THE-DECLARATION plus **EMBEDDINGS ALWAYS**, dev-ruled 2026-08-08; reconcile any doc still
+saying five or six.) **The real work is now D2.**
+
+### EMBEDDINGS — dev-ruled 2026-08-08, and it is an INVARIANT
+
+**Every Hylla graph HAS embeddings. There is no acceptable vector-less corpus.** Ingest from ANY
+surface must embed and must HARD-FAIL when it cannot; an ingest that quietly succeeds without
+embedding is a DEFECT. This SUPERSEDES the CLI's shipped absent-config behaviour (missing
+`models.embed_content` ⇒ proceed vector-less). WHY: graphify does NO embeddings and therefore cannot
+do vector search at all — parity is the FLOOR, embeddings are how we pass it — and the embeddings
+prefilter is load-bearing for concept mapping (SPEC §4.3.2).
+
+**MEASURED STATE:** `hylla ingest` (CLI) embeds — PROVEN end-to-end against real OpenRouter
+(`"embedded": 8`, 8 `node_embeddings` rows, every vector 6144 B = 1536×f32, production `top_k`
+returning 5 hits with the exact-match node ranked #1). **MCP ingest and Tauri/devserver ingest do NOT
+embed and still report SUCCESS** — only `hylla-cli/src/cmd/ingest.rs:191` attaches the runtime. That
+is a NAMED BLOCKER for the demos, which run as workflows over MCP.
+
+**⚠ NEVER verify embeddings with the external `sqlite3` binary's `count(*)` or `count(rowid)` on
+`node_embeddings` — both report 0 on a FULLY POPULATED table** (the `libsql_vector_idx` expression
+index has an empty b-tree by design and the planner picks it as a covering index). Use
+`count(node_id)`, enumerate rows, or count `node_embeddings_vec_idx_shadow`. This nearly produced a
+published "embeddings failed" conclusion. libsql's own engine reads it correctly; production vector
+search is ALIVE and `vector.rs` now counts an explicit column so a future planner flip cannot make
+every search silently return "no results".
 
 - **§14.2 node kinds** — the single highest-leverage line in the repo. Currently
   `agent|parallel|pipeline|judge|fusion|conditional|loop` in a `#[serde(deny_unknown_fields)]` enum
@@ -54,9 +78,16 @@ Wipe every Hylla DB before e2e. Nothing here is a risky migration.
    an `env` column; a user key lands on disk in plaintext. `hylla_harness` gets this right with
    `#[serde(skip)]`. The guard test destructures `env: _` and asserts only on column names — rewrite
    it to write a real key and grep the DB file.
-3. **Ship defaults as FILES, not constructors** (`defaults.rs` returns literal structs), and
-   actually call `lagom_config::load` on `packaging/lagom/*.toml` — those files are the right shape
-   and are currently loaded by nothing.
+3. **Ship defaults as FILES, not constructors** (`defaults.rs` returns literal structs). **CORRECTED
+   2026-08-08 — an earlier version of this item was FALSE and would have sent a builder down the
+   wrong path:** `packaging/lagom/*.toml` are tool-AUTHORITY projections (`default-presence`,
+   `[tools.X] presence`) with no `argv`/`cmd`/`timeout_ms`/`api` field — they are NOT
+   harness-profile/default-definition files, so "move `defaults.rs` into those TOMLs" is not the
+   unit. Defaults-as-definitions needs a NEW definition format. Separately: `lagom_config::load` has
+   ZERO Rust call sites, though the projections are NOT "loaded by nothing" — repo-local
+   `.mcp.json:9` and `.codex/config.toml:10` already load `researcher.toml` via the external lagom
+   CLI. What is missing is any PRODUCTION workflow assembly loading a role TOML and handing its
+   `Policy` to `WorkflowAgentSpawner`, so workflow-spawn containment remains UNPROVED.
 4. **Typed refusal for silently discarded declarations.** The spawn path sets `profile.cwd = None`
    and overwrites `mcp_seed`/`config_dir`. The fail-loud variant already exists for omp and is
    unused on the main path. **A silently overridden declaration is the exact opposite of the
@@ -122,11 +153,16 @@ provenance) → audit.db. Prompts FIRST per node-type × action; wipe+re-ingest 
 
 ### Open rulings
 
-**R2** (density vs flow objective — re-weigh against DL-149's imports-weighted edge set, do not
-inherit the pre-ruling draft) · **R3** · **R4** · whether `hylla_gdd_commit`-as-sole-commit-surface
-is a genuine data-safety invariant (out-of-band commits break the snapshot↔version ordinal mapping)
-rather than a default · which surface is `hylla-workflow`'s one production entry point (CLI vs MCP
-vs Tauri — it decides who may trigger a workflow, hence the authority model).
+**STILL OPEN: R2** (density vs flow objective — re-weigh against DL-149's imports-weighted edge set,
+do not inherit the pre-ruling draft) · **R3** · plus the **six ConceptExtension/community identifier
+names** (`SPEC.md:1237-1239` reserves them for a developer ratification).
+
+**RULED 2026-08-08 by DL-160 — do NOT re-ask:** `hylla_gdd_commit`-as-sole-commit-surface is a
+shipped **DEFAULT**, not a data-safety invariant (DL-158 §4 grants override; no silent-corruption
+path exists, though named residuals do) · `hylla-workflow`'s production entry point is a **shared
+wiring crate with `hylla workflow run` as the FIRST caller**, MCP second (G12 does NOT require MCP
+triggering) · **R4** · argv collapses to ONE `argv: Vec<String>` with a new `name` PK · the canonical
+`HarnessProfile` lives in `hylla-settings`.
 
 **Do NOT start community detection.** R1 is ruled (DL-149); R2/R3/R4 are open and none of it is
 needed to dogfood. **Note `Community` is a MISNOMER** (HYLLA.md §10) — it computes a concept plus
@@ -162,7 +198,9 @@ meaningful and is not.
 ## 0-NOW. CURRENT STATE
 
 - **Re-derive the unpushed count** with `git rev-list --count origin/main..HEAD`; never quote one
-  from prose. Hosted CI was last green at `16ff57f4` (2607/2607 passed, 17 skipped).
+  from prose. **Hosted CI is GREEN as of 2026-08-08** — latest `ci` run SUCCESS at `8b2f77d9`
+  (= `origin/main`), latest `coverage` SUCCESS at `449b3fcb`. Re-derive with `gh run list`, never
+  from this line.
 - **Last VERIFIED full gate: `cargo xtask ci` exit 0** — 2607/2607 tests, coverage 94.81%, full CLI
   37.59/38 MiB, slim sidecar SKIPPED pending Q4, Homebrew-shadow PATH workaround applied. Re-run
   rather than trusting any number written here.
@@ -269,32 +307,17 @@ second consecutive session in which orchestrator doc output failed its own QA (H
 - Fix `crates/hylla-ingest/tests/builder_code.rs:245` (`as_of_version` → `as_of` in the message)
   with the next code wave.
 
-### 2. Hosted CI is RED — already diagnosed, no investigation needed
+### 2. Hosted CI is GREEN — the former "CI is RED" block is RESOLVED and was deleted
 
-**The scheduled `coverage` workflow failed 2026-08-05T04:01Z (run `30973923824`). It is NOT a
-coverage-threshold failure.** `cargo llvm-cov nextest` exited 100 on **test failures**:
-`2592 tests run: 2587 passed, 5 failed, 17 skipped`. The five are exactly:
+**Re-measured 2026-08-08 via `gh run list`: the latest `ci` run CONCLUDED SUCCESS at
+`8b2f77d9` (= current `origin/main`), and the latest `coverage` run concluded success at
+`449b3fcb`.** The 2026-08-05 coverage failure (five `hylla-mcp tools::ingest::tests::*` failures from
+the `StorageAdapter` checkpoint-forwarding bug) is GONE: its fix reached origin, and green runs after
+it confirm the diagnosis was correct.
 
-```
-hylla-mcp tools::ingest::tests::mcp_and_cli_recorded_versions_order_consistently
-hylla-mcp tools::ingest::tests::mcp_ingest_then_gdd_edit_preserves_content
-hylla-mcp tools::ingest::tests::mcp_release_version_bitpacks_identically_to_cli
-hylla-mcp tools::ingest::tests::tools_ingest_ingests_a_real_fixture_repo_with_non_zero_counts
-hylla-mcp tools::ingest::tests::tools_ingest_mints_committed_bands_by_ingest_count
-```
-
-**That is the known `StorageAdapter` checkpoint-forwarding bug, and the fix is commit `6323571b`
-— which is UNPUSHED.** The scheduled job runs against `origin/main`, which is behind by the count above and
-therefore still lacks it. Coverage succeeded on 08-02, 08-03, and 08-04 and first failed on 08-05,
-consistent with the bug landing on origin before the fix did. The four `ci` failures on 2026-08-04
-are the same class on pre-fix commits.
-
-**Action: none, beyond pushing.** Do NOT open a parallel investigation or a cascade unit for this —
-it is already root-caused and already fixed locally. **Verify by pinning CI to the exact SHA after
-the next push**; if these five still fail on a tree containing `6323571b`,
-THEN it is a new problem and worth a unit. *(This block was written after the developer flagged a
-suspected coverage failure; the suspicion was correct that CI is red, but the cause is not
-coverage.)*
+**Standing rule, since this block was stale for days:** re-derive CI state with
+`gh run list --limit 5 --json conclusion,headSha,name` before acting on ANY claim about it, and pin
+verification to an exact SHA after each push. Never quote a CI verdict from prose.
 
 ### 3. F1 — fix via cascade, IN PARALLEL (dev-ruled 2026-08-05)
 
