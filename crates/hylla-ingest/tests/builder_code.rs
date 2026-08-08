@@ -242,7 +242,7 @@ async fn builder_code_rename_reingest_keeps_the_primary_id_mints_an_alias_edge_a
     assert_eq!(historical_primary.core.name.as_str(), "foo");
     assert!(
         historical_primary.enrichment.is_some(),
-        "the summary attached under the primary id must still be reachable via as_of_version(1)"
+        "the summary attached under the primary id must still be reachable via as_of(1)"
     );
 }
 
