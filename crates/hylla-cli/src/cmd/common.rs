@@ -1100,7 +1100,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = write_embed_config(
             dir.path(),
-            "[models.embed_content]\nmodel = \"ollama/nomic-embed-text\"\nembedding_dim = 8\nmax_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nfallback_policy = \"split\"\n\n[providers.ollama]\nbase_url = \"http://127.0.0.1:11434/v1\"\nauth_mode = \"none\"\n",
+            "[models.embed_content]\nmodel = \"ollama/nomic-embed-text\"\nembedding_dim = 8\nmax_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nfallback_policy = \"split\"\n\n[providers.ollama]\nbase_url = \"http://127.0.0.1:11434/v1\"\nauth_mode = \"none\"\ntimeout_ms = 30000\nconnect_timeout_ms = 5000\n",
         );
 
         let runtime = resolve_content_embedding_runtime(Some(&config), Some(&embed_dim(8)))
@@ -1129,7 +1129,7 @@ mod tests {
         let config = write_embed_config(
             dir.path(),
             &format!(
-                "[models.embed_content]\nmodel = \"openrouter/openai/text-embedding-3-small\"\nembedding_dim = 1536\nmax_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nfallback_policy = \"split\"\n\n[providers.openrouter]\nbase_url = \"https://openrouter.ai/api/v1\"\nauth_mode = \"api_key\"\nkey_env_var = \"{ABSENT}\"\n"
+                "[models.embed_content]\nmodel = \"openrouter/openai/text-embedding-3-small\"\nembedding_dim = 1536\nmax_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nfallback_policy = \"split\"\n\n[providers.openrouter]\nbase_url = \"https://openrouter.ai/api/v1\"\nauth_mode = \"api_key\"\nkey_env_var = \"{ABSENT}\"\ntimeout_ms = 30000\nconnect_timeout_ms = 5000\n"
             ),
         );
 
@@ -1152,7 +1152,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = write_embed_config(
             dir.path(),
-            "[models.embed_content]\nmodel = \"openrouter/openai/text-embedding-3-small\"\nembedding_dim = 1536\nmax_input_tokens = 8192\ntokenizer = \"o200k_base\"\nfallback_policy = \"split\"\n\n[providers.openrouter]\nbase_url = \"https://openrouter.ai/api/v1\"\nauth_mode = \"api_key\"\nkey_env_var = \"PATH\"\n",
+            "[models.embed_content]\nmodel = \"openrouter/openai/text-embedding-3-small\"\nembedding_dim = 1536\nmax_input_tokens = 8192\ntokenizer = \"o200k_base\"\nfallback_policy = \"split\"\n\n[providers.openrouter]\nbase_url = \"https://openrouter.ai/api/v1\"\nauth_mode = \"api_key\"\nkey_env_var = \"PATH\"\ntimeout_ms = 30000\nconnect_timeout_ms = 5000\n",
         );
 
         let err = resolve_content_embedding_runtime(Some(&config), Some(&embed_dim(1536)))

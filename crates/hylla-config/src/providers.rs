@@ -8,6 +8,8 @@
 //! [`resolve_secret_from_env`] is the ONE function here that reads a value, and
 //! it hands it straight back to the caller — nothing in this module stores one.
 
+use std::num::NonZeroU64;
+
 use url::Url;
 
 use crate::models::{ModelEntry, resolve_algo_model};
@@ -133,6 +135,18 @@ pub struct ProviderConfig {
     pub auth_mode: Resolved<ProviderAuthMode>,
     /// API-key environment-variable NAME for [`ProviderAuthMode::ApiKey`].
     pub key_env_var: Option<Resolved<EnvVarName>>,
+    /// DECLARED whole-request timeout, milliseconds.
+    ///
+    /// REQUIRED, never optional: HYLLA §8 mandates a bound on every outbound
+    /// client, §1 forbids Hylla choosing its VALUE. [`NonZeroU64`] makes `0`
+    /// — the "no timeout" encoding — unrepresentable instead of a silent
+    /// unbounded request.
+    pub timeout_ms: Resolved<NonZeroU64>,
+    /// DECLARED connection-establishment timeout, milliseconds.
+    ///
+    /// Same required-declaration contract as [`Self::timeout_ms`]; separate
+    /// because a connect stall needs a tighter bound than a slow generation.
+    pub connect_timeout_ms: Resolved<NonZeroU64>,
 }
 
 /// Complete algorithm-model setting plus its parsed route and provider metadata.
@@ -216,6 +230,14 @@ pub fn resolve_provider(
         }
     };
 
+    // `resolve`, NEVER `resolve_optional`: absence must stay a loud
+    // `MissingKey` that already NAMES the exact key the operator must declare
+    // (`cascade.rs`), because any fallback here would be Hylla picking a
+    // timeout value for the user.
+    let timeout_ms: Resolved<NonZeroU64> = cascade.resolve(&format!("{root}.timeout_ms"))?;
+    let connect_timeout_ms: Resolved<NonZeroU64> =
+        cascade.resolve(&format!("{root}.connect_timeout_ms"))?;
+
     Ok(ProviderConfig {
         provider: provider.clone(),
         base_url,
@@ -224,6 +246,8 @@ pub fn resolve_provider(
             provenance: auth_raw.provenance,
         },
         key_env_var,
+        timeout_ms,
+        connect_timeout_ms,
     })
 }
 
@@ -375,6 +399,8 @@ mod tests {
             [providers.ollama]
             base_url = "http://127.0.0.1:11434/v1"
             auth_mode = "none"
+            timeout_ms = 30000
+            connect_timeout_ms = 5000
             "#,
         );
 
@@ -397,6 +423,8 @@ mod tests {
             base_url = "https://api.openai.com/v1"
             auth_mode = "api_key"
             key_env_var = "THIS_KEY_DOES_NOT_NEED_TO_EXIST"
+            timeout_ms = 30000
+            connect_timeout_ms = 5000
             "#,
         );
 
@@ -635,6 +663,8 @@ mod tests {
             base_url = "https://default.example/v1"
             auth_mode = "api_key"
             key_env_var = "DEFAULT_KEY"
+            timeout_ms = 30000
+            connect_timeout_ms = 5000
             "#,
         );
         config.push(Layer::from_typed_pairs(
@@ -666,6 +696,90 @@ mod tests {
         assert_eq!(got.auth_mode.provenance, Provenance::Default);
     }
 
+    /// HYLLA §8 mandates an outbound timeout; §1 forbids Hylla picking the
+    /// value. So an UNDECLARED timeout is a loud error that names the exact
+    /// key an operator must add — never a compiled-in fallback.
+    #[test]
+    fn each_undeclared_timeout_key_fails_loud_naming_that_exact_key() {
+        for missing in ["timeout_ms", "connect_timeout_ms"] {
+            let declared = if missing == "timeout_ms" {
+                "connect_timeout_ms = 5000"
+            } else {
+                "timeout_ms = 30000"
+            };
+            let config = cascade(&format!(
+                r#"
+                [providers.p]
+                base_url = "https://example.test/v1"
+                auth_mode = "none"
+                {declared}
+                "#,
+            ));
+            let provider = ProviderRef::parse("p").unwrap();
+
+            let err = resolve_provider(&config, &provider).unwrap_err();
+            assert!(
+                matches!(&err, ConfigError::MissingKey(key) if key == &format!("providers.p.{missing}")),
+                "undeclared `{missing}` must name its exact key, got: {err:?}"
+            );
+        }
+    }
+
+    /// `0` encodes "no timeout" in every HTTP client we target, so it must be
+    /// unrepresentable rather than a silently unbounded request.
+    #[test]
+    fn zero_timeout_is_a_typed_deserialize_error_not_an_unbounded_request() {
+        let config = cascade(
+            r#"
+            [providers.p]
+            base_url = "https://example.test/v1"
+            auth_mode = "none"
+            timeout_ms = 0
+            connect_timeout_ms = 5000
+            "#,
+        );
+        let provider = ProviderRef::parse("p").unwrap();
+
+        let err = resolve_provider(&config, &provider).unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::Deserialize { key, .. } if key == "providers.p.timeout_ms"),
+            "`timeout_ms = 0` must fail typed on its own key, got: {err:?}"
+        );
+    }
+
+    /// The declared values survive resolution intact, each keeping its own
+    /// layer provenance — an env override of ONE bound must not relabel the
+    /// other as env-sourced.
+    #[test]
+    fn declared_timeouts_resolve_with_independent_provenance() {
+        let mut config = cascade(
+            r#"
+            [providers.p]
+            base_url = "https://example.test/v1"
+            auth_mode = "none"
+            timeout_ms = 30000
+            connect_timeout_ms = 5000
+            "#,
+        );
+        config.push(Layer::from_typed_pairs(
+            [(
+                "HYLLA_PROVIDERS__P__TIMEOUT_MS".to_owned(),
+                crate::PinnedLeaf::Inferred("90000".to_owned()),
+            )]
+            .into_iter(),
+        ));
+        let provider = ProviderRef::parse("p").unwrap();
+
+        let got = resolve_provider(&config, &provider).unwrap();
+        assert_eq!(got.timeout_ms.value.get(), 90_000);
+        assert_eq!(
+            got.timeout_ms.provenance,
+            Provenance::Env("HYLLA_PROVIDERS__P__TIMEOUT_MS".to_owned())
+        );
+        assert_eq!(got.connect_timeout_ms.value.get(), 5_000);
+        assert_eq!(got.connect_timeout_ms.provenance, Provenance::Default);
+    }
+
     #[test]
     fn combined_resolution_retains_full_model_entry_and_independent_provenance() {
         let mut config = cascade(
@@ -683,6 +797,8 @@ mod tests {
             base_url = "https://api.openai.com/v1"
             auth_mode = "api_key"
             key_env_var = "OPENAI_API_KEY"
+            timeout_ms = 30000
+            connect_timeout_ms = 5000
             "#,
         );
         config.push(Layer::from_typed_pairs(
