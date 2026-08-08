@@ -94,7 +94,7 @@ pub fn scan(workspace_root: &Path) -> Result<Vec<Violation>> {
 /// edge's `src/` (the app also must route through `hylla-config`).
 /// `xtask/` and `app/src-tauri` build scripts outside `src/` are never
 /// walked at all.
-fn scan_roots(workspace_root: &Path) -> Vec<PathBuf> {
+pub(crate) fn scan_roots(workspace_root: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     let crates_dir = workspace_root.join("crates");
     if let Ok(entries) = std::fs::read_dir(&crates_dir) {
@@ -110,7 +110,7 @@ fn scan_roots(workspace_root: &Path) -> Vec<PathBuf> {
 }
 
 /// Recursively collects every `.rs` file under `dir`.
-fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+pub(crate) fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     for entry in std::fs::read_dir(dir).with_context(|| format!("read_dir {}", dir.display()))? {
         let entry = entry?;
         let path = entry.path();
@@ -221,14 +221,32 @@ fn char_literal_end(chars: &[char], i: usize) -> Option<usize> {
     (chars.get(i + 2) == Some(&'\'')).then_some(i + 3)
 }
 
-/// Scans one file's lines for banned `env::var*`/`env::vars*` call sites,
-/// skipping (3) comment lines and anything nested inside a `#[cfg(test)]`
-/// item, and never flagging (4) `env::args`/`env::args_os`.
+/// Scans one file for banned `env::var*`/`env::vars*` call sites over the
+/// [`code_lines`] projection (which already applies exemptions (2)/(3)), and
+/// never flags (4) `env::args`/`env::args_os` — `args` matches no `var`/`vars`
+/// pattern, so BANNED_SUBSTRINGS satisfies (4) by itself.
 fn scan_file(path: &Path) -> Result<Vec<Violation>> {
+    Ok(code_lines(path)?
+        .into_iter()
+        .filter(|(_, line)| BANNED_SUBSTRINGS.iter().any(|pat| line.contains(pat)))
+        .map(|(line_no, text)| Violation {
+            file: path.to_path_buf(),
+            line: line_no,
+            text,
+        })
+        .collect())
+}
+
+/// One file's PRODUCTION code lines as `(1-based line number, raw line)`:
+/// comment lines, attribute lines, blank lines, string/block-comment
+/// continuation lines, and everything nested under a `#[cfg(test)]` item are
+/// dropped. Shared substrate so a second static guard (`timeout-guard`) reuses
+/// ONE lexer rather than drifting from a copy of it.
+pub(crate) fn code_lines(path: &Path) -> Result<Vec<(usize, String)>> {
     let content =
         std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
 
-    let mut violations = Vec::new();
+    let mut out = Vec::new();
     // `depth` = current `{`/`}` nesting depth. `test_scope_depth` = Some(d)
     // once a `#[cfg(test)]`-attributed item opened its block at depth `d`
     // (i.e. reached depth `d + 1`); every line while `depth > d` is exempt.
@@ -258,19 +276,7 @@ fn scan_file(path: &Path) -> Result<Vec<Violation>> {
             } else if !trimmed.starts_with('#') && !trimmed.is_empty() {
                 let in_test_scope = test_scope_depth.is_some_and(|d| depth > d);
                 if !in_test_scope {
-                    for &pat in BANNED_SUBSTRINGS {
-                        if trimmed.contains(pat) {
-                            // `env::args`/`env::args_os` never match a `var`/
-                            // `vars` pattern, so (4) is satisfied by
-                            // BANNED_SUBSTRINGS itself.
-                            violations.push(Violation {
-                                file: path.to_path_buf(),
-                                line: idx + 1,
-                                text: line.to_string(),
-                            });
-                            break;
-                        }
-                    }
+                    out.push((idx + 1, line.to_string()));
                 }
             }
         }
@@ -365,7 +371,7 @@ fn scan_file(path: &Path) -> Result<Vec<Violation>> {
         }
     }
 
-    Ok(violations)
+    Ok(out)
 }
 
 #[cfg(test)]
