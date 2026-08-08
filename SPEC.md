@@ -3000,6 +3000,106 @@ Wiring status: neither composition path reaches the engine — the engine's `Fus
 *Acceptance: golden DAG runs replay deterministically; hook cap tests (fs/net/env denied, budget
 trips); fusion blind-eval harness exists before (b) defaults.*
 
+#### §14.2.1 Spawn lineage + DECLARED spawn budget (recursion containment)
+
+**A workflow spawns agents; an agent may reach a surface that starts a workflow. Without lineage,
+that recursion is unbounded and structurally undetectable.** Today `AgentSpawnRequest`
+(`hylla-workflow/src/engine.rs`) carries `run_id | step_key | agent_type | branch | snapshot |
+authority | inputs` — **no depth, no parent, no ancestry** — so no component can observe how deep it
+is. The sealed-allowlist `default-presence = "drop"` in `packaging/lagom/*.toml` would incidentally
+keep a trigger tool out of a spawned agent's projection; `lagom_config::load` has ZERO Rust call
+sites, so no production workflow assembly supplies a role `Policy` to `WorkflowAgentSpawner` and
+workflow-spawn containment is UNPROVED. (Those projections are NOT inert in general — repo-local
+`.mcp.json` and `.codex/config.toml` already load `researcher.toml` through the external lagom CLI.)
+
+**ENFORCEMENT LIVES AT WORKFLOW ADMISSION, NOT ONLY AT `AgentSpawner`.** A spawner-only check is
+DEFEATED BY CONSTRUCTION: a Hylla-spawned agent that shells `hylla workflow run` gets a fresh
+process and a fresh `RunSpec`, which a spawner-side guard admits as a NEW TOP-LEVEL RUN at depth 0.
+The spawner also cannot evaluate reentry — it sees an `agent_type`, never the workflow a child
+process will later enter — and it returns `AgentSpawnError`, not an engine budget error. Therefore
+**every CLI / MCP / Tauri workflow entry is part of the containment boundary**, and CLI-first does
+NOT get to skip it.
+
+Every entry MUST carry a trusted `WorkflowInvocationContext`: either an authorized top-level
+invocation, or a CHILD CAPABILITY bound server-side to the parent agent's audit run and its
+persisted lineage. Missing, omitted, or client-invented child lineage is
+`EngineError::MissingSpawnLineage` — **it MUST NOT silently reset to depth 0.** A Hylla-spawned
+agent invoking a fresh CLI process must present the bound capability and recover lineage from
+durable state, or admission fails before `Engine::run`.
+
+**This is NOT a compiled-in recursion policy, and MUST NOT become one.** Hylla compiles in no
+**spawn-lineage** depth bound, no workflow-definition reentry policy, and no total-spawn ceiling.
+(This does NOT repeal the existing DAG-shape validator's `MAX_NESTING = 3` and structural cycle rule
+at `hylla-workflow/src/validate.rs:20,174` — those constrain ONE definition's graph shape, never
+recursive workflow admission.) Hylla propagates LINEAGE so a declaration is checkable, ENFORCES the
+declared budget, and HARD-FAILS surfacing the real error. Recursive and self-triggering workflows
+stay fully expressible — a user declaring `max_depth = 64` and `reentrancy = "allow"` gets exactly
+that.
+
+**Primitive 1 — lineage identifies THREE distinct runs, and advances at the right transition.**
+`SpawnLineage { root_workflow_run_id, parent_workflow_run_id, parent_agent_run_id, depth: u32,
+definition_ancestry: Vec<String> }`, all ids in the existing `String` representation unless a newtype
+is explicitly introduced. The three are NOT interchangeable: `AgentSpawnRequest.run_id` is the
+WORKFLOW run, while the spawner later mints a DIFFERENT child AGENT audit run id, so a single
+`parent_run_id` has no well-defined domain. **`definition_ancestry` is appended EXACTLY ONCE when a
+workflow is ADMITTED — never when an ordinary agent is spawned**, because ancestry changes on
+workflow entry, not on agent dispatch. The audit store persists a workflow-admission lineage record
+BEFORE that workflow's first spawn, and each agent row stores its parent workflow/agent ids. Tree
+reconstruction is guaranteed only over RETAINED lineage records; retention/GC REPORTS removed
+ancestors rather than claiming an indefinitely complete tree.
+
+**Primitive 2 — the budget is DECLARED, per definition.** `WorkflowDefinition` gains
+`spawn_budget: Option<SpawnBudget>` AT THE SERDE BOUNDARY, where
+`SpawnBudget { max_depth: u32, max_total_spawns: u32, reentrancy: Reentrancy }` and
+`Reentrancy = Forbid | Allow` serializes as `"forbid" | "allow"`. The root workflow's budget is an
+UPPER BOUND for the entire descendant lineage: an entered definition may NARROW it, never widen it.
+
+**Primitive 3 — a MISSING budget is a typed VALIDATION failure, never an implicit default.** The
+field is `Option` specifically so `validate()` can report it: a REQUIRED serde field would fail
+deserialization first and the validator could never emit the diagnostic. `validate()` emits
+`ValidationCode::SpawnBudgetMissing` at path `spawn_budget`; **no run receives an optional budget
+after validation.** This is the SIX INVARIANTS' **NO SILENT CAPS** applied to spawning. Our shipped
+default definitions supply a conservative budget as DEFINITION CONTENT — downloadable and
+user-editable — never as a constant in the binary.
+
+**Primitive 4 — spawn accounting is DURABLE and CROSS-PROCESS.** `max_total_spawns` counts every
+engine dispatch attempt reaching `AgentSpawner::spawn`, INCLUDING RETRIES, across ALL processes in
+the root lineage — so a process-local counter is insufficient. Before calling the spawner, the
+admission service ATOMICALLY RESERVES the next spawn ordinal in a durable ledger keyed by
+`root_workflow_run_id`; concurrent reservations serialize. **Cache hits consume zero.** Resume
+reuses the existing ledger and does NOT recount completed or cache-hit spawns; newly attempted
+incomplete steps and retries consume new ordinals. A fresh deterministic replay receives a NEW root
+lineage and counter unless explicitly declared a continuation. Counter absence, overflow, or ledger
+failure is fail-loud BEFORE process launch.
+
+**Primitive 5 — enforcement is fail-loud and names the real cause.** Numeric breaches return
+`EngineError::SpawnBudgetExceeded { bound: Depth | TotalSpawns, limit, observed, lineage }`.
+Forbidden reentry is the SEPARATE non-numeric `EngineError::WorkflowReentryForbidden
+{ definition_id, lineage }` — folding it into the numeric variant would force dishonest
+`limit`/`observed` values. Lineage travels in both, so an operator sees the actual chain. Never a
+silent truncation, never a quiet no-op spawn.
+
+**MVP scope is CROSS-CUTTING — an earlier draft of this section called it "deliberately small" and
+that was materially false.** The real surface: definition schema/version + validator;
+`RunSpec`/run-context/request construction; workflow ADMISSION for every production caller; durable
+atomic root-lineage accounting; harness transport; audit schema/model/query/promotion/recovery; the
+MCP audit DTO; examples, fixtures, and resume/replay/concurrency tests. Mechanical fan-out alone
+spans 30 `WorkflowDefinition {`, 7 `AgentSpawnRequest {`, 12 `RunSpec {`, and 12 `RunMeta {` sites
+across at least 16 existing files, plus new wiring and storage. **This ships in the first-caller drop
+ONLY if that whole surface is budgeted; it is not one spawner check plus one audit column.**
+
+*Falsifiable NOW: a spawn reaching an agent without lineage; a definition validating with no declared
+`spawn_budget`; a compiled-in SPAWN-LINEAGE depth constant bounding a run whose declaration said
+otherwise; a numeric budget breach that truncates, no-ops, or logs instead of returning
+`SpawnBudgetExceeded`; a fresh `hylla workflow run` launched by a Hylla-spawned agent being admitted
+at depth 0 instead of failing `MissingSpawnLineage`; a ledger reservation that double-counts a cache
+hit or loses a retry across processes.*
+
+*NOT YET falsifiable — dependent clauses, stated rather than implied: "`Forbid` cannot re-enter
+itself" and "the spawn tree is reconstructable from audit" become testable only once trusted
+workflow ADMISSION and the audit/ledger identity schema are themselves specified. Until those land,
+neither may be cited as a shipped property.*
+
 ### 14.3 Persistence + modes (`hylla-settings` + hylla-config)
 
 Two db files: corpus `hylla.db` + `settings.db` (settings, harness tuples, per-node-type×action

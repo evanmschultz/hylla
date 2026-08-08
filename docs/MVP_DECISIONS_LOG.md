@@ -4507,3 +4507,277 @@ WF-4 G12 · a design fork docs can't resolve · a destructive/outward action · 
 **Prompts FIRST**, per node-TYPE × action (code: function/method/struct/module; paper:
 paragraph/block/section; concept). Get them right before mass ingest; summaries easier, concept
 prompts harder. Wipe all Hylla DBs and re-ingest as prompts improve — free pre-MVP (DL-158).
+
+## DL-160 · The four D2 rulings, settled on evidence (dev + orch, 2026-08-08)
+
+Developer directive: raise the ask-bar — decide from evidence, cite it, stop only for a genuine
+fork. Each ruling below states WHAT DECIDED IT, so a later session can re-derive rather than
+re-litigate. Every cited path/line was byte-verified 2026-08-08.
+
+**1 — argv collapse. DEVELOPER-ANSWERED.** `prefix | cmd | headless_cmd | args` collapse into ONE
+ordered `argv: Vec<String>` carrying user-written PLACEHOLDERS Hylla substitutes (run dir, settings
+path, MCP config path). **`prefix` ceases to exist as a field**; the settings row gets a new `name`
+TEXT PRIMARY KEY, so several profiles per harness become expressible. Discharges DL-158 §1.
+
+**2 — Canonical `HarnessProfile` lives in `hylla-settings`. CHOSEN as the lowest-cost,
+domain-aligned, cycle-free host — not forced.** Keeping it in `hylla-harness` WOULD force a cycle:
+`hylla-settings → hylla-harness → hylla-workflow → hylla-settings` (`hylla-harness/Cargo.toml:33`,
+`hylla-workflow/Cargo.toml:21`; `hylla-settings` has ZERO hylla deps — all three byte-verified). But a
+new leaf type-crate, or `hylla-config` (also cycle-free, already carries `url`), would equally avoid
+it; those add or blur an ownership boundary. `hylla-settings` already owns persisted harness tuples
+(HYLLA.md §10) and `hylla-harness` already reaches it transitively. Add `url.workspace = true` for the
+parsed `Option<Url>` — workspace `Cargo.toml:75` already pins `url 2.5.8` with `serde`, so this adds
+no new version or feature. `hylla-harness/src/profile.rs`'s struct and `settings_boundary.rs` are DELETED.
+**Capabilities that MUST survive the merge** (each measured; losing any is a defect): `#[serde(skip)]`
+on `env` · `#[serde(deny_unknown_fields)]` · `validate()`'s `EmptyCmd`/`ZeroTimeout`/`MissingKeyEnvVar`
+· `AuthMode::None` (the settings enum lacks it) · `base_url: Option<Url>` PARSED, not `String` ·
+nested `ConfigSeed` with MANDATORY `mcp_seed` · the parser-identity `OutputMode` tokens
+`claude_json`/`codex_jsonl`/`text` that `parse::parser_for_mode` dispatches on and adapter defaults
+select · settings-side `updated_at`
+(load-bearing in the FE upsert donor pattern) · fail-loud parse of a corrupt stored discriminant.
+
+**3 — `hylla-workflow`'s ONE production entry point: a shared WIRING CRATE, with `hylla workflow run`
+as the FIRST caller.** Neither SPEC nor a ratified ruling selects a concrete production trigger
+surface. SPEC DOES specify system auto-triggering (`SPEC.md:2967-2970`, `:2980-2981`) and
+PLATFORM_VISION compares the model to a Claude Code Workflow tool (`:60-62`), but neither chooses
+CLI, MCP, or Tauri as the engine caller — so this was a genuine fork. CLI is required by DL-159's
+literal "**exact command**" reproducibility deliverable and is the only inherently headless surface.
+**MCP triggering remains a planned SECOND caller because the use-model envisions a tool-like
+invocation — NOT because G12 demands it.** G12 requires agents INSIDE the workflow to perform and
+audit the successful GDD-MCP call stream (`SPEC.md:2537`); it says nothing about triggering the
+workflow over MCP. **The shared wiring crate is CHOSEN, not logically prerequisite:** a CLI caller
+could assemble `WorkflowAgentSpawner` + `EventEmitter` + routes + cache + `Engine` directly, and so
+could MCP or Tauri — but that would create a second assembly authority the moment MCP follows.
+Something must call `lagom_config::load` on `packaging/lagom/*.toml` and build `AgentRoute`s.
+**Precisely: `lagom_config::load` has ZERO Rust call sites in Hylla production code — which does NOT
+mean those projections are loaded by nothing.** Repo-local `.mcp.json:9` and `.codex/config.toml:10`
+already pass `researcher.toml` to the external `lagom serve --config`, so that projection IS active
+for researcher sessions; what is missing is any production workflow assembly loading a role TOML and
+supplying its `Policy` to `WorkflowAgentSpawner`, so **workflow-spawn containment remains unproved**.
+The wiring crate is chosen to preserve `hylla-harness`'s DF-4 no-settings-input boundary; DEFERRED
+WG10 records that an Engine-level live e2e cannot currently live there without adding a
+`hylla-settings` dev-dependency — a test-placement/dependency choice, NOT proof that production
+wiring there is impossible. **The public execution seam is
+`Engine::new(spawner, cache, emitter, max_concurrency, retry)` then `Engine::run(spec, cancel)`** —
+five dependencies, not a trivial call.
+**Spawn recursion — RULED, spec'd, no longer open (dev, 2026-08-08).** There was no
+spawn-recursion/depth guard anywhere: `AgentSpawnRequest` has no depth/parent field (verified
+`engine.rs:320-337`), and the sealed-allowlist default-drop that would otherwise block
+agent-triggers-workflow is INERT while the lagom TOMLs are loaded by nothing. **`SPEC.md` §14.2.1 now
+specifies the containment, and it is a DECLARATION, not a compiled-in policy:** lineage
+(`root_run_id`/`parent_run_id`/`depth`/`definition_ancestry`) travels with every spawn and lands on
+the audit row; the DEFINITION declares `SpawnBudget { max_depth, max_total_spawns, reentrant }`; a
+MISSING budget is a typed `validate()` failure rather than an implicit default (NO SILENT CAPS); a
+breach is typed `SpawnBudgetExceeded` carrying the lineage. Recursive and self-triggering workflows
+stay fully expressible — the user declares them. Ships WITH the CLI caller so the later MCP caller
+inherits containment instead of opening the hole.
+
+**4 — `hylla_gdd_commit`-as-sole-commit-surface is a DEFAULT, not a data-safety invariant.**
+**This ruling EXPLICITLY SUPERSEDES §1.1.29's universal spawned-agent wording.** `SPEC.md:239`
+currently says agents spawned by the engine "perform file mutations **exclusively**" through GDD and
+makes "a workflow-spawned agent's mutation reaching disk outside the GDD coordinator" falsifying —
+universal clauses that quoting the adjacent "Default profiles" sentence does NOT narrow. Under
+DL-157, GDD-only editing and `hylla_gdd_commit`-only committing are the **shipped default
+declaration**, not mandatory policy for every user-authored workflow: users may grant other file/git
+surfaces, Hylla must enforce and audit exactly what they declared, and such overrides opt into the
+documented provenance/reconcile residuals below. `SPEC.md:239` must be re-derived accordingly (see
+the doc-sync block). DL-158 §4 grants the override in its own
+second sentence ("Users declare otherwise in their own workflows if they want"), and every SPEC
+passage is scoped to spawned agents or default profiles — `SPEC.md:239` ("Agents spawned by the Hylla
+workflow engine … **Default profiles** also deny RAW GIT"), `SPEC.md:2925` ("It ships as a
+**downloadable, user-editable definition**").
+
+The MAIN protections are real: out-of-band commit → `GddToolError::UnmappedGitHead`
+(`hylla-mcp/src/tools/gdd.rs:5217`), zero git/index/storage mutation, test-locked at `:7866`; byte
+tampering → the drift gate rejects before staging; stranded working rows → `reconcile_working_band`,
+genuinely wired into production ingest at `hylla-ingest/src/pipeline.rs:843`; promotion is ONE
+`IMMEDIATE` txn with a write-once mapping, so partial promotion is impossible.
+
+**But KNOWN RESIDUALS PREVENT A UNIVERSAL FAIL-LOUD CLAIM, and the ruling does not rest on one.**
+The unmapped-HEAD guard fires only when `recorded_hashes` is NON-EMPTY (`gdd.rs:5201-5213`). A first
+promote failure followed by further edits can bury H1 beneath H2, leaving H1 permanently unresolvable
+(`docs/DEFERRED.md:291-313`). A metadata-only delta on a truly external reused HEAD can record
+`Some(H)` despite unknown provenance (`gdd.rs:4255-4258`) — which `docs/DEFERRED.md:292-300` says
+"must NEVER be hash-recorded as ours". Cross-process HEAD movement remains a reconcile residual
+(`gdd.rs:5067-5073`). These are ACCEPTED provenance/reconcile risks, not proof that out-of-band
+commits are universally safe. **`hylla_gdd_commit`-only remains a shipped DEFAULT because users may
+override policy — NOT because every override preserves Hylla's provenance invariants.**
+
+### Doc defects this pass found — corrections, not archaeology
+
+- **`SPEC.md:2170` is REFUTED by code.** It claims the GDD promote records "the new commit's
+  hash→first-parent-ordinal mapping". It records `git_hash` provenance ONLY: all four
+  `promote_working` call sites in `hylla-mcp/src/tools/gdd.rs` (`:4156`, `:4237`, `:4293`, `:5940`)
+  pass `version: None`, and `first_parent_ordinal` (`hylla-ingest/src/git.rs:217`) is never called
+  from `gdd.rs`. Ordinal recording is the INGEST path.
+- **`HYLLA.md:116` is narrower than the code.** "external-commit detection = roadmap" holds only for
+  PROACTIVE detection (no edit leg reads git HEAD — control-searched). REACTIVE detection at the
+  commit leg ships and is test-locked.
+- **`docs/HANDOFF.md:58`'s "those files are the right shape" is FALSE for harness defaults.**
+  "loaded by nothing" is verified; "right shape" is not. `packaging/lagom/*.toml` are lagom
+  TOOL-PRESENCE projections (`default-presence`, `[tools.X] presence`) with no `argv`/`cmd`/
+  `timeout_ms`/`api` field. Shipping `defaults.rs` "as files" needs a NEW definition format —
+  reading HANDOFF item 3 as "move defaults into those TOMLs" would act on a false premise.
+- **"10-field tuple (SPEC §14.1)" is stale in 11 code locations** (`hylla-harness/src/profile.rs:1`,
+  `hylla-harness/Cargo.toml:1`, `adapters/mod.rs:7`, `adapters/claude.rs:82`, `workflow.rs:91`,
+  `hylla-settings/src/harness.rs:1`, `:85`, `migrate.rs:36`, `hylla-fe-api/src/bin/devserver.rs:806`,
+  `app/src-tauri/src/settings_cmds.rs:44`, `app/src/lib/hylla/types.ts:325`). `rg '10-field' SPEC.md`
+  → 0. Sharpest instance: `profile.rs:110-112` calls its field set "SPEC §14.1 verbatim" while
+  SPEC:2954 says `argv[] | env{} | …`.
+- **`hylla-settings/src/harness.rs:5-8` cites a test that does not test its claim.** The doc says no
+  code path persists a key value; `harness.rs:140` serializes the whole `env` map to the `env` column,
+  and the cited `no_secret_value_field` test destructures `env: _` and asserts only on COLUMN NAMES.
+- **`migrate.rs:17-18`'s "every shipped `DDL_V*` block is FROZEN" is stale governance**, superseded by
+  DL-158 §2 (schema change is free pre-MVP). Reshape the DDL; do not plan a migration-compat unit.
+
+### Embeddings — OpenRouter route presence VERIFIED; Hylla demo integration NOT CLEARED
+
+**Operator-observed 2026-08-08:** an authenticated `POST https://openrouter.ai/api/v1/embeddings` for
+`openai/text-embedding-3-small` returned HTTP 200 with a float vector of width **1536**, echoing
+model `text-embedding-3-small` (prefix dropped), usage 5 tokens, cost 1e-7. **No redacted evidence
+artifact is committed, so this observation is NOT independently repository-reproducible** and proves
+neither durable availability nor Hylla integration. **It shows the VENDOR ROUTE EXISTS. It does NOT
+prove the demos can use it, and an earlier draft of this entry wrongly said the stop was cleared.** Current bytes: `hylla-llm/src/openai_compat.rs:74-79` sends only
+`model` + `input`, no `dimensions`; `:87-92` ignores the echoed `model`; `:137-139` attaches bearer
+auth ONLY when built via `with_api_key`. Production paths do neither —
+`hylla-mcp/src/tools/concepts.rs:766-767` constructs an **authless** `OpenAiCompat::new`, and
+`hylla-cli/src/cmd/ingest.rs` attaches **no** `ContentEmbeddingRuntime` at all (grep count 0).
+Per-model cap, tokenizer, fallback, and dimension are mandatory (`models.rs:198-216`,
+`embedding.rs:540-570`).
+
+**Clear the integration only after** a production Hylla path uses bearer-authenticated
+`OpenAiCompat`, records and validates the returned vector width against
+`models.embed_content.embedding_dim` and storage, pins model identity, and supplies the mandatory
+per-model `max_input_tokens`, tokenizer, and fallback policy.
+
+### EMBEDDINGS NOW PROVEN END-TO-END ON THE CLI INGEST PATH (orch-executed, 2026-08-08)
+
+**Status upgraded from route-only to INTEGRATION PROVEN — for `hylla ingest` specifically.** EMB1
+wired `resolve_content_embedding_runtime` (`hylla-cli/src/cmd/common.rs`) and attached it in
+`cmd/ingest.rs` between `IngestPipeline::new` and `ingest_allow_dirty`. Orchestrator-executed proof,
+not a builder claim:
+
+- Fixture: 2-file git repo (`add` fn, `Counter` struct + impl + field, `Cargo.toml`), fresh
+  `HYLLA_DATA_DIR`, config declaring `providers.openrouter` + `models.embed_content =
+  "openrouter/openai/text-embedding-3-small"`.
+- `hylla ingest repo … --json` → `"embedded": 8, "rejected_over_cap": 0, "fallback_events": []`.
+- Corpus DB: `node_embeddings` schema is `embedding F32_BLOB(1536)` — **the width came from
+  `models.embed_content.embedding_dim`, proving the config cascade resolved.** 8 rows, EVERY vector
+  exactly 6144 bytes = 1536 × f32. 7 distinct 32-byte prefixes across 8 rows (the one collision is
+  `Counter` vs its `impl`), so the vectors are genuine and differentiated, not zero-fill.
+- Embedded set = exactly the 8 content-bearing nodes; the 12 `registry.SlotAnchor` nodes carry no
+  content and were correctly not embedded. `embedding_rejected = 0` for all 20.
+
+**SCOPE OF THE CLAIM — do not over-read. THE PROOF USED THE CLI BINARY, NOT HYLLA MCP.** The
+orchestrator ran `cargo run -p hylla-cli -- ingest repo …` directly. Measured immediately after:
+`rg "with_content_embedding" crates app` returns **exactly ONE production call site —
+`crates/hylla-cli/src/cmd/ingest.rs:191`.** Every other hit is a test or the `pipeline.rs:505`
+definition itself. Therefore:
+
+- **CLI ingest embeds — PROVEN.**
+- **MCP ingest does NOT embed** (`hylla-mcp/src/tools/ingest.rs` has zero `with_content_embedding` /
+  `ContentEmbeddingRuntime` references). **It still reports ingest SUCCESS**, so a corpus built
+  through MCP is silently vector-less.
+- **Tauri/devserver ingest does NOT embed** — no call site.
+
+**WHY THIS IS THE BIGGER GAP:** HYLLA.md §1 routes internal agents to code ONLY via the gated MCP
+surface, the DL-159 demos run as WORKFLOWS over that surface, and G12 acceptance is defined as an
+MCP call stream. A demo ingesting through MCP would therefore build a corpus with NO embeddings and
+receive a success report — which then silently breaks the embeddings-prefilter half of concept
+mapping (SPEC §4.3.2 requires prefilter AND verdict, never slug-match alone). **Wiring the MCP and
+FE ingest paths is a named blocker for the demos, not a nice-to-have.**
+
+The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
+**authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
+
+**⚠ VERIFICATION LANDMINE — `count(*)` ON `node_embeddings` RETURNS 0 WHILE ROWS EXIST.** Measured:
+`select count(*) from node_embeddings` → `0`; `select count(node_id) from node_embeddings` → `8`;
+enumerating rows → 8. Bare `count(*)` via the system `sqlite3` binary against libsql's `F32_BLOB`
+vector-indexed table reports zero. **Anyone verifying embeddings with `count(*)` will conclude they
+failed and be WRONG** — this orchestrator nearly recorded exactly that false negative. Always use
+`count(<column>)` or enumerate. Candidate root cause (UNVERIFIED): an optimized count path over the
+`node_embeddings_vec_idx_shadow` / `libsql_vector_meta_shadow` tables that the system sqlite3
+misreads. Worth its own unit — if a PRODUCTION read path uses `count(*)` here it is silently wrong.
+
+**Outstanding finding from EMB1, not fixed:** `hylla-llm/src/openai_compat.rs:41,57` build
+`reqwest::Client::new()` with NO `timeout` and NO `connect_timeout`, which HYLLA.md §8 requires on
+every outbound client. Affects every openai-compat call path.
+
+### D2 harness drop: RENAME ruling REVERSED, drop SPLIT (orch, 2026-08-08)
+
+**REVERSED — the orchestrator's own P1 ruling was wrong.** It ruled the v10 migration should
+`ALTER TABLE harness_profiles RENAME TO harness_profiles_legacy_v1` rather than DROP, reasoning "zero
+data loss". **That preserves the exact defect the unit exists to remove:** existing rows persist `env`
+verbatim (`hylla-settings/src/harness.rs:139,150`), so renaming leaves every secret VALUE queryable on
+disk, and leaves an `env` column present in every fresh v10 database. Data loss was the POINT for that
+column. **Corrected requirement:** v10 SANITIZES legacy `env` before reporting success, then
+checkpoints/truncates journal/WAL and PROVES the sentinel absent from `settings.db`, `-wal`, and
+`-journal` after close; `api_key_env_var` stays as the positive control. Caught by Sol plan-QA
+falsification; the proof lens did not find it — a concrete instance of why DL-140 mandates both.
+
+**Also corrected:** grouped `DDL_V10` is NOT crash-replay-safe. `migrate.rs:27` states `execute_batch`
+statements autocommit independently; a crash after RENAME but before CREATE leaves a replay probe
+seeing no `prefix`, so a guarded pair SKIPS the CREATE and stamps v10 with no active table. Split
+`DDL_V10_RENAME` (guarded) from `DDL_V10_CREATE` (unconditional `IF NOT EXISTS`), then stamp. Add a
+partial-state replay test. Also: `mcp_seed TEXT NOT NULL CHECK(json_valid(mcp_seed))` — the revision
+dropped the existing json_valid guard (`migrate.rs:59`).
+
+**§1 NON-CONFORMANCE, stated rather than claimed closed.** P4 proposed MOVING `defaults.rs`'s four
+compiled Rust constructors from `hylla-harness` to `hylla-settings`. **Relocation is not conversion:**
+HYLLA.md §1 names default-profile CONSTRUCTORS as the defect, and moving them leaves them
+constructors. Defaults-as-downloadable-DEFINITIONS is now its own named unit. Likewise still compiled
+in and NOT closed by this drop: the Claude denylist (`adapters/claude.rs:33,84`), Codex sandbox/tool
+policy (`adapters/codex.rs:149,192`), closed `HarnessKind` (`adapters/mod.rs:76`).
+
+**DROP SPLIT.** Two full plan-QA cycles returned FAIL on a single drop that kept growing; that is a
+SCOPING defect, not a planning-quality defect. Replaced by four: **D2-α** schema v10 + secret
+elimination (self-contained security fix, does not wait on the type refactor) · **D2-β** canonical
+type + argv collapse · **D2-γ** placeholder substitution + ENFORCEMENT + adapter argv rewrite (where
+§1 is either satisfied or honestly declared unmet) · **D2-δ** wire surfaces (devserver, Tauri, FE/TS).
+
+**Ordering defect to carry into the split:** `D2-P1`'s RED baseline had no edge to the migration, so
+the migration could run first and make the promised RED observation impossible. The baseline probe
+MUST precede any schema change.
+
+### Community is a RENAME **plus an ADDITION** — demo C cannot be met by renaming (dev, 2026-08-08)
+
+Developer ruling, corroborated by orchestrator measurement. DL-159 and `docs/HANDOFF.md` framed this
+as a rename only ("Land Community→ConceptGroup rename FIRST (misnomer)"). **That framing
+under-delivers demo C and is superseded.** Two distinct objects:
+
+- **Hylla's current `Community`** = a `concept.Concept` node plus every node with an `expresses` edge
+  into it (`hylla-search/src/analytics/community.rs` module doc, verbatim). Its own doc says it exists
+  for "graphify parity". Concepts are exact `NodeId`-identified SENSES where the slug is explicitly
+  "a label/path key, not semantic identity" (`hylla-concept/src/sense.rs:1-5`). No modularity, no
+  Louvain/Leiden/CPM/Infomap/SBM anywhere. **This is not a community and must be renamed.**
+- **graphify's `community`** = a genuine cross-file grouping. MEASURED on `graphify-out/graph.json`
+  2026-08-08: **683 distinct communities over 16,180 nodes, of which 357 SPAN MULTIPLE FILES** and 326
+  are single-file. Integer `community` id + hub-derived `community_name` per node. **Cross-file
+  majority proves it is NOT containment re-derived**, so the near-tautology objection in SPEC §4.20.3
+  does not dispose of it.
+
+**Therefore demo C ("graphify parity AND BETTER") requires BOTH:** rename the mis-named concept
+aggregate, AND add real topological community detection. Hylla currently has ZERO of what graphify has
+683 of; a rename alone leaves that gap and would produce a parity number comparing two different
+objects — the exact error HANDOFF warned about, in the opposite direction from the one it anticipated.
+
+**NAMING IS STILL OPEN and must not be guessed.** `SPEC.md:1237-1239` reserves it for a developer
+ratification. An orchestrator draft proposing `ConceptExtent` on Formal Concept Analysis grounds was
+WITHDRAWN: FCA concepts are derived from an object×attribute lattice, whereas Hylla's are
+LLM-extracted, containment-grounded, and sense-disambiguated — the formalism was imported from a
+second-hand summary rather than the code, and does not hold. The addition half is gated on SPEC
+§4.20.3a's R2/R3/R4 (R1 ruled by DL-149).
+
+### SUPERSESSION / REQUIRED DOC SYNC
+
+This ruling supersedes `docs/HANDOFF.md:123-129` ONLY for R4 and workflow-trigger-surface status;
+R2/R3 remain open. The source corrections at `SPEC.md:2170`, `HYLLA.md:114-116`, and
+`docs/HANDOFF.md:58` MUST land before resume, or the resume chain (`HYLLA.md:19-20` makes HANDOFF
+active) carries contradictions that get acted on without re-derivation. Accepted wording:
+`SPEC.md:2170`/`HYLLA.md:114` → "GDD promotion records git-hash provenance ONLY. A subsequent
+auto-git ingest with no explicit `--release-version` records the first-parent ordinal as a
+`GitOrdinal` release stamp; an explicit release records `SemverBitpack` and does NOT record that
+ordinal as the version." Also re-derive `SPEC.md:239` per ruling 4's declared supersession. `HYLLA.md:116` → "proactive external-commit detection = roadmap;
+reactive commit-leg detection ships, subject to documented orphan/external-HEAD residuals."
+`HANDOFF.md:58` → "load `packaging/lagom/*.toml` as tool-authority projections; these are not
+harness-profile/default-definition files and are currently loaded by nothing."
