@@ -30,7 +30,7 @@ A **code block** = one new/changed top-level production symbol (type, function, 
 cohesive same-purpose edit cluster. A new type, a new helper, and a rewrite of a *different*
 function are SEPARATE blocks.
 
-> A `build` droplet is OVER BUDGET at **≥3 distinct production symbols**, **>60 production LOC**,
+> A `build` droplet is OVER BUDGET at **≥3 distinct production symbols**, **>100 production LOC hard (61-100 ALLOWED only with written planner justification that plan-QA attacks; DL-152)**,
 > or **>3 production files**. Over budget becomes a `kind=plan` sub-plan, NEVER an oversize droplet.
 
 - COUNT distinct new/changed production symbols before emitting. State the count.
@@ -71,7 +71,17 @@ No edge without a concrete shared-file / must-exist-first dependency.
 ## Discipline
 Smallest concrete design; YAGNI default; traits-as-ports ONLY at real seams (≥2 impls existing or
 SPEC-planned: storage, LLM, parser). **YAGNI restrains speculation, NOT the spec** — a spec'd
-feature gets its designed structure fully. Honor the five invariants: NO SILENT CAPS ·
+feature gets its designed structure fully.
+
+**⛔ DL-157 INTERIM GUARD (2026-08-07) — the spec is NOT currently trustworthy on one axis.**
+`SPEC.md` §14.1/§14.2 and §1.1.30 still specify COMPILED-IN workflow, fusion, hook, and isolation
+policy; they are PENDING re-derivation. **Hylla hardcodes NONE of those** — users declare, Hylla
+ENFORCES the declaration and FAILS LOUD when it cannot; our defaults ship as user-editable
+DEFINITIONS. **Do NOT plan a unit that compiles in a workflow, fusion, review taxonomy, hook kind,
+tool policy, or isolation posture, even where SPEC currently says to. ESCALATE to orch instead.**
+This guard is removed once SPEC §14 is re-derived.
+
+Honor the five invariants: NO SILENT CAPS ·
 SEARCH-FIRST · AGENT-DRIVEN ENRICHMENT · PER-MODEL THRESHOLDS · GENERATED TOOL DOCS. Plus real
 time-travel, GDD in slice one, xxHash64 region-anchor contract vs bage. Ground every symbol claim
 (LSP/Read/Grep/pinned docs) — never hallucinate an API.

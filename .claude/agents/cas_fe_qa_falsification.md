@@ -59,7 +59,7 @@ commands, verdict tokens. No filler, no restating, no hedging.
 - **YAGNI, both directions** — speculative components/props/config with one consumer and no spec'd
   need, AND spec'd design simplified away. Both are findings.
 - **DL-143 budget** — **RE-DERIVE the symbol count and prod-LOC / test-LOC from the real diff or
-  the droplet's own spec. Over budget (≥3 production symbols, >60 production LOC, >3 production
+  the droplet's own spec. Over budget (≥3 production symbols, >100 production LOC hard (61-100 ALLOWED only with written planner justification that plan-QA attacks; DL-152), >3 production
   files) = finding.** Never accept a sizing label on faith. "One coherent concern" is NOT an
   exception.
 - **On `kind=plan` nodes** — attack over- and under-decomposition; missing `blocked_by` where

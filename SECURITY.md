@@ -41,18 +41,33 @@ Pre-1.0: only the latest release receives security fixes.
 - No behavioral mocks in storage tests — real embedded libsql, real parsing.
 - Workflow hooks run in a capability-scoped, no-JIT JS sandbox (no fs/net/env; ops, memory, and
   time limits).
-- Spawned agents run headless in isolated directories with their own settings and gate-kept MCP
-  servers.
+> **⚠ STATUS OF THE FOUR BULLETS BELOW (2026-08-07, stated rather than implied).** They describe
+> Hylla's **shipped default profile and its DESIGN**, not proven runtime behaviour. `hylla-harness`
+> and `hylla-workflow` — the crates that would enforce them — currently have **ZERO production
+> callers**, so none of these properties is reachable or canary-proven today. They are written here
+> as intent; treat any of them as a guarantee only once the isolation canary (ARTICLES F2/F5) is
+> green. We would rather understate a security property than publish one we cannot demonstrate.
+
+- Our shipped default profile runs spawned agents headless in isolated directories with generated
+  settings and gate-kept MCP servers. **Caveat: `--settings` MERGES rather than replaces, so keys
+  the generated file omits still inherit from user/project scope — "their own settings" is a
+  target, not a proven property.** Isolation is our default workflow, tested to prove it hardens;
+  it is not policy Hylla imposes. Users may run agents wherever they choose (DL-157).
 - Lagom gating is dual-purpose by design: context minimality (everything the agent needs) AND
   authority gating (structurally nothing more — reads included). Orchestrators/users minting
-  policies correctly IS the security model.
-- Hylla-spawned agent profiles deny built-in Read/Edit/Write AND raw git; the gated GDD MCP is
-  the only file surface and `hylla_gdd_commit` the only commit surface. Optional
+  policies correctly IS the security model. **Designed; the gate (`hylla-harness/src/gate.rs`) is
+  not yet reached by any production call path.**
+- Our shipped default profile **allowlists** the gated GDD MCP as the only file surface, with
+  `hylla_gdd_commit` the only commit surface. **Deny-by-name is NOT a capability boundary** — a
+  measured bypass showed a shell-executing tool surviving a `Read,Bash,Grep,Glob` denylist — so the
+  default declares an allowlist and Hylla enforces the declaration. Optional
   `hylla gdd install-hooks` pre-commit guard = defense-in-depth. Dirty-git-tree ingest is a
-  typed reject by default (explicit `allow_dirty` override).
+  typed reject by default (explicit `allow_dirty` override) — the declare-and-enforce shape we
+  want everywhere.
 - Branch confinement: lagom policies pin branch + snapshot/version bounds as fixed tool args
-  per spawn — agents structurally cannot read or write other branches (one db, branch as
-  filterable; never artifact-copy-per-branch).
+  per spawn, so an agent's declared authority cannot reach other branches (one db, branch as
+  filterable; never artifact-copy-per-branch). **Designed, not yet demonstrated — see the status
+  note above; "structurally cannot" is exactly the unfalsifiable phrasing we are retiring.**
 - Untrusted corpus content is fenced (⟪HYLLA_DATA⟫) before reaching any model prompt.
 - Dependency policy: latest stable everything, verified pins in `docs/DEPENDENCIES.md`,
   advisory scanning in CI.

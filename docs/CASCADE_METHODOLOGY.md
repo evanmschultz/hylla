@@ -68,7 +68,7 @@ function are SEPARATE blocks, never folded under one label.
 
 **Budget (DL-143, tighter than the Go-era doc's 80 LOC):**
 
-> A `build` droplet is OVER BUDGET at **≥3 distinct production symbols**, **>60 production LOC**,
+> A `build` droplet is OVER BUDGET at **≥3 distinct production symbols**, **>100 production LOC hard (61-100 ALLOWED only with written planner justification that plan-QA attacks; DL-152)**,
 > or **>3 production files**. Over budget becomes a `kind=plan` sub-plan, never an oversize
 > droplet. Tests are excluded from the symbol count but stated separately.
 

@@ -15,7 +15,7 @@ procedure; it adds nothing normative that those two do not already say.
 ## 0. Before anything
 
 1. Read `docs/CASCADE_METHODOLOGY.md` in full. Do not run a cascade from memory of it.
-2. Read `docs/HANDOFF_NEXT_SESSION.md` §0-NOW for live state and the active pending chain.
+2. Read `docs/HANDOFF.md` §0-NOW for live state and the active pending chain.
 3. `git status` + `git log --oneline -20`. Confirm `pwd` is the intended worktree.
 4. Refresh the graph: `graphify update .` if tracked files are newer than `graphify-out/graph.json`.
 5. Confirm both lenses are live before any RISKY dispatch — the Opus planner runs, and Sol
@@ -49,7 +49,7 @@ Every node carries **`structural_type`** (`cascade`/`drop`/`segment`/`confluence
   node cannot be found missing.
 
 **DL-143 sizing is measured, never labelled.** Over budget at **≥3 distinct production symbols**,
-**>60 production LOC**, or **>3 production files**. Over budget → sub-plan, never an oversize
+**>100 production LOC hard (61-100 ALLOWED only with written planner justification that plan-QA attacks; DL-152)**, or **>3 production files**. Over budget → sub-plan, never an oversize
 droplet. Prod-LOC and test-LOC are always stated separately.
 
 ## 3. Gates — in this order, per branch
@@ -135,7 +135,7 @@ nothing — and matters doubly for fusion, where it discards an arm of a compari
 2. **You** commit. Conventional `type(scope): message`, subject line only, ≤~72 chars.
 3. `graphify update .` after EVERY commit.
 4. One full quiet-tree gate at the end of the coherent code wave — see
-   `docs/HANDOFF_NEXT_SESSION.md` §5 for the exact pre-push recipe. Then push (with consent) and
+   `docs/HANDOFF.md` §6 for the exact pre-push recipe. Then push (with consent) and
    pin CI to that exact SHA.
 5. `cas_retro` at cascade close — reads audit rows plus the durable plan artifact and proposes
    method deltas.

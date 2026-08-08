@@ -200,16 +200,25 @@ dependency graph — not re-detection.
 ### F1 · Lagom: authority as context minimality
 **TLDR:** Minting a policy right IS the authority model — pin branch and snapshot bounds as
 fixed tool args and the agent structurally cannot read or write outside them.
-**Preconditions:** WF5C non-overridable built-in allowlist + sealed server-side MCP projection +
-canary evidence · pinned tool inventory. (DL-156: "denial" was the pre-2026-08-07 framing; a
-denylist is not a capability boundary.)
+**Preconditions:** WF5C allowlist shipped as the **default profile DEFINITION** (never
+"non-overridable" — DL-157 forbids compiled-in policy; HYLLA.md §1 stamps DL-156's floor
+⛔ DO-NOT-BUILD pending re-ruling), ENFORCED with fail-loud when the declaration cannot be honoured
++ sealed server-side MCP projection + canary evidence · pinned tool inventory.
+**BLOCKING PRECONDITION: `hylla-harness` must be reached by ≥1 production entry point.** It has
+ZERO today, so every claim in this article is currently unfalsifiable and it CANNOT be written as
+described. (DL-156: "denial" was the pre-2026-08-07 framing; a denylist is not a capability
+boundary — measured bypass.)
 **Test:** deterministic canary attempts every forbidden operation; assert zero successes and a
 complete permitted-call stream.
 **Falsifier:** any successful out-of-scope read or write.
 
-### F2 · Universal agent isolation
-**TLDR:** Every spawned agent gets its own dir, settings, and MCP config — no parent
-inheritance — so isolation is structural rather than promised.
+### F2 · Isolation as a shipped default workflow — and proving it holds
+**TLDR:** Our default profile gives each spawned agent its own dir, settings, and MCP config, and
+Hylla ENFORCES that declaration and fails loud when it cannot. Users may run agents wherever they
+choose — isolation is a shipped, tested default, NOT policy Hylla imposes (DL-157).
+**BLOCKING PRECONDITION, same as F1:** `hylla-harness` has ZERO production callers, so
+"isolation holds" is unfalsifiable today. The earlier title ("Universal") and TLDR ("structural
+rather than promised") both overclaimed and are retired.
 **Preconditions:** **a real-binary canary test.** UPDATED 2026-08-07: the prose note this
 previously rested on (2026-07-12, CLI 2.1.207) is now doubly stale — we run **2.1.223**, and
 `--bare` has been REMOVED from our default claude profile because it forces API-key auth

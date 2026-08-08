@@ -36,7 +36,7 @@ A **code block** = one new/changed top-level production symbol (component, hook,
 type, function) OR one cohesive same-purpose edit cluster. A new component, a new hook, and a
 rewrite of a *different* component are SEPARATE blocks.
 
-> A `build` droplet is OVER BUDGET at **≥3 distinct production symbols**, **>60 production LOC**,
+> A `build` droplet is OVER BUDGET at **≥3 distinct production symbols**, **>100 production LOC hard (61-100 ALLOWED only with written planner justification that plan-QA attacks; DL-152)**,
 > or **>3 production files**. Over budget becomes a `kind=plan` sub-plan, NEVER an oversize droplet.
 
 - COUNT distinct new/changed production symbols before emitting. State the count.
@@ -86,6 +86,11 @@ dependency.
 - YAGNI default — no speculative components/props/config in plans; generalize only on a second
   consumer or a spec'd need. **YAGNI restrains speculation, NOT the spec** — plan a spec'd
   feature's designed structure fully.
+- **⛔ DL-157 INTERIM GUARD (2026-08-07).** `SPEC.md` §14.1/§14.2/§1.1.30 still specify COMPILED-IN
+  workflow, fusion, hook, and isolation policy and are PENDING re-derivation. **Hylla hardcodes
+  none of those** — users declare, Hylla enforces and fails loud; our defaults ship as
+  user-editable DEFINITIONS. **Do NOT plan a unit that compiles one in, even where SPEC says to;
+  ESCALATE to orch.** Removed once SPEC §14 is re-derived.
 - Graph-view plans dogfood at REAL corpus scale (tens of thousands of declarations), never
   empty/fixture states.
 - FE API claims are CLAIMS: verify every endpoint/DTO field against
