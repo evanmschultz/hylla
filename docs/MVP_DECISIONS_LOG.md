@@ -4690,6 +4690,40 @@ FE ingest paths is a named blocker for the demos, not a nice-to-have.**
 The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
 **authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
 
+## DL-162 · EMB2 design forks ruled (orch, 2026-08-08)
+
+**F1 — `HyllaServer` carries a RESOLVED runtime, not a stored `Cascade`.** Matches
+`hylla-cli/src/cmd/serve.rs:103-110`'s stated doctrine that EVERY fallible resolution runs at
+`build_server`, before a byte is served, so a missing/broken embedding declaration fails at startup
+rather than on the first ingest call. One reqwest client is reused instead of one per ingest. Cost: a
+config edit needs a serve restart — identical to the existing storage-width contract.
+
+**F2 — outbound HTTP timeouts are REQUIRED and DECLARED, same shape as DL-161.** An unbounded
+outbound call is a liveness hazard, not a matter of taste, so "must be bounded" is an invariant while
+the VALUE stays user-declared: required `timeout_ms` + `connect_timeout_ms` on the provider table,
+fail-loud when absent. **Hylla picks no default** — a compiled-in 60s would be exactly the silent cap
+§1 forbids. This breaks existing config files and test cascades; that is acceptable under DL-158 (no
+populated production config exists pre-MVP) and is preferable to shipping an invented number.
+Reference implementation of a correctly-bounded client: `hylla-ingest/src/retraction/mod.rs:30-45`.
+
+**F3 — DEPS APPROVED:** `hylla-ingest/Cargo.toml` gains `hylla-config = { path = "../hylla-config" }`.
+Verified acyclic — `hylla-config` has ZERO hylla deps (leaf). Builders never add deps (HYLLA.md §2);
+the orchestrator adds this one for all lanes.
+
+**F4 — the authless concept-path embedder stays with E8.** `hylla-mcp/src/tools/concepts.rs:766-767`
+builds an authless client for both embedder and chat, but base URLs and `models_toml` arrive as MCP
+WIRE PARAMS, so fixing auth changes an MCP contract on the path HYLLA.md §1 assigns to E8. EMB2 emits
+a read-only probe that produces the escalation packet and changes no bytes.
+
+**Corrections the re-plan established, worth keeping:** `ContentEmbeddingRuntime`'s six fields are all
+`Clone`/`Copy`, so `#[derive(Clone)]` is a one-line change, not a refactor ·
+`IngestReport.embedding: EmbeddingRunReport` ALREADY exists and `embedded() -> Option<u64>` with
+`None` IS the machine-readable vector-less signal — no new library type is needed for receipts ·
+width-absence is a log-and-continue at THREE further sites now invalid under DL-161
+(`hylla-cli/src/cmd/common.rs:223-228`, `hylla-fe-api/src/bin/devserver.rs:130-136`,
+`app/src-tauri/src/hylla.rs:264-271`) · the CLI and MCP lanes are NOT independent: `serve.rs` calls
+the `common.rs` helpers the CLI lane rewrites, so they are ONE worktree lane.
+
 ## DL-161 · EMBEDDINGS REQUIRED is a product/graph-validity invariant (dev, 2026-08-08)
 
 Every production ingest surface REJECTS a missing embedding declaration and may NOT publish a wholly
