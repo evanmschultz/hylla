@@ -4460,3 +4460,50 @@ harness's built-in workflows, they keep them — they decide. (Our own dev setti
 unforeseen harness works from day one. The gating half exists. **The translation half does not
 exist at all** — zero occurrences of translation logic in either crate. Named unit, not a gap to
 rediscover.
+
+## DL-159 · MVP e2e demos, pipeline model policy, no budget (dev, 2026-08-07)
+
+The next session runs `/cascade /loop` to MVP feature-complete. MVP acceptance = HANDOFF build
+units done AND three e2e demos run through REAL Hylla workflows on REAL data. Every pipeline here is
+a WORKFLOW (declared definition), never compiled in (DL-157).
+
+**Three e2e demos (acceptance evidence):**
+- **CODE** — pull a real Python library → recursive TRANSITIVE DEPENDENCY CLOSURE TO LEVEL 0 (every
+  dep, its deps, to the leaves) → find a REAL previously-unreported security vuln. Multi-agent
+  consensus is a PREFILTER only; the vuln MUST be reproduced by STATIC + DYNAMIC + RUNTIME
+  execution. Agents agreeing ≠ confirmation.
+- **PAPERS** — 15-20 disparate papers, ~50-60% MATH → concept nodes → a FUSION-model workflow finds
+  a connection that is NOVEL (NOT in any paper's references) → verifiable, confirmed by MULTIPLE
+  models → worthy of a paper, ideally proving/disproving a conjecture. Pull more papers as needed.
+- **GRAPHIFY PARITY AND BETTER** — Hylla's graph matches or beats graphify on the same corpus. Land
+  the Community→ConceptGroup rename FIRST (community is a misnomer; benchmarking before it compares
+  different things).
+
+**Research bar (so the loop can END):** strongest candidate → verify HARD → complete reproducibility
+package → hand off with a confidence label (proven / strong / unconfirmed). A rigorous negative is a
+valid outcome and a paper.
+
+**Pipeline model policy (distinct from cascade DEV-model policy):**
+- **Embeddings** = OpenAI embedding model, over the openai-compat **Embedder HTTP path**. Verify
+  OpenRouter serves `/embeddings` first; else OpenAI direct — SAME model either way. Key env var:
+  `OPENROUTER_API_KEY` (+ an OpenAI key for the fallback). **If NEITHER can serve embeddings → STOP
+  and ask the developer.** This is the ONLY cost/infra stop.
+- **Summaries** = terra, MEDIUM thinking, via a **harness spawn** (codex exec). If codex exec can't
+  → fall back to claude code (OAuth).
+- **Concept nodes / analysis / fusion** = opus or sol, DYNAMIC thinking, via harness spawn
+  (sol = codex exec; opus = claude code).
+- **ALL thinking runs through a harness on OAUTH/subscription — never an API key.** Delivered by the
+  workflow SPAWNING the harness (the D2 harness-spawn path), NOT the openai-compat ChatModel adapter.
+  Embeddings use the HTTP Embedder path; thinking uses the spawn path — the split resolves the old
+  "codex can't serve as ChatModel" constraint.
+- **Track EVERY call**: model · thinking level · prompt source+body-hash+version · provider/model
+  IDs · corpus hashes · seed · date · exact command · output provenance → audit.db + evidence
+  manifest. **Reproducibility IS the deliverable** — multiple papers come out of it.
+
+**NO BUDGET CEILING.** Thinking is OAuth (not metered per-token); embeddings is the only paid API and
+is small. The loop runs to MVP-complete / research bar / a mandatory stop (the four HANDOFF rulings ·
+WF-4 G12 · a design fork docs can't resolve · a destructive/outward action · embeddings unavailable).
+
+**Prompts FIRST**, per node-TYPE × action (code: function/method/struct/module; paper:
+paragraph/block/section; concept). Get them right before mass ingest; summaries easier, concept
+prompts harder. Wipe all Hylla DBs and re-ingest as prompts improve — free pre-MVP (DL-158).

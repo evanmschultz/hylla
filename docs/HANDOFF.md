@@ -99,6 +99,27 @@ enum; ship `mast.json` instead) · `EG2` framing · `PR1a` (state that settings.
 authority, the in-code registry a seed). **KILL as scoped: `WG4`** — it deepens the compiled-in
 fusion path; re-open against the reducer substrate after W7 is demoted.
 
+### MVP ACCEPTANCE = 3 e2e demos + pipeline model policy (DL-159 — full spec there)
+
+MVP feature-complete = D2 units done AND three demos run e2e through REAL Hylla workflows on REAL
+data, graded by the research bar (strongest candidate → verify hard → reproducibility package →
+confidence label; a rigorous negative is valid). Every pipeline is a WORKFLOW, never compiled in.
+
+- **CODE demo:** Python lib → transitive dependency closure to LEVEL 0 → REAL unreported vuln,
+  confirmed by static + DYNAMIC + RUNTIME (multi-agent consensus is a prefilter, not confirmation).
+- **PAPERS demo:** 15-20 papers (~50-60% math) → concept nodes → fusion workflow finds a NOVEL
+  connection (not in any reference), confirmed by multiple models, worthy of a paper.
+- **GRAPHIFY PARITY** and better (rename Community→ConceptGroup first).
+
+**Pipeline models:** embeddings = OpenAI model via openai-compat Embedder HTTP (OpenRouter
+`OPENROUTER_API_KEY` if it serves `/embeddings`, else OpenAI direct — same model; if NEITHER, STOP
+and ask — the ONLY cost/infra stop). Summaries = terra medium via harness spawn (codex exec →
+claude code fallback). Concepts/fusion = opus/sol dynamic via harness spawn. **All thinking = harness
+OAUTH, never an API key** — delivered by the workflow SPAWNING the harness (the D2 crux), not the
+ChatModel adapter. Track every call (model/thinking/prompt-hash/provider/corpus-hash/seed/command/
+provenance) → audit.db. Prompts FIRST per node-type × action; wipe+re-ingest freely (DL-158).
+**NO BUDGET CEILING** (thinking is OAuth; embeddings the only paid call).
+
 ### Open rulings
 
 **R2** (density vs flow objective — re-weigh against DL-149's imports-weighted edge set, do not
