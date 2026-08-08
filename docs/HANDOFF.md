@@ -36,9 +36,11 @@ policy: STOP, it is wrong.
   of `origin/main`. **Re-derive with `gh run list --limit 5 --json conclusion,headSha,name` — never
   quote a CI verdict from prose.**
 - **Unpushed:** re-derive with `git rev-list --count origin/main..HEAD`. Never quote a number here.
-- **Graphify:** `graphify-out/graph.json` = 16,240 nodes / 42,902 links. **The edge key is `links`,
-  NOT `edges` — reading `edges` yields nothing, which is NOT the same as no edges.** Rebuilds on
-  commit; refresh BEFORE dispatching any drop (`docs/CASCADE_METHODOLOGY.md` §11.1).
+- **Graphify metrics are VOLATILE — re-derive from `graphify-out/graph.json` immediately before use;
+  never quote a figure from this file.** A snapshot taken 2026-08-08: 16,218 nodes, 42,880 links, 716
+  communities, 360 of them spanning multiple files. **The edge key is `links`, NOT `edges` — reading
+  `edges` yields nothing, which is NOT the same as no edges.** Rebuilds on commit; refresh BEFORE
+  dispatching any drop (`docs/CASCADE_METHODOLOGY.md` §11.1).
 - **Memory layer:** 3 live entries (`grounding-moments-thesis`, `embeddings-always-required`,
   `sqlite-count-star-vector-hazard`) at
   `~/.claude/projects/-Users-evanschultz-Developer-hylla-hylla/memory/`.
@@ -93,9 +95,11 @@ rows** — the invariant is about eligible content, never a raw row count.
   `content_embedding: None`.
 - **The concept path cannot authenticate:** `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
   AUTHLESS `OpenAiCompat::new` for both embedder and chat.
-- **No HTTP timeouts anywhere:** `hylla-llm/src/openai_compat.rs:41,57` build `reqwest::Client::new()`
-  with neither `timeout` nor `connect_timeout` (HYLLA.md §8 requires both). A hardcoded default would
-  itself be a silent cap — the value must be DECLARED.
+- **The openai-compat adapter has NO HTTP timeouts:** both constructors
+  (`hylla-llm/src/openai_compat.rs:41,57`) use `reqwest::Client::new()` without `timeout` or
+  `connect_timeout` (HYLLA.md §8 requires both). Scope precisely — other clients DO set them
+  (`hylla-ingest/src/retraction/mod.rs:30-45`). A hardcoded default would itself be a silent cap; the
+  value must be DECLARED.
 - Dev/e2e embedding route: `providers.openrouter` + `models.embed_content =
   "openrouter/openai/text-embedding-3-small"`, 1536-dim. `split_provider_model` splits on the FIRST
   slash only. OpenAI-direct is an equivalent route.
@@ -104,18 +108,23 @@ rows** — the invariant is about eligible content, never a raw row count.
 
 - **(A) RENAME** the current concept-plus-`expresses` aggregate. It is a MISNOMER: no
   Louvain/Leiden/modularity/Infomap/SBM code exists anywhere.
-- **(B) ADD genuine imports-weighted topological community detection.** Graphify produces 683
-  communities over 16,180 nodes, **357 of them spanning multiple files** — real cross-file structure,
-  not containment re-derived. Hylla has zero. **Rename alone does not satisfy graphify parity.**
-- **Names are NOT ratified** (`SPEC.md:1237-1239` reserves them **[UNVERIFIED — read it]**). Six
-  identifiers must move together: Rust type, both `get_*` fns, module filename, MCP wire name, and
-  the FE-API query/response fields. `ConceptExtension` is the standing proposal, grounded in the
-  Frege/Carnap intension-extension distinction — Hylla's `summary` IS the intension, the `expresses`
-  members ARE the extension. **An earlier `ConceptExtent`-via-Formal-Concept-Analysis argument was
-  WITHDRAWN**: FCA concepts are lattice-derived, Hylla's are LLM-extracted.
-- **R1 and R4 RULED; R2 and R3 OPEN.** R1: imports-weighted, containment low/zero weight (DL-149).
-  R4: CPM γ is a user/orchestrator-visible declared setting, never a universal constant. Unit B is
-  blocked only on R2/R3.
+- **(B) ADD genuine imports-weighted topological community detection.** Graphify produces ~716
+  communities, ~360 of them spanning multiple files (re-derive; volatile). Hylla has ZERO. **Rename
+  alone does not satisfy graphify parity.** **Do NOT over-read the cross-file figure:** it proves only
+  that the clusters are not file-local — it does NOT prove containment edges failed to drive the
+  clustering. An edge-ablation comparison is required before making that claim in any paper.
+- **Names are NOT ratified.** `ConceptGroup` is the RECORDED standing proposal (`SPEC.md:1237-1239`,
+  `HYLLA.md:543`); final developer ratification remains. **SEVEN identifiers move together:** the Rust
+  type, both `get_*` fns, the module filename, the MCP wire name, and BOTH FE-API fields
+  (`communities` and `include_communities`). A `ConceptExtent`-via-Formal-Concept-Analysis argument
+  was WITHDRAWN (FCA concepts are lattice-derived; Hylla's are LLM-extracted) — `ConceptExtension`
+  on Frege/Carnap intension-extension grounds is an orchestrator suggestion only and carries no
+  authority over the recorded `ConceptGroup` proposal.
+- **R1 RULED; R2, R3, and R4 OPEN.** R1: imports-weighted, containment low/zero weight (DL-149).
+  R4's standing RECOMMENDATION is that CPM γ be a user/orchestrator-visible declared setting rather
+  than a universal constant — **but that is a recommendation, not a ratification** (`SPEC.md:1480-1502`
+  still lists R4 among open developer rulings). **Unit B is blocked on R2, R3, AND R4.** Do not
+  dispatch it on the strength of the recommendation.
 - **Inventory: ≈141 identifier sites across ~20 files + 1 file rename** (`analytics/community.rs` →
   new name). **52 Rust** (`analytics/community.rs`31 · `fe-api/api.rs`8 · `fe-api/dto.rs`7 ·
   `analytics/mod.rs`4 · `hylla-search/lib.rs`1 · `handlers/submit.rs`1) · **63 MCP**
@@ -130,8 +139,13 @@ rows** — the invariant is about eligible content, never a raw row count.
 
 ## 3. MVP ACCEPTANCE — three e2e demos (DL-159)
 
-MVP feature-complete = the build order above done AND three demos run through REAL Hylla workflows on
-REAL data, graded by the research bar. **Every pipeline is a WORKFLOW, never compiled in.**
+**MVP feature-complete = EVERY applicable prerequisite in the active `docs/MVP_EXECUTION_PLAN.md`
+overlay green, AND SPEC §8.1 G12 passed, AND the three DL-159 demos completed.** §2 above lists
+PRIORITY DELTAS, **not the complete prerequisite set** — E7b/E7c/E8, WFAUTH-2/3, NCA-2/3/4, GPAR-PRE,
+PR1a/b/c, and WF5C are all still live units, and `SPEC.md:2537` mandates G12 after every feature
+prerequisite. **Do not conclude "D2 + EMB2 + Community + demos = MVP."** The demos run through REAL
+Hylla workflows on REAL data, graded by the research bar. **Every pipeline is a WORKFLOW, never
+compiled in.**
 
 - **CODE** — a real Python lib → recursive transitive dependency closure to LEVEL 0 → a REAL
   previously-unreported vulnerability, confirmed by STATIC + DYNAMIC + RUNTIME. Multi-agent consensus
@@ -163,7 +177,7 @@ key; embeddings are the only paid call. **NO BUDGET CEILING.**
    its crate by exactly ONE file (`hylla-concept/src/analogy/verdict.rs`), and
    `EnrichmentContextOutput` (`hylla-mcp/src/tools/enrich.rs:263-285`) has NO prompt field, so an
    agent-driven enrichment run has no channel to receive a template.
-3. **The prompt registry is keyed on a vocabulary structural ingest never emits.**
+3. **The prompt registry is keyed on a vocabulary structural ingest ALMOST never emits.**
    `hylla-ingest/src/builder/code.rs:695` mints `format!("code.{}", block.kind)` — the RAW grammar kind
    (`code.function_item`, `code.struct_item`, `code.method_definition`).
    `CodeBlockKind::from_bage_kind` (`hylla-llm/src/prompts/mod.rs:83-99`) expects a NORMALIZED taxonomy
@@ -195,13 +209,36 @@ key; embeddings are the only paid call. **NO BUDGET CEILING.**
    rustdoc prose. There are 10 real impls:** one adapter (`hylla-storage-libsql/src/lib.rs:1036`), two
    PRODUCTION forwarding newtypes (`hylla-mcp/src/tools/ingest.rs:124` `StorageAdapter`,
    `hylla-mcp/src/tools/skill.rs:155` `CommittedOnlyReads`), and seven test-side. **Every `Storage`
-   trait growth means 9 non-adapter sites updated by hand**, and a missed one silently inherits a
-   fail-loud default. **FIX DIRECTION NEEDS A DEVELOPER RULING:** (i) a blanket
+   trait growth, CLASSIFY which impls promise transparent delegation — **do NOT mechanically update
+   all nine.** `StorageAdapter` IS a transparent forwarder; `CommittedOnlyReads`
+   (`hylla-mcp/src/tools/skill.rs:147-150`) DELIBERATELY lets non-read methods inherit fail-loud
+   defaults, and `DefaultOnlyStore` deliberately tests those defaults. A missed *transparent* forwarder
+   silently inherits a fail-loud default; a deliberate non-forwarder must not be "fixed".
+   **FIX DIRECTION NEEDS A DEVELOPER RULING:** (i) a blanket
    `impl<T: Deref<Target = dyn Storage>> Storage for T` or a delegating macro; (ii) give the checkpoint
    methods NO default body so the compiler forces every impl to decide; (iii) extend
    `storage_contract_suite` to cover the checkpoint surface. **(ii) + (iii) together would have made
    ICKPT impossible.**
-8. **F1 concept-graph corruption — partially closed.** The self-loop arm is CLOSED (`8cb2a9a3` shipped
+   **MANDATORY SWEEP, before the next implementation wave:** audit transparent port forwarders ·
+   duplicated CAS/ABA/refusal semantics · duplicated vocabularies (three confirmed, item 6) ·
+   fixtures modelling an assumed contract rather than the real producer's output. Report `file:line`
+   findings; do not fix silently.
+8. **PROVENANCE CORRUPTION — agent-produced `expresses` edges are stamped `human-curated`.**
+   `hylla-concept/src/handlers/submit.rs:550-558` stamps them `human-curated` with confidence `1.0`,
+   on an AGENT-facing MCP tool. `SPEC.md:663` defines `algo_provenance_allowlist=[human-curated]` as
+   the filter for consumers that trust only human-curated edges — **that filter is DEFEATED and
+   returns every LLM-extracted edge.** Correct the provenance before any consumer may trust it.
+9. **Stale pre-DL-116 identity contracts in source docs.** `hylla-concept/src/slug.rs:1-21` still
+   asserts one-global-physical-node-per-slug and "the exclusive cross-artifact join key", contradicting
+   `sense.rs:1-5`'s exact sense identity; `hylla-mcp/src/tools/analytics.rs:389-404` still describes
+   one-per-slug metadata. Reconcile both with exact sense identity.
+10. **Concept residuals, compact:** `Concept.domain` is never persisted (cross-domain analogy depends
+    on the caller re-supplying it) · `handlers/link.rs:242-246` `stream.next()` silently picks first ·
+    `has_physical_history` does a full-corpus scan per call (`resolve.rs:387-401`) · `Registry::load`
+    rematerializes the whole registry per resolve (`resolve.rs:172-225`) · duplicate submission
+    `node_ids` can mint duplicate edge intents · blank legacy summaries silently degrade the ambiguity
+    payload · `refine.rs` is inert weight (YAGNI).
+11. **F1 concept-graph corruption — partially closed.** The self-loop arm is CLOSED (`8cb2a9a3` shipped
    `EdgeError::SelfLoop`, `hylla-model/src/edge.rs:182`, rejection at `:269-274`, allowing only
    `depends_on`/`calls`). **Still open, droplets B + C:** the slug collapse
    (`hylla-concept/src/handlers/link.rs:117` `by_slug` last-wins; `:213-225` `ordered_ids` rebuilding a
@@ -238,13 +275,15 @@ key; embeddings are the only paid call. **NO BUDGET CEILING.**
 
 1. **Expose LSP registration** (`hylla lsp set/list/remove`, or make the gate config opt-in). Nothing
    downstream is testable on real Rust until this lands.
-2. **Add `hylla_gdd_read{node_id}`** returning region bytes + current `region_hash`. Without it,
-   "agents never use built-in file tools" is unimplementable and every edit is a blind rewrite.
-   (Registry currently ships only `hylla_gdd_commit`, `hylla_gdd_abandon`, `hylla_gdd_resume`.)
+2. **Add `hylla_gdd_read{node_id}`** returning region bytes + current `region_hash`, **PLUS an explicit
+   whole-file read variant** — `code.File` nodes can lack a region locator, so a region-only tool is
+   insufficient. Without this, "agents never use built-in file tools" is unimplementable and every edit
+   is a blind rewrite. (Registry currently ships only `hylla_gdd_commit`, `hylla_gdd_abandon`,
+   `hylla_gdd_resume`.)
 3. **Add a parse floor** — reject an edit whose post-edit tree has ERROR nodes, so `ScopeLost` stops
-   masking syntax errors. **[UNVERIFIED]**
+   masking syntax errors. VERIFIED ABSENT — no ERROR-node parse floor exists.
 4. **Mint new declarations in the fold**, or at minimum fail loud with the untracked count.
-   **[UNVERIFIED]**
+   VERIFIED ABSENT — the fold does not mint newly-introduced declarations.
 5. **Non-destructive exit** for disk-landed/graph-rejected: a path-scoped `hylla_gdd_rederive`.
 6. **Wire `rename_changeset` into `move_file`** — defined at `hylla-gdd/src/rename.rs:63`, exported at
    `lib.rs:29`, **zero callers outside its own crate**.
@@ -262,8 +301,8 @@ accumulate into one coherent code wave; run this once on the final combined tree
 to that exact SHA. **Documentation-only changes ride with the next code wave.**
 
 **`GATE_TARGET` must be exported ONCE and carried by EVERY Cargo-invoking step, including `xtask`** —
-`xtask/src/size.rs` falls back to `<workspace>/target` when `CARGO_TARGET_DIR` is unset **[UNVERIFIED
-— re-read]**, so an unexported step silently measures the HK8-saturated default. Prefix `PATH` so
+`xtask/src/size.rs:91-98` falls back to `<workspace>/target` when `CARGO_TARGET_DIR` is unset, so an
+unexported step silently measures the HK8-saturated default. Prefix `PATH` so
 rustc/llvm-cov/llvm-profdata come from ONE rustup toolchain (§7).
 
 **⚠ THE GATE MUST FAIL LOUD.** An earlier version ended `|| echo "PARTITION $N FAILED"`, which SWALLOWS
