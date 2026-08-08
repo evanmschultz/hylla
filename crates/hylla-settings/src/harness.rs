@@ -128,14 +128,16 @@ impl SettingsDb {
     /// before any write (ahead of the DB `CHECK`).
     ///
     /// # Errors
-    /// Zero timeout, JSON serialization, timestamp formatting, or driver
-    /// failures.
+    /// Zero timeout, non-empty `env` ([`SettingsError::EnvValuesNotPersistable`],
+    /// see [`reject_env_values`]), JSON serialization, timestamp formatting, or
+    /// driver failures.
     pub async fn harness_upsert(&self, profile: &HarnessProfile) -> Result<(), SettingsError> {
         if profile.timeout_ms == 0 {
             return Err(SettingsError::InvalidTimeout {
                 prefix: profile.prefix.clone(),
             });
         }
+        reject_env_values(profile)?;
         let args_json = serde_json::to_string(&profile.args)?;
         let env_json = serde_json::to_string(&profile.env)?;
         let mcp_seed = profile
@@ -238,11 +240,13 @@ impl SettingsDb {
     /// edits. Returns the count actually inserted.
     ///
     /// # Errors
-    /// JSON/timestamp/driver failures.
+    /// Non-empty `env` on any default ([`reject_env_values`], same guard as
+    /// [`SettingsDb::harness_upsert`]), JSON/timestamp/driver failures.
     pub async fn seed_default_harness_profiles(&self) -> Result<usize, SettingsError> {
         let now = util::now_rfc3339()?;
         let mut inserted = 0usize;
         for profile in default_profiles() {
+            reject_env_values(&profile)?;
             let args_json = serde_json::to_string(&profile.args)?;
             let env_json = serde_json::to_string(&profile.env)?;
             let affected = self
@@ -280,6 +284,23 @@ impl SettingsDb {
 /// The `SELECT` column list, in the order [`row_to_profile`] reads.
 const PROFILE_COLUMNS: &str = "prefix, cmd, headless_cmd, args, env, cwd, config_dir, mcp_seed, \
      output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at";
+
+/// Preflight: refuses a profile carrying env VALUES before ANY write can reach
+/// the plaintext `env` column (HYLLA.md §12 — names persist, values stay in the
+/// environment). Schema still HAS the column; this makes the leak unreachable
+/// through the public API until it is dropped. Called by EVERY write path so
+/// the two cannot drift (DL-164: a one-path preflight is the recorded defect).
+/// `names` comes straight from `BTreeMap::keys`, already key-sorted — no
+/// re-sort. Values are never read, so neither the error nor a log can leak one.
+fn reject_env_values(profile: &HarnessProfile) -> Result<(), SettingsError> {
+    if profile.env.is_empty() {
+        return Ok(());
+    }
+    Err(SettingsError::EnvValuesNotPersistable {
+        prefix: profile.prefix.clone(),
+        names: profile.env.keys().cloned().collect(),
+    })
+}
 
 /// Maps an optional string to a nullable libsql [`Value`].
 fn opt_text(v: Option<String>) -> Value {
@@ -434,17 +455,45 @@ mod tests {
         }
     }
 
-    /// Acceptance (d): round-trip preserves the args array + env object exactly
-    /// (order, spacing, count), plus every other field.
+    /// ASSERTION INVERTED (D2-α d3.3). This test previously round-tripped
+    /// `sample()`'s populated env and asserted `got.env == p.env`; that assertion
+    /// WAS the leak — it locked in persisting env VALUES to a plaintext column
+    /// (HYLLA.md §12). Kept rather than deleted so the old behaviour cannot
+    /// silently return: it now asserts the write is REFUSED, names-only, with no
+    /// value in the rendered error.
     #[tokio::test]
-    async fn profile_roundtrip_preserves_args_and_env() {
+    async fn upsert_rejects_env_values() {
         let db = SettingsDb::open_in_memory().await.expect("open");
-        let p = sample("claude", 90_000);
+        let mut p = sample("claude", 90_000);
+        p.env.clear();
+        p.env.insert("MY_SECRET".into(), "s3cr3t-value".into());
+
+        let err = db.harness_upsert(&p).await.expect_err("must reject");
+        let SettingsError::EnvValuesNotPersistable { prefix, names } = &err else {
+            panic!("wrong variant");
+        };
+        assert_eq!(prefix, "claude");
+        assert!(names.contains(&"MY_SECRET".to_string()));
+        assert!(
+            !err.to_string().contains("s3cr3t-value"),
+            "rendered error must not carry an env VALUE"
+        );
+        // Fail-loud, zero-mutation: nothing was written.
+        assert!(db.harness_get("claude").await.expect("get").is_none());
+    }
+
+    /// Acceptance (d): an EMPTY env still round-trips through path 1, preserving
+    /// the args array and every other field.
+    #[tokio::test]
+    async fn profile_roundtrip_preserves_args_with_empty_env() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut p = sample("claude", 90_000);
+        p.env.clear();
         db.harness_upsert(&p).await.expect("upsert");
         let got = db.harness_get("claude").await.expect("get").expect("some");
 
         assert_eq!(got.args, p.args);
-        assert_eq!(got.env, p.env);
+        assert!(got.env.is_empty());
         assert_eq!(got.cwd, p.cwd);
         assert_eq!(got.config_dir, p.config_dir);
         assert_eq!(got.mcp_seed, p.mcp_seed);
@@ -489,6 +538,41 @@ mod tests {
         let after = db.harness_get("claude").await.expect("get").expect("some");
         assert_eq!(after.timeout_ms, 5_000);
         assert_eq!(after.args, vec!["--custom".to_string()]);
+    }
+
+    /// Path 2 (`seed_default_harness_profiles`) guards with the SAME preflight.
+    /// It has no argument, and `default_profiles()` is a fixed private vec, so a
+    /// populated env cannot be injected through the public seed API — this drives
+    /// the exact fn the seed loop calls, on the exact profile shape, and the
+    /// companion test below proves the loop's inputs are all guard-clean.
+    #[test]
+    fn seed_guard_rejects_env_values() {
+        let mut p = sample("omp", 1_000);
+        p.env.clear();
+        p.env.insert("MY_SECRET".into(), "s3cr3t-value".into());
+
+        let err = reject_env_values(&p).expect_err("must reject");
+        let SettingsError::EnvValuesNotPersistable { prefix, names } = &err else {
+            panic!("wrong variant");
+        };
+        assert_eq!(prefix, "omp");
+        assert!(names.contains(&"MY_SECRET".to_string()));
+        assert!(
+            !err.to_string().contains("s3cr3t-value"),
+            "rendered error must not carry an env VALUE"
+        );
+    }
+
+    /// Acceptance (d), path 2: every shipped default is env-empty, so the seed
+    /// still inserts all 3. A future default gaining an env VALUE fails HERE
+    /// rather than at a user's first seed.
+    #[tokio::test]
+    async fn seed_defaults_pass_env_guard_and_still_write() {
+        for p in default_profiles() {
+            reject_env_values(&p).expect("shipped default must carry no env values");
+        }
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        assert_eq!(db.seed_default_harness_profiles().await.expect("seed"), 3);
     }
 
     /// AUTH CONTRADICTION GUARD (dev ruling 2026-08-07). `--bare` makes claude
