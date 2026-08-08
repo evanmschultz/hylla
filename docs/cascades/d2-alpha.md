@@ -117,6 +117,78 @@ that was EXECUTED and failed.**
 carve-out · zero other EMB2-lane files touched · `cargo nextest run -p hylla-settings` green.
 **FAILS CLOSED on any missing artifact.**
 
+## ⚠ SOL FALSIFICATION — THE FIX AS PLANNED WOULD LEAVE REAL SECRETS ON DISK
+
+**These three were found by EXECUTED probes, not analysis. They override everything below.**
+
+**S1 CRITICAL — SQLite `secure_delete` is OFF by default; scrubbing does NOT erase the bytes.**
+Executed against real libsql: `PRAGMA secure_delete=0`. A **100 KB** legacy `env` put the sentinel at
+byte `130033` of a `180224`-byte v9 DB. Running the full planned sequence —
+`RENAME → CREATE → copy → UPDATE legacy SET env='{}'` — produced a `188416`-byte DB **still containing
+the sentinel at byte `130033`**, in overflow-page residue. With `PRAGMA secure_delete=ON` the same probe
+removed it. **The planned SHORT `sk-PROBE-<uuid>` fixture does NOT reproduce this** — it fits in a
+single page, so the test would have gone GREEN while a real multi-page API key stayed readable on disk.
+**REQUIRED: enable and VERIFY `secure_delete=ON` before scrubbing/dropping legacy data (or perform an
+equivalent verified compaction), AND make d4's fixture value exceed multiple pages with the sentinel
+embedded MID-VALUE.** This is the vacuous-green this drop exists to prevent, and only execution caught
+it.
+
+**S2 CRITICAL — d4's drop-before-grep MASKS a missing WAL checkpoint.** Executed: with the migration
+connection still LIVE, the old `180224`-byte main DB still contained the sentinel at byte `130033`;
+dropping the handle triggered an automatic close/checkpoint that removed it and all sidecars. So the
+test would pass **for the wrong reason** and would keep passing if the migration never checkpointed at
+all. **REQUIRED: force a WAL-mode legacy leg; after `SettingsDb::open` RETURNS but BEFORE the drop, scan
+`.db`/`-wal`/`-shm`/`-journal` and assert absence, and assert `PRAGMA wal_checkpoint(TRUNCATE)` reports
+no busy frames. THEN drop and scan again.**
+
+**S3 CRITICAL — confirms B1 independently:** case (B) cannot be built from `tests/`. Ruled below.
+
+**S4 HIGH — RED-ability evidence is assigned to the WRONG fixture.** d1 exercises fresh-v9
+`harness_upsert`; d4(B) uses a separate RAW legacy fixture authored only after d3. So
+`D2A_SECRET_BASELINE.txt` **cannot prove case B's builder went red.** REQUIRED: run the exact case-B
+builder against the pre-d3 tree and persist a SEPARATE raw artifact, or add that leg to d1. Sol executed
+it independently and it DID go red: `settings.db` 81920 B, sentinel offset 16241, control offset 16220,
+`journal_mode=delete`, sidecars absent.
+
+**S5 HIGH — the control must be UNIQUE.** `OPENROUTER_API_KEY` also appears in the default omp profile,
+so "control found" can be satisfied by the wrong row or the wrong file. Use
+`OPENROUTER_API_KEY__D2A_<same-uuid>`. For (B): assert the raw INSERT affected exactly 1 row, query the
+exact legacy JSON, close the raw handle, and assert BOTH control and sentinel present BEFORE upgrade.
+
+**S6 HIGH — crash replay is complete only for RENAME/CREATE.** A kill after row-copy or marker-insert
+can make replay CONFLICT before scrub/stamp. REQUIRED: transactionally group unconditional CREATE +
+salvage + exact marker UPSERT + secure scrub, or specify conflict-safe replay for every statement, with
+a fixture per committed boundary.
+
+**S7 HIGH — `prefix→name` omits the READ sites.** Beyond the writers: `harness.rs:191` (get), `:209`
+(delete), `:227` (list `ORDER BY prefix`), `:281-318` (`PROFILE_COLUMNS`/`row_to_profile` — still reads
+`env`). Map `name` back to `HarnessProfile.prefix`, synthesize an empty map WITHOUT index drift, and
+prove get/list/delete after migration.
+
+**S8 HIGH — the missing-table PRAGMA needs a PERMANENT test, not a "MUST VERIFY" note.** Sol executed it
+on libsql 0.9.30: the query succeeds and `rows.next()` returns `None`. REQUIRED: add
+`column_exists_missing_table_returns_false` to `migrate.rs`'s unit tests as a d3/d4 acceptance item.
+
+**S9 HIGH — TWO more existing tests assert the defect** and were not in the carve-out analysis:
+`harness.rs:440-447` (requires non-empty `env` round-trip) and `:460-466` (constructs a non-empty-env
+profile, making error ORDERING observable). Plus `:519-564` stays vacuous unless it explicitly asserts
+`env` ABSENT from `PRAGMA table_info`. Enumerate and rewrite all three; preserve/document
+timeout-vs-env error priority.
+
+**S10 MEDIUM — the seed path's guard is never exercised.** All three defaults have empty `env`, so O1's
+typed error correctly never fires — and nothing proves a FUTURE non-empty default would fail loudly
+rather than be silently discarded. Route both writers through ONE private preflight and assert the exact
+`{prefix, names}`.
+
+**S11 MEDIUM — d3 is FIVE files** (`migrate.rs`, `harness.rs`, `error.rs`, `lib.rs:145`, and the
+sanctioned `settings_cmds.rs` test), not 3-4; secure-delete verification, WAL validation, and crash
+fixtures push it further past budget. Still decisively a `plan` node. **d2 confirmed genuinely 0
+production LOC.**
+
+**S12 MEDIUM — `HYLLA.md:167-172` will go STALE**, still asserting the live plaintext defect, while lane
+scope forbids touching it and d6 is read-only. REQUIRED: an orchestrator-owned closeout doc update with
+that file explicitly exempted from the lane restriction.
+
 ## PLAN-QA ROUND 1 — AMENDMENTS (these OVERRIDE the text above where they conflict)
 
 **B1 RULED — d4 MOVES INTO `crates/hylla-settings/src/migrate.rs` under `#[cfg(test)]`.** Case (B) as
