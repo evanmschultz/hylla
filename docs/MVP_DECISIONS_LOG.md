@@ -4690,6 +4690,48 @@ FE ingest paths is a named blocker for the demos, not a nice-to-have.**
 The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
 **authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
 
+## DL-164 · D2-α forks ruled; the leak has TWO write paths (orch, 2026-08-08)
+
+**FORK-1 — O1: drop the column IN-CRATE, fail loud, persist NAMES.** The plaintext `env` column cannot
+be deleted without deciding what happens to `HarnessProfile.env: BTreeMap<String,String>`
+(`hylla-settings/src/harness.rs:101`), which is the leak's carrier — dropping the column while leaving
+the field writable would SILENTLY LOSE DATA (§3 forbids). **Ruled:** v10 drops the column;
+`harness_upsert`/`seed_default_harness_profiles` FAIL LOUD with a typed
+`SettingsError::EnvValuesNotPersistable { prefix, names }` on a non-empty `env`; `row_to_profile`
+yields an empty map; legacy env VALUES are destroyed while **NAMES are persisted** to a `settings` KV
+row `migration.v10.env_dropped`. That is exactly HYLLA.md §1's "key NAMES persist, resolved values
+never serialize" target, delivered inside D2-α. The struct SHAPE is unchanged, so `devserver.rs` and
+`settings_cmds.rs` still compile. **Rejected O2** (`env` → `env_var_names: BTreeSet<String>`): it
+touches `hylla-fe-api/src/bin/devserver.rs:817,842,864`, `app/src-tauri/src/settings_cmds.rs`, and the
+TS wire — that is D2-β/δ scope, and widening silently is what the escalation exists to prevent.
+**Accepted cost:** env-override capability is unavailable until D2-γ re-adds it names-only.
+
+**FORK-2 — my ruling 5 was WRONG; keep `mcp_seed` NULLABLE.** I required
+`mcp_seed TEXT NOT NULL CHECK(json_valid(...))`. But `HarnessProfile.mcp_seed: Option<Json>`
+(`harness.rs:107`) uses `None` for "no seed" and `seed_default_harness_profiles` writes `Value::Null`
+(`harness.rs:264`), so `NOT NULL` demands removing the `Option` — a type change outside D2-α.
+**Ruled:** keep `CHECK (mcp_seed IS NULL OR json_valid(mcp_seed))`; the `json_valid` half of the
+original ruling stands either way. `name TEXT PRIMARY KEY NOT NULL` IS adopted — the replay guard
+probes for the ABSENCE of `prefix`, so the new shape must not carry it.
+
+**FORK-3 — the collision is at CRATE level, not FILE level; D2-α takes a narrow carve-out.**
+`app/src-tauri/src/settings_cmds.rs:567-569,575,605-606` is a test that **ASSERTS THE DEFECT** (seeds
+`env FOO=bar,BAZ=qux` and asserts both round-trip through storage); under O1 it goes RED. It lives in
+the `app/src-tauri` crate that EMB2-F3 also touches — **but F3's scope is
+`app/src-tauri/src/hylla.rs:201-271`, a DIFFERENT FILE**, so there is no real lost-update risk.
+**Ruled:** D2-α gets a carve-out limited to that one test in `settings_cmds.rs`; EMB2-F3 must not
+touch it. Recorded so the D2-α closeout's "zero EMB2-lane files touched" check expects exactly this
+one exception. **Live-wire consequence, not a defect:** `devserver.rs:893 harness_upsert` starts
+returning the typed error on a non-empty `env` until D2-δ maps it.
+
+**CORRECTION — the leak has TWO write paths and my brief named only one.** I cited
+`harness.rs:140`/`:151` (`harness_upsert`). The planner found `seed_default_harness_profiles` writes it
+too, at `harness.rs:247` and `:261`. A fix covering only the first path would leave the seeding path
+leaking. Also corrected: `column_exists` is at `migrate.rs:297` (the `:293` I cited is its doc start),
+and **all 11 literal `9` assertions sit inside `#[cfg(test)]`**, so de-hardcoding them is 100% test
+churn and 0 production LOC — which is why it can be a separate zero-risk droplet ahead of the
+migration.
+
 ## DL-163 · EMB2 plan-QA corrections (orch, 2026-08-08)
 
 Plan-QA returned FAIL on the EMB2 plan with three blocking defects. Rulings and corrections:
