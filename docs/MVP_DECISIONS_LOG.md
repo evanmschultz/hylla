@@ -4690,6 +4690,51 @@ FE ingest paths is a named blocker for the demos, not a nice-to-have.**
 The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
 **authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
 
+## DL-163 · EMB2 plan-QA corrections (orch, 2026-08-08)
+
+Plan-QA returned FAIL on the EMB2 plan with three blocking defects. Rulings and corrections:
+
+**ORDERING — timeouts (EMB2-J) MUST PRECEDE the shared resolver (EMB2-A).** The plan had `J blocked_by
+A`, but A CONSTRUCTS `OpenAiCompat` and A blocks CLI + MCP + FE + Tauri — so that order ships an
+UNBOUNDED outbound client to four surfaces and bounds it afterwards, violating DL-162 F2 and HYLLA.md
+§8 ("outbound HTTP clients ALWAYS set timeout + connect_timeout"). **J first.** Reference implementation
+of a correctly-bounded client: `hylla-ingest/src/retraction/mod.rs:30-45`.
+
+**TAURI DEP ROUTE — RULED: a `hylla-fe-api` RE-EXPORT, not a new dep on `app/src-tauri`.**
+`app/src-tauri/Cargo.toml` deps `hylla-fe-api` (`:65`) and `hylla-config` (`:71`) but **NOT
+`hylla-ingest`**, so the Tauri child could not reach the shared resolver at all and a builder hitting
+it would correctly stop (builders never add deps, §2). Re-exporting from `hylla-fe-api` serves BOTH
+consumers of that crate — Tauri and the devserver — from one place, and avoids widening `app/`'s
+dependency surface (`app/` is workspace-excluded, §10). EMB2-F1 owns the re-export; its symbol count
+rises accordingly. Note the Tauri child's gate is `cd app/src-tauri && cargo nextest run --locked`,
+NOT `cargo nextest run -p`.
+
+**SIZING — EMB2-A is HARD over budget and SPLITS.** Re-derived ~135-155 prod LOC, not the claimed ~95:
+the moved body is ~60 lines, its mandatory rustdoc 27, and the 12 distinct failure paths in
+`common.rs:277-341` must become `thiserror` variants (`anyhow` is forbidden in a library crate, §8) —
+calibrated at ~50-70 from `EmbeddingRuntimeError` (`embedding.rs:516-535` = 20 LOC for 3 variants).
+The justification that splitting fn from error yields a non-compiling intermediate is **FALSE**: a
+`pub enum` with no constructor compiles cleanly. Split into `A-err` (~55 prod) then `A-fn`
+(~90 prod, `blocked_by A-err`).
+
+**DUPLICATION — `EMBED_CONTENT_ALGO` was not actually being single-sourced.** It is triplicated
+(`hylla-cli/src/cmd/common.rs:178`, `app/src-tauri/src/hylla.rs:243`,
+`hylla-fe-api/src/bin/devserver.rs:112`) and only the CLI child had a deletion clause — net effect
+would have been 3 copies → 2 copies + 1 new definition, i.e. the plan ADDING a duplicate while
+claiming to remove one (CASCADE_METHODOLOGY §2.2.1). F2 and F3 get explicit deletion clauses.
+
+**UNASSIGNED SURFACE — `hylla-ingest/src/code_only.rs:78-79` `code_only_pipeline`** is a PUBLIC
+production constructor that hardcodes `content_embedding: None`, so it can hand any future caller a
+vector-less pipeline regardless of call-site fixes. Owned by the EMB2-B library-invariant sub-plan.
+
+**CONFLUENCE — `EMB2-Z.blocked_by` omitted J and B**, so the audit could have certified EMB2 complete
+with a DL-162-mandated ruling and the library-level invariant still outstanding. Both added.
+
+**ORCHESTRATOR DISPATCH DEFECT, recorded:** the plan-QA twin was given sizes, files, and blockers but
+NO acceptance text, so it could not verify any acceptance criterion — including EMB2-H's
+`count(node_id)`-not-`count(*)` clause and the DL-161 contentless-is-a-PASS exemption. Acceptance text
+is mandatory in every plan-QA dispatch.
+
 ## DL-162 · EMB2 design forks ruled (orch, 2026-08-08)
 
 **F1 — `HyllaServer` carries a RESOLVED runtime, not a stored `Cascade`.** Matches

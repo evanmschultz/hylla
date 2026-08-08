@@ -14,6 +14,10 @@ hylla-deps = { path = "../hylla-deps" }
 hylla-storage = { path = "../hylla-storage" }
 hylla-blob-fs = { path = "../hylla-blob-fs" }
 hylla-doc = { path = "../hylla-doc" }
+# DL-162 F3: the shared cascade->ContentEmbeddingRuntime resolver lives here (this
+# crate OWNS ContentEmbeddingRuntime and already deps hylla-llm), so it must read
+# the config cascade. Acyclic: hylla-config has ZERO hylla-* deps (leaf).
+hylla-config = { path = "../hylla-config" }
 bage = { workspace = true }
 ignore = { workspace = true }
 tokio = { workspace = true }
