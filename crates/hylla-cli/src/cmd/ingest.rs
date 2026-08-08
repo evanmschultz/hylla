@@ -181,6 +181,16 @@ pub async fn run(
 
     let doc_loader = resolve_doc_loader(config_path)?;
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), doc_loader, blobs);
+    // Content embeddings attach ONLY when `models.embed_content` is configured,
+    // at the SAME width storage was just opened at (the runtime re-checks it) —
+    // the corpus and the vectors can never disagree. Unconfigured = the
+    // vector-less corpus above, so ingest proceeds structurally; anything else
+    // wrong with a PRESENT config fails loud here, before a byte is written.
+    let pipeline =
+        match common::resolve_content_embedding_runtime(config_path, embedding_dim.as_ref())? {
+            Some(runtime) => pipeline.with_content_embedding(runtime),
+            None => pipeline,
+        };
     // Dirty-tree default-reject flows through the pipeline (ratified): a dirty
     // work tree without `--allow-dirty` errors BEFORE any write, so
     // `record_release_mapping` below never runs and no provenance-lying mapping
