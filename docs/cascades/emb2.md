@@ -96,8 +96,8 @@ Each worktree gets its own branch and its own `CARGO_TARGET_DIR`.
 | EMB2-D | drop | plan | A-fn, C ~~B~~ | ≥4 | over budget | 3 | YES |
 | EMB2-F1 | droplet | build | A-err-payload, A-const, A-fn | 1 | ~18 / ~20 | 1 | no |
 | EMB2-F4 | drop | plan | F1 ~~B~~ | **≥5** (`IngestSummary`, `ingest_summary`, `LiveFeApi`, `LiveFeApi::new`, `LiveFeApi::ingest_start`) | over budget | 2 | YES |
-| EMB2-F2 | drop | **plan** | F1, F4 | **3 — HARD over** | ~55 / ~40 | 1 | no |
-| EMB2-F3 | droplet | build | F1, F4 | 2 | ~55 / ~40 | 1 | no |
+| EMB2-F2 | drop | **plan** | **SPLIT `-r`/`-w`:** F2-r → F1 · F2-w → F4-b (see F-ORDER-2) | **3 — HARD over** | ~55 / ~40 | 1 | no |
+| EMB2-F3 | droplet | build | **SPLIT `-r`/`-w`:** F3-r → F1 · F3-w → F4-b (see F-ORDER-2) | 2 | ~55 / ~40 | 1 | no |
 | EMB2-P | droplet | probe | **J1, J2b, J3** (NOT J wholesale — P needs declared values, a bounded client, and the class oracle; it does NOT need J4/J5) | 0 | 0 / ~60 | 0 | — |
 | EMB2-H | segment | qa-proof | C, D, F2, F3, F4, B, J | 0 | 0 | 0 | — |
 | EMB2-Z | confluence | audit | J, A-err-core, A-err-payload, A-const, A-fn, B, C, D, F1, F2, F3, F4, P, H | 0 | 0 | 0 | — |
@@ -278,6 +278,56 @@ NOTHING from B** — only `A-fn` (resolver) / `F1` (re-export) and the already-s
 CLOSING droplets `{B-2, B-3}` are blocked_by `{C, D, F4}`. Graph stays acyclic; `H`/`Z` unchanged.
 **This was an inherited plan defect nobody had tested against the real caller set** — the sub-planner
 found it by enumerating callers instead of trusting the table.
+
+**EMB2-C FORK-1 — DEV-RULED 2026-08-09: UNIVERSAL REJECT ACROSS `hylla-cli`.**
+The typed rejection lands in `resolve_embed_content_dim` (`common.rs:227`), which is **NOT
+ingest-local** — it feeds `resolve_dirs_and_embedding_dim` → `open_storage`, reached by
+`serve.rs:132`, `skill.rs:196`, AND `retraction.rs:298`. **So FOUR CLI commands reject a missing
+`[models.embed_content]`, not one.** It is the literal reading of DL-161's acceptance, and it kills
+the width mismatch BY CONSTRUCTION (one borrowed cascade cannot disagree with itself). It also
+pre-satisfies half of EMB2-D for free: `build_server` Errs before `serve_stdio` is reached, via
+`open_storage`.
+**STATED COST, do not let this be discovered by a user:** anyone holding an existing VECTOR-LESS
+corpus can no longer run `hylla skill`, `hylla serve`, or retraction until they declare an embedding
+model. That is a real breaking change for a mid-migration user, accepted deliberately. Rejected:
+ingest-only (leaves the two-cascade width mismatch alive on read paths and keeps "vector-less corpus"
+a reachable state the codebase must keep handling) and universal-with-escape-hatch (a flag that
+disables an invariant becomes the default in the wild).
+
+**EMB2-C FORK-2 — ORCH-RULED: measure PURE-DELETION droplets on ADDED lines; report BOTH.**
+`C6b` deletes 98 lines and adds ~4. Under added+deleted churn that is 106 — over the 100 HARD line —
+while the added-only reading is 4. **DL-143 exists to keep a droplet REVIEWABLE, and deleting a
+symbol whose absence is proven by a grep oracle is not the risk it guards against.** A rule that makes
+deletion harder than addition would push the codebase toward accretion, which is the opposite of the
+intent. Builders state BOTH numbers so the convention stays auditable.
+**Scope of this ruling: PURE deletion only** — a droplet that deletes AND rewrites is measured on
+added+deleted as usual.
+
+**DEP APPLIED BY ORCH (builders never add deps, §2):** `hylla-cli` `[dev-dependencies]` +=
+`hylla-test-support = { path = "../hylla-test-support" }`. **Zero new EXTERNAL crates.**
+
+**F-ORDER-2 — ACCEPTED. A SECOND inverted edge, same class as F-ORDER, found by the F4 sub-planner.**
+The table had `F2, F3 blocked_by F4`. **Circular.** `LiveFeApi::new` has 3 call sites in 2 OTHER files
+(`devserver.rs:470`; `app/src-tauri/src/hylla.rs:292` prod and `:351` test helper), and **NEITHER
+resolves a `ContentEmbeddingRuntime` today** — both only probe the corpus width and log-and-continue
+(`devserver.rs:130-136`, `hylla.rs:264-271`). So an arity flip on `new` has no runtime to pass until
+F2/F3 land, while F2/F3 wait on F4.
+**RULED: split F2 and F3 into `-r` (resolve) and `-w` (wire) legs.**
+Edges: `F1 → {F2-r, F3-r} → F4-b → {F2-w, F3-w}`.
+The `-r` legs consume the runtime NON-VACUOUSLY by sourcing the width from
+`ContentEmbeddingRuntime::dimension()` (`crates/hylla-ingest/src/embedding.rs:618`) instead of the
+separate `Option` probe — so there is no dead binding, `-D warnings` stays satisfiable, and **the tree
+is green at every step.** That last property is what makes this the right split rather than a
+bookkeeping one.
+**TWO inverted edges in one artifact is a pattern, not bad luck:** both were written by reasoning about
+what a unit *conceptually depends on* rather than enumerating who actually calls what. Both were found
+only because a sub-planner enumerated call sites.
+
+**F-ORDER-2b — DL-143 EXCEPTION GRANTED for `EMB2-F4-b`: 3 production symbols.**
+`LiveFeApi` field + `LiveFeApi::new` signature + `ingest_start` body are ONE atom — any 2-of-3 split
+leaves the tree red or the field `dead_code`, and `-D warnings` makes `dead_code` a hard failure.
+Indivisible **by construction**, not by convenience. All other caps met (~21 prod churn, 3 files).
+Written justification recorded here so plan-QA attacks the reasoning rather than the omission.
 
 **F-ORACLE — ACCEPTED, third option approved: a COMPILE-TIME SIGNATURE LOCK.**
 ```rust

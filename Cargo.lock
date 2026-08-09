@@ -2358,6 +2358,7 @@ dependencies = [
  "hylla-skill",
  "hylla-storage",
  "hylla-storage-libsql",
+ "hylla-test-support",
  "insta",
  "pretty_assertions",
  "serde",
