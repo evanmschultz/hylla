@@ -6797,3 +6797,82 @@ amend G12; do not leave the acceptance criterion unbacked.
 
 Side-confirmation, same run: a vector-less ingest with 4 ELIGIBLE content nodes returned SUCCESS
 (`"embedding": {"type":"vectorless","nodes_seen":4}`), which is DL-161's named blocker, executed.
+
+## DL-203 · doc architecture: four authorities, one fact one home (dev-ruled, 2026-08-09)
+
+**WHY — measured, not asserted.** Three consecutive correction rounds returned ZERO confirmations
+(round 1: 8 lanes all REFUTED; round 2: Sol 5 REFUTED / 1 UNDERSTATED; round 3: Sol found 14 NEW
+defects introduced BY round 2). That is not carelessness — **the defect rate is proportional to
+RESTATEMENT COUNT.** Measured across the doc set at 18,568 lines: `sampling` appears in 10 files,
+`SolidJS` in 10 (reversed 2026-07-12), `as_of_version` in 9, `AGENTS.md` in 5 (deleted 2026-08-04),
+`vector-less` in 4. A fact restated ten times needs ten edits to change and reliably gets six.
+**Iterating correction rounds cannot converge on this shape; the shape must change.**
+
+**RULING — FOUR AUTHORITIES, and nothing else is authoritative.**
+
+| role | file | rule |
+|---|---|---|
+| NORMATIVE — what MUST be true | `SPEC.md` | the only place a requirement is stated |
+| RATIFIED INTENT — dated | `docs/MVP_DECISIONS_LOG.md` | append-only, never edited, resolve by DL NUMBER |
+| CURRENT STATE — what IS true today | `docs/HANDOFF.md` | freely DELETED when stale; treat as regenerable |
+| PROCESS — how we work | `docs/CASCADE_METHODOLOGY.md` | |
+
+`HYLLA.md` remains the harness-loaded entry point, but **STOPS SUMMARIZING RULINGS.** Its own header
+concedes "a summary can lose a clause" — that sentence names the defect generator, and most 2026-08-09
+constitution findings were summary drift, not wrong decisions. It carries execution policy that
+exists nowhere else, and POINTERS for everything else.
+The outward set (`README.md`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`) is a separate
+audience and stays, held to the §1 comms-rigor bar.
+
+**THE ONE RULE: a fact lives in exactly ONE file; every other mention is a LINK.** Mechanically
+checkable — grep a claim across the four authorities and a count > 1 is a defect.
+
+**GENERATE WHAT IS GENERATABLE.** Most findings across all three rounds were COUNTS and `file:line`
+citations (`crates[25]` vs 27, ARTICLES 20 vs 21, "11 of 19", "22 nodes", "36 tools", ~14 drifted
+anchors). Hand-written counts decay by default. HYLLA.md §10's crate table should be generated from
+`Cargo.toml`; every published count should carry its command and be re-run by a CI check.
+
+**ARCHIVE — dev-approved 2026-08-09, ~3,306 lines.** Move to `docs/archive/` with a
+`HISTORICAL — NOT AUTHORITATIVE — DO NOT CITE` header. **Nothing is deleted; git retains everything.**
+`RUST_REWRITE_EVALUATION.md` (1826) · `LLM_PARALLELISM_AUDIT.md` (274) · `WAVE2_PLAN.md` (240) ·
+`ANALOGY_OPENAI_RUN.md` (225) · `RUST_REWRITE_LESSONS.md` (210) · `BAKEOFF.md` (184) ·
+`REMEDIATION_AND_ENRICHMENT_PLAN.md` (166) · `GROUP_D_PLAN.md` (100) · `GDD_GAP_INVENTORY.md` (52) ·
+`REWRITE_KICKOFF.md` (29). Every one produced findings this round PURELY by being stale.
+
+**DEFERRED, not ruled:** folding `ENRICHMENT_PARALLELISM.md` into SPEC, merging `MVP_BUILD_PLAN.md`
+into `MVP_EXECUTION_PLAN.md`, and moving `PLATFORM_VISION.md`'s ratified rulings into this log. The
+developer chose the archive-only scope; revisit after it lands.
+
+**SEQUENCING (dev-ruled):** compact FIRST, then the restructure is the next session's FIRST act,
+then Tier 0 code. The restructure is ONE pass — **archiving, not another correction round. An
+archived doc cannot be wrong; a corrected one can.**
+
+## DL-204 · D2.5 is mis-scoped: four crates are linked into no binary (2026-08-09)
+
+`crates/hylla-cli/Cargo.toml` links 15 hylla crates and NONE of `hylla-runtime`, `hylla-workflow`,
+`hylla-harness`, `hylla-audit`. `app/src-tauri/Cargo.toml:65-71` links 7, also none. The only
+binaries are `hylla` and `devserver`; `hylla-mcp` links `hylla-audit` for READS only.
+**~26,888 src LOC of the orchestration layer is compiled into nothing that ships.**
+
+**IMPORTANT NUANCE — they are BUILT AND TESTED, not unverified.** `cargo xtask ci` is `--workspace`,
+so all four crates compile and their test suites run every gate. They are **unreachable, not
+unproven** — which means the code is likely sound and the missing piece is assembly.
+
+**This explains most "zero production callers" findings repo-wide.** `WorkflowAgentSpawner`,
+`to_harness_profile`, `fusion::fuse`, and the entire audit WRITE leg are not unwired functions —
+they are in unlinked crates.
+
+**TWO CONFIRMED CONSEQUENCES.** (1) **Audit never writes**: `start_live_run`,
+`start_live_tool_call`, `finish_live_tool_call`, `finish_live_run`, `record_admission`, `gc` all have
+zero production callers, so SPEC §1.1.31's "ground truth for honesty checks" holds zero rows and the
+30-day retention never runs. (2) **Three registered MCP tools are permanently unreachable**:
+`hylla_audit_query_workflow`/`_agent`/`_run` all call `audit_db()?`, and `HyllaServer::with_audit`
+(`hylla-mcp/src/lib.rs:527`) is never called in production — `cmd/serve.rs:158-169` chains
+`with_gdd_wal`/`with_weights`/`with_trust`/`with_settings`/`with_commit_identity` and not
+`with_audit`. Every `with_audit` caller is a test.
+
+**RULING: re-scope D2.5 before dispatch.** It was framed as "fill the empty `admission`/`run`
+modules." The real unit is **dependency edges + an entrypoint + admission + route resolution**. The
+Cargo.toml edges are trivial; the entrypoint is the work. It is ONE lever that unblocks the workflow
+engine, audit writes, and the three dead MCP tools together — which raises its priority relative to
+everything except the Tier-0 data-corruption fixes.

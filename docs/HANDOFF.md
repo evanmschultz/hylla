@@ -12,6 +12,43 @@
 AND EVERY DOC DEFECT FIXED, BEFORE ANY FURTHER PLANNING. Planning resumes only after the NEXT
 handoff + compaction.**
 
+### ⇒ NEXT SESSION'S FIRST ACT: THE DOC RESTRUCTURE (DL-203). Not another correction round.
+
+**Do this BEFORE any planning and BEFORE any code.** Three correction rounds returned ZERO
+confirmations each; round 3 found 14 defects that round 2's corrections had introduced. The cause is
+structural and measured: **18,568 doc lines, and `sampling` appears in 10 files, `SolidJS` in 10
+(reversed a month ago), `as_of_version` in 9, `AGENTS.md` in 5 (deleted 2026-08-04).** A fact
+restated ten times needs ten edits and reliably gets six. **A fourth correction round produces
+round-four findings, not convergence.**
+
+**FOUR AUTHORITIES (DL-203). Nothing else is authoritative:** `SPEC.md` = NORMATIVE ·
+`docs/MVP_DECISIONS_LOG.md` = RATIFIED INTENT (append-only, resolve by DL NUMBER) ·
+`docs/HANDOFF.md` = CURRENT STATE (delete freely when stale) ·
+`docs/CASCADE_METHODOLOGY.md` = PROCESS. `HYLLA.md` stays the harness-loaded entry point but
+**STOPS SUMMARIZING RULINGS** — its own header concedes a summary can lose a clause, and that is
+what generated most of this round's constitution findings.
+
+**THE ONE RULE: a fact lives in exactly ONE file; every other mention is a LINK.** Grep-checkable.
+
+**GENERATE WHAT IS GENERATABLE.** Nearly every finding across three rounds was a COUNT or a
+`file:line`. Generate §10's crate table from `Cargo.toml`; make published counts carry their command
+and be CI-re-run.
+
+**ARCHIVE — dev-approved, ~3,306 lines, `docs/archive/` + a
+`HISTORICAL — NOT AUTHORITATIVE — DO NOT CITE` header. NOTHING IS DELETED; git retains everything.**
+`RUST_REWRITE_EVALUATION.md` 1826 · `LLM_PARALLELISM_AUDIT.md` 274 · `WAVE2_PLAN.md` 240 ·
+`ANALOGY_OPENAI_RUN.md` 225 · `RUST_REWRITE_LESSONS.md` 210 · `BAKEOFF.md` 184 ·
+`REMEDIATION_AND_ENRICHMENT_PLAN.md` 166 · `GROUP_D_PLAN.md` 100 · `GDD_GAP_INVENTORY.md` 52 ·
+`REWRITE_KICKOFF.md` 29. Every one produced findings this round purely by being stale.
+**Archiving is the fix, not correcting — an archived doc cannot be wrong.**
+DEFERRED, not ruled: folding `ENRICHMENT_PARALLELISM.md` into SPEC, merging `MVP_BUILD_PLAN.md` into
+`MVP_EXECUTION_PLAN.md`, relocating `PLATFORM_VISION.md`'s rulings. Revisit after the archive lands.
+
+**ALSO DEV-RULED: clean statements only, in ALL docs.** Strip correction narrative ("corrected
+2026-08-09", "the former wording said…", struck-through text) unless it is genuinely needed to stop
+an agent re-introducing the error. Keep the FACT, drop the NARRATIVE. **This session only partially
+applied it — much of what it added is exactly that narrative, and it is surface area for round four.**
+
 ### ROUND 2 IS COMPLETE — this is the sign-off state (2026-08-09, `d800abbb`…`407623a2`)
 
 Round 1 (eight lanes) refuted the constitution on five blocking points. **Round 2 ran SEVEN lanes
@@ -52,7 +89,7 @@ Data corruption outranks absent capability; both outrank ergonomics.
 |---|---|---|
 | **0** | **Doc-node eviction (DL-199)** | Worst of the set. `locator: None` + `file_path = ?4` ⇒ eviction is inert for 100% of doc nodes; **every ordinary PDF edit strands the old graph.** Blocks demo B. Fix the eviction KEY, not the locator — `locator: None` is correct per SPEC §6.6. |
 | **1** | **Code deletion detection (DL-198)** | `pipeline.rs:1027` push inside the `Built` arm. Same family as #0 and probably the same patch; both are silent corruption with a green CLI. |
-| **2** | `hylla-runtime::run` + admission (D2.5) | Gates summaries, concepts AND fusion simultaneously. **Blocked on the FORK-3 ruling and the plan re-cut.** |
+| **2** | **D2.5, RE-SCOPED (DL-204): link the four crates + build an entrypoint + admission + route resolution** | It was framed as "fill the empty `admission`/`run` modules". That is not sufficient — `hylla-cli` links NONE of `hylla-runtime`/`hylla-workflow`/`hylla-harness`/`hylla-audit`, so ~26,888 LOC ships in no binary. **They ARE built and tested (`xtask ci` is `--workspace`) — unreachable, not unproven**, so the code is likely sound and the missing piece is assembly. The `Cargo.toml` edges are trivial; the entrypoint is the work. ONE lever that unblocks the workflow engine, audit WRITES, and the three dead `hylla_audit_*` MCP tools together. **Blocked on the FORK-3 ruling and the plan re-cut.** |
 | **3** | Vector read leg (DL-194) — **a LARGE unit** | The differentiator, and currently write-only. **Do NOT scope the `COUNT`**: DL-201 refuted that by execution — `vector_top_k` ranks globally and filters afterwards, so a scoped `fetch_k` returned 0 hits where the true scoped top-2 is 2. That is a silent undercount, worse than the O(N) scan. Real mechanism = per-scope PARTIAL ANN indexes (executed, works), plus a `kind` column or JOIN, plus a temporal parameter `top_k` does not have. Size it fresh. |
 | **4** | DL-195 raw→semantic kind normalization | Prompt axis matches 3 of 92 kinds. Must ship as a user-editable DEFINITION, fail-loud on undeclared kinds — never a compiled map. |
 | **5** | DL-193 generation path through the harness | The OAuth leg is orphaned; `hylla-runtime` has zero reverse deps. Follows #2. |
