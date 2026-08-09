@@ -4690,6 +4690,37 @@ FE ingest paths is a named blocker for the demos, not a nice-to-have.**
 The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
 **authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
 
+## DL-172 · The three `AgentRoute` rulings D2.5-P1 surfaced (dev-ruled, 2026-08-08)
+
+Answers the three fields the probe classified as *needs a developer ruling*. **All three resolve the
+same way — derive or resolve from something already authoritative, rather than trust a second
+declaration to agree with the first.**
+
+**R1 — `agent_id` = PER WORKFLOW × NODE** (e.g. `wf-fusion/a1`). It is the `audit.db` query key; the
+probe proved retrieval via `runs_by_agent("probe-agent")`. Per-`agent_type` was rejected because it
+cannot separate two judge nodes in one workflow, which breaks the **per-agent contribution %**
+accounting §1 requires as the generic audit substrate. A free-form user-declared id was rejected
+because nothing enforces uniqueness and a silent collision CORRUPTS attribution — the audit stream is
+the honesty ground truth, so an ambiguous key defeats its purpose. Cost accepted: more rows.
+
+**R2 — `upstream` resolves AT SPAWN, env NAMES only.** Persist the binary path and args plus env var
+NAMES; resolve VALUES at spawn, exactly as `credentials` does. **This keeps the D2-α invariant we just
+proved and CI-locked: no env VALUE ever reaches settings.db.** Full user-declared env was rejected
+precisely because persisting it reintroduces the leak `aa601c19`/`d7ccf25a` closed. Defaulting to the
+current exe with no declarable env was rejected as a hardcoded policy the first rule forbids.
+
+**R3 — `bind_gdd_identity` is DERIVED from the sealed `base_policy`.** If the policy retains a GDD
+write tool, identity binds. Rejected: an independently declared field, which creates two sources of
+truth that can disagree, with the failure surfacing late as a serve-time `WriteIdentityRequired`
+rather than at load. Declare-then-verify was the closest runner-up and stays available if users later
+need to state it explicitly — but a value that is COMPUTABLE from an existing declaration should not
+be a second thing to get right. **Enforcement-by-construction IS the authority model (§1).**
+
+**Still owed before D2.5-S2 can be planned:** `cargo add lagom-config` with `docs/DEPENDENCIES.md`
+evidence (verified rev/tag, publish date, yank + RUSTSEC status — registry resolution alone is NOT
+verification, §2), and a `pin_tools` source decision that resolves the overlap with WF5C, which
+already owns the generated profile/inventory.
+
 ## DL-171 · D2.5 admission is FAIL-CLOSED now, ledger later; the engine already composes (dev-ruled, 2026-08-08)
 
 **DEVELOPER RULING (2026-08-08), resolving the SPEC §14.2.1 fork.** `hylla workflow run` is itself the
