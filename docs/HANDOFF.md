@@ -138,12 +138,24 @@ but it must be **driven by an executed failure, never by inference.** `isTauriRu
 (`app/src/lib/hylla/transport.ts:105`) and `client.ts:564` are confirmed real and are the right probe.
 
 **MAKE THE EVIDENCE MANDATORY:** FE acceptance requires three RETAINED
-`.playwright-mcp/<droplet>-<viewport>.png` artifacts + a console-error assertion, and orch MUST supply
-the live-backend URL. **NO PRECEDENT ARTIFACT EXISTS TODAY** — a CG-8 run claiming "12/12 across three
-breakpoints with retained screenshots" left **ZERO artifacts** (`app/.playwright-mcp` has 107 files,
-none matching; `docs/evidence/` has only `CGRENAME_BASELINE.txt`). HYLLA.md §9: *a claimed measurement
-with no retained artifact is not evidence.* **Mandating retention while citing an unretained precedent
-is exactly the gap this rule closes.**
+`.playwright-mcp/<droplet>-<viewport>.png` artifacts + a console-error assertion, and **orch MUST
+supply the live-backend URL** (its failure to do so is root cause 1 above).
+
+**✅ A REAL PRECEDENT NOW EXISTS — use it as the template.** Droplet `D2β-5` (`ad5fd203`) repaired the
+stale spec and ran it GREEN **9/9 across all three configured projects** against a self-built
+devserver on `127.0.0.1:4952`, with **artifacts verified on disk by `ls -l`**:
+`app/.playwright-mcp/d2b-5-{1280x800,768x1024,375x667}.png` (42K / 50K / 36K). The builder OPENED one
+and confirmed it renders the real harness section with seeded rows, **not an empty state** — an empty
+render is the false-PASS this rule exists to catch. It also asserted `collectConsoleErrors`
+(`console.error` + `pageerror`) `toHaveLength(0)` per project, and locked the embedded-space argv
+round trip (3 elements, never 4) at BOTH the backend (`GET /harness`) and the UI, after a reload.
+**Earlier claims of "12/12 with retained screenshots" (CG-8) left ZERO artifacts** — HYLLA.md §9:
+*a claimed measurement with no retained artifact is not evidence.*
+**Known pre-existing, out of scope, visible in all three shots:** a `role=alert` reading *"Theme
+authority unavailable: Malformed theme authority snapshot"* (`app/src/modules/theme/ThemeProvider.tsx:322`),
+caused by the suite's stub Tauri store answering `plugin:store|get` with `[null,false]`. It is a MOCK
+artifact in the settings shell, not the harness surface — which is why FE assertions must be SCOPED to
+the component under test (`getByTestId("harness-section")`), never to an unscoped page-wide alert count.
 
 ## 1. LIVE STATE
 
