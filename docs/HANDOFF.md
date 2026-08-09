@@ -108,10 +108,16 @@ shipped (`embedding.rs:559-560`).
   `spawn_repeating_fixture_server` **SURVIVES at `guard.rs:292`**. **`SF1b` is OWED** (DL-190) and
   is summarized nowhere — `rg SF1b docs/HANDOFF.md` returned zero. Gate re-run 53/53 is accurate.
 - ~~"SPEC's DL-186 amendment is internally consistent"~~ — **UNDERSTATED, per Sol.** It tracks
-  DL-186's clauses but OMITS the ruling's explicit "NOT YET IMPLEMENTED" clause
+  DL-186's clauses but OMITTED the ruling's explicit "NOT YET IMPLEMENTED" clause
   (`MVP_DECISIONS_LOG.md:5463-5464`), while `--capability` remains optional and unread
   (`cmd/workflow.rs:44-51,65-82`). Per HYLLA.md's header a summary narrower than its record is the
-  defect. **Fixed in SPEC 2026-08-09; re-verify.**
+  defect. **Clause restored in SPEC §T1-strict, and SPEC's "T1 rests on the TOOL ALLOWLIST" was
+  disambiguated at the same time** — it now names the lagom seal and explicitly excludes
+  `DEFAULT_DENY_TOOLS`, which is a denylist and not a boundary.
+  *(⚠ PROCESS NOTE, recorded because it is the DL-200 class recurring INSIDE the DL-200 fix: an
+  earlier version of this very bullet claimed "Fixed in SPEC 2026-08-09" when no such edit had been
+  made — `rg 'NOT YET IMPLEMENTED' SPEC.md` returned empty. A false "fixed" marker is worse than an
+  open TODO, because it retires the item. **Never write "fixed" from intent; grep for the edit.**)*
 
 ### DOCS FIXED THIS SESSION (verify each landed; do not assume)
 `HYLLA.md` §1 auth paragraph + §10 `crates[25]` + `hylla-runtime` row + `hylla-workflow` row ·
@@ -502,13 +508,26 @@ harness … Hylla builds NO LLM infrastructure."* §1 already names enrichment a
 the agents Hylla LAUNCHES. **The ruling does not add a design; it makes the code match the ratified
 one.**
 
-#### AUTH — three disjoint systems, and only one can do OAuth
+#### AUTH — **FOUR** disjoint systems, and only one can do OAuth
+
+**⚠ CORRECTED 2026-08-09. This table said THREE and listed three. DL-193 was itself corrected from
+THREE to FOUR (`MVP_DECISIONS_LOG.md`: "the orchestrator missed … `hylla-settings::ApiAuthMode`,
+and the omission hid a real defect") — and this summary reproduced the error the ruling was
+corrected to remove, which dropped the defect below.**
 
 | crate | type | modes | OAuth? |
 |---|---|---|---|
 | `hylla-llm` | bare field `api_key: Option<String>` (`openai_compat.rs:32-36`) | token, or nothing | **NOT REPRESENTABLE** |
 | `hylla-config` | `ProviderAuthMode` (`providers.rs:69-77`) | `None \| ApiKey` | no |
 | `hylla-harness` | `AuthMode` (`profile.rs:49-65`) | `Subscription \| ApiKey \| None` | **the ONLY one** |
+| **`hylla-settings`** | **`ApiAuthMode`** (`harness.rs`, `parse` ~`:76-84`) | **`subscription \| api_key` — NO `none` arm** | persistence side |
+
+**THE DEFECT THE OMISSION HID: `AuthMode::None` IS UNREPRESENTABLE IN `settings.db`.**
+`hylla-harness::AuthMode` has three variants; `hylla-settings::ApiAuthMode::parse` has arms for only
+`subscription` and `api_key`, so `"none"` round-trips to `SettingsError::CorruptRow`. **A declared
+authless harness — local Ollama, LM Studio, any no-auth endpoint — cannot be persisted.** That is a
+HYLLA.md §1 enforce-the-declaration violation: the user declares something valid and Hylla cannot
+store it. Re-derive the exact line numbers before acting; this is a named, unowned code fix.
 
 **AND THE OAUTH LEG IS ORPHANED:** `cargo tree --workspace -i hylla-harness` → only `hylla-runtime`;
 `cargo tree --workspace -i hylla-runtime` → **ZERO reverse deps**. `hylla-cli`/`hylla-mcp`/

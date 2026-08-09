@@ -3057,9 +3057,27 @@ could be satisfied by a child asserting it was top-level, so the branch was forg
 CONSTRUCTION.
 
 **⚠ STATE THIS DEPENDENCY IN CODE OR THE DESIGN ONLY LOOKS LIKE SECURITY: T1's unforgeability rests
-on the TOOL ALLOWLIST, not on the `settings.db` row.** A spawned agent cannot mint a capability
-because no tool in its declared allowlist reaches the minting surface — not because the row is
-cryptographically protected. Every implementing surface carries that sentence in its rustdoc.
+on the LAGOM SEAL plus pinned-argument policy, not on the `settings.db` row — and NOT on the
+harness adapters' tool DENYLIST.** A spawned agent cannot mint a capability because the sealed
+lagom MCP projection (`packaging/lagom/*.toml`, `default-presence = "drop"`) never exposes the
+minting surface at all — not because the row is cryptographically protected, and not because a name
+was denied.
+**⚠ DISAMBIGUATED 2026-08-09 — the former wording said "the TOOL ALLOWLIST" and that is dangerously
+ambiguous.** Two different mechanisms in this system are allowlist- and denylist-shaped, and only
+one is a boundary: the lagom MCP seal IS allowlist-shaped and IS the boundary; the harness adapters'
+`DEFAULT_DENY_TOOLS` (`adapters/claude.rs:38`, `adapters/omp.rs:60`) is a DENYLIST that exists for
+CONTEXT MINIMALITY and is **NOT a capability boundary** (measured bypass — HYLLA.md §1, DL-197).
+An implementer reading the old sentence could satisfy "tool allowlist" by adding a name to
+`DEFAULT_DENY_TOOLS` and ship a T1 resting on precisely the mechanism that was measured to fail.
+Every implementing surface carries the disambiguated sentence in its rustdoc.
+
+**⚠ NOT YET IMPLEMENTED (DL-186, clause restored 2026-08-09).** This clause is part of the ruling
+and was dropped when this section was summarized — per HYLLA.md's header, a summary narrower than
+its record is the defect. `--capability` on `hylla workflow run` is **optional and unread**
+(`crates/hylla-cli/src/cmd/workflow.rs:44-51,65-82`): the flag parses and is discarded, no
+`admit()` consumes it, and `hylla-runtime`'s `admission` module is empty braces. **T1-strict
+describes the target contract, NOT shipped behaviour — never cite this section as evidence that
+admission is enforced.**
 
 **ACCEPTED COST:** a human invoking a workflow from a terminal must obtain a capability first. A
 local-operator escape hatch was offered and DECLINED (DL-186).
