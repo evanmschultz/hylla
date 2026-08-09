@@ -6724,3 +6724,71 @@ differently-named survivor and `SF1b` owed) **filed under "do NOT re-litigate"**
 4. **HYLLA.md §1 and §10 must be diffed against EACH OTHER** whenever either changes. DL-196
    refuted a claim in §10; the §10 row was fixed and the identical claim in §1 was left standing
    one page up. Fixing the instance you were TOLD about is not fixing the defect.
+
+## DL-201 · scoping the vector COUNT causes SILENT UNDERCOUNT — DL-198 refuted (probe, 2026-08-09)
+
+**DL-198 claimed: "Applying the same clause vector to the `COUNT` makes `fetch_k` the matching-pool
+size while preserving the no-silent-undercount guarantee exactly … a small, safe change, not an
+inherent limitation." THAT IS FALSE, refuted by execution.**
+
+**Probe.** Real libsql 0.9.30, production DDL at dim 4. Artifact A = 3 open rows FAR from the query;
+artifact B = 20 open rows NEAR it. Query scoped to A, k=2.
+
+```
+GLOBAL COUNT(node_id) = 24
+SCOPED  COUNT(node_id) [A, open] = 3
+LEG1  fetch_k = global total (24) -> 2 hits   [a2, a0]        CORRECT
+LEG2  fetch_k = scoped count (3)  -> 0 hits   []              SILENT UNDERCOUNT
+```
+
+**Why.** `vector_top_k` ranks GLOBALLY and the `WHERE` clause filters AFTERWARDS. With
+`fetch_k = 3` the ANN returned the three globally-nearest rows — all artifact B — and the scope
+predicate discarded all three, yielding zero hits where the true scoped top-2 is two hits. Exit 0,
+no error. This is the NO-SILENT-CAPS violation `vector.rs:788-801` already warns about in a
+production comment; DL-198 asserted the opposite without executing it.
+
+**What IS true.** The scoped COUNT is itself cheap and indexed — `EXPLAIN QUERY PLAN` shows
+`SEARCH node_embeddings USING INDEX sqlite_autoindex_node_embeddings_1 (scope_kind=? AND
+artifact_id=? AND branch=?)`, a SEARCH not a SCAN. That half of DL-198 stands. It simply cannot be
+used as `fetch_k`.
+
+**What the schema does and does not carry.** `node_embeddings` (`vector.rs:69-78`) has
+`scope_kind, artifact_id, branch, node_id, embedding, version_start, version_end`, and the scope
+triple LEADS the primary key — so artifact/branch scoping is well-supported. But **`kind` is
+ABSENT** (a JOIN to `nodes` or a new column is required), the window is a SNAPSHOT band so
+release-`Version`/git-hash need a `snapshot_versions` join, and **`top_k`
+(`traits.rs:2341-2346`) has no temporal parameter at all** — `:2338` records that
+snapshot-predicate vector search is deferred.
+
+**The workable mechanism, executed.** Per-scope PARTIAL ANN indexes are accepted and honoured:
+`PARTIAL-WHERE-artifact: OK`, `PARTIAL-WHERE-open: OK`, and a scoped `vector_top_k` over a partial
+index returned exactly the 3 artifact-A rows. A COMPOSITE index is REJECTED by libsql:
+`vector index: must contain exactly one column wrapped into the libsql_vector_idx function`.
+
+**RULING.** (a) DL-198's scoping-the-COUNT prescription is WITHDRAWN; implementing it as written
+ships a silent-undercount regression, which is worse than the O(N) scan it replaces. (b) **The
+vector read leg is a LARGE unit, not a small one** — it needs per-scope partial-index minting/
+dropping tied to artifact lifecycle, a `kind` column or JOIN, and a temporal parameter on `top_k`.
+Re-size it in planning; do not carry DL-198's "small, safe" framing. (c) Until then `fetch_k` MUST
+stay global — the O(N) cost is the price of correctness, and that trade is now measured rather than
+assumed. (d) UNMEASURED: partial-index behaviour at 500k rows (index count, write amplification,
+DDL-under-load) and recall vs the full index. The probe was 23 rows at dim 4.
+
+## DL-202 · ebooks are routed but have no loader (probe, 2026-08-09)
+
+`router.rs:22 DOC_ONLY_EXTENSIONS: &[&str] = &["pdf", "epub"]` routes `.epub` away from bage, but
+the only production `DocLoader` is `PdfiumDocLoader` (`hylla-doc/src/loader.rs:152`); `loader.rs:100`
+calls an epub loader "future". Executed against the real CLI in an isolated data dir:
+
+```
+{ "files_walked": 2, "files_ingested": 1, "files_skipped": 1,
+  "skipped": [ { "path": ".../book.epub", "reason": "NoDocLoaderConfigured" } ] }
+```
+
+**Honest skip, not a silent drop — that part is correct behaviour.** But `HYLLA.md` §3's G12
+acceptance requires "raw versioned papers/books/**ebooks** … document-kind/format routing", and
+ebooks are not ingestable at all. Routing exists; the loader does not. Either build the loader or
+amend G12; do not leave the acceptance criterion unbacked.
+
+Side-confirmation, same run: a vector-less ingest with 4 ELIGIBLE content nodes returned SUCCESS
+(`"embedding": {"type":"vectorless","nodes_seen":4}`), which is DL-161's named blocker, executed.

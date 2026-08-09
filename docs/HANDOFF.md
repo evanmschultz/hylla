@@ -53,7 +53,7 @@ Data corruption outranks absent capability; both outrank ergonomics.
 | **0** | **Doc-node eviction (DL-199)** | Worst of the set. `locator: None` + `file_path = ?4` ⇒ eviction is inert for 100% of doc nodes; **every ordinary PDF edit strands the old graph.** Blocks demo B. Fix the eviction KEY, not the locator — `locator: None` is correct per SPEC §6.6. |
 | **1** | **Code deletion detection (DL-198)** | `pipeline.rs:1027` push inside the `Built` arm. Same family as #0 and probably the same patch; both are silent corruption with a green CLI. |
 | **2** | `hylla-runtime::run` + admission (D2.5) | Gates summaries, concepts AND fusion simultaneously. **Blocked on the FORK-3 ruling and the plan re-cut.** |
-| **3** | Vector read leg (DL-194) with a **scope-aware** `COUNT` | The differentiator. DL-198 corrected DL-194's O(N) framing — scoping the COUNT preserves the no-undercount guarantee, so this is small and safe, not an inherent limit. |
+| **3** | Vector read leg (DL-194) — **a LARGE unit** | The differentiator, and currently write-only. **Do NOT scope the `COUNT`**: DL-201 refuted that by execution — `vector_top_k` ranks globally and filters afterwards, so a scoped `fetch_k` returned 0 hits where the true scoped top-2 is 2. That is a silent undercount, worse than the O(N) scan. Real mechanism = per-scope PARTIAL ANN indexes (executed, works), plus a `kind` column or JOIN, plus a temporal parameter `top_k` does not have. Size it fresh. |
 | **4** | DL-195 raw→semantic kind normalization | Prompt axis matches 3 of 92 kinds. Must ship as a user-editable DEFINITION, fail-loud on undeclared kinds — never a compiled map. |
 | **5** | DL-193 generation path through the harness | The OAuth leg is orphaned; `hylla-runtime` has zero reverse deps. Follows #2. |
 | **6** | DL-189 fallible Tauri startup | |
@@ -93,8 +93,10 @@ removes things from scrutiny. This one carried a false entry (DL-200 ruling 2). 
 
 Three temporal tiers real + distinct, `snapshot_versions` mapping, injective git-hash index ·
 **supersede-by-window-close WORKS** (`apply.rs:3186-3199`, executed 3-window proof) ·
-**enrichment parallelism is BETTER than the docs say** — levels computed but never consulted for
-dispatch; `ready.rs:83-99` gates per-unit, **no barrier**, depth-15 and depth-5 dispatch together ·
+**enrichment parallelism works and the docs describe it correctly** — `ready.rs:83-97` gates
+per-unit on `deps_satisfied`, `level` is carried and never read, so depth-15 and depth-5 dispatch
+together with no barrier; `ENRICHMENT_PARALLELISM.md:29-35` and `SPEC.md:1800,:2417` already state
+this (an earlier claim that the code was "BETTER than the docs say" was wrong — they agree) ·
 ineligible-node deadlock guard works · `PLATFORM_VISION.md:200-202` untouched · ConceptGroup rename
 holds at all four wire sites · `cg-rename.md`'s full inventory arithmetic and all 8 must-not
 baselines re-derived independently and HOLD · `d2-5.md`'s `AgentRoute` 11-field enumeration is
@@ -702,8 +704,12 @@ are corrected here, all orchestrator errors:**
 3. **`k` must EXCEED the expected row count** (`k=1` returns 1 on a 2-row table — a SILENT CAP).
 `count(*)`/`count(rowid)` stay banned: the external-`sqlite3` misplan is **ANALYZE-state-dependent**
 (same corpus, `count(*)=0` before `ANALYZE`, `=2` after, identical `EXPLAIN QUERY PLAN`).
-**⚠ AND SEE DL-194: `top_k` is only an exact count because `fetch_k = total` — the O(N) behaviour
-that must be fixed. Fixing the perf INVALIDATES this oracle; both move together.**
+**⚠ `top_k` is only an exact count because `fetch_k = total`, and that global pool is REQUIRED for
+correctness, not merely slow (DL-201, executed).** `vector_top_k` ranks globally and applies the
+scope filter afterwards, so narrowing `fetch_k` to a scoped `COUNT` silently under-returns —
+measured 0 hits where the true scoped top-2 is 2. **The oracle and the O(N) cost stand together
+until per-scope partial ANN indexes land**; a perf fix that keeps a global `fetch_k` leaves the
+oracle valid.
 
 **⚠ DL-193 CHANGES WHAT DEMO B NEEDS — read it before scoping papers.** There is **NO SUMMARY
 GENERATOR**: `cargo tree -p hylla-enrich` shows no `hylla-llm` and no `hylla-harness`; Hylla only
