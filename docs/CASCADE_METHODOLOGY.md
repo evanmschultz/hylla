@@ -520,6 +520,28 @@ Rules that follow:
    command was never re-run after an item was inserted. A reproducible claim whose command does not
    reproduce is worse than an unsourced one — it looks checked.
 
+### 11.4 MOVING A CLAIM IS A NEW CLAIM — and `git add -A` is banned mid-flight (2026-08-09)
+
+Two measured failures from the DL-203 restructure, both in the orchestrator's own work.
+
+1. **A faithfully-relocated claim is still an unverified claim.** `HYLLA.md` §1 said `search` "has
+   neither a caller `limit` nor a cursor", citing `search_types.rs:44-69`. The restructure moved that
+   sentence verbatim into `docs/HANDOFF.md` §4b, where it became the AUTHORITATIVE statement. A proof
+   lane re-derived the struct: it spans `:44-74` and carries `after: Option<Cursor>` at `:73`. **The
+   cited range stopped four lines short of the field that refutes it.** The `limit` half was true; the
+   cursor half was false; and the move laundered a §1 error into a "current state" doc.
+   **Rule: re-derive every `file:line` you MOVE, exactly as if you were writing it fresh. A move is a
+   correction (§11.3) and inherits none of the source's confidence.** Prefer moving the CLAIM and
+   re-deriving the ANCHOR over copying both.
+2. **The orchestrator NEVER runs `git add -A`, `git add .`, or any blanket stage, while ANY agent is
+   in flight. Stage explicit pathspecs only.** Measured: a blanket stage captured 23 files of a
+   still-running builder's UNFINISHED work under a commit message describing an unrelated one-line
+   doc edit. The edits were comment-only so nothing broke, but the commit was mislabeled, the
+   builder's work was split across a commit boundary mid-task, and — the real breach — bytes entered
+   history **without the tool-call-stream audit §5 requires before accepting any delegated result**.
+   The builder detected the moved HEAD and reported it; the orchestrator had not noticed.
+   **Corollary: a commit is an ACCEPTANCE. Never let one happen by accident.**
+
 ## 12. State, audit, and retro
 
 **Tree state (DL-145):** built-in Task tools drive execution and give the developer a live view;
