@@ -253,6 +253,49 @@ the product; the field the divergent-agent research track exercises (DL-147). Co
 correct implementation and has an oracle to check it; creative domains want K candidates and a
 fusion step.
 
+### 4.5 THE CHILD RECORD — what a planner EMITS
+
+A planner does not emit a task list. It emits a **record per child**, and every field below names its
+producer and its consumers, because a field nobody reads is decoration and a field two actors write
+is a conflict.
+
+| field | producer | consumers | notes |
+|---|---|---|---|
+| `id` | planner | everyone | prefixed per cascade, **globally unique in the file set** |
+| `structural_type`, `kind`, `lens` | planner | dispatch, QA | §4.1-4.3 |
+| `objective` | planner | builder | one line: what changes and why |
+| `acceptance` | planner | builder, QA | FALSIFIABLE. A clause with no failing case is not acceptance |
+| `paths` | planner | builder (edit scope), QA, **sibling-blocking input** | the file globs this node WRITES |
+| `crates` | planner | same | blast-radius input (§2.2.3) |
+| `blocked_by` | planner | scheduler | §7 — the ONLY ordering primitive |
+| `context_blocks[]` | planner | builder, QA | `{kind: code\|url\|doc\|file, ref: "path:line-line", importance: primary\|supporting\|tangential}` — our `file:line` discipline as a FIELD, not prose |
+| `sizing` | planner | plan-QA, build-QA | `{prod_symbols, prod_loc, test_loc, prod_files}`, stated SEPARATELY. **The planner sets it; the builder never authors it (DL-152).** |
+| `validation_plan` | planner | builder, QA | the exact commands, per §5.1's role matrix |
+| `unknowns[]` | planner | QA, orchestrator | §12 — empty is legal, ABSENT is not |
+| `require_children_complete` | planner | scheduler | a planner node cannot close while a child is open |
+
+**The planner shows its DL-143 arithmetic per child.** `sizing` is a claim plan-QA re-derives, and a
+planner that cannot count its own children's symbols has not decomposed them.
+
+### 4.6 QA NODES ARE AUTHORED INDEPENDENTLY — never by the node they verify
+
+**HARD RULE. A planner MUST NOT author its own QA nodes, and a builder MUST NOT author the QA of its
+own droplet.** Self-authored QA lets the author define the test it will be graded by — it can shape
+the QA to look past precisely what it got wrong. This is the same failure as same-family review
+(§6), and it is why Sol owns falsification.
+
+**Who authors them:** the orchestrator, or a dedicated QA-authoring pass, reading the plan or the
+build output as an independent party. Authoring uses the canonical per-lens checklist in this
+document plus the target node's own record — never the author's account of it.
+
+**A QA node is minted MECHANICALLY and filled SUBSTANTIVELY.** Both halves matter. A derived id
+(`<target-id>-qa-proof` / `-qa-falsification`) makes a MISSING QA node detectable by name
+construction. But a mechanically-minted stub carrying only a title and a status is worthless — its
+content would then come entirely from the persona file, making every QA node identical at every
+level and unable to attack *this* plan. Each QA node carries: `target_id` (the back-pointer),
+the acceptance clauses to confirm or attack, the `file:line` anchors to re-derive, and — for
+falsification — **the named most-likely-wrong**, derived independently from the target record.
+
 ## 5. QA placement (DL-143 — hybrid by risk tier)
 
 **The rule, and the reason it is not universal:** code has a **deterministic leaf oracle**
@@ -268,6 +311,32 @@ report complete. Pass/fail is deterministic.
 - **Fail** → the enclosing planner ingests the output, identifies the causing droplet(s), writes
   fix directives, sets them back to in-progress. Siblings already green do not rebuild.
 
+**WHO MAY RUN WHAT — the verification surface is per role, and it is narrow.** §5.1 says which
+crates get gated; this says who may invoke the gate. The reason is measured: a builder and an
+orchestrator `cargo run` deadlocked on one Cargo lock for ~30 minutes (§2.1).
+
+| role | may run |
+|---|---|
+| planner | NOTHING that builds. Read, `rg`, graphify, LSP |
+| builder | its OWN tests only — `cargo nextest run -p <crate> -E <filter>` — plus `cargo check -p <crate>`. **Never the full gate** |
+| plan-QA | read-only; no build |
+| build-QA | the named tests of the node it verifies, re-run to confirm; no full gate |
+| orchestrator / closeout | `cargo xtask ci` — **unique privilege, and only with NO builder in flight** |
+
+Every invocation pins `CARGO_TARGET_DIR` to a standing gate dir (§2.1, DL-167). A role running
+outside its surface is a dispatch defect, not a shortcut.
+
+**`BLOCKED-by-sibling-WIP` — the verdict token for a red file you do not own.** Worktree lanes
+(§2.1) move collisions from build time to merge time; they do not delete them, and §2.2.3 records a
+measured case where a `hylla-settings`-scoped droplet turned a `hylla-fe-api` file red. Classify
+BEFORE acting:
+1. Error in a file OUTSIDE your declared `paths` → report `BLOCKED-by-sibling-WIP` with path, line
+   and error text. **STOP. Never edit it.** The orchestrator routes it to the owning node.
+2. Error inside your `paths` or your own tests → yours. Fix it.
+3. A failing test that is not yours → observation only in your report. Do not touch it.
+
+Editing outside your scope to go green destroys the attribution the whole parallel model depends on.
+
 ### 5.2 Planner-level build-QA (LLM, proof ∥ falsification)
 
 Once all direct children are complete AND their deterministic gates are green, the planner node's
@@ -276,7 +345,9 @@ Once all direct children are complete AND their deterministic gates are green, t
 ### 5.3 Plan-QA on EVERY planner node
 
 When any planner node is created at any level, two plan-QA children are created:
-`qa-proof` and `qa-falsification`, both `blocked_by` the plan.
+`qa-proof` and `qa-falsification`, both `blocked_by` the plan. **Per §4.6 the planner does NOT
+author them** — the orchestrator or a QA-authoring pass does, independently, from the plan's own
+record.
 
 **Descent gate — per branch, not per tree.** A planner cannot spawn its child planners or
 droplets until both its plan-QA twins pass. **This serializes only THAT branch's depth** — sibling
@@ -296,7 +367,17 @@ was earned.
 When planning reaches the leaves AND tree depth under a cascade is **≥3**, a second plan-QA pass
 runs with full visibility into the constructed tree. It checks: blocker graph is acyclic · no two
 sibling droplets share a file without an explicit `blocked_by` · leaf acceptance criteria compose
-into the cascade's stated outcome · no orphan droplets.
+into the cascade's stated outcome · no orphan droplets · **every `blocked_by` id resolves to a node
+that exists** · **no id is used twice, in this file or any sibling cascade file.**
+
+**SEAM-DEFERRAL HUNT — the check that graph shape cannot catch.** The four above validate the
+plan's SHAPE. This one validates the CODE the plan wires INTO. For every integration seam a plan
+touches, read ~30 lines either side of the wire point and surface every `TODO`, `DEFERRED`,
+`unimplemented!()`, `todo!()`, empty `pub mod x {}`, or "blocked on" comment. **A plan that wires a
+seam with an active deferral FAILS.** Live example, verified 2026-08-09:
+`crates/hylla-runtime/src/lib.rs:30` and `:44` ship `pub mod admission {}` and `pub mod run {}` as
+EMPTY BRACES — a plan wiring admission today dead-ends into nothing, and no shape check would say so.
+Use `rg` and Read; Hylla is the PRODUCT, never our code-understanding tool (HYLLA.md §7).
 
 ### 5.6 Domain caveat — research cascades INVERT this
 
@@ -470,6 +551,22 @@ working-state model**, and our cascade has no automatic refresh for uncommitted 
 our PROCESS). **A cascade paper claiming per-drop graph currency would be FALSE today.** Keep the
 GDD claim and the cascade claim strictly separate; neither inherits the other's properties.
 
+### 11.1b EVERY SYMBOL A PLANNER WRITES IS A CLAIM — verify BEFORE writing
+
+§11's "line numbers are hints to RE-DERIVE" puts the burden on the READER. That is not enough once
+§4.5 has planners writing `context_blocks`, `paths` and acceptance full of concrete anchors: a
+fabricated anchor then propagates into every child brief and every QA node built from it.
+
+**Writer-side rule: every concrete symbol a planner embeds in a child record — file path, line
+range, function, type, test name, expected output — is a CLAIM, and the planner verifies it against
+real bytes BEFORE writing it.** A dispatch shipped two fabricated paths on 2026-07-29 (HYLLA.md §5);
+this is the control for that class.
+
+**Symbols the droplet will CREATE are marked `new — not in tree`.** Without that marker, plan-QA
+cannot distinguish a fabrication from a plan, and an absence check on a not-yet-written symbol
+produces a false finding. Any unmarked symbol that does not resolve is a plan-QA **FAIL**, not a
+note.
+
 ### 11.2 Capability-ABSENCE claims need a control probe and a second lens
 
 **Recurring measured failure, three sessions running.** Orchestrator docs repeatedly asserted a
@@ -545,8 +642,16 @@ Two measured failures from the DL-203 restructure, both in the orchestrator's ow
 ## 12. State, audit, and retro
 
 **Tree state (DL-145):** built-in Task tools drive execution and give the developer a live view;
-`docs/cascades/<name>.md` holds the durable node table (kind, structural_type, `blocked_by`,
-acceptance), written at plan-close and updated at cascade-close.
+`docs/cascades/<name>/` holds the durable node records — the §4.5 field set, one file per node,
+**no shared index file** (a single global index is merge-hostile under §2.1 lanes and was measured
+to be the fatal flaw of the prior-art system we surveyed). Written at plan-close, updated at
+cascade-close.
+
+**UNKNOWNS ARE ROUTABLE — every node closes with `unknowns[]`.** Each entry is either ROUTED (to
+`docs/DEFERRED.md`, a `human-verify` node, or a named follow-on droplet) or EXPLICITLY ACCEPTED with
+a reason. **Empty is a legal value; ABSENT is not.** Without a durable home, uncertainty evaporates
+into optimistic completion — and a planner's own named unknowns are the raw material an independent
+falsification brief is built from (§4.6).
 
 **Audit:** HYLLA.md §5's full tool-call audit is mandatory before accepting any delegated result.
 Agent summaries and self-reported "Tools Used" sections are claims to CHECK, never the audit

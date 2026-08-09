@@ -52,6 +52,20 @@ Every node carries **`structural_type`** (`cascade`/`drop`/`segment`/`confluence
 **>100 production LOC hard (61-100 ALLOWED only with written planner justification that plan-QA attacks; DL-152)**, or **>3 production files**. Over budget → sub-plan, never an oversize
 droplet. Prod-LOC and test-LOC are always stated separately.
 
+**A planner emits a RECORD per child, not a task list** — the §4.5 field set: `objective`,
+falsifiable `acceptance`, `paths` (edit scope AND sibling-blocking input), `crates`, `blocked_by`,
+`context_blocks` (`{kind, ref: "path:line-line", importance}`), `sizing`, `validation_plan`,
+`unknowns[]`. One file per node under `docs/cascades/<name>/`; **never a shared index file.**
+
+**Every symbol a planner writes is a CLAIM — verify it against real bytes BEFORE writing it**
+(§11.1b). Mark symbols the droplet will CREATE as `new — not in tree`. An unmarked symbol that does
+not resolve is a plan-QA FAIL.
+
+**Planners do NOT author their own QA nodes** (§4.6). Self-authored QA lets the author define the
+test it is graded by. The orchestrator or a QA-authoring pass writes them independently, minting the
+derived id (`<target>-qa-proof` / `-qa-falsification`) mechanically and filling it substantively
+from the target's own record.
+
 ## 3. Gates — in this order, per branch
 
 1. **Plan-QA on EVERY planner node.** Spawn `cas_*_qa_proof` ∥ `cas_*_qa_falsification`, both
@@ -62,6 +76,14 @@ droplet. Prod-LOC and test-LOC are always stated separately.
 3. **Deterministic gate.** Every crate that received droplet edits runs `cargo xtask ci` once all
    droplets targeting it report complete. Fail → the enclosing planner writes fix directives and
    sets the causing droplets back to in-progress. Green siblings do not rebuild.
+   **Who may run what (§5.1):** planners build nothing · builders run only their OWN tests
+   (`cargo nextest run -p <crate> -E <filter>`) and `cargo check -p <crate>`, **never the full
+   gate** · QA lanes are read-only or re-run only the named tests · **`cargo xtask ci` is the
+   orchestrator's/closeout's unique privilege, and only with no builder in flight** (a builder and
+   an orchestrator once deadlocked on one Cargo lock for ~30 minutes). Always pin
+   `CARGO_TARGET_DIR=/private/tmp/hylla-gate`.
+   **A red file you do not own → report `BLOCKED-by-sibling-WIP` with path, line and error, then
+   STOP. Never edit outside your declared `paths` to go green.**
 4. **Droplet-level LLM QA is RISKY-only.** Routine droplets are gated by `cargo xtask ci` alone —
    this tiering is legitimate ONLY because code has a deterministic leaf oracle. **Any RISKY
    droplet gets its own proof ∥ falsification pair PLUS an executed probe.**
