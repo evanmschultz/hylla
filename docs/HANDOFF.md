@@ -45,10 +45,16 @@ policy: STOP, it is wrong.
 
 ## 1. LIVE STATE
 
-- **Hosted CI GREEN, re-derived 2026-08-08:** `ci` run `31242631218` SUCCESS at `8b2f77d9…`
-  (= `origin/main`); `coverage` run `31237347416` SUCCESS at `449b3fcb…`. `6323571b` is an ancestor
-  of `origin/main`. **Re-derive with `gh run list --limit 5 --json conclusion,headSha,name` — never
-  quote a CI verdict from prose.**
+- **Hosted CI GREEN, re-derived 2026-08-08:** `ci` SUCCESS at `45ecb06e` (= `origin/main`, working
+  tree CLEAN, 0 unpushed). Earlier green in the same session: `9c75a74b`. **Re-derive with
+  `gh run list --limit 5 --json conclusion,headSha,name` — never quote a CI verdict from prose, and
+  never treat a shell exit code as the verdict (ARTICLES.md B5 #1).**
+- **SIBLING REPO `lagom` HAS UNCOMMITTED WORK — `/Users/evanschultz/Developer/hylla/lagom/main` @
+  `5c7ac1a`.** Two modified files (`crates/lagom-core/src/policy.rs`,
+  `crates/lagom-proxy/src/lib.rs`), `just ci` GREEN (90 core / 33 config / 28 proxy / 21 cli / 18
+  roundtrip, 0 failed). **LAGOM'S GOVERNANCE APPLIES THERE, NOT HYLLA'S:** its own `CLAUDE.md`,
+  `CASCADE_METHODOLOGY.md`, `SPEC.md`; gate is `just ci`; droplet budget ≥3 symbols / >80 LOC / >3
+  files; **NOBODY BUT THE DEVELOPER RUNS GIT THERE.** See §9.
 - **Unpushed:** re-derive with `git rev-list --count origin/main..HEAD`. Never quote a number here.
 - **Graphify metrics are VOLATILE — re-derive from `graphify-out/graph.json` immediately before use;
   never quote a figure from this file.** A snapshot taken 2026-08-08: 16,218 nodes, 42,880 links, 716
@@ -64,17 +70,29 @@ policy: STOP, it is wrong.
 
 ### D2 — the MVP blocker, SPLIT into four drops (DL-160)
 
-`hylla-harness` and `hylla-workflow` have **ZERO production callers** — verified: only
-`hylla-harness/Cargo.toml:33` depends on `hylla-workflow`, nothing depends on either. Until one
-exists, every enforcement claim in both crates is unfalsifiable.
+**"ZERO production callers" IS CORRECTED — it understated what exists (DL-171, probe D2.5-P1).**
+`hylla-harness/src/workflow.rs:224` `WorkflowAgentSpawner` (`impl AgentSpawner` at `:257`) is a
+**COMPLETE production spawner** — RunDir isolation, lagom mint + re-verify, promote-to-`audit.db`,
+cancel bridging. It has zero CALLERS, which is different. **`Engine` + that spawner composed END TO
+END with ZERO production LOC changed**, verified by a real promoted `audit.db` row. **The gap is
+route resolution + admission, NOT engine or transport work — anyone planning D2.5 as an engine
+change is planning the wrong unit.** Structural constraint found by the same probe: the wiring MUST
+be a NEW CRATE — `hylla-harness` has no `hylla-settings` dep (deliberate), `hylla-workflow` does not
+re-export `SettingsDb`, and NOTHING in the workspace depends on `hylla-harness`.
 
-- **D2-α — schema v10 + SECRET ELIMINATION.** `hylla-settings/src/harness.rs:140` serializes the whole
-  `env` map into an `env` column (`:151`), so a user key lands on disk in plaintext. v10 must
-  **SANITIZE legacy `env`**, then checkpoint/truncate journal/WAL and PROVE the sentinel absent from
-  `.db`, `-wal`, `-journal`. A RENAME-only migration was ruled and then REVERSED — renaming the table
-  preserves the leak. Split `DDL_V10_RENAME` (guarded) from `DDL_V10_CREATE` (unconditional); the
-  RED-baseline probe MUST run BEFORE any schema change. `SCHEMA_VERSION` 9→10 breaks **11 hardcoded
-  literal `9` assertions** (7 in `migrate.rs`, 4 in `lib.rs`) — name them all.
+- **D2-α — schema v10 + SECRET ELIMINATION. ✅ DONE 2026-08-08, CI-green, both QA lenses satisfied.**
+  Shipped: `aa601c19` preflight on BOTH write paths · `fcd32ffb` read projection · `d6066eea` name
+  harvest · `2f1d2edc` guarded DROP · `6191e7fb` checkpoint · `d7ccf25a` atomic v10 unit ·
+  `b07e6fa6` the permanent byte-grep CI lock · `4b4713c9` marker-decode leak fix.
+  **Both lenses FAILED the first attempt and found DIFFERENT defects (DL-170):** Sol found DL-169
+  RECREATED 19 lines below its own fix (`migrate.rs:422` decoded the prior marker as
+  `Vec<String>` with `?`, leaking the value into a `SettingsError` AND aborting migration, leaving
+  the secret on disk); the Opus proof twin found the chain had never built its central deliverable —
+  all v10 tests ran `:memory:`, so nothing greped the real DB files. **Residuals, do NOT read this
+  as blanket secret elimination:** freelist pages from pre-v10 `UPDATE`s are untouched (no `VACUUM`);
+  the `migration.v10.env_dropped` marker row is user-writable and a pre-existing STRING is
+  indistinguishable from a harvested name; parse boundaries outside `hylla-settings` are UNAUDITED
+  (DL-169). Named follow-up: have `setting_set` REJECT writes to reserved `migration.*` keys.
 - **D2-β — canonical `HarnessProfile`.** Two incompatible types share the name:
   `hylla-settings/src/harness.rs:93 prefix: String` vs `hylla-harness/src/profile.rs:123
   prefix: Vec<String>`, so **every shipped default row is un-spawnable by construction.** Canonical
@@ -414,3 +432,59 @@ rerun that partition outside the sandbox for the authoritative result.
 - **`pkill -f` kills other sessions** — track exact PIDs. **Single-line Bash only**; `sed`/`awk` and
   `python3 -c` are blocked by the command classifier (the `python3 -B <file>` form works). No
   wall-clock estimates — work-volume metrics only.
+
+## 9. SIBLING REPO `lagom` — ACTIVE CASCADE, UNCOMMITTED WORK, DIFFERENT RULES
+
+**`/Users/evanschultz/Developer/hylla/lagom/main` @ `5c7ac1a`. The developer OWNS lagom and asked for
+this fix. It is NOT a Hylla worktree and Hylla's rules do NOT apply there.**
+
+**READ FIRST, every time:** lagom's own `CLAUDE.md`, `CASCADE_METHODOLOGY.md` (584 lines), `SPEC.md`
+§3/§13, `SECURITY.md`. Differences that bite:
+- **NOBODY BUT THE DEVELOPER RUNS GIT THERE** — no commit/push/add/tag/publish by orchestrator or any
+  dispatched role. `cargo`/`just` ARE permitted (working-tree mutation is not a git mutation).
+- **Gate is `just ci`**, not `cargo xtask ci`. It does NOT cover `lagom-py`, `lagom-wasm`/`go/`
+  (workspace-excluded) — those need `just py*`, `just wasm`, `just go-test`.
+- Droplet budget: **≥3 symbols / >80 LOC / >3 files** ⇒ sub-plan.
+- **ABSOLUTE-CLAIM RULE (HARD) binds DISPATCH LANGUAGE**: a brief must say *"state exactly what is
+  enforced and cite the lock"*, NEVER *"document X as fail-closed"*.
+- **NO DRIFT**: a behavior change in `lagom-core` must propagate to CLI, Python, Node/TS, Go/wasm. A
+  capability in one binding and missing in another is a BUG, not a backlog item.
+
+### THE DEFECT (measured by probe d1 against `5c7ac1a`, executed)
+`lagom_core::Policy`/`ToolPolicy`/`Constraint` derived `Deserialize` with **no `deny_unknown_fields`**,
+so a misspelled key was SILENTLY DROPPED and `#[serde(default)]` substituted a WIDER policy:
+
+| input | was | consequence |
+|---|---|---|
+| `default-presence = "drop"` | `Ok`, `default_presence = Keep` | sealed sandbox became **passthrough** |
+| `{"tools":{"s":{"arg":{…pin…}}}}` | `Ok`, `args: {}` | **pin VANISHED; agent regained the argument** |
+| `{"range":{"min":1,"maximum":5}}` | `Ok`, `Range{min:Some(1.0),max:None}` | **half the bound vanished, looked valid** |
+
+**Worst part is not a typo scenario:** `default-presence` (kebab) is CANONICAL on the `lagom.toml`
+face while core expects `default_presence` (snake), and each face rejects the other's spelling — a
+copy-paste hazard between `lagom.toml` and mint JSON. Highest exposure was
+`lagom-proxy/src/lib.rs:108` `parse_dynamic_overlay`, **SPEC §8.1's per-agent scoping mechanism**.
+
+### DONE — uncommitted in the working tree, `just ci` GREEN
+`crates/lagom-core/src/policy.rs` — `deny_unknown_fields` on `Constraint` (`:60`), `ToolPolicy`
+(`:105`), `Policy` (`:134`), each with a doc comment citing its named lock inline per the
+ABSOLUTE-CLAIM RULE. `crates/lagom-proxy/src/lib.rs:263` — the overlay lock, **0 production LOC**.
+Every guard proven red-able by toggling it off and reproducing d1's payload verbatim.
+Developer rulings captured: route embedders through `lagom_config::load()` (NO `alias` on core;
+Hylla already does this via `79db4810`) · accept the 0.x hard-error break on py/node/Go · accept the
+regenerated committed `go/internal/wasmbin/lagom.wasm`.
+
+### RESIDUAL — must reach the docs, do NOT let it be lost
+`deny_unknown_fields` guards struct FIELDS. A typo'd **tool name** or **argument name** is a
+`BTreeMap` KEY and is structurally uncatchable by it — `{"tools":{"serch":…}}` deserializes `Ok`.
+That class is caught by `lagom-core/src/validate.rs:48-52,61-66` as `ProxyError::Drift` at
+spawn/serve **against a live upstream**, NOT at mint time. So: a misspelled POLICY-SCHEMA key now
+fails loud at mint; a misspelled TOOL/ARG name still passes mint.
+
+### REMAINING NODES
+`d7` parity fixtures (`expect: "err"` cases; verify py/node parity runners rebuild from source
+first) · `d8` `just wasm` + `just go-test` + `just go-parity` (blocks d7 — go-parity embeds the
+COMMITTED blob and would grade new err-cases against a stale engine) · `d9` Python · `d10` Node/TS ·
+`d12` docs (CHANGELOG/README/FEATURES — owes the residual above, and `lagom-proxy/src/lib.rs:102-103`'s
+"never swallow" claim which d1 FALSIFIED and the guards have since made true) · `d11` closeout.
+`d6` (mint-record strictness, `mint.rs` — 4 types, over budget) is ADJACENT and prunable.
