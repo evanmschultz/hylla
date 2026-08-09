@@ -63,15 +63,24 @@ Pre-1.0: only the latest release receives security fixes.
   DENYLIST** (`crates/hylla-harness/src/adapters/claude.rs:38,88`;
   `adapters/omp.rs:60`), which is deliberate and serves CONTEXT MINIMALITY — keeping tools out of an
   agent's context window — **not** authority. **An earlier version of this bullet claimed the default
-  "allowlists"; that was false** (corrected 2026-08-09, DL-197). The authority boundary is the lagom
+  "allowlists"; that was false** (corrected 2026-08-09, DL-197).
+  **⚠ AND THE CONTEXT-MINIMALITY BENEFIT IS CLAUDE-ONLY — corrected 2026-08-09.** An earlier version
+  of this same bullet asserted it for both adapters. `adapters/omp.rs:52-58` states that omp offers
+  no per-tool disable: its denied tools **STAY ADVERTISED** to the model and fail closed at the
+  approval gate. So on omp the denylist removes nothing from context, and a removal declaration is
+  unenforceable there and must fail loud rather than pretend. The authority boundary is the lagom
   seal plus pinned-argument policy, and it is **designed, not yet demonstrated** — see the status
   note above.
   Dirty-git-tree ingest is a typed reject by default (explicit `allow_dirty` override) — the
   declare-and-enforce shape we want everywhere.
   **REMOVED as an outward claim: an optional `hylla gdd install-hooks` pre-commit guard.** It has
-  **zero bytes of implementation** (`rg -in 'install.hook|install_hooks|pre-commit|hooksPath' crates/`
+  **zero bytes of implementation** (`rg -in 'install.hook|install_hooks|hooksPath' crates/`
   → no matches) and is filed as roadmap RM16 in `docs/DEFERRED.md`. A security policy must state only
-  what exists.
+  what exists. **(The published pattern was corrected 2026-08-09: it previously also included
+  `pre-commit`, which DOES match — 8 hits of ordinary prose in
+  `crates/hylla-mcp/src/tools/gdd.rs` — so the command as printed returned matches and contradicted
+  the sentence it was cited to support. The narrowed pattern above genuinely returns nothing.
+  A reproducible claim whose command does not reproduce is a §1 comms-rigor violation.)**
 - Branch confinement: lagom policies pin branch + snapshot/version bounds as fixed tool args
   per spawn, so an agent's declared authority cannot reach other branches (one db, branch as
   filterable; never artifact-copy-per-branch). **Designed, not yet demonstrated — see the status
@@ -79,7 +88,11 @@ Pre-1.0: only the latest release receives security fixes.
 - Untrusted corpus content is fenced (⟪HYLLA_DATA⟫) before reaching any model prompt.
 - Dependency policy: latest stable everything, pins recorded in `docs/DEPENDENCIES.md`.
   **NOT TRUE AND REMOVED: "advisory scanning in CI."** `rg -in 'cargo-audit|cargo-deny|osv-scanner|rustsec|advisory' .github/workflows/`
-  returns **nothing** — CI runs env-guard, fmt, clippy and nextest only. Corrected 2026-08-09.
+  returns **nothing** — no advisory scanner runs anywhere in CI. Corrected 2026-08-09.
+  **⚠ The "only" clause this bullet first carried was itself FALSE and is corrected 2026-08-09:**
+  push CI (`ci.yml`) runs env-guard, fmt, clippy and nextest, but `.github/workflows/coverage.yml`
+  additionally runs `cargo-llvm-cov` with the 70% floor on a nightly `0 3 * * *` cron plus manual
+  dispatch, and is BLOCKING where it runs. Absent = advisory scanning; present = nightly coverage.
   **Also honest about the ledger itself:** ~17 direct manifest dependencies have no entry in
   `docs/DEPENDENCIES.md` at all (including `focaccia`, the Unicode case-fold crate the trust-path
   boundary runs on), and exactly ONE pin in that file carries the re-evaluation trigger HYLLA.md §2

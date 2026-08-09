@@ -100,13 +100,19 @@ them, no speculative abstraction.
   child-completeness. *(Corrected 2026-08-09: an earlier version of this bullet described MCP
   **sampling** as an optional fast path. No sampling code exists —
   `rg 'sampling|create_message|CreateMessageRequest' --type rust` returns nothing repo-wide. Summary
-  generation runs through spawned harness agents, DL-193.)*
+  generation is RULED to run through spawned harness agents (DL-193) — that is the decision, not
+  yet the state: the assembly layer `hylla-runtime` still ships empty `admission`/`run` modules with
+  zero reverse dependencies, so no generation path is wired today. Corrected 2026-08-09.)*
 - **Surfaces.** A **Tauri v2 + React 19 + TypeScript** desktop app — a hard fork of
   **terax v0.8.5**, Apache-2.0 attribution retained — and an **MCP stdio**
   server. *(Corrected 2026-08-09: this previously read "SolidJS … built from scratch". Both halves
   were wrong; SolidJS was dropped 2026-07-12 and the app is a fork, not original work.)*
-  The MCP surface is search-first: keyword + vector search, path and
-  neighborhood traversal, graph stats, and skills.
+  The MCP surface is search-first: **keyword** search, path and
+  neighborhood traversal, graph stats, and skills. *(Corrected 2026-08-09: this previously
+  advertised "keyword + vector search". Embeddings are WRITTEN on the configured CLI ingest path,
+  but no MCP tool reads them — `vector_search` has zero production callers, and
+  `LibsqlStorage::search()` is FTS5 only. Vector search is the differentiator and it is not yet
+  exposed; wiring the read leg is a named, unshipped unit.)*
 
 Verified dependency pins live in `docs/DEPENDENCIES.md` (owned by a separate
 research pass) — this README intentionally does not hardcode version numbers.
