@@ -4690,6 +4690,66 @@ FE ingest paths is a named blocker for the demos, not a nice-to-have.**
 The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
 **authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
 
+## DL-170 · Both lenses FAILED D2-α; DL-169 was recreated 19 lines below its own fix (orch, 2026-08-08)
+
+**BOTH independent lenses returned FAIL on the same claim, finding DIFFERENT defects.** This is the
+single strongest vindication of the two-lens rule in the project's history: neither pass alone would
+have caught what shipped.
+
+### Sol (security falsification, HIGH) — two HIGH findings, both EXECUTED
+
+**S1 — DL-169 RECREATED, in the same function, 19 lines below its own fix.**
+`migrate.rs:403` correctly walks `JsonValue` and **discards** the serde error — that IS the DL-169
+fix, applied to the legacy `env` decode. `migrate.rs:422` then decodes the PRIOR MARKER as
+`serde_json::from_str::<Vec<String>>(&raw)?` and propagates the error verbatim; `error.rs:169`
+displays the serde source. Sol EXECUTED it: a marker of `[9876543210]` made production
+`SettingsDb::open` return `invalid type: integer '9876543210', expected a string`, and **migration
+ABORTED before the DROP and the stamp — leaving the historical env column and its value on disk.**
+So the leak path also becomes a denial-of-migration.
+
+**S2 — the marker trusts pre-existing user-controlled data.** `settings.rs:126` permits ANY
+key/value, so `migration.v10.env_dropped` can pre-exist with attacker- or user-authored content.
+`migrate.rs:420-427` decodes it, merges, and re-persists. Sol EXECUTED: a v9 DB whose env value and
+whose pre-existing marker both contained `SURVIVING_ENV_VALUE_<nonce>` migrated to v10 with the
+marker RETAINING the value and those bytes still in `settings.db`. **The marker can therefore contain
+a VALUE, and the blanket historical-erasure claim is false under a legitimate key collision.**
+
+**S3 (MEDIUM) — `harness.rs:92` derives `Debug` while `:103` holds the env values.** An unredacted
+diagnostic surface on the type itself.
+
+### Opus proof twin — a different, non-overlapping blocking finding
+
+**F1 — the chain never built its central deliverable.** `tests/secret_on_disk.rs` has ONE commit
+(`b89ebef0`, the d1 baseline), is still `#[ignore]`d, still ASSERTS THE DEFECT, and its own doc calls
+itself "superseded by the v10 GREEN test" — **which does not exist.** All four v10 tests run against
+`v9_conn()` = `:memory:`, so NOTHING greps `settings.db`/`-wal`/`-shm`/`-journal`. The byte-level
+erase claim had no permanent CI lock at all. Also F3/F4/F5: three factual overclaims in the
+orchestrator's own `HYLLA.md` rewrite, including "absent at all four scan points" contradicted by the
+very evidence line it cited (`point=1 … found=true` is the pre-drop baseline).
+
+### WHY THIS IS THE RULING
+
+**A generalized ruling does not audit its own neighbourhood.** DL-169 was written, verified by
+execution, and generalized to "every parse boundary that touches secret input" — and the SECOND
+decode inside the SAME FUNCTION was left unfixed by the author of the generalization. Writing the
+rule created the feeling of having solved the class. **When a defect class is found, the fix is not
+complete until every instance in the enclosing scope is enumerated by grep and checked individually.**
+For this class the grep is `rg 'from_str::<' ` plus every `?` on a serde result.
+
+**Same-lens review would have shipped this.** Opus hunted acceptance completeness and found a missing
+test; Sol hunted exploitability and found a live leak plus a migration abort. The overlap was ZERO.
+DL-140's "two lenses, not alternatives" is now backed by a measured non-overlapping catch on a
+security claim, not just the 2026-08-04 handoff case.
+
+**Tally: TWELVE defective orchestrator artifacts this session, ZERO shipped builder defects.** The
+briefs and the prose are the weak link. Both lenses being adversarial toward the ORCHESTRATOR's
+output — explicitly instructed as such in these dispatches — is what caught it.
+
+**Follow-ups, all NAMED and none done here:** fix `:422` to a content-safe decode (d3.15) · decide
+whether a corrupt marker should abort migration at all, or be quarantined so the DROP still proceeds ·
+`#[derive(Debug)]` redaction on env-bearing types · the missing byte-grep CI lock (d3.14, in flight).
+**D2-α is NOT closed.** No claim of secret elimination may be published until these land.
+
 ## DL-169 · A deserializer is an exfiltration path; C2 squash set narrowed (orch, 2026-08-08)
 
 **THE FINDING — verified by EXECUTION, not argument.** The d3.7 dispatch (orchestrator-authored)
