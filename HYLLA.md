@@ -624,6 +624,15 @@ Active sequencing = `docs/HANDOFF.md` §0-NOW; unit specs/tracks =
   **Measured 2026-08-09: ~80 GiB across NINE `hylla-*` gate dirs; after reclaim, ~58 GB across the
   TWO standing dirs** — DL-167 traded unbounded COUNT for unbounded SIZE and nothing watched the size.
   **Re-derive with `cargo xtask reclaim`; do not expect these figures to hold.**
+  **WHERE THE BYTES ACTUALLY ARE, measured — do not guess at this:** `debug/incremental` was **~22 GB
+  of the 58** (19-21 GB in `hylla-gate`, 3.0 GB in `hylla-gate-tauri`) and is **PURE CACHE**.
+  Incremental compilation helps an edit-compile loop and HURTS a gate dir, which runs full-workspace
+  suites reusing almost nothing. **`export CARGO_INCREMENTAL=0` in the gate recipe is the single
+  largest standing-disk lever** (see `docs/HANDOFF.md` §6). By contrast `debug/deps` (~16 GB) is close
+  to the honest floor: 24 crates × test binaries statically linking libsql-ffi, 21 tree-sitter
+  grammars, pdfium, rustls and tauri, with `debug = "line-tables-only"` already applied.
+  **Steady state after both is ~20-25 GB, NOT single digits** — the dependency set is genuinely heavy
+  and a target claiming otherwise is wrong.
   `cargo xtask reclaim` now REPORTS gate-dir sizes; it is report-only BY DESIGN and deletes nothing,
   because scratch holds §5 acceptance evidence (Sol transcripts, probe stdout) until promoted into
   `docs/evidence/`. **An over-broad reaper costs evidence, silently, which is worse than costing disk.**

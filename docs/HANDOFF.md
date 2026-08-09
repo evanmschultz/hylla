@@ -557,7 +557,15 @@ still returned exit 0. **`GATE_RESULT: PASS` with exit 0 is the ONLY pass.**
 set -o pipefail
 export PATH="/Users/evanschultz/.cargo/bin:$PATH"
 export GATE_TARGET=/private/tmp/hylla-gate   # STABLE + REUSED. Never mktemp -d — see DL-167.
-mkdir -p "$GATE_TARGET"; echo "GATE_TARGET=$GATE_TARGET"
+# MEASURED 2026-08-09: `debug/incremental` was 19-21 GB of hylla-gate's 44 GB, and 3.0 GB of
+# hylla-gate-tauri's 14 GB — ~22 GB of PURE CACHE. Incremental compilation is a win for an
+# edit-compile loop and a LOSS for a gate dir, which runs full-workspace suites where almost nothing
+# is reused. Turning it off is the single largest standing-disk lever available (58 GB -> ~36 GB).
+# `debug/deps` (16 GB) is NOT comparable waste: 24 crates x test binaries each statically linking
+# libsql-ffi, 21 tree-sitter grammars, pdfium, rustls, tauri. `debug = "line-tables-only"` already
+# minimizes it; that figure is near the floor for this dependency set.
+export CARGO_INCREMENTAL=0
+mkdir -p "$GATE_TARGET"; echo "GATE_TARGET=$GATE_TARGET CARGO_INCREMENTAL=$CARGO_INCREMENTAL"
 GATE_FAILURES=""
 step() { echo "=== $1 ==="; shift; "$@" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: $*"; }
 
