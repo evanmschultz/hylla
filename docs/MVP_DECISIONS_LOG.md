@@ -6954,3 +6954,81 @@ DL-140's "Opus-vs-Opus is not an independent lens" holds.
    entered history without the §5 tool-call-stream audit. **A commit is an ACCEPTANCE; never let one
    happen by accident.** The builder detected the moved HEAD and reported it; the orchestrator had
    not noticed.
+
+## DL-206 · FORK-3 RESOLVED — spawn credentials resolve from the live environment; `key_command` DEFERRED (dev-ruled 2026-08-09)
+
+**THE DEFECT, restated precisely.** `PROFILE_COLUMNS` omits `env` and `row_to_profile` synthesizes
+`env: BTreeMap::new()` (`crates/hylla-settings/src/harness.rs:364`). That is CORRECT for secret
+safety — it is the D2-α fix — but it means an api-key-authed spawn resolves no key at all and dies
+on `MissingApiKeyEnv`. **The fork was mis-framed as "where do credentials come from"; the actual bug
+is that the declared key NAME is never resolved against anything.**
+
+**RULED — four parts, in order:**
+
+1. **Resolve the declared key NAME against the ORCHESTRATOR'S LIVE PROCESS ENVIRONMENT at spawn
+   time, in `crates/hylla-harness/src/seed.rs` — never from `settings.db`.** That file already
+   documents itself as "the ONE place a spawn-time credential is materialized" (`seed.rs:1`), with
+   `SeedFile` "credential-FREE by contract" (`:6`) and credentials riding "a DISTINCT channel"
+   (`:10`) — all byte-verified 2026-08-09. The correct home already exists; nothing new is designed.
+2. **REFUSE a literal secret value in both `key_env_var` and any future credential field, at the
+   TYPE level**, extending D2-α's fail-loud `reject_env_values`, with an error naming the fix
+   ("supply a variable NAME, not a value"). Research finding: **this is the ONLY structural
+   prevention that exists** for the developer's named worry (users pasting keys into shareable
+   workflow definitions). GitHub push protection and gitleaks are DETECTION and are bypassable —
+   push protection is repo-default-OFF and "I'll fix it later" is an accepted bypass reason.
+   **Hylla is already stronger here than git, docker, cargo and npm, all of which accept a literal
+   secret in their config file. Do not give that up.**
+3. **Document `direnv` / `.env` as the supported way users populate that environment.** Zero Hylla
+   code. It solves "export it every session" without `~/.zshrc`, and is gated by an explicit
+   per-file `direnv allow` — structurally the same trust decision §1 already ratified for GDD repos.
+   The OpenAI SDK's own README recommends the `.env` route to keep keys out of source control.
+4. **Env is the LAST HOP regardless**: the child receives `ANTHROPIC_API_KEY=` / `OPENAI_API_KEY=`
+   in its spawn env, **never in `argv[]`**. This constrains §1's "Declaration = `argv[]`": the argv
+   channel MUST stay secret-free, as `seed.rs` already treats it.
+
+**DEFERRED, and the reason is load-bearing: `key_command` (the `apiKeyHelper` /
+`git credential-*` / `aws credential_process` / `cargo:token-from-stdout` / kubectl-exec pattern).**
+It is a documented exact fit for "declare, never store" — Claude Code itself ships `apiKeyHelper`
+(`code.claude.com/docs/en/settings`), and it would let a user reach a keychain or vault with Hylla
+compiling in NONE of them, which is the §1 requirement. **It is deferred because it converts a
+settings row into an arbitrary-code-execution primitive, and Hylla's architecture makes that worse
+than it is for git.** git's helper is set by a human editing their own `~/.gitconfig`. Hylla's
+profiles live in `settings.db` beside workflow definitions that §1 explicitly wants users to author,
+download and SHARE. The moment a shareable definition can carry a `key_command`, importing a
+workflow is RCE on the importer's machine — as the user, OUTSIDE every isolation control, and
+BEFORE any lagom gate or RunDir applies, because it must run to produce the credential the spawn
+needs. **Blast radius comparison that decided it: pasting a key leaks ONE key belonging to the
+person who pasted it; a malicious `key_command` in a downloaded definition owns every importer.**
+AWS — the most conservative source surveyed — ranks its own `credential_process` "(Not recommended)".
+**Ship it only once the import boundary is STRUCTURAL** (bound to the trusted-path popup; settable
+only from the local profile layer; structurally unreadable from an imported definition; per-command
+approval in the `direnv allow` shape). **Intending that boundary is not enough.**
+
+**UNVERIFIED, do not treat as settled:** whether Codex and omp expose a helper equivalent was not
+researched (does not affect parts 1-4, which are Hylla-side). A macOS `ps -E` probe was
+**INCONCLUSIVE — its positive control also failed**, so NOTHING may be written claiming macOS hides
+process environments from `ps`. **What IS established: Linux `/proc/<pid>/environ` is ptrace-gated
+and therefore SAME-UID READABLE** (`man7.org/linux/man-pages/man5/proc_pid_environ.5.html`) — on
+this threat model every agent and every user shell share a uid, so a sibling agent CAN read a peer's
+spawn environment. Env-var delivery is the universal convention, not a strong isolation boundary.
+Crash-dump capture of process environment is **UNVERIFIED — no source fetched.**
+
+## DL-207 · Tier-0 code precedes the plan re-cuts; they run in PARALLEL (dev-ruled 2026-08-09)
+
+**Code-plan items 0 and 1 — PDF-pipeline eviction (DL-199) and code deletion detection (DL-198) —
+start FIRST and need NO cascade artifact.** Both are silent data corruption with a green CLI: every
+PDF edit strands the old graph, and a vanished file's nodes stay `version_end IS NULL` at HEAD
+forever. They actively corrupt any corpus in use, and neither depends on `d2-5.md` or `emb2.md`.
+
+**The two plan re-cuts run CONCURRENTLY with that code work, not before it.** Both artifacts are
+NOT DISPATCHABLE: `d2-5.md` has 4 RISKY-evidence cycles (two are length-2 self-deadlocks — A waits
+on B, B waits on A, neither can ever start) and `emb2.md` has a non-closed blocker graph with 5
+edges naming the retired `A-fn`. Amendment blocks inserted at the TOP of both shifted every
+`file:line` cited INSIDE them — the same defect class as the `search_types.rs:44-69` citation that
+stopped four lines short of the field refuting it (DL-205). **Re-cut from current bytes; prefix
+finding ids per file to close the 17 cross-file id collisions; re-derive every anchor.**
+
+**Why this ordering:** dispatching D2.5 from a cyclic plan either stalls or forces the orchestrator
+to improvise the build order, which makes the plan decorative. But serializing the corruption fixes
+behind a planning pass leaves the corruption running. Doing both at once costs nothing — they share
+no files.

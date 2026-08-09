@@ -11,7 +11,8 @@
 > wins and THIS file is what must be corrected. A clause present in a record and absent here is a
 > DEFECT HERE, never a repeal — reversal requires a new dated ruling naming what it supersedes.**
 > Any §1 edit summarizing a ruling cites the record's `file:line` and is diffed clause-by-clause
-> against it. `docs/PLATFORM_VISION.md:200-202` is PROTECTED — do not edit.
+> against it. `docs/PLATFORM_VISION.md:200-204` is PROTECTED — do not edit. (Widened from `:200-202`
+> 2026-08-09: the fusion ruling it exists to protect is at `:202-204`; `:200-201` is the omp ruling.)
 >
 > `AGENTS.md` was DELETED 2026-08-04 (developer decision); do not recreate it. `CLAUDE.md` in
 > both bare root and `main/` = POINTER to this file, carries no independent rules. Any other
@@ -142,7 +143,7 @@ Decided, load-bearing every wave:
   the DECLARED one; MAST is our default taxonomy and MUST ship as a user-replaceable DEFINITION.
   **Fusion = both paths user-selectable (naive judge-compose + bage unit-level); full
   customizability, lock-in nothing — users can design their own fusion/judge compositions**
-  (`docs/PLATFORM_VISION.md:202-204`; `:200-201` is the omp ruling). Per-agent contribution % logged (generic audit substrate,
+  (`docs/PLATFORM_VISION.md:202-204`). Per-agent contribution % logged (generic audit substrate,
   independent of whether anyone fuses). **The FE is a viewer/editor over definitions — never a
   second workflow engine.**
 - **Harness runner + universal agent isolation (SPEC §1.1.30, §14.1)**: EVERY agent Hylla launches —
