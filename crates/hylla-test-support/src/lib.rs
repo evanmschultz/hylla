@@ -16,6 +16,7 @@
 //! a `Storage`-shaped API.
 
 pub mod contract;
+pub mod fixture_server;
 pub mod fixtures;
 
 pub use contract::storage_contract_suite;

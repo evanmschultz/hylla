@@ -29,6 +29,12 @@ test-doubles = []
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }
+# SF1a (DL-190): the embeddings loopback fixture server lives ONCE, in hylla-test-support.
+# It was `#[cfg(test)]`-private here and had ALREADY forked in-crate (openai_compat.rs:291 vs
+# guard.rs:286, diverged on the non-2xx reason phrase) — the copy-paste divergence the ruling
+# kills. Acyclic: hylla-test-support deps only hylla-model + hylla-storage, neither of which
+# reaches hylla-llm. Dev-dep only, so the fixture cannot exist in a shipped artifact.
+hylla-test-support = { path = "../hylla-test-support" }
 
 [lints]
 workspace = true

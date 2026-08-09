@@ -272,75 +272,14 @@ impl ChatModel for OpenAiCompat {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{BufRead, BufReader, Read, Write};
+    // Not a fixture-server use: `bounded_embed_maps_declared_timeout_to_timeout_error`
+    // binds its own silent listener (accept-then-never-reply), which the shared
+    // replaying server deliberately cannot express.
     use std::net::TcpListener;
 
+    use hylla_test_support::fixture_server::spawn_fixture_server;
+
     use super::*;
-
-    /// Spins up a one-shot HTTP/1.1 server on an OS-assigned loopback port,
-    /// accepts exactly one connection, and replays `status`/`body` verbatim.
-    ///
-    /// This is NOT a behavioral fake of Ollama's semantics — it never branches
-    /// on request content or synthesizes provider-shaped data. It exists so
-    /// `OpenAiCompat::embed`/`generate` (URL formation, HTTP send, status
-    /// branch, JSON decode, empty-result guard) run under the fast tier
-    /// against the exact bytes captured from a real Ollama instance, closing
-    /// the coverage gap the `#[ignore]`d live tier alone can't close (that
-    /// tier is opt-in and skipped by the merge gate). Built on `std::net`
-    /// only — no mock-HTTP crate is wired into this crate's `Cargo.toml`.
-    fn spawn_fixture_server(status: u16, body: Vec<u8>) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
-        let addr = listener.local_addr().expect("read bound addr");
-
-        std::thread::spawn(move || {
-            let (stream, _) = match listener.accept() {
-                Ok(pair) => pair,
-                // Test process exit racing the listener teardown is the only
-                // realistic cause; there is no result to report to (this runs
-                // detached on a background thread), so this is an intentional
-                // no-op rather than a panic that would only kill this thread.
-                Err(_) => return,
-            };
-            let mut reader = BufReader::new(stream.try_clone().expect("clone stream for read"));
-
-            // Drain the request line + headers up to the blank line, tracking
-            // Content-Length so the request body (the JSON payload the
-            // adapter sent) is fully read off the socket before responding —
-            // skipping this would leave bytes on the wire and can wedge some
-            // HTTP clients waiting on a reused connection.
-            let mut content_length = 0usize;
-            loop {
-                let mut line = String::new();
-                let n = reader.read_line(&mut line).unwrap_or(0);
-                if n == 0 || line == "\r\n" || line == "\n" {
-                    break;
-                }
-                if let Some(rest) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    content_length = rest.trim().parse().unwrap_or(0);
-                }
-            }
-            let mut discard = vec![0u8; content_length];
-            let _ = reader.read_exact(&mut discard);
-
-            let mut stream = stream;
-            let header = format!(
-                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
-                reason = if (200..300).contains(&status) {
-                    "OK"
-                } else {
-                    "ERROR"
-                },
-                len = body.len(),
-            );
-            // Best-effort write on a detached background thread — if the test
-            // has already dropped its client, there is nowhere to surface a
-            // write failure, so it's intentionally not propagated.
-            let _ = stream.write_all(header.as_bytes());
-            let _ = stream.write_all(&body);
-        });
-
-        format!("http://{addr}")
-    }
 
     /// `embed()` against a server replaying the REAL captured Ollama fixture
     /// exercises URL formation, the HTTP send, the success-status branch, and

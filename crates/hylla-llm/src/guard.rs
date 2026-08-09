@@ -277,45 +277,13 @@ mod tests {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
 
+    use hylla_test_support::fixture_server::spawn_fixture_server;
+
     use super::*;
     use crate::openai_compat::OpenAiCompat;
 
-    /// One-shot loopback server replaying `status`/`body` verbatim (real
-    /// captured bytes, no request-content branching) — mirrors the adapter's
-    /// own fixture harness so the guard runs against real provider bytes.
-    fn spawn_fixture_server(status: u16, body: Vec<u8>) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-        let addr = listener.local_addr().expect("addr");
-        std::thread::spawn(move || {
-            let Ok((stream, _)) = listener.accept() else {
-                return;
-            };
-            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-            let mut content_length = 0usize;
-            loop {
-                let mut line = String::new();
-                let n = reader.read_line(&mut line).unwrap_or(0);
-                if n == 0 || line == "\r\n" || line == "\n" {
-                    break;
-                }
-                if let Some(rest) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    content_length = rest.trim().parse().unwrap_or(0);
-                }
-            }
-            let mut discard = vec![0u8; content_length];
-            let _ = reader.read_exact(&mut discard);
-            let mut stream = stream;
-            let header = format!(
-                "HTTP/1.1 {status} OK\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
-                len = body.len(),
-            );
-            let _ = stream.write_all(header.as_bytes());
-            let _ = stream.write_all(&body);
-        });
-        format!("http://{addr}")
-    }
-
-    /// Multi-request sibling of [`spawn_fixture_server`]: loops `accept`, replaying
+    /// Multi-request sibling of
+    /// [`hylla_test_support::fixture_server::spawn_fixture_server`]: loops `accept`, replaying
     /// the SAME `status`/`body` bytes to EVERY connection with NO request-content
     /// branching. Byte-replay only (a faithful real-data provider, not a
     /// behavioral fake of provider length semantics — HYLLA no-behavioral-mocks
