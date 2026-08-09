@@ -4774,30 +4774,106 @@ through current public APIs (`LibsqlStorage.conn` is `pub(crate)`; `VectorIndex`
 `top_k`/`apply_embedding_outcomes`), which would invalidate the acceptance oracle at `emb2.md:202,
 203, 221, 251, 254, 256`. **Referred to an executed probe rather than ruled from reading.**
 
-## DL-190 · The embeddings test substrate has ONE owner: `hylla-llm`'s existing fixture server (dev-ruled, 2026-08-09)
+## DL-192 · The `count(node_id)` oracle is FINE; `top_k` already solves it, and the misplan is ANALYZE-SENSITIVE (probe, 2026-08-09)
 
-**Closes the shared-abstraction gap DL-191 records.** `spawn_fixture_server` ALREADY EXISTS at
-`crates/hylla-llm/src/openai_compat.rs:291` but is `#[cfg(test)]`-private to `hylla-llm`, so no
-consumer can reach it. **RULED: move it behind the EXISTING `test-doubles` feature**
-(`hylla-llm/Cargo.toml:28`), making it the single shared substrate for every EMB2 lane.
+**RESOLVES Sol's BLOCKING 4 (DL-191) by EXECUTION. Sol's PREMISE is true and its CONCLUSION is
+false** — the distinction is the whole entry.
 
-**WHY THIS ONE.** Zero new crates, one owner, and it reuses code that already works. Consumers add an
-optional `hylla-llm` dev-dep with `features = ["test-doubles"]` — **the exact pattern
-`hylla-ingest/Cargo.toml:44` already uses**, so there is precedent in-tree rather than a new
-convention. It also composes with Sol's refutation (DL-191): because
-`resolve_content_embedding_runtime` CAN construct a real runtime from `hylla-fe-api`, a loopback HTTP
-fixture exercises the **production client on declared timeouts** rather than substituting an untimed
-fake — strictly better evidence, and it removes the need for `F4-t` as originally conceived.
+**PREMISE TRUE:** `crates/hylla-storage-libsql/src/lib.rs:904-905` really is
+`pub struct LibsqlStorage { pub(crate) conn: Connection }`, and
+`rg 'pub fn conn|impl Deref|pub fn connection' crates/hylla-storage-libsql/src/` returns **zero** —
+there is no public accessor. `VectorIndex` (`hylla-storage/src/traits.rs:2322-2376`) really ships only
+`dim()`/`top_k()`/`apply_embedding_outcomes()`. *(Sol's citation for the internal SQL was wrong:
+`vector.rs:818-820`, not `lib.rs:818-820`.)*
 
-**REJECTED — `hylla-test-support`:** the canonical home, but it would need a dep on
-`hylla-ingest`/`hylla-llm` (a probable dev-dep cycle), and it is prod churn under `emb2.md:49`'s own
-convention with no child owning it. **REJECTED — per-crate `test_doubles` modules:** keeps worktree
-lanes fully disjoint, which is a real argument, but writes the same double three times, and §2.2.1
-exists to stop exactly that.
+**CONCLUSION FALSE — a working cross-crate mechanism ALREADY EXISTS and is already used.**
+`crates/hylla-ingest/tests/embedding_pipeline.rs:182-197` verifies persisted embeddings through
+`storage.vector().top_k(...)`. Nobody needed a new seam.
 
-**OWED:** add the substrate to `emb2.md`'s §2.2.1 table as **S8, sole owner `hylla-llm`**, before any
-lane is re-dispatched. The table's omission is what caused the failure; re-planning without fixing the
-table reproduces it.
+**`top_k` IS AN EXACT ROW-COUNT ORACLE, and the reason is structural:** `vector.rs:818-830` sets
+`fetch_k = total` (a count of ALL rows) and early-returns `Ok(vec![])` when `total == 0`, so the ANN
+candidate pool is the whole table and only `LIMIT ?k` truncates. Measured on a real file-backed
+libsql 0.9.30 corpus built through the real `IngestPipeline` with real `with_content_embedding`:
+query direction is irrelevant (orthogonal AND the **zero vector** both return the full 2, with no
+div-by-zero), contentless returns `Ok(0)` — a clean non-error PASS matching DL-161.
+
+**MANDATORY CLAUSE — the footgun that must appear in every acceptance using it:** `k` must exceed the
+expected row count. **Measured: `k=1` returns 1 on a 2-row table** — a too-small `k` silently
+undercounts, which is a SILENT CAP. `k = u32::MAX` returns 2.
+
+**STATE THE SEMANTICS:** `top_k` is HEAD-only (`traits.rs:2338-2340`), so it counts OPEN windows;
+`count(node_id)` also counts closed ones. For "eligible content has a LIVE embedding" the HEAD-only
+reading is the semantically *correct* oracle, not a compromise.
+
+**NEW FINDING, NOT IN ANY DOC — THE MISPLAN IS ANALYZE-STATE-DEPENDENT.** Same corpus file, external
+`sqlite3 3.51.0`: before `ANALYZE`, `count(*)=0` / `count(rowid)=0` / `count(node_id)=2`; after
+`ANALYZE; PRAGMA optimize;`, `count(*)=2` — **same `EXPLAIN QUERY PLAN` text, different answer.** The
+immutable-URI confound was excluded (a plain writable path reproduces it). Rust libsql returned 2 in
+both stats states.
+**CONSEQUENCE: do NOT relax the `count(*)` ban on the strength of "pinned libsql plans it correctly
+today."** The external-engine answer flips with statistics state, so `count(*)` is
+**non-deterministic across stats state** — which is exactly why the `count(node_id)` rule is right and
+must stay. HYLLA.md §1's existing wording ("external-sqlite/query-plan hazard") is CORRECT but
+under-specified; the ANALYZE dependence is the mechanism.
+
+**RECOMMENDED ORACLE for every EMB2 acceptance clause** — zero new deps, callable from all four
+surfaces (`hylla-cli`, `hylla-fe-api`, `hylla-mcp`, `app/src-tauri` all already dep
+`hylla-storage-libsql`, and `top_k` is on the public `hylla-storage` port):
+`Storage::vector()` → `top_k(&vec![0.0; dim().get()], u32::MAX, Some(&scope))` → `hits.len()`.
+**Backstop, only if a surface must count CLOSED windows:** open the corpus FILE with a `libsql`
+dev-dep and `SELECT COUNT(node_id)` or enumerate — proven correct, but requires `open_local`, never
+`open_in_memory`.
+
+**OWED DOC EDIT:** `emb2.md:202,203,221,251,254,256` should read *"row count via `top_k` enumeration
+or `count(node_id)`"*.
+
+**INCIDENTAL, AND IT CORROBORATES THE §1 BLOCKER:** both on-disk repo corpora —
+`main/.hylla/db.sqlite3` and `main/.hylla/dogfood.db` (270 MB) — read `count(node_id) = 0`. Those are
+**genuinely zero embedding rows**, consistent with HYLLA.md's "CLI ingest with NO embedding
+declaration still returns vector-less SUCCESS" named blocker. Not a measurement artifact.
+
+## DL-190 · The embeddings test substrate has ONE owner: `hylla-test-support` (dev-ruled, 2026-08-09; SUPERSEDES this entry's own first ruling)
+
+**Closes the shared-abstraction gap DL-191 records.**
+
+**⚠ THIS ENTRY WAS FIRST RECORDED WITH A FALSE PREMISE AND WAS RE-RULED THE SAME DAY. The correction
+is kept visible rather than overwritten, because the failure mode matters more than the outcome.**
+The orchestrator first put `hylla-llm` to the developer and justified rejecting `hylla-test-support`
+by asserting it "would need a dep on `hylla-ingest`/`hylla-llm` — a probable dev-dep cycle."
+**That is FALSE.** `crates/hylla-test-support/Cargo.toml:11-21` deps are `hylla-model`,
+`hylla-storage`, `tokio`, `futures`, `serde`, `serde_json`, `smol_str`, `anyhow`, `tempfile`,
+`pretty_assertions` — **no `hylla-llm`, no `hylla-ingest`, no cycle.** A wire-level openai-compat
+fixture server serves JSON over TCP and needs `tokio` + `serde_json`, both already present.
+**The developer ruled on a false premise, and Sol's C-plan pass caught it.**
+
+**AND THE TREE HAD ALREADY DECIDED THIS.** `crates/hylla-cli/Cargo.toml:44-47` carries a committed
+comment naming this exact plan: *"EMB2-C: the embeddings fixture server must be reachable from BOTH
+`src/**` `#[cfg(test)]` and `tests/*.rs` — a `#[cfg(test)] mod` inside `src/` is invisible to
+integration targets, and duplicating it is the copy-paste divergence this drop exists to kill. No new
+external crate."* — with `hylla-test-support = { path = "../hylla-test-support" }` on the next line.
+**A dependency was added for a server that was never written**, and three planners then each invented
+a private substitute.
+
+**RULED: MOVE `spawn_fixture_server` from `crates/hylla-llm/src/openai_compat.rs:291` (where it is
+`#[cfg(test)]`-private and unreachable) INTO `hylla-test-support`.** Move, not copy — the committed
+comment at `:45-46` names copy-paste divergence as the thing this kills. Consumers already depending
+on `hylla-test-support` (`hylla-cli` does) need **no manifest change at all**.
+
+**WHY MOVE RATHER THAN PROMOTE IN PLACE:** promoting inside `hylla-llm` still works, but it leaves
+`hylla-cli/Cargo.toml:44-47` describing a plan that did not happen, and forces every other consumer
+to add a NEW optional `hylla-llm` dev-dep plus a feature flag instead of using a dep it already
+carries. **REJECTED — two copies:** exactly the divergence `:45-46` forbids. **REJECTED — per-crate
+`test_doubles` modules:** keeps worktree lanes fully disjoint, a real argument, but writes the same
+double three times and §2.2.1 exists to stop that.
+
+**IT ALSO COMPOSES WITH SOL'S REFUTATION (DL-191):** because `resolve_content_embedding_runtime` CAN
+construct a real runtime from `hylla-fe-api`, a loopback HTTP fixture exercises the **production
+client on declared timeouts** rather than substituting an untimed fake — strictly better evidence,
+and it removes the need for `F4-t` as originally conceived.
+
+**OWED:** add the substrate to `emb2.md`'s §2.2.1 table as **S8, sole owner `hylla-test-support`**,
+before any lane is re-dispatched. The table's OMISSION is what caused the failure; re-planning
+without fixing the table reproduces it.
 
 ## DL-189 · The desktop startup PANIC is a BLOCKING defect, not an accepted cost (dev-ruled, 2026-08-09)
 
