@@ -1,5 +1,23 @@
 # CG-RENAME — `Community` → `ConceptGroup` — durable node table
 
+## Status: **CLOSED-GREEN** (rename shipped `46c695f8`, DL-173). Amended 2026-08-09.
+
+> **Two defects, byte-verified. The inventory itself is SOUND — independently re-derived: all
+> arithmetic paths (52+63+16+1=132, 6+3+11+1=21, 141 reconciliation, 156 prod / 128 test), all 8
+> must-not baselines, and CG-12 oracle A returning zero. Do not re-audit those.**
+>
+> **C1 · FORK-2's EVIDENCE IS MIS-CITED.** `:80` says `docs/MVP_BUILD_PLAN.md:228` "records a DATED
+> measurement under the name `hylla_community`". Re-executed: `rg 'hylla_community'
+> docs/MVP_BUILD_PLAN.md` → **ZERO**, and `:228` is a U4.2 build-plan table row citing
+> `community.rs`/`get_community` with no measurement and no date. **The freeze rationale — "rewriting
+> a dated measurement falsifies its provenance" — therefore does not apply to that line.** Compounded:
+> FORK-2 says "Both stay in MUST-NOT" but `MVP_BUILD_PLAN.md` is absent from the 8-file must-not set,
+> and CG-12's (B1)/(B2) oracles are both keyed to exactly 8.
+>
+> **C2 · `CG-2b` IS ORPHANED FROM THE CONFLUENCE.** `:106` gives it `blocked_by —` and it appears in
+> no downstream `blocked_by`: CG-9's confluence lists `CG-2,3,4,5,6,7b,8` and omits it. Its 2
+> production lines are gated by no confluence and no oracle.
+
 Unit (A), the RENAME ONLY. Plan-close artifact (CASCADE_METHODOLOGY §12).
 **Line numbers are HINTS — RE-DERIVE.**
 

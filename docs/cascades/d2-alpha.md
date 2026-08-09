@@ -1,6 +1,28 @@
 # D2-α — SCHEMA v10 + SECRET ELIMINATION — durable node table
 
-**A LIVE SECURITY DEFECT: a resolved API key is written to disk in plaintext today.**
+## Status: **CLOSED-GREEN** (schema v10 + v11 shipped). Amended 2026-08-09.
+
+> **⚠ THE HEADLINE BELOW IS NO LONGER TRUE AND MUST NOT BE READ AS CURRENT.** This file opened on
+> "a resolved API key is written to disk in plaintext today" — accurate when written, **FIXED AND
+> SHIPPED since**. `rg 'serde_json::to_string\(&profile\.env\)'` → **ZERO**; `reject_env_values`
+> now fails loud on both write paths (`hylla-settings/src/harness.rs:304`), `PROFILE_COLUMNS` omits
+> `env`, `row_to_profile` synthesizes `env: BTreeMap::new()` (`:364`), the column was DROPPED at
+> `SCHEMA_VERSION = 10`, and `no_secret_value_field` guards it at `:706` (the doc's `:140` / `:519-564`
+> anchors have all drifted). A shipped plan artifact left reading as a live vulnerability is its own
+> hazard.
+>
+> **Two internal inconsistencies, unresolved:** `:211` (S11) says d3 is FIVE files counting the
+> FORK-3-sanctioned `settings_cmds.rs` carve-out, while `:262` (M4) says "4 files, within the file
+> cap"; `:220` makes M-amendments override, so 4 wins — but M4 silently dropped the carve-out file
+> that `:27-30` sanctions and `:109` polices, i.e. the override resolves it the wrong way. And the
+> **durable node table was never reconciled with its own amendments**: `:49` d3 still reads
+> `~10-11 sym | ~140-180/~120` against M4's `~14 sym | ~150-200`, `:50` d4 reads `0/~150` against
+> M5's `~230-250`. The machine-readable half of a plan-close artifact is the half that must be right.
+>
+> **Note on ids:** this file's Sol findings `S1`–`S8` collide with `emb2.md`'s shared-abstraction ids
+> `S1`–`S7` and with `d2-5.md`'s `S8` engine-composition unit. `emb2.md` renamed its `S8`→`SF1` but
+> the other collisions are LIVE. Prefix finding ids (`SOL-S1`) when this is re-cut.
+
 Plan-close artifact (CASCADE_METHODOLOGY §12). Line numbers are hints — RE-DERIVE.
 
 ## The defect, byte-verified

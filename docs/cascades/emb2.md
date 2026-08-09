@@ -1,5 +1,65 @@
 # EMB2-ALL-SURFACES — durable node table
 
+## Status: **OPEN — PARTIALLY SHIPPED, NOT RE-DISPATCHABLE.** Amended 2026-08-09 by a seven-lane audit.
+
+> **⚠ THIS PLAN MUST BE RE-CUT BEFORE ANY FURTHER EMB2 DISPATCH.** Six byte-verified defects; two
+> would cause a builder to redo shipped work, and one invalidates the file's own dependency graph.
+> AMENDMENT only — the re-cut happens in the planning session after the §0-STOP sweep is signed off.
+>
+> **E1 · THE `blocked_by` GRAPH HAS 19 DANGLING IDS — the rule this file states at `:160` is
+> violated wholesale by this file.** Ids referenced in a `blocked_by` with no row in this file:
+> `J4` (`:137`) · `J1, J2b, J3` (`:147`) · `F2-r, F2-w` (`:144`) · `F3-r, F3-w` (`:145`) ·
+> `B-2, B-3` (`:139, :333`) · prose-only `C1a…C7` (`:158`), `C6b` (`:353`), `SF1a` (`:77`),
+> `SF1b` (`:82`), F4's `a1/a2/P` (`:159`).
+> **WORST: `A-fn` is struck through as SUPERSEDED at `:138`, yet is still named in FIVE live edges**
+> — B (`:139`), C (`:140`), D (`:141`), F1 (`:142`), Z (`:149`) — and its stated replacements
+> `A-fn-a`/`A-fn-b` have no rows either. Every consumer edge points at a retired id.
+> `:156-160` ADMITS the graph "is NOT CLOSED" but omits `A-fn`, `F2-r/w`, `F3-r/w`, `B-2/B-3` — the
+> admission is itself incomplete on 8 ids, including the 5-edge breakage.
+>
+> **E2 · TWO NODES RE-PLAN WORK THAT IS ALREADY SHIPPED.**
+> `:41-46` calls a typed timeout discriminator "load-bearing for EMB2-P" and says "without one,
+> EMB2-P's acceptance is unexecutable", requiring J to add it. **`LlmError::Timeout` ALREADY EXISTS**
+> — `crates/hylla-llm/src/traits.rs:36`, with `openai_compat.rs:374,408` shipping tests that assert
+> `Timeout` ≠ `Transport`. A named unexecutable-acceptance blocker that is already closed.
+> `:29,:35-36` claims `ContentEmbeddingRuntime::new` takes `Arc<dyn Embedder>` so structural
+> exclusion "REQUIRES changing that signature ⇒ EMB2-J necessarily edits `embedding.rs`, file count
+> rises to ≥3". **The newtype is SHIPPED** — `embedding.rs:559-560 pub fn new(embedder:
+> BoundedEmbedder, …)`, struct field `:515`. **J's entire ≥3-file / over-budget / RISKY
+> justification rests on an edit already made.** Re-size J from scratch.
+>
+> **E3 · THE `Z` ORACLE'S BASELINE IS STALE AND THE NEAR-MISS IT WARNS ABOUT HAS HAPPENED.**
+> `:313-314` says `rg 'EMBED_CONTENT_ALGO: &str' crates app/src-tauri` gives a "pre-drop baseline:
+> THREE" and that "the required transition is 3→1, never 3→2+1". Re-executed: **FOUR** —
+> `content_runtime.rs:31` (the canonical const A-const landed) plus the three originals at
+> `hylla.rs:243`, `common.rs:178`, `devserver.rs:112`. **The canonical was added and none of the
+> copies were removed: that IS 3→2+1, already.** The oracle now under-reports survivors.
+> `resolve_content_embedding_runtime` is duplicated the same way (`content_runtime.rs` and
+> `hylla-cli/src/cmd/common.rs:277`).
+>
+> **E4 · ARITHMETIC AND UNDERIVABLE FIGURES.** `:353` — "deletes 98 lines and adds ~4 … that is
+> **106**"; 98 + 4 = **102** (the >100 conclusion survives, the number does not). `:188-191` derives
+> ~80 LOC then states a "re-derived floor **~76**" that is both underivable by any command and
+> LOWER than the figure it claims to floor. `:82` puts `spawn_repeating_fixture_server` at
+> `guard.rs:324`; it is **`:292`**.
+>
+> **E5 · ANCHOR DRIFT** (re-derive all): `IngestSummary` is `dto.rs:295` not `:267-281`, and
+> `ingest_summary` is `api.rs:413` not `:402` · `openai_compat.rs` `pub fn new` = `:47`,
+> `with_api_key` = `:64`, not `:41,57`.
+>
+> **E6 · SELF-CONTRADICTION AND AN UNBUDGETED COST.** `:390` says "TWO inverted edges in one artifact
+> is a pattern" while `:377`, thirteen lines up, says "this is the THIRD inverted edge in this one
+> artifact". (It is now the FOURTH — see `docs/HANDOFF.md`'s F-ORDER-2 bullet.) Separately, F4-b's
+> "3 call sites in 2 other files" (`:367`) is true as scoped but the arity flip forces **19 further
+> edits inside `api.rs`'s own `#[cfg(test)]`**, never stated — DL-143 is not breached (test LOC is
+> excluded) but this is exactly the no-test-budget omission SF1 exists to prevent.
+>
+> **VERIFIED AND HOLDING, do not re-check:** `SF1a` shipped and `rg 'fn spawn_fixture_server'
+> crates/` returns exactly ONE (`fixture_server.rs:28`) · `hylla-test-support`'s 10 deps contain no
+> `hylla-llm`/`hylla-ingest`, so there is NO dependency cycle · the `NonZeroU32` row-verification
+> contract and `traits.rs:2344` · Z oracles 2/3/4 · the corrected F-ORDER edges at `:144-146` and
+> `:373-378` · `content_embedding: None` is exactly one site (`pipeline.rs:496`).
+
 Content embeddings on EVERY production ingest surface, under DL-161/162/163.
 Plan-close artifact (CASCADE_METHODOLOGY §12). Line numbers are hints — RE-DERIVE.
 
