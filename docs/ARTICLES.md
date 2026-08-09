@@ -108,10 +108,13 @@ total, not only the ones that misfired — otherwise it is survivorship bias dre
    `|| echo "PARTITION $N FAILED"`, swallowing a real partition failure AND a `cargo xtask coverage`
    exit-100 while still returning 0. **Defence: read the instrument's declared verdict line, never the
    pipeline's status.**
-2. **`count(*)` on a vector-indexed table.** `SELECT COUNT(*) FROM node_embeddings` returns **0 on a
-   fully populated table** via external `sqlite3`: the `libsql_vector_idx(embedding)` EXPRESSION index
-   has an empty b-tree by design and the planner picks it as a covering index. `count(node_id)` reads
-   correctly. This produced a near-published "embeddings failed" conclusion when embeddings were
+2. **`count(*)` on a vector-indexed table.** Via external `sqlite3`,
+   `SELECT COUNT(*) FROM node_embeddings` is **ANALYZE-state-dependent**: on the same populated rows
+   it returns 0 before `ANALYZE` and the correct count after `ANALYZE; PRAGMA optimize;`, with an
+   identical `EXPLAIN QUERY PLAN`. The `libsql_vector_idx(embedding)` EXPRESSION index has an empty
+   b-tree by design and the planner may pick it as a covering index. So the reading is not reliably
+   zero and not reliably right — it is **unpredictable**, which is the reason to ban it rather than
+   to memorize a wrong value. `count(node_id)` reads correctly. This produced a near-published "embeddings failed" conclusion when embeddings were
    working — and the same query sat in PRODUCTION code (`vector.rs`) guarding an early
    `return Ok(Vec::new())`, i.e. one planner change away from silently disabling all vector search.
 3. **Per-crate green is not workspace green.** A builder ran `cargo check`, `nextest`, and `clippy`
@@ -126,9 +129,13 @@ total, not only the ones that misfired — otherwise it is survivorship bias dre
 6. **Second-hand reasoning.** An academic framing (Formal Concept Analysis) was proposed for a data
    structure the author had never opened, on the strength of one agent's one-line summary. It was
    withdrawn — the formalism required a lattice derivation the system does not perform.
-7. **A gate that lies RED (DL-166).** `guard.rs:621`'s live embed test gates on `OPENAI_API_KEY`
-   being merely SET (`:622`), hardcodes `api.openai.com` (`:629`), and `.expect`s the response
-   (`:645`) — so ANY transport blip becomes a product-failure verdict. It fired during the DL-167
+7. **A gate that lied RED (DL-166) — FIXED; this is a historical instance.** The live embed test in
+   `crates/hylla-llm/src/guard.rs` gated on `OPENAI_API_KEY` being merely SET, hardcoded
+   `api.openai.com`, and `.expect`ed the response — so ANY transport blip became a product-failure
+   verdict. **The fix shipped:** `:600` reads the env, `:606-607` accept a
+   `HYLLA_EMBED_GUARD_LIVE_URL` override so the host is no longer hardcoded, and `:622-642` is an
+   exhaustive `match` whose `Err(Transport | Timeout)` arm prints `SKIP` and returns instead of
+   asserting, with a `// DL-166` why-comment at `:624-625`. It fired during the DL-167
    disk-exhaustion window and reported a defect in a healthy tree; CI stayed green only because CI
    has no key and never reaches the assertion. This is the mirror of false-green and is not milder:
    a false green hides one defect, whereas a false red teaches the process to discount a red gate,

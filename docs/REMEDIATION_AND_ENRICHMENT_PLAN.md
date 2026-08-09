@@ -4,7 +4,7 @@
 > enrichment-parallelism gap analysis. `docs/HANDOFF.md` §0-NOW and
 > `docs/MVP_EXECUTION_PLAN.md` §0-A supersede every completion, sequencing, wave, and model-tier
 > statement below. Tier columns record the 2026-07-12 process and are not executable runtime
-> policy; use `AGENTS.md` for Codex or `CLAUDE.md` for Claude Code.
+> policy; use `HYLLA.md`, the sole operative authority for every runtime.
 >
 > Active enrichment/concept status: E4a/E4b/E4C-0 and E6 LANDED; E4C-1 IN PROGRESS
 > (typed provider authority/model join pushed/CI-green; production embed/reject stage pending).

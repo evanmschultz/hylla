@@ -55,7 +55,15 @@ Decided, load-bearing every wave:
   · **PDF gate caps resolve and are then discarded**: `hylla-config::resolve_pdf_gate_caps` has zero
   production callers and the sole real call site `hylla-doc/src/loader.rs:165` passes
   `PdfGateCaps::default()` — a user's declared cap is silently replaced by the compiled constant
-  · `DEFAULT_DENY_TOOLS` in both adapters (DL-197).
+  · `DEFAULT_DENY_TOOLS` in both adapters (DL-197)
+  · **`MAX_NESTING = 3` (`hylla-workflow/src/validate.rs:20`) REJECTS a user-declared workflow**
+  four levels deep, with no config key, no serde field and no override — a compiled limit on what a
+  user may DECLARE, which is the first rule's exact prohibition
+  · `hylla-audit` retention: `DEFAULT_RETENTION_DAYS = 30` is caller-supplied with no hylla-config
+  key, so §1's "settable retention window" is settable only by an API with no production caller
+  · per-model thresholds reach `ThresholdTable::from_toml` ONLY as a raw `thresholds_toml` string
+  over the MCP wire (`hylla-mcp/src/tools/concepts.rs:391,769`) — no file layer, no env layer, no
+  provenance, so hylla-config is not the sole config reader on that path.
   **LOWER SEVERITY, listed separately so it does not dilute the above:** `fusion/mod.rs:49
   DEFAULT_EVIDENCE_BYTES` IS declaration-overridable (`FusionConfig` derives serde with
   `#[serde(default)]`) and truncation is LOGGED, not silent — the residual is only coercion on an
@@ -111,11 +119,26 @@ Decided, load-bearing every wave:
   CreateMessageRequest' --type rust crates/` returns **empty, repo-wide**. DL-193 rules that ALL
   summary and concept GENERATION runs as spawned harness agents (OAuth) and that `ChatModel` is NOT
   the generation path — so sampling is neither the default NOR a shipped fast path.
-- **Storage = ONE trait, ONE adapter: embedded libsql.** Single atomic `apply(ChangeSet)`; write
-  entrypoints = `apply` + `apply_cas` (typed guarded intents, incl. exact concept mutation CAS) +
-  `promote_working` (GDD-commit atomic promotion primitive — re-stamp closes + open committed +
-  delete working residue in ONE txn; Track V unit V3). ChangeSet = only GENERAL write unit; reads
-  cursor-drained by default; explicit `limit` = only truncation, always reported. Search tools =
+- **Storage = ONE trait, ONE adapter: embedded libsql.** Single atomic `apply(ChangeSet)`.
+  **COMMITTED-BAND write entrypoints** = `apply` + `apply_cas` (typed guarded intents, incl. exact
+  concept mutation CAS) + `promote_working` (GDD-commit atomic promotion primitive — re-stamp closes
+  + open committed + delete working residue in ONE txn; Track V unit V3), with **ChangeSet the only
+  general committed-band write unit**.
+  **THE GDD WORKING BAND HAS ITS OWN SET, and this list is not exhaustive of the trait:** `Storage`
+  ships **19 mutating methods**, and `advance_working` / `advance_working_set` write `nodes`/`edges`
+  rows DIRECTLY (`advance.rs:654,737,1144,1197`) via a SECOND general write unit,
+  `Vec<WorkingSetOp>` (`traits.rs:765,1998`), with its own validate-all-before-any-write + CAS
+  contract (`traits.rs:1969-1976`). That is deliberate — working rows are UPDATEd in place per the
+  GDD bullet — but any claim of "three entrypoints, one write unit" is false. The remaining mutators
+  (`upsert_artifact`, `delete_artifact`, the ingest-candidate trio, `advance_artifact_latest_version`,
+  `record_snapshot_version`, `record_external_facts`, `record_doi_binding`, `record_activation`,
+  `reconcile_working_band`, `abandon_working_band`, `VectorIndex::apply_embedding_outcomes`) are
+  narrow typed operations, not general write units.
+  **Reads cursor-drained by default — EXCEPT `search`**, which has neither a caller `limit` nor a
+  cursor (`SearchQuery`, `hylla-model/src/search_types.rs:44-69`) and is capped at
+  `DEFAULT_SEARCH_LIMIT = 20` (`hylla-storage-libsql/src/search.rs:110`). Truncation IS reported, so
+  NO-SILENT-CAPS holds, but hit 21 is structurally unreachable. Explicit `limit` = only truncation,
+  always reported. Search tools =
   thin projections over storage search capability. Nebula seam guard: no caller assumes
   libsql-FTS5/free-transaction semantics. **Production corpus adapters MUST expose vector
   capability** (EMBEDDINGS REQUIRED, below): a vector-less adapter may satisfy the ABSTRACT storage
@@ -677,7 +700,7 @@ crates[27]{crate,role,invariants_gotchas}:
   hylla-enrich,"ready-NOW per-node feed, child-completeness gate, eligibility policy","ready.rs per-unit dep-set predicate — level NEVER consulted; ineligible-counts-satisfied deadlock guard; R5: frontier widens to {contains,imports}. ⚠ PER-NODE DURABLE COMPLETION IS A CONTRACT, NOT SHIPPED HERE (corrected 2026-08-09): `rg 'durable|persist' crates/hylla-enrich/src/*.rs` = ZERO and `rg -ni 'crash|restart|resume|recover' crates/hylla-enrich/` = ZERO — see §1 crash-recovery bullet. ⚠ R5 is HALF-DELIVERED: the frontier WAITS on `imports` deps (handlers/ready.rs:125) but EnrichmentContext (context.rs:332-344) then hands the agent containment children ONLY — pure cost, no benefit"
   hylla-concept,"concept extract/refine/cross-artifact, analogy prefilter+verdict","exact-sense identity + CAS lane per §1 concept mapping (CS1 · E7b-1 · E7b-2A landed; E7b-2B typed atomic multi-scope txn precedes E7c MCP; E8 owns slug-reconstructing analogy/link conversion); corpus sentinel single-sourced (U2)"
   hylla-llm,"Embedder/ChatModel/AnalogyJudge traits + openai-compat adapter; fence + prompt registry (E1)","client MUST set timeouts (Q5); auth = {auth_mode,key_env_var,base_url}; fence_untrusted() clause-before-fence ⟪HYLLA_DATA⟫; per-type templates, NO generic fallback"
-  hylla-search,"FTS/vector/CONCEPT-GROUP projections, batched-BFS shortest_path, rerank","RENAME LANDED 2026-08-09 (DL-173, dev-ratified): analytics/concept_group.rs ships ConceptGroup/get_concept_group/get_concept_group_bounded, MCP wire hylla_concept_group — clean break, ZERO aliases, all four wire sites converged (tools/analytics.rs name+check_tool, registry.rs wire_name, packaging/lagom/researcher.toml). It was a MISNOMER (SPEC §4.20): membership is a concept plus its expresses-members, decided by embeddings prefilter + LLM verdict, and members may share NO edges — the opposite of a topology-only community. Name 'community' stays RESERVED for genuine topological detection, which STILL DOES NOT EXIST — zero Louvain/Leiden/modularity/Infomap/SBM code anywhere (re-verified docs/evidence/CGRENAME_BASELINE.txt). Unit B (Infomap, DL-173 R2) is the parity work; the rename alone does NOT satisfy graphify parity. SearchHit.score adapter-defined; weighted rerank (veracity·trust·activation+UCB) lands here; activation side-table owned here, NEVER via apply()"
+  hylla-search,"FTS/vector/CONCEPT-GROUP projections, batched-BFS shortest_path, rerank","RENAME LANDED 2026-08-09 (DL-173, dev-ratified): analytics/concept_group.rs ships ConceptGroup/get_concept_group/get_concept_group_bounded, MCP wire hylla_concept_group — clean break, ZERO aliases, all four wire sites converged (tools/analytics.rs name+check_tool, registry.rs wire_name, packaging/lagom/researcher.toml). It was a MISNOMER (SPEC §4.20): membership is a concept plus its expresses-members, decided by embeddings prefilter + LLM verdict, and members may share NO edges — the opposite of a topology-only community. Name 'community' stays RESERVED for genuine topological detection, which STILL DOES NOT EXIST — zero Louvain/Leiden/modularity/Infomap/SBM code anywhere (re-verified docs/evidence/CGRENAME_BASELINE.txt). Unit B (Infomap, DL-173 R2) is the parity work; the rename alone does NOT satisfy graphify parity. SearchHit.score adapter-defined; weighted rerank (veracity·trust·activation+UCB) lands here. Activation: this crate owns the DECAY/BLEND SEMANTICS only (activation.rs ships one item, `decayed()` :75) — the TABLE and its reads/writes live in hylla-storage-libsql/src/activation.rs behind Storage::record_activation:1722 / activations:1749, and never via apply(). ⚠ TWO DIVERGENT PRODUCTION SEARCH PATHS, no shared contract: MCP calls search_weighted with BlendWeights and records activation (hylla-mcp/src/tools/search.rs:340,348,377); fe-api/Tauri/devserver call plain search (hylla-fe-api/src/api.rs:343) with NO veracity gating, NO activation decay, NO UCB, NO reinforcement — so a retracted node (veracity 0.0) is suppressed in MCP and SURFACED in the FE. ⚠ apply_token_budget (rank.rs:267), documented as the NO-SILENT-CAPS enforcer, has zero production callers"
   hylla-findings,"SARIF ingest","serde-typed; validate() before use; AF1 fuzz harness + named corpus + stable smoke landed; sustained campaign = future evidence"
   hylla-checks,"graph checks (zizmor fixture = real 1.26.1 capture) + tier-2 pairing checks (S3a)","GraphCheck impls: resource acquire/release pairing, lock balance, spawn hygiene — containment-presence only (CFG = AF9), findings-never-verdicts, RAII FP honesty in reasons[]"
   hylla-deps,"dependency graph surfaces","cross-surface JOIN posture"

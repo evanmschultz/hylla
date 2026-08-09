@@ -68,8 +68,8 @@ store, enrichment + concepts + analogy end to end).
   config, never universal constants.**
 - **MCP sampling cannot be assumed.** Claude Code does not advertise the
   capability. Any "consumer's model does the work" flow must be expressible as
-  agent-driven tool calls (context-pull + submit). Keep sampling as an optional
-  fast path only.
+  agent-driven tool calls (context-pull + submit). Sampling is unimplemented and
+  is NOT a generation path (DL-193); the agent-driven path is the only path.
 - **Dependency-leveled enrichment exists internally but not for agents.** The
   ready-queue scheduler (§1.1.17, dep-ordered, SCC collapse) is exactly the
   level-0..n bottom-up policy — but agents can't see it. **V2: expose a
@@ -174,12 +174,12 @@ of minted vs rejected pairs; track precision at fixed candidate budgets.
   natively provides keyword (FTS5) + vector search, which likely closes the §3
   search gap at the storage layer — the v2 search tools should be designed as thin
   projections over storage capabilities exposed through the storage trait surface.
-- **FE: Tauri + SolidJS + TypeScript, built from scratch. NO stil.** A small
+- **FE: Tauri v2 + React 19 + TypeScript, a hard fork of terax v0.8.5 in `app/`.** (SUPERSEDED 2026-07-12, `docs/PLATFORM_VISION.md:186`: the original ruling said SolidJS built from scratch; SolidJS was dropped.) A small
   hand-rolled, self-consistent design system; clean/simple/pretty; the graph view
   must be designed against the §2 FE lessons (decl-level granularity, folding,
   force/cluster layout, names not IDs).
 - Summaries/concepts remain agent-driven via MCP tools; embeddings via
-  OpenAI-compatible Ollama endpoints; sampling stays optional-fast-path only.
+  OpenAI-compatible Ollama endpoints; sampling is unimplemented and not a generation path (DL-193).
 
 Second round of rulings (post-evaluation, 2026-07-07 — see
 `RUST_REWRITE_EVALUATION.md` for the analyses these settle):

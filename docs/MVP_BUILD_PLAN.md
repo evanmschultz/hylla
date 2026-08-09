@@ -12,8 +12,8 @@
 > rulings and unit acceptance designs. Its wave order, dependency pre-steps, test-model tiers,
 > completion language, and model names are historical. Current authority is
 > `docs/HANDOFF.md` §0-NOW/§0-GATE +
-> `docs/MVP_EXECUTION_PLAN.md` §0-A + `HYLLA.md` + the active runtime file (`AGENTS.md` for
-> Codex, `CLAUDE.md` for Claude Code).
+> `docs/MVP_EXECUTION_PLAN.md` §0-A + `HYLLA.md`, the sole operative authority for every runtime
+> (`CLAUDE.md` is a pointer to it).
 >
 > Current execution (AF32 and QJS1 pushed/CI-green under DL-115 at
 > `0c25dc1`, run 30148178750; CS1 A-E2 pushed/CI-green at `8a9c4d9`, run 30156346487,

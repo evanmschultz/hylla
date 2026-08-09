@@ -6,7 +6,7 @@
 
 > Integrates `docs/PLATFORM_VISION.md` (items 1–8 = MVP scope; 9–13 roadmap-excluded) with
 > `docs/REMEDIATION_AND_ENRICHMENT_PLAN.md` (tracks A U1–U9, B E1–E8, N N1, C GDD). Method
-> current: runtime-specific orchestration from `AGENTS.md` (Codex) or `CLAUDE.md` (Claude
+> current: runtime-specific orchestration from `HYLLA.md` (sole authority; `CLAUDE.md` is a pointer) (Claude
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.
 
@@ -290,7 +290,7 @@ snapshot → DEFERRED.md (tracked, scheduled with gdd-e2e lane).
 
 ```toon
 g_units[3]{id,unit,wave,detail}:
-  GV1,"HYLLA.md full inversion",0,"LANDED then amended DL-98/99: HYLLA.md = shared architecture/quality/safety constitution; AGENTS.md owns Codex runtime policy; CLAUDE.md owns restored Claude Workflow/persona + DL-81 tiers; active runtime file wins only for runtime mechanics"
+  GV1,"HYLLA.md full inversion",0,"LANDED then amended DL-98/99: HYLLA.md = shared architecture/quality/safety constitution; HYLLA.md owns runtime policy for every harness; CLAUDE.md owns restored Claude Workflow/persona + DL-81 tiers; active runtime file wins only for runtime mechanics"
   GV2,"community files",0,"CONTRIBUTING.md (alignment>volume, discuss-first, one-PR-one-change, invariant-locking test for core changes, AI-code-must-be-read, branch prefixes, heavy-dep justification) + SECURITY.md (contact-address-TBD placeholder, 3-field report, in/out-scope: workspace+src-tauri+MCP, honest can't-promise: agents-run-with-your-perms + providers-see-data) + CODE_OF_CONDUCT.md (short covenant + ladder). KEEP stricter divergences: 70% coverage floor, dense-docstring mandate"
   GV3,"CI hygiene",1,"cargo-machete advisory job (would've auto-caught Q1); keep terax .size-limit.json and Q3 Rust size values as measured goals/regression telemetry, not MVP, merge, or capability vetoes (DL-110/DL-111). Root hosted CI does not currently invoke the nested app size workflow; do not claim otherwise. win+mac platform matrix w/ nextest retries; dependabot + PR/issue templates + CODEOWNERS; SKIP coderabbit (own review machinery). Correctness/security/lint block; audit/dead-code advise"
 ```
