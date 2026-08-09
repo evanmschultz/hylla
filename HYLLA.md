@@ -127,7 +127,10 @@ Decided, load-bearing every wave:
 - **Workflows**: declarative **USER-DECLARED**-typed DAG skeleton (serde JSON, settings.db,
   FE-renderable, auto-triggers user-declared agent types) + rquickjs-sandboxed JS hooks
   (capability-scoped: injected hylla ops only; ops/memory/timeout caps). **Node PRIMITIVES**:
-  `agent | parallel | pipeline | conditional | loop | reduce`. **`judge` and `fusion` are NOT
+  `agent | parallel | pipeline | conditional | loop`. **`reduce` IS NOT AND HAS NEVER BEEN A `Node`
+  VARIANT** (corrected 2026-08-08 — this list previously claimed it): `def.rs` ships SEVEN variants,
+  test-locked by `schema_node_kind_enumerates_seven_variants`, and `Reduce` exists only as a
+  `HookKind`. **`judge` and `fusion` are NOT
   primitives** — they are shipped workflow DEFINITIONS composed from those primitives, exactly as a
   user composes their own; adding a composite needs no recompile. Hook kinds are likewise an OPEN
   registry supplied by the definition.
