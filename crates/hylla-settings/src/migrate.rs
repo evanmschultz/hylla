@@ -434,6 +434,43 @@ async fn record_dropped_env_names(conn: &Connection) -> Result<(), SettingsError
     Ok(())
 }
 
+/// `PRAGMA wal_checkpoint(TRUNCATE)`, hard-failing a BUSY return.
+///
+/// [`migrate`]'s v10 arm calls this UNCONDITIONALLY, OUTSIDE the
+/// [`column_exists`] DROP guard, for FORWARD-SAFETY ONLY — **not** to close a
+/// crash window. The shipped mode is `journal_mode=delete` (measured M1;
+/// nothing in this crate issues `PRAGMA journal_mode`), where the pragma is a
+/// safe no-op: one row, `busy=0 log=-1 checkpointed=-1`, no error (M2) — hence
+/// no mode branch to rot. On that path the dropped secret is ALREADY gone
+/// BEFORE the checkpoint (M3: `point=2 found=false`); `secure_delete=ON` is the
+/// load-bearing element, this call is not. It becomes load-bearing only if a
+/// future build enables WAL, where the WAL probe measured the secret still
+/// readable pre-checkpoint. Evidence:
+/// `docs/evidence/D2A_V10_DELETE_MODE.txt` M1/M2/M3.
+///
+/// # Errors
+/// Driver failures, a missing pragma row, or `busy != 0`
+/// ([`SettingsError::CorruptRow`]) — BUSY means frames were left unretired, so
+/// it is surfaced, never logged-and-continued.
+async fn checkpoint_truncate(conn: &Connection) -> Result<(), SettingsError> {
+    // RETURNS A ROW (busy, log, checkpointed) — `execute` would discard it, and
+    // the BUSY signal with it.
+    let mut rows = conn.query("PRAGMA wal_checkpoint(TRUNCATE)", ()).await?;
+    let row = rows.next().await?.ok_or_else(|| {
+        SettingsError::CorruptRow("PRAGMA wal_checkpoint(TRUNCATE) returned no row".into())
+    })?;
+    let busy: i64 = row.get(0)?;
+    if busy != 0 {
+        // Typed fail-loud. `CorruptRow` rather than a dedicated variant because
+        // `error.rs` is outside this change's scope; it is the same treatment
+        // the other pragma anomalies in this module already get.
+        return Err(SettingsError::CorruptRow(format!(
+            "PRAGMA wal_checkpoint(TRUNCATE) returned busy={busy}; WAL frames not retired"
+        )));
+    }
+    Ok(())
+}
+
 /// Reads the current `PRAGMA user_version` (0 on a fresh file).
 async fn user_version(conn: &Connection) -> Result<i64, SettingsError> {
     let mut rows = conn.query("PRAGMA user_version", ()).await?;
@@ -451,8 +488,9 @@ async fn user_version(conn: &Connection) -> Result<i64, SettingsError> {
 /// [`SettingsError::UnsupportedSchemaVersion`].
 ///
 /// # Errors
-/// Driver failures, a `user_version` above [`SCHEMA_VERSION`], or an
-/// unavailable `secure_delete` ([`SettingsError::SecureDeleteUnavailable`]).
+/// Driver failures, a `user_version` above [`SCHEMA_VERSION`], an unavailable
+/// `secure_delete` ([`SettingsError::SecureDeleteUnavailable`]), or a BUSY
+/// checkpoint ([`checkpoint_truncate`]).
 pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
     // FIRST, ahead of the version read: `secure_delete` is per-connection, so
     // an ALREADY-CURRENT file (which skips every step below) needs it just as
@@ -531,6 +569,10 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
                 if column_exists(conn, "harness_profiles", "env").await? {
                     conn.execute_batch(DDL_V10_DROP_ENV).await?;
                 }
+                // OUTSIDE the guard, unconditional: a no-op in the shipped
+                // delete mode (M2), forward-safety if a future build enables
+                // WAL. See `checkpoint_truncate` — NOT a crash-window fix.
+                checkpoint_truncate(conn).await?;
             }
             // Unreachable while SCHEMA_VERSION == 9: every gap has a step above.
             other => {
@@ -1076,6 +1118,87 @@ mod tests {
             profile_columns(&conn).await.len(),
             13,
             "still 13 after replay"
+        );
+    }
+
+    /// Opens a REAL file-backed v9 db through the production
+    /// `SettingsDb::open` (`SCHEMA_VERSION == 9`, so the file lands at v9 with
+    /// `env` still present) — in-memory dbs have different journal behaviour,
+    /// so checkpoint claims must be made on a file.
+    async fn v9_file_db(dir: &tempfile::TempDir) -> crate::SettingsDb {
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        crate::SettingsDb::open(&path).await.expect("open")
+    }
+
+    /// Effective `journal_mode`. A FUNCTION, not an inline read, so the row
+    /// iterator is dropped: a still-live `libsql::Rows` keeps its statement
+    /// open and makes a later checkpoint fail `SQLITE_LOCKED(6) database table
+    /// is locked` — measured while writing this test.
+    async fn journal_mode(conn: &Connection) -> String {
+        let mut rows = conn
+            .query("PRAGMA journal_mode", ())
+            .await
+            .expect("journal_mode");
+        let row = rows.next().await.expect("next").expect("pragma row");
+        row.get(0).expect("mode")
+    }
+
+    /// Raw `PRAGMA wal_checkpoint(TRUNCATE)` busy code, read INDEPENDENTLY of
+    /// `checkpoint_truncate` so the assertion observes the pragma, not the
+    /// wrapper's return value.
+    async fn raw_checkpoint_busy(conn: &Connection) -> i64 {
+        let mut rows = conn
+            .query("PRAGMA wal_checkpoint(TRUNCATE)", ())
+            .await
+            .expect("checkpoint");
+        let row = rows.next().await.expect("next").expect("pragma row");
+        row.get(0).expect("busy")
+    }
+
+    /// d3.9 acceptance (a) + (b): on a real FILE-backed db the checkpoint
+    /// returns `busy == 0` (M2), and a second call is a clean no-op.
+    #[tokio::test]
+    async fn checkpoint_truncate_is_not_busy_and_replays_clean() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = v9_file_db(&dir).await;
+
+        checkpoint_truncate(db.conn()).await.expect("first");
+        assert_eq!(raw_checkpoint_busy(db.conn()).await, 0, "M2 busy=0");
+        checkpoint_truncate(db.conn())
+            .await
+            .expect("second is a clean no-op");
+    }
+
+    /// d3.9 acceptance (c): the whole v10 sequence — `secure_delete ON` ->
+    /// guarded DROP -> unconditional checkpoint — completes with no error in
+    /// the EFFECTIVE production journal mode, which is asserted here rather
+    /// than assumed (M1: `journal_mode=delete` through real `SettingsDb::open`;
+    /// nothing in this crate sets it, so a libsql default flip would silently
+    /// change what the checkpoint means).
+    #[tokio::test]
+    async fn v10_sequence_completes_in_the_shipped_journal_mode() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = v9_file_db(&dir).await;
+        let conn = db.conn();
+
+        assert_eq!(journal_mode(conn).await, "delete", "M1: shipped mode");
+
+        enable_secure_delete(conn).await.expect("secure_delete ON");
+        if column_exists(conn, "harness_profiles", "env")
+            .await
+            .expect("probe")
+        {
+            conn.execute_batch(DDL_V10_DROP_ENV).await.expect("drop");
+        }
+        checkpoint_truncate(conn)
+            .await
+            .expect("checkpoint after drop");
+        assert!(
+            !column_exists(conn, "harness_profiles", "env")
+                .await
+                .expect("probe2"),
+            "env gone after the sequence"
         );
     }
 
