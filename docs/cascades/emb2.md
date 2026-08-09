@@ -65,14 +65,23 @@ where a child deletes (EMB2-C deletes ~95 lines).
 New module for S3/S4/S5: `crates/hylla-ingest/src/content_runtime.rs` — NOT `embedding.rs` (2400+
 lines; B edits its neighbours).
 
-**⚠ S8 WAS ADDED 2026-08-09 AFTER ITS OMISSION REFUTED ALL THREE SUB-PLANS (DL-191). READ THIS BEFORE
-PLANNING ANY LANE.** This table listed S1-S7 and **never listed a test substrate**, so three planners
+**⚠ SF1 WAS ADDED 2026-08-09 AFTER ITS OMISSION REFUTED ALL THREE SUB-PLANS (DL-191). READ THIS
+BEFORE PLANNING ANY LANE.** *(It was first minted as `S8`, which COLLIDED with `docs/cascades/d2-5.md`'s
+`S8`/`S8a-d` engine-composition unit. Renamed to `SF1`; `S8` in THIS file always meant the substrate
+and now appears nowhere.)* This table listed S1-S7 and **never listed a test substrate**, so three planners
 each invented a different private answer — C planned an unbudgeted loopback server, F4 invented a
 `StubEmbedder` plus two dependency changes, F2/F3 pushed 22 constructor migrations onto `F4-b` with no
 test budget. **§2.2.1 failed by OMISSION, not by violation: nothing in the process catches a shared
 abstraction that was never declared.**
-**S8 = MOVE `spawn_fixture_server` from `crates/hylla-llm/src/openai_compat.rs:291` (where it is
-`#[cfg(test)]`-private and unreachable) into `hylla-test-support`. MOVE, never copy.** The dep already
+**SF1 = MOVE `spawn_fixture_server` into `hylla-test-support`. MOVE, never copy. ✅ SHIPPED as
+droplet `SF1a` at `3035eb02`** — `rg 'fn spawn_fixture_server' crates/` now returns exactly ONE hit,
+`crates/hylla-test-support/src/fixture_server.rs:28`; gate re-run by the orchestrator, 53 passed.
+**The ruling named ONE definition; there were THREE** (`openai_compat.rs:291`, `guard.rs:286`, and
+the sibling `guard.rs:324 spawn_repeating_fixture_server`) — `spawn_fixture_server` was ALREADY
+forked in-crate and diverged on the non-2xx reason phrase. Both copies are now deleted and 10 call
+sites rewired. **`SF1b` IS OWED:** `spawn_repeating_fixture_server` survives and still emits
+`HTTP/1.1 400 OK` for a non-2xx status, directly contradicting the shared server's `500 ERROR` in the
+same test module. Split because moving both measured ~104 prod lines, past DL-143's HARD 100. The dep already
 exists for exactly this: `crates/hylla-cli/Cargo.toml:44-47` carries a committed **EMB2-C** comment
 naming the server, and `hylla-test-support = { path = "../hylla-test-support" }` on the next line. **A
 dependency was added for a server that was never written.** `hylla-test-support/Cargo.toml:11-21` deps
@@ -83,12 +92,15 @@ claimed otherwise and was refuted; see DL-190).
 **⚠ ROW-VERIFICATION ORACLE — GLOBAL, SUPERSEDES the bare `count(node_id)` wording everywhere below
 (DL-192, resolved by executed probe).** Use the PUBLIC port, which already works cross-crate and is
 already used at `crates/hylla-ingest/tests/embedding_pipeline.rs:182-197`:
-`Storage::vector()` → `top_k(&vec![0.0; dim().get()], u32::MAX, Some(&scope))` → `hits.len()`.
+`Storage::vector()` → `top_k(&vec![0.0; dim().get()], NonZeroU32::MAX, Some(&scope))` → `hits.len()`.
+**⚠ `NonZeroU32::MAX`, NOT `u32::MAX` — an earlier version of this line said `u32::MAX` and DOES NOT
+COMPILE.** `hylla-storage/src/traits.rs:2344` declares `k: NonZeroU32`. Four lanes were told to copy
+this oracle verbatim; re-derive the parameter type rather than trusting any quoted form.
 It is an EXACT count because `vector.rs:818-830` sets `fetch_k = total` and early-returns on zero, so
 the candidate pool is the whole table and only `LIMIT ?k` truncates. All four surfaces already dep
 `hylla-storage-libsql`; **no manifest change.**
 - **MANDATORY: `k` must exceed the expected row count.** Measured: **`k=1` returns 1 on a 2-row
-  table** — a too-small `k` is a SILENT CAP. Use `u32::MAX`.
+  table** — a too-small `k` is a SILENT CAP. Use `NonZeroU32::MAX`.
 - **SEMANTICS: `top_k` is HEAD-only** (`hylla-storage/src/traits.rs:2338-2340`) — it counts OPEN
   windows. For "eligible content has a LIVE embedding" that is the CORRECT oracle, not a compromise.
   Only a surface needing CLOSED windows falls back to a file-backed `SELECT COUNT(node_id)`.

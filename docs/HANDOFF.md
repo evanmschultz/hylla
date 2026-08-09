@@ -357,6 +357,16 @@ NOT zero-inheritance."* A guard test (`no_subscription_default_combines_bare_wit
 prevents a future default from silently reintroducing the contradiction. **Replacing that suppression
 by non-auth-breaking means is a NAMED FOLLOW-UP that is not done.**
 
+**⚠ DL-189 — A BLOCKING DESKTOP DEFECT THIS FILE PREVIOUSLY OMITTED ENTIRELY.** `grep -i 'panic\|init_state\|DL-189' docs/HANDOFF.md`
+returned NOTHING before 2026-08-09, while §4's "VERIFIED LIVE DEFECTS" listed 17 items and skipped
+it. `app/src-tauri/src/hylla.rs:329-332` — `init_state()` does
+`block_on(build_state_with(None)).expect(...)`, registered at `lib.rs:198` via `.manage(...)`.
+**Once EMB2-F3-r makes an absent `[models.embed_content]` a typed reject, EVERY desktop install
+without that declaration panics at setup**, and in a bundled `.app` stderr is invisible — the user
+gets a window that never appears and zero diagnostic. Dev-ruled **BLOCKING, explicitly NOT deferred
+behind EMB2**, and it OWES A NAMED DROPLET (fallible Tauri setup + a user-facing error surface).
+**A session reading §0-NOW and dispatching F3-r without this ships a silent non-launch.**
+
 #### WHAT DOES NOT EXIST AT ALL
 - **NO SUMMARY GENERATOR.** `cargo tree -p hylla-enrich --edges normal --depth 1` shows **no
   `hylla-llm` and no `hylla-harness`**. The crate is gate + queue + CAS-write only. Hylla ACCEPTS
@@ -471,9 +481,11 @@ version of THIS BULLET told readers "do not re-derive" it, which was actively wr
 showed it unsatisfiable: `open_corpus_storage` returns only storage, so `F4-b`'s arity flip **cannot
 compile** until `F2-w` has plumbed the runtime into `main`.
 **AUTHORITATIVE EDGES: `F2-r → F2-w → F4-b` and `F3-r → F4-b`**, and `F4-b`'s `blocked_by` must GAIN
-`{F2-w, F3-r}`. **`emb2.md:99-100` still carries the refuted form — re-derive from DL-191, not from
-that table.** Third of its class in one artifact, and found the same way each time: by enumerating
-call sites.
+`{F2-w, F3-r}`. **The refuted form still lives at `emb2.md:132-133` (table rows) and `:351-358`
+(F-ORDER-2 prose) — re-derive from DL-191, not from either.** *(An earlier version of this sentence
+cited `emb2.md:99-100`, which is blank plus a section header — a pointer that steered a reader away
+from verification AND at the wrong bytes, which is the same defect class this bullet documents.)*
+Third of its class in one artifact, and found the same way each time: by enumerating call sites.
 
 **⚠ ALL THREE EMB2 SUB-PLANS THAT REACHED QA WERE REFUTED (DL-191) — B, C, F4, F2/F3 must be RE-CUT,
 not patched.** The shared cause was ONE missing shared abstraction: §2.2.1 listed S1-S7 and never
@@ -481,10 +493,21 @@ listed a TEST SUBSTRATE, so three planners each invented a private answer. **Clo
 = move `spawn_fixture_server` from `hylla-llm/src/openai_compat.rs:291` into `hylla-test-support`
 (the dep already exists at `hylla-cli/Cargo.toml:44-47` for exactly this, and the server was never
 written). Build `SF1` FIRST; nothing else in EMB2 is safely plannable until it exists.**
-**Row-verification is settled (DL-192):** use `Storage::vector().top_k(&vec![0.0; dim], u32::MAX,
-scope)` — an EXACT count, already used at `hylla-ingest/tests/embedding_pipeline.rs:182-197`.
-**`k` MUST be `u32::MAX`** (`k=1` returns 1 on a 2-row table — a silent cap), and `count(*)` stays
-banned because the external-`sqlite3` misplan is **ANALYZE-state-dependent**.
+**Row-verification is settled (DL-192) — but THREE things this bullet previously said were WRONG and
+are corrected here, all orchestrator errors:**
+`Storage::vector().top_k(&vec![0.0; dim], NonZeroU32::MAX, scope)` → `hits.len()`.
+1. **`NonZeroU32::MAX`, NOT `u32::MAX`.** `hylla-storage/src/traits.rs:2344` declares
+   `k: NonZeroU32` — the earlier form **does not typecheck**, and it had been copied verbatim into
+   `emb2.md` and DL-192 as a global oracle for four lanes.
+2. **"already used at `embedding_pipeline.rs:182-197`" was FALSE.** That site calls
+   `top_k(&[0.25, 0.75], NonZeroU32::new(1)…)` and asserts `hits.len() == 1` — a **smoke query with
+   `k=1`**, i.e. the exact footgun the next sentence bans, not a count oracle. DL-192 said only that
+   a *mechanism* exists there; compressing that into "already used" pointed builders at the trap.
+3. **`k` must EXCEED the expected row count** (`k=1` returns 1 on a 2-row table — a SILENT CAP).
+`count(*)`/`count(rowid)` stay banned: the external-`sqlite3` misplan is **ANALYZE-state-dependent**
+(same corpus, `count(*)=0` before `ANALYZE`, `=2` after, identical `EXPLAIN QUERY PLAN`).
+**⚠ AND SEE DL-194: `top_k` is only an exact count because `fetch_k = total` — the O(N) behaviour
+that must be fixed. Fixing the perf INVALIDATES this oracle; both move together.**
 
 **⚠ DL-193 CHANGES WHAT DEMO B NEEDS — read it before scoping papers.** There is **NO SUMMARY
 GENERATOR**: `cargo tree -p hylla-enrich` shows no `hylla-llm` and no `hylla-harness`; Hylla only
@@ -842,8 +865,20 @@ rerun that partition outside the sandbox for the authoritative result.
 
 - **Homebrew rust shadows rustup** — `which -a rustc` puts `/opt/homebrew/bin/rustc` FIRST. Prefix
   `PATH=/Users/evanschultz/.cargo/bin:$PATH` or `xtask ci` fails "llvm-tools-preview not found".
-- **HK8/DL-100 nextest stall** is a saturated-target-dir problem, not a test problem. Use a fresh
-  `CARGO_TARGET_DIR`; never delete/rotate the old cache without explicit approval.
+- **HK8/DL-100 nextest stall** is a saturated-target-dir problem, not a test problem.
+  **⚠ THIS BULLET PREVIOUSLY SAID "use a fresh `CARGO_TARGET_DIR`". THAT WAS WRONG AND DESTRUCTIVE —
+  DL-167 measured the outcome: 166 orphaned dirs, 91 GB, the volume filled to 291 MiB, and `git`
+  began FAILING MID-COMMIT.** Cargo never GCs a target dir (rust-lang/cargo#13136, open), so only a
+  human reclaims them. **Use the STANDING REUSED dirs — `/private/tmp/hylla-gate` (workspace) and
+  `/private/tmp/hylla-gate-tauri` (the `app/` gate, DL-168). NEVER `mktemp -d`, NEVER a new dir per
+  run.** Reuse is safe because `.cargo-lock` blocks concurrent Cargo rather than corrupting state.
+  Mint a throwaway ONLY to diagnose an HK8 recurrence, and delete it that session. §6 of this file
+  carries the same rule; they now agree. Never delete/rotate the old `<workspace>/target` cache
+  without explicit approval.
+  **A THIRD unmanaged dir already exists and nobody authorized it:** `/private/tmp/hylla-falsification-nextest`
+  (3.7 GB), created by two Sol falsification runs on 2026-08-09, plus a throwaway crate at
+  `/tmp/hylla-content-error-bound-4824db2c`. **Sol dispatch prompts must pin `CARGO_TARGET_DIR` to a
+  standing dir, or DL-167 recurs through the lens rather than through the orchestrator.**
 - **`cargo check` exit 0 says NOTHING about a trait-default runtime failure.** ICKPT is the receipt:
   five defaulted trait methods, two forwarders missed, CI red. Run the tests.
 - **`sqlite3 count(*)` on `node_embeddings` returns 0 on a FULLY POPULATED table** (the

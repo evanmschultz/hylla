@@ -4828,13 +4828,27 @@ prompted by the developer asking a question the orchestrator's own tables had no
 and harness produce SUMMARIES and CONCEPT MAPPINGS, and where are their prompts?** The answer, once
 executed rather than read, is that the machinery to do it on a subscription exists and is ORPHANED.
 
-### THE MEASURED STATE — three disjoint auth systems that never meet
+### THE MEASURED STATE — FOUR disjoint auth vocabularies that never meet
+
+**⚠ CORRECTED 2026-08-09: this entry first said THREE. It is FOUR — the orchestrator missed the one
+closest to the persistence layer, `hylla-settings::ApiAuthMode`, and the omission hid a real defect
+(see the last row).**
 
 | crate | auth type | modes | OAuth? |
 |---|---|---|---|
 | `hylla-llm` | bare field `api_key: Option<String>` (`openai_compat.rs:32-36`) | token, or nothing | **NOT REPRESENTABLE** |
 | `hylla-config` | `ProviderAuthMode` (`providers.rs:69-77`) | `None \| ApiKey` | no |
 | `hylla-harness` | `AuthMode` (`profile.rs:49-65`) | `Subscription \| ApiKey \| None` | **the ONLY place** |
+| **`hylla-settings`** | **`ApiAuthMode` (`harness.rs:58-64`)** | **`Subscription \| ApiKey`** | yes, but see below |
+
+**THE DEFECT THE MISSING ROW HID: `AuthMode::None` IS UNREPRESENTABLE IN `settings.db`.**
+`hylla-harness::AuthMode::None` is legal and documented for a local/offline provider
+(`profile.rs:64`), and serializes to `"none"` (`profile.rs:54-55`). But
+`ApiAuthMode::parse` (`harness.rs:76-84`) has arms only for `"subscription"` and `"api_key"` —
+`"none"` yields `SettingsError::CorruptRow`. **A declared local-Ollama harness cannot round-trip
+through settings.** Three enums, three domains, overlapping wire tokens, and three independent
+codecs (see DL-195 M3: the `OutputMode`/`ApiAuthMode` codec is implemented THREE times because the
+canonical one is private).
 
 **AND THE OAUTH LEG IS ORPHANED, proven by `cargo tree`:**
 `cargo tree --workspace -i hylla-harness --depth 1` → only `hylla-runtime`.
@@ -4935,7 +4949,9 @@ div-by-zero), contentless returns `Ok(0)` — a clean non-error PASS matching DL
 
 **MANDATORY CLAUSE — the footgun that must appear in every acceptance using it:** `k` must exceed the
 expected row count. **Measured: `k=1` returns 1 on a 2-row table** — a too-small `k` silently
-undercounts, which is a SILENT CAP. `k = u32::MAX` returns 2.
+undercounts, which is a SILENT CAP. `k = NonZeroU32::MAX` returns 2. **⚠ `NonZeroU32::MAX`, NOT
+`u32::MAX` — this entry first said the latter and it DOES NOT TYPECHECK (`traits.rs:2344` declares
+`k: NonZeroU32`); the bad form was copied into `emb2.md` and HANDOFF as a global oracle.**
 
 **STATE THE SEMANTICS:** `top_k` is HEAD-only (`traits.rs:2338-2340`), so it counts OPEN windows;
 `count(node_id)` also counts closed ones. For "eligible content has a LIVE embedding" the HEAD-only
@@ -4955,7 +4971,12 @@ under-specified; the ANALYZE dependence is the mechanism.
 **RECOMMENDED ORACLE for every EMB2 acceptance clause** — zero new deps, callable from all four
 surfaces (`hylla-cli`, `hylla-fe-api`, `hylla-mcp`, `app/src-tauri` all already dep
 `hylla-storage-libsql`, and `top_k` is on the public `hylla-storage` port):
-`Storage::vector()` → `top_k(&vec![0.0; dim().get()], u32::MAX, Some(&scope))` → `hits.len()`.
+`Storage::vector()` → `top_k(&vec![0.0; dim().get()], NonZeroU32::MAX, Some(&scope))` → `hits.len()`.
+**⚠ AND SEE DL-194:** `top_k` is an exact count ONLY because `fetch_k = total` — the O(N)-per-query
+behaviour DL-194 requires fixing. **An iterative-widening fix INVALIDATES this oracle; they move
+together.** Also: the claim that this is "already used" at
+`hylla-ingest/tests/embedding_pipeline.rs:182-197` is FALSE — that site passes `NonZeroU32::new(1)`
+and asserts `len == 1`, a smoke query, i.e. the very footgun this entry bans.
 **Backstop, only if a surface must count CLOSED windows:** open the corpus FILE with a `libsql`
 dev-dep and `SELECT COUNT(node_id)` or enumerate — proven correct, but requires `open_local`, never
 `open_in_memory`.
@@ -5007,9 +5028,24 @@ construct a real runtime from `hylla-fe-api`, a loopback HTTP fixture exercises 
 client on declared timeouts** rather than substituting an untimed fake — strictly better evidence,
 and it removes the need for `F4-t` as originally conceived.
 
-**OWED:** add the substrate to `emb2.md`'s §2.2.1 table as **S8, sole owner `hylla-test-support`**,
-before any lane is re-dispatched. The table's OMISSION is what caused the failure; re-planning
-without fixing the table reproduces it.
+**DONE:** the substrate is in `emb2.md`'s §2.2.1 table as **`SF1`, sole owner `hylla-test-support`**.
+**It was first minted as `S8` and that COLLIDED with `docs/cascades/d2-5.md`'s `S8`/`S8a-d`
+engine-composition unit — in the same commit, in a file whose opening lines say it exists because
+sub-node ids became unresolvable to later readers. Renamed to `SF1`.**
+
+**✅ SHIPPED as droplet `SF1a` at `3035eb02`.** `rg 'fn spawn_fixture_server' crates/` → exactly ONE,
+`crates/hylla-test-support/src/fixture_server.rs:28`; orchestrator re-ran the gate: 53 passed.
+**THE RULING NAMED ONE DEFINITION; THERE WERE THREE.** `openai_compat.rs:291`, `guard.rs:286` (a
+second `spawn_fixture_server`, ALREADY diverged — it hardcoded `"OK"` for non-2xx while
+`openai_compat`'s branched `OK`/`ERROR`), and the sibling `guard.rs:324
+spawn_repeating_fixture_server`. **The builder found the second copy via `graphify get_node` and
+correctly returned BLOCKED rather than building the spec as written** — a genuine graphify-first win
+and the DL-143 flag working as intended.
+**`SF1b` IS OWED:** `spawn_repeating_fixture_server` survives and still emits `HTTP/1.1 400 OK` for a
+non-2xx status, contradicting the shared server's `500 ERROR` in the same test module. Deliberately
+split — moving both measured ~104 prod lines, past DL-143's HARD 100. `SF1a` added a test
+(`non_success_status_uses_error_reason_phrase`) pinning the correct side, so `SF1b` is a one-line
+reconciliation rather than a judgement call.
 
 ## DL-189 · The desktop startup PANIC is a BLOCKING defect, not an accepted cost (dev-ruled, 2026-08-09)
 
