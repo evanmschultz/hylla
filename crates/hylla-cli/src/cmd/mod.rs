@@ -25,6 +25,7 @@ pub mod retraction;
 pub mod serve;
 pub mod skill;
 pub mod trust;
+pub mod workflow;
 
 use camino::Utf8PathBuf;
 use clap::{Parser, Subcommand};
@@ -80,6 +81,24 @@ pub enum Commands {
     },
     /// Trust-store inspection + editing (the GDD/edit consent gate — WAVE2 T3).
     Trust(trust::TrustArgs),
+    /// Workflow surface: resolve a DECLARED workflow definition by id.
+    Workflow {
+        /// Which workflow action to run.
+        #[command(subcommand)]
+        action: WorkflowAction,
+    },
+}
+
+/// `hylla workflow` actions.
+///
+/// Lives here rather than in [`workflow`] only because that module's file
+/// scope is owned by the droplet that authored the handler; the shape mirrors
+/// [`ingest::IngestAction`].
+#[derive(Debug, Subcommand)]
+pub enum WorkflowAction {
+    /// Resolves the definition DECLARED under `workflow-id` in `settings.db`
+    /// (HARDCODE NOTHING — an unknown id fails loud, never a built-in default).
+    Run(workflow::WorkflowArgs),
 }
 
 /// Dispatches `cli.command`, resolving config relative to `cli.config`.
@@ -121,6 +140,19 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
         Commands::Config { action } => Ok(Some(Report::Config(config::run(config_path, action)?))),
         Commands::Data { action } => Ok(Some(Report::Migrate(data::run(config_path, action)?))),
         Commands::Trust(args) => Ok(Some(Report::Trust(trust::run(config_path, args).await?))),
+        Commands::Workflow { action } => match action {
+            WorkflowAction::Run(args) => {
+                let def = workflow::run(config_path, args).await?;
+                // Only the resolved IDENTITY is reported: the `definition` body
+                // is an unbounded user declaration, and `--capability` is
+                // secret-class (D2-α) so it never reaches a Report.
+                Ok(Some(Report::Workflow {
+                    workflow_id: def.id,
+                    name: def.name,
+                    schema_version: def.schema_version,
+                }))
+            }
+        },
     }
 }
 
@@ -234,6 +266,57 @@ mod tests {
             }
             other => panic!("expected Serve, got {other:?}"),
         }
+    }
+
+    /// The wired subcommand yields the exact typed [`workflow::WorkflowArgs`]
+    /// — the oracle S7a authored but could not run while `cmd/workflow.rs` was
+    /// undeclared (never compiled).
+    #[test]
+    fn parses_workflow_run_authority_tuple() {
+        let cli = Cli::parse_from([
+            "hylla",
+            "workflow",
+            "run",
+            "wf1",
+            "--artifact-id",
+            "a",
+            "--branch",
+            "main",
+            "--snapshot",
+            "1",
+        ]);
+        match cli.command {
+            Commands::Workflow {
+                action: WorkflowAction::Run(args),
+            } => {
+                assert_eq!(args.workflow_id, "wf1");
+                assert_eq!(args.artifact_id, "a");
+                assert_eq!(args.branch, "main");
+                assert_eq!(args.snapshot, 1);
+                assert_eq!(args.capability, None);
+            }
+            other => panic!("expected Workflow/Run, got {other:?}"),
+        }
+    }
+
+    /// Through the REAL command tree: an empty `--branch` is a typed clap
+    /// rejection, never a silent default (mandatory non-empty `ArtifactRef`).
+    #[test]
+    fn workflow_run_rejects_empty_branch_through_the_command_tree() {
+        let err = Cli::try_parse_from([
+            "hylla",
+            "workflow",
+            "run",
+            "wf1",
+            "--artifact-id",
+            "a",
+            "--branch",
+            "",
+            "--snapshot",
+            "1",
+        ])
+        .expect_err("empty --branch must be rejected");
+        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
     }
 
     #[test]

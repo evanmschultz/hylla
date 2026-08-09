@@ -35,6 +35,18 @@ pub enum Report {
     /// `hylla ingest retractions`' result — real veracity-reconcile counts plus
     /// resolved conflicts + unmatched DOIs surfaced verbatim.
     Retraction(RetractionReport),
+    /// `hylla workflow run`'s result — the IDENTITY of the definition resolved
+    /// out of `settings.db`. Deliberately carries neither the `definition`
+    /// body (an unbounded user declaration) nor `--capability` (secret-class,
+    /// D2-α: never logged, never persisted, never reported).
+    Workflow {
+        /// The declared id that was resolved.
+        workflow_id: String,
+        /// The declaration's human-facing name.
+        name: String,
+        /// The definition-format schema version the declaration carries.
+        schema_version: i64,
+    },
 }
 
 impl Report {
@@ -272,6 +284,13 @@ impl Report {
                 }
                 line
             }
+            Report::Workflow {
+                workflow_id,
+                name,
+                schema_version,
+            } => format!(
+                "resolved declared workflow {workflow_id} ({name}), definition schema v{schema_version}"
+            ),
         }
     }
 }
@@ -378,6 +397,33 @@ mod tests {
              corpus_db /data/io.hylla.app/hylla.db (under data root); \
              settings_db /data/io.hylla.app/settings.db (under data root); \
              blobs /data/io.hylla.app/blobs (under data root)"
+        );
+    }
+
+    /// `hylla workflow run --json`: exactly the resolved identity, one `kind`
+    /// envelope tag, and NO `capability`/`definition` key — a leak of either
+    /// would show as a failing assertion, not a silent field addition.
+    #[test]
+    fn workflow_report_json_shape_is_identity_only() {
+        let report = Report::Workflow {
+            workflow_id: "wf1".to_string(),
+            name: "nightly review".to_string(),
+            schema_version: 1,
+        };
+        let json = serde_json::to_string_pretty(&report).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v["kind"], "Workflow");
+        assert_eq!(v["workflow_id"], "wf1");
+        assert_eq!(v["name"], "nightly review");
+        assert_eq!(v["schema_version"], 1);
+        assert_eq!(
+            v.as_object().unwrap().len(),
+            4,
+            "identity + tag only, no extra fields: {json}"
+        );
+        assert_eq!(
+            report.human(),
+            "resolved declared workflow wf1 (nightly review), definition schema v1"
         );
     }
 
