@@ -1,6 +1,11 @@
 # Enrichment Parallelism — Canonical Design (dev ruling 2026-07-12)
 
-> Dev-dictated, load-bearing. Supersedes any conflicting phrasing in SPEC/plans until folded in.
+> Dev-dictated 2026-07-12, load-bearing DESIGN DETAIL. **NOT an authority document — corrected
+> 2026-08-09.** This file previously read "Supersedes any conflicting phrasing in SPEC/plans until
+> folded in." It cannot: `HYLLA.md` governs EXECUTION and `docs/MVP_DECISIONS_LOG.md` (most recent
+> dated ruling wins) governs INTENT, and this file sits in neither position. **Where this file
+> conflicts with either, THIS FILE IS WRONG.** The supremacy clause is exactly how the superseded
+> slug-identity text below survived CS1 for weeks.
 > Register: telegraphic, information-dense (Comms Protocol). PARALLEL summarization — NEVER
 > synchronous/level-barrier.
 
@@ -35,8 +40,13 @@ When ALL summaries for an artifact are done (code and papers identically):
 
 1. **Extract**: each node examined by LLM → general concepts in that node.
 2. **Search-first**: for each concept, SEARCH for an existing concept node that contains it
-   (§1.1.23). Hit → edge to it. Miss → CREATE concept node. One global physical concept node per
-   slug at corpus scope (§6.9 registry).
+   (§1.1.23). Hit → edge to it. Miss → CREATE concept node. ~~One global physical concept node per
+   slug at corpus scope (§6.9 registry).~~ **SUPERSEDED by CS1 exact-sense identity (HYLLA.md §1),
+   corrected 2026-08-09:** identity is the exact corpus `NodeId`; the immutable slug is a
+   human/path key ONLY, never an identity key. Homonymous senses are DISTINCT nodes minted under
+   caller-stable UUIDv4 keys, and a zero/one/many slug lookup NEVER guesses. The struck text would
+   force two genuinely different senses that share a slug onto one physical node — the polysemy
+   collapse CS1/E7b exists to prevent. Legacy slug-derived IDs are grandfathered, not a pattern.
 
 ### 2.4 Refinement phase (prune / dedup / repoint / improve)
 

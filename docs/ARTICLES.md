@@ -20,8 +20,10 @@ Non-negotiable, and the reason article A0 ships first:
 5. **Name the confound.** GDD harness-drift caveat wherever agent behavior is measured.
 6. **N is stated, always.** Anecdote is labeled anecdote.
 
-**Count: 20 articles across 6 tracks** (verified `grep -cE '^### [A-F][0-9]+ ·'` = 20 —
-a prior line claimed 17 and was byte-false; recount before editing this number).
+**Count: 21 articles across 6 tracks** (verified `grep -cE '^### [A-F][0-9]+ ·'` = 21 —
+a prior line claimed 17, then 20 after F5 landed — BOTH byte-false. RE-RUN the grep; do not trust
+the recorded number. Note the failure mode: this line already carried a self-verifying command and
+was still wrong, because F5 was inserted and `:25` was updated while this count was not.)
 **1 writable now: A0.** F5 is placed next to F2 because they share a canary, not in numeric order.
 Everything else is gated — see each entry's Preconditions, and Sequencing below.
 

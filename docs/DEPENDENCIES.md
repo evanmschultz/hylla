@@ -70,7 +70,8 @@
 | tree-sitter-yaml | 0.7.2 | |
 | **pdfium-render** | 0.9.2 | **binding only — ships NO native lib.** Runtime dynamic-bind (default via `libloading`) to a per-platform pdfium |
 | pdfium-binaries (bblanchon) | chromium/7934 (PDFium 152.0.7934.0) | native lib source; per-platform `.tgz` (linux/mac/win/musl/wasm). An xtask step downloads the right asset per target triple; load at runtime |
-| lopdf / pdf-extract / pdf | 0.43.0 / 0.12.0 / 0.10.0 | pure-Rust fallback (no native dep) if pdfium bundling is deferred |
+| **lopdf** | **0.44.0** (`crates/hylla-doc/Cargo.toml:23`) | **SHIPPED production dep** — the pure-Rust structural pre-parse gate that runs BEFORE pdfium (`crates/hylla-doc/src/gate.rs`, SPEC §12.24 / DEFERRED RM22). **NOT a pdfium fallback; BOTH run.** Corrected 2026-08-09: this row previously said `0.43.0` and "fallback if pdfium bundling is deferred", wrong on version AND role. **Re-evaluation trigger (event-based):** any pdfium-render major bump, or any new `PdfGateError` variant |
+| ~~pdf-extract / pdf~~ | 0.12.0 / 0.10.0 | **NOT dependencies** — evaluated 2026-07-07, never adopted. Historical row, retained so the evaluation is not repeated |
 
 ## MCP + FE
 
@@ -195,3 +196,50 @@ gix-commit-capability-check wf_84e072c8-f09).
 - **Weight: ZERO new crates.** Declares only `lagom-core`, `serde`, `serde_json`, `toml`, `thiserror`, all already resolved in `Cargo.lock` (serde:4564, serde_json:4625, toml:5117, toml_datetime:5132, toml_parser:5141, serde_spanned:4661, thiserror:4934/4943), as are lagom-core's regex/regex-automata/regex-syntax/aho-corasick/memchr. Source added: 42,744 bytes across 5 files. **Binary delta NOT measured** — the size gate owns that number; no DL-111 rebaseline is anticipated but none is pre-authorized.
 - **Rejected alternatives:** `tag = "v0.1.1"` (`5c7ac1a1`, 2026-07-29) — drags `lagom-core` forward through `merge.rs |619 ++`, `policy.rs |42 ++`, `rewrite.rs |295 ++`, including `fix(core): stop sealing rename against a synthesized base` and `fix(core): refuse tool-name variants instead of forwarding them`; merge/rename semantics change and need their own evaluation, not a drive-by bump · hand-rolling a kebab mirror of `Policy` in `hylla-harness` — duplicates lagom's disk format, which `toml_model.rs:8-10` documents as an OPEN question, and would drift silently · adding `rename_all` upstream to `lagom_core::Policy` — the separation is deliberate per that same comment.
 - **Re-evaluation trigger (event-based):** any `lagom-core` tag bump — BOTH pins move together, same tag, and the three-file round-trip is re-run. Also re-check crates.io if lagom is ever published, at which point the advisory queries stop being vacuous.
+
+## ⚠ LEDGER GAP — 16 direct dependencies are recorded NOWHERE in this file (audited 2026-08-09)
+
+**This section is an honest inventory of what is MISSING, not a verification record.** Every crate
+below is a real DIRECT dependency with NO entry above: no pin rationale, no advisory sweep, no
+verification date, no re-evaluation trigger. **None has been live-fetched. Do NOT cite any row here
+as verified** — HYLLA.md §2 requires a concrete artifact check (release date, yanked flag, RUSTSEC
+advisory-db) and that work is OWED, not done. Listed so the gap is visible and closable.
+
+Derivation: `[workspace.dependencies]` in the root `Cargo.toml` = 40 entries; per-crate non-workspace
+non-path deps = 5; total direct = 45. Diffed against the tables above.
+
+| crate | declared pin | declared at |
+|---|---|---|
+| `futures` | 0.3 | `Cargo.toml:21` |
+| `async-trait` | 0.1 | `Cargo.toml:22` |
+| `schemars` | 1.2 | `Cargo.toml:27` |
+| `time` | 0.3 (serde/formatting/parsing/macros) | `Cargo.toml:35` |
+| `smol_str` | 0.3 | `Cargo.toml:39` |
+| `rayon` | 1.10 | `Cargo.toml:45` |
+| `petgraph` | 0.8 | `Cargo.toml:47` |
+| `uuid` | 1.23 | `Cargo.toml:49` |
+| `image` | 0.25 | `Cargo.toml:52` |
+| `serde-sarif` | 0.8 | `Cargo.toml:54` |
+| `axum` | 0.8 | `Cargo.toml:56` |
+| `tempfile` | 3.27 | `Cargo.toml:86` |
+| `pretty_assertions` | 1.4 | `Cargo.toml:87` |
+| `libc` | 0.2.186 | `crates/hylla-harness/Cargo.toml:26` |
+| `unicode-normalization` | 0.1.25 | `crates/hylla-settings/Cargo.toml:21` |
+| **`focaccia`** | **2.0.0** | **`crates/hylla-settings/Cargo.toml:22`** |
+
+**HIGHEST SEVERITY — `focaccia`.** It is the Unicode case-folding crate the **TRUST BOUNDARY** runs
+on (`crates/hylla-settings/src/trust.rs`, DL-14/DL-15, where DL-15 records a ratified "full-fold
+deviation"). A 2.x change to fold semantics silently widens or narrows trust-path matching — a path
+that was untrusted becomes trusted — and there is no recorded trigger to force re-verification.
+Close this row FIRST.
+
+**Trigger coverage, measured:** `rg -c 'trigger' docs/DEPENDENCIES.md` returned **1** before this
+edit (the `lagom-core` row) against ~45 direct pins. HYLLA.md §2 requires a dated or event-based
+trigger **per recorded pin**. Two near-misses must NOT be counted as satisfying it: the file-level
+"re-verify before pinning if consumed later" (`:5`) and the vite/typescript-only "re-verify vs app/
+terax toolchain" note. **Recommended structural fix: add a `Trigger` column to all three tables**
+rather than prose, so an empty cell is visible.
+
+**Scope caveat, stated rather than implied:** `app/` and `app/src-tauri/` are workspace-EXCLUDED and
+were NOT enumerated in this audit, while the MCP+FE table above mixes them in. **The true missing
+count may exceed 16** once `app/package.json` and `app/src-tauri/Cargo.toml` are diffed.

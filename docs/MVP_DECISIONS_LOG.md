@@ -3,7 +3,18 @@
 > Dev mandate 2026-07-13: race to MVP feature-complete; orch makes all non-architectural calls
 > unilaterally, LOGS every decision + reasoning HERE, and reviews the whole ledger with dev at
 > MVP-complete. Only serious architectural/concept forks stop the run. Format: one entry per
-> decision, newest last. This file is the audit trail — never prune, only append.
+> decision.
+>
+> **⚠ ORDER IS MIXED — do NOT assume position implies recency. ALWAYS resolve by DL NUMBER
+> (highest = newest), never by scanning to the end.** Corrected 2026-08-09: the header previously
+> promised "newest last" and that is false. DL-1 → DL-160 are APPENDED newest-last; the recent
+> block DL-198 → DL-161 is PREPENDED newest-FIRST, so the file's LAST entry is DL-161 and its
+> newest entry sits mid-file; DL-191 is misfiled ahead of both blocks. **This matters because
+> HYLLA.md's precedence rule is "most recent wins" — a reader who scans to the end lands on the
+> wrong ruling.** The physical layout is preserved deliberately: this file is the audit trail,
+> never prune, and re-sequencing ~1,800 lines of dated intent-of-record to satisfy a header is a
+> far larger risk than fixing the header. Entries cross-reference by DL number, not position, so
+> order is not load-bearing for correctness. **Going forward: append new entries at END OF FILE.**
 >
 > **Chronology rule:** DL-110/DL-111 supersede every earlier prospective immutable,
 > “never-relax,” hard acceptance, or automatic `FINDING+STOP` rule based only on speed or
