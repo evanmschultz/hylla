@@ -4748,10 +4748,25 @@ pre-existing (its diff touches zero `hylla-llm` files).
 
 **Root cause, byte-verified.** The test gates on `OPENAI_API_KEY` being merely **SET** (`:622` — unset
 takes the SKIP branch at `:626`), then hardcodes `https://api.openai.com/v1` (`:629`) and
-`.expect("live embed")` (`:645`). Our canonical embeddings route is **OpenRouter** (DL-41, and the
-proven 2026-08-08 CLI ingest run). So on a developer machine that has an OpenAI key but no
-OpenAI-direct egress, a healthy tree reports a product failure. **CI stays green only because CI has
-no key and never reaches the assertion.**
+`.expect("live embed")` (`:645`) — so **ANY** transport error, however transient, is reported as a
+product failure. **CI stays green only because CI has no key and never reaches the assertion.**
+
+**CORRECTION, same day, before this ruling was acted on.** This entry FIRST attributed the red to
+"an OpenAI key but no OpenAI-direct egress," reasoning from DL-41's OpenRouter canonical route. **That
+causal claim was FALSE and is withdrawn.** Measured: `curl https://api.openai.com/v1/models` → **HTTP
+401** (reached, unauthenticated) and the unmodified test PASSES live in 2.66 s. OpenAI-direct egress
+works on this machine. The red was real but TRANSIENT — it occurred inside the DL-167 disk-exhaustion
+window, when the host was thrashing at 291 MiB free. **The structural defect stands and is now stated
+more strongly:** the test converts any momentary transport failure into a permanent red verdict, and
+a resource-starved host is exactly when that fires. The fix (typed `Transport`/`Timeout` → SKIP-loud,
+all five other `LlmError` variants → FAIL, no catch-all) is unchanged and correct either way.
+**The correction itself is the lesson twice over:** the orchestrator wrote a plausible root cause from
+a real symptom without probing the network, and a BUILDER refuted it with one `curl` — which is why
+HYLLA.md §5 makes orchestrator doc output subject to the same adversarial QA as a builder diff.
+*Residual, unresolved:* the test's default endpoint and its `OPENAI_API_KEY` gate still name
+OpenAI-direct while DL-41 names OpenRouter canonical, so a contributor holding only an OpenRouter key
+now SKIPs forever and the live tier silently provides zero coverage. Reading the declared route from
+`hylla-config` is a NAMED follow-up requiring a developer ruling — not folded in here.
 
 **WHY THIS IS A RULING AND NOT A CHORE.** HYLLA.md §3 says env-gated tiers "report SKIP, never false
 PASS." The stated concern is a gate that lies GREEN. This is the mirror failure — a gate that lies

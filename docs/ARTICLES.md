@@ -125,14 +125,22 @@ total, not only the ones that misfired — otherwise it is survivorship bias dre
    structure the author had never opened, on the strength of one agent's one-line summary. It was
    withdrawn — the formalism required a lattice derivation the system does not perform.
 7. **A gate that lies RED (DL-166).** `guard.rs:621`'s live embed test gates on `OPENAI_API_KEY`
-   being merely SET (`:622`), then hardcodes `api.openai.com` (`:629`) and `.expect`s the response
-   (`:645`). Our DECLARED route is OpenRouter. On a machine with an OpenAI key but no OpenAI-direct
-   egress, a HEALTHY tree reports a product failure; CI stays green only because CI has no key and
-   never reaches the assertion. **Presence of a credential is not evidence of reachability, and
-   reachability of one provider says nothing about the DECLARED one.** This is the mirror of
-   false-green and is not milder: a false green hides one defect, whereas a false red teaches the
-   process to discount a red gate, disarming every subsequent true red — and it makes local and
-   hosted CI disagree about the same commit, so neither is authoritative.
+   being merely SET (`:622`), hardcodes `api.openai.com` (`:629`), and `.expect`s the response
+   (`:645`) — so ANY transport blip becomes a product-failure verdict. It fired during the DL-167
+   disk-exhaustion window and reported a defect in a healthy tree; CI stayed green only because CI
+   has no key and never reaches the assertion. This is the mirror of false-green and is not milder:
+   a false green hides one defect, whereas a false red teaches the process to discount a red gate,
+   disarming every subsequent true red — and it makes local and hosted CI disagree about the same
+   commit, so neither is authoritative.
+8. **The instrument-reader lies too — and the article must indict its own author.** Diagnosing #7,
+   the orchestrator wrote a ruling attributing the red to absent OpenAI egress, reasoning from the
+   documented OpenRouter canonical route. A builder refuted it with one `curl`: **HTTP 401, reached**,
+   and the test passing live in 2.66 s. The symptom was real, the mechanism invented — a plausible
+   causal story assembled from true facts and never probed. **This is the same failure as #6, one
+   level up:** #6 was reasoning about code nobody had opened, #8 is reasoning about a network nobody
+   had pinged. The defence is identical and cheap — issue the one command that could refute you
+   BEFORE writing the finding down. A false diagnosis in a ruling is worse than a false test result,
+   because rulings are read later and acted on WITHOUT re-derivation.
 **Test:** classify every verification step in a bounded window as true-green / false-green /
 true-red / false-red, with the ground truth established independently. Report the base rate.
 **Falsifier:** if false readings are rare relative to total verification steps, this is anecdote, not
