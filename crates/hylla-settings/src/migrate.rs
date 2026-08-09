@@ -17,9 +17,12 @@
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
 //! later reshapes are new steps, never edits to an old block.
 
-use libsql::Connection;
+use std::collections::BTreeSet;
 
-use crate::SettingsError;
+use libsql::{Connection, Value};
+use serde_json::Value as JsonValue;
+
+use crate::{SettingsError, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
 pub const SCHEMA_VERSION: i64 = 9;
@@ -341,6 +344,72 @@ async fn enable_secure_delete(conn: &Connection) -> Result<(), SettingsError> {
     Ok(())
 }
 
+/// Harvests env-var NAMES out of the legacy `harness_profiles.env` blobs into
+/// the durable `migration.v10.env_dropped` marker, ahead of the v10 column
+/// DROP that destroys them.
+///
+/// NAMES ONLY, and that is the whole point: the dropped column held plaintext
+/// VALUES (HYLLA.md §12 — names persist, values stay in env). A value is never
+/// bound, formatted, logged, or embedded in an error here — hence the
+/// `JsonValue::Object` walk instead of a `BTreeMap<String, String>` decode,
+/// whose serde type-mismatch message would quote the offending VALUE verbatim.
+///
+/// The missing-column branch is REPLAY tolerance: v10's DDL and its
+/// `user_version` stamp are separate autocommits, so a crash between them
+/// re-enters this step with `env` already gone; recording is then already done
+/// and the marker must be left as-is.
+///
+/// Merge, never overwrite — an earlier partial run's names would otherwise be
+/// lost. Empty harvest writes nothing (no vacuous marker on an env-less db).
+///
+/// # Errors
+/// Driver failures, a non-object/invalid-JSON `env` blob, a marker that is not
+/// a JSON string array, or timestamp formatting.
+async fn record_dropped_env_names(conn: &Connection) -> Result<(), SettingsError> {
+    if !column_exists(conn, "harness_profiles", "env").await? {
+        return Ok(());
+    }
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    let mut rows = conn.query("SELECT env FROM harness_profiles", ()).await?;
+    while let Some(row) = rows.next().await? {
+        let raw: String = row.get(0)?;
+        let parsed: JsonValue = serde_json::from_str(&raw).map_err(|_| {
+            SettingsError::CorruptRow("harness_profiles.env is not valid JSON".into())
+        })?;
+        let JsonValue::Object(map) = parsed else {
+            return Err(SettingsError::CorruptRow(
+                "harness_profiles.env is not a JSON object".into(),
+            ));
+        };
+        names.extend(map.into_iter().map(|(name, _value)| name));
+    }
+    if names.is_empty() {
+        return Ok(());
+    }
+    let key = Value::Text("migration.v10.env_dropped".to_string());
+    let mut prior = conn
+        .query("SELECT value FROM settings WHERE key = ?1", [key.clone()])
+        .await?;
+    if let Some(row) = prior.next().await? {
+        let raw: String = row.get(0)?;
+        names.extend(serde_json::from_str::<Vec<String>>(&raw)?);
+    }
+    // `settings.value` is CHECK(json_valid) — the marker is a JSON array, never
+    // a bare string. Raw upsert: `migrate` holds only a `Connection`, so
+    // `SettingsDb::setting_set` is out of reach here.
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        [
+            key,
+            Value::Text(serde_json::to_string(&names)?),
+            Value::Text(util::now_rfc3339()?),
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
 /// Reads the current `PRAGMA user_version` (0 on a fresh file).
 async fn user_version(conn: &Connection) -> Result<i64, SettingsError> {
     let mut rows = conn.query("PRAGMA user_version", ()).await?;
@@ -426,6 +495,12 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
             8 => {
                 // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
                 conn.execute_batch(DDL_V9).await?;
+            }
+            9 => {
+                // Harvest env NAMES BEFORE the v10 DROP (d3.8) destroys the
+                // column. Dead while SCHEMA_VERSION == 9 (`while v < 9` never
+                // enters), live the moment d3.10 bumps it.
+                record_dropped_env_names(conn).await?;
             }
             // Unreachable while SCHEMA_VERSION == 9: every gap has a step above.
             other => {
@@ -763,6 +838,142 @@ mod tests {
     async fn open_in_memory_leaves_secure_delete_on() {
         let db = crate::SettingsDb::open_in_memory().await.expect("open");
         assert_eq!(read_secure_delete(db.conn()).await, 1);
+    }
+
+    /// Builds a real v9-shaped in-memory db (every shipped DDL, stamped 9) —
+    /// the exact substrate the v10 step will run against.
+    async fn v9_conn() -> Connection {
+        let db = Builder::new_local(":memory:").build().await.expect("build");
+        let conn = db.connect().expect("connect");
+        for ddl in [
+            DDL_V1,
+            DDL_V2,
+            DDL_V3,
+            DDL_V4,
+            DDL_V5,
+            DDL_V6_REFS,
+            DDL_V6_DURABLE,
+            DDL_V7,
+            DDL_V8,
+            DDL_V9,
+        ] {
+            conn.execute_batch(ddl).await.expect("v1..v9 ddl");
+        }
+        conn.execute_batch("PRAGMA user_version = 9")
+            .await
+            .expect("stamp 9");
+        conn
+    }
+
+    /// Seeds one legacy `harness_profiles` row carrying `env`.
+    async fn seed_profile(conn: &Connection, prefix: &str, env: &str) {
+        conn.execute(
+            "INSERT INTO harness_profiles (prefix, cmd, headless_cmd, args, env, cwd, config_dir, \
+             mcp_seed, output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, \
+             updated_at) VALUES (?1, 'c', 'h', '[]', ?2, NULL, '/cfg', NULL, 'text', 1000, \
+             'none', NULL, NULL, '2020-01-01T00:00:00Z')",
+            [
+                Value::Text(prefix.to_string()),
+                Value::Text(env.to_string()),
+            ],
+        )
+        .await
+        .expect("seed profile");
+    }
+
+    /// Reads the marker back, or `None` when absent.
+    async fn read_marker(conn: &Connection) -> Option<String> {
+        let mut rows = conn
+            .query(
+                "SELECT value FROM settings WHERE key = 'migration.v10.env_dropped'",
+                (),
+            )
+            .await
+            .expect("query marker");
+        rows.next()
+            .await
+            .expect("next")
+            .map(|r| r.get::<String>(0).expect("marker value"))
+    }
+
+    /// d3.7 acceptance (a) + (b): union of two rows' KEYS, sorted + deduped;
+    /// a second call is idempotent, and a pre-seeded name is MERGED not clobbered
+    /// (a blind overwrite would drop an earlier partial run's harvest).
+    #[tokio::test]
+    async fn records_sorted_deduped_env_names_and_merges_idempotently() {
+        let conn = v9_conn().await;
+        seed_profile(&conn, "a", r#"{"A":"1"}"#).await;
+        seed_profile(&conn, "b", r#"{"B":"2","A":"9"}"#).await;
+
+        record_dropped_env_names(&conn).await.expect("first pass");
+        assert_eq!(read_marker(&conn).await.as_deref(), Some(r#"["A","B"]"#));
+
+        record_dropped_env_names(&conn).await.expect("second pass");
+        assert_eq!(
+            read_marker(&conn).await.as_deref(),
+            Some(r#"["A","B"]"#),
+            "re-run must not duplicate"
+        );
+
+        conn.execute(
+            "UPDATE settings SET value = '[\"Z\"]' WHERE key = 'migration.v10.env_dropped'",
+            (),
+        )
+        .await
+        .expect("seed prior marker");
+        record_dropped_env_names(&conn).await.expect("merge pass");
+        assert_eq!(
+            read_marker(&conn).await.as_deref(),
+            Some(r#"["A","B","Z"]"#),
+            "prior names must survive"
+        );
+    }
+
+    /// d3.7 acceptance (d): NO VALUE LEAK. The marker's bytes contain none of
+    /// the seeded env VALUES — the security property this node exists for.
+    #[tokio::test]
+    async fn marker_never_contains_env_values() {
+        let conn = v9_conn().await;
+        seed_profile(&conn, "a", r#"{"A":"1"}"#).await;
+        seed_profile(&conn, "b", r#"{"B":"2","A":"9"}"#).await;
+
+        record_dropped_env_names(&conn).await.expect("record");
+        let marker = read_marker(&conn).await.expect("marker");
+        for leaked in ["1", "2", "9"] {
+            assert!(
+                !marker.contains(leaked),
+                "value {leaked} leaked into marker {marker}"
+            );
+        }
+    }
+
+    /// d3.7 acceptance (c): REPLAY tolerance. After the v10 DROP the call is a
+    /// no-op `Ok` and leaves an existing marker byte-identical — a crash between
+    /// the DROP and its `user_version` stamp re-enters this step.
+    #[tokio::test]
+    async fn dropped_env_column_replays_as_noop() {
+        let conn = v9_conn().await;
+        seed_profile(&conn, "a", r#"{"A":"1"}"#).await;
+        record_dropped_env_names(&conn).await.expect("record");
+        let before = read_marker(&conn).await.expect("marker");
+
+        conn.execute_batch("ALTER TABLE harness_profiles DROP COLUMN env")
+            .await
+            .expect("drop env");
+        record_dropped_env_names(&conn).await.expect("replay is Ok");
+        assert_eq!(read_marker(&conn).await.as_deref(), Some(before.as_str()));
+    }
+
+    /// d3.7 acceptance (e): empty `env` maps contribute nothing and create NO
+    /// vacuous marker row.
+    #[tokio::test]
+    async fn empty_env_maps_write_no_marker() {
+        let conn = v9_conn().await;
+        seed_profile(&conn, "a", "{}").await;
+        seed_profile(&conn, "b", "{}").await;
+
+        record_dropped_env_names(&conn).await.expect("record");
+        assert!(read_marker(&conn).await.is_none(), "no marker warranted");
     }
 
     /// S8 PERMANENT LOCK. `column_exists` on a table that does not exist is
