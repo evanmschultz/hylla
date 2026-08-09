@@ -141,6 +141,17 @@ total, not only the ones that misfired — otherwise it is survivorship bias dre
    had pinged. The defence is identical and cheap — issue the one command that could refute you
    BEFORE writing the finding down. A false diagnosis in a ruling is worse than a false test result,
    because rulings are read later and acted on WITHOUT re-derivation.
+9. **The scope of a gate is invisible from inside it (DL-168).** A commit landed that left the tree
+   RED, and every gate passed. `app/src-tauri` is EXCLUDED from the cargo workspace, so **no
+   `--workspace` invocation, at any feature setting, ever compiles it.** Hours earlier this same
+   session had hardened the criterion from `--all-targets` to `--all-features` after a
+   `required-features`-gated crate slipped through — a real fix that does nothing here. Builder and
+   proof twin both ran exactly the specified commands and reported honestly: **the criterion was
+   blind, the reviewers were not.** The ladder, each rung learned separately: per-crate green ⊄
+   workspace green ⊄ **repo** green. **A verification instrument's blind spot is not visible in its
+   output** — a green from a command that never compiled the broken file is indistinguishable from a
+   green from one that did. The only defence is enumerating what a gate does NOT cover, in writing,
+   next to the gate.
 **Test:** classify every verification step in a bounded window as true-green / false-green /
 true-red / false-red, with the ground truth established independently. Report the base rate.
 **Falsifier:** if false readings are rare relative to total verification steps, this is anecdote, not

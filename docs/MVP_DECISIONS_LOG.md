@@ -4690,6 +4690,64 @@ FE ingest paths is a named blocker for the demos, not a nice-to-have.**
 The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
 **authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
 
+## DL-168 · WORKSPACE GREEN IS NOT REPO GREEN; FORK-C ruled C2 (orch, 2026-08-08)
+
+**F1 — A COMMIT LANDED THAT LEFT THE TREE RED, AND EVERY GATE PASSED.** `aa601c19` (d3.3) added the
+fail-loud env-value preflight. `app/src-tauri/src/settings_cmds.rs:588 harness_crud_roundtrip_through_wire`
+feeds `FOO=bar, BAZ=qux` through `sample_wire` (`:566-586`) into `harness_upsert_impl` and `.expect`s
+success at `:597`. Reproduced by the orchestrator:
+`panicked at src/settings_cmds.rs:597:14: upsert: "harness profile \"mine\" cannot persist env values;
+offending names: [\"BAZ\", \"FOO\"]"`.
+
+**WHY IT WAS MISSED, precisely — this is the transferable part.** `app/` is **EXCLUDED from the cargo
+workspace** (HYLLA.md §10). Earlier this session `--all-targets` was found insufficient because
+`devserver` is `required-features`-gated, and the fix was to mandate `--all-features`. **That fix does
+not reach an excluded crate at all**: no `--workspace` invocation, at any feature setting, ever
+compiles `app/src-tauri`. The builder and the proof twin both ran exactly the commands specified and
+reported honestly. **The acceptance criterion was blind; the reviewers were not.** Escalation ladder,
+each rung learned the hard way and each still true: per-crate green ⊄ workspace green ⊄ **repo** green.
+**Any droplet touching a crate that `app/src-tauri` depends on MUST additionally run
+`cd app/src-tauri && cargo nextest run --locked`.** `hylla-settings` is such a crate; so are
+`hylla-ingest`, `hylla-cli`, `hylla-llm`, and every other path dep of the Tauri shell.
+
+**F2 — THE PROVEN ERASE SEQUENCE WAS MEASURED IN THE WRONG JOURNAL MODE.**
+`docs/evidence/D2A_V10_MECHANISM.txt` P4 records *"WAL forced"*, but the shipping path runs
+`journal_mode=delete` (`D2A_SECRET_BASELINE.txt:9`, captured through the real `SettingsDb::open`;
+nothing in `hylla-settings` issues `PRAGMA journal_mode`). The evidence file itself concedes the gap.
+So `wal_checkpoint(TRUNCATE)`'s behaviour in DELETE mode — error, no-op, or a `busy` row — and whether
+`secure_delete` alone erases through the rollback journal are **UNMEASURED on the path we actually
+ship**. Planning the checkpoint into `migrate()` without measuring it would put an unverified
+statement into every future `SettingsDb::open`. **⇒ executed probe node d3.5 GATES d3.9.** A probe
+that answers the wrong configuration is not evidence for the right one.
+
+**F3 — ORDERING CONSTRAINT, derived from bytes.** `env TEXT NOT NULL CHECK (json_valid(env))`
+(`migrate.rs:56`) has **no DEFAULT**, so an INSERT omitting `env` fails NOT NULL at v9 ⇒ the WRITE
+paths cannot drop the column from their lists until AFTER the v10 drop. A SELECT omitting a column is
+always valid ⇒ the READ projection lands EARLY. That asymmetry dictates the whole sequence.
+
+**FORK-C RULED — C2.** The v10 change is irreducibly ~5 symbols / 2 prod files, and DL-165 forbids
+releasing it in pieces. Rejected C1 (one documented DL-143 exception) and C3 (hide a symbol inside the
+match arm, breaking the frozen-`DDL_V{n}` convention). **C2: six ≤2-symbol droplets that the
+ORCHESTRATOR squashes into ONE commit.** DL-143 is respected literally, release atomicity is
+preserved, and the single transient red window — between `d3.10` (version bump) and `d3.11` (write-path
+column lists) — is the orchestrator's to manage, never a builder's to smuggle past. **The orchestrator
+MUST NOT gate or commit inside that window.**
+
+**CORRECTED INVENTORY superseding `d2-alpha.md` M3.** `rg -n '\b9\b'` over `{migrate,lib}.rs` returns
+**EXACTLY 4** lines, not 18: `migrate.rs:25` (const), `migrate.rs:430` (comment), `lib.rs:145`
+(deliberate tripwire), `lib.rs:226` (comment). All four change at v10, so the post-v10 sanctioned set
+is **EMPTY**. M3's `expect("migrate 4 -> 9")` strings no longer exist (d2 removed them) and its `:395`
+carries no `9`. A grep-only sweep MISSES a fifth site: `migrate.rs:10` says the WORD *"Nine versions
+today"*.
+
+**ALSO CORRECTED: which commit closes the leak.** Earlier framing (including the orchestrator's own
+status reports) said the closing commit was still several droplets away. **It already landed —
+`aa601c19`, at `SCHEMA_VERSION == 9`.** Both writers refuse a non-empty `env` before any
+serialization, and every shipped default is env-empty. No NEW secret can reach disk today. Everything
+remaining is (a) erasure of HISTORICAL data in DBs written before `aa601c19`, (b) the read projection,
+(c) doc truth. **The v10 drop is cleanup, not the fix** — stated so no builder over-weights urgency and
+no QA lens mis-scores severity.
+
 ## DL-167 · The HK8 workaround ate 91 GB; `GATE_TARGET` is now ONE stable reused dir (dev-approved, 2026-08-08)
 
 **MEASURED.** The volume reached **291 MiB free of 926 GB**. `git commit` failed mid-operation
