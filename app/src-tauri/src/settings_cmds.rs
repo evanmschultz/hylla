@@ -41,7 +41,7 @@ use tauri::State;
 
 use crate::hylla::HyllaState;
 
-/// The full 10-field harness tuple on the wire (SPEC §14.1), enum fields as
+/// The full harness tuple on the wire (SPEC §14.1), enum fields as
 /// lowercase string tokens. `updated_at` (Unix seconds) is OUTPUT-only —
 /// `harness_upsert` restamps it, so any inbound value is ignored.
 ///
@@ -50,15 +50,13 @@ use crate::hylla::HyllaState;
 /// would break [`tests::wire_has_no_secret_value_field`]'s total destructure.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct HarnessProfileWire {
-    /// Primary key: harness prefix (`claude`, `codex`, `omp`, …).
-    pub prefix: String,
-    /// Interactive launch command.
-    pub cmd: String,
-    /// Headless (isolated per-run) launch command.
-    pub headless_cmd: String,
-    /// Argument vector.
+    /// Primary key: profile name (`claude`, `codex`, `omp`, …).
+    pub name: String,
+    /// Full declared argument vector, `argv[0]` = program. Crosses the IPC
+    /// boundary as a JSON array and is NEVER joined/shell-split — a join+split
+    /// round trip would silently tear any element containing a space.
     #[serde(default)]
-    pub args: Vec<String>,
+    pub argv: Vec<String>,
     /// Environment overrides.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
@@ -148,10 +146,8 @@ fn parse_auth_mode(s: &str) -> Result<ApiAuthMode, String> {
 /// `updated_at` as Unix seconds via the inherent accessor).
 fn to_wire_profile(p: HarnessProfile) -> HarnessProfileWire {
     HarnessProfileWire {
-        prefix: p.prefix,
-        cmd: p.cmd,
-        headless_cmd: p.headless_cmd,
-        args: p.args,
+        name: p.name,
+        argv: p.argv,
         env: p.env,
         cwd: p.cwd.map(Utf8PathBuf::into_string),
         config_dir: p.config_dir.into_string(),
@@ -173,10 +169,8 @@ fn from_wire_profile(
     donor: &HarnessProfile,
 ) -> Result<HarnessProfile, String> {
     Ok(HarnessProfile {
-        prefix: wire.prefix,
-        cmd: wire.cmd,
-        headless_cmd: wire.headless_cmd,
-        args: wire.args,
+        name: wire.name,
+        argv: wire.argv,
         env: wire.env,
         cwd: wire.cwd.map(Utf8PathBuf::from),
         config_dir: Utf8PathBuf::from(wire.config_dir),
@@ -212,7 +206,7 @@ async fn harness_list_impl(settings: &SettingsDb) -> Result<Vec<HarnessProfileWi
     Ok(listing.items.into_iter().map(to_wire_profile).collect())
 }
 
-/// Lists every harness profile ordered by prefix (fully drained) for the FE's
+/// Lists every harness profile ordered by name (fully drained) for the FE's
 /// harness settings screen.
 #[tauri::command]
 pub async fn hylla_harness_list(
@@ -236,7 +230,7 @@ async fn harness_upsert_impl(
         .map_err(|e| e.to_string())
 }
 
-/// Upserts a harness profile (upsert on `prefix`). Unknown `output_mode` /
+/// Upserts a harness profile (upsert on `name`). Unknown `output_mode` /
 /// `api_auth_mode` token or `timeout_ms == 0` fails loud; no secret VALUE is
 /// ever accepted (the wire carries only the key env-var NAME).
 #[tauri::command]
@@ -248,21 +242,21 @@ pub async fn hylla_harness_upsert(
 }
 
 /// Off-Tauri core of [`hylla_harness_delete`]; `true` iff a row was removed.
-async fn harness_delete_impl(settings: &SettingsDb, prefix: &str) -> Result<bool, String> {
+async fn harness_delete_impl(settings: &SettingsDb, name: &str) -> Result<bool, String> {
     settings
-        .harness_delete(prefix)
+        .harness_delete(name)
         .await
         .map_err(|e| e.to_string())
 }
 
-/// Deletes the harness profile named `prefix`; returns `true` if one was
+/// Deletes the harness profile called `name`; returns `true` if one was
 /// removed, `false` if it was already absent.
 #[tauri::command]
 pub async fn hylla_harness_delete(
     state: State<'_, HyllaState>,
-    prefix: String,
+    name: String,
 ) -> Result<bool, String> {
-    harness_delete_impl(state.settings(), &prefix).await
+    harness_delete_impl(state.settings(), &name).await
 }
 
 // --- prompt -----------------------------------------------------------------
@@ -566,13 +560,13 @@ mod tests {
     /// Seeds an EMPTY `env`: the settings crate refuses to persist env VALUES
     /// (secrets stay spawn-time-only), so any seeded value would fail the
     /// preflight before the assertion under test is reached.
-    fn sample_wire(prefix: &str, timeout_ms: u64) -> HarnessProfileWire {
+    fn sample_wire(name: &str, timeout_ms: u64) -> HarnessProfileWire {
         let env = BTreeMap::new();
         HarnessProfileWire {
-            prefix: prefix.into(),
-            cmd: "x".into(),
-            headless_cmd: "x -q".into(),
-            args: vec!["a".into(), "b c".into(), "--flag=1".into()],
+            name: name.into(),
+            // "b c" holds an embedded space: any join/split round trip would
+            // tear it into two elements — see `argv_survives_verbatim`.
+            argv: vec!["x".into(), "a".into(), "b c".into(), "--flag=1".into()],
             env,
             cwd: None,
             config_dir: "cfg".into(),
@@ -586,8 +580,24 @@ mod tests {
         }
     }
 
+    /// `argv` crosses wire→profile→wire as a LIST, element-for-element. Locks
+    /// the D2-β defect out: joining to a string and re-splitting would turn the
+    /// space-bearing `"b c"` into two elements (4, not 3).
+    #[tokio::test]
+    async fn argv_survives_verbatim_no_join_split() {
+        let db = db().await;
+        let donor = seeded_with_donor(&db).await;
+        let wire = HarnessProfileWire {
+            argv: vec!["claude".into(), "-p".into(), "two words".into()],
+            ..sample_wire("verbatim", 1000)
+        };
+        let back = to_wire_profile(from_wire_profile(wire, &donor).expect("wire→profile"));
+        assert_eq!(back.argv, vec!["claude", "-p", "two words"]);
+        assert_eq!(back.argv.len(), 3, "3 elements, never re-split into 4");
+    }
+
     /// Acceptance (1): harness CRUD round-trips through the wire — upsert then
-    /// list preserves args/env/config exactly; delete removes it.
+    /// list preserves argv/env/config exactly; delete removes it.
     #[tokio::test]
     async fn harness_crud_roundtrip_through_wire() {
         let db = db().await;
@@ -600,9 +610,9 @@ mod tests {
         let listed = harness_list_impl(&db).await.expect("list");
         let got = listed
             .iter()
-            .find(|p| p.prefix == "mine")
+            .find(|p| p.name == "mine")
             .expect("upserted row present");
-        assert_eq!(got.args, vec!["a", "b c", "--flag=1"]);
+        assert_eq!(got.argv, vec!["x", "a", "b c", "--flag=1"]);
         assert!(got.env.is_empty(), "no env values persisted: {:?}", got.env);
         assert_eq!(got.config_dir, "cfg");
         assert_eq!(got.output_mode, "jsonl");
@@ -620,10 +630,10 @@ mod tests {
                 .await
                 .expect("list")
                 .iter()
-                .any(|p| p.prefix == "mine"),
+                .any(|p| p.name == "mine"),
             "deleted row gone"
         );
-        // Deleting an absent prefix reports false, never errors.
+        // Deleting an absent name reports false, never errors.
         assert!(!harness_delete_impl(&db, "mine").await.expect("re-delete"));
     }
 
@@ -651,7 +661,7 @@ mod tests {
                 .await
                 .expect("list")
                 .iter()
-                .any(|p| p.prefix == "leaky"),
+                .any(|p| p.name == "leaky"),
             "zero-mutation: no row landed"
         );
     }
@@ -663,12 +673,9 @@ mod tests {
         let db = db().await;
         db.seed_default_harness_profiles().await.expect("seed");
         let listed = harness_list_impl(&db).await.expect("list");
-        let prefixes: Vec<&str> = listed.iter().map(|p| p.prefix.as_str()).collect();
+        let names: Vec<&str> = listed.iter().map(|p| p.name.as_str()).collect();
         for want in ["claude", "codex", "omp"] {
-            assert!(
-                prefixes.contains(&want),
-                "seeded {want:?} visible: {prefixes:?}"
-            );
+            assert!(names.contains(&want), "seeded {want:?} visible: {names:?}");
         }
     }
 
@@ -689,7 +696,7 @@ mod tests {
                 .await
                 .expect("list")
                 .iter()
-                .any(|p| p.prefix == "z"),
+                .any(|p| p.name == "z"),
             "no zero-timeout row leaked"
         );
     }
@@ -714,7 +721,7 @@ mod tests {
                 .await
                 .expect("list")
                 .iter()
-                .any(|p| p.prefix == "bm" || p.prefix == "ba"),
+                .any(|p| p.name == "bm" || p.name == "ba"),
             "no bad-token row leaked"
         );
     }
@@ -726,10 +733,8 @@ mod tests {
     #[test]
     fn wire_has_no_secret_value_field() {
         let HarnessProfileWire {
-            prefix: _,
-            cmd: _,
-            headless_cmd: _,
-            args: _,
+            name: _,
+            argv: _,
             env: _,
             cwd: _,
             config_dir: _,
