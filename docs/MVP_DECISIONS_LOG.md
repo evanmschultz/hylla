@@ -4774,6 +4774,91 @@ through current public APIs (`LibsqlStorage.conn` is `pub(crate)`; `VectorIndex`
 `top_k`/`apply_embedding_outcomes`), which would invalidate the acceptance oracle at `emb2.md:202,
 203, 221, 251, 254, 256`. **Referred to an executed probe rather than ruled from reading.**
 
+## DL-195 · THE PROMPT AXIS IS MIS-SHAPED: bage emits RAW grammar kinds, the registry expects semantic ones — 3 of 92 match, and by accident (probe, 2026-08-09)
+
+**MEASURED, not reasoned. The developer asked "even for code there should probably be more than 10
+types." The answer is that enlarging 10 → 30 fixes nothing, because the AXIS IS WRONG.**
+
+**THE MECHANISM.** `HYLLA_NODE_CONTRACT.md` exists at the pinned bage rev and **does not enumerate
+`code.*` kinds** — confirming `prompts/mod.rs:12-19`. Ground truth is bage's source:
+`inspect.rs:141-188` `walk_decls` emits `kind: c.kind.clone()` — **the RAW tree-sitter grammar node
+kind** — selected by a 12-substring heuristic (`DECL_KIND_SUBSTRINGS`). **There is no bage-side
+semantic kind enum; the universe is OPEN**, being the union of matching node kinds across
+`Lang::ALL: [Lang; 21]`. Hylla then stores it verbatim: `crates/hylla-ingest/src/builder/code.rs:695`
+`kind: format!("code.{}", block.kind).into()`. **There is no normalization layer.**
+
+**THE MEASUREMENT** (real bage `v0.8.4` = `b05bc2b8`, corpus = hylla repo + `bage/main/src` + 5
+synthetic fixtures for java/c/cpp/cs/ruby):
+```
+FILES_PARSED=6958   DISTINCT_KINDS=92
+DISTINCT:  recognized=3   unknown=89
+INSTANCES: recognized=573 unknown=1054144      →  0.054%
+```
+**The 3 hits are COINCIDENTAL** — Ruby/JS grammars happen to spell node kinds `class`, `method`,
+`module`. Everything load-bearing FAILS `from_bage_kind` with `UnknownNodeType`: Rust
+`function_item` (7,455), Go/TS `function_declaration` (7,397), `arrow_function` (14,044),
+`method_definition` (4,290), `field_declaration` (3,851), `use_declaration` (3,105), `enum_variant`
+(1,521), `struct_item` (763), `impl_item` (527), and `pair` (830,783).
+
+**NINE OF TEN `CodeBlockKind` VARIANTS ARE UNREACHABLE** from a Rust/Go/Python/TS ingest.
+**`Test` and `ConfigBlock` have NO producing kind in ANY of the 21 grammars.**
+
+**AND THE REGISTRY IS NOT CALLED AT ALL.** `from_bage_kind` has **ZERO production callers** — all
+five references outside its definition are in `#[cfg(test)] mod tests` (`prompts/mod.rs:272+`).
+`prompts::lookup` has exactly ONE production call path, `AnalogyJudge`. **`hylla-enrich` — the crate
+that owns summarization — never imports the prompt registry**, so `Code(*)` and `Paper(*)` templates
+cannot be consumed even in principle. This is why the mismatch was never noticed: nothing exercises
+it.
+
+**COLLAPSES that would matter even after a fix:** `struct|class|enum|record → StructOrClass` merges
+an aggregate data type with a **sum type** — an enum summary is genuinely different work.
+`const|static → ConstOrStatic` merges a compile-time constant with **mutable global state**, which is
+safety-relevant. `module|namespace|package → Module` merges three granularities.
+
+**CONCRETELY MISSING, all measured:** enum-variant · field/property · impl-block · type-alias ·
+closure/lambda · decorator · import/use · namespace · accessor · delegate/event · signature-only ·
+generics · data-format blocks (`pair`, `table`, `rule_set`, `element`, `block_mapping_pair`,
+`list_item`) · the 9 tier-2 `code.<Family>` kinds · `code.ImportTarget`.
+
+**`document` / `book` / `ebook` are VERIFIED ABSENT as node kinds** — `book.EPUB`/`book.pdf` are test
+FILENAMES only (`router.rs:62`, `enrich/handlers/context.rs:772`). G12's PR1a/b/c clause requires
+book/ebook prompts that have no producing node kind.
+
+**DOC/PIN DRIFT, incidental:** HYLLA.md §7 and `prompts/mod.rs:13` both cite bage **@main**; the
+actual pin is **tag `v0.8.4`** (`Cargo.toml:43`), and `Cargo.lock` records `version = "0.7.0"`.
+
+**RULED (dev, 2026-08-09): A USER-DECLARED NORMALIZATION MAP.** A raw-kind → semantic-kind mapping
+shipped as a **downloadable, user-editable DEFINITION — never compiled in** — applied ONCE at the
+ingest boundary, **fail-loud on an undeclared kind**. Prompts stay keyed on semantic kinds, so
+`function_item` / `function_declaration` / `function_definition` share one prompt while `enum` stops
+collapsing into `struct`.
+
+**WHY THIS SHAPE AND NOT THE OTHER TWO.** HYLLA.md §1: *"no taxonomy MAY be compiled in"* and *"our
+own defaults ship as downloadable, user-editable DEFINITIONS, never as compiled-in behaviour."*
+**Expanding `CodeBlockKind` from 10 to 92 is exactly a compiled-in taxonomy** — it would need a dated
+carve-out and would re-break on the next grammar bump. Keying prompts on RAW kinds is the purest §1
+reading and was considered, but it yields 92+ entries measured on only two repos, open-ended growth
+per grammar, and near-duplicate prompts for `function_item` vs `function_declaration` with nothing
+preventing drift. **The declared map is the §1-conformant form of normalize-at-ingest: users own the
+taxonomy, Hylla enforces the declaration and hard-fails when a kind is not covered.**
+
+**OWED BY THIS RULING:**
+1. The declaration surface + loader (fail-loud on an undeclared raw kind — never a silent
+   passthrough, never a default bucket).
+2. A shipped DEFAULT map covering the 21 grammars, authored against measured kinds rather than
+   guessed ones. **92 is a LOWER BOUND from two repos** — the map must be re-derived from a wider
+   corpus before it is called complete.
+3. The normalization must be applied at **`builder/code.rs:695`**, the single site that today writes
+   `format!("code.{}", block.kind)` verbatim.
+4. **`from_bage_kind`'s 10 variants become the seed of the default map, not the type system.**
+5. `document` / `book` / `ebook` semantic kinds must be MINTED — they do not exist as node kinds at
+   all today, so G12's PR1a/b/c prompt requirement is currently unsatisfiable for three of its six
+   named document classes.
+
+**UNKNOWNS, stated:** 92 is a LOWER BOUND from two repos; Java/C/C++/C#/Ruby were probed with
+hand-written fixtures so their real kind sets are undercounted. `hylla-doc` was not executed — the
+doc-side kinds were read from mint sites, not observed at runtime.
+
 ## DL-194 · EMBEDDINGS ARE WRITE-ONLY: `vector_search` has ZERO production callers (QA, 2026-08-09)
 
 **THE SINGLE HIGHEST-BLAST-RADIUS FINDING OF THE SESSION, and it reframes EMB2 itself.**
