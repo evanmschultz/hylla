@@ -9,15 +9,17 @@
 //! never a silent false PASS — per the project rule that a skipped tier must be visible.
 //!
 //! Subcommands:
-//!   ci         env-guard → fmt --check → clippy -D warnings → test+coverage (floor 70%) → size
+//!   ci         env-guard → doc-counts → fmt --check → clippy -D warnings → test+coverage (floor 70%) → size
 //!   fmt        cargo fmt --all
 //!   lint       cargo clippy --all-targets --all-features -- -D warnings
 //!   test       cargo nextest run (fallback: cargo test)
 //!   coverage   cargo llvm-cov ... --fail-under-lines 70
 //!   size       release-build hylla-cli, run the full-CLI size regression tripwire (DL-111)
 //!   env-guard  deny std::env::var/vars reads outside hylla-config (SPEC §14.3)
+//!   doc-counts HYLLA.md §10's crate table must match the real workspace (DL-203)
 //!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims (DL-167)
 
+mod doc_counts;
 mod env_guard;
 mod reclaim;
 mod size;
@@ -43,6 +45,7 @@ fn main() -> Result<()> {
         Some("coverage") => coverage(),
         Some("size") => size::size(&workspace_root()),
         Some("env-guard") => env_guard::check(&workspace_root()),
+        Some("doc-counts") => doc_counts::check(&workspace_root()),
         // Report-only unless `--execute`; even then it deletes nothing (see reclaim docs).
         Some("reclaim") => reclaim::reclaim(
             &workspace_root(),
@@ -51,7 +54,7 @@ fn main() -> Result<()> {
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
-                 <ci|fmt|lint|test|coverage|size|env-guard|reclaim [--execute]>",
+                 <ci|fmt|lint|test|coverage|size|env-guard|doc-counts|reclaim [--execute]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);
@@ -62,6 +65,7 @@ fn main() -> Result<()> {
 /// The local aggregate merge gate; root hosted CI does not invoke this command.
 fn ci() -> Result<()> {
     step("env-guard", || env_guard::check(&workspace_root()))?;
+    step("doc-counts", || doc_counts::check(&workspace_root()))?;
     step("fmt --check", || {
         run("cargo", &["fmt", "--all", "--", "--check"])
     })?;
