@@ -1834,7 +1834,7 @@ Hylla owns its LLM seam via **two tiny ports** rather than a vendored multi-meth
 
 **Two adapters behind the ports:**
 
-- **MCP-sampling adapter** (implements `ports.ChatModel`) — token-free, an **OPTIONAL FAST PATH ONLY, NEVER THE DEFAULT** (corrected 2026-08-09; the former "the production default" contradicted §1.1.24 in this same file and was superseded by DL-193, which routes ALL production summary and concept generation through spawned HARNESS agents, not `ChatModel`. It is also unavailable in Claude Code — confirmed live — and `rg 'sampling|create_message|CreateMessageRequest' --type rust crates/` returns nothing repo-wide, so this adapter is unimplemented): it runs generation through the CONSUMER's own model via MCP sampling, so Hylla spends no tokens of its own (consistent with the §1.1.20 deterministic-primitive-provider stance). Because MCP sampling carries **image content blocks**, this adapter is the multimodal path — a `doc.Page` page image (§6.6.6) is handed to a multimodal consumer model token-free.
+- **MCP-sampling adapter** (implements `ports.ChatModel`) — **UNIMPLEMENTED AND NOT A PRODUCTION PATH.** `rg 'sampling|create_message|CreateMessageRequest' --type rust crates/` returns nothing repo-wide; it is additionally unavailable in Claude Code (confirmed live). **DL-193 routes ALL production summary and concept generation through spawned HARNESS agents, never `ChatModel`**, so this adapter is neither the default nor a shipped fast path. Retained here as a design sketch only — do NOT cite it as an available route. Were it built, it would run generation through the CONSUMER's own model via MCP sampling, so Hylla spends no tokens of its own (consistent with the §1.1.20 deterministic-primitive-provider stance). Because MCP sampling carries **image content blocks**, this adapter is the multimodal path — a `doc.Page` page image (§6.6.6) is handed to a multimodal consumer model token-free.
 - **OpenAI-compatible client** (implements `ports.ChatModel` + `ports.Embedder`) — a minimal stdlib client against ANY `/v1` endpoint (Ollama, OpenAI, vLLM, LM Studio). Configuration is single-sourced in `hylla-config`: `models.<algo_id>.model = "<provider>/<wire-model>"` selects a typed `[providers.<provider>]` table containing `base_url`, `auth_mode = "none"|"api_key"`, and, for API-key auth, the environment-variable **name** whose value is resolved only at the adapter boundary. Secret values are never persisted, serialized, or debug-printed. This is the local/self-hosted path; Ollama is one **supported openai-compat option, never an implicit default** — an unset seam is fail-loud per §7.7 (DL-41 supersession, DL-101).
 
 **Multimodal enrichment seam (no future interface break).** `NodeContext` gains an optional **`PageImages`** field — `nil` today. When multimodal enrichment lands, page-image blob refs (§6.6.6) flow through `PageImages` to a multimodal model with **no change to `ports.ChatModel`** — the seam is reserved now so the multimodal upgrade is additive.
@@ -3062,14 +3062,14 @@ harness adapters' tool DENYLIST.** A spawned agent cannot mint a capability beca
 lagom MCP projection (`packaging/lagom/*.toml`, `default-presence = "drop"`) never exposes the
 minting surface at all — not because the row is cryptographically protected, and not because a name
 was denied.
-**⚠ DISAMBIGUATED 2026-08-09 — the former wording said "the TOOL ALLOWLIST" and that is dangerously
-ambiguous.** Two different mechanisms in this system are allowlist- and denylist-shaped, and only
-one is a boundary: the lagom MCP seal IS allowlist-shaped and IS the boundary; the harness adapters'
-`DEFAULT_DENY_TOOLS` (`adapters/claude.rs:38`, `adapters/omp.rs:60`) is a DENYLIST that exists for
-CONTEXT MINIMALITY and is **NOT a capability boundary** (measured bypass — HYLLA.md §1, DL-197).
-An implementer reading the old sentence could satisfy "tool allowlist" by adding a name to
-`DEFAULT_DENY_TOOLS` and ship a T1 resting on precisely the mechanism that was measured to fail.
-Every implementing surface carries the disambiguated sentence in its rustdoc.
+**⚠ NEVER write "the TOOL ALLOWLIST" here — it is dangerously ambiguous.** Two different mechanisms
+in this system are allowlist- and denylist-shaped, and only one is a boundary: the lagom MCP seal IS
+allowlist-shaped and IS the boundary; the harness adapters' `DEFAULT_DENY_TOOLS`
+(`adapters/claude.rs:38`, `adapters/omp.rs:60`) is a DENYLIST that exists for CONTEXT MINIMALITY and
+is **NOT a capability boundary** (measured bypass — HYLLA.md §1, DL-197). An implementer reading the
+ambiguous form could satisfy "tool allowlist" by adding a name to `DEFAULT_DENY_TOOLS` and ship a T1
+resting on precisely the mechanism that was measured to fail. Every implementing surface carries the
+disambiguated sentence in its rustdoc.
 
 **⚠ NOT YET IMPLEMENTED (DL-186, clause restored 2026-08-09).** This clause is part of the ruling
 and was dropped when this section was summarized — per HYLLA.md's header, a summary narrower than

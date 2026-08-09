@@ -70,7 +70,7 @@
 | tree-sitter-yaml | 0.7.2 | |
 | **pdfium-render** | 0.9.2 | **binding only — ships NO native lib.** Runtime dynamic-bind (default via `libloading`) to a per-platform pdfium |
 | pdfium-binaries (bblanchon) | chromium/7934 (PDFium 152.0.7934.0) | native lib source; per-platform `.tgz` (linux/mac/win/musl/wasm). An xtask step downloads the right asset per target triple; load at runtime |
-| **lopdf** | **0.44.0** (`crates/hylla-doc/Cargo.toml:23`) | **SHIPPED production dep** — the pure-Rust structural pre-parse gate that runs BEFORE pdfium (`crates/hylla-doc/src/gate.rs`, SPEC §12.24 / DEFERRED RM22). **NOT a pdfium fallback; BOTH run.** Corrected 2026-08-09: this row previously said `0.43.0` and "fallback if pdfium bundling is deferred", wrong on version AND role. **Re-evaluation trigger (event-based):** any pdfium-render major bump, or any new `PdfGateError` variant |
+| **lopdf** | **0.44.0** (`crates/hylla-doc/Cargo.toml:23`) | **SHIPPED production dep** — the pure-Rust structural pre-parse gate that runs BEFORE pdfium (`crates/hylla-doc/src/gate.rs`, SPEC §12.24 / DEFERRED RM22). **NOT a pdfium fallback; BOTH run.** **Re-evaluation trigger (event-based):** any pdfium-render major bump, or any new `PdfGateError` variant |
 | ~~pdf-extract / pdf~~ | 0.12.0 / 0.10.0 | **NOT dependencies** — evaluated 2026-07-07, never adopted. Historical row, retained so the evaluation is not repeated |
 
 ## MCP + FE
