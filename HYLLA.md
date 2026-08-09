@@ -172,14 +172,28 @@ Decided, load-bearing every wave:
   paths BEFORE serialization, naming the offending VARIABLES only, never their values (`aa601c19`);
   **(2) the read projection never surfaces one** — `PROFILE_COLUMNS` omits the column and
   `row_to_profile` synthesizes an empty map, index contract locked by a test proven to fail under a
-  deliberate column swap; **(3) HISTORICAL values are ERASED at `SCHEMA_VERSION = 10`** — env var
-  NAMES harvested to `migration.v10.env_dropped` (idempotent merge, never values), then
-  `secure_delete=ON` + guarded `DROP COLUMN env` + truncating checkpoint (`d7ccf25a`).
+  deliberate column swap (independently re-executed by QA); **(3) the column is DROPPED at
+  `SCHEMA_VERSION = 10`** — env var NAMES harvested to `migration.v10.env_dropped` (`d6066eea`,
+  idempotent merge, never values), `secure_delete=ON` (`43e43358`), guarded `DROP COLUMN env`
+  (`2f1d2edc`), truncating checkpoint (`6191e7fb`), version bump + write-path column lists
+  (`d7ccf25a`).
   **Erase measured in the SHIPPED journal mode** (`delete`, not the WAL the first probe forced):
-  `docs/evidence/D2A_V10_DELETE_MODE.txt` — sentinel absent at all four scan points with a 100 KB
-  overflow-page fixture, while the `secure_delete=OFF` control leg stayed RED at all four, so the
-  negative is meaningful and not vacuous. `secure_delete=ON` is the load-bearing element; the
-  checkpoint is a no-op in DELETE mode kept for forward-safety if WAL is ever enabled.
+  `docs/evidence/D2A_V10_DELETE_MODE.txt` — with a 100 KB overflow-page fixture the sentinel is
+  absent at scan points **2, 3, and 4**; point 1 is the PRE-DROP baseline and MUST read `found=true`
+  or the probe would be vacuous. The `secure_delete=OFF` control leg stayed RED at all four, so the
+  negative is meaningful. `secure_delete=ON` is the load-bearing element; the checkpoint is a no-op
+  in DELETE mode kept for forward-safety if WAL is ever enabled.
+  **SCOPE OF THE ERASE CLAIM — do not overstate it.** `secure_delete=ON` zeroes pages freed AFTER
+  the pragma is set. Pages already on the freelist from pre-v10 `UPDATE`s of a profile's `env` are
+  NOT reached by `DROP COLUMN`, and no `VACUUM` runs. The probe fixture was a single raw INSERT;
+  page_size variation, much larger legacy DBs, and `secure_delete=FAST` are UNMEASURED (the evidence
+  file lists these gaps itself). **The proven claim is: the column is gone and the probed value's
+  pages were zeroed — NOT that every byte any prior version ever wrote is unrecoverable.**
+  **NOT YET LOCKED IN CI (named gap, d4 FAIL):** `crates/hylla-settings/tests/secret_on_disk.rs` is
+  still the `#[ignore]`d pre-v10 RED baseline and its "superseded by the v10 GREEN test" note is
+  false — that GREEN test does not exist. The four v10 tests run in-memory (`v9_conn` = `:memory:`),
+  so NO test greps `settings.db`/`-wal`/`-shm`/`-journal`. The byte-level erase rests on a one-shot
+  probe artifact, not a permanent lock.
   **STILL TRUE, do not read this as blanket safety:** a declared env VALUE is REFUSED, not stored —
   callers must supply values at spawn time. **Deserializers remain an exfiltration surface** and
   parse boundaries outside this crate are UNAUDITED (DL-169). Embeddings = own openai-compat
