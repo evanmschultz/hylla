@@ -4690,6 +4690,44 @@ FE ingest paths is a named blocker for the demos, not a nice-to-have.**
 The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
 **authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
 
+## DL-180 · The rename had a FIFTH wire site, and it was an ALLOW-LIST (Sol, 2026-08-09)
+
+**Sol's cross-family falsification found what the plan, every builder, and the Opus audit all missed.**
+This is the clearest justification yet for the "Sol owns falsification" policy — Opus-vs-Opus would
+not have caught it, because every Opus lens searched the surfaces the plan enumerated.
+
+**THE DEFECT.** `.codex/config.toml` — BOTH the bare root (`:47`) and `main/` (`:30`) — carries
+`enabled_tools = [ … "hylla_community" … ]`. Sol verified against official OpenAI documentation that
+`enabled_tools` is an **ALLOW-LIST**, then reasoned the consequence: after the rename the live tool is
+`hylla_concept_group`, which is **NOT in the list**, so the tool became **INVISIBLE to Codex clients**
+— including Sol itself, the agent running our falsification. The dead `hylla_community` entry
+simultaneously grants nothing.
+
+**WHY EVERY OTHER LENS MISSED IT.** The plan enumerated FOUR wire sites (`#[tool(name)]`,
+`check_tool`, `registry.rs` `wire_name`, `packaging/lagom/researcher.toml`). CG-12's Oracle A scanned
+`crates/ packaging/ app/src/ app/tests/`. **`.codex/` was outside every declared scope, and both files
+are UNTRACKED**, so no gate, no CI run, and no repo grep could ever have reached them. An
+allow-list fails CLOSED-but-SILENT: nothing errors, the capability simply disappears.
+
+**FIXED** by the orchestrator (config is orchestrator-owned, §5) in both files: entry → `hylla_concept_group`.
+
+**THE GENERALIZABLE LESSON, worth more than the fix.** A wire-name inventory must include **executable
+CLIENT CONFIGURATION**, not only server-side declaration sites — and untracked local config is
+invisible to every repo-scoped oracle we have. The same hazard class already appeared twice today:
+lagom's `Policy` fail-open, and `lagom-config`'s tool MAP KEYS that `deny_unknown_fields` cannot reach
+(CG-6). **Three instances, one shape: a name-keyed control that silently grants or denies nothing when
+the name stops matching.** Note also that `deny_unknown_fields` is NOT a general remedy here — CG-3b
+established it reaches struct fields only, never map keys.
+
+**Sol's method is the model:** it flagged the entry, explicitly refused to assign severity from the
+name alone, consulted primary documentation to establish `enabled_tools` semantics, distinguished
+"executable client configuration" from "stale prose," and changed nothing itself.
+
+**CONVERGENT FINDING (both lenses, independently):** `docs/HANDOFF.md` §2 contradicted itself —
+`:148` said the name was ratified while `:161` still read "Names are NOT ratified." Opus filed it
+MAJOR (F1), Sol reached it separately. Independent convergence means it was real and obvious, and that
+the orchestrator's own doc edit shipped a 27-line un-swept block. Fixed at `f0f05cdd`.
+
 ## DL-179 · D2β-P1 REFUTED replay safety: the v10 guard shape loses data at v11 (probe, 2026-08-09)
 
 Probe `D2β-P1` validated the v11 `argv` collapse against a **REAL file-backed v10 DB** built through
