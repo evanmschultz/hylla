@@ -97,11 +97,15 @@ them, no speculative abstraction.
 - **Enrichment — agent-driven over MCP.** Summaries and concepts are produced
   by an agent through an MCP tool trio (pull enrichment context → submit
   grounded summary → submit concepts), scoped to containment edges and gated on
-  child-completeness. MCP *sampling* is treated as an optional fast path only,
-  never assumed.
-- **Surfaces.** A **Tauri v2 + SolidJS + TypeScript** desktop app (built from
-  scratch, with a small self-consistent design system) and an **MCP stdio**
-  server. The MCP surface is search-first: keyword + vector search, path and
+  child-completeness. *(Corrected 2026-08-09: an earlier version of this bullet described MCP
+  **sampling** as an optional fast path. No sampling code exists —
+  `rg 'sampling|create_message|CreateMessageRequest' --type rust` returns nothing repo-wide. Summary
+  generation runs through spawned harness agents, DL-193.)*
+- **Surfaces.** A **Tauri v2 + React 19 + TypeScript** desktop app — a hard fork of
+  **terax v0.8.5**, Apache-2.0 attribution retained — and an **MCP stdio**
+  server. *(Corrected 2026-08-09: this previously read "SolidJS … built from scratch". Both halves
+  were wrong; SolidJS was dropped 2026-07-12 and the app is a fork, not original work.)*
+  The MCP surface is search-first: keyword + vector search, path and
   neighborhood traversal, graph stats, and skills.
 
 Verified dependency pins live in `docs/DEPENDENCIES.md` (owned by a separate

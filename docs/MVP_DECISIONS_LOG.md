@@ -4774,6 +4774,42 @@ through current public APIs (`LibsqlStorage.conn` is `pub(crate)`; `VectorIndex`
 `top_k`/`apply_embedding_outcomes`), which would invalidate the acceptance oracle at `emb2.md:202,
 203, 221, 251, 254, 256`. **Referred to an executed probe rather than ruled from reading.**
 
+## DL-197 · DENYLISTS ARE WANTED AND CORRECT; HYLLA.md §1's "never a denylist" is WRONG (dev-ruled, 2026-08-09)
+
+**The constitution was refuted by the developer, not by the code. DL-196 BLOCKING-1 reported that
+both adapters ship `DEFAULT_DENY_TOOLS` while §1 declares "a tight ALLOWLIST (never a denylist)".
+The correct resolution is that §1 IS WRONG AND THE CODE IS RIGHT.**
+
+**DEV RATIONALE, verbatim in substance:** *"why would we not want a deny list? we NEED that. for
+instance users won't want their claude harness agents have `workflow` in the context window."*
+
+**WHY THIS RECONCILES CLEANLY — the two halves of lagom were being conflated.** HYLLA.md §1 already
+states lagom is **DUAL purpose: context minimality AND authority gating**. A denylist is the right
+tool for the FIRST and a poor tool for the SECOND:
+- **CONTEXT MINIMALITY — denylist is CORRECT and SHIPPED.** Removing `workflow`, `Bash`, `Read`,
+  `Edit`, `Write`, `NotebookEdit` from an agent's advertised tool set keeps them out of the context
+  window. That is exactly what `adapters/claude.rs:38,88` and `adapters/omp.rs:60` do, and it is
+  what the user wants. **§1's "never a denylist" forbids a shipped behaviour the developer
+  explicitly requires. §1 is the defect.**
+- **AUTHORITY GATING — the measured bypass finding STANDS, and is NOT repealed by this ruling.**
+  §1's parenthetical *"deny-by-name is not a capability boundary, measured bypass"* records a real
+  measurement. It remains true that a denylist alone cannot be the authority boundary; that job
+  belongs to the lagom seal and the pinned-argument policy.
+
+**RULED: Hylla ships BOTH. A denylist for context minimality — a first-class, wanted default — and
+an authority boundary that does NOT rest on deny-by-name.** §1 must be rewritten to say that, and
+must stop presenting allowlist-only as the shipped posture.
+
+**⚠ ONE THING THIS RULING DOES NOT DECIDE, flagged rather than assumed:** whether the AUTHORITY half
+should ALSO be allowlist-shaped, or whether deny-plus-seal is the intended end state. The developer
+ruled on the context half. **Do not read this entry as repealing the measured-bypass finding.**
+
+**ALSO STILL TRUE from DL-196 BLOCKING-1, and NOT fixed by this ruling:** there is **no downloadable
+workflow/definition asset** — `git ls-tree -r | rg '(workflow|definitions)'` returns only Rust
+sources and `.github/workflows`. So the deny defaults are **compiled in**, which §1's
+HARDCODES-NOTHING rule still forbids. **The denylist being WANTED does not make it acceptable as a
+CONSTANT; it must ship as a user-editable DEFINITION.** That remains owed.
+
 ## DL-196 · Sol REFUTED the CONSTITUTION: the shipped isolation default is a DENYLIST, and §10 contradicts §1 (Sol, 2026-08-09)
 
 **The independent lens swept `HYLLA.md` + `SPEC.md` against real code. VERDICT: REFUTED — 5 BLOCKING,

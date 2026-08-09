@@ -57,20 +57,33 @@ Pre-1.0: only the latest release receives security fixes.
   authority gating (structurally nothing more — reads included). Orchestrators/users minting
   policies correctly IS the security model. **Designed; the gate (`hylla-harness/src/gate.rs`) is
   not yet reached by any production call path.**
-- Our shipped default profile **allowlists** the gated GDD MCP as the only file surface, with
-  `hylla_gdd_commit` the only commit surface. **Deny-by-name is NOT a capability boundary** — a
-  measured bypass showed a shell-executing tool surviving a `Read,Bash,Grep,Glob` denylist — so the
-  default declares an allowlist and Hylla enforces the declaration. Optional
-  `hylla gdd install-hooks` pre-commit guard = defense-in-depth. Dirty-git-tree ingest is a
-  typed reject by default (explicit `allow_dirty` override) — the declare-and-enforce shape we
-  want everywhere.
+- Our shipped default profile routes file access through the gated GDD MCP, with `hylla_gdd_commit`
+  as the commit surface. **Deny-by-name is NOT a capability boundary** — a measured bypass showed a
+  shell-executing tool surviving a `Read,Bash,Grep,Glob` denylist. **What actually ships today is a
+  DENYLIST** (`crates/hylla-harness/src/adapters/claude.rs:38,88`;
+  `adapters/omp.rs:60`), which is deliberate and serves CONTEXT MINIMALITY — keeping tools out of an
+  agent's context window — **not** authority. **An earlier version of this bullet claimed the default
+  "allowlists"; that was false** (corrected 2026-08-09, DL-197). The authority boundary is the lagom
+  seal plus pinned-argument policy, and it is **designed, not yet demonstrated** — see the status
+  note above.
+  Dirty-git-tree ingest is a typed reject by default (explicit `allow_dirty` override) — the
+  declare-and-enforce shape we want everywhere.
+  **REMOVED as an outward claim: an optional `hylla gdd install-hooks` pre-commit guard.** It has
+  **zero bytes of implementation** (`rg -in 'install.hook|install_hooks|pre-commit|hooksPath' crates/`
+  → no matches) and is filed as roadmap RM16 in `docs/DEFERRED.md`. A security policy must state only
+  what exists.
 - Branch confinement: lagom policies pin branch + snapshot/version bounds as fixed tool args
   per spawn, so an agent's declared authority cannot reach other branches (one db, branch as
   filterable; never artifact-copy-per-branch). **Designed, not yet demonstrated — see the status
   note above; "structurally cannot" is exactly the unfalsifiable phrasing we are retiring.**
 - Untrusted corpus content is fenced (⟪HYLLA_DATA⟫) before reaching any model prompt.
-- Dependency policy: latest stable everything, verified pins in `docs/DEPENDENCIES.md`,
-  advisory scanning in CI.
+- Dependency policy: latest stable everything, pins recorded in `docs/DEPENDENCIES.md`.
+  **NOT TRUE AND REMOVED: "advisory scanning in CI."** `rg -in 'cargo-audit|cargo-deny|osv-scanner|rustsec|advisory' .github/workflows/`
+  returns **nothing** — CI runs env-guard, fmt, clippy and nextest only. Corrected 2026-08-09.
+  **Also honest about the ledger itself:** ~17 direct manifest dependencies have no entry in
+  `docs/DEPENDENCIES.md` at all (including `focaccia`, the Unicode case-fold crate the trust-path
+  boundary runs on), and exactly ONE pin in that file carries the re-evaluation trigger HYLLA.md §2
+  makes mandatory per pin. Both are named gaps, not claims.
 
 ## What we can't promise
 

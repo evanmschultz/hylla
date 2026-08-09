@@ -152,11 +152,23 @@ Decided, load-bearing every wave:
   minting policies right IS the authority model — policies pin branch + snapshot/version bounds
   as fixed tool args → agents structurally cannot read OR write other branches. Internal agents
   reach code ONLY via gated GDD MCP — never a real-project `cwd` (`cwd` = RunDir-relative only;
-  cwd-escape designed out); **agent tool authority**: our shipped DEFAULT profile declares a tight
-  ALLOWLIST (never a denylist — deny-by-name is not a capability boundary, measured bypass), and
+  cwd-escape designed out); **agent tool authority — CORRECTED 2026-08-09 by DL-197; the previous
+  wording ("a tight ALLOWLIST, never a denylist") was WRONG and forbade a shipped behaviour the
+  developer explicitly requires.** Lagom is DUAL purpose and the two halves take different tools:
+  **(1) CONTEXT MINIMALITY — a DENYLIST is CORRECT, WANTED, and SHIPPED.** Keeping `workflow`,
+  `Bash`, `Read`, `Edit`, `Write`, `NotebookEdit` out of an agent's advertised tool set keeps them out
+  of its CONTEXT WINDOW, which is the point (`adapters/claude.rs:38,88` `DEFAULT_DENY_TOOLS`;
+  `adapters/omp.rs:60`, 12 entries).
+  **(2) AUTHORITY GATING — deny-by-name is NOT a capability boundary (measured bypass). That finding
+  STANDS and is NOT repealed.** The boundary is the lagom seal plus pinned-argument policy; a
+  denylist must never be presented as it.
+  **⚠ STILL A PENDING DEFECT (DL-196/DL-197): the deny defaults are COMPILED CONSTANTS.**
+  `git ls-tree -r | rg '(workflow|definitions)'` finds no definition asset. Wanted behaviour does not
+  excuse a compiled-in policy — it must ship as a user-editable DEFINITION.
   Hylla enforces whatever the user declared, failing loud when it cannot. Per-adapter reality: omp
-  has NO structural tool-removal surface, so the declaration is unenforceable there and MUST fail
-  loud rather than pretend. Default profile: GDD MCP =
+  has NO structural tool-removal surface — its denied tools STAY ADVERTISED and fail closed at the
+  approval gate (`adapters/omp.rs:52-54`), so a removal declaration is unenforceable there and MUST
+  fail loud rather than pretend. Default profile: GDD MCP =
   only file surface, `hylla_gdd_commit` = only commit surface — **a shipped DEFAULT declaration, NOT
   mandatory policy: users MAY declare other file/git surfaces and Hylla enforces + audits exactly
   what they declared (DL-160)**; dirty-git-tree ingest = typed
