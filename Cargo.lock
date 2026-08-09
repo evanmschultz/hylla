@@ -2674,7 +2674,11 @@ dependencies = [
  "hylla-settings",
  "hylla-workflow",
  "lagom-config",
+ "pretty_assertions",
  "thiserror 2.0.18",
+ "time",
+ "tokio",
+ "url",
 ]
 
 [[package]]
