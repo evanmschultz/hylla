@@ -11,6 +11,13 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
  *   (2) an invalid form (empty required field) surfaces an inline
  *       `[role="alert"]` + `[data-tone="error"]` and fires ZERO `/harness` POST.
  *   (3) 0 console errors, per viewport.
+ *   (4) EMBEDDED SPACE: an `argv` element containing a space round-trips as
+ *       THREE elements, never four — the textarea is newline-delimited exactly
+ *       so a space cannot shell-split an argument (DL-168).
+ *
+ * SCHEMA v11 (D2β): the profile is `name` + `argv[]`; the pre-v11
+ * `prefix`/`cmd`/`headless_cmd`/`args` split is a CLEAN BREAK, no alias — so
+ * the fields here are `harness-field-{name,config_dir,argv}`.
  *
  * SHELL MOCK: the settings window is a Tauri webview — `main.tsx` /
  * ThemeProvider / preferences store call `window.__TAURI_INTERNALS__`
@@ -21,30 +28,17 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
  * so the test still exercises the REAL backend + settings.db persistence, just
  * bridged through the IPC seam the shipped app uses (the client's Tauri leg).
  *
- * ISOLATION: each run invents a UNIQUE prefix (viewport + time + random) so the
- * parallel viewport runs never collide on the shared in-memory settings.db;
- * `afterEach` deletes every created prefix so no row is left behind.
+ * ISOLATION: each run invents a UNIQUE profile NAME (viewport + time + random)
+ * so the parallel viewport runs never collide on the shared settings.db;
+ * `afterEach` deletes every created name so no row is left behind.
+ *
+ * NO CORS SHIM: the devserver stamps `access-control-allow-*` natively
+ * (`devserver.rs` `dev_cors`, DL-27/DL-118), so a `page.route` passthrough
+ * would only add a failure mode between the browser and the real backend.
  */
 
 const BACKEND = process.env.HYLLA_FE_API_ADDR ?? "127.0.0.1:4952";
 const SETTINGS_URL = "/settings.html?tab=harness";
-
-/** Installs a CORS passthrough (+ DELETE/OPTIONS) for the devserver. */
-async function allowCors(page: Page): Promise<void> {
-  await page.route(/127\.0\.0\.1:4952/, async (route) => {
-    const cors = {
-      "access-control-allow-origin": "*",
-      "access-control-allow-methods": "GET,POST,DELETE,OPTIONS",
-      "access-control-allow-headers": "content-type",
-    };
-    if (route.request().method() === "OPTIONS") {
-      await route.fulfill({ status: 204, headers: cors });
-      return;
-    }
-    const res = await route.fetch();
-    await route.fulfill({ response: res, headers: { ...res.headers(), ...cors } });
-  });
-}
 
 /**
  * Seeds the minimal Tauri IPC mock BEFORE any page script runs, proxying the
@@ -129,9 +123,29 @@ function collectConsoleErrors(page: Page): string[] {
   return errors;
 }
 
-/** Unique never-pre-existing prefix, keyed by viewport + time + random. */
-function freshPrefix(info: TestInfo): string {
+/** Unique never-pre-existing profile NAME, keyed by viewport + time + random. */
+function freshName(info: TestInfo): string {
   return `e2e-${info.project.name}-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+}
+
+/** `<w>x<h>` of the live viewport — names the retained per-breakpoint artifact. */
+function viewportTag(page: Page): string {
+  const v = page.viewportSize();
+  if (!v) throw new Error("headless run has no viewport size");
+  return `${v.width}x${v.height}`;
+}
+
+/**
+ * Error surfaces INSIDE the harness section only. Scoped deliberately: the
+ * settings SHELL renders its own `[role="alert"]` ("Theme authority
+ * unavailable") because this suite's stub Tauri store returns an empty
+ * theme-authority snapshot — a mock artifact of `ThemeProvider.tsx:322`, not a
+ * harness defect, and out of this droplet's scope.
+ */
+function harnessAlerts(page: Page) {
+  return page
+    .getByTestId("harness-section")
+    .locator('[role="alert"], [data-tone="error"]');
 }
 
 /** Opens the harness settings tab and waits for the section to mount. */
@@ -140,25 +154,23 @@ async function openHarness(page: Page): Promise<void> {
   await expect(page.getByTestId("harness-section")).toBeVisible({ timeout: 30_000 });
 }
 
-/** Prefixes this run created — deleted in teardown so no row leaks. */
-const createdPrefixes = new Set<string>();
+/** Profile names this run created — deleted in teardown so no row leaks. */
+const createdNames = new Set<string>();
 
 test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
   test.beforeEach(async ({ page }) => {
-    await allowCors(page);
     await installTauriMock(page);
   });
 
   test.afterEach(async ({ page }) => {
-    for (const prefix of createdPrefixes) {
+    for (const name of createdNames) {
       await page.request
-        .fetch(`http://${BACKEND}/harness?name=${encodeURIComponent(prefix)}`, {
+        .fetch(`http://${BACKEND}/harness?name=${encodeURIComponent(name)}`, {
           method: "DELETE",
         })
         .catch(() => undefined);
     }
-    createdPrefixes.clear();
-    await page.unrouteAll({ behavior: "ignoreErrors" });
+    createdNames.clear();
   });
 
   // Acceptance (1a): the default-seeded profiles render.
@@ -166,9 +178,11 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
     const consoleErrors = collectConsoleErrors(page);
     await openHarness(page);
 
-    for (const prefix of ["claude", "codex", "omp"]) {
-      await expect(page.getByTestId(`harness-row-${prefix}`)).toBeVisible({ timeout: 10_000 });
+    for (const name of ["claude", "codex", "omp"]) {
+      await expect(page.getByTestId(`harness-row-${name}`)).toBeVisible({ timeout: 10_000 });
     }
+    // Error SURFACE, not console alone: a healthy load renders no alert.
+    await expect(harnessAlerts(page)).toHaveCount(0);
 
     await page.screenshot({
       path: `.playwright-mcp/fe4b-list-${testInfo.project.name}.png`,
@@ -177,46 +191,65 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
   });
 
-  // Acceptance (1b): an upsert PERSISTS across a full page reload; then delete
-  // removes the row.
+  // Acceptance (1b) + (4): an upsert PERSISTS across a full page reload with an
+  // argv element containing a SPACE intact as ONE element; then delete removes
+  // the row.
   test("upsert persists across reload and delete removes", async ({ page }, testInfo) => {
     const consoleErrors = collectConsoleErrors(page);
     await openHarness(page);
 
-    const prefix = freshPrefix(testInfo);
-    createdPrefixes.add(prefix);
+    const name = freshName(testInfo);
+    // The space in argv[2] is the whole point: 3 elements in, 3 elements out.
+    const ARGV = ["claude", "-p", "two words"];
+    createdNames.add(name);
 
     await page.getByTestId("harness-new").click();
     await expect(page.getByTestId("harness-form")).toBeVisible();
-    await page.getByTestId("harness-field-prefix").fill(prefix);
+    await page.getByTestId("harness-field-name").fill(name);
     await page.getByTestId("harness-field-config_dir").fill("cfg");
-    await page.getByTestId("harness-field-cmd").fill("echo");
-    await page.getByTestId("harness-field-headless_cmd").fill("echo");
+    await page.getByTestId("harness-field-argv").fill(ARGV.join("\n"));
     await page.getByTestId("harness-save").click();
 
     // Row appears (list refetched from the live backend after the write).
-    const row = page.getByTestId(`harness-row-${prefix}`);
+    const row = page.getByTestId(`harness-row-${name}`);
     await expect(row).toBeVisible({ timeout: 10_000 });
 
     // DURABILITY: a full reload re-reads the backend — the row can only survive
     // if the POST actually persisted to settings.db.
     await page.reload();
     await expect(page.getByTestId("harness-section")).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId(`harness-row-${prefix}`)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId(`harness-row-${name}`)).toBeVisible({ timeout: 10_000 });
 
-    // Delete removes it (and the reload below proves the delete persisted).
-    await page.getByTestId(`harness-delete-${prefix}`).click();
-    await expect(page.getByTestId(`harness-row-${prefix}`)).toHaveCount(0, { timeout: 10_000 });
-    createdPrefixes.delete(prefix);
+    // EMBEDDED SPACE (acceptance 4) — at the BACKEND: exactly 3 elements, never
+    // 4. A 4th ("two"/"words") would mean something shell-split the argument.
+    const listed: Array<{ name: string; argv: string[] }> = await (
+      await page.request.fetch(`http://${BACKEND}/harness`)
+    ).json();
+    expect(listed.find((p) => p.name === name)?.argv).toEqual(ARGV);
 
+    // …and at the UI: the newline-delimited textarea re-renders 3 LINES.
+    await page.getByTestId(`harness-edit-${name}`).click();
+    const argvText = await page.getByTestId("harness-field-argv").inputValue();
+    expect(argvText.split("\n")).toEqual(ARGV);
+    await page.getByTestId("harness-cancel").click();
+
+    // Delete removes it (list refetched from the live backend after the write).
+    await page.getByTestId(`harness-delete-${name}`).click();
+    await expect(page.getByTestId(`harness-row-${name}`)).toHaveCount(0, { timeout: 10_000 });
+    createdNames.delete(name);
+
+    // Error SURFACE, not console alone: the whole CRUD path raised no alert.
+    await expect(harnessAlerts(page)).toHaveCount(0);
+    // Retained per-breakpoint evidence (HYLLA.md §9 — a claim without an
+    // artifact is not a measurement).
     await page.screenshot({
-      path: `.playwright-mcp/fe4b-crud-${testInfo.project.name}.png`,
+      path: `.playwright-mcp/d2b-5-${viewportTag(page)}.png`,
       fullPage: true,
     });
     expect(consoleErrors, consoleErrors.join("\n")).toHaveLength(0);
   });
 
-  // Acceptance (2): an invalid form (empty required prefix) → inline
+  // Acceptance (2): an invalid form (empty required name) → inline
   // [role="alert"] AND [data-tone="error"], with ZERO /harness POST fired.
   test("invalid form surfaces an alert and fires no request", async ({ page }, testInfo) => {
     const consoleErrors = collectConsoleErrors(page);
@@ -228,7 +261,7 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
     await openHarness(page);
     await page.getByTestId("harness-new").click();
     await expect(page.getByTestId("harness-form")).toBeVisible();
-    // Submit with an empty prefix (+ empty cmd) → client-side validate rejects.
+    // Submit with an empty name (+ empty argv) → client-side validate rejects.
     await page.getByTestId("harness-save").click();
 
     const alert = page.getByTestId("harness-error");
