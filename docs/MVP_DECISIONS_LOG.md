@@ -4774,6 +4774,53 @@ through current public APIs (`LibsqlStorage.conn` is `pub(crate)`; `VectorIndex`
 `top_k`/`apply_embedding_outcomes`), which would invalidate the acceptance oracle at `emb2.md:202,
 203, 221, 251, 254, 256`. **Referred to an executed probe rather than ruled from reading.**
 
+## DL-194 · EMBEDDINGS ARE WRITE-ONLY: `vector_search` has ZERO production callers (QA, 2026-08-09)
+
+**THE SINGLE HIGHEST-BLAST-RADIUS FINDING OF THE SESSION, and it reframes EMB2 itself.**
+Orchestrator-verified against real bytes, not accepted from the agent that raised it.
+
+**THE FACTS.** `vector_search` is defined at `crates/hylla-search/src/vector.rs:27` and re-exported at
+`crates/hylla-search/src/lib.rs:47`. **Its ONLY callers are inside its own `#[cfg(test)]` module**
+(`vector.rs:82,114,176,204`). Production callers of `VectorIndex::top_k`:
+`hylla-search/src/vector.rs:34` — which is INSIDE `vector_search`, itself uncalled — and
+`hylla-cli/src/cmd/common.rs:739`, which sits inside `#[cfg(test)] mod tests` (starts `:436-437`,
+orchestrator-verified). **Net: ZERO production reads of the vector index.**
+Corroborating: 36 registered MCP tools and **not one is a vector/semantic search**;
+`LibsqlStorage::search()` is FTS5 only with no blend; no FE-API route and no CLI subcommand reads a
+vector.
+
+**WHY THIS IS BLOCKING AND NOT A BACKLOG ITEM.** HYLLA.md §1 states the case itself: *"vector search
+IS the differentiator — graphify … cannot do vector search at all, so parity is the FLOOR and
+embeddings are how we pass it."* **The floor is not reached.** Configure `models.embed_content`, run
+`hylla ingest`, and 1536-dim vectors land in `node_embeddings` — after which **every read surface
+returns FTS/topology only.** The write leg was built; the read leg was never wired.
+
+**AND IT REFRAMES EMB2.** EMB2's own title is *"embeddings on every surface"* and its entire node set
+drives the **WRITE** path across CLI/MCP/devserver/Tauri. **Completing EMB2 perfectly still ships
+zero semantic search.** DL-161's "current state" block in HYLLA.md flags only the WRITE gap and is
+therefore INCOMPLETE — it should not be read as the full picture. **A read-leg unit is UNNAMED and
+UNPLANNED, and it belongs on the demo-C parity path.**
+
+**⚠ THE READ LEG CANNOT BE WIRED AS-IS — `top_k` is O(N) PER QUERY.**
+`crates/hylla-storage-libsql/src/vector.rs:818-857`: it runs `SELECT COUNT(node_id) FROM
+node_embeddings`, sets `let fetch_k: i64 = total`, and passes that as `k` to
+`vector_top_k(idx, vector(?1), ?2)` — then JOINs and recomputes `vector_distance_cos` per row before
+`ORDER BY`. **The candidate pool is the ENTIRE table on every query.** At 500k embeddings a
+`top_k(10)` traverses 500k ANN entries, joins 500k rows, and computes 500k cosine distances to return
+10.
+**The reasoning behind it is CORRECT and must not be naively reverted** (`:788-801`): post-filtering a
+globally-truncated ANN set silently undercounts, which is a NO-SILENT-CAPS violation. **The right fix
+is iterative widening — fetch `k·m`, re-fetch while the post-filter count < k, and REPORT the
+widening — not a full scan and not a silent truncation.** This interacts with DL-192: `top_k` is
+currently usable as an exact row-count oracle in tests PRECISELY because `fetch_k = total`; **an
+iterative-widening fix would invalidate that oracle**, so DL-192's acceptance guidance must be
+revisited in the same unit.
+
+**RELATED, reported by the sweep and NOT independently re-verified:** `hylla-concept`'s analogy
+prefilter is said to use its own in-process embedder rather than the stored index, which would mean
+SPEC §4.3.2's load-bearing "embeddings PREFILTER" does not route through `node_embeddings` either.
+**Verify before relying on it.**
+
 ## DL-193 · ALL summary + concept GENERATION routes through the HARNESS (OAuth), never `ChatModel` (dev-ruled, 2026-08-09)
 
 **This is the largest architectural ruling of the session and it REORDERS THE CRITICAL PATH. It was
