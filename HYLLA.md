@@ -164,12 +164,25 @@ Decided, load-bearing every wave:
   the claude/codex adapters accept an arbitrary declared cwd through `resolve_cwd`). Real
   confinement needs the settings sandbox (`denyRead`/`denyWrite`, OS-enforced, currently unused).
   Config non-inherit is not established. Declaration = `argv[]` (user-written placeholders) + env · cwd · config-seed ·
-  output-mode · timeout · api, persisted in settings.db. **SECRETS — CURRENT DEFECT, do not claim
-  otherwise:** `hylla-settings` serializes the WHOLE `env` map to a plaintext `env` column
-  (`crates/hylla-settings/src/harness.rs`), so an arbitrary env VALUE lands on disk. API-key fields
-  are name-only, and the unwired `hylla_harness` type does use `#[serde(skip)]` — but the shipped
-  persistence path does not. TARGET: names persist, resolved values spawn-time-only, never
-  serialized. Fixing this is a named unit. Embeddings = own openai-compat
+  output-mode · timeout · api, persisted in settings.db. **SECRETS — FIXED 2026-08-08, D2-α; the
+  former "CURRENT DEFECT" wording is SUPERSEDED.** `hylla-settings` once serialized the WHOLE `env`
+  map to a plaintext `env` column, so an arbitrary env VALUE landed on disk — PROVEN, sentinel read
+  at byte 16243 (`docs/evidence/D2A_SECRET_BASELINE.txt`). Now, in order: **(1) no NEW value can be
+  written** — `reject_env_values` (`crates/hylla-settings/src/harness.rs`) fails loud on BOTH write
+  paths BEFORE serialization, naming the offending VARIABLES only, never their values (`aa601c19`);
+  **(2) the read projection never surfaces one** — `PROFILE_COLUMNS` omits the column and
+  `row_to_profile` synthesizes an empty map, index contract locked by a test proven to fail under a
+  deliberate column swap; **(3) HISTORICAL values are ERASED at `SCHEMA_VERSION = 10`** — env var
+  NAMES harvested to `migration.v10.env_dropped` (idempotent merge, never values), then
+  `secure_delete=ON` + guarded `DROP COLUMN env` + truncating checkpoint (`d7ccf25a`).
+  **Erase measured in the SHIPPED journal mode** (`delete`, not the WAL the first probe forced):
+  `docs/evidence/D2A_V10_DELETE_MODE.txt` — sentinel absent at all four scan points with a 100 KB
+  overflow-page fixture, while the `secure_delete=OFF` control leg stayed RED at all four, so the
+  negative is meaningful and not vacuous. `secure_delete=ON` is the load-bearing element; the
+  checkpoint is a no-op in DELETE mode kept for forward-safety if WAL is ever enabled.
+  **STILL TRUE, do not read this as blanket safety:** a declared env VALUE is REFUSED, not stored —
+  callers must supply values at spawn time. **Deserializers remain an exfiltration surface** and
+  parse boundaries outside this crate are UNAUDITED (DL-169). Embeddings = own openai-compat
   adapter (user-configured); everything customizable.
 - **Agent tool-call audit (ratified; SPEC §1.1.31, §14.5)**: every hylla-spawned agent's full
   tool-call stream → durable `audit.db` (third db, distinct from corpus + settings), settable
