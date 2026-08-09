@@ -4,6 +4,7 @@ import { createHyllaClient } from "./client";
 import { HyllaClientError } from "./transport";
 import {
   type GraphViewQuery,
+  type HarnessProfile,
   type ModelSettingWire,
   type Scope,
   WORKFLOW_EVENT_NAMES,
@@ -423,6 +424,70 @@ describe("modelSettings client seam (offline)", () => {
     // sending snake_case here would double-underscore and miss the command param.
     expect(invokeMock).toHaveBeenCalledWith("hylla_model_settings_delete", {
       algoId: "summary",
+    });
+  });
+});
+
+/**
+ * D2β-2d: `argv` is a LIST on BOTH legs. A join+shell-split round trip would
+ * tear any element containing a space — the exact failure
+ * `crates/hylla-harness/src/profile.rs` forbids — so the embedded-space element
+ * is the load-bearing assertion (3 elements out, never 4). Also pins the Tauri
+ * delete arg key to `name` (v11): that IPC boundary is UNTYPED, so a stale
+ * `prefix` key type-checks green and fails only at runtime.
+ */
+describe("harness v11 wire seam (offline)", () => {
+  const invokeMock = vi.mocked(invoke);
+  afterEach(() => {
+    vi.restoreAllMocks();
+    invokeMock.mockReset();
+  });
+
+  const profile: HarnessProfile = {
+    name: "claude",
+    argv: ["claude", "-p", "two words"],
+    env: {},
+    cwd: null,
+    config_dir: "/tmp/cfg",
+    mcp_seed: null,
+    output_mode: "json",
+    timeout_ms: 120_000,
+    api_auth_mode: "subscription",
+    api_key_env_var: null,
+    api_base_url: null,
+    updated_at: 0,
+  };
+
+  it("http upsert POSTs argv verbatim — embedded space stays ONE element", async () => {
+    let body: unknown;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_i, init) => {
+      body = JSON.parse(String(init?.body));
+      return new Response(null, { status: 204 });
+    });
+    const client = createHyllaClient({
+      transport: { kind: "http", baseUrl: "http://127.0.0.1:4952" },
+    });
+
+    await expect(client.harnessUpsert(profile)).resolves.toBeUndefined();
+    const sent = (body as HarnessProfile).argv;
+    expect(sent).toEqual(["claude", "-p", "two words"]);
+    expect(sent).toHaveLength(3);
+    expect(typeof sent).not.toBe("string");
+  });
+
+  it("tauri upsert passes argv as an array and delete keys the arg `name`", async () => {
+    invokeMock.mockResolvedValue(true);
+    const client = createHyllaClient({ transport: { kind: "tauri" } });
+
+    await client.harnessUpsert(profile);
+    expect(invokeMock).toHaveBeenCalledWith("hylla_harness_upsert", {
+      profile,
+    });
+    expect(profile.argv).toHaveLength(3);
+
+    await client.harnessDelete("claude");
+    expect(invokeMock).toHaveBeenCalledWith("hylla_harness_delete", {
+      name: "claude",
     });
   });
 });

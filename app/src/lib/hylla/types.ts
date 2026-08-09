@@ -329,8 +329,8 @@ export type HarnessAuthMode = "subscription" | "api_key";
 /**
  * One `harness_profiles` row on the wire — byte-mirror of `HarnessWire`
  * (devserver.rs) / `HarnessProfileWire` (src-tauri/settings_cmds.rs), itself the
- * full 10-field `hylla_settings::HarnessProfile` tuple (SPEC §14.1). Both legs
- * carry the IDENTICAL shape; enum fields are lowercase string tokens.
+ * full 12-field v11 `hylla_settings::HarnessProfile` tuple (SPEC §14.1). Both
+ * legs carry the IDENTICAL shape; enum fields are lowercase string tokens.
  *
  * SECURITY (HYLLA.md §12): `api_key_env_var` is the NAME of an env var, NEVER a
  * secret value — the value stays in the environment/keychain and never crosses
@@ -338,14 +338,15 @@ export type HarnessAuthMode = "subscription" | "api_key";
  * on every upsert, so an inbound value is ignored.
  */
 export interface HarnessProfile {
-  /** Primary key: harness prefix (`claude`, `codex`, `omp`, …). */
-  prefix: string;
-  /** Interactive launch command. */
-  cmd: string;
-  /** Headless (isolated per-run) launch command. */
-  headless_cmd: string;
-  /** Argument vector (default `[]`). */
-  args: string[];
+  /** Primary key: profile name (`claude`, `codex`, `omp`, …). */
+  name: string;
+  /**
+   * Full declared argument vector, `argv[0]` = program (HYLLA.md §1 "calling an
+   * agent is JUST running a CLI command"). Crosses BOTH transports as a JSON
+   * array and is NEVER joined/shell-split — a join+split round trip silently
+   * tears any element containing a space (`crates/hylla-harness/src/profile.rs`).
+   */
+  argv: string[];
   /** Environment overrides (default `{}`). */
   env: Record<string, string>;
   /** Working directory; `null` = per-run tmp dir (SPEC §14.1 isolation). */

@@ -197,16 +197,17 @@ export interface HyllaClient {
    * loud when it cuts rows (never a silent cap).
    */
   trustList(limit?: number): Promise<TrustListing>;
-  /** Every harness profile, prefix-ordered + fully drained (both enum tokens re-validated). */
+  /** Every harness profile, name-ordered + fully drained (both enum tokens re-validated). */
   harnessList(): Promise<HarnessProfile[]>;
   /**
-   * Upserts a harness profile (upsert on `prefix`). Fail-loud backend guards:
+   * Upserts a harness profile (upsert on `name`). Fail-loud backend guards:
    * zero `timeout_ms` / unknown enum token → typed error; `api_key_env_var`
-   * carries only an env-var NAME, never a secret value (HYLLA.md §12).
+   * carries only an env-var NAME, never a secret value (HYLLA.md §12). `argv`
+   * ships as a JSON array on both legs — never joined to a string.
    */
   harnessUpsert(profile: HarnessProfile): Promise<void>;
-  /** Deletes the profile named `prefix` (idempotent from the FE's view). */
-  harnessDelete(prefix: string): Promise<void>;
+  /** Deletes the profile called `name` (idempotent from the FE's view). */
+  harnessDelete(name: string): Promise<void>;
   /** Every prompt template, `(node_type, action)`-ordered + fully drained (SPEC §14.3). */
   promptList(): Promise<PromptTemplate[]>;
   /**
@@ -405,18 +406,22 @@ class HyllaTransportClient implements HyllaClient {
     await httpRequest<null>(t.baseUrl, "/harness", { body: profile });
   }
 
-  async harnessDelete(prefix: string): Promise<void> {
+  async harnessDelete(name: string): Promise<void> {
     const t = this.transport;
     if (t.kind === "tauri") {
       // Tauri returns `true`/`false` (removed vs already-absent) — discarded: an
-      // absent row is a no-op success from the FE's idempotent-delete view.
-      await tauriInvoke<boolean>("hylla_harness_delete", { prefix });
+      // absent row is a no-op success from the FE's idempotent-delete view. Arg
+      // key MUST be `name` (settings_cmds.rs `hylla_harness_delete`).
+      await tauriInvoke<boolean>("hylla_harness_delete", { name });
       return;
     }
-    // devserver: `DELETE /harness?prefix=<p>` (204 removed / 404 absent → http err).
+    // devserver: `DELETE /harness?prefix=<p>` (204 removed / 404 absent → http
+    // err). The QUERY KEY is still `prefix` (devserver.rs `PrefixParam`) even
+    // though the value is the profile name — REST param rename is a separate
+    // unit; renaming it here would break the live route.
     await httpRequest<null>(t.baseUrl, "/harness", {
       method: "DELETE",
-      query: { prefix },
+      query: { prefix: name },
     });
   }
 

@@ -21,6 +21,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import type {
   HarnessAuthMode,
   HarnessOutputMode,
@@ -32,10 +33,8 @@ import { SectionHeader } from "../components/SectionHeader";
 
 /** Fresh-profile template for the create form (backend restamps `updated_at`). */
 const BLANK: HarnessProfile = {
-  prefix: "",
-  cmd: "",
-  headless_cmd: "",
-  args: [],
+  name: "",
+  argv: [],
   env: {},
   cwd: null,
   config_dir: "",
@@ -71,15 +70,29 @@ function narrowSelect<T extends string>(allowed: readonly T[], v: string): T {
  * is rejected before any request (acceptance-2), never round-tripped.
  */
 function validate(d: HarnessProfile): string | null {
-  if (!d.prefix.trim()) return "Prefix is required.";
-  if (!d.cmd.trim()) return "Interactive command is required.";
-  if (!d.headless_cmd.trim()) return "Headless command is required.";
+  if (!d.name.trim()) return "Name is required.";
+  if (d.argv.length === 0 || !d.argv[0]?.trim())
+    return "argv is required — one argument per line, argv[0] = program.";
+  if (d.argv.some((a) => a.trim().length === 0))
+    return "argv has a blank line — one argument per line, no empties.";
   if (!d.config_dir.trim()) return "Config dir is required.";
   if (!Number.isFinite(d.timeout_ms) || d.timeout_ms <= 0)
     return "Timeout (ms) must be greater than 0.";
   if (d.api_auth_mode === "api_key" && !(d.api_key_env_var ?? "").trim())
     return "API key env-var NAME is required for api_key auth.";
   return null;
+}
+
+/**
+ * Textarea text → `argv`, ONE argument per LINE. WHY line-delimited: an argv
+ * element may legitimately contain spaces, so space-splitting a single-line
+ * field would silently tear it (the exact shell-splitting
+ * `crates/hylla-harness/src/profile.rs` forbids). Blank lines are KEPT here so
+ * pressing Enter mid-edit is not swallowed; {@link validate} rejects them on
+ * save — fail-loud, never silently trimmed.
+ */
+function parseArgv(text: string): string[] {
+  return text.split(/\r?\n/);
 }
 
 /** Normalizes an optional text field: trimmed-empty → `null` (never sends `""`). */
@@ -157,10 +170,10 @@ export function HarnessSection() {
     }
   }
 
-  async function remove(prefix: string): Promise<void> {
+  async function remove(name: string): Promise<void> {
     setBusy(true);
     try {
-      await client.harnessDelete(prefix);
+      await client.harnessDelete(name);
       await reload();
     } catch (e) {
       setLoadError(e instanceof HyllaClientError ? e.message : String(e));
@@ -212,21 +225,21 @@ export function HarnessSection() {
         ) : null}
         {profiles?.map((p) => (
           <li
-            key={p.prefix}
-            data-testid={`harness-row-${p.prefix}`}
+            key={p.name}
+            data-testid={`harness-row-${p.name}`}
             className="flex items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card/40 px-4 py-3"
           >
             <div className="flex min-w-0 flex-col">
-              <span className="text-sm font-medium">{p.prefix}</span>
+              <span className="text-sm font-medium">{p.name}</span>
               <span className="truncate text-xs text-muted-foreground">
-                {p.cmd} · {p.output_mode} · {p.api_auth_mode}
+                {p.argv[0] ?? "—"} · {p.output_mode} · {p.api_auth_mode}
               </span>
             </div>
             <div className="flex shrink-0 gap-1.5">
               <Button
                 variant="ghost"
                 size="xs"
-                data-testid={`harness-edit-${p.prefix}`}
+                data-testid={`harness-edit-${p.name}`}
                 onClick={() => {
                   setDraft({ ...p });
                   setIsNew(false);
@@ -239,8 +252,8 @@ export function HarnessSection() {
                 variant="destructive"
                 size="xs"
                 disabled={busy}
-                data-testid={`harness-delete-${p.prefix}`}
-                onClick={() => void remove(p.prefix)}
+                data-testid={`harness-delete-${p.name}`}
+                onClick={() => void remove(p.name)}
               >
                 Delete
               </Button>
@@ -259,7 +272,7 @@ export function HarnessSection() {
           }}
         >
           <h2 className="text-sm font-semibold">
-            {isNew ? "New harness profile" : `Edit “${draft.prefix}”`}
+            {isNew ? "New harness profile" : `Edit “${draft.name}”`}
           </h2>
 
           {formError ? (
@@ -273,14 +286,14 @@ export function HarnessSection() {
           ) : null}
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <Field label="Prefix" htmlFor="harness-prefix">
+            <Field label="Name" htmlFor="harness-name">
               <Input
-                id="harness-prefix"
-                data-testid="harness-field-prefix"
-                value={draft.prefix}
-                // Prefix is the primary key — immutable on edit (upsert-on-prefix).
+                id="harness-name"
+                data-testid="harness-field-name"
+                value={draft.name}
+                // Name is the primary key — immutable on edit (upsert-on-name).
                 disabled={!isNew}
-                onChange={(e) => set("prefix", e.target.value)}
+                onChange={(e) => set("name", e.target.value)}
               />
             </Field>
             <Field label="Config dir" htmlFor="harness-config-dir">
@@ -291,20 +304,18 @@ export function HarnessSection() {
                 onChange={(e) => set("config_dir", e.target.value)}
               />
             </Field>
-            <Field label="Interactive command" htmlFor="harness-cmd">
-              <Input
-                id="harness-cmd"
-                data-testid="harness-field-cmd"
-                value={draft.cmd}
-                onChange={(e) => set("cmd", e.target.value)}
-              />
-            </Field>
-            <Field label="Headless command" htmlFor="harness-headless">
-              <Input
-                id="harness-headless"
-                data-testid="harness-field-headless_cmd"
-                value={draft.headless_cmd}
-                onChange={(e) => set("headless_cmd", e.target.value)}
+            <Field
+              label="argv (one argument per line)"
+              htmlFor="harness-argv"
+            >
+              <Textarea
+                id="harness-argv"
+                rows={4}
+                spellCheck={false}
+                data-testid="harness-field-argv"
+                placeholder={"claude\n-p\ntwo words"}
+                value={draft.argv.join("\n")}
+                onChange={(e) => set("argv", parseArgv(e.target.value))}
               />
             </Field>
             <Field label="Timeout (ms)" htmlFor="harness-timeout">
