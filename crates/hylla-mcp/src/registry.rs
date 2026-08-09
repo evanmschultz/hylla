@@ -34,7 +34,7 @@ pub enum AuthorityClass {
     /// CEILING (`version_pin` → concrete snapshot at bind time). Agent reads
     /// only at/below the pinned snapshot of the pinned artifact+branch.
     R,
-    /// Graph-read PROJECTION at corpus scope (`hylla_community`): reads the
+    /// Graph-read PROJECTION at corpus scope (`hylla_concept_group`): reads the
     /// corpus-global concept-group projection, so it is snapshot-ceilinged like
     /// [`Self::R`] but its unit of scope is the corpus, not one artifact subtree.
     RProjection,
@@ -186,8 +186,8 @@ pub const REGISTRY: &[ToolSpec] = &[
         planned: false,
     },
     ToolSpec {
-        wire_name: "hylla_community",
-        summary: "Lists corpus concept groups as communities with their member nodes.",
+        wire_name: "hylla_concept_group",
+        summary: "Lists corpus concept groups with their member nodes.",
         category: ToolCategory::Read,
         mutating: false,
         authority: AuthorityClass::RProjection,
@@ -628,7 +628,7 @@ mod tests {
             ("hylla_god_nodes", R),
             ("hylla_shortest_path", R),
             ("hylla_graph_stats", R),
-            ("hylla_community", RProjection),
+            ("hylla_concept_group", RProjection),
             ("hylla_audit_query_workflow", O),
             ("hylla_audit_query_agent", O),
             ("hylla_audit_query_run", O),

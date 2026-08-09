@@ -34,7 +34,7 @@ pub mod view;
 /// listed below plus this declaration.
 pub mod tools {
     /// Graphify-parity analytics tools: `hylla_god_nodes`,
-    /// `hylla_shortest_path`, `hylla_graph_stats`, `hylla_community`.
+    /// `hylla_shortest_path`, `hylla_graph_stats`, `hylla_concept_group`.
     pub mod analytics;
     /// `hylla_audit_query_{workflow,agent,run}` — read-only projections over
     /// the `audit.db` promoted tool-call stream (SPEC §14.5).
@@ -786,7 +786,8 @@ mod tests {
     /// Proves the actual live router (not just `registry::REGISTRY`) carries
     /// all 8 read/analytics tools this build unit ships — closing the gap
     /// QA found where `hylla_god_nodes`/`hylla_shortest_path`/
-    /// `hylla_graph_stats`/`hylla_community` were live `#[tool]` methods
+    /// `hylla_graph_stats`/`hylla_concept_group` (then still under its
+    /// pre-rename wire name — SPEC §4.20.1) were live `#[tool]` methods
     /// reachable through the summed router but absent from the registry
     /// (and thus from `tools/list` + the generated docs).
     #[tokio::test]
@@ -805,13 +806,22 @@ mod tests {
             "hylla_god_nodes",
             "hylla_shortest_path",
             "hylla_graph_stats",
-            "hylla_community",
+            "hylla_concept_group",
         ] {
             assert!(
                 names.contains(wire_name),
                 "{wire_name} missing from the live router's tool list"
             );
         }
+        // SPEC §1.1.26 GENERATED TOOL DOCS: agents read the RENDERED string,
+        // not the source, so the rename must reach it. Old-name absence is
+        // proved structurally by `registry_and_router_are_in_bidirectional_
+        // parity` (set equality both ways), not by a literal here.
+        let docs = crate::view::generate_docs();
+        assert!(
+            docs.contains("`hylla_concept_group`"),
+            "generated tool docs must carry the renamed wire name"
+        );
     }
 
     /// The mcp-enrich/concept/skill-tools counterpart to the analytics

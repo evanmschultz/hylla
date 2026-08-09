@@ -1,5 +1,5 @@
 //! Graphify-parity analytics MCP tools: `hylla_god_nodes`,
-//! `hylla_shortest_path`, `hylla_graph_stats`, `hylla_community`.
+//! `hylla_shortest_path`, `hylla_graph_stats`, `hylla_concept_group`.
 //!
 //! Each is a thin `#[tool]` wrapper over the matching function in
 //! `hylla_search::analytics` — this module's own job is wire-shape
@@ -150,14 +150,14 @@ pub struct GraphStatsOutput {
     pub edges_by_confidence_tier: std::collections::BTreeMap<String, u64>,
 }
 
-/// Wire params for `hylla_community` (G14-B4b): the concept CATALOGUE is
-/// corpus-global metadata, but MEMBERSHIP is now authority-pinned — a bound
-/// call returns only the members reachable at this artifact/branch/snapshot,
-/// never every branch's members. Carries the same mandatory authority triple
-/// every bounded read tool does.
+/// Wire params for `hylla_concept_group` (G14-B4b): the concept CATALOGUE is
+/// corpus-global metadata, but MEMBERSHIP is authority-pinned — a bound call
+/// returns only the members reachable at this artifact/branch/snapshot, never
+/// every branch's members. Carries the same mandatory authority triple every
+/// bounded read tool does.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct CommunityParams {
+pub struct ConceptGroupParams {
     /// The bound artifact whose members this read surfaces — MANDATORY
     /// authority.
     pub artifact_id: String,
@@ -174,7 +174,7 @@ pub struct CommunityParams {
 
 /// One concept group, wire-shaped.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct CommunityDto {
+pub struct ConceptGroupDto {
     /// The concept node's id.
     pub concept_id: String,
     /// The concept's stable slug.
@@ -185,11 +185,11 @@ pub struct CommunityDto {
     pub members: Vec<String>,
 }
 
-/// `hylla_community` output.
+/// `hylla_concept_group` output.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct CommunityOutput {
+pub struct ConceptGroupOutput {
     /// Every corpus concept group, scope-filtered on membership.
-    pub communities: Vec<CommunityDto>,
+    pub concept_groups: Vec<ConceptGroupDto>,
 }
 
 #[tool_router(router = analytics_tool_router, vis = "pub(crate)")]
@@ -245,15 +245,15 @@ impl HyllaServer {
     /// Corpus concept groups with authority-pinned membership (graphify
     /// parity).
     #[tool(
-        name = "hylla_community",
+        name = "hylla_concept_group",
         description = "Lists corpus concept groups; membership pinned to the bound artifact/branch/snapshot."
     )]
-    async fn hylla_community_tool(
+    async fn hylla_concept_group_tool(
         &self,
-        Parameters(params): Parameters<CommunityParams>,
-    ) -> Result<Json<CommunityOutput>, rmcp::ErrorData> {
-        self.scope().check_tool("hylla_community")?;
-        self.run_community(params)
+        Parameters(params): Parameters<ConceptGroupParams>,
+    ) -> Result<Json<ConceptGroupOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_concept_group")?;
+        self.run_concept_group(params)
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -386,7 +386,10 @@ impl HyllaServer {
         })
     }
 
-    async fn run_community(&self, params: CommunityParams) -> Result<CommunityOutput, ToolError> {
+    async fn run_concept_group(
+        &self,
+        params: ConceptGroupParams,
+    ) -> Result<ConceptGroupOutput, ToolError> {
         // Authority mandatory: membership is pinned to ONE artifact+branch AS OF
         // `bounded.at` BEFORE any storage touch (G14-B4b). The concept CATALOGUE
         // stays corpus-global (metadata, one per slug); only the members are
@@ -401,35 +404,35 @@ impl HyllaServer {
             )
             .await?;
 
-        // Every `Community` is rooted at a `concept.Concept` node (see
-        // `hylla_search::analytics::get_community_bounded`'s own doc), so the
-        // concept-level gate is the same check for all of them; individual
-        // member kinds aren't checked because `Community` doesn't carry
+        // Every `ConceptGroup` is rooted at a `concept.Concept` node (see
+        // `hylla_search::analytics::get_concept_group_bounded`'s own doc), so
+        // the concept-level gate is the same check for all of them; individual
+        // member kinds aren't checked because `ConceptGroup` doesn't carry
         // per-member kind data to filter on (a caller wanting per-member
         // scope-gating should follow up with `hylla_node_full`).
         let concept_kind_visible = visible(self.scope(), "concept.Concept", None);
         if !concept_kind_visible {
-            return Ok(CommunityOutput {
-                communities: Vec::new(),
+            return Ok(ConceptGroupOutput {
+                concept_groups: Vec::new(),
             });
         }
 
         let member_scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
-        let communities = hylla_search::analytics::get_community_bounded(
+        let concept_groups = hylla_search::analytics::get_concept_group_bounded(
             self.storage(),
             Some(member_scope),
             Some(bounded.at),
         )
         .await?
         .into_iter()
-        .map(|c| CommunityDto {
+        .map(|c| ConceptGroupDto {
             concept_id: c.concept_id.to_string(),
             slug: c.slug,
             summary: c.summary,
             members: c.members.into_iter().map(|id| id.to_string()).collect(),
         })
         .collect();
-        Ok(CommunityOutput { communities })
+        Ok(ConceptGroupOutput { concept_groups })
     }
 }
 
@@ -539,8 +542,8 @@ mod tests {
         }
     }
 
-    fn community_params(artifact: &ArtifactRef, pin: &str) -> CommunityParams {
-        CommunityParams {
+    fn concept_group_params(artifact: &ArtifactRef, pin: &str) -> ConceptGroupParams {
+        ConceptGroupParams {
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
             version_pin: pin.into(),
@@ -1143,7 +1146,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hylla_community_lists_a_concept_with_its_members() {
+    async fn hylla_concept_group_lists_a_concept_with_its_members() {
         let artifact = artifact();
         let concept_artifact = corpus_concept_namespace();
         let concept = Node {
@@ -1199,21 +1202,24 @@ mod tests {
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
 
         let out = server
-            .run_community(community_params(&artifact, PIN_BAND_1))
+            .run_concept_group(concept_group_params(&artifact, PIN_BAND_1))
             .await
-            .expect("community");
-        assert_eq!(out.communities.len(), 1);
-        assert_eq!(out.communities[0].slug, "binary-search");
-        assert_eq!(out.communities[0].members, vec![member.core.id.to_string()]);
+            .expect("concept group");
+        assert_eq!(out.concept_groups.len(), 1);
+        assert_eq!(out.concept_groups[0].slug, "binary-search");
+        assert_eq!(
+            out.concept_groups[0].members,
+            vec![member.core.id.to_string()]
+        );
     }
 
-    // --- AC4 community authority matrix ------------------------------------
+    // --- AC4 concept-group authority matrix ---------------------------------
 
     /// Builds a corpus concept `expressed` from main (band 1) + a band-2 main
-    /// member + dev (band 1), so a bound `hylla_community` read can be probed
-    /// for branch/pin/working leaks. Returns `(server, main_b1, main_b2, dev)`
-    /// member nodes.
-    async fn community_server() -> (HyllaServer, Node, Node, Node) {
+    /// member + dev (band 1), so a bound `hylla_concept_group` read can be
+    /// probed for branch/pin/working leaks. Returns
+    /// `(server, main_b1, main_b2, dev)` member nodes.
+    async fn concept_group_server() -> (HyllaServer, Node, Node, Node) {
         let main = artifact();
         let dev = dev_artifact();
         let main_scope = Scope::Artifact(main.clone());
@@ -1278,15 +1284,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hylla_community_branch_a_cannot_see_branch_b() {
-        let (server, main_b1, main_b2, dev_m) = community_server().await;
+    async fn hylla_concept_group_branch_a_cannot_see_branch_b() {
+        let (server, main_b1, main_b2, dev_m) = concept_group_server().await;
         let main = artifact();
         let out = server
-            .run_community(community_params(&main, "@LATEST"))
+            .run_concept_group(concept_group_params(&main, "@LATEST"))
             .await
-            .expect("community main");
-        assert_eq!(out.communities.len(), 1, "the corpus concept is listed");
-        let mut members = out.communities[0].members.clone();
+            .expect("concept group main");
+        assert_eq!(out.concept_groups.len(), 1, "the corpus concept is listed");
+        let mut members = out.concept_groups[0].members.clone();
         members.sort();
         let mut expected = vec![main_b1.core.id.to_string(), main_b2.core.id.to_string()];
         expected.sort();
@@ -1295,32 +1301,32 @@ mod tests {
             "a main-bound read returns only main members, never the dev member"
         );
         assert!(
-            !out.communities[0]
+            !out.concept_groups[0]
                 .members
                 .contains(&dev_m.core.id.to_string()),
-            "the dev member must never leak into a main-bound community"
+            "the dev member must never leak into a main-bound concept group"
         );
     }
 
     #[tokio::test]
-    async fn hylla_community_pin_n_cannot_see_n_plus_1() {
-        let (server, main_b1, main_b2, _dev) = community_server().await;
+    async fn hylla_concept_group_pin_n_cannot_see_n_plus_1() {
+        let (server, main_b1, main_b2, _dev) = concept_group_server().await;
         let main = artifact();
         let at1 = server
-            .run_community(community_params(&main, PIN_BAND_1))
+            .run_concept_group(concept_group_params(&main, PIN_BAND_1))
             .await
-            .expect("community band 1");
+            .expect("concept group band 1");
         assert_eq!(
-            at1.communities[0].members,
+            at1.concept_groups[0].members,
             vec![main_b1.core.id.to_string()],
             "band-1 pin sees only the band-1 member, never the band-2 successor"
         );
         let at2 = server
-            .run_community(community_params(&main, PIN_BAND_2))
+            .run_concept_group(concept_group_params(&main, PIN_BAND_2))
             .await
-            .expect("community band 2");
+            .expect("concept group band 2");
         assert!(
-            at2.communities[0]
+            at2.concept_groups[0]
                 .members
                 .contains(&main_b2.core.id.to_string()),
             "band-2 pin sees the band-2 member once its expresses edge is in-window"
@@ -1328,7 +1334,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hylla_community_working_row_never_surfaces() {
+    async fn hylla_concept_group_working_row_never_surfaces() {
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
         let concept_artifact = corpus_concept_namespace();
@@ -1402,18 +1408,18 @@ mod tests {
         let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage));
 
         let out = server
-            .run_community(community_params(&artifact, "@LATEST"))
+            .run_concept_group(concept_group_params(&artifact, "@LATEST"))
             .await
-            .expect("community");
+            .expect("concept group");
         assert_eq!(
-            out.communities[0].members,
+            out.concept_groups[0].members,
             vec![member.core.id.to_string()],
             "the committed member surfaces exactly once; the working-band edit adds no phantom member"
         );
     }
 
     #[tokio::test]
-    async fn hylla_community_partial_authority_is_authority_missing_before_storage() {
+    async fn hylla_concept_group_partial_authority_is_authority_missing_before_storage() {
         let artifact = artifact();
         let server = server_with(
             Vec::new(),
@@ -1423,9 +1429,9 @@ mod tests {
         )
         .await;
         let err = server
-            .run_community(CommunityParams {
+            .run_concept_group(ConceptGroupParams {
                 artifact_id: String::new(),
-                ..community_params(&artifact, PIN_BAND_1)
+                ..concept_group_params(&artifact, PIN_BAND_1)
             })
             .await
             .expect_err("empty artifact_id must fail loud");
