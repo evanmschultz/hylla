@@ -4690,6 +4690,43 @@ FE ingest paths is a named blocker for the demos, not a nice-to-have.**
 The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
 **authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
 
+## DL-182 · v11 landed; a schema bump has NO COMPILE SIGNAL, and D2β-1's overage is ACCEPTED (orch, 2026-08-09)
+
+**THE GOTCHA, and it generalizes well beyond this migration.** After `SCHEMA_VERSION = 11` dropped
+`prefix/cmd/headless_cmd/args`, **`cargo check --locked --workspace` stayed GREEN** — consumers bind
+column names as SQL **STRINGS**, so the compiler sees nothing. Nine `hylla-settings` tests failed at
+RUNTIME with `no such column: prefix`; a clean `cargo check` was worthless as evidence. **My brief told
+the builder to expect a red workspace; it correctly reported the opposite.** Any future schema change
+must be graded by a TEST RUN, never by a compile, and any droplet whose acceptance is "the workspace
+still checks" is unfalsifiable against this class of change. Related and already recorded: DL-168
+(`app/` is workspace-excluded, so root `--workspace` never compiles it at all) — **two distinct ways a
+green root command can mean nothing.**
+
+**F3 IS NOW TEST-LOCKED, which was the point.** DL-179's data-loss bug — the v10 `column_exists` guard
+probing the column that DISAPPEARS — is closed by a SURVIVOR probe (`prefix` absent AND
+`harness_profiles_v11` present in `sqlite_master` ⇒ resume the rename), with the whole
+CREATE/COPY/UPDATE/DROP/RENAME inside `TransactionBehavior::Immediate`. Non-vacuity proven by
+execution: the crash-replay test goes RED with `F3: harness_profiles PERMANENTLY LOST`. A probe finding
+became a permanent test rather than a remembered caution.
+
+**F4 RULED (builder-decided, justified, accepted): plain FAIL-LOUD, not bounded retry.** This is NOT
+the DL-118 create-only-INSERT case — a rival connection surviving the table swap holds a STALE SCHEMA
+(probe LEG D: `no such column: name`), so the operator must quiesce. A lock never becomes overwrite
+authority.
+
+**SIZE OVERAGE ACCEPTED.** Measured prod +168/−4 (102 code + 62 rustdoc) against a ~55 budget; test
++269/−46 against ~140. **Accepted, because a migration step is atomically un-splittable ONCE STARTED —
+a half-applied migration is precisely the defect being fixed.** The excess is mandated F3/F4/F5/DL-169
+rationale rustdoc plus ~120 lines of FORCED maintenance to seven v10-era tests the version bump
+invalidated, which the plan costed at ZERO. The builder flagged rather than trimmed, per DL-152.
+**The planner-side fix, for next time, is the builder's own recommended cut:** (a) v11 DDL + collapse +
+happy-path tests, (b) the F3 resume guard + crash-replay test, (c) v10-era fixture reprojection.
+
+**THE REPEATING PLANNER DEFECT, now seven for seven.** Every oversize droplet this session overran for
+the SAME reason: mandated rustdoc and mandated test/fixture work were budgeted at zero while the
+identifier changes were budgeted carefully. That is not seven separate misjudgements; it is one
+systematic estimation error in how the orchestrator sizes work.
+
 ## DL-181 · Sol REFUTED the Opus audit's F5; the pinned oracle already existed (Sol, 2026-08-09)
 
 **The second lens caught the first lens's error, and the orchestrator had already written that error

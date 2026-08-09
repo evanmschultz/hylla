@@ -91,11 +91,11 @@ Each worktree gets its own branch and its own `CARGO_TARGET_DIR`.
 | EMB2-A-err-payload | droplet | build | A-err-core | **1** | ~40 / ~13 | 1 | no |
 | EMB2-A-const | droplet | build | A-err-payload, **J4** (both edit `embedding.rs`) | 2 | ~8 / ~10 | 2 | no |
 | EMB2-A-fn | drop | **plan** | J, A-err-payload, A-const | 1 | **~100 — at the HARD cap, no headroom** | 2 | YES |
-| EMB2-B | drop | plan | A-fn | ≥4 | over budget | 2 | YES |
-| EMB2-C | drop | plan | A-fn, B | ≥4 | over budget (~150) | 2 | YES |
-| EMB2-D | drop | plan | A-fn, B, C | ≥4 | over budget | 3 | YES |
+| EMB2-B | drop | plan | A-fn (**B's CLOSING droplets B-2/B-3 additionally blocked_by C, D, F4 — see F-ORDER**) | ≥4 | over budget | 2 | YES |
+| EMB2-C | drop | plan | A-fn ~~B~~ | ≥4 | over budget (~150) | 2 | YES |
+| EMB2-D | drop | plan | A-fn, C ~~B~~ | ≥4 | over budget | 3 | YES |
 | EMB2-F1 | droplet | build | A-err-payload, A-const, A-fn | 1 | ~18 / ~20 | 1 | no |
-| EMB2-F4 | drop | plan | F1, B | **≥5** (`IngestSummary`, `ingest_summary`, `LiveFeApi`, `LiveFeApi::new`, `LiveFeApi::ingest_start`) | over budget | 2 | YES |
+| EMB2-F4 | drop | plan | F1 ~~B~~ | **≥5** (`IngestSummary`, `ingest_summary`, `LiveFeApi`, `LiveFeApi::new`, `LiveFeApi::ingest_start`) | over budget | 2 | YES |
 | EMB2-F2 | drop | **plan** | F1, F4 | **3 — HARD over** | ~55 / ~40 | 1 | no |
 | EMB2-F3 | droplet | build | F1, F4 | 2 | ~55 / ~40 | 1 | no |
 | EMB2-P | droplet | probe | **J1, J2b, J3** (NOT J wholesale — P needs declared values, a bounded client, and the class oracle; it does NOT need J4/J5) | 0 | 0 / ~60 | 0 | — |
@@ -266,6 +266,39 @@ ONE, `pipeline.rs:496` — not two**).
 `rg -n "hylla-ingest" app/src-tauri/Cargo.toml` → zero (DL-163 held).
 No compiled-in provider/model/dimension/timeout literal added anywhere by this drop.
 EMB2-P and EMB2-H artifacts exist and are non-empty.
+
+## ORCH RULINGS — EMB2-B sub-plan (2026-08-09)
+
+**F-ORDER — ACCEPTED. The parent edge set above was INFEASIBLE and is corrected in the table.**
+Making the pipeline runtime-mandatory breaks every caller that does not attach one, and
+`hylla-mcp/src/tools/ingest.rs:457` + `hylla-fe-api/src/api.rs:402` have NO runtime to attach until D
+and F4 land. Both are workspace members, so B cannot leave the tree red. Conversely **C, D and F4 need
+NOTHING from B** — only `A-fn` (resolver) / `F1` (re-export) and the already-shipped
+`with_content_embedding`. So the dependency ran BACKWARDS: `C→A-fn`, `D→A-fn,C`, `F4→F1`, and B's
+CLOSING droplets `{B-2, B-3}` are blocked_by `{C, D, F4}`. Graph stays acyclic; `H`/`Z` unchanged.
+**This was an inherited plan defect nobody had tested against the real caller set** — the sub-planner
+found it by enumerating callers instead of trusting the table.
+
+**F-ORACLE — ACCEPTED, third option approved: a COMPILE-TIME SIGNATURE LOCK.**
+```rust
+const _: fn(Arc<dyn Storage>, ContentEmbeddingRuntime) -> CodeOnlyIngestPipeline = code_only_pipeline;
+```
+Neither offered oracle was takeable: **`trybuild` is absent from the entire repo and is a new dev-dep,
+which builders may NEVER add** (§2, deps are orchestrator-only), and there is no `Result::Err` to
+return once the runtime is a required PARAMETER rather than an option. The signature lock is the same
+oracle — the crate compiles **iff** the parameter exists at that exact type — with zero deps and no
+brittleness to rustc diagnostic-text drift. **ONE deterministic oracle, as the acceptance demands.**
+
+**FORK — option (i) CONFIRMED:** `code_only_pipeline(storage, runtime)`, required parameter. Most
+direct reading of "incapable of producing a vector-less pipeline from a caller supplying no runtime",
+and greppable in the signature. The builder-returning alternative (ii) leaves arity unchanged and is
+harder to audit.
+
+**Scope carve-out ACCEPTED:** `EmbeddingRunReportState::Vectorless` and its siblings STAY.
+`EmbeddingRunReportWire::Vectorless` decodes **already-persisted** checkpoints and reports; deleting it
+is a wire-compat break that would drag `report.rs`, the digest, and the F4 DTO into this drop. Only the
+pipeline's `(None, None)` arms die. A retained test must prove a persisted `Vectorless` payload still
+DECODES — that is the reason those variants live.
 
 ## OPEN
 - EMB2-J's sub-plan must not widen into E8 (`concepts.rs:766-767`) — ruled option (a) above.
