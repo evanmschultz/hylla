@@ -281,8 +281,17 @@ impl SettingsDb {
     }
 }
 
-/// The `SELECT` column list, in the order [`row_to_profile`] reads.
-const PROFILE_COLUMNS: &str = "prefix, cmd, headless_cmd, args, env, cwd, config_dir, mcp_seed, \
+/// The `SELECT` column list — 13 names, positions `0..=12`, EXACTLY the order
+/// [`row_to_profile`] indexes. Index contract: a name moved/added/removed here
+/// silently misassigns every later field, so `profile_columns_index_contract`
+/// locks the order against a real row's `column_name`.
+///
+/// `env` is DELIBERATELY ABSENT (D2-α d3.6). The column still exists at schema
+/// v9 and is dropped at v10; a v9 file therefore still carries legacy plaintext
+/// values (HYLLA.md §12). Omitting it from the projection makes those values
+/// UNREADABLE through this API before the drop lands — a `SELECT` skipping a
+/// column is valid at both versions, so the read side moves first.
+const PROFILE_COLUMNS: &str = "prefix, cmd, headless_cmd, args, cwd, config_dir, mcp_seed, \
      output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at";
 
 /// Preflight: refuses a profile carrying env VALUES before ANY write can reach
@@ -311,21 +320,22 @@ fn opt_text(v: Option<String>) -> Value {
 }
 
 /// Reconstructs a [`HarnessProfile`] from a [`PROFILE_COLUMNS`]-shaped row.
+/// `env` is never selected (see [`PROFILE_COLUMNS`]) — always reconstructed
+/// EMPTY, so a legacy v9 row's plaintext values cannot surface.
 fn row_to_profile(row: &Row) -> Result<HarnessProfile, SettingsError> {
     let prefix: String = row.get(0)?;
     let cmd: String = row.get(1)?;
     let headless_cmd: String = row.get(2)?;
     let args_json: String = row.get(3)?;
-    let env_json: String = row.get(4)?;
-    let cwd: Option<String> = row.get(5)?;
-    let config_dir: String = row.get(6)?;
-    let mcp_seed: Option<String> = row.get(7)?;
-    let output_mode: String = row.get(8)?;
-    let timeout_ms: i64 = row.get(9)?;
-    let api_auth_mode: String = row.get(10)?;
-    let api_key_env_var: Option<String> = row.get(11)?;
-    let api_base_url: Option<String> = row.get(12)?;
-    let updated_at: String = row.get(13)?;
+    let cwd: Option<String> = row.get(4)?;
+    let config_dir: String = row.get(5)?;
+    let mcp_seed: Option<String> = row.get(6)?;
+    let output_mode: String = row.get(7)?;
+    let timeout_ms: i64 = row.get(8)?;
+    let api_auth_mode: String = row.get(9)?;
+    let api_key_env_var: Option<String> = row.get(10)?;
+    let api_base_url: Option<String> = row.get(11)?;
+    let updated_at: String = row.get(12)?;
 
     let timeout_ms = u64::try_from(timeout_ms).map_err(|_| {
         SettingsError::CorruptRow(format!("negative stored timeout_ms: {timeout_ms}"))
@@ -336,7 +346,7 @@ fn row_to_profile(row: &Row) -> Result<HarnessProfile, SettingsError> {
         cmd,
         headless_cmd,
         args: serde_json::from_str(&args_json)?,
-        env: serde_json::from_str(&env_json)?,
+        env: BTreeMap::new(),
         cwd: cwd.map(Utf8PathBuf::from),
         config_dir: Utf8PathBuf::from(config_dir),
         mcp_seed: mcp_seed
@@ -502,6 +512,72 @@ mod tests {
         assert_eq!(got.api_auth_mode, p.api_auth_mode);
         assert_eq!(got.api_key_env_var, p.api_key_env_var);
         assert_eq!(got.api_base_url, p.api_base_url);
+    }
+
+    /// Acceptance (c), D2-α d3.6: a legacy v9 row carrying plaintext env VALUES
+    /// (raw INSERT — the public write path refuses them) reads back EMPTY. Locks
+    /// that the read projection stopped surfacing the column BEFORE the v10 drop.
+    #[tokio::test]
+    async fn read_path_ignores_legacy_env_column() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.conn()
+            .execute(
+                "INSERT INTO harness_profiles (
+                    prefix, cmd, headless_cmd, args, env, cwd, config_dir, mcp_seed,
+                    output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at
+                 ) VALUES ('legacy', 'x', 'x -q', '[\"a\"]', '{\"K\":\"V\"}', NULL, 'cfg', NULL,
+                    'jsonl', 1000, 'api_key', 'MY_KEY_NAME', NULL, '1970-01-01T00:00:00Z')",
+                (),
+            )
+            .await
+            .expect("raw insert");
+
+        let got = db.harness_get("legacy").await.expect("get").expect("some");
+        assert!(got.env.is_empty(), "legacy env values must not surface");
+        // Every OTHER field still lands correctly (index shift is not silent).
+        assert_eq!(got.args, vec!["a".to_string()]);
+        assert_eq!(got.config_dir, Utf8PathBuf::from("cfg"));
+        assert_eq!(got.timeout_ms, 1000);
+        assert_eq!(got.api_key_env_var.as_deref(), Some("MY_KEY_NAME"));
+    }
+
+    /// Acceptance (d), INDEX-DRIFT LOCK: asserts the live `SELECT`'s column
+    /// NAMES at positions 0..=12 via `Row::column_name` (libsql 0.9.30). A
+    /// round-trip cannot catch an off-by-one between type-compatible columns
+    /// (e.g. `cwd`/`config_dir`), so the contract is pinned by name.
+    #[tokio::test]
+    async fn profile_columns_index_contract() {
+        assert_eq!(PROFILE_COLUMNS.split(',').count(), 13);
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_harness_profiles().await.expect("seed");
+        let mut rows = db
+            .conn()
+            .query(
+                &format!("SELECT {PROFILE_COLUMNS} FROM harness_profiles LIMIT 1"),
+                (),
+            )
+            .await
+            .expect("query");
+        let row = rows.next().await.expect("next").expect("seeded row");
+        let expected = [
+            "prefix",
+            "cmd",
+            "headless_cmd",
+            "args",
+            "cwd",
+            "config_dir",
+            "mcp_seed",
+            "output_mode",
+            "timeout_ms",
+            "api_auth_mode",
+            "api_key_env_var",
+            "api_base_url",
+            "updated_at",
+        ];
+        assert_eq!(row.column_count(), 13);
+        for (i, name) in expected.iter().enumerate() {
+            assert_eq!(row.column_name(i as i32), Some(*name), "column {i} drifted");
+        }
     }
 
     /// Zero timeout is rejected before any write (typed, fail-loud).
