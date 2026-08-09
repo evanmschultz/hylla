@@ -81,7 +81,7 @@ async function installTauriMock(page: Page): Promise<void> {
         }
         case "hylla_harness_delete": {
           const res = await fetch(
-            `${base}/harness?prefix=${encodeURIComponent(String(payload?.prefix))}`,
+            `${base}/harness?name=${encodeURIComponent(String(payload?.name))}`,
             { method: "DELETE" },
           );
           return res.ok;
@@ -152,7 +152,7 @@ test.describe("harness profiles settings (live devserver, 3 viewports)", () => {
   test.afterEach(async ({ page }) => {
     for (const prefix of createdPrefixes) {
       await page.request
-        .fetch(`http://${BACKEND}/harness?prefix=${encodeURIComponent(prefix)}`, {
+        .fetch(`http://${BACKEND}/harness?name=${encodeURIComponent(prefix)}`, {
           method: "DELETE",
         })
         .catch(() => undefined);

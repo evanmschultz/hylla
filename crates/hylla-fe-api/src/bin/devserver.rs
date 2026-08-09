@@ -568,7 +568,7 @@ enum SettingsHttpError {
     /// Caller-supplied wire token outside the known set OR a malformed request
     /// body → 400 typed body.
     Bad(String),
-    /// Well-formed DELETE against an absent row (prefix / prompt key) → 404;
+    /// Well-formed DELETE against an absent row (harness name / prompt key) → 404;
     /// keeps "not found" out of the malformed-`Bad` bucket per REST semantics.
     NotFound(String),
     /// A valid create-only request targeted an existing row → 409 typed body.
@@ -910,25 +910,26 @@ async fn harness_upsert(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// `?prefix=<p>` for `DELETE /harness`.
+/// `?name=<n>` for `DELETE /harness`. Key is the v11 profile identity `name`;
+/// the pre-v11 `prefix` key is a CLEAN BREAK, no alias (D2β-4).
 #[derive(Deserialize)]
-struct PrefixParam {
-    prefix: String,
+struct NameParam {
+    name: String,
 }
 
-/// `DELETE /harness?prefix=<p>`: 204 if removed, 404 if the prefix was absent.
+/// `DELETE /harness?name=<n>`: 204 if removed, 404 if the name was absent.
 async fn harness_delete(
     State(state): State<AppState>,
-    Query(q): Query<PrefixParam>,
+    Query(q): Query<NameParam>,
 ) -> Result<StatusCode, SettingsHttpError> {
     // ENV-2: serialize settings.db writers.
     let _write = state.write_lock.lock().await;
-    if state.settings.harness_delete(&q.prefix).await? {
+    if state.settings.harness_delete(&q.name).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(SettingsHttpError::NotFound(format!(
-            "no harness profile for prefix {:?}",
-            q.prefix
+            "no harness profile for name {:?}",
+            q.name
         )))
     }
 }

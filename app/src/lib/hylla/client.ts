@@ -415,13 +415,11 @@ class HyllaTransportClient implements HyllaClient {
       await tauriInvoke<boolean>("hylla_harness_delete", { name });
       return;
     }
-    // devserver: `DELETE /harness?prefix=<p>` (204 removed / 404 absent → http
-    // err). The QUERY KEY is still `prefix` (devserver.rs `PrefixParam`) even
-    // though the value is the profile name — REST param rename is a separate
-    // unit; renaming it here would break the live route.
+    // devserver: `DELETE /harness?name=<n>` (204 removed / 404 absent → http
+    // err). Query key MUST be `name` (devserver.rs `NameParam`).
     await httpRequest<null>(t.baseUrl, "/harness", {
       method: "DELETE",
-      query: { prefix: name },
+      query: { name },
     });
   }
 
