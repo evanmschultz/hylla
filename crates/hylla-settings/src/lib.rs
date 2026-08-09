@@ -142,7 +142,7 @@ mod tests {
 
         let v = pragma_user_version(&db).await;
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(v, 10);
+        assert_eq!(v, 11);
 
         for table in [
             "settings",

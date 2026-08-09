@@ -38,10 +38,10 @@ pub enum SettingsError {
     /// (fail-loud, ahead of the DB `CHECK(timeout_ms > 0)`) so the typed API
     /// never lets a zero-timeout — which would mean "run forever / never time
     /// out" — reach storage.
-    #[error("harness profile {prefix:?} has timeout_ms=0 (must be > 0)")]
+    #[error("harness profile {name:?} has timeout_ms=0 (must be > 0)")]
     InvalidTimeout {
-        /// The offending profile's prefix.
-        prefix: String,
+        /// The offending profile's name (v11 PK).
+        name: String,
     },
 
     /// A row read back from storage could not be reconstructed into a valid
@@ -138,10 +138,10 @@ pub enum SettingsError {
     /// silently dropped, which would hide a caller still expecting persistence.
     /// `names` carries ONLY the offending keys' NAMES — never their values —
     /// so the error itself cannot leak what the column would have.
-    #[error("harness profile {prefix:?} cannot persist env values; offending names: {names:?}")]
+    #[error("harness profile {name:?} cannot persist env values; offending names: {names:?}")]
     EnvValuesNotPersistable {
-        /// The offending profile's prefix.
-        prefix: String,
+        /// The offending profile's name (v11 PK).
+        name: String,
         /// NAMES of the populated `env` entries. Values deliberately omitted.
         names: Vec<String>,
     },
@@ -164,7 +164,7 @@ pub enum SettingsError {
     #[error("settings.db backend error: {0}")]
     Backend(#[from] libsql::Error),
 
-    /// A JSON column (`value`, `args`, `env`, `mcp_seed`, `definition`) failed
+    /// A JSON column (`value`, `argv`, `mcp_seed`, `definition`) failed
     /// to (de)serialize.
     #[error("failed to (de)serialize a settings.db JSON column: {0}")]
     Json(#[from] serde_json::Error),

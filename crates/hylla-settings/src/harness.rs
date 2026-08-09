@@ -84,21 +84,23 @@ impl ApiAuthMode {
     }
 }
 
-/// One `harness_profiles` row — the full 10-field tuple + audit timestamp.
+/// One `harness_profiles` row — the v11 tuple + audit timestamp.
+///
+/// Shape follows HYLLA.md §1 (*calling an agent is JUST running a CLI
+/// command*): ONE declared `argv`, never a `cmd`/`args`/`headless_cmd` split —
+/// the split was structurally un-spawnable against
+/// `hylla-harness/src/profile.rs`'s `Vec<String>` argv (DL-168).
 ///
 /// Field group `api_*` deliberately holds NO secret value: `api_key_env_var`
 /// is the NAME of the env var a run reads its key from; the value stays in the
 /// environment/keychain (HYLLA.md §12).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HarnessProfile {
-    /// Primary key: harness prefix (`claude`, `codex`, `omp`, …).
-    pub prefix: String,
-    /// Interactive launch command.
-    pub cmd: String,
-    /// Headless launch command (isolated per-run invocation).
-    pub headless_cmd: String,
-    /// Argument vector (JSON array on disk).
-    pub args: Vec<String>,
+    /// Primary key: profile name (`claude`, `codex`, `omp`, …).
+    pub name: String,
+    /// Full declared argument vector, `argv[0]` = program (JSON array on
+    /// disk). NEVER shell-split — the list IS the declaration.
+    pub argv: Vec<String>,
     /// Environment overrides (JSON object on disk).
     pub env: BTreeMap<String, String>,
     /// Working directory; `None` = per-run tmp dir (SPEC §14.1 isolation).
@@ -136,11 +138,11 @@ impl SettingsDb {
     pub async fn harness_upsert(&self, profile: &HarnessProfile) -> Result<(), SettingsError> {
         if profile.timeout_ms == 0 {
             return Err(SettingsError::InvalidTimeout {
-                prefix: profile.prefix.clone(),
+                name: profile.name.clone(),
             });
         }
         reject_env_values(profile)?;
-        let args_json = serde_json::to_string(&profile.args)?;
+        let argv_json = serde_json::to_string(&profile.argv)?;
         let mcp_seed = profile
             .mcp_seed
             .as_ref()
@@ -151,22 +153,19 @@ impl SettingsDb {
         self.conn()
             .execute(
                 "INSERT INTO harness_profiles (
-                    prefix, cmd, headless_cmd, args, cwd, config_dir, mcp_seed,
+                    name, argv, cwd, config_dir, mcp_seed,
                     output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-                 ON CONFLICT(prefix) DO UPDATE SET
-                    cmd = excluded.cmd, headless_cmd = excluded.headless_cmd,
-                    args = excluded.args, cwd = excluded.cwd,
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(name) DO UPDATE SET
+                    argv = excluded.argv, cwd = excluded.cwd,
                     config_dir = excluded.config_dir, mcp_seed = excluded.mcp_seed,
                     output_mode = excluded.output_mode, timeout_ms = excluded.timeout_ms,
                     api_auth_mode = excluded.api_auth_mode,
                     api_key_env_var = excluded.api_key_env_var,
                     api_base_url = excluded.api_base_url, updated_at = excluded.updated_at",
                 libsql::params![
-                    profile.prefix.clone(),
-                    profile.cmd.clone(),
-                    profile.headless_cmd.clone(),
-                    args_json,
+                    profile.name.clone(),
+                    argv_json,
                     opt_text(profile.cwd.as_ref().map(|p| p.as_str().to_string())),
                     profile.config_dir.as_str().to_string(),
                     opt_text(mcp_seed),
@@ -182,16 +181,16 @@ impl SettingsDb {
         Ok(())
     }
 
-    /// Fetches one profile by prefix; miss = `Ok(None)`.
+    /// Fetches one profile by name; miss = `Ok(None)`.
     ///
     /// # Errors
     /// Reconstruction or driver failures.
-    pub async fn harness_get(&self, prefix: &str) -> Result<Option<HarnessProfile>, SettingsError> {
+    pub async fn harness_get(&self, name: &str) -> Result<Option<HarnessProfile>, SettingsError> {
         let mut rows = self
             .conn()
             .query(
-                &format!("SELECT {PROFILE_COLUMNS} FROM harness_profiles WHERE prefix = ?1"),
-                [Value::Text(prefix.to_string())],
+                &format!("SELECT {PROFILE_COLUMNS} FROM harness_profiles WHERE name = ?1"),
+                [Value::Text(name.to_string())],
             )
             .await?;
         match rows.next().await? {
@@ -204,18 +203,18 @@ impl SettingsDb {
     ///
     /// # Errors
     /// Driver failures.
-    pub async fn harness_delete(&self, prefix: &str) -> Result<bool, SettingsError> {
+    pub async fn harness_delete(&self, name: &str) -> Result<bool, SettingsError> {
         let affected = self
             .conn()
             .execute(
-                "DELETE FROM harness_profiles WHERE prefix = ?1",
-                [Value::Text(prefix.to_string())],
+                "DELETE FROM harness_profiles WHERE name = ?1",
+                [Value::Text(name.to_string())],
             )
             .await?;
         Ok(affected > 0)
     }
 
-    /// Lists profiles ordered by prefix (drain / reported-truncation per
+    /// Lists profiles ordered by name (drain / reported-truncation per
     /// SPEC §1.1.22).
     ///
     /// # Errors
@@ -226,7 +225,7 @@ impl SettingsDb {
     ) -> Result<Listing<HarnessProfile>, SettingsError> {
         util::list_drained(
             self.conn(),
-            &format!("SELECT {PROFILE_COLUMNS} FROM harness_profiles ORDER BY prefix"),
+            &format!("SELECT {PROFILE_COLUMNS} FROM harness_profiles ORDER BY name"),
             limit,
             row_to_profile,
         )
@@ -234,7 +233,7 @@ impl SettingsDb {
     }
 
     /// Idempotently seeds the provisional default profiles for `claude`,
-    /// `codex`, and `omp` (SPEC §14.1). Uses `INSERT … ON CONFLICT(prefix) DO
+    /// `codex`, and `omp` (SPEC §14.1). Uses `INSERT … ON CONFLICT(name) DO
     /// NOTHING`, so an existing row — default OR user-modified — is left
     /// untouched: re-seeding never creates duplicates and never clobbers user
     /// edits. Returns the count actually inserted.
@@ -247,20 +246,18 @@ impl SettingsDb {
         let mut inserted = 0usize;
         for profile in default_profiles() {
             reject_env_values(&profile)?;
-            let args_json = serde_json::to_string(&profile.args)?;
+            let argv_json = serde_json::to_string(&profile.argv)?;
             let affected = self
                 .conn()
                 .execute(
                     "INSERT INTO harness_profiles (
-                        prefix, cmd, headless_cmd, args, cwd, config_dir, mcp_seed,
+                        name, argv, cwd, config_dir, mcp_seed,
                         output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-                     ON CONFLICT(prefix) DO NOTHING",
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                     ON CONFLICT(name) DO NOTHING",
                     libsql::params![
-                        profile.prefix.clone(),
-                        profile.cmd.clone(),
-                        profile.headless_cmd.clone(),
-                        args_json,
+                        profile.name.clone(),
+                        argv_json,
                         opt_text(profile.cwd.as_ref().map(|p| p.as_str().to_string())),
                         profile.config_dir.as_str().to_string(),
                         Value::Null, // no default MCP seed
@@ -279,7 +276,7 @@ impl SettingsDb {
     }
 }
 
-/// The `SELECT` column list — 13 names, positions `0..=12`, EXACTLY the order
+/// The `SELECT` column list — 11 names, positions `0..=10`, EXACTLY the order
 /// [`row_to_profile`] indexes. Index contract: a name moved/added/removed here
 /// silently misassigns every later field, so `profile_columns_index_contract`
 /// locks the order against a real row's `column_name`.
@@ -288,7 +285,7 @@ impl SettingsDb {
 /// (HYLLA.md §12). The read side moved first (d3.6, while v9 still carried
 /// legacy plaintext values) so migration never had a window where they were
 /// readable through this API.
-const PROFILE_COLUMNS: &str = "prefix, cmd, headless_cmd, args, cwd, config_dir, mcp_seed, \
+const PROFILE_COLUMNS: &str = "name, argv, cwd, config_dir, mcp_seed, \
      output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at";
 
 /// Preflight: refuses a profile carrying env VALUES (HYLLA.md §12 — names
@@ -307,7 +304,7 @@ fn reject_env_values(profile: &HarnessProfile) -> Result<(), SettingsError> {
         return Ok(());
     }
     Err(SettingsError::EnvValuesNotPersistable {
-        prefix: profile.prefix.clone(),
+        name: profile.name.clone(),
         names: profile.env.keys().cloned().collect(),
     })
 }
@@ -324,29 +321,44 @@ fn opt_text(v: Option<String>) -> Value {
 /// `env` is never selected (see [`PROFILE_COLUMNS`]) — always reconstructed
 /// EMPTY, so a legacy v9 row's plaintext values cannot surface.
 fn row_to_profile(row: &Row) -> Result<HarnessProfile, SettingsError> {
-    let prefix: String = row.get(0)?;
-    let cmd: String = row.get(1)?;
-    let headless_cmd: String = row.get(2)?;
-    let args_json: String = row.get(3)?;
-    let cwd: Option<String> = row.get(4)?;
-    let config_dir: String = row.get(5)?;
-    let mcp_seed: Option<String> = row.get(6)?;
-    let output_mode: String = row.get(7)?;
-    let timeout_ms: i64 = row.get(8)?;
-    let api_auth_mode: String = row.get(9)?;
-    let api_key_env_var: Option<String> = row.get(10)?;
-    let api_base_url: Option<String> = row.get(11)?;
-    let updated_at: String = row.get(12)?;
+    let name: String = row.get(0)?;
+    let argv_json: String = row.get(1)?;
+    let cwd: Option<String> = row.get(2)?;
+    let config_dir: String = row.get(3)?;
+    let mcp_seed: Option<String> = row.get(4)?;
+    let output_mode: String = row.get(5)?;
+    let timeout_ms: i64 = row.get(6)?;
+    let api_auth_mode: String = row.get(7)?;
+    let api_key_env_var: Option<String> = row.get(8)?;
+    let api_base_url: Option<String> = row.get(9)?;
+    let updated_at: String = row.get(10)?;
 
     let timeout_ms = u64::try_from(timeout_ms).map_err(|_| {
         SettingsError::CorruptRow(format!("negative stored timeout_ms: {timeout_ms}"))
     })?;
 
+    // DL-169: a TYPED decode (`from_str::<Vec<String>>`) embeds the offending
+    // stored VALUE in its serde message, so stored content would render into an
+    // error/log. Decode untyped, then filter — the diagnostic names the profile
+    // and the shape only, never an element.
+    let Ok(Json::Array(items)) = serde_json::from_str::<Json>(&argv_json) else {
+        return Err(SettingsError::CorruptRow(format!(
+            "harness_profiles.argv is not a JSON array for profile {name:?}"
+        )));
+    };
+    let mut argv = Vec::with_capacity(items.len());
+    for item in items {
+        let Json::String(s) = item else {
+            return Err(SettingsError::CorruptRow(format!(
+                "harness_profiles.argv holds a non-string element for profile {name:?}"
+            )));
+        };
+        argv.push(s);
+    }
+
     Ok(HarnessProfile {
-        prefix,
-        cmd,
-        headless_cmd,
-        args: serde_json::from_str(&args_json)?,
+        name,
+        argv,
         env: BTreeMap::new(),
         cwd: cwd.map(Utf8PathBuf::from),
         config_dir: Utf8PathBuf::from(config_dir),
@@ -385,10 +397,8 @@ fn default_profiles() -> Vec<HarnessProfile> {
         // Replacing that suppression = follow-up unit, needs a real-binary canary.
         // NOT `--setting-sources`: its empty-string form is undocumented.
         HarnessProfile {
-            prefix: "claude".into(),
-            cmd: "claude".into(),
-            headless_cmd: "claude".into(),
-            args: vec!["-p".into()],
+            name: "claude".into(),
+            argv: vec!["claude".into(), "-p".into()],
             env: BTreeMap::new(),
             cwd: None,
             config_dir: Utf8PathBuf::from("claude"),
@@ -403,10 +413,8 @@ fn default_profiles() -> Vec<HarnessProfile> {
         // codex: subscription auth, CODEX_HOME isolation; JSONL output
         // (#15451 workaround handled by the runner's parser).
         HarnessProfile {
-            prefix: "codex".into(),
-            cmd: "codex".into(),
-            headless_cmd: "codex".into(),
-            args: vec!["exec".into(), "--json".into()],
+            name: "codex".into(),
+            argv: vec!["codex".into(), "exec".into(), "--json".into()],
             env: BTreeMap::new(),
             cwd: None,
             config_dir: Utf8PathBuf::from("codex"),
@@ -421,10 +429,8 @@ fn default_profiles() -> Vec<HarnessProfile> {
         // omp: OpenRouter (good OSS model); API-key auth reads the key from the
         // NAMED env var — value never stored here.
         HarnessProfile {
-            prefix: "omp".into(),
-            cmd: "omp".into(),
-            headless_cmd: "omp".into(),
-            args: vec!["-p".into()],
+            name: "omp".into(),
+            argv: vec!["omp".into(), "-p".into()],
             env: BTreeMap::new(),
             cwd: None,
             config_dir: Utf8PathBuf::from("omp"),
@@ -444,15 +450,14 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn sample(prefix: &str, timeout_ms: u64) -> HarnessProfile {
+    fn sample(name: &str, timeout_ms: u64) -> HarnessProfile {
         let mut env = BTreeMap::new();
         env.insert("FOO".into(), "bar".into());
         env.insert("BAZ".into(), "qux".into());
         HarnessProfile {
-            prefix: prefix.into(),
-            cmd: "x".into(),
-            headless_cmd: "x -q".into(),
-            args: vec!["a".into(), "b c".into(), "--flag=1".into()],
+            name: name.into(),
+            // `b c` stays ONE element: argv is declared, never shell-split.
+            argv: vec!["x".into(), "a".into(), "b c".into(), "--flag=1".into()],
             env,
             cwd: None,
             config_dir: Utf8PathBuf::from("cfg"),
@@ -480,10 +485,10 @@ mod tests {
         p.env.insert("MY_SECRET".into(), "s3cr3t-value".into());
 
         let err = db.harness_upsert(&p).await.expect_err("must reject");
-        let SettingsError::EnvValuesNotPersistable { prefix, names } = &err else {
+        let SettingsError::EnvValuesNotPersistable { name, names } = &err else {
             panic!("wrong variant");
         };
-        assert_eq!(prefix, "claude");
+        assert_eq!(name, "claude");
         assert!(names.contains(&"MY_SECRET".to_string()));
         assert!(
             !err.to_string().contains("s3cr3t-value"),
@@ -494,16 +499,16 @@ mod tests {
     }
 
     /// Acceptance (d): an EMPTY env still round-trips through path 1, preserving
-    /// the args array and every other field.
+    /// the argv array (order + embedded spaces) and every other field.
     #[tokio::test]
-    async fn profile_roundtrip_preserves_args_with_empty_env() {
+    async fn profile_roundtrip_preserves_argv_with_empty_env() {
         let db = SettingsDb::open_in_memory().await.expect("open");
         let mut p = sample("claude", 90_000);
         p.env.clear();
         db.harness_upsert(&p).await.expect("upsert");
         let got = db.harness_get("claude").await.expect("get").expect("some");
 
-        assert_eq!(got.args, p.args);
+        assert_eq!(got.argv, p.argv);
         assert!(got.env.is_empty());
         assert_eq!(got.cwd, p.cwd);
         assert_eq!(got.config_dir, p.config_dir);
@@ -541,9 +546,9 @@ mod tests {
         db.conn()
             .execute(
                 "INSERT INTO harness_profiles (
-                    prefix, cmd, headless_cmd, args, cwd, config_dir, mcp_seed,
+                    name, argv, cwd, config_dir, mcp_seed,
                     output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at
-                 ) VALUES ('legacy', 'x', 'x -q', '[\"a\"]', NULL, 'cfg', NULL,
+                 ) VALUES ('legacy', '[\"x\",\"a\"]', NULL, 'cfg', NULL,
                     'jsonl', 1000, 'api_key', 'MY_KEY_NAME', NULL, '1970-01-01T00:00:00Z')",
                 (),
             )
@@ -553,19 +558,19 @@ mod tests {
         let got = db.harness_get("legacy").await.expect("get").expect("some");
         assert!(got.env.is_empty(), "env is synthesized empty, never stored");
         // Every OTHER field still lands correctly (index shift is not silent).
-        assert_eq!(got.args, vec!["a".to_string()]);
+        assert_eq!(got.argv, vec!["x".to_string(), "a".to_string()]);
         assert_eq!(got.config_dir, Utf8PathBuf::from("cfg"));
         assert_eq!(got.timeout_ms, 1000);
         assert_eq!(got.api_key_env_var.as_deref(), Some("MY_KEY_NAME"));
     }
 
     /// Acceptance (d), INDEX-DRIFT LOCK: asserts the live `SELECT`'s column
-    /// NAMES at positions 0..=12 via `Row::column_name` (libsql 0.9.30). A
+    /// NAMES at positions 0..=10 via `Row::column_name` (libsql 0.9.30). A
     /// round-trip cannot catch an off-by-one between type-compatible columns
     /// (e.g. `cwd`/`config_dir`), so the contract is pinned by name.
     #[tokio::test]
     async fn profile_columns_index_contract() {
-        assert_eq!(PROFILE_COLUMNS.split(',').count(), 13);
+        assert_eq!(PROFILE_COLUMNS.split(',').count(), 11);
         let db = SettingsDb::open_in_memory().await.expect("open");
         db.seed_default_harness_profiles().await.expect("seed");
         let mut rows = db
@@ -578,10 +583,8 @@ mod tests {
             .expect("query");
         let row = rows.next().await.expect("next").expect("seeded row");
         let expected = [
-            "prefix",
-            "cmd",
-            "headless_cmd",
-            "args",
+            "name",
+            "argv",
             "cwd",
             "config_dir",
             "mcp_seed",
@@ -592,7 +595,7 @@ mod tests {
             "api_base_url",
             "updated_at",
         ];
-        assert_eq!(row.column_count(), 13);
+        assert_eq!(row.column_count(), 11);
         for (i, name) in expected.iter().enumerate() {
             assert_eq!(row.column_name(i as i32), Some(*name), "column {i} drifted");
         }
@@ -622,7 +625,7 @@ mod tests {
         // User modifies the claude profile.
         let mut edited = db.harness_get("claude").await.expect("get").expect("some");
         edited.timeout_ms = 5_000;
-        edited.args = vec!["--custom".into()];
+        edited.argv = vec!["claude".into(), "--custom".into()];
         db.harness_upsert(&edited).await.expect("edit");
 
         // Re-seed: 0 inserted, count unchanged, user edit intact.
@@ -631,7 +634,10 @@ mod tests {
         assert_eq!(db.harness_list(None).await.expect("list").items.len(), 3);
         let after = db.harness_get("claude").await.expect("get").expect("some");
         assert_eq!(after.timeout_ms, 5_000);
-        assert_eq!(after.args, vec!["--custom".to_string()]);
+        assert_eq!(
+            after.argv,
+            vec!["claude".to_string(), "--custom".to_string()]
+        );
     }
 
     /// Path 2 (`seed_default_harness_profiles`) guards with the SAME preflight.
@@ -646,10 +652,10 @@ mod tests {
         p.env.insert("MY_SECRET".into(), "s3cr3t-value".into());
 
         let err = reject_env_values(&p).expect_err("must reject");
-        let SettingsError::EnvValuesNotPersistable { prefix, names } = &err else {
+        let SettingsError::EnvValuesNotPersistable { name, names } = &err else {
             panic!("wrong variant");
         };
-        assert_eq!(prefix, "omp");
+        assert_eq!(name, "omp");
         assert!(names.contains(&"MY_SECRET".to_string()));
         assert!(
             !err.to_string().contains("s3cr3t-value"),
@@ -681,9 +687,9 @@ mod tests {
         for p in &profiles {
             if p.api_auth_mode == ApiAuthMode::Subscription {
                 assert!(
-                    !p.args.iter().any(|a| a == "--bare"),
+                    !p.argv.iter().any(|a| a == "--bare"),
                     "{}: --bare disables OAuth, contradicting Subscription auth",
-                    p.prefix
+                    p.name
                 );
             }
         }
@@ -697,10 +703,8 @@ mod tests {
     #[tokio::test]
     async fn no_secret_value_field() {
         let HarnessProfile {
-            prefix: _,
-            cmd: _,
-            headless_cmd: _,
-            args: _,
+            name: _,
+            argv: _,
             env: _,
             cwd: _,
             config_dir: _,

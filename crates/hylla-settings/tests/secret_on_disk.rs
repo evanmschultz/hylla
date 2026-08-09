@@ -15,6 +15,10 @@
 //! artifact whose probe module was deleted.
 //!
 //! NEVER `#[ignore]`: this is a permanent gate, not a probe.
+//!
+//! `SCHEMA_VERSION` is now 11 (D2β), so `SettingsDb::open` lands a v11 file; the
+//! guarantee under test is the v10 `DROP COLUMN env` and it must still hold at
+//! every later version — the name keeps the v10 reference deliberately.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -138,10 +142,8 @@ async fn fresh_v10_refuses_env_value_and_leaves_no_byte_on_disk() {
     let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
 
     let base = HarnessProfile {
-        prefix: "d2a-d314".into(),
-        cmd: "x".into(),
-        headless_cmd: "x -q".into(),
-        args: vec!["--flag".into()],
+        name: "d2a-d314".into(),
+        argv: vec!["x".into(), "--flag".into()],
         env: BTreeMap::new(),
         cwd: None,
         config_dir: Utf8PathBuf::from("cfg"),
@@ -166,10 +168,10 @@ async fn fresh_v10_refuses_env_value_and_leaves_no_byte_on_disk() {
         .harness_upsert(&secret)
         .await
         .expect_err("env values must be refused");
-    let SettingsError::EnvValuesNotPersistable { prefix, names } = &err else {
+    let SettingsError::EnvValuesNotPersistable { name, names } = &err else {
         panic!("expected EnvValuesNotPersistable, got {err:?}");
     };
-    assert_eq!(prefix, "d2a-d314");
+    assert_eq!(name, "d2a-d314");
     assert_eq!(names, &["OPENROUTER_API_KEY".to_string()]);
     // The error is itself a disclosure surface (logs, MCP results).
     assert!(
