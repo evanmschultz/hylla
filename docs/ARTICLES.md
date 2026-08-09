@@ -299,11 +299,11 @@ complete permitted-call stream.
 **TLDR:** Our default profile gives each spawned agent its own dir, settings, and MCP config, and
 Hylla ENFORCES that declaration and fails loud when it cannot. Users may run agents wherever they
 choose — isolation is a shipped, tested default, NOT policy Hylla imposes (DL-157).
-**BLOCKING PRECONDITION, same as F1:** `hylla-harness` has ZERO production callers, so
+**BLOCKING PRECONDITION, same as F1:** no production ENTRY POINT reaches `hylla-harness` — its only caller, `hylla-runtime`, itself has zero reverse dependencies, and neither crate is linked by any binary, so
 "isolation holds" is unfalsifiable today. The earlier title ("Universal") and TLDR ("structural
 rather than promised") both overclaimed and are retired.
 **Preconditions:** **a real-binary canary test.** UPDATED 2026-08-07: the prose note this
-previously rested on (2026-07-12, CLI 2.1.207) is now doubly stale — we run **2.1.223**, and
+previously rested on (2026-07-12, CLI 2.1.207) is now doubly stale — we run **2.1.226**, and
 `--bare` has been REMOVED from our default claude profile because it forces API-key auth
 (see F5). The canary is therefore MORE necessary, not less: whatever replaces `--bare`'s
 suppression must be proven, not assumed.

@@ -89,7 +89,8 @@ TODAY?**
 ## 8. NebulaGraph capability parity (flip-switch future)
 
 NOT adding nebula now. SUPERSEDED by finding F: NO ACTION — trait already seam-proof; hold the
-vector-less-adapter guard only.
+seam guard only. [SUPERSEDED by DL-161: the vector-less tolerance is SEAM-ONLY — every PRODUCTION
+corpus adapter MUST expose vector capability, and ingest REJECTS a vector-less one before mutation.]
 
 ## ROADMAP (plan-later, design-before-build)
 
@@ -160,8 +161,9 @@ Full synthesis: session scratchpad; per-agent reports in workflow journal. Verdi
 - **F nebula — NO ACTION.** Trait already seam-proof (Option<VectorIndex> probe, opaque Cursor,
   adapter-blended search). Nebula community = v3.8.0, FTS needs external ES, zero native vector
   (vector/FTS = v5 ENTERPRISE-only), server-only cluster, nGQL no transactions, stale Rust
-  clients. Hold one guard: no caller assumes libsql-FTS5/transaction semantics; tolerate
-  vector-less adapters.
+  clients. Hold one guard: no caller assumes libsql-FTS5/transaction semantics. [SUPERSEDED by
+  DL-161: "tolerate vector-less adapters" applies to the ABSTRACT seam ONLY — every PRODUCTION
+  corpus adapter MUST expose vector capability; ingest REJECTS a vector-less one before mutation.]
 - **G fusion/judge.** OpenRouter Fusion = panel → temp-0 judge emits structured
   {consensus/conflicts/coverage-gaps/unique-insights/blind-spots} JSON BEFORE composing — adopt as
   backbone (fits findings+UNKNOWNS-never-verdict). Prior art: MoA, LLM-Blender
