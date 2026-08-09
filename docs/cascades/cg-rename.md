@@ -1,6 +1,13 @@
 # CG-RENAME — `Community` → `ConceptGroup` — durable node table
 
-## Status: **CLOSED-GREEN** (rename shipped `46c695f8`, DL-173). Amended 2026-08-09.
+## Status: **CLOSED-GREEN** — the rename IS shipped (DL-173). Amended 2026-08-09.
+
+> **Shipping SHA UNVERIFIED.** An earlier version of this line cited `46c695f8`; that commit is
+> `docs: correct DL-180, the codex config is tracked` — ONE file, `docs/MVP_DECISIONS_LOG.md`, no
+> code. The rename itself is verified present in bytes (`hylla-search/src/analytics/concept_group.rs`
+> ships `ConceptGroup` / `get_concept_group` / `get_concept_group_bounded`, and the four wire sites
+> are converged), but the commit that landed it has not been identified. Re-derive with
+> `git log --oneline -S ConceptGroup -- crates/hylla-search` before citing a SHA.
 
 > **Two defects, byte-verified. The inventory itself is SOUND — independently re-derived: all
 > arithmetic paths (52+63+16+1=132, 6+3+11+1=21, 141 reconciliation, 156 prod / 128 test), all 8
