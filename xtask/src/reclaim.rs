@@ -4,6 +4,12 @@
 //! `cache.auto-clean-frequency` bounds `$CARGO_HOME` only, so `target/` grows without bound —
 //! measured 266 GB on 2026-08-08, which filled the volume to 291 MiB and broke `git` mid-commit.
 //!
+//! WHY GATE DIRS ARE MEASURED BY SIZE, NOT JUST COUNTED: the same class has now recurred twice.
+//! DL-167 was `mktemp -d` per gate run → 166 orphan dirs / 91 GB. Its fix — ONE stable REUSED
+//! dir — was right, but it converted unbounded COUNT into unbounded SIZE, and nothing watched
+//! size: the standing dirs hit ~64 GB by 2026-08-09, found only by a hand-run `du`. Standing
+//! dirs are therefore exempt from RECLAIM, never from MEASUREMENT.
+//!
 //! WHY IT NEVER DELETES A DIRECTORY: that failure was CAUSED by an unattended
 //! create-and-forget policy (`mktemp -d` per gate → 166 dirs / 91 GB). Answering an
 //! unattended-create bug with an unattended-delete bug trades one silent disk actor for a
@@ -28,9 +34,21 @@ const GIB: u64 = 1024 * 1024 * 1024;
 /// accumulation to review, never a broken build.
 const TARGET_WARN_GIB: u64 = 50;
 
-/// DL-167 ruled `GATE_TARGET` = ONE stable reused `/private/tmp/hylla-gate`. Two or more
-/// means `mktemp -d` crept back — the exact regression that ate 91 GB.
-const MAX_TMP_GATE_DIRS: usize = 1;
+/// Gate dirs BEYOND the standing set. Any one-off is `mktemp -d` creeping back — the exact
+/// regression that ate 91 GB — so the tolerance is zero.
+const MAX_ONEOFF_GATE_DIRS: usize = 0;
+
+/// The STANDING gate target dirs: reused every run, never churned, never reclaim candidates.
+/// `hylla-gate` = workspace gate (DL-167); `hylla-gate-tauri` = `app/`'s own, needed because
+/// `app/` is workspace-excluded (DL-168) and cannot share the workspace target dir.
+const STANDING_GATE_DIRS: [&str; 2] = ["/private/tmp/hylla-gate", "/private/tmp/hylla-gate-tauri"];
+
+/// Gate dirs' combined size above this warns. WHY a SIZE tripwire on top of the COUNT one:
+/// DL-167 fixed unbounded COUNT by mandating reuse, and thereby traded it for unbounded SIZE —
+/// the standing dirs reached ~64 GB by 2026-08-09 and nothing reported it; a human found it with
+/// `du`. Cargo GCs a target dir never (rust-lang/cargo#13136, open) and
+/// `cache.auto-clean-frequency` bounds `$CARGO_HOME` only, so this report is the sole detector.
+const GATE_WARN_GIB: u64 = 40;
 
 /// `target/` children worth reporting separately; the rest of `target/` is not itemized.
 const REPORTED_TARGET_DIRS: [&str; 4] = ["debug", "llvm-cov-target", "release", "doc"];
@@ -52,9 +70,11 @@ fn gib(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / GIB as f64)
 }
 
-/// Pure tripwire predicate → the warning text, or `None` when both measures are in range.
+/// Pure tripwire predicate → the warning text, or `None` when every measure is in range.
+/// `gate_bytes` = all `/private/tmp/hylla-*` gate dirs, standing included: standing dirs are
+/// exempt from DELETION, never from MEASUREMENT — that exemption is what let them reach 64 GB.
 /// Pure + total so the thresholds are unit-tested without allocating disk.
-fn tripwire(target_bytes: u64, tmp_dirs: usize) -> Option<String> {
+fn tripwire(target_bytes: u64, gate_bytes: u64, oneoff_dirs: usize) -> Option<String> {
     let mut reasons = Vec::new();
     if target_bytes > TARGET_WARN_GIB * GIB {
         reasons.push(format!(
@@ -62,10 +82,17 @@ fn tripwire(target_bytes: u64, tmp_dirs: usize) -> Option<String> {
             gib(target_bytes)
         ));
     }
-    if tmp_dirs > MAX_TMP_GATE_DIRS {
+    if gate_bytes > GATE_WARN_GIB * GIB {
         reasons.push(format!(
-            "{tmp_dirs} /private/tmp/{TMP_GATE_PREFIX}* dirs (> {MAX_TMP_GATE_DIRS}); `mktemp -d` \
-             has crept back"
+            "/private/tmp/{TMP_GATE_PREFIX}* gate dirs total {} (> {GATE_WARN_GIB} GiB); reclaim \
+             inside them with `cargo clean`, keeping the dirs themselves",
+            gib(gate_bytes)
+        ));
+    }
+    if oneoff_dirs > MAX_ONEOFF_GATE_DIRS {
+        reasons.push(format!(
+            "{oneoff_dirs} non-standing /private/tmp/{TMP_GATE_PREFIX}* dirs (> \
+             {MAX_ONEOFF_GATE_DIRS}); `mktemp -d` has crept back"
         ));
     }
     if reasons.is_empty() {
@@ -162,17 +189,45 @@ pub fn reclaim(workspace_root: &Path, execute: bool) -> Result<()> {
         println!("{:>12}  {}", gib(bytes), path.display());
     }
 
-    // An active `CARGO_TARGET_DIR` under /private/tmp is already itemized above: it is
-    // still COUNTED for the DL-167 one-dir rule, but never re-sized (double count) and
-    // never offered for deletion (it is the dir this run is using).
+    // Gate dirs. STANDING ones are sized + reported but NEVER offered for deletion: DL-167
+    // ruled they are reused, and churning them re-creates the 166-dir sprawl. An active
+    // `CARGO_TARGET_DIR` is itemized above already, so it is not re-sized (double count).
     let tmp_dirs = tmp_gate_dirs();
-    let stale: Vec<&PathBuf> = tmp_dirs.iter().filter(|p| **p != target).collect();
-    let mut tmp_total = 0u64;
-    for path in &stale {
+    let mut oneoff: Vec<&PathBuf> = Vec::new();
+    let mut gate_total = 0u64;
+    for path in &tmp_dirs {
+        let standing = STANDING_GATE_DIRS
+            .iter()
+            .any(|s| path.as_path() == Path::new(s));
+        if *path == target {
+            let tag = if standing { "standing" } else { "one-off" };
+            println!(
+                "{:>12}  {} ({tag}, live — itemized above)",
+                "^",
+                path.display()
+            );
+            continue;
+        }
         let bytes = dir_size(path);
-        tmp_total += bytes;
-        println!("{:>12}  {}", gib(bytes), path.display());
+        gate_total += bytes;
+        let tag = if standing {
+            "standing — reuse, never churn"
+        } else {
+            "one-off — reclaim candidate"
+        };
+        println!("{:>12}  {} ({tag})", gib(bytes), path.display());
+        if !standing {
+            oneoff.push(path);
+        }
     }
+    // The live dir's bytes live in `target_total`; fold them in so the gate tripwire measures
+    // every gate dir, never all-but-the-one-currently-largest.
+    let gate_measured = gate_total
+        + if tmp_dirs.contains(&target) {
+            target_total
+        } else {
+            0
+        };
     // Agent scratch: an unresolved or absent root is NORMAL (fresh session, other harness) —
     // say so honestly on one line and keep going; it is never an error.
     let mut scratch_stale: Vec<PathBuf> = Vec::new();
@@ -223,15 +278,15 @@ pub fn reclaim(workspace_root: &Path, execute: bool) -> Result<()> {
 
     println!(
         "{:>12}  TOTAL",
-        gib(target_total + tmp_total + scratch_total)
+        gib(target_total + gate_total + scratch_total)
     );
 
-    if let Some(warning) = tripwire(target_total, tmp_dirs.len()) {
+    if let Some(warning) = tripwire(target_total, gate_measured, oneoff.len()) {
         // WARN + exit 0: a measured size is a review tripwire, never a merge veto (DL-111).
         eprintln!("\n\x1b[33m⚠ {warning}\x1b[0m");
     }
 
-    for path in stale.iter().copied().chain(scratch_stale.iter()) {
+    for path in oneoff.iter().copied().chain(scratch_stale.iter()) {
         println!(
             "needs YOUR approval (not run here, HYLLA.md §12):  rm -rf {}",
             path.display()
@@ -269,28 +324,59 @@ mod tests {
         assert_eq!(gib(266 * GIB), "266.0 GiB");
     }
 
-    /// Both measures in range → no warning.
+    /// Every measure in range → no warning.
     #[test]
     fn within_thresholds_is_silent() {
-        assert!(tripwire(TARGET_WARN_GIB * GIB, MAX_TMP_GATE_DIRS).is_none());
-        assert!(tripwire(0, 0).is_none());
+        assert!(
+            tripwire(
+                TARGET_WARN_GIB * GIB,
+                GATE_WARN_GIB * GIB,
+                MAX_ONEOFF_GATE_DIRS
+            )
+            .is_none()
+        );
+        assert!(tripwire(0, 0, 0).is_none());
     }
 
     /// Exactly at the target threshold passes; one byte over warns (no silent slack).
     #[test]
     fn target_threshold_is_inclusive_then_warns() {
-        assert!(tripwire(TARGET_WARN_GIB * GIB, 0).is_none());
-        let warning = tripwire(TARGET_WARN_GIB * GIB + 1, 0).expect("one byte over warns");
+        assert!(tripwire(TARGET_WARN_GIB * GIB, 0, 0).is_none());
+        let warning = tripwire(TARGET_WARN_GIB * GIB + 1, 0, 0).expect("one byte over warns");
         assert!(warning.contains("DL-167"), "{warning}");
         assert!(warning.contains("50.0 GiB"), "{warning}");
     }
 
-    /// A second gate dir is the DL-167 `mktemp -d` regression → warn.
+    /// Standing dirs are exempt from deletion, NOT from measurement: oversize gate dirs warn on
+    /// their own, with zero one-off dirs present. This is the 2026-08-09 recurrence.
     #[test]
-    fn two_tmp_gate_dirs_warn() {
-        assert!(tripwire(0, MAX_TMP_GATE_DIRS).is_none());
-        let warning = tripwire(0, MAX_TMP_GATE_DIRS + 1).expect("two dirs warn");
+    fn oversize_standing_gate_dirs_warn_alone() {
+        assert!(tripwire(0, GATE_WARN_GIB * GIB, 0).is_none());
+        let warning = tripwire(0, 64 * GIB, 0).expect("64 GiB of gate dirs warns");
+        assert!(warning.contains("64.0 GiB"), "{warning}");
+        assert!(
+            !warning.contains("mktemp -d"),
+            "count trip must not fire: {warning}"
+        );
+    }
+
+    /// A non-standing gate dir is the DL-167 `mktemp -d` regression → warn, at zero tolerance.
+    #[test]
+    fn oneoff_gate_dir_warns() {
+        let warning = tripwire(0, 0, MAX_ONEOFF_GATE_DIRS + 1).expect("a one-off dir warns");
         assert!(warning.contains("mktemp -d"), "{warning}");
+    }
+
+    /// Both standing gate dirs are recognized, so neither is ever offered as a reclaim
+    /// candidate. Locks the DL-168 `app/` dir in alongside the workspace one.
+    #[test]
+    fn standing_gate_dirs_cover_workspace_and_app() {
+        assert!(STANDING_GATE_DIRS.contains(&"/private/tmp/hylla-gate"));
+        assert!(STANDING_GATE_DIRS.contains(&"/private/tmp/hylla-gate-tauri"));
+        for dir in STANDING_GATE_DIRS {
+            let name = Path::new(dir).file_name().expect("named dir");
+            assert!(name.to_string_lossy().starts_with(TMP_GATE_PREFIX), "{dir}");
+        }
     }
 
     /// Top-N is size-descending, path-tiebroken, and never yields more than `n`. Pure input —
@@ -316,12 +402,14 @@ mod tests {
         assert!(largest(Vec::new(), SCRATCH_TOP_N).is_empty());
     }
 
-    /// Both trips are reported together, never one masking the other.
+    /// All trips are reported together, never one masking the others.
     #[test]
     fn both_trips_reported() {
-        let warning = tripwire(266 * GIB, 166).expect("both trip");
+        let warning = tripwire(266 * GIB, 91 * GIB, 166).expect("all trip");
         assert!(
-            warning.contains("266.0 GiB") && warning.contains("166"),
+            warning.contains("266.0 GiB")
+                && warning.contains("91.0 GiB")
+                && warning.contains("166"),
             "{warning}"
         );
     }
