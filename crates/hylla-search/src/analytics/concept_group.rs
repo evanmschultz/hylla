@@ -1,14 +1,25 @@
-//! [`get_community`] — lists corpus concept groups as communities, each with
-//! its member nodes (graphify parity: `docs/RUST_REWRITE_LESSONS.md`'s
-//! "get_community + summaries | concepts (semantic) but not
-//! listable/summarized as groups" row — v1 could resolve individual concept
-//! edges but never listed a concept's full membership as a group).
+//! [`get_concept_group`] — lists every corpus concept with the nodes that
+//! express it (graphify parity: `docs/RUST_REWRITE_LESSONS.md`'s concept-group
+//! parity row — v1 resolved individual concept edges but never listed a
+//! concept's full membership as a group).
 //!
-//! A community IS a `concept.Concept` node (corpus-scoped, one per slug per
-//! SPEC §1.1.18) plus every node with an `expresses` edge pointing at it —
-//! the exact node/edge-kind convention `hylla-concept`'s submission handler
-//! writes (`hylla-concept/src/handlers/submit.rs`). This module only reads
-//! that shape back; it mints nothing.
+//! A concept group IS a `concept.Concept` node (corpus-scoped, one per slug per
+//! SPEC §1.1.18) plus every node with an `expresses` edge pointing at it — the
+//! exact node/edge-kind convention `hylla-concept`'s submission handler writes
+//! (`hylla-concept/src/handlers/submit.rs`). Membership is EDGE-READ here, but
+//! the edges themselves are minted semantically (embeddings prefilter + LLM
+//! pairwise verdict over grounded summaries). This module only reads that shape
+//! back; it mints nothing.
+//!
+//! This is NOT the network-science construct whose name this module vacated
+//! (SPEC §4.20.1) — that term denotes a vertex subset more densely connected
+//! internally than externally, decided by TOPOLOGY ALONE, with no semantics.
+//! A concept group is the opposite: its members may share no edges with one
+//! another at all. Two different objects wearing one name, hence the rename.
+//! Nothing here DETECTS anything — it reads back already-minted `expresses`
+//! edges. The vacated name stays RESERVED for genuine topological detection,
+//! which this workspace does not implement (no Louvain/Leiden/modularity/
+//! Infomap/SBM code exists).
 
 use futures::StreamExt;
 use hylla_model::{EdgeQuery, NodeId, NodeQuery, Scope, SnapshotPredicate};
@@ -27,7 +38,7 @@ const EXPRESSES_EDGE_KIND: &str = "expresses";
 
 /// One concept group: the concept node plus every node that expresses it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Community {
+pub struct ConceptGroup {
     /// The corpus-scoped `concept.Concept` node's id.
     pub concept_id: NodeId,
     /// The concept's stable slug (= its `NodeCore::name`, per
@@ -47,20 +58,20 @@ pub struct Community {
     pub members: Vec<NodeId>,
 }
 
-/// Lists every corpus concept as a [`Community`] with its GLOBAL membership
+/// Lists every corpus concept as a [`ConceptGroup`] with its GLOBAL membership
 /// (every `expresses` edge across every artifact/branch at HEAD). The
 /// authority-unbounded projection the FE graph view consumes (whole-corpus
 /// concept overlay); the MCP tool surface funnels through
-/// [`get_community_bounded`] instead, which pins membership to one
+/// [`get_concept_group_bounded`] instead, which pins membership to one
 /// artifact+branch+snapshot.
 ///
 /// # Errors
 /// Propagates any [`hylla_storage::StorageError`] from either stream.
-pub async fn get_community(storage: &dyn Storage) -> Result<Vec<Community>, SearchError> {
-    get_community_bounded(storage, None, None).await
+pub async fn get_concept_group(storage: &dyn Storage) -> Result<Vec<ConceptGroup>, SearchError> {
+    get_concept_group_bounded(storage, None, None).await
 }
 
-/// Lists every corpus concept as a [`Community`] whose membership is FILTERED
+/// Lists every corpus concept as a [`ConceptGroup`] whose membership is FILTERED
 /// to the nodes reachable at a pinned authority (G14-B4b).
 ///
 /// Concept METADATA stays global — a `concept.Concept` node is corpus-scoped
@@ -83,18 +94,18 @@ pub async fn get_community(storage: &dyn Storage) -> Result<Vec<Community>, Sear
 ///
 /// # Errors
 /// Propagates any [`hylla_storage::StorageError`] from either stream.
-pub async fn get_community_bounded(
+pub async fn get_concept_group_bounded(
     storage: &dyn Storage,
     member_scope: Option<Scope>,
     member_at: Option<SnapshotPredicate>,
-) -> Result<Vec<Community>, SearchError> {
+) -> Result<Vec<ConceptGroup>, SearchError> {
     let mut concepts = storage.nodes(NodeQuery {
         scope: Some(Scope::Corpus),
         kinds: vec![CONCEPT_NODE_KIND.into()],
         ..Default::default()
     });
 
-    let mut communities = Vec::new();
+    let mut groups = Vec::new();
     while let Some(concept) = concepts.next().await {
         let concept = concept?;
         let slug = concept.core.name.to_string();
@@ -115,7 +126,7 @@ pub async fn get_community_bounded(
             members.push(edge.from);
         }
 
-        communities.push(Community {
+        groups.push(ConceptGroup {
             concept_id: concept.core.id,
             slug: slug.clone(),
             summary: slug,
@@ -123,7 +134,7 @@ pub async fn get_community_bounded(
         });
     }
 
-    Ok(communities)
+    Ok(groups)
 }
 
 #[cfg(test)]
@@ -138,7 +149,7 @@ mod tests {
     use super::*;
 
     fn artifact() -> ArtifactRef {
-        ArtifactRef::new("github.com/hylla-io/community-fixture", "main").unwrap()
+        ArtifactRef::new("github.com/hylla-io/concept-group-fixture", "main").unwrap()
     }
 
     /// Corpus-concept `ArtifactRef` namespace — the single source of truth is
@@ -208,7 +219,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_community_lists_a_concept_with_its_expressing_members() {
+    async fn get_concept_group_lists_a_concept_with_its_expressing_members() {
         let storage = store().await;
         let artifact = artifact();
         let scope = Scope::Artifact(artifact.clone());
@@ -239,9 +250,11 @@ mod tests {
             .await
             .expect("expresses apply");
 
-        let communities = get_community(&storage).await.expect("get_community");
-        assert_eq!(communities.len(), 1);
-        let group = &communities[0];
+        let groups = get_concept_group(&storage)
+            .await
+            .expect("get_concept_group");
+        assert_eq!(groups.len(), 1);
+        let group = &groups[0];
         assert_eq!(group.concept_id, concept.core.id);
         assert_eq!(group.slug, "binary-search");
         let mut members = group.members.clone();
@@ -252,7 +265,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_community_reports_an_empty_membership_for_an_unexpressed_concept() {
+    async fn get_concept_group_reports_an_empty_membership_for_an_unexpressed_concept() {
         let storage = store().await;
         let concept = concept_node("unused-concept");
         storage
@@ -265,26 +278,30 @@ mod tests {
             .await
             .expect("apply");
 
-        let communities = get_community(&storage).await.expect("get_community");
-        assert_eq!(communities.len(), 1);
-        assert!(communities[0].members.is_empty());
+        let groups = get_concept_group(&storage)
+            .await
+            .expect("get_concept_group");
+        assert_eq!(groups.len(), 1);
+        assert!(groups[0].members.is_empty());
     }
 
     #[tokio::test]
-    async fn get_community_on_an_empty_store_returns_no_communities() {
+    async fn get_concept_group_on_an_empty_store_returns_no_groups() {
         let storage = store().await;
-        let communities = get_community(&storage).await.expect("get_community");
-        assert!(communities.is_empty());
+        let groups = get_concept_group(&storage)
+            .await
+            .expect("get_concept_group");
+        assert!(groups.is_empty());
     }
 
     /// AC2/AC4: a concept expressed from BOTH branches — a bound membership
     /// read returns ONLY the pinned branch's member, while the concept itself
     /// (corpus metadata) is still listed for either pin.
     #[tokio::test]
-    async fn get_community_bounded_to_a_branch_returns_only_that_branchs_members() {
+    async fn get_concept_group_bounded_to_a_branch_returns_only_that_branchs_members() {
         let storage = store().await;
         let main = artifact();
-        let dev = ArtifactRef::new("github.com/hylla-io/community-fixture", "dev").unwrap();
+        let dev = ArtifactRef::new("github.com/hylla-io/concept-group-fixture", "dev").unwrap();
         let main_scope = Scope::Artifact(main.clone());
         let dev_scope = Scope::Artifact(dev.clone());
         let concept = concept_node("shared-concept");
@@ -319,7 +336,7 @@ mod tests {
             .await
             .expect("dev apply");
 
-        let bound_main = get_community_bounded(
+        let bound_main = get_concept_group_bounded(
             &storage,
             Some(main_scope),
             Some(SnapshotPredicate::at(Snapshot::committed(1).unwrap())),
@@ -333,7 +350,7 @@ mod tests {
             "a main-bound read returns only the main member, never the dev member"
         );
 
-        let bound_dev = get_community_bounded(
+        let bound_dev = get_concept_group_bounded(
             &storage,
             Some(dev_scope),
             Some(SnapshotPredicate::at(Snapshot::committed(1).unwrap())),
@@ -347,7 +364,7 @@ mod tests {
         );
 
         // The unbounded projection (FE overlay) still sees both.
-        let global = get_community(&storage).await.expect("global");
+        let global = get_concept_group(&storage).await.expect("global");
         assert_eq!(
             global[0].members.len(),
             2,

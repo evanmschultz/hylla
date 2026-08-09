@@ -26,7 +26,7 @@
 //! - [`keyword`] — the top-level [`keyword::search`] entry point that wires
 //!   the above together over [`hylla_storage::Storage::search`].
 //! - [`analytics`] — graphify-parity read-side analytics (`god_nodes`,
-//!   `shortest_path`, `graph_stats`, `get_community`) the Go MVP never had
+//!   `shortest_path`, `graph_stats`, `get_concept_group`) the Go MVP never had
 //!   (`docs/RUST_REWRITE_LESSONS.md`'s parity table).
 //! - [`activation`] — the pure recency/usage decay curve over the NON-VERSIONED
 //!   activation side-table (SPEC §14.4 layer 3, §1.1.27); the rerank blend
