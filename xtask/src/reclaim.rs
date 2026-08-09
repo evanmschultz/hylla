@@ -38,6 +38,15 @@ const REPORTED_TARGET_DIRS: [&str; 4] = ["debug", "llvm-cov-target", "release", 
 /// Prefix DL-167 pins gate target dirs to; anything else under `/private/tmp` is not ours.
 const TMP_GATE_PREFIX: &str = "hylla-";
 
+/// Explicit scratch-root override. WHY an env var: the harness derives the root from uid +
+/// workspace, and a hardcoded session id would report one session while the accumulation is
+/// per-session and cross-session.
+const SCRATCH_ROOT_ENV: &str = "HYLLA_SCRATCH_ROOT";
+
+/// Scratch entries itemized. Enough to name the offender (a 1.1 GiB tree copy was measured
+/// 2026-08-08); the total above them is never truncated.
+const SCRATCH_TOP_N: usize = 5;
+
 /// Format bytes as GiB with one decimal.
 fn gib(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / GIB as f64)
@@ -103,6 +112,40 @@ fn tmp_gate_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// Per-workspace agent scratch root (all sessions), or `None` when it cannot be resolved.
+/// WHY report it: builders are permission-blocked from `rm`, so probe crates, tree copies, and
+/// orphan target dirs pile up under it unseen. Located via the LIVE session id rather than a
+/// baked-in path, so the returned root is the real one for this machine + workspace.
+fn scratch_root() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var(SCRATCH_ROOT_ENV) {
+        return Some(PathBuf::from(explicit));
+    }
+    let session = std::env::var("CLAUDE_CODE_SESSION_ID").ok()?;
+    let uid_dirs = std::fs::read_dir("/private/tmp").ok()?;
+    for uid_dir in uid_dirs.flatten() {
+        if !uid_dir.file_name().to_string_lossy().starts_with("claude-") {
+            continue;
+        }
+        let Ok(projects) = std::fs::read_dir(uid_dir.path()) else {
+            continue;
+        };
+        for project in projects.flatten() {
+            if project.path().join(&session).is_dir() {
+                return Some(project.path());
+            }
+        }
+    }
+    None
+}
+
+/// The `n` biggest entries, descending, path-tiebroken so the report is stable run to run.
+/// Pure + total so top-N selection is unit-tested without allocating disk.
+fn largest(mut entries: Vec<(PathBuf, u64)>, n: usize) -> Vec<(PathBuf, u64)> {
+    entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    entries.truncate(n);
+    entries
+}
+
 /// `cargo xtask reclaim`: report sizes (default) or run the Cargo-native reclaims
 /// (`--execute`). Deletes nothing in either mode; non-Cargo reclaims are printed for
 /// human approval. Missing `cargo-llvm-cov` degrades to a reported SKIP, never a silent
@@ -130,14 +173,65 @@ pub fn reclaim(workspace_root: &Path, execute: bool) -> Result<()> {
         tmp_total += bytes;
         println!("{:>12}  {}", gib(bytes), path.display());
     }
-    println!("{:>12}  TOTAL", gib(target_total + tmp_total));
+    // Agent scratch: an unresolved or absent root is NORMAL (fresh session, other harness) —
+    // say so honestly on one line and keep going; it is never an error.
+    let mut scratch_stale: Vec<PathBuf> = Vec::new();
+    let mut scratch_total = 0u64;
+    match scratch_root().filter(|r| r.is_dir()) {
+        None => println!(
+            "{:>12}  agent scratch root absent or unresolved — normal; point \
+             {SCRATCH_ROOT_ENV} at it to report it",
+            "n/a"
+        ),
+        Some(root) => {
+            let sized: Vec<(PathBuf, u64)> = std::fs::read_dir(&root)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| {
+                    let path = e.path();
+                    let bytes = match e.metadata() {
+                        Ok(m) if m.is_file() => m.len(),
+                        _ => dir_size(&path),
+                    };
+                    (path, bytes)
+                })
+                .collect();
+            scratch_total = sized.iter().map(|(_, b)| b).sum();
+            println!(
+                "{:>12}  {} (agent scratch, all sessions)",
+                gib(scratch_total),
+                root.display()
+            );
+            // The LIVE session's dir is sized + shown but never offered for deletion — same
+            // rule as the active gate target dir above: it is in use by this very session.
+            let live = std::env::var("CLAUDE_CODE_SESSION_ID").unwrap_or_default();
+            for (path, bytes) in largest(sized, SCRATCH_TOP_N) {
+                let is_live = path.file_name().is_some_and(|n| n == live.as_str());
+                println!(
+                    "{:>12}    {}{}",
+                    gib(bytes),
+                    path.display(),
+                    if is_live { "  (live session)" } else { "" }
+                );
+                if !is_live {
+                    scratch_stale.push(path);
+                }
+            }
+        }
+    }
+
+    println!(
+        "{:>12}  TOTAL",
+        gib(target_total + tmp_total + scratch_total)
+    );
 
     if let Some(warning) = tripwire(target_total, tmp_dirs.len()) {
         // WARN + exit 0: a measured size is a review tripwire, never a merge veto (DL-111).
         eprintln!("\n\x1b[33m⚠ {warning}\x1b[0m");
     }
 
-    for path in &stale {
+    for path in stale.iter().copied().chain(scratch_stale.iter()) {
         println!(
             "needs YOUR approval (not run here, HYLLA.md §12):  rm -rf {}",
             path.display()
@@ -197,6 +291,29 @@ mod tests {
         assert!(tripwire(0, MAX_TMP_GATE_DIRS).is_none());
         let warning = tripwire(0, MAX_TMP_GATE_DIRS + 1).expect("two dirs warn");
         assert!(warning.contains("mktemp -d"), "{warning}");
+    }
+
+    /// Top-N is size-descending, path-tiebroken, and never yields more than `n`. Pure input —
+    /// no disk allocated.
+    #[test]
+    fn largest_is_descending_stable_and_bounded() {
+        let entries = vec![
+            (PathBuf::from("/s/b"), GIB),
+            (PathBuf::from("/s/big"), 4 * GIB),
+            (PathBuf::from("/s/a"), GIB),
+            (PathBuf::from("/s/zero"), 0),
+        ];
+        let top = largest(entries.clone(), 3);
+        assert_eq!(
+            top,
+            vec![
+                (PathBuf::from("/s/big"), 4 * GIB),
+                (PathBuf::from("/s/a"), GIB),
+                (PathBuf::from("/s/b"), GIB),
+            ]
+        );
+        assert_eq!(largest(entries, 10).len(), 4, "n > len must not pad");
+        assert!(largest(Vec::new(), SCRATCH_TOP_N).is_empty());
     }
 
     /// Both trips are reported together, never one masking the other.
