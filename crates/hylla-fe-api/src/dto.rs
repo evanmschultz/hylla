@@ -306,6 +306,18 @@ pub struct IngestSummary {
     pub edges_written: u64,
     /// Snapshot windows closed by the batch `apply` (re-ingest churn).
     pub windows_closed: u64,
+    /// Vector-less receipt (DL-161): atomic content-embedding writes for this
+    /// run, taken verbatim from `IngestReport::embedding.embedded()`.
+    ///
+    /// THREE-state, and the `None` collapse is DELIBERATE — `embedded()` maps
+    /// BOTH `Vectorless` and `Unknown` to `None`, so splitting them here would
+    /// invent a distinction the source does not carry and change this wire:
+    /// - `None` — no configured embedding pass.
+    /// - `Some(0)` — a configured pass over ZERO eligible content. A PASS, not
+    ///   a failure: contentless / zero-eligible ingests legitimately write no
+    ///   rows; the invariant is ELIGIBLE content, never a raw row count.
+    /// - `Some(n > 0)` — `n` eligible content nodes embedded.
+    pub embedded: Option<u64>,
 }
 
 /// Enrichment (bottom-up summary) coverage for one artifact.

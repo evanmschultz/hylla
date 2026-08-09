@@ -219,6 +219,12 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
     }
 }
 
+/// Projects one completed `hylla_ingest::IngestReport` onto the FE wire.
+///
+/// `embedded` is the DL-161 vector-less receipt read straight off
+/// `report.embedding.embedded()` — NO new report type, and the
+/// `Vectorless`/`Unknown` → `None` collapse is the SOURCE's, not this
+/// projection's. Three-state semantics: [`IngestSummary::embedded`].
 fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
     IngestSummary {
         files_walked: report.files_walked,
@@ -227,6 +233,7 @@ fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
         nodes_written: report.nodes_written,
         edges_written: report.edges_written,
         windows_closed: report.windows_closed,
+        embedded: report.embedding.embedded(),
     }
 }
 
@@ -1573,5 +1580,81 @@ mod tests {
         assert_eq!(summary.files_skipped, 1);
         assert_eq!(summary.nodes_written, 0);
         assert_eq!(summary.edges_written, 0);
+    }
+
+    /// RECEIPT + WIRE CONTRACT (DL-161): `IngestSummary.embedded` is exactly
+    /// `IngestReport::embedding.embedded()`, all THREE states, and serializes
+    /// under the key `embedded`. Both halves are load-bearing: `Some(0)` is the
+    /// DL-161 zero-eligible EXEMPTION and must stay a PASS, and the FE mirrors
+    /// this DTO (`app/src/lib/hylla/types.ts`) so a key rename breaks it
+    /// silently.
+    #[test]
+    fn ingest_summary_receipt_is_the_reports_embedded_count() {
+        // No configured pass (`Vectorless`/`Unknown` both collapse to `None`).
+        assert_eq!(
+            ingest_summary(hylla_ingest::IngestReport::default()).embedded,
+            None
+        );
+
+        // Configured pass, eligible content embedded. Constructed through the
+        // manual `Deserialize` — the ONLY route to a `Completed` value from
+        // outside `hylla-ingest` — so `validate_completed` proves the fixture
+        // counts are self-consistent rather than merely asserted.
+        let report = hylla_ingest::IngestReport {
+            embedding: serde_json::from_value(serde_json::json!({
+                "type": "completed",
+                "nodes_seen": 3,
+                "eligible_count": 3,
+                "prepared_count": 3,
+                "ineligible": [],
+                "invalid_utf8": [],
+                "embedded": 3,
+                "rejected_over_cap": 0,
+                "fallback_events": []
+            }))
+            .expect("self-consistent completed wire"),
+            ..Default::default()
+        };
+        assert_eq!(ingest_summary(report).embedded, Some(3));
+
+        // DL-161 EXEMPTION: configured pass, ZERO eligible content => Some(0).
+        let report = hylla_ingest::IngestReport {
+            embedding: serde_json::from_value(serde_json::json!({
+                "type": "completed",
+                "nodes_seen": 0,
+                "eligible_count": 0,
+                "prepared_count": 0,
+                "ineligible": [],
+                "invalid_utf8": [],
+                "embedded": 0,
+                "rejected_over_cap": 0,
+                "fallback_events": []
+            }))
+            .expect("zero-eligible completed wire"),
+            ..Default::default()
+        };
+        assert_eq!(ingest_summary(report).embedded, Some(0));
+
+        // Exact key SET, not containment: a rename or an added key fails.
+        let v = serde_json::to_value(ingest_summary(hylla_ingest::IngestReport::default()))
+            .expect("to_value");
+        let keys: Vec<&str> = v
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            vec![
+                "files_walked",
+                "files_ingested",
+                "files_skipped",
+                "nodes_written",
+                "edges_written",
+                "windows_closed",
+                "embedded",
+            ]
+        );
     }
 }
