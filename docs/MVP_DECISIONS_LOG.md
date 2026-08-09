@@ -4690,6 +4690,76 @@ FE ingest paths is a named blocker for the demos, not a nice-to-have.**
 The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
 **authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
 
+## DL-171 · D2.5 admission is FAIL-CLOSED now, ledger later; the engine already composes (dev-ruled, 2026-08-08)
+
+**DEVELOPER RULING (2026-08-08), resolving the SPEC §14.2.1 fork.** `hylla workflow run` is itself the
+containment hole: a Hylla-spawned agent that shells it gets a FRESH PROCESS, and a spawner-side guard
+admits it at depth 0, unbounded. `SPEC.md:3015-3021` requires enforcement at workflow ADMISSION; zero
+lineage or budget code exists. Three options were put to the developer. **RULED: option (A) —
+fail-closed admission NOW, full ledger LATER.**
+
+D2.5 ships a MINIMAL admission guard: **any invocation lacking valid spawn lineage is REJECTED with a
+typed `MissingSpawnLineage` error.** No budget ledger, no cross-process accounting — those defer to a
+named unit under a future dated ruling. **WHY this and not the alternatives:** it matches
+ENFORCE-THE-DECLARATION — Hylla refuses what it cannot verify rather than admitting it — and it closes
+the hole in one drop instead of the multi-drop cascade `SPEC.md:3082-3089` describes (30
+`WorkflowDefinition` · 7 `AgentSpawnRequest` · 12 `RunSpec` · 12 `RunMeta` sites across 16+ files).
+Option (C), deferring §14.2.1 behind a documented hole, was REJECTED: a planner had already refused to
+choose it because it weakens a spec'd security boundary, and that judgment stands.
+**Deferred and owed:** declared `spawn_budget`, the durable cross-process ledger, and the full
+mechanical fan-out. Falsifier for the shipped half: a `hylla workflow run` invocation from a
+Hylla-spawned agent that is ADMITTED rather than rejected.
+
+### PROBE D2.5-P1 — EXECUTED, and it moves the blocker
+
+`Engine` + the EXISTING `WorkflowAgentSpawner` compose **end to end TODAY** with **ZERO production LOC
+changed**: `status=Completed`, `content_hash d67e4d11e8cfa530` matching the pinned definition, and a
+real promoted `audit.db` row (`RunMeta{outcome:"ok", transcript_xxh64:3fef867365f38e4e}`) queried from
+the real `AuditDb` — never inferred from a success return. Real libsql, real `SpawnEngine`, real lagom
+mint/verify, real child process.
+
+**HYLLA.md §10's "ZERO production callers" UNDERSTATED the state and is corrected here.**
+`hylla-harness/src/workflow.rs:224` `WorkflowAgentSpawner` (`impl AgentSpawner` at `:257`) is a
+COMPLETE production spawner — RunDir isolation, lagom mint + re-verify, promote-to-`audit.db`-before-
+return, cancel bridging. It has zero CALLERS. **The gap is route resolution + admission, NOT engine or
+transport work.** Anyone planning D2.5 as an engine change is planning the wrong unit.
+
+**STRUCTURAL FINDING — the wiring MUST be a NEW CRATE, and this was not previously recorded.** There
+is no legal home in the workspace where `Engine` and `WorkflowAgentSpawner` can be named in one file:
+`hylla-harness/Cargo.toml` has NO `hylla-settings` dep, normal or dev (deliberate, stated in its own
+manifest and `lib.rs`); `hylla-workflow` uses `SettingsDb` privately and does NOT re-export it; and
+`rg -l hylla-harness */*/Cargo.toml` matches only `hylla-harness` itself — **nothing in the workspace
+depends on it.** The probe therefore ran from a scratch crate. The new crate needs edges to
+`hylla-harness` + `hylla-workflow` + `hylla-settings` + `hylla-audit` + `hylla-mcp` + `lagom-config`.
+
+### `AgentRoute` 11-FIELD ADMISSION TABLE — the probe's real deliverable
+
+**Resolvable from settings.db TODAY (3):** `kind` (profile `prefix` PK maps 1:1 to `HarnessKind`) ·
+`task_text` (`prompt.rs` registry) · `model` (per-algo tiering KV).
+**Blocked by D2-β AND D2-γ (1):** `profile` — two incompatible same-named `HarnessProfile` types
+(`hylla-settings` `prefix: String` vs `hylla-harness` `prefix: Vec<String>`, plus flat-vs-nested
+config/api), with NO `From`/`TryFrom`; and placeholder substitution has ZERO hits, so a
+settings-declared argv cannot reference the RunDir/settings/MCP paths.
+**Need a NEW DEPENDENCY (3):** `base_policy` — `packaging/lagom/*.toml` use kebab keys
+(`default-presence`) while `lagom_core::Policy` has no `rename_all`, so a raw `toml::from_str` does NOT
+deserialize them; the loader is in **`lagom-config`, which is NOT a dep** (root and harness pin
+`lagom-core` only) · `pin_tools` — `ToolDef` needs a JSON input_schema and the static `hylla-mcp`
+REGISTRY carries none, so it must come from a live `tools/list` · `extra_seed_files` — renderers exist
+in `hylla-mcp/src/skills_content.rs`; empty vec is legal, so least blocking.
+**Need a DEVELOPER RULING (3):** `agent_id` FORMAT (it is the `audit.db` query key — per-route?
+per-agent_type? per-workflow×node?) · `upstream` (which `hylla serve` binary/args the refire seed
+wraps; its `env` field re-opens the D2-α values-never-persisted boundary) · `bind_gdd_identity`
+(derive from the sealed policy, which is safer and matches enforce-the-declaration, vs explicit
+per-route declaration).
+**Name-only + spawn-time (1):** `credentials` — settings persists the env-var NAME only and D2-α
+REFUSES values, so the wiring layer MUST resolve the VALUE at spawn. **This is the one field
+settings.db structurally cannot supply**, and that is by design, not a gap.
+
+**Orchestrator owes, before D2.5-S2 can be planned:** the three rulings above · `cargo add`
+`lagom-config` with `docs/DEPENDENCIES.md` evidence (builders never add deps) · a decision on the
+`pin_tools` source that resolves the overlap with WF5C, which already owns "the generated
+profile/inventory."
+
 ## DL-170 · Both lenses FAILED D2-α; DL-169 was recreated 19 lines below its own fix (orch, 2026-08-08)
 
 **BOTH independent lenses returned FAIL on the same claim, finding DIFFERENT defects.** This is the
