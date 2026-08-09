@@ -109,7 +109,7 @@ original build plan follows for unit-design provenance; it is not current sequen
 
 ## Preamble: locked rulings this plan encodes (do not relitigate)
 
-The 5 "load-bearing open questions" the eval doc flagged are already resolved by `RUST_REWRITE_LESSONS.md §6` and the workspace Cargo.toml — this plan builds to the resolutions, not the questions:
+The 5 "load-bearing open questions" the eval doc flagged are already resolved by the rewrite rulings and the workspace Cargo.toml — this plan builds to the resolutions, not the questions:
 
 1. **Edit leg = IN** (Wave 5, first-slice product identity).
 2. **Embedded backend = libsql 0.9.30 now** (`hylla-storage-libsql`; wraps libsql). No second adapter (dev ruling 2026-07-12). FTS5 + vector are baked into `libsql-sys` unconditionally — search is a **thin projection over the storage trait**, not a separate index engine.

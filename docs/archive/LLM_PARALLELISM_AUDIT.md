@@ -1,3 +1,8 @@
+> **HISTORICAL — NOT AUTHORITATIVE — DO NOT CITE.** Archived 2026-08-09 (DL-203) for provenance
+> only. Nothing here is current state. Authorities: `SPEC.md` (normative) ·
+> `docs/MVP_DECISIONS_LOG.md` (ratified intent) · `docs/HANDOFF.md` (current state) ·
+> `docs/CASCADE_METHODOLOGY.md` (process).
+
 # LLM Parallelism & Resilience Audit
 
 Read-only audit of the LLM, ingest, and doc paths, 2026-07-07. Every claim below was verified

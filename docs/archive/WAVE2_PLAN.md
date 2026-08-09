@@ -1,3 +1,8 @@
+> **HISTORICAL — NOT AUTHORITATIVE — DO NOT CITE.** Archived 2026-08-09 (DL-203) for provenance
+> only. Nothing here is current state. Authorities: `SPEC.md` (normative) ·
+> `docs/MVP_DECISIONS_LOG.md` (ratified intent) · `docs/HANDOFF.md` (current state) ·
+> `docs/CASCADE_METHODOLOGY.md` (process).
+
 # WAVE-2 PLAN — unit decks + resolved OQs (planned 2026-07-13, workflow wf_b5a3599f; ratifications = MVP_DECISIONS_LOG DL-10)
 
 > **SUPERSEDED 2026-08-05. RETAINED, NOT DELETED.** The wave framing is superseded by the

@@ -1,3 +1,8 @@
+> **HISTORICAL — NOT AUTHORITATIVE — DO NOT CITE.** Archived 2026-08-09 (DL-203) for provenance
+> only. Nothing here is current state. Authorities: `SPEC.md` (normative) ·
+> `docs/MVP_DECISIONS_LOG.md` (ratified intent) · `docs/HANDOFF.md` (current state) ·
+> `docs/CASCADE_METHODOLOGY.md` (process).
+
 # Analogy pipeline — OpenAI run (2026-07-07)
 
 Fresh `hylla_link_corpus` run over the 26-concept dogfood corpus

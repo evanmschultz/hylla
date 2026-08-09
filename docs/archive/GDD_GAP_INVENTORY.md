@@ -1,3 +1,8 @@
+> **HISTORICAL — NOT AUTHORITATIVE — DO NOT CITE.** Archived 2026-08-09 (DL-203) for provenance
+> only. Nothing here is current state. Authorities: `SPEC.md` (normative) ·
+> `docs/MVP_DECISIONS_LOG.md` (ratified intent) · `docs/HANDOFF.md` (current state) ·
+> `docs/CASCADE_METHODOLOGY.md` (process).
+
 # GDD GAP INVENTORY — G0 planning output (fable, 2026-07-12)
 
 > Verdict: GDD ~35%25 built. Units G1-G14 below = track C build plan; parallelism levels at bottom.

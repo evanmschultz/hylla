@@ -1,3 +1,8 @@
+> **HISTORICAL — NOT AUTHORITATIVE — DO NOT CITE.** Archived 2026-08-09 (DL-203) for provenance
+> only. Nothing here is current state. Authorities: `SPEC.md` (normative) ·
+> `docs/MVP_DECISIONS_LOG.md` (ratified intent) · `docs/HANDOFF.md` (current state) ·
+> `docs/CASCADE_METHODOLOGY.md` (process).
+
 # Hylla Rust Rewrite — Full Subsystem Evaluation (2026-07-07)
 
 > Produced by the 11-evaluator + completeness-critic workflow immediately after the

@@ -34,15 +34,13 @@ what generated most of this round's constitution findings.
 `file:line`. Generate §10's crate table from `Cargo.toml`; make published counts carry their command
 and be CI-re-run.
 
-**ARCHIVE — dev-approved, ~3,306 lines, `docs/archive/` + a
-`HISTORICAL — NOT AUTHORITATIVE — DO NOT CITE` header. NOTHING IS DELETED; git retains everything.**
-`RUST_REWRITE_EVALUATION.md` 1826 · `LLM_PARALLELISM_AUDIT.md` 274 · `WAVE2_PLAN.md` 240 ·
-`ANALOGY_OPENAI_RUN.md` 225 · `RUST_REWRITE_LESSONS.md` 210 · `BAKEOFF.md` 184 ·
-`REMEDIATION_AND_ENRICHMENT_PLAN.md` 166 · `GROUP_D_PLAN.md` 100 · `GDD_GAP_INVENTORY.md` 52 ·
-`REWRITE_KICKOFF.md` 29. Every one produced findings this round purely by being stale.
-**Archiving is the fix, not correcting — an archived doc cannot be wrong.**
+**ARCHIVE — DONE 2026-08-09. Ten files, 3,306 lines, now under `docs/archive/` with a
+`HISTORICAL — NOT AUTHORITATIVE — DO NOT CITE` header and an index README. Nothing was deleted.**
+Inventory and rationale: `docs/archive/README.md`. Surviving markdown references were repointed;
+**~55 docstring citations in ~30 crate files still name the pre-archive paths** and are owed as a
+comment-only builder droplet (task #42).
 DEFERRED, not ruled: folding `ENRICHMENT_PARALLELISM.md` into SPEC, merging `MVP_BUILD_PLAN.md` into
-`MVP_EXECUTION_PLAN.md`, relocating `PLATFORM_VISION.md`'s rulings. Revisit after the archive lands.
+`MVP_EXECUTION_PLAN.md`, relocating `PLATFORM_VISION.md`'s rulings.
 
 **ALSO DEV-RULED: clean statements only, in ALL docs.** Strip correction narrative ("corrected
 2026-08-09", "the former wording said…", struck-through text) unless it is genuinely needed to stop
@@ -823,7 +821,8 @@ prompt axes **do not exist** though G12 requires them.
   `app/src/features/graph/spike/{generateGraph.ts,GraphSpike.tsx}` (synthetic clusters, correct
   network-science usage), `app/src/features/graph/sigmaSettings.ts`,
   `app/src/settings/sections/ModelsSection.tsx` (the `mlx-community/…` HF org name), `README.md`,
-  `docs/PLATFORM_VISION.md` (PROTECTED), `docs/DEFERRED.md`, `docs/BAKEOFF.md` (dated measurement —
+  `docs/PLATFORM_VISION.md` (PROTECTED), `docs/DEFERRED.md`, `docs/archive/BAKEOFF.md` (dated
+  measurement —
   rewriting it would falsify its provenance). graphify's own `get_community` is a DIFFERENT PRODUCT,
   out of scope.
 - **CG-12's "F5 residual" was WRONG and is WITHDRAWN — Sol refuted it (DL-181).** The claim was that

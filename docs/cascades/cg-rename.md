@@ -86,7 +86,7 @@ exactly what "clean break" forbids.
 ## MUST NOT BE RENAMED — pinned baseline, becomes the CG-12 oracle
 `spike/generateGraph.ts` 19 · `spike/GraphSpike.tsx` 7 · `features/graph/sigmaSettings.ts` 2 ·
 `settings/sections/ModelsSection.tsx` 1 (`mlx-community/…` HF org) · `README.md` 1 ·
-`docs/PLATFORM_VISION.md` 2 (**PROTECTED**) · `docs/DEFERRED.md` 4 · `docs/BAKEOFF.md` 5.
+`docs/PLATFORM_VISION.md` 2 (**PROTECTED**) · `docs/DEFERRED.md` 4 · `docs/archive/BAKEOFF.md` 5.
 Correct network-science usage, an org name, and open-source/user prose. graphify's own
 `get_community` is a DIFFERENT PRODUCT, entirely out of scope. **An over-broad `sed` is the obvious
 failure mode; this baseline exists to catch it.**
@@ -101,7 +101,7 @@ failure mode; this baseline exists to catch it.**
   singular-returning-`Vec`, so singular is the behaviour-neutral substitution. The plural question is
   a legitimate separate cleanup — recorded, not bundled. Fields `concept_groups` /
   `include_concept_groups` are forced plural by the existing plural and are not part of this fork.
-- **FORK-2 — historical evidence records: FREEZE.** `docs/BAKEOFF.md:96,104` and
+- **FORK-2 — historical evidence records: FREEZE.** `docs/archive/BAKEOFF.md:96,104` and
   `docs/MVP_BUILD_PLAN.md:228` record a DATED measurement under the name `hylla_community`.
   **Rewriting a dated measurement falsifies its provenance** (§1 comms/metrics rigor: record method
   and data for every published metric). Freeze the recorded text; APPEND a one-line

@@ -4,7 +4,7 @@
 
 > **Rust-rewrite amendments (2026-07):** where this draft conflicts with the rewrite
 > rulings, the rulings win. `docs/MVP_BUILD_PLAN.md` preserves the original rewrite
-> rulings/unit design, grounded in `docs/RUST_REWRITE_LESSONS.md`; current completion,
+> rulings/unit design; current completion,
 > sequencing, gates, and runtime policy come only from the active checkpoint sources below.
 > Notable: §1.1.13
 > "no SQLite" is superseded (the embedded backend IS libsql behind the Storage trait);

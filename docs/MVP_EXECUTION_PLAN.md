@@ -4,8 +4,9 @@
 > `docs/HANDOFF.md` §0-NOW; this document remains authoritative for unit
 > specifications/tracks S/Sk/Em/Hs/V/Q/G.
 
-> Integrates `docs/PLATFORM_VISION.md` (items 1–8 = MVP scope; 9–13 roadmap-excluded) with
-> `docs/REMEDIATION_AND_ENRICHMENT_PLAN.md` (tracks A U1–U9, B E1–E8, N N1, C GDD). Method
+> Integrates `docs/PLATFORM_VISION.md` (items 1–8 = MVP scope; 9–13 roadmap-excluded); the
+> track A U1–U9 / B E1–E8 / N N1 / C GDD framing originated in a now-archived plan
+> (`docs/archive/REMEDIATION_AND_ENRICHMENT_PLAN.md`, HISTORICAL — provenance only). Method
 > current: runtime-specific orchestration from `HYLLA.md` (sole authority; `CLAUDE.md` is a pointer) (Claude
 > Code), adversarial QA pairs, orchestrator-only Git, Graphify-first, quiet-tree gate +
 > Graphify refresh every checkpoint. Status and sequencing below are overridden by §0-A.

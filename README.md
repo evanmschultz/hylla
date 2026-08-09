@@ -15,7 +15,7 @@ prose by hand. **The agent reasons; Hylla informs.**
 
 > **Status:** a from-scratch **pure-Rust rebuild**, in active development toward `v0.1.0`.
 > There is no installable binary yet. The prior Go/Wails implementation proved
-> the core mechanisms end-to-end (see `docs/RUST_REWRITE_LESSONS.md`); this
+> the core mechanisms end-to-end; this
 > rewrite rebuilds them on a Rust workspace with a cleaner storage seam, real
 > time-travel versioning, and a search-first MCP surface. Licensed under
 > Apache-2.0. Expect `0.x` churn.
@@ -154,12 +154,12 @@ and an `xtask` build-automation crate.
 
 ## Reference
 
-- `docs/RUST_REWRITE_LESSONS.md` — experience report from the Go build and the
-  locked rebuild decisions.
-- `docs/RUST_REWRITE_EVALUATION.md` — subsystem-by-subsystem KEEP/CHANGE/DROP
-  verdicts, Rust trait sketches, and the spec-delta.
+- `SPEC.md` — the normative specification.
 - `CLAUDE.md` — project constitution: methodology, product design constraints,
   and contributor rules.
+- `docs/archive/` — superseded planning and evaluation documents from the Go
+  build and the rewrite decision, retained for provenance only. Not current
+  state; do not cite.
 
 ---
 

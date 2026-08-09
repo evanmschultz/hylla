@@ -16,6 +16,11 @@
 > far larger risk than fixing the header. Entries cross-reference by DL number, not position, so
 > order is not load-bearing for correctness. **Going forward: append new entries at END OF FILE.**
 >
+> **Path note (DL-203, 2026-08-09):** entries dated before DL-203 cite ten documents by their
+> pre-archive paths (`docs/WAVE2_PLAN.md`, `docs/RUST_REWRITE_EVALUATION.md`, …). Those files now
+> live in `docs/archive/` and are HISTORICAL. Historical entries are NOT rewritten — this log is
+> append-only and the audit trail is the point. Resolve any such path under `docs/archive/`.
+>
 > **Chronology rule:** DL-110/DL-111 supersede every earlier prospective immutable,
 > “never-relax,” hard acceptance, or automatic `FINDING+STOP` rule based only on speed or
 > artifact size. Historical measurements and the stops that protected evidence remain facts.
@@ -6832,12 +6837,11 @@ citations (`crates[25]` vs 27, ARTICLES 20 vs 21, "11 of 19", "22 nodes", "36 to
 anchors). Hand-written counts decay by default. HYLLA.md §10's crate table should be generated from
 `Cargo.toml`; every published count should carry its command and be re-run by a CI check.
 
-**ARCHIVE — dev-approved 2026-08-09, ~3,306 lines.** Move to `docs/archive/` with a
-`HISTORICAL — NOT AUTHORITATIVE — DO NOT CITE` header. **Nothing is deleted; git retains everything.**
-`RUST_REWRITE_EVALUATION.md` (1826) · `LLM_PARALLELISM_AUDIT.md` (274) · `WAVE2_PLAN.md` (240) ·
-`ANALOGY_OPENAI_RUN.md` (225) · `RUST_REWRITE_LESSONS.md` (210) · `BAKEOFF.md` (184) ·
-`REMEDIATION_AND_ENRICHMENT_PLAN.md` (166) · `GROUP_D_PLAN.md` (100) · `GDD_GAP_INVENTORY.md` (52) ·
-`REWRITE_KICKOFF.md` (29). Every one produced findings this round PURELY by being stale.
+**ARCHIVE — dev-approved 2026-08-09, ten files, 3,306 lines. EXECUTED the same day.** All ten now
+sit in `docs/archive/` under a `HISTORICAL — NOT AUTHORITATIVE — DO NOT CITE` header, indexed by
+`docs/archive/README.md`. **Nothing was deleted; git retains everything.** Every one had produced
+findings PURELY by being stale. One list correction found at execution: `REWRITE_KICKOFF.md` lived
+at the REPOSITORY ROOT, not in `docs/`.
 
 **DEFERRED, not ruled:** folding `ENRICHMENT_PARALLELISM.md` into SPEC, merging `MVP_BUILD_PLAN.md`
 into `MVP_EXECUTION_PLAN.md`, and moving `PLATFORM_VISION.md`'s ratified rulings into this log. The

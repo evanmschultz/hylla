@@ -21,7 +21,8 @@
 > (pending-chain sequencing, read as PROPOSED not ACTIVE while §0-STOP stands) ·
 > `docs/MVP_EXECUTION_PLAN.md` (unit specs/tracks; wave framing superseded by handoff groups) ·
 > `docs/PLATFORM_VISION.md` (ratified rulings) · `docs/DEFERRED.md` (everything postponed +
-> why) · `docs/RUST_REWRITE_LESSONS.md` · `docs/DEPENDENCIES.md` (verified pins).
+> why) · `docs/DEPENDENCIES.md` (verified pins).
+> `docs/archive/` is HISTORICAL — never cite it as current state (DL-203).
 
 ## 1. What Hylla is
 

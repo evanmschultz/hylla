@@ -1,3 +1,8 @@
+> **HISTORICAL — NOT AUTHORITATIVE — DO NOT CITE.** Archived 2026-08-09 (DL-203) for provenance
+> only. Nothing here is current state. Authorities: `SPEC.md` (normative) ·
+> `docs/MVP_DECISIONS_LOG.md` (ratified intent) · `docs/HANDOFF.md` (current state) ·
+> `docs/CASCADE_METHODOLOGY.md` (process).
+
 # GROUP D PLAN — GDD critical path → G12 dogfood proof (byte-verified 2026-07-18, main=961c1f2)
 
 > **SUPERSEDED 2026-08-05. RETAINED, NOT DELETED.** The current GDD-to-dogfood ordering is
