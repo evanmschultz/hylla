@@ -6,6 +6,20 @@
 > `git`, or `gh` on 2026-08-08; anything that could not be verified is marked **[UNVERIFIED]** and
 > must be re-derived before it is acted on. **Line numbers from any source are hints to RE-DERIVE.**
 
+## 0-DEMOS. THE THREE MVP DEMOS — BLOCKER STATE, byte-verified 2026-08-08 at `9c75a74b`
+
+**Do not plan demo work without reading this.** The demos are not merely unstarted; TWO of THREE are
+blocked on named units that DO NOT EXIST. Verified by grep at this SHA, re-derive before acting.
+
+| demo | state | verified blocker |
+|---|---|---|
+| **A — CODE vuln** | NOT blocked structurally | needs ingest → transitive dep closure to LEVEL 0 → a REAL previously-unreported vuln confirmed STATIC + DYNAMIC + RUNTIME. Multi-agent consensus is a PREFILTER only, never the confirmation. |
+| **B — PAPERS/fusion** | **BLOCKED** | `rg 'fusion::fuse' crates/*/src` → **ZERO call sites.** No `hylla workflow run` subcommand in `hylla-cli`. `hylla_workflow` appears only in `hylla-settings` (persistence), `hylla-harness`, `app/src-tauri` — **no production execution entry point.** Unblocked by D2.5. |
+| **C — GRAPHIFY PARITY AND BETTER** | **BLOCKED** | `get_community` still un-renamed (`hylla-search/src/analytics/community.rs:59`), and **ZERO topological detection** — no Louvain/Leiden/modularity/Infomap anywhere. Needs the community ADDITION, not just the rename; gated on SPEC §4.20.3a R2/R3/R4, which are UNRULED. Naming is a developer ratification (`SPEC.md:1237-1239`) and must NOT be guessed. |
+
+**Consequence for sequencing:** demo A is the only one startable today. B and C each need a real
+build chain first. A plan that schedules all three as if they were equally reachable is wrong.
+
 ## 0. WHAT HYLLA IS FOR — read this before scoping anything
 
 **Hylla finds GROUNDING MOMENTS: verifiable connections between previously disparate bodies of
