@@ -563,10 +563,11 @@ mod tests {
             .expect("a seeded donor row")
     }
 
+    /// Seeds an EMPTY `env`: the settings crate refuses to persist env VALUES
+    /// (secrets stay spawn-time-only), so any seeded value would fail the
+    /// preflight before the assertion under test is reached.
     fn sample_wire(prefix: &str, timeout_ms: u64) -> HarnessProfileWire {
-        let mut env = BTreeMap::new();
-        env.insert("FOO".into(), "bar".into());
-        env.insert("BAZ".into(), "qux".into());
+        let env = BTreeMap::new();
         HarnessProfileWire {
             prefix: prefix.into(),
             cmd: "x".into(),
@@ -602,8 +603,7 @@ mod tests {
             .find(|p| p.prefix == "mine")
             .expect("upserted row present");
         assert_eq!(got.args, vec!["a", "b c", "--flag=1"]);
-        assert_eq!(got.env.get("FOO").map(String::as_str), Some("bar"));
-        assert_eq!(got.env.get("BAZ").map(String::as_str), Some("qux"));
+        assert!(got.env.is_empty(), "no env values persisted: {:?}", got.env);
         assert_eq!(got.config_dir, "cfg");
         assert_eq!(got.output_mode, "jsonl");
         assert_eq!(got.api_auth_mode, "api_key");
@@ -625,6 +625,35 @@ mod tests {
         );
         // Deleting an absent prefix reports false, never errors.
         assert!(!harness_delete_impl(&db, "mine").await.expect("re-delete"));
+    }
+
+    /// Env VALUES are rejected at the wire boundary, zero-mutation, and the
+    /// error names the offending VAR but never echoes its secret value —
+    /// otherwise the fail-loud message would itself leak what it guards.
+    #[tokio::test]
+    async fn env_value_rejected_names_var_never_value_no_write() {
+        let db = db().await;
+        let donor = seeded_with_donor(&db).await;
+
+        let mut wire = sample_wire("leaky", 1000);
+        wire.env.insert("MY_SECRET".into(), "s3cr3t-value".into());
+
+        let err = harness_upsert_impl(&db, &donor, wire)
+            .await
+            .expect_err("env value rejected");
+        assert!(err.contains("MY_SECRET"), "names offending var: {err}");
+        assert!(
+            !err.to_string().contains("s3cr3t-value"),
+            "never echoes the value: {err}"
+        );
+        assert!(
+            !harness_list_impl(&db)
+                .await
+                .expect("list")
+                .iter()
+                .any(|p| p.prefix == "leaky"),
+            "zero-mutation: no row landed"
+        );
     }
 
     /// Acceptance (1): the three seeded defaults are visible through the list
