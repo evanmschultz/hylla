@@ -32,370 +32,213 @@ context to AI agents over MCP; + agent-orchestration layer (workflows, fusion, a
 desktop app (terax fork). Users BYO harness (Claude Code, Codex, omp, …) + API keys; Hylla
 builds NO LLM infrastructure.
 
+> **THIS SECTION IS NORMATIVE ARCHITECTURE — WHAT HYLLA MUST BE. IT IS NOT A STATUS REPORT.**
+> Where the implementation does not yet conform, that is a defect tracked in `docs/HANDOFF.md`,
+> never a repeal. **NEVER cite this section as evidence that something is SHIPPED.**
+> Per DL-203, a fact lives in exactly ONE file: ratified intent = `docs/MVP_DECISIONS_LOG.md`
+> (resolve by DL NUMBER) · current state = `docs/HANDOFF.md` · normative detail = `SPEC.md` ·
+> process = `docs/CASCADE_METHODOLOGY.md`. This section STOPS SUMMARIZING RULINGS: it states the
+> invariant and cites the DL. When a summary here and its DL entry disagree, **the DL entry wins
+> and this file is the defect.**
+
 Decided, load-bearing every wave:
 
 - **HYLLA HARDCODES NOTHING — IT ENFORCES DECLARATIONS AND FAILS LOUD. This is the first rule;
   everything below is subordinate to it.**
-  **⚠ GOVERNING CONTRACT — THE CURRENT IMPLEMENTATION DOES NOT YET CONFORM.** This states what
-  Hylla MUST be, not what it is. Still compiled in today and each a pending defect: closed
-  `HarnessKind` (`adapters/mod.rs`) · split `prefix/cmd/headless_cmd/args` (`profile.rs`) ·
-  default-profile CONSTRUCTORS rather than files (`defaults.rs`) · closed `Node` enum with
-  `deny_unknown_fields` carrying `Judge`/`Fusion` (`hylla-workflow/def.rs`) · closed `HookKind`
-  (`hooks.rs:71-77`, three variants) · closed 14-value MAST `FailureMode` (`audit_agent.rs:92`).
-  **FURTHER COMPILED POLICY, added 2026-08-09 — the list above was NARROWER than the record
-  (DL-196), and per this file's own header that makes THIS FILE the defect:**
-  · a SECOND compiled default-profile constructor set at `hylla-settings/src/harness.rs:382
-  default_profiles()` (seeded `:249`), distinct from the `defaults.rs` one already named
-  · **`HookLimits` sandbox caps are unreachable by declaration** (`hylla-workflow/hooks.rs:124-131`
-  — 8 MiB / 256 KiB / 5M ops / 1 MiB / 1 s): the struct derives no `Serialize`/`Deserialize`,
-  `def.rs` never mentions it, and `engine.rs:1084` hardcodes `HookLimits::default()`, so the
-  `hooks.rs:95-97` docstring "callers tune per workflow" is FALSE
-  · **paper-chunk bounds unreachable by declaration** (`hylla-ingest/src/builder/chunk.rs:59-67`,
-  500/1000 chars): hylla-config has ZERO `doc.chunk.*` keys and `DocLoadBuilder::with_params`
-  (`docload.rs:113`) has zero production callers
-  · **PDF gate caps resolve and are then discarded**: `hylla-config::resolve_pdf_gate_caps` has zero
-  production callers and the sole real call site `hylla-doc/src/loader.rs:165` passes
-  `PdfGateCaps::default()` — a user's declared cap is silently replaced by the compiled constant
-  · `DEFAULT_DENY_TOOLS` in both adapters (DL-197)
-  · **`MAX_NESTING = 3` (`hylla-workflow/src/validate.rs:20`) REJECTS a user-declared workflow**
-  four levels deep, with no config key, no serde field and no override — a compiled limit on what a
-  user may DECLARE, which is the first rule's exact prohibition
-  · `hylla-audit` retention: `DEFAULT_RETENTION_DAYS = 30` is caller-supplied with no hylla-config
-  key, so §1's "settable retention window" is settable only by an API with no production caller
-  · per-model thresholds reach `ThresholdTable::from_toml` ONLY as a raw `thresholds_toml` string
-  over the MCP wire (`hylla-mcp/src/tools/concepts.rs:391,769`) — no file layer, no env layer, no
-  provenance, so hylla-config is not the sole config reader on that path.
-  **`fusion/mod.rs:49 DEFAULT_EVIDENCE_BYTES` — serde-derivability is NOT reachability.**
-  `FusionConfig` derives `Serialize`/`Deserialize` with `#[serde(default)]`, so the value is
-  *representable* in a definition — but NO definition asset exists and `fusion::fuse` has zero
-  production callers, so nothing ever loads a user-supplied `FusionConfig`. It is unreachable by
-  declaration today, exactly like the three above. Truncation being LOGGED is the only thing that
-  keeps it out of the silent-coercion class.
-  **Cite this bullet as the contract to build toward; NEVER as evidence of shipped behaviour.**
-  No workflow, no fusion, no review process, no hook, no
-  isolation policy, no taxonomy MAY be compiled in. **Users DECLARE; Hylla type-checks the declaration,
-  runs it, ENFORCES that what was declared actually happened — and HARD-FAILS passing the real
-  error UP, never hiding or papering over it.** Our own defaults ship as **downloadable,
-  user-editable DEFINITIONS**, never as compiled-in behaviour. The analogy is a type-safe language:
-  do nearly anything, but be told when you broke your OWN stated intention, or when something
-  silent happened. This is SPEC §1.1.4 *primitives-not-policy* generalized from agent kinds to
-  workflow/fusion/hook/isolation/taxonomy kinds.
+  No workflow, no fusion, no review process, no hook, no isolation policy, no taxonomy MAY be
+  compiled in. **Users DECLARE; Hylla type-checks the declaration, runs it, ENFORCES that what was
+  declared actually happened — and HARD-FAILS passing the real error UP, never hiding or papering
+  over it.** Our own defaults ship as **downloadable, user-editable DEFINITIONS**, never as
+  compiled-in behaviour. The analogy is a type-safe language: do nearly anything, but be told when
+  you broke your OWN stated intention, or when something silent happened. This is SPEC §1.1.4
+  *primitives-not-policy* generalized from agent kinds to workflow/fusion/hook/isolation/taxonomy
+  kinds. A compiled constant that a user cannot override by declaration is a violation of this
+  rule even when its VALUE is the one we want (DL-196, DL-197).
   **Calling an agent is JUST running a CLI command.** ONE `argv` list the user declares, with
   user-written placeholders Hylla substitutes (run dir, settings path, MCP config). Harnesses change
   fast, so nothing about them is compiled in — a new harness needs a definition, never a recompile.
   **Isolation is NOT an exception**: per-agent settings/CLAUDE.md/MCP is our shipped DEFAULT
   workflow, tested to prove it hardens. Users run agents wherever they want; the shared-context
   problem only arises when agents share a directory. If a user wants a harness's built-in workflows,
-  they keep them — THEY decide. Our defaults strip that bloat from spawned-agent context, and we
-  suggest the same to anyone running Hylla with their own orchestrator.
+  they keep them — THEY decide. Our defaults strip that bloat from spawned-agent context.
   **Lagom is dual-purpose AND cross-harness**: authority gating (narrow-only merge) plus per-agent
   settings/instruction TRANSLATION between harnesses (Claude Code ↔ Codex ↔ any grouping), with the
-  translations themselves user-definable. The gating half exists; **the translation half is not
-  built** and is a named unit.
-
+  translations themselves user-definable.
+  *The open conformance defects against this rule are inventoried in `docs/HANDOFF.md`.*
 - **Provider-not-decider CORE (SPEC §1.1.20, amended 2026-07-12).** Core crates supply grounded
   graph context; skills return graph-group + findings + `suggested_next` + UNKNOWNS — NEVER
   verdicts. HARNESS LAYER (workflow engine, harness runner, fusion, audit) = separate crates ON
   TOP; provider purity = core-crate-boundary invariant, not repo-wide ban.
-- **Skill = graph-pull/graph-nav primitive** (ratified 2026-07-13 DL-45; old "debrief" coinage
-  DROPPED, clean break, no aliases). Wire `hylla_skill_run`/`hylla_skill_list`, crate
-  `hylla-skill`, types `SkillDef`/`SkillResult`, CLI `hylla skill`. Skills traverse static graph
-  (tier-1 + tier-2 nodes, §6.2) to surface state + prevent-before-it-happens findings (e.g.
-  resource opened, never released) — never verdicts.
+- **Skill = graph-pull/graph-nav primitive** (DL-45; the old "debrief" coinage is DROPPED, clean
+  break, no aliases). Wire `hylla_skill_run`/`hylla_skill_list`, crate `hylla-skill`, types
+  `SkillDef`/`SkillResult`, CLI `hylla skill`. Skills traverse the static graph (tier-1 + tier-2
+  nodes, §6.2) to surface state + prevent-before-it-happens findings — never verdicts.
 - **Concept mapping = cross-domain concept groups**: embeddings PREFILTER + LLM pairwise VERDICT
   (both, never slug-match) over ENFORCED bottom-up summaries grounded in ALL containment
-  children. Graph-native exact sense identity (CS1): exact corpus `NodeId` authoritative;
-  immutable slug = human/path key; legacy slug-derived IDs grandfathered; caller-stable UUIDv4
-  keys mint retry-safe opaque homonyms; zero/one/many lookup NEVER guesses; aliases, `expresses`,
-  pure-refine plans target exact senses; MCP Auto/Exact/New returns canonical `sense_id`.
-  Exact-ID `ConceptMutation` CAS substrate (E7b-1) = global membership/alias inventory +
-  same-transaction retirement guards; production submit membership routes through fresh-anchor
-  CAS (E7b-2A). E7b-2B owns atomic storage-backed refine lowering via developer-approved typed
-  multi-scope concept transaction — partial per-scope lowering FORBIDDEN. E7c owns MCP. E8 owns
-  the still slug-reconstructing analogy prefilter/verdict/link path; cross-artifact polysemous
-  correctness may NOT be claimed until E8 lands. Per-model thresholds, never universal constants.
+  children. Graph-native exact sense identity: exact corpus `NodeId` authoritative; immutable slug
+  = human/path key; legacy slug-derived IDs grandfathered; caller-stable UUIDv4 keys mint
+  retry-safe opaque homonyms; zero/one/many lookup NEVER guesses; aliases, `expresses`, pure-refine
+  plans target exact senses; MCP Auto/Exact/New returns canonical `sense_id`. Exact-ID
+  `ConceptMutation` CAS substrate = global membership/alias inventory + same-transaction retirement
+  guards. Atomic storage-backed refine lowering runs as a typed multi-scope concept transaction —
+  **partial per-scope lowering is FORBIDDEN**. Per-model thresholds, never universal constants.
+  *Unit sequencing (CS1, E7b, E7c, E8) lives in `docs/MVP_EXECUTION_PLAN.md`; status in HANDOFF.*
 - **Summary enforcement**: `hylla_enrichment_context` + `hylla_submit_summary` +
   `hylla_enrichment_ready` (ready-NOW per-node feed, never level batches), containment-scoped
-  child-completeness gate. Enrichment agent-driven by default (§1.1.24).
-  **MCP SAMPLING DESCRIBES NOTHING — corrected 2026-08-09 per DL-193.** The former "MCP sampling =
-  optional fast path only" implied a shipped alternate path; `rg 'sampling|create_message|
-  CreateMessageRequest' --type rust crates/` returns **empty, repo-wide**. DL-193 rules that ALL
-  summary and concept GENERATION runs as spawned harness agents (OAuth) and that `ChatModel` is NOT
-  the generation path — so sampling is neither the default NOR a shipped fast path.
-- **Storage = ONE trait, ONE adapter: embedded libsql.** Single atomic `apply(ChangeSet)`.
-  **COMMITTED-BAND write entrypoints** = `apply` + `apply_cas` (typed guarded intents, incl. exact
-  concept mutation CAS) + `promote_working` (GDD-commit atomic promotion primitive — re-stamp closes
-  + open committed + delete working residue in ONE txn; Track V unit V3), with **ChangeSet the only
-  general committed-band write unit**.
-  **THE GDD WORKING BAND HAS ITS OWN SET, and this list is not exhaustive of the trait:** `Storage`
-  ships **19 mutating methods**, and `advance_working` / `advance_working_set` write `nodes`/`edges`
-  rows DIRECTLY (`advance.rs:654,737,1144,1197`) via a SECOND general write unit,
-  `Vec<WorkingSetOp>` (`traits.rs:765,1998`), with its own validate-all-before-any-write + CAS
-  contract (`traits.rs:1969-1976`). That is deliberate — working rows are UPDATEd in place per the
-  GDD bullet — but any claim of "three entrypoints, one write unit" is false. The remaining mutators
-  (`upsert_artifact`, `delete_artifact`, the ingest-candidate trio, `advance_artifact_latest_version`,
-  `record_snapshot_version`, `record_external_facts`, `record_doi_binding`, `record_activation`,
-  `reconcile_working_band`, `abandon_working_band`, `VectorIndex::apply_embedding_outcomes`) are
-  narrow typed operations, not general write units.
-  **Reads cursor-drained by default — EXCEPT `search`**, which has neither a caller `limit` nor a
-  cursor (`SearchQuery`, `hylla-model/src/search_types.rs:44-69`) and is capped at
-  `DEFAULT_SEARCH_LIMIT = 20` (`hylla-storage-libsql/src/search.rs:110`). Truncation IS reported, so
-  NO-SILENT-CAPS holds, but hit 21 is structurally unreachable. Explicit `limit` = only truncation,
-  always reported. Search tools =
-  thin projections over storage search capability. Nebula seam guard: no caller assumes
-  libsql-FTS5/free-transaction semantics. **Production corpus adapters MUST expose vector
-  capability** (EMBEDDINGS REQUIRED, below): a vector-less adapter may satisfy the ABSTRACT storage
-  seam, but ingest REJECTS it before mutation — the old "tolerate vector-less adapters" phrasing is
-  superseded and applied only to the seam, never to a shipped corpus.
-- **Versioning = REAL time-travel** — **WITH TWO MEASURED CARVE-OUTS THAT MUST BE STATED HERE
-  (added 2026-08-09; their absence from §1 was itself a defect).**
-  **(a) VECTOR SEARCH IS HEAD-ONLY.** `top_k` (`hylla-storage/src/traits.rs:2338`) takes no temporal
-  predicate; vector time-travel is ABSENT. §10's `hylla-storage` cell admitted this and §1 did not.
-  **(b) DELETION DETECTION IS BROKEN, AND FOR DOCUMENTS EVICTION NEVER WORKS AT ALL.**
-  A vanished file's nodes+edges stay `version_end IS NULL` at HEAD forever and the CLI exits 0
-  (DL-198): `pipeline.rs:1027 evict_file_paths.push(path)` sits INSIDE the `FileWork::Built` arm, so
-  an unwalked file is never listed. **WORSE, executed-probe 2026-08-09:** `apply.rs:1615`'s predicate
-  is `AND file_path = ?4`, `file_path` derives from `node.core.locator` (`apply.rs:2961`), and EVERY
-  doc node is minted `locator: None` BY DESIGN (`builder/docload.rs:205` `doc.Doc`, `:230` `doc.Page`,
-  `builder/chunk.rs:316` `doc.Chunk`; SPEC §6.6 `Position == nil`) — so eviction matches ZERO rows
-  for 100% of doc nodes **even when the file IS walked and IS correctly listed**. Measured: replacing
-  a 110-page PDF with a 27-page one left 171 nodes + 87 edges stranded open; the graph reports the
-  27-page PDF as 110 pages at HEAD. Deletion needs a file to vanish; **re-chunk strands on every
-  ordinary content edit.** Until both are fixed, "REAL time-travel" describes the DESIGN, and any
-  HEAD query over a corpus that has ever seen a delete or an edit is UNSOUND.
-  Mechanism, as designed: window-closing in atomic `apply()`, typed temporal
-  predicates (snapshot =/&lt;=/&gt;=/&lt;/&gt;, version ranges, git-hash-range→ordinal; `as_of` = sugar —
-  was `as_of_version`), forward-only ingest, identity-triple upserts, persistent slug registry +
-  rename alias edges. **Three-tier temporal model (ratified 2026-07-13)**: `Snapshot` =
-  ingest-count i64 (old code `Version` renamed) ≠ `Version` = release identity i64 (semver
-  bit-pack `major<<42|minor<<21|patch`, fail-loud overflow, prerelease = label only; git-hash →
-  first-parent ordinal per (artifact,branch), raw hash kept as provenance, fail-loud shallow
-  clone) + persisted snapshot↔version mapping table. Branches: `ArtifactRef{artifact_id,branch}`
-  mandatory non-empty; ONE db, branch = filterable — NEVER artifact-copy-per-branch.
-- **Weighted graph (ratified 2026-07-12)**: `veracity` (durable external fact, DOI-keyed
-  retraction sources, via `apply()`) ≠ `confidence` (provenance trust) ≠ `activation` (usage
-  reinforce/decay, NON-versioned side-table, never through `apply()`). Rerank blends all three +
-  UCB exploration bonus. TrustRank propagation = eval-gated (DEFERRED.md EG1).
+  child-completeness gate. Enrichment agent-driven by default (§1.1.24). **ALL summary and concept
+  GENERATION runs as spawned harness agents (DL-193); `ChatModel` is NOT the generation path, and
+  MCP sampling is neither the default nor a fast path — it does not exist in this repo.**
+- **Storage = ONE trait, ONE adapter: embedded libsql.** Two bands, each with its own general
+  write unit. **COMMITTED band:** `apply(ChangeSet)` — the only general committed-band write unit —
+  plus `apply_cas` (typed guarded intents, incl. exact concept mutation CAS) and `promote_working`
+  (GDD-commit atomic promotion: re-stamp closes + open committed + delete working residue in ONE
+  txn). **GDD WORKING band:** `advance_working` / `advance_working_set` take `Vec<WorkingSetOp>` and
+  UPDATE working rows in place, with their own validate-all-before-any-write + CAS contract. That
+  second write unit is DELIBERATE — working rows carry no per-edit history. Everything else on the
+  trait is a NARROW TYPED operation, never a general write unit.
+  **Reads cursor-drained by default.** Explicit `limit` = truncation only, and truncation is ALWAYS
+  REPORTED. Search tools = thin projections over storage search capability. Nebula seam guard: no
+  caller assumes libsql-FTS5/free-transaction semantics. **Production corpus adapters MUST expose
+  vector capability** (EMBEDDINGS REQUIRED, below): a vector-less adapter may satisfy the ABSTRACT
+  storage seam, but ingest REJECTS it before mutation.
+- **Versioning = REAL time-travel.** Window-closing in atomic `apply()`, typed temporal predicates
+  (snapshot =/≤/≥/</>, version ranges, git-hash-range→ordinal; `as_of` = sugar), forward-only
+  ingest, identity-triple upserts, persistent slug registry + rename alias edges.
+  **Three-tier temporal model**: `Snapshot` = ingest-count i64 ≠ `Version` = release identity i64
+  (semver bit-pack `major<<42|minor<<21|patch`, fail-loud overflow, prerelease = label only;
+  git-hash → first-parent ordinal per (artifact,branch), raw hash kept as provenance, fail-loud
+  shallow clone) + a persisted snapshot↔version mapping table. Branches:
+  `ArtifactRef{artifact_id,branch}` mandatory non-empty; ONE db, branch = filterable — NEVER
+  artifact-copy-per-branch.
+  **⚠ TWO MEASURED CARVE-OUTS make this the DESIGN, not shipped behaviour: vector search is
+  HEAD-only, and deletion/re-chunk eviction is inert on the paged-document pipeline (DL-198,
+  DL-199). Any HEAD query over a corpus that has seen a delete or an edit is UNSOUND until both
+  are fixed.** Evidence and scope: `docs/HANDOFF.md`.
+- **Weighted graph**: `veracity` (durable external fact, DOI-keyed retraction sources, via
+  `apply()`) ≠ `confidence` (provenance trust) ≠ `activation` (usage reinforce/decay, NON-versioned
+  side-table, never through `apply()`). Rerank blends all three + a UCB exploration bonus.
+  TrustRank propagation = eval-gated (`docs/DEFERRED.md` EG1).
 - **GDD edit leg ships in slice one**: file-first two-phase dual-write coordinator,
   region-anchored edits, xxHash64 anchor contract vs bage. **Product goal: agents edit through
   Hylla's bage-based GDD tools, never their built-in file tools.** GDD working states = scaled
   i64 snapshots (`N*SCALE+seq`, SCALE~10^6; committed = integer×SCALE); working rows UPDATEd in
-  place (no per-edit history); CAS/ABA = advancing seq + region_hash; promotion =
-  `hylla_gdd_commit` MCP tool (MVP — git commit runs THROUGH Hylla; **GDD promotion records
-  git-hash PROVENANCE ONLY — the INGEST path records the `GitOrdinal` release stamp**, and an
-  explicit `--release-version` records `SemverBitpack` instead; pre-session rows close at
-  (N+1)×SCALE, working residue deleted, ONE atomic apply); abandon = delete working rows + git
-  restore; **PROACTIVE external-commit detection = roadmap (RM16); REACTIVE commit-leg detection
-  SHIPS** (`GddToolError::UnmappedGitHead`, zero-mutation, test-locked) subject to documented
-  orphan/external-HEAD residuals; ingest = reconcile path (stranded working rows → fail-loud
-  report + auto-clean). Per-edit integer minting =
-  superseded BUG (gdd.rs next_version); Phase A interim until G6/G9: live-graph edit leg,
-  contained-arm ambiguity = typed fail-loud error.
+  place; CAS/ABA = advancing seq + region_hash; promotion = `hylla_gdd_commit` MCP tool (git commit
+  runs THROUGH Hylla; **GDD promotion records git-hash PROVENANCE ONLY — the INGEST path records
+  the `GitOrdinal` release stamp**, and an explicit `--release-version` records `SemverBitpack`
+  instead; pre-session rows close at (N+1)×SCALE, working residue deleted, ONE atomic apply);
+  abandon = delete working rows + git restore; REACTIVE commit-leg detection ships
+  (`GddToolError::UnmappedGitHead`, zero-mutation, test-locked), PROACTIVE external-commit
+  detection is roadmap RM16; ingest = reconcile path (stranded working rows → fail-loud report +
+  auto-clean).
 - **Workflows**: declarative **USER-DECLARED**-typed DAG skeleton (serde JSON, settings.db,
   FE-renderable, auto-triggers user-declared agent types) + rquickjs-sandboxed JS hooks
   (capability-scoped: injected hylla ops only; ops/memory/timeout caps). **Node PRIMITIVES**:
-  `agent | parallel | pipeline | conditional | loop`. **`reduce` IS NOT AND HAS NEVER BEEN A `Node`
-  VARIANT** (corrected 2026-08-08 — this list previously claimed it): `def.rs` ships SEVEN variants,
-  test-locked by `schema_node_kind_enumerates_seven_variants`, and `Reduce` exists only as a
-  `HookKind`. **`judge` and `fusion` are NOT
-  primitives** — they MUST become shipped workflow DEFINITIONS composed from those primitives,
-  exactly as a user composes their own, so that adding a composite needs no recompile.
-  **⚠ THAT IS THE TARGET, NOT THE STATE — corrected 2026-08-09.** Today they ARE compiled variants:
-  `hylla-workflow/def.rs:114 Judge {`, `:122 Fusion {`, matched at `engine.rs:960/964`, with ZERO
-  definition assets anywhere in `packaging/` or `hylla-settings`. DL-196 refuted this claim where
-  §10 stated it; the §10 row was corrected and THIS sentence — the source of the claim — was left
-  standing. Both now say the same thing.
-  **Hook kinds MUST likewise be an OPEN registry supplied by the definition, and are NOT one today:**
-  `hylla-workflow/hooks.rs:71-77` ships `pub enum HookKind { Predicate, FanOut, Reduce }` — closed,
-  three variants, consistent with the pending-defect list above and NOT with the former "OPEN
-  registry" wording.
+  `agent | parallel | pipeline | conditional | loop`. **`reduce` is NOT a `Node` variant** — it
+  exists only as a `HookKind`. **`judge` and `fusion` are NOT primitives**: they MUST become shipped
+  workflow DEFINITIONS composed from those primitives, exactly as a user composes their own, so that
+  adding a composite needs no recompile. **Hook kinds MUST likewise be an OPEN registry supplied by
+  the definition.** The failure taxonomy an end-of-workflow audit agent classifies against MUST be
+  the DECLARED one; MAST is our default taxonomy and MUST ship as a user-replaceable DEFINITION.
   **Fusion = both paths user-selectable (naive judge-compose + bage unit-level); full
   customizability, lock-in nothing — users can design their own fusion/judge compositions**
   (`docs/PLATFORM_VISION.md:200-202`). Per-agent contribution % logged (generic audit substrate,
-  independent of whether anyone fuses). End-of-workflow audit agent classifies against the
-  DECLARED failure taxonomy; MAST is our default taxonomy and MUST ship as a user-replaceable
-  DEFINITION — **it does not today**: `audit_agent.rs:92 pub enum FailureMode` is a compiled
-  14-value enum with no definition asset (corrected 2026-08-09; the former "ships as … definition"
-  was present-tense false and contradicted the pending-defect list above).
-  **The FE is a viewer/editor over definitions — never a second workflow engine.**
-- **Harness runner + universal agent isolation (ratified; SPEC §1.1.30, §14.1)**: EVERY agent
-  Hylla launches — workflow, fusion, judge, AND hylla-internal enrichment/summary +
-  concept-mapping — runs in its OWN short-lived isolated tmp dir w/ own settings.json + own
-  lagom-gated MCP config — **our shipped DEFAULT workflow definition, which we test to prove it
-  hardens.** Users declare otherwise if they want; Hylla enforces whatever was declared.
-  **NOT YET TRUE, do not cite as evidence:** zero parent inheritance. The adapter routes generated
-  settings/MCP + a RunDir cwd, but `--settings` loads ADDITIONAL settings so omitted keys still
-  inherit. Unproven until the isolation canary is green. **Lagom = DUAL purpose**: context minimality
-  (everything the agent needs) AND authority gating (structurally nothing more, READS included);
-  minting policies right IS the authority model — policies pin branch + snapshot/version bounds
-  as fixed tool args → agents structurally cannot read OR write other branches. Internal agents
-  reach code ONLY via gated GDD MCP — never a real-project `cwd` (`cwd` = RunDir-relative only;
-  cwd-escape designed out); **agent tool authority — CORRECTED 2026-08-09 by DL-197; the previous
-  wording ("a tight ALLOWLIST, never a denylist") was WRONG and forbade a shipped behaviour the
-  developer explicitly requires.** Lagom is DUAL purpose and the two halves take different tools:
+  independent of whether anyone fuses). **The FE is a viewer/editor over definitions — never a
+  second workflow engine.**
+- **Harness runner + universal agent isolation (SPEC §1.1.30, §14.1)**: EVERY agent Hylla launches —
+  workflow, fusion, judge, AND hylla-internal enrichment/summary + concept-mapping — runs in its OWN
+  short-lived isolated tmp dir w/ own settings.json + own lagom-gated MCP config — **our shipped
+  DEFAULT workflow definition, which we test to prove it hardens.** Users declare otherwise if they
+  want; Hylla enforces whatever was declared.
+  **Lagom = DUAL purpose, and the two halves take DIFFERENT tools — do not conflate them (DL-197):**
   **(1) CONTEXT MINIMALITY — a DENYLIST is CORRECT, WANTED, and SHIPPED.** Keeping builtin file and
-  shell tools out of an agent's advertised tool set keeps them out of its CONTEXT WINDOW, which is
-  the point. **EXACT SHIPPED CONTENTS, re-derived 2026-08-09 — do not paraphrase them:**
-  `adapters/claude.rs:38` `DEFAULT_DENY_TOOLS: [&str; 5] = ["Bash", "Read", "Edit", "Write",
-  "NotebookEdit"]`, stamped at `:88`; `adapters/omp.rs:60` `[&str; 12]` = `bash, edit, write,
-  ast_edit, memory_edit, eval, browser, task, generate_image, github, debug, checkpoint`.
-  **`workflow` is in NEITHER list.** An earlier version of this paragraph enumerated it as denied —
-  that was WRONG: `workflow` was the developer's MOTIVATING EXAMPLE of a tool worth keeping out of a
-  harness agent's context, and the example was mistaken for shipped state. It remains a wanted
-  addition, not a shipped one.
-  **AND THE CONTEXT-MINIMALITY PROPERTY DOES NOT HOLD ON omp** (`adapters/omp.rs:52-58`): omp's
-  denied tools **STAY ADVERTISED** to the model and fail closed at the approval gate, so on that
-  adapter the denylist buys authority-gating-by-refusal and buys NOTHING for context. Only the
-  claude adapter actually removes them from the advertised set.
-  **(2) AUTHORITY GATING — deny-by-name is NOT a capability boundary (measured bypass). That finding
-  STANDS and is NOT repealed.** The boundary is the lagom seal plus pinned-argument policy; a
-  denylist must never be presented as it.
-  **⚠ STILL A PENDING DEFECT (DL-196/DL-197): the deny defaults are COMPILED CONSTANTS.**
-  `git ls-tree -r | rg '(workflow|definitions)'` finds no definition asset. Wanted behaviour does not
-  excuse a compiled-in policy — it must ship as a user-editable DEFINITION.
-  Hylla enforces whatever the user declared, failing loud when it cannot. Per-adapter reality: omp
-  has NO structural tool-removal surface — its denied tools STAY ADVERTISED and fail closed at the
-  approval gate (`adapters/omp.rs:52-54`), so a removal declaration is unenforceable there and MUST
-  fail loud rather than pretend. Default profile: GDD MCP =
-  only file surface, `hylla_gdd_commit` = only commit surface — **a shipped DEFAULT declaration, NOT
-  mandatory policy: users MAY declare other file/git surfaces and Hylla enforces + audits exactly
-  what they declared (DL-160)**; dirty-git-tree ingest = typed
-  reject default + explicit `allow_dirty`. ONLY the orchestrating consumer harness runs from
-  project cwd — that is the CONSUMER's declaration, not Hylla policy. Enforcement-by-construction =
-  the authority model. **CURRENT ISOLATION STATE, stated precisely:** orphan reap is structural; a
-  RunDir supplies a cwd but is NOT filesystem confinement (`..` and absolute paths escape it, and
-  the claude/codex adapters accept an arbitrary declared cwd through `resolve_cwd`). Real
-  confinement needs the settings sandbox (`denyRead`/`denyWrite`, OS-enforced, currently unused).
-  Config non-inherit is not established. Declaration = `argv[]` (user-written placeholders) + env · cwd · config-seed ·
-  output-mode · timeout · api, persisted in settings.db. **SECRETS — FIXED 2026-08-08, D2-α; the
-  former "CURRENT DEFECT" wording is SUPERSEDED.** `hylla-settings` once serialized the WHOLE `env`
-  map to a plaintext `env` column, so an arbitrary env VALUE landed on disk — PROVEN, sentinel read
-  at byte 16243 (`docs/evidence/D2A_SECRET_BASELINE.txt`). Now, in order: **(1) no NEW value can be
-  written** — `reject_env_values` (`crates/hylla-settings/src/harness.rs`) fails loud on BOTH write
-  paths BEFORE serialization, naming the offending VARIABLES only, never their values (`aa601c19`);
-  **(2) the read projection never surfaces one** — `PROFILE_COLUMNS` omits the column and
-  `row_to_profile` synthesizes an empty map, index contract locked by a test proven to fail under a
-  deliberate column swap (independently re-executed by QA); **(3) the column is DROPPED at
-  `SCHEMA_VERSION = 10`** — env var NAMES harvested to `migration.v10.env_dropped` (`d6066eea`,
-  idempotent merge, never values), `secure_delete=ON` (`43e43358`), guarded `DROP COLUMN env`
-  (`2f1d2edc`), truncating checkpoint (`6191e7fb`), version bump + write-path column lists
-  (`d7ccf25a`).
-  **Erase measured in the SHIPPED journal mode** (`delete`, not the WAL the first probe forced):
-  `docs/evidence/D2A_V10_DELETE_MODE.txt` — with a 100 KB overflow-page fixture the sentinel is
-  absent at scan points **2, 3, and 4**; point 1 is the PRE-DROP baseline and MUST read `found=true`
-  or the probe would be vacuous. The `secure_delete=OFF` control leg stayed RED at all four, so the
-  negative is meaningful. `secure_delete=ON` is the load-bearing element; the checkpoint is a no-op
-  in DELETE mode kept for forward-safety if WAL is ever enabled.
-  **SCOPE OF THE ERASE CLAIM — do not overstate it.** `secure_delete=ON` zeroes pages freed AFTER
-  the pragma is set. Pages already on the freelist from pre-v10 `UPDATE`s of a profile's `env` are
-  NOT reached by `DROP COLUMN`, and no `VACUUM` runs. The probe fixture was a single raw INSERT;
-  page_size variation, much larger legacy DBs, and `secure_delete=FAST` are UNMEASURED (the evidence
-  file lists these gaps itself). **The proven claim is: the column is gone and the probed value's
-  pages were zeroed — NOT that every byte any prior version ever wrote is unrecoverable.**
-  **CI-LOCKED (was a d4 FAIL, now closed):** `crates/hylla-settings/tests/secret_on_disk.rs` is a
-  PERMANENT gate, never `#[ignore]`d — case (A) fresh-v10 refusal and case (B) real v9-file upgrade,
-  both file-backed, both grepping all four artifacts unconditionally with `journal_mode` asserted
-  alongside, a 100 KB overflow-page fixture, and a per-run-nonce positive control that the marker row
-  cannot satisfy. Red-ability proven by execution against a forced-v9 tree.
-  **THE MARKER ROW IS USER-WRITABLE — a bounded residual, stated because it is real (Sol S2).**
-  `settings` permits any key/value, so `migration.v10.env_dropped` may pre-exist with user-authored
-  content, and a pre-existing STRING is byte-indistinguishable from a harvested variable name, so the
-  merge preserves it. A malformed marker can no longer abort the migration or leak through a
-  deserializer diagnostic (d3.15) — but Hylla does NOT guess whether a string "looks like a secret";
-  that heuristic is exactly the compiled-in policy the first rule forbids. Bounding facts: the value
-  was already in that row before migration, Hylla neither put it there nor moves it, and it is not
-  the dropped `env` column, so no `secure_delete` claim regresses. **NAMED FOLLOW-UP, not done:** have
-  `setting_set` REJECT writes to reserved `migration.*` keys — declaration enforcement, not a guess.
-  **STILL TRUE, do not read this as blanket safety:** a declared env VALUE is REFUSED, not stored —
-  callers must supply values at spawn time. **Deserializers remain an exfiltration surface** and
-  parse boundaries outside this crate are UNAUDITED (DL-169). Embeddings = own openai-compat
-  adapter (user-configured); everything customizable.
-- **Agent tool-call audit (ratified; SPEC §1.1.31, §14.5)**: every hylla-spawned agent's full
-  tool-call stream → durable `audit.db` (third db, distinct from corpus + settings), settable
-  retention window, queryable per workflow/agent/run; ground truth for honesty checks. Rundir
-  transcript promotes to audit.db on completion before GC.
-- **Persistence split (ratified)**: corpus `hylla.db` + separate `settings.db` (settings,
-  harness tuples, prompt templates, workflow defs) in platform `app_data_dir`, resolved through
-  hylla-config (sole path authority); dev mode = `-dev` suffix via `cfg!(debug_assertions)` +
-  `HYLLA_DATA_DIR` escape hatch.
-- **Crash recovery universal (ratified 2026-07-13)**: GDD sessions = WAL + stale-seq detect →
-  resume/abandon; structural ingest = atomic apply + run journal → wipe+redo; enrichment =
-  per-node durable completion → ready feed re-emits ONLY incomplete nodes on restart (never
-  re-spend tokens on done summaries).
-  **⚠ THE ENRICHMENT LEG IS A CONTRACT, NOT SHIPPED — corrected 2026-08-09; do NOT cite it as
-  evidence.** The former text claimed "+ crash-recovery test locks this" and no such test exists:
-  `rg -ni 'crash|restart|resume|recover' crates/hylla-enrich/` → **ZERO hits, whole crate**; the
-  sole test file is `tests/real_ingest_regression.rs`; and `rg -n 'durable|persist'
-  crates/hylla-enrich/src/*.rs` → zero, so there is no per-node completion store to recover FROM.
-  The GDD-WAL and ingest-run-journal legs above ARE real; only this one is owed. A named lock that
-  does not exist is the highest-risk claim class (CASCADE_METHODOLOGY §11.2).
+  shell tools out of an agent's ADVERTISED tool set keeps them out of its CONTEXT WINDOW, which is
+  the point. This property holds only where the adapter can actually remove a tool from the
+  advertised set; where a harness merely refuses denied tools at an approval gate, the denial buys
+  authority-gating-by-refusal and buys NOTHING for context, and Hylla MUST fail loud rather than
+  pretend a removal declaration was honoured.
+  **(2) AUTHORITY GATING — deny-by-name is NOT a capability boundary (measured bypass).** The
+  boundary is the lagom seal plus pinned-argument policy: policies pin branch + snapshot/version
+  bounds as fixed tool args, so agents structurally cannot read OR write other branches. Minting
+  policies right IS the authority model. A denylist must NEVER be presented as it.
+  Internal agents reach code ONLY via gated GDD MCP — never a real-project `cwd` (`cwd` =
+  RunDir-relative only; cwd-escape designed out). Default profile: GDD MCP = only file surface,
+  `hylla_gdd_commit` = only commit surface — **a shipped DEFAULT declaration, NOT mandatory policy:
+  users MAY declare other file/git surfaces and Hylla enforces + audits exactly what they declared
+  (DL-160)**; dirty-git-tree ingest = typed reject default + explicit `allow_dirty`. ONLY the
+  orchestrating consumer harness runs from project cwd — that is the CONSUMER's declaration, not
+  Hylla policy. Enforcement-by-construction = the authority model. Real filesystem confinement
+  requires the settings sandbox (`denyRead`/`denyWrite`, OS-enforced); a RunDir supplies a cwd and
+  is NOT confinement on its own. Declaration = `argv[]` (user-written placeholders) + env · cwd ·
+  config-seed · output-mode · timeout · api, persisted in settings.db.
+  **SECRETS: a declared env VALUE is REFUSED, never stored.** Key NAMES persist in settings.db;
+  values are supplied at spawn time from the environment. Both write paths reject before
+  serialization, naming the offending VARIABLES only. Enforcement is CI-locked by a permanent,
+  never-`#[ignore]`d on-disk test. **Deserializers remain an exfiltration surface and parse
+  boundaries outside `hylla-settings` are UNAUDITED (DL-169).** Provenance, erase scope, and the
+  bounded residuals: DL-164 and `docs/HANDOFF.md`.
+  Embeddings = own openai-compat adapter (user-configured); everything customizable.
+- **Agent tool-call audit (SPEC §1.1.31, §14.5)**: every hylla-spawned agent's full tool-call stream
+  → durable `audit.db` (third db, distinct from corpus + settings), settable retention window,
+  queryable per workflow/agent/run; ground truth for honesty checks. Rundir transcript promotes to
+  audit.db on completion before GC.
+- **Persistence split**: corpus `hylla.db` + separate `settings.db` (settings, harness tuples,
+  prompt templates, workflow defs) in platform `app_data_dir`, resolved through hylla-config (sole
+  path authority); dev mode = `-dev` suffix via `cfg!(debug_assertions)` + `HYLLA_DATA_DIR` escape
+  hatch.
+- **Crash recovery universal**: GDD sessions = WAL + stale-seq detect → resume/abandon; structural
+  ingest = atomic apply + run journal → wipe+redo; enrichment = per-node durable completion → ready
+  feed re-emits ONLY incomplete nodes on restart (never re-spend tokens on done summaries).
+  **The enrichment leg is a CONTRACT, not shipped — there is no per-node completion store to
+  recover from. Do NOT cite it as evidence.** The GDD-WAL and ingest-run-journal legs ARE real.
 - **Prompts fully customizable**: per node-TYPE × ACTION registered templates (NO generic
   fallback — missing type = fail-loud), editable FE + orch MCP, persisted in settings.db;
   untrusted content fenced ⟪HYLLA_DATA⟫ (helper in hylla-llm).
 - **SEVEN INVARIANTS**: NO SILENT CAPS · SEARCH-FIRST · AGENT-DRIVEN ENRICHMENT default ·
   PER-MODEL THRESHOLDS · GENERATED TOOL DOCS (SPEC §1.1.22–26) · **ENFORCE-THE-DECLARATION** —
   Hylla hardcodes no workflow/fusion/review/hook/isolation/taxonomy policy; it enforces what the
-  user declared and hard-fails, surfacing the real error, when it cannot — · **EMBEDDINGS ALWAYS**
-  (dev-ruled 2026-08-08, below).
+  user declared and hard-fails, surfacing the real error, when it cannot — · **EMBEDDINGS ALWAYS**.
 - **EMBEDDINGS REQUIRED is a GRAPH-VALIDITY invariant, NOT a hardcoded provider/model/workflow
-  policy (dev-ruled 2026-08-08, DL-161).** The distinction is load-bearing and must stay explicit,
-  because the first bullet makes HARDCODES-NOTHING supreme. Every production corpus adapter MUST
-  expose vector capability. **Users declare provider, model, dimension, guards, and fallback; Hylla
-  chooses NONE of them.** A MISSING declaration is invalid input and every ingest surface rejects it
-  BEFORE publication. Every ELIGIBLE content node exits with an embedding, or with the persisted,
-  REPORTED rejection §6.3.2 permits; an ingest containing eligible content MUST HARD-FAIL rather
-  than publish a wholly vector-less result. **Contentless nodes and zero-eligible ingests may
-  legitimately produce zero embedding rows** — the invariant is about eligible content, never a raw
-  row count. This SUPERSEDES the CLI's absent-config vector-less SUCCESS behaviour.
-  **WHY:** vector search IS the differentiator — graphify (probed at 0.9.32: token-seeded BFS/DFS
-  query, no embedding/vector backend) cannot do vector search at all, so parity is the FLOOR and
-  embeddings are how we pass it; and the embeddings PREFILTER is load-bearing for concept mapping
-  (SPEC §4.3.2 = prefilter AND LLM verdict, never slug-match alone).
-  **CURRENT STATE, do not cite as shipped:** exactly ONE production `with_content_embedding` call
-  exists (`hylla-cli/src/cmd/ingest.rs:191`). CONFIGURED CLI ingest embeds — proven. **CLI ingest
-  with NO embedding declaration still returns vector-less SUCCESS**, and MCP + `hylla-fe-api`/
-  Tauri/devserver never attach a runtime at all and return success DTOs that OMIT the vector-less
-  receipt. Named blocker.
+  policy (DL-161).** The distinction is load-bearing and must stay explicit, because the first rule
+  makes HARDCODES-NOTHING supreme. Every production corpus adapter MUST expose vector capability.
+  **Users declare provider, model, dimension, guards, and fallback; Hylla chooses NONE of them.** A
+  MISSING declaration is invalid input and every ingest surface rejects it BEFORE publication. Every
+  ELIGIBLE content node exits with an embedding, or with the persisted, REPORTED rejection §6.3.2
+  permits; an ingest containing eligible content MUST HARD-FAIL rather than publish a wholly
+  vector-less result. **Contentless nodes and zero-eligible ingests may legitimately produce zero
+  embedding rows** — the invariant is about eligible content, never a raw row count.
+  **WHY:** vector search IS the differentiator — graphify cannot do vector search at all, so parity
+  is the FLOOR and embeddings are how we pass it; and the embeddings PREFILTER is load-bearing for
+  concept mapping (SPEC §4.3.2 = prefilter AND LLM verdict, never slug-match alone).
   *Falsifiable: an ingest containing ELIGIBLE content nodes that publishes with no embedding and no
   reported rejection; a surface accepting a missing embedding declaration; Hylla selecting a
   provider, model, or dimension the user did not declare.*
-  **VERIFY BY READING ROWS, never a success report. Do NOT use the external `sqlite3` binary's
-  `count(*)`/`count(rowid)` on `node_embeddings` — use `count(node_id)` or enumerate.**
-  **THE BAN STANDS; the ABSOLUTE that justified it was REFUTED (DL-192, corrected 2026-08-09).**
-  The former wording said both "report 0 on a fully populated table" unconditionally. Measured: the
-  answer is ANALYZE-STATE DEPENDENT — before `ANALYZE`, `count(*)` = 0; after
-  `ANALYZE; PRAGMA optimize;`, `count(*)` = 2 on the same rows, with identical
-  `EXPLAIN QUERY PLAN` text. So `count(*)` is not reliably zero and not reliably right — it is
-  unpredictable, which is why it is banned rather than merely "known to read 0".
-  DL-192 additionally mandates: prefer `top_k` with `k` strictly GREATER than the expected row
-  count (a `k=1` probe proves nothing about totals), and remember `top_k` is HEAD-only
-  (`traits.rs:2338`), so it cannot verify historical windows at all.
-- **Embeddings guard + tiering + usage skills (ratified 2026-07-14, DL-41)**: per-model
-  `max_input_tokens` pre-flight guard, typed per-item InputTooLong, batch isolates offender,
-  reported (never silent) resummarize|split|reject fallback (SPEC §6.3.2); node-split op user+
-  orch-decidable, FE + orch MCP only (§6.10); per-algo model + reasoning-effort tiering keys
-  editable FE + orch MCP, gated agent MCP config-mutation-free (§7.7/§5.4); Hylla ships harness
-  usage skills — agent-protocol skill seeded into every spawned RunDir + user onboarding skill,
-  tool docs from generated registry (§6.14). **OUR dev/tests embeddings = an OpenAI embedding model
-  reached via OpenRouter** (`providers.openrouter` + `models.embed_content =
-  "openrouter/openai/text-embedding-3-small"`, 1536-dim) — PROVEN end-to-end on the CLI ingest path
-  2026-08-08; OpenAI-direct remains an equivalent route. Contributors BYO (no bundled default,
+  **VERIFY BY READING ROWS, never a success report** — and never with the external `sqlite3`
+  binary's `count(*)` on `node_embeddings` (§11 records the measured hazard and the alternative).
+- **Embeddings guard + tiering + usage skills (DL-41)**: per-model `max_input_tokens` pre-flight
+  guard, typed per-item InputTooLong, batch isolates offender, reported (never silent)
+  resummarize|split|reject fallback (SPEC §6.3.2); node-split op user+orch-decidable, FE + orch MCP
+  only (§6.10); per-algo model + reasoning-effort tiering keys editable FE + orch MCP, gated agent
+  MCP config-mutation-free (§7.7/§5.4); Hylla ships harness usage skills — agent-protocol skill
+  seeded into every spawned RunDir + user onboarding skill, tool docs from generated registry
+  (§6.14). **OUR dev/tests embeddings = an OpenAI embedding model reached via OpenRouter**
+  (`providers.openrouter` + `models.embed_content = "openrouter/openai/text-embedding-3-small"`,
+  1536-dim); OpenAI-direct remains an equivalent route. Contributors BYO (no bundled default,
   fail-loud unset).
-- **Trust boundary (ratified 2026-07-13, amended same day)**: TWO surfaces, distinct rules.
+- **Trust boundary (DL-1, amended)**: TWO surfaces, distinct rules.
   (1) **Ingestion** — MAY target untrusted sources (deps, third-party repos, arbitrary PDFs):
   git clone + STATIC ANALYSIS ONLY, NEVER runs code and NEVER runs code-executing git ops (no
   `git status`-class ops on untrusted; ingest git reader = pure-Rust gix `Options::isolated()`,
-  no subprocess — F2 REVERSED; untrusted content always fenced ⟪HYLLA_DATA⟫). (2) **GDD/editing**
-  — TRUSTED (dev-owned/actively-worked) repos ONLY, NEVER untrusted; gated by MVP **trust popup**
-  (VS Code/Claude Code-style "do you trust this?"; dirs+repos persisted in settings.db; GDD/edit
-  tools refuse on untrusted). On trusted repos git status/LSP/format (bage GDD-IDE tools) =
+  no subprocess; untrusted content always fenced ⟪HYLLA_DATA⟫). (2) **GDD/editing**
+  — TRUSTED (dev-owned/actively-worked) repos ONLY, NEVER untrusted; gated by the MVP **trust
+  popup** (VS Code/Claude Code-style "do you trust this?"; dirs+repos persisted in settings.db;
+  GDD/edit tools refuse on untrusted). On trusted repos git status/LSP/format (bage GDD-IDE tools) =
   legitimate wanted features. QA discipline: falsifiers do NOT hunt untrusted-repo exec vulns on
   GDD paths (trusted by definition); they DO hunt them on ingest/static-analysis/PDF surfaces.
-  pdfium hostile-PDF class: pure-Rust pre-parse gate (MVP wave-2) + subprocess+OS-sandbox worker
-  (roadmap RM22 — wasm-first AMENDED OUT, premise false; SPEC §12.24).
-- **Comms/metrics rigor (ratified 2026-07-13)**: all outward docs/claims = paper posture — only
-  what we've DONE, reproducible methodology (record method + data for every published metric),
-  acknowledged gaps, no grand claims; GDD harness-drift caveat stated where relevant.
+  pdfium hostile-PDF class: pure-Rust pre-parse gate + subprocess+OS-sandbox worker (roadmap RM22;
+  SPEC §12.24).
+- **Comms/metrics rigor**: all outward docs/claims = paper posture — only what we've DONE,
+  reproducible methodology (record method + data for every published metric), acknowledged gaps, no
+  grand claims; GDD harness-drift caveat stated where relevant.
 - **Vulnerability = cross-surface JOIN** of SARIF findings (OSV-Scanner/govulncheck/zizmor/
   hadolint/Trivy), not re-detection.
 - Open quality questions tracked in `docs/DEFERRED.md` — deferred ≠ forgotten.
@@ -728,12 +571,10 @@ Active sequencing = `docs/HANDOFF.md` §0-NOW; unit specs/tracks =
 ## 11. Known gotchas
 
 - Homebrew `rust` shadows rustup → `xtask ci` fails "llvm-tools-preview not found"; check
-  `which -a rustc cargo`. Seen even w/ `llvm-tools-preview` installed + intact. **The VERSION-SKEW
-  half of this note is now STALE (re-measured 2026-08-09): both toolchains report `1.97.1
-  (8bab26f4f 2026-07-14)`. The PATH-shadowing failure mode SURVIVES and is the real hazard — a
-  matched version does not mean a matched toolchain, because llvm-tools ships per-installation.**
-  Workaround: put `/Users/evanschultz/.cargo/bin` first
-  so rustc, llvm-cov, llvm-profdata come from ONE matched rustup toolchain.
+  `which -a rustc cargo`. Seen even w/ `llvm-tools-preview` installed + intact, and even when both
+  toolchains report the SAME version — **llvm-tools ship per-installation, so a matched version does
+  not mean a matched toolchain.** Workaround: put `/Users/evanschultz/.cargo/bin` first so rustc,
+  llvm-cov, llvm-profdata come from ONE matched rustup toolchain.
 - Local nextest discovery/loader stall = old target-directory state (HK8/DL-100). Signature:
   `target/debug/deps` at `nlink=65535`, `size_bytes=28390560`; `hylla-* --list` children stuck
   at macOS `_dyld_start` after compilation. Fix: run against the ONE STABLE gate target dir
@@ -790,9 +631,22 @@ Active sequencing = `docs/HANDOFF.md` §0-NOW; unit specs/tracks =
   the rebuilt delta and use `graphify update . --force` ONLY when the shrink is expected +
   byte-verified.
 - React 19 strict-mode double-mounts (terax-inherited FE); SolidJS-era notes are obsolete.
+- **The external `sqlite3` binary misplans `count(*)` / `count(rowid)` on `node_embeddings`** —
+  `libsql_vector_idx` is an expression index with an empty b-tree and gets chosen as a covering
+  index. **The result is ANALYZE-STATE DEPENDENT, not reliably zero** (DL-192, measured: `count(*)`
+  = 0 before `ANALYZE`, = 2 after, on the same rows, with identical `EXPLAIN QUERY PLAN`). It is
+  unpredictable, which is why it is BANNED rather than merely "known to read 0". **Use
+  `count(node_id)` or enumerate.** libsql's own engine reads correctly. When probing with `top_k`,
+  pass `k` strictly GREATER than the expected row count — a `k=1` probe proves nothing about
+  totals — and remember `top_k` is HEAD-only, so it cannot verify historical windows at all.
+- **`cargo check` exit 0 says NOTHING about a trait-default runtime failure.** Five defaulted trait
+  methods, two forwarders missed, `cargo check` green, CI red. Run the tests.
+- **`/clear` does NOT restart the process** — MCP stdio servers keep running the old binary. Fully
+  restart the harness to pick up Hylla MCP changes.
 - `pkill -f` kills other sessions — track exact PIDs. Single-line Bash only (multi-line params
-  trigger prompts; payloads → file + execute). No wall-clock estimates — work-volume metrics
-  only.
+  trigger prompts; `sed`/`awk` and `python3 -c` are blocked by the command classifier — the
+  `python3 -B <file>` form works; payloads → file + execute). No wall-clock estimates — work-volume
+  metrics only.
 
 ## 12. Safety + bare-root discipline
 

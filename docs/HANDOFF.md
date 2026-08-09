@@ -970,6 +970,82 @@ key; embeddings are the only paid call. **NO BUDGET CEILING.**
     hook succeeds at `SubagentStop` and fails a benign `PostToolUse` race (background agents return
     before the transcript is written). **A real miss is currently indistinguishable from that race.**
 
+## 4b. CONFORMANCE DEFECTS AGAINST `HYLLA.md` §1 — the hardcodes-nothing inventory
+
+Moved here from `HYLLA.md` §1 by the DL-203 restructure. **§1 states what Hylla MUST be; this list
+is what the implementation actually does.** Each entry is a compiled decision a user cannot override
+by declaration, which is the first rule's exact prohibition. **Treat every `file:line` as a hint to
+RE-DERIVE** — these were verified 2026-08-09 and code has moved since. Collectively they are code-plan
+item 7 (`compiled policy → definitions`).
+
+| # | compiled thing | where | why it violates §1 |
+|---|---|---|---|
+| 1 | closed `HarnessKind` | `hylla-harness/src/adapters/mod.rs` | a new harness needs a recompile |
+| 2 | default-profile CONSTRUCTORS, set A | `hylla-harness/src/defaults.rs` | defaults must ship as editable definition files |
+| 3 | default-profile CONSTRUCTORS, set B | `hylla-settings/src/harness.rs:382 default_profiles()`, seeded `:249` | a SECOND compiled set, distinct from #2 |
+| 4 | `Judge` / `Fusion` as `Node` variants | `hylla-workflow/def.rs:114`, `:122`; matched `engine.rs:960`, `:964` | must be composed DEFINITIONS; **zero definition assets exist anywhere in `packaging/` or `hylla-settings`** |
+| 5 | closed `HookKind` (3 variants) | `hylla-workflow/hooks.rs:71-77` | must be an OPEN registry supplied by the definition |
+| 6 | 14-value MAST `FailureMode` | `hylla-workflow/audit_agent.rs:92` | MAST is our DEFAULT taxonomy, not the only one |
+| 7 | `HookLimits` sandbox caps unreachable by declaration | `hylla-workflow/hooks.rs:124-131` (8 MiB / 256 KiB / 5M ops / 1 MiB / 1 s); no `Serialize`/`Deserialize`, `def.rs` never mentions it, `engine.rs:1084` hardcodes `HookLimits::default()` | the `hooks.rs:95-97` docstring "callers tune per workflow" is FALSE |
+| 8 | paper-chunk bounds unreachable | `hylla-ingest/src/builder/chunk.rs:59-67` (500/1000 chars); hylla-config has ZERO `doc.chunk.*` keys; `DocLoadBuilder::with_params` (`docload.rs:113`) has zero PRODUCTION callers | a user cannot declare chunk size |
+| 9 | PDF gate caps resolved then DISCARDED | `hylla-config::resolve_pdf_gate_caps` has zero PRODUCTION callers; sole real call site `hylla-doc/src/loader.rs:165` passes `PdfGateCaps::default()` | a declared cap is SILENTLY replaced by the compiled constant — worse than not offering the key (task #34) |
+| 10 | `DEFAULT_DENY_TOOLS` as compiled constants | `adapters/claude.rs:38` `[&str; 5]` = `Bash, Read, Edit, Write, NotebookEdit`, stamped `:88`; `adapters/omp.rs:60` `[&str; 12]` = `bash, edit, write, ast_edit, memory_edit, eval, browser, task, generate_image, github, debug, checkpoint`. **`workflow` is in NEITHER list** — it was the developer's motivating EXAMPLE, never shipped state. | DL-197 ruled the denylist CORRECT and WANTED; it must still ship as a user-editable DEFINITION |
+| 11 | `MAX_NESTING = 3` | `hylla-workflow/src/validate.rs:20` | REJECTS a user-declared workflow four levels deep. No config key, no serde field, no override — a compiled limit on what a user may DECLARE |
+| 12 | audit retention `DEFAULT_RETENTION_DAYS = 30` | `hylla-audit` | caller-supplied with no hylla-config key, so §1's "settable retention window" is settable only by an API with no production caller |
+| 13 | per-model thresholds have no file or env layer | reach `ThresholdTable::from_toml` ONLY as a raw `thresholds_toml` string over the MCP wire — `hylla-mcp/src/tools/concepts.rs:391`, `:769` | no provenance; hylla-config is not the sole config reader on that path |
+| 14 | `DEFAULT_EVIDENCE_BYTES` | `hylla-workflow/fusion/mod.rs:49` | **serde-derivability is NOT reachability.** `FusionConfig` derives `Serialize`/`Deserialize` with `#[serde(default)]`, so the value is REPRESENTABLE — but no definition asset exists and `fusion::fuse` has zero PRODUCTION callers, so nothing ever loads a user-supplied `FusionConfig`. Truncation being LOGGED is the only thing keeping it out of the silent-coercion class. |
+
+### Isolation — what is NOT yet true (do not cite §1's isolation bullet as evidence)
+
+- **Zero parent inheritance is NOT established.** The adapter routes generated settings/MCP + a
+  RunDir cwd, but `--settings` loads ADDITIONAL settings, so omitted keys still inherit. Unproven
+  until the isolation canary is green.
+- **A RunDir is NOT filesystem confinement.** `..` and absolute paths escape it, and the claude and
+  codex adapters accept an arbitrary declared cwd through `resolve_cwd`. Real confinement needs the
+  settings sandbox (`denyRead`/`denyWrite`, OS-enforced, currently unused).
+- **Context minimality does NOT hold on omp** (`adapters/omp.rs:52-58`): omp's denied tools STAY
+  ADVERTISED to the model and fail closed at the approval gate. On that adapter the denylist buys
+  authority-gating-by-refusal and buys NOTHING for context. Only the claude adapter actually removes
+  tools from the advertised set.
+- **Every settings.db-sourced profile has an EMPTY env.** `PROFILE_COLUMNS` omits the column and
+  `row_to_profile` synthesizes `env: BTreeMap::new()` (`hylla-settings/src/harness.rs:364`). That is
+  intended for secret safety, but it also means api-key spawns cannot resolve their key
+  (`MissingApiKeyEnv`). **This is FORK-3, open and owed a ruling.**
+
+### Search, embeddings, enrichment — measured state
+
+- **`search` has neither a caller `limit` nor a cursor** (`SearchQuery`,
+  `hylla-model/src/search_types.rs:44-69`) and is capped at `DEFAULT_SEARCH_LIMIT = 20`
+  (`hylla-storage-libsql/src/search.rs:110`). Truncation IS reported, so NO-SILENT-CAPS holds, but
+  hit 21 is structurally unreachable.
+- **`Storage` ships 19 mutating methods.** Any claim of "three entrypoints, one write unit" is
+  false; see `HYLLA.md` §1's two-band write contract for which are general and which are narrow.
+- **Exactly ONE production `with_content_embedding` call exists**
+  (`hylla-cli/src/cmd/ingest.rs:191`). CONFIGURED CLI ingest embeds — proven. **CLI ingest with NO
+  embedding declaration still returns vector-less SUCCESS**, and MCP + `hylla-fe-api` / Tauri /
+  devserver never attach a runtime at all and return success DTOs that OMIT the vector-less receipt.
+  This contradicts DL-161 and is a named blocker.
+- **Enrichment has no per-node durable completion store**, so the crash-recovery contract in §1
+  cannot be satisfied: `rg -ni 'crash|restart|resume|recover' crates/hylla-enrich/` → ZERO hits,
+  whole crate; `rg -n 'durable|persist' crates/hylla-enrich/src/*.rs` → ZERO. The sole test file is
+  `tests/real_ingest_regression.rs`. The GDD-WAL and ingest-run-journal legs ARE real; only this one
+  is owed.
+
+### Secrets — bounded residuals after D2-α
+
+The fix is real and CI-locked (`crates/hylla-settings/tests/secret_on_disk.rs`, permanent, never
+`#[ignore]`d). **The scope of the erase claim is narrower than "no secret ever touched this disk":**
+`secure_delete=ON` zeroes pages freed AFTER the pragma is set, so pages already on the freelist from
+pre-v10 `UPDATE`s are NOT reached by `DROP COLUMN`, and no `VACUUM` runs. Page-size variation, much
+larger legacy DBs, and `secure_delete=FAST` are UNMEASURED. **Proven: the column is gone and the
+probed value's pages were zeroed. NOT proven: that every byte any prior version wrote is
+unrecoverable.**
+**The marker row is user-writable.** `settings` permits any key/value, so `migration.v10.env_dropped`
+may pre-exist with user-authored content, and a pre-existing STRING is byte-indistinguishable from a
+harvested variable name, so the merge preserves it. Hylla does NOT guess whether a string "looks
+like a secret" — that heuristic is exactly the compiled-in policy the first rule forbids.
+**NAMED FOLLOW-UP, not done:** have `setting_set` REJECT writes to reserved `migration.*` keys.
+
 ## 5. ORDERED PATH TO A WORKING GDD LOOP
 
 **Dogfooding does NOT require MVP feature-complete.** Re-verified NOT DONE 2026-08-08: 1, 2, 5, 6, 7.
@@ -1102,37 +1178,19 @@ rerun that partition outside the sandbox for the authoritative result.
 - Line numbers from ANY source are hints to RE-DERIVE.
 - **Never push without explicit consent. Never bulk-delete without explicit consent.**
 
-## 8. GOTCHAS THAT STAY TRUE
+## 8. GOTCHAS — MOVED
 
-- **Homebrew rust shadows rustup** — `which -a rustc` puts `/opt/homebrew/bin/rustc` FIRST. Prefix
-  `PATH=/Users/evanschultz/.cargo/bin:$PATH` or `xtask ci` fails "llvm-tools-preview not found".
-- **HK8/DL-100 nextest stall** is a saturated-target-dir problem, not a test problem.
-  **⚠ THIS BULLET PREVIOUSLY SAID "use a fresh `CARGO_TARGET_DIR`". THAT WAS WRONG AND DESTRUCTIVE —
-  DL-167 measured the outcome: 166 orphaned dirs, 91 GB, the volume filled to 291 MiB, and `git`
-  began FAILING MID-COMMIT.** Cargo never GCs a target dir (rust-lang/cargo#13136, open), so only a
-  human reclaims them. **Use the STANDING REUSED dirs — `/private/tmp/hylla-gate` (workspace) and
-  `/private/tmp/hylla-gate-tauri` (the `app/` gate, DL-168). NEVER `mktemp -d`, NEVER a new dir per
-  run.** Reuse is safe because `.cargo-lock` blocks concurrent Cargo rather than corrupting state.
-  Mint a throwaway ONLY to diagnose an HK8 recurrence, and delete it that session. §6 of this file
-  carries the same rule; they now agree. Never delete/rotate the old `<workspace>/target` cache
-  without explicit approval.
-  **A THIRD unmanaged dir already exists and nobody authorized it:** `/private/tmp/hylla-falsification-nextest`
-  (3.7 GB), created by two Sol falsification runs on 2026-08-09, plus a throwaway crate at
-  `/tmp/hylla-content-error-bound-4824db2c`. **Sol dispatch prompts must pin `CARGO_TARGET_DIR` to a
-  standing dir, or DL-167 recurs through the lens rather than through the orchestrator.**
-- **`cargo check` exit 0 says NOTHING about a trait-default runtime failure.** ICKPT is the receipt:
-  five defaulted trait methods, two forwarders missed, CI red. Run the tests.
-- **`sqlite3 count(*)` on `node_embeddings` returns 0 on a FULLY POPULATED table** (the
-  `libsql_vector_idx` expression index has an empty b-tree and gets chosen as a covering index).
-  `count(rowid)` also reads 0 on an unanalyzed db. **Use `count(node_id)` or enumerate.** libsql's own
-  engine reads it correctly; production vector search is alive.
-- **Graphify incremental extraction can under-report deletions.** Inspect the rebuilt delta; use
-  `--force` only when the shrink is expected and byte-verified.
-- **`/clear` does NOT restart the process** — MCP stdio servers keep running the old binary. Fully
-  restart to pick up Hylla MCP changes.
-- **`pkill -f` kills other sessions** — track exact PIDs. **Single-line Bash only**; `sed`/`awk` and
-  `python3 -c` are blocked by the command classifier (the `python3 -B <file>` form works). No
-  wall-clock estimates — work-volume metrics only.
+Always-true operational hazards live in **`HYLLA.md` §11**, which every harness loads. They are not
+current state, so they do not belong in this file (DL-203, one-fact-one-home). This section
+previously duplicated four of them and stated the `count(*)` hazard in a form DL-192 had already
+refuted by execution.
+
+**Current-state hazard, still live and NOT a §11 gotcha:** a THIRD unmanaged gate dir exists that
+nobody authorized — `/private/tmp/hylla-falsification-nextest` (3.7 GB), created by two Sol
+falsification runs on 2026-08-09, plus a throwaway crate at
+`/tmp/hylla-content-error-bound-4824db2c`. **Every Sol dispatch prompt must pin `CARGO_TARGET_DIR`
+to a standing dir, or DL-167 recurs through the lens rather than through the orchestrator.**
+Reclaim both once no run depends on them.
 
 ## 9. SIBLING REPO `lagom` — ACTIVE CASCADE, UNCOMMITTED WORK, DIFFERENT RULES
 
