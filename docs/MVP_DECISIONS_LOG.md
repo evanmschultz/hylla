@@ -4774,6 +4774,105 @@ through current public APIs (`LibsqlStorage.conn` is `pub(crate)`; `VectorIndex`
 `top_k`/`apply_embedding_outcomes`), which would invalidate the acceptance oracle at `emb2.md:202,
 203, 221, 251, 254, 256`. **Referred to an executed probe rather than ruled from reading.**
 
+## DL-198 · DELETION DETECTION IS BROKEN: a vanished file stays OPEN at HEAD forever, silently (probe, 2026-08-09)
+
+**EXECUTED PROOF, developer-suspected and confirmed. This is the most damaging finding of the
+session** — it corrupts every HEAD read, every search, and every enrichment frontier, **silently**,
+and it grows monotonically with every refactor.
+
+**ROOT CAUSE, orchestrator-verified at `crates/hylla-ingest/src/pipeline.rs:1021-1032`:**
+```rust
+for slot in per_file {
+    match slot.expect(…) {
+        FileWork::Built { path, out } => {
+            …
+            evict_file_paths.push(path);      // ← ONLY files the walk BUILT
+```
+**`evict_file_paths` is populated exclusively from files the walk actually built.** A file that no
+longer exists is never walked, never enters the list, and `apply.rs:1608` iterates only
+`&cs.evict_file_paths` — so nothing ever probes for open rows under a vanished path. **There is no
+reconciliation pass:** `rg 'vanish|deleted file|missing file|prune|tombstone|close_missing|disappear'`
+over `pipeline.rs`/`runner.rs` → one unrelated doc comment. (`reconcile.rs` is
+`reconcile_working_band` — GDD working rows, unrelated.)
+
+**EXECUTED: ingest 1 (`a.rs` + `b.rs`) → `rm b.rs` → ingest 2.** All four `b.rs` nodes still read
+`version_end IS NULL` — OPEN AT HEAD — and remained so after ingest 3:
+```
+probe@main/#content:./repo/b.rs/function_item:071817f0a49d2a17:0   1000000
+probe@main/./repo/b.rs                                             1000000
+probe@main/./repo/b.rs/#function_item-0                            1000000
+probe@main/./repo/b.rs/beta                            ./repo/b.rs  1000000
+```
+The `contains` edge too. **`hylla` reported SUCCESS**, and ingest 3's summary line read
+`4 version window(s) closed` — never mentioning `b.rs`. **A deleted file is permanently present at
+HEAD and the CLI says nothing.**
+
+**SECOND, NARROWER DEFECT in the same path:** `apply.rs:1613-1616` selects eviction candidates by
+`file_path = ?4`, but only `code.function_item` rows carry a non-null `file_path` — `code.File` and
+`registry.SlotAnchor` rows have it NULL. **Those node classes are unreachable by eviction even when
+the path IS in the list.**
+
+**RELATED, ALSO EXECUTED — IDENTITY IS SLOT-INDEXED, NOT PATH+NAME DERIVED.** Replacing
+`pub fn alpha()` with `pub fn gamma()` in the same file produced:
+```
+node_id = probe@main/./repo/a.rs/alpha     name = gamma     content = pub fn gamma() -> u32 { 3 }
+```
+plus a minted edge `…/a.rs/alpha --renamed-to--> …/a.rs/gamma` **whose target node DOES NOT EXIST**
+anywhere in the table. The content anchor for gamma carries `name = alpha`. **The rename-alias
+machinery is half-wired: the alias edge points into the void while the real node keeps the stale id.**
+Whether slot-stickiness is intended rename-tracking is a design question; **the dangling edge target
+and `node_id` ≠ `name` are defects either way.**
+
+**WHAT IS SOUND — recorded so the fix does not disturb it.** Three temporal tiers are real and
+distinct (`Snapshot` `snapshot.rs:43`; `Version` `release.rs:91` with the `major<<42|minor<<21|patch`
+pack asserted at `:356-359`; `VersionScheme::{SemverBitpack,GitOrdinal}` doc'd never-comparable), with
+a persisted `snapshot_versions` mapping (`schema.rs:127-136`) and a partial UNIQUE index enforcing
+git-hash→ordinal injectivity by construction. **Supersede-by-window-close WORKS** —
+`close_open_node_window` (`apply.rs:3186-3199`) sets `version_end` and retains the old row;
+forward-only is enforced by the domain type. Executed proof shows the three-window chain for a
+repeatedly-modified file exactly as designed.
+
+**THE ENRICHMENT PARALLELISM IS BETTER THAN THE DOCS SAY.** Levels ARE computed (`plan.rs:31-33,103`)
+but dispatch does NOT consult them: `ready.rs:83-99` gates each unit solely on its own `dep_nodes`,
+iterating every unit each call. **No barrier, no batch boundary — a chain at depth 15 and one at
+depth 5 dispatch together.** The frontier is recomputed from a fresh store read every call, so there
+is no scheduler state to go stale. Test-locked at `plan.rs:196-210` and `ready.rs:175`.
+
+**BUT THE CONTEXT IS HALF-DELIVERED — pure cost, no benefit.** `EnrichmentContext`
+(`handlers/context.rs:332-344`) carries **containment children ONLY**. R5 is real but only on the
+GATE: `handlers/ready.rs:125` waits for `imports` deps to be summarized — and then hands the agent a
+context that does not contain them. **Hylla pays for the wait and delivers none of the benefit**,
+precisely where cross-file understanding matters most.
+
+**DL-194's O(N) FRAMING IS WRONG AND IS CORRECTED HERE.** `node_embeddings` (`vector.rs:69-78`)
+carries `scope_kind`, `artifact_id`, `branch`, `version_start`, `version_end` — **every predicate the
+outer `WHERE` already uses** (`:849-857`), with `(scope_kind, artifact_id, branch)` leading the PK.
+Applying the same clause vector (already built at `:773-786`) to the `COUNT` makes `fetch_k` the
+matching-pool size while preserving the no-silent-undercount guarantee exactly. **The developer
+identified this; it is a small, safe change, not an inherent limitation.** `fetch_k` stays
+O(scoped-N) rather than O(k) — a real ANN-over-filtered-set limit — but that is the difference
+between "this artifact at HEAD" and "the whole corpus". Preserve the `COUNT(node_id)`-not-`COUNT(*)`
+planner trap (`:803-817`).
+
+**`top_k` IS HEAD-ONLY** — `vector.rs:773` hardcodes `version_end IS NULL` and the signature
+(`:750-755`) has **no snapshot/version/ordinal parameter**. Vector time-travel is ABSENT. §1's "REAL
+time-travel" does not carve vector out, and should.
+
+**A CLAIMED TEST DOES NOT EXIST.** HYLLA.md §1 asserts enrichment crash recovery is "test-locked".
+`rg 'restart|resume|re-emit|reemit' crates/hylla-enrich/src/` → **zero**; `rg -l crash
+crates/hylla-enrich/` → **zero files**. The behaviour holds by construction (state re-derived from
+persisted `enrichment_status`), but the named lock is missing — a refactor caching scheduler state
+would break it silently.
+
+**UNKNOWN, explicitly:** doc/paper/book temporal parity was NOT probed (no PDF run). Structural
+inference says the same `evict_file_paths` fold applies, so B4's gap is likely WORSE for papers where
+a re-chunk can strand many nodes — **inference, not evidence. Needs a real two-pass PDF probe.**
+
+**SIDE EFFECT TO REAP:** the probe wrote `~/Library/Application Support/io.hylla.app-dev/hylla.db`
+(it set no `HYLLA_DATA_DIR`, and CLI ingest resolves to the platform app_data_dir — **confirming
+HYLLA.md §10's `hylla-cli` `.hylla/db.sqlite3`-relative-to-cwd cell is STALE**) plus
+`scratchpad/b4/`.
+
 ## DL-197 · DENYLISTS ARE WANTED AND CORRECT; HYLLA.md §1's "never a denylist" is WRONG (dev-ruled, 2026-08-09)
 
 **The constitution was refuted by the developer, not by the code. DL-196 BLOCKING-1 reported that
