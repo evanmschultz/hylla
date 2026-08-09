@@ -96,9 +96,22 @@ Per HYLLA.md §5, before accepting ANY delegated result:
 is reached ONLY via headless `codex exec` — NOT the Agent tool:
 
 ```
+CARGO_TARGET_DIR=/private/tmp/hylla-gate \
 codex exec -m gpt-5.6-sol -c model_reasoning_effort="high" \
+  --ignore-user-config --ephemeral --strict-config \
+  -c project_doc_max_bytes=0 \
   -c mcp_servers.hylla_researcher.enabled=false --json "$(cat <prompt-file>)" < /dev/null
 ```
+
+**Every flag above is verified present at `codex-cli 0.147.0` (DL-209).** `--ignore-user-config` is
+the biggest isolation win — without it Sol inherits ALL of `~/.codex/config.toml` (your model,
+plugins, `[projects]` trust, every other MCP server); auth still resolves from `CODEX_HOME`, so it
+is safe. `--ephemeral` persists no session files. `--strict-config` hard-fails on an unknown config
+key, which is fail-loud per §1. `project_doc_max_bytes=0` stops discovered `AGENTS.md` files from
+loading. **NEVER add `--ignore-rules`** — it disables execpolicy `.rules`, i.e. it REMOVES a
+restriction; it is not a context lever.
+**Pin `CARGO_TARGET_DIR` on every Sol dispatch** or DL-167 recurs through the lens (a Sol run
+already minted an unauthorized 3.7 GB dir).
 
 Keep the raw JSONL as a durable artifact outside model context. The `cas_*_qa_falsification`
 personas run on opus and are the **fallback for when codex is unavailable** (exit 143 /

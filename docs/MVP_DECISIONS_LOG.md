@@ -7084,3 +7084,77 @@ by a cross-checking planner that re-derived the anchors instead of trusting the 
 **Reinforces `docs/CASCADE_METHODOLOGY.md` §11.3 rule 1: a correction inherits NONE of the
 confidence of the finding it fixes.** The `doc.File`-has-a-locator claim must be grepped out of the
 whole doc set, not just the two places named here (§11.3 rule 3).
+
+## DL-209 · Harness sandbox facts re-derived at current versions; `ta` is INSPIRATION ONLY (2026-08-09)
+
+**STANDING RULE, dev-ruled: `ta` and `Tillsyn` may be used as SOURCES OF INSPIRATION AND RESEARCH
+ONLY. Neither may be cited as authority for how any tool behaves, nor as a design reference.**
+Both are months stale and both contain choices we have measured as wrong. **The one thing we DO want
+from `ta` is the richer cascade-methodology material** — and even that gets re-derived before use.
+Verification of that ruling's necessity: re-checking four `ta` claims at current tool versions found
+**two wrong** (one flatly refuted, one right-for-the-wrong-reason).
+
+Probed at **`claude 2.1.226` / `codex-cli 0.147.0`** (ta's were recorded at 2.1.150 / 0.133.0).
+Every result below is an EXECUTED probe with a positive control, or a quoted primary doc.
+
+**1. MCP SERVERS RUN OUTSIDE THE CODEX SANDBOX — STILL TRUE, and it is a SECURITY CONSTRAINT.**
+Executed: a hermetic MCP server injected via `-c mcp_servers.probe.command=` under
+`codex exec --sandbox read-only` (session header printed `sandbox: read-only`) **created a file
+outside the workspace with no error.** Controls both passed — `codex sandbox -c
+sandbox_mode=read-only -- touch …` returned `Operation not permitted`, and the same touch
+unsandboxed succeeded. **The sandbox bounds the MODEL'S SHELL, not MCP server processes; an injected
+or compromised MCP server has full user authority regardless of `--sandbox`.** State this wherever a
+read-only codex lens is claimed. Whether the same holds for claude is **UNVERIFIED** (probing it
+would require a config write, out of read-only scope).
+
+**2. "`--sandbox` is inert in `exec` without `-c approval_policy=never`" — REFUTED.** Executed:
+`codex exec --sandbox read-only`, header `approval: on-request`, no approval override; the model's
+`touch` returned `Operation not permitted`, exit 1, file absent. **`--sandbox` is live in `exec` on
+its own.** Drop the approval_policy workaround as a sandbox fix.
+
+**3. "`-a never` is an invalid flag" — VERIFIED but MUST BE SCOPED.** `codex exec -a never` →
+`error: unexpected argument '-a' found`; `--ask-for-approval` likewise rejected in `exec`. **It IS
+valid on the top-level/interactive form** (`untrusted|on-request|never`). In `exec`, use
+`-c approval_policy=never`.
+
+**4. claude's `//` path form — FORM VERIFIED, ta's RATIONALE REFUTED.** Primary
+(`code.claude.com/docs/en/permissions`, 2026-08-09): a single leading slash **anchors at the
+SETTINGS SOURCE, not the filesystem root** — it does not "deny everything" as ta claimed. Our
+`settings.local.json` already uses the correct `//` form; `settings.json` carries no path rules.
+
+**5. WE WERE PULLING NONE OF THE REAL ISOLATION LEVERS.** All exist at 0.147.0, verified from
+`codex exec --help` and a `--strict-config` probe with a bogus-key control. Now applied to the Sol
+recipe in `.claude/skills/cascade/SKILL.md`: `--ignore-user-config` (**the biggest win — without it
+Sol inherits ALL of `~/.codex/config.toml`: model, plugins, `[projects]` trust, every other MCP
+server; auth still resolves from `CODEX_HOME`, so it is safe**) · `--ephemeral` · `--strict-config`
+(fail-loud on unknown config keys, matching §1) · `-c project_doc_max_bytes=0` (stops discovered
+`AGENTS.md` loading).
+**NEVER add `--ignore-rules`.** It disables execpolicy `.rules` — it REMOVES a restriction and is
+not a context lever. This resolves ta's self-contradiction: the doc FORBIDDING it was the right one.
+
+**6. THE GATE-CONTRACT SHAPE IS WORTH BUILDING, with three honest failure clauses.** One declared
+`{edit[], writable_dirs[], bash_deny[], network}` per agent, translated per harness, failing loud
+where a harness cannot honour a clause. codex 0.147.0 gained a real `[permissions]` profile model
+(`extends :read-only|:workspace|:danger-full-access`, per-path `read`/`write`/`deny`, `[network]`
+with `enabled` + `domains`). Mapping:
+· **`writable_dirs[]` — faithful on BOTH.** Strongest field. Dir-level deny enforced (probed).
+· **`edit[]` — PARTIAL, and the codex failure is SILENT.** Measured: an EXACT literal path deny
+  enforces (`rc=1`); a GLOB deny **compiles and does not enforce** (`**/*.env`, `*.env`, `**/*.key`
+  all `rc=0`), with a `:read-only` control proving profiles were applied. **So `edit[]` must accept
+  exact literal paths ONLY on codex and FAIL LOUD on any glob** — a silent non-enforcing deny is the
+  NO-SILENT-CAPS class. On claude, emit `Edit(...)`, **never `Write(...)`**: only `Edit()`/`Read()`
+  path rules are consulted; `Write()`/`MultiEdit()`/`NotebookEdit()` path rules are accepted, never
+  checked, and merely warn. claude's enforcement is tool-level, NOT OS-level, and per its own docs
+  does not apply to subprocesses reading or writing indirectly.
+· **`bash_deny[]` — NO established codex counterpart.** claude has `Bash(...)` deny (its own docs
+  warn argument-constraining patterns are fragile). codex's nearest is execpolicy `.rules`, which is
+  **UNVERIFIED — never fetched, never probed.** Treat `bash_deny` as claude-only and fail loud on
+  codex until execpolicy is verified.
+· **`network` — codex faithful (`enabled` bool + domains); claude PARTIAL** (domain allowlist; the
+  exact "fully off" key is UNVERIFIED).
+· **MCP-server scope — NO field survives translation.** Per finding 1, any gate contract MUST
+  declare MCP servers OUT OF SCOPE on codex, and UNVERIFIED on claude.
+
+**STILL UNVERIFIED, do not assert:** codex execpolicy `.rules` semantics · whether claude MCP
+servers sit inside its Bash sandbox · claude's exact "network fully off" key · whether codex globs
+enforce at a non-OS layer (`codex sandbox` exercises only the OS layer).
