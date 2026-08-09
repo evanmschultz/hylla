@@ -45,14 +45,15 @@ policy: STOP, it is wrong.
 
 ## 1. LIVE STATE
 
-- **Hosted CI GREEN, re-derived 2026-08-08:** `ci` SUCCESS at `45ecb06e` (= `origin/main`, working
-  tree CLEAN, 0 unpushed). Earlier green in the same session: `9c75a74b`. **Re-derive with
-  `gh run list --limit 5 --json conclusion,headSha,name` — never quote a CI verdict from prose, and
-  never treat a shell exit code as the verdict (ARTICLES.md B5 #1).**
+- **CI: last GREEN at `45ecb06e` (ci + coverage SUCCESS). `origin/main` is AHEAD of that** — this
+  file's own commit and any later docs commits are NOT covered by that run. **Never read this bullet
+  as "HEAD is green."** Re-derive both halves: `git rev-parse --short HEAD` AND
+  `gh run list --limit 5 --json conclusion,headSha,name`. Never quote a CI verdict from prose, and
+  never treat a shell exit code as the verdict (ARTICLES.md B5 #1).
 - **SIBLING REPO `lagom` HAS UNCOMMITTED WORK — `/Users/evanschultz/Developer/hylla/lagom/main` @
   `5c7ac1a`.** Two modified files (`crates/lagom-core/src/policy.rs`,
   `crates/lagom-proxy/src/lib.rs`), `just ci` GREEN (90 core / 33 config / 28 proxy / 21 cli / 18
-  roundtrip, 0 failed). **LAGOM'S GOVERNANCE APPLIES THERE, NOT HYLLA'S:** its own `CLAUDE.md`,
+  roundtrip, 0 failed; plus `tests/e2e_real_upstream.rs` reporting 1 IGNORED — a named skip, not a pass). **LAGOM'S GOVERNANCE APPLIES THERE, NOT HYLLA'S:** its own `CLAUDE.md`,
   `CASCADE_METHODOLOGY.md`, `SPEC.md`; gate is `just ci`; droplet budget ≥3 symbols / >80 LOC / >3
   files; **NOBODY BUT THE DEVELOPER RUNS GIT THERE.** See §9.
 - **Unpushed:** re-derive with `git rev-list --count origin/main..HEAD`. Never quote a number here.
@@ -70,20 +71,23 @@ policy: STOP, it is wrong.
 
 ### D2 — the MVP blocker, SPLIT into four drops (DL-160)
 
-**"ZERO production callers" IS CORRECTED — it understated what exists (DL-171, probe D2.5-P1).**
+**"ZERO production callers" IS CORRECTED FOR `hylla-harness` ONLY (DL-171, probe D2.5-P1). The ENGINE still has no caller — `HYLLA.md`'s hylla-workflow row remains true about `hylla-workflow` itself.**
 `hylla-harness/src/workflow.rs:224` `WorkflowAgentSpawner` (`impl AgentSpawner` at `:257`) is a
 **COMPLETE production spawner** — RunDir isolation, lagom mint + re-verify, promote-to-`audit.db`,
 cancel bridging. It has zero CALLERS, which is different. **`Engine` + that spawner composed END TO
 END with ZERO production LOC changed**, verified by a real promoted `audit.db` row. **The gap is
 route resolution + admission, NOT engine or transport work — anyone planning D2.5 as an engine
-change is planning the wrong unit.** Structural constraint found by the same probe: the wiring MUST
-be a NEW CRATE — `hylla-harness` has no `hylla-settings` dep (deliberate), `hylla-workflow` does not
-re-export `SettingsDb`, and NOTHING in the workspace depends on `hylla-harness`.
+change is planning the wrong unit.** Constraint found by the same probe: the wiring SHOULD be a NEW CRATE — `hylla-harness` has no
+`hylla-settings` dep, `hylla-workflow` does not re-export `SettingsDb`, and NOTHING in the workspace
+depends on `hylla-harness`. **This is a LAYERING RULING, not a compile constraint** —
+`hylla-harness/Cargo.toml:3-4` states the no-dep rule as policy ("typed serde boundary instead"), and
+`hylla-settings` does not depend on `hylla-harness`, so adding the edge WOULD compile.
+`docs/DEFERRED.md:181` names that alternative.
 
 - **D2-α — schema v10 + SECRET ELIMINATION. ✅ DONE 2026-08-08, CI-green, both QA lenses satisfied.**
   Shipped: `aa601c19` preflight on BOTH write paths · `fcd32ffb` read projection · `d6066eea` name
   harvest · `2f1d2edc` guarded DROP · `6191e7fb` checkpoint · `d7ccf25a` atomic v10 unit ·
-  `b07e6fa6` the permanent byte-grep CI lock · `4b4713c9` marker-decode leak fix.
+  `b07e6fa6` the permanent byte-grep CI lock · `4b4713c9` marker-decode leak fix · `43e43358` secure_delete verified on every connection (LOAD-BEARING — HYLLA.md names secure_delete=ON, not the checkpoint, as what actually erases).
   **Both lenses FAILED the first attempt and found DIFFERENT defects (DL-170):** Sol found DL-169
   RECREATED 19 lines below its own fix (`migrate.rs:422` decoded the prior marker as
   `Vec<String>` with `?`, leaking the value into a `SettingsError` AND aborting migration, leaving
@@ -94,7 +98,7 @@ re-export `SettingsDb`, and NOTHING in the workspace depends on `hylla-harness`.
   indistinguishable from a harvested name; parse boundaries outside `hylla-settings` are UNAUDITED
   (DL-169). Named follow-up: have `setting_set` REJECT writes to reserved `migration.*` keys.
 - **D2-β — canonical `HarnessProfile`.** Two incompatible types share the name:
-  `hylla-settings/src/harness.rs:93 prefix: String` vs `hylla-harness/src/profile.rs:123
+  `hylla-settings/src/harness.rs:95 prefix: String` vs `hylla-harness/src/profile.rs:123
   prefix: Vec<String>`, so **every shipped default row is un-spawnable by construction.** Canonical
   type lives in `hylla-settings` (`hylla-settings → hylla-harness` would cycle via
   `hylla-workflow/Cargo.toml:21`). Collapse `prefix|cmd|headless_cmd|args` into ONE
@@ -127,11 +131,14 @@ rows** — the invariant is about eligible content, never a raw row count.
   `content_embedding: None`.
 - **The concept path cannot authenticate:** `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
   AUTHLESS `OpenAiCompat::new` for both embedder and chat.
-- **The openai-compat adapter has NO HTTP timeouts:** both constructors
-  (`hylla-llm/src/openai_compat.rs:41,57`) use `reqwest::Client::new()` without `timeout` or
-  `connect_timeout` (HYLLA.md §8 requires both). Scope precisely — other clients DO set them
-  (`hylla-ingest/src/retraction/mod.rs:30-45`). A hardcoded default would itself be a silent cap; the
-  value must be DECLARED.
+- **openai-compat timeouts — CORRECTED 2026-08-08, the old "adapter has NO HTTP timeouts" is FALSE.**
+  There are THREE public ctors: `new` (`:47`) and `with_api_key` (`:64`) call `Client::new()` at `:50`
+  and `:71` and are marked **`E8-OWNED, UNBOUNDED — do not use on any new path`**; **`bounded` (`:88`)
+  sets BOTH** via `Client::builder().timeout(..).connect_timeout(..)` (`:95-97`) and is the ONLY ctor
+  that can mint a `BoundedEmbedder`. **The live defect is therefore narrow:** `concepts.rs:766-767`
+  still calls the unbounded `new`. The adapter does not lack the capability. Values are DECLARED
+  (`providers.<p>.timeout_ms`/`connect_timeout_ms`, fail-loud when absent) — a hardcoded default
+  would itself be a silent cap.
 - Dev/e2e embedding route: `providers.openrouter` + `models.embed_content =
   "openrouter/openai/text-embedding-3-small"`, 1536-dim. `split_provider_model` splits on the FIRST
   slash only. OpenAI-direct is an equivalent route.
@@ -146,7 +153,7 @@ rows** — the invariant is about eligible content, never a raw row count.
   that the clusters are not file-local — it does NOT prove containment edges failed to drive the
   clustering. An edge-ablation comparison is required before making that claim in any paper.
 - **Names are NOT ratified.** `ConceptGroup` is the RECORDED standing proposal (`SPEC.md:1237-1239`,
-  `HYLLA.md:543`); final developer ratification remains. **SEVEN identifiers move together:** the Rust
+  `HYLLA.md:582`); final developer ratification remains. **SEVEN identifiers move together:** the Rust
   type, both `get_*` fns, the module filename, the MCP wire name, and BOTH FE-API fields
   (`communities` and `include_communities`). A `ConceptExtent`-via-Formal-Concept-Analysis argument
   was WITHDRAWN (FCA concepts are lattice-derived; Hylla's are LLM-extracted) — `ConceptExtension`
@@ -201,7 +208,7 @@ key; embeddings are the only paid call. **NO BUDGET CEILING.**
 
 1. **You cannot edit Hylla CODE through Hylla.** `SettingsDb::lsp_set` has ZERO production callers
    (every call site is a test); there is no `hylla lsp` subcommand (`ls crates/hylla-cli/src/cmd/` =
-   common, config, data, ingest, mod, retraction, serve, skill, trust). So `lsp_gate` fail-closes and
+   common, config, data, ingest, mod, retraction, serve, skill, snapshots, trust). So `lsp_gate` fail-closes and
    every `edit_region`/`create_file`/`move_file` on a code-language file is REFUSED. Non-code files
    ARE writable by design (`hylla-mcp/src/tools/gdd.rs:3507-3512`), so GDD works for docs today and is
    dead for code. **The product thesis is switched off with no switch.**
@@ -242,7 +249,7 @@ key; embeddings are the only paid call. **NO BUDGET CEILING.**
    PRODUCTION forwarding newtypes (`hylla-mcp/src/tools/ingest.rs:124` `StorageAdapter`,
    `hylla-mcp/src/tools/skill.rs:155` `CommittedOnlyReads`), and seven test-side. **Every `Storage`
    trait growth, CLASSIFY which impls promise transparent delegation — **do NOT mechanically update
-   all nine.** `StorageAdapter` IS a transparent forwarder; `CommittedOnlyReads`
+   all ten.** `StorageAdapter` IS a transparent forwarder; `CommittedOnlyReads`
    (`hylla-mcp/src/tools/skill.rs:147-150`) DELIBERATELY lets non-read methods inherit fail-loud
    defaults, and `DefaultOnlyStore` deliberately tests those defaults. A missed *transparent* forwarder
    silently inherits a fail-loud default; a deliberate non-forwarder must not be "fixed".
@@ -277,25 +284,25 @@ key; embeddings are the only paid call. **NO BUDGET CEILING.**
    legacy `__corpus__@concepts/<slug>` id via `ConceptSlug::from_raw`, making opaque `sense/<uuid>`
    senses structurally unreachable) and the missing write-side endpoint-existence check
    (`hylla-storage-libsql/src/apply.rs:1801`: endpoint existence stays "READ-SIDE-DEFENDED").
-9. **`.codex/hylla-researcher.toml:4` sets a RELATIVE, cwd-resolved `data_dir`.** An absent corpus is
+12. **`.codex/hylla-researcher.toml:4` sets a RELATIVE, cwd-resolved `data_dir`.** An absent corpus is
    SILENTLY AUTO-CREATED empty instead of failing loud. Both current launchers compensate by accident
    (`.mcp.json:17` via `HYLLA_DATA_DIR`; `.codex/config.toml` via cwd), so it is latent, not active.
    **Fix: absolute `data_dir`, plus a fail-loud distinction at serve startup between "corpus absent"
    and "corpus present but empty".**
-10. **UNEXPLAINED — a recorded SHA-256 does not match.** `docs/MVP_DECISIONS_LOG.md:3374-3375` says the
+13. **UNEXPLAINED — a recorded SHA-256 does not match.** `docs/MVP_DECISIONS_LOG.md:3374-3375` says the
     isolated researcher corpus "remains byte-identical at `5fdcd59e…`". Re-measured 2026-08-08: corpus
     `4364df1a…`, settings `7d37c79f…`. Neither matches. Stale record or a different file — not chased.
-11. **ICKPT landed ahead of its ruling.** It adds `apply_ingest_candidate`
+14. **ICKPT landed ahead of its ruling.** It adds `apply_ingest_candidate`
     (`hylla-storage/src/traits.rs:1462`) and `finalize_ingest_candidate` (`:1475`) as trait-level write
     entrypoints where HYLLA.md §1 enumerates `apply` + `apply_cas` + `promote_working` exhaustively,
     and REPLACES the ratified structural-ingest crash-recovery model — zero `journal` references remain
     in `pipeline.rs`. **No developer ruling; the code is committed and pushed.**
-12. **`hylla-mcp` advertises itself as `rmcp` 2.1.0** — it never overrides `get_info` (zero hits).
-13. **The `agent_record` sink stores tool payloads UNREDACTED** at the BARE-ROOT
+15. **`hylla-mcp` advertises itself as `rmcp` 2.1.0** — it never overrides `get_info` (zero hits).
+16. **The `agent_record` sink stores tool payloads UNREDACTED** at the BARE-ROOT
     `.claude/agent-records/` (mode `0600`, ids path-sanitized). Add redaction + retention before
     relying on it; keep it out of any archive that leaves the machine. Append atomicity is
     best-effort — a malformed line is a RECORDING GAP and must fail closed.
-14. **The audit hook has a two-mode failure the error log does not distinguish.** Counters are LIVE:
+17. **The audit hook has a two-mode failure the error log does not distinguish.** Counters are LIVE:
     at a 2026-08-08 snapshot, 189 `transcript_unresolved` lines in
     `.claude/hooks/agent_audit_errors.log` against 212 `.toon` audits in `.claude/agent-audits/`. The
     hook succeeds at `SubagentStop` and fails a benign `PostToolUse` race (background agents return
@@ -354,7 +361,7 @@ still returned exit 0. **`GATE_RESULT: PASS` with exit 0 is the ONLY pass.**
 
 **`cargo xtask --help` DOES NOT WORK** — `xtask/src/main.rs:32` is a hand-rolled
 `std::env::args().nth(1)` match with no clap. Valid tasks: `ci`, `fmt`, `lint`, `test`, `coverage`,
-`size`, `env-guard`.
+`size`, `env-guard`, `reclaim`. (`main.rs:34` is the hand-rolled `args().nth(1)` match; `:32` is `COVERAGE_FLOOR`.)
 
 ```bash
 set -o pipefail
@@ -463,12 +470,12 @@ so a misspelled key was SILENTLY DROPPED and `#[serde(default)]` substituted a W
 **Worst part is not a typo scenario:** `default-presence` (kebab) is CANONICAL on the `lagom.toml`
 face while core expects `default_presence` (snake), and each face rejects the other's spelling — a
 copy-paste hazard between `lagom.toml` and mint JSON. Highest exposure was
-`lagom-proxy/src/lib.rs:108` `parse_dynamic_overlay`, **SPEC §8.1's per-agent scoping mechanism**.
+`lagom-proxy/src/lib.rs:104` `parse_dynamic_overlay` (the `from_value` is `:108`), **SPEC §8.1's per-agent scoping mechanism**.
 
 ### DONE — uncommitted in the working tree, `just ci` GREEN
 `crates/lagom-core/src/policy.rs` — `deny_unknown_fields` on `Constraint` (`:60`), `ToolPolicy`
 (`:105`), `Policy` (`:134`), each with a doc comment citing its named lock inline per the
-ABSOLUTE-CLAIM RULE. `crates/lagom-proxy/src/lib.rs:263` — the overlay lock, **0 production LOC**.
+ABSOLUTE-CLAIM RULE. `crates/lagom-proxy/src/lib.rs:274` `mint_typoed_dynamic_overlay_key_is_rejected_not_silently_widened` — the overlay lock, **0 production LOC**.
 Every guard proven red-able by toggling it off and reproducing d1's payload verbatim.
 Developer rulings captured: route embedders through `lagom_config::load()` (NO `alias` on core;
 Hylla already does this via `79db4810`) · accept the 0.x hard-error break on py/node/Go · accept the
