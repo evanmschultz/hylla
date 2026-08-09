@@ -1,0 +1,76 @@
+{
+  "cascade": "pdfcaps",
+  "lens": null,
+  "status": "pending",
+  "target_id": "PC",
+  "comments": [],
+  "outcome": null,
+  "id": "PC-P0",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "title": "CONTROL: a declared max_pages cap is ignored at HEAD",
+  "objective": "Capture the RED control leg BEFORE any wiring lands: with doc.pdf_gate.max_pages declared as 1 through the env layer, the real two-PDF ingest still SUCCEEDS, proving the declared cap never reaches the gate. Must run at pre-fix HEAD - every CLI wiring droplet is blocked on it.",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [
+    "hylla-cli",
+    "hylla-doc",
+    "hylla-config"
+  ],
+  "acceptance": [
+    "Leg A (control, REQUIRED RED): HYLLA_DOC__PDF_GATE__MAX_PAGES=1 exported, the existing live-wiring test PASSES unchanged - files_ingested == 2, files_skipped == 0. A declared cap of one page did not reject a multi-hundred-page corpus.",
+    "Leg B (baseline sanity, REQUIRED GREEN): the same test with NO env var also passes, so leg A's pass is not an artifact of a broken harness.",
+    "Leg C (static control): `rg -n 'resolve_pdf_gate_caps' crates/ --type rust` returns hits ONLY inside crates/hylla-config/src/pdf_gate.rs plus the re-export at crates/hylla-config/src/lib.rs:37, and every pdf_gate.rs hit other than the definition at :108 sits below the #[cfg(test)] mod tests boundary at :119. Record the exact hit list - 'zero PRODUCTION callers', never 'zero callers' (DL-200).",
+    "Raw stdout/stderr of all three legs preserved as a durable artifact; a claimed measurement with no retained artifact is not evidence."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:567-645",
+      "importance": "primary",
+      "label": "ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs - the probe vehicle; already binds vendor/pdfium/lib/libpdfium.dylib and ingests fixtures/papers, asserting files_ingested == 2"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-cli/src/cmd/common.rs:69-80",
+      "importance": "primary",
+      "label": "build_cascade pushes Layer::from_env() last, so HYLLA_DOC__PDF_GATE__MAX_PAGES lands as doc.pdf_gate.max_pages at highest precedence - the declaration IS reaching the cascade; only the consumer is missing"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-config/src/pdf_gate.rs:185-201",
+      "importance": "supporting",
+      "label": "env_layer_overrides_a_cap_and_reports_env_provenance - locks the HYLLA_DOC__PDF_GATE__* naming convention this probe relies on"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-doc/src/loader.rs:165",
+      "importance": "primary",
+      "label": "gate(&bytes, &PdfGateCaps::default()) - why leg A is expected to pass"
+    },
+    {
+      "kind": "file",
+      "ref": "fixtures/papers/quant-ph-0702225.pdf",
+      "importance": "supporting",
+      "label": "2438489-byte real arXiv PDF, far more than 1 page"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate HYLLA_DOC__PDF_GATE__MAX_PAGES=1 cargo nextest run -p hylla-cli -E 'test(ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs)' --no-capture",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs)' --no-capture",
+    "rg -n 'resolve_pdf_gate_caps|PDF_GATE_DEFAULTS_TOML' crates/ --type rust"
+  ],
+  "unknowns": [
+    "If the vendored dylib is absent the test early-returns with an eprintln SKIP and leg A would pass VACUOUSLY. The probe MUST assert the SKIP line is ABSENT from stdout before recording leg A as RED.",
+    "Probe execution is a build-running role; per CASCADE_METHODOLOGY 5.1 the planner runs nothing that builds. Orchestrator or the dispatched probe runner executes these commands."
+  ],
+  "require_children_complete": false
+}

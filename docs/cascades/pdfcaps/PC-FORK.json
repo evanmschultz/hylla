@@ -1,0 +1,80 @@
+{
+  "cascade": "pdfcaps",
+  "lens": null,
+  "status": "pending",
+  "target_id": null,
+  "comments": [],
+  "outcome": null,
+  "id": "PC-FORK",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "human-verify",
+  "title": "FORK: where the config-to-gate caps mapping lives",
+  "objective": "Developer/orchestrator ruling required: hylla_config::PdfGateCaps (six Resolved<u64>) must become hylla_doc::gate::PdfGateCaps (five usize + one u64). Option C duplicates a private helper per caller; Option A single-sources it behind a NEW dependency edge that only the orchestrator may add. The planner does not pick.",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [
+    "hylla-doc",
+    "hylla-config",
+    "hylla-cli",
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "A recorded ruling naming Option A or Option C, with the reason. PC-B3, PC-B4 and PC-B5 are blocked until it exists.",
+    "If Option A: the orchestrator (never a builder, HYLLA.md section 2) adds hylla-config as a path dependency of crates/hylla-doc/Cargo.toml, and PC-B3/PC-B5 shrink to a caps.try_into()? edit while PC-B4 is superseded by a hylla-doc-side error variant. The plan is then AMENDED and plan-QA re-measures EVERY droplet (section 3).",
+    "If Option C: PC-B3/PC-B4/PC-B5 proceed exactly as written."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": "crates/hylla-config/src/pdf_gate.rs:54-68",
+      "importance": "primary",
+      "label": "hylla_config::PdfGateCaps - six Resolved<u64> fields, widths deliberately u64 so the config layer never carries a platform-dependent usize"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-doc/src/gate.rs:66-80",
+      "importance": "primary",
+      "label": "hylla_doc::gate::PdfGateCaps - the consumer struct: max_file_bytes/max_object_count/max_nesting_depth/max_total_decompressed/max_pages are usize, max_decompression_ratio is u64"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-doc/Cargo.toml:11-23",
+      "importance": "primary",
+      "label": "hylla-doc deps today: hylla-model, hylla-storage, hylla-blob-fs - NO hylla-config. Option A adds that edge."
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-config/Cargo.toml:11-19",
+      "importance": "primary",
+      "label": "hylla-config has ZERO hylla dependencies, so a hylla-doc -> hylla-config edge introduces NO cycle"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:490-505",
+      "importance": "supporting",
+      "label": "pdfium_lib_dir - the existing MIRRORED-helper precedent Option C follows (its twin is crates/hylla-mcp/src/tools/ingest.rs:523-535)"
+    },
+    {
+      "kind": "doc",
+      "ref": "HYLLA.md:1",
+      "importance": "primary",
+      "label": "section 1: hylla-config is the SOLE config reader (env-guard enforced). Neither option moves cap RESOLUTION out of hylla-config; only the width mapping moves."
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "none - decision node; no command"
+  ],
+  "unknowns": [
+    "Option C duplicates ~18 LOC of conversion in two crates and duplicates the usize::try_from failure mode; Option A single-sources it but widens hylla-doc's dependency surface. Neither is obviously right; that is why this is a fork and not a planner choice.",
+    "usize::try_from(u64) is infallible on 64-bit targets, so the overflow arm is UNTESTABLE on this machine. Whichever option lands, the arm must still be typed and fail loud, never an `as` cast - a silent truncation here would be exactly the defect this cascade closes."
+  ],
+  "require_children_complete": false
+}

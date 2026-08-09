@@ -1,0 +1,90 @@
+{
+  "cascade": "pdfcaps",
+  "lens": null,
+  "status": "pending",
+  "target_id": null,
+  "comments": [],
+  "outcome": null,
+  "id": "PC-B5",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "build",
+  "title": "MCP ingest resolves declared caps into the loader",
+  "objective": "Make hylla-mcp's resolve_doc_loader seed its env-only cascade with PDF_GATE_DEFAULTS_TOML and hand the resolved caps to bind_at, closing the second and last silent-coercion path. 2 blocks: the mirrored width-mapping helper and the changed resolve_doc_loader. ~40 prod LOC, 1 prod file.",
+  "risky": true,
+  "blocked_by": [
+    "PC-FORK",
+    "PC-B1",
+    "PC-B4"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-mcp",
+    "hylla-config",
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "Cascade::standard(\"\", None) at :513 becomes Cascade::standard(hylla_config::PDF_GATE_DEFAULTS_TOML, None) - the defaults layer this surface currently ships empty.",
+    "resolve_doc_loader resolves the caps from that same cascade and passes them to bind_at; the env layer still overrides, so HYLLA_DOC__PDF_GATE__* declarations reach the gate on the MCP surface too.",
+    "The width mapping uses usize::try_from mapped to PC-B4's typed variant; `rg -n ' as usize' crates/hylla-mcp/src/tools/ingest.rs` returns ZERO hits.",
+    "New test: with HYLLA_DOC__PDF_GATE__MAX_PAGES=1 set, the resolved caps handed to the loader carry max_pages == 1 - asserted on the resolved value, not on a success report. With the var unset the resolved value is the documented default 10000.",
+    "New test: a declared max_pages of 0 surfaces as IngestToolError::Config(ConfigError::InvalidCap{..}) before any bind attempt."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:505-521",
+      "importance": "primary",
+      "label": "resolve_doc_loader - :513 Cascade::standard(\"\", None), the empty defaults layer, and :519 the bind_at call"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-config/src/cascade.rs:29-41",
+      "importance": "primary",
+      "label": "Cascade::standard(default_toml, file_path) - defaults < optional file < env; passing the pdf-gate defaults as default_toml is the whole change"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:523-535",
+      "importance": "supporting",
+      "label": "pdfium_lib_dir - the existing MIRRORS-docstring twin of hylla-cli's helper; to_gate_caps (new - not in tree) follows the same convention"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-mcp/src/lib.rs:393-411",
+      "importance": "supporting",
+      "label": "default_weights - the crate's existing pattern for folding a hylla-config DEFAULTS_TOML const into a locally built cascade"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-config/src/pdf_gate.rs:103-117",
+      "importance": "primary",
+      "label": "resolve_pdf_gate_caps - the second production caller"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:505-511",
+      "importance": "supporting",
+      "label": "the docstring stating this surface has no config-file layer of its own - the change must not silently add one"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 40,
+    "test_loc": 30,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E 'test(doc_loader) or test(pdf_gate)' --no-capture",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-mcp",
+    "rg -n ' as usize| as u64' crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "unknowns": [
+    "Shares crates/hylla-mcp/src/tools/ingest.rs with PC-B4 - blocked_by is set for exactly that reason (section 7).",
+    "Tests here mutate process env. hylla-cli's existing pattern (ingest.rs:606-613) documents nextest's process-per-test isolation as the SAFETY justification; if hylla-mcp's test binary does not get the same isolation for these cases, prefer asserting on a hand-built Cascade over set_var and say so in the report.",
+    "Seam-deferral check (5.5) EXECUTED on crates/hylla-mcp/src/tools/ingest.rs: ZERO TODO/FIXME/unimplemented!/todo!/DEFERRED/'blocked on'/empty-module hits."
+  ],
+  "require_children_complete": false
+}

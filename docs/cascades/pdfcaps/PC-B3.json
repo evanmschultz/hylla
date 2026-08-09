@@ -1,0 +1,103 @@
+{
+  "cascade": "pdfcaps",
+  "lens": null,
+  "status": "pending",
+  "target_id": null,
+  "comments": [],
+  "outcome": null,
+  "id": "PC-B3",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "build",
+  "title": "CLI ingest resolves declared caps into the loader",
+  "objective": "Make hylla-cli's resolve_doc_loader resolve the six declared caps through hylla-config and hand them to PdfiumDocLoader::bind_at, so a CLI ingest enforces what the operator declared. 2 blocks: a new private width-mapping helper, and the changed resolve_doc_loader. ~40 prod LOC in 1 prod file - the mapping is six fail-loud usize::try_from arms plus their why-docs, never an `as` cast.",
+  "risky": true,
+  "blocked_by": [
+    "PC-P0",
+    "PC-FORK",
+    "PC-B1",
+    "PC-B2"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/ingest.rs"
+  ],
+  "crates": [
+    "hylla-cli",
+    "hylla-config",
+    "hylla-doc"
+  ],
+  "acceptance": [
+    "resolve_doc_loader calls hylla_config::resolve_pdf_gate_caps on the SAME cascade it already builds for doc.pdfium_lib_path - one cascade, not two.",
+    "The u64 -> usize mapping uses usize::try_from with a typed anyhow context naming the offending KEY and VALUE; `rg -n ' as usize' crates/hylla-cli/src/cmd/ingest.rs` returns ZERO hits.",
+    "New test (the accept twin of PC-P0's control): with HYLLA_DOC__PDF_GATE__MAX_PAGES=1 and doc.pdfium_lib_path wired to the vendored dylib, ingesting fixtures/papers FAILS, and the root cause downcasts to PdfGateError::PageCountExceeded - asserted via anyhow::Error::downcast_ref on the concrete typed error, never a string match (HYLLA.md section 8). SKIPs LOUDLY via eprintln + early return when the dylib is absent, mirroring the existing test at :574-589.",
+    "New test: with a declared [doc.pdf_gate] max_pages = 0 the ingest fails with ConfigError::InvalidCap BEFORE any pdfium bind - zero is never 'unlimited'.",
+    "The unchanged-declaration path still ingests both fixture PDFs (files_ingested == 2): the existing live-wiring test at :580 must still pass with no env override."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:466-488",
+      "importance": "primary",
+      "label": "resolve_doc_loader - already builds the cascade at :474 and already fails loud on a set-but-broken key; caps resolution slots in beside it"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-config/src/pdf_gate.rs:103-117",
+      "importance": "primary",
+      "label": "resolve_pdf_gate_caps(&Cascade) -> Result<PdfGateCaps, ConfigError> - the function being given its first production caller"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-config/src/pdf_gate.rs:54-68",
+      "importance": "primary",
+      "label": "the source struct: six Resolved<u64>, each carrying Provenance"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-doc/src/gate.rs:66-80",
+      "importance": "primary",
+      "label": "the target struct's field widths - five usize, one u64"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:490-505",
+      "importance": "supporting",
+      "label": "pdfium_lib_dir - the sibling private helper this droplet's to_gate_caps (new - not in tree) sits beside and whose MIRRORS-docstring convention it follows"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:567-645",
+      "importance": "primary",
+      "label": "the existing live-wiring test - template for both new tests, incl. the loud-SKIP guard at :583-589 and the unsafe set_var/remove_var pattern with its SAFETY note at :606-613"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-ingest/src/pipeline.rs:919-929",
+      "importance": "supporting",
+      "label": "Route::Doc runs run_file(...).await? - a gate rejection propagates as IngestError and fails the whole ingest, so the new test observes a hard failure rather than a skip"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-doc/src/loader.rs:143",
+      "importance": "supporting",
+      "label": "bind_at's post-PC-B1 signature (new - not in tree: the caps parameter)"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 40,
+    "test_loc": 50,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(pdf_gate) or test(pdfium_lib_path)' --no-capture",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-cli",
+    "rg -n ' as usize| as u64' crates/hylla-cli/src/cmd/ingest.rs"
+  ],
+  "unknowns": [
+    "Name collision: hylla_config::PdfGateCaps and hylla_doc::PdfGateCaps are both nameable here. Alias at the import rather than path-qualifying inline six times.",
+    "If PC-FORK rules Option A, to_gate_caps disappears and this droplet becomes a one-symbol caps.try_into()? edit (~12 prod LOC). Sizing above assumes Option C; plan-QA re-measures on amendment (section 3).",
+    "Seam-deferral check (5.5) EXECUTED across crates/hylla-cli/src/cmd/ingest.rs and common.rs: ZERO TODO/FIXME/unimplemented!/todo!/DEFERRED/'blocked on'/empty-module hits. No active deferral at this wire point."
+  ],
+  "require_children_complete": false
+}

@@ -1,0 +1,91 @@
+{
+  "cascade": "pdfcaps",
+  "lens": null,
+  "status": "pending",
+  "target_id": null,
+  "comments": [],
+  "outcome": null,
+  "id": "PC",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "title": "Declared PDF gate caps reach the gate",
+  "objective": "Wire hylla-config's resolve_pdf_gate_caps into the ONE real gate call site so a user's DECLARED doc.pdf_gate.* caps are ENFORCED instead of silently replaced by compiled constants (HYLLA.md section 1 hardcodes-nothing; NO SILENT CAPS). Resolution stays in hylla-config - nothing is re-implemented in hylla-doc.",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-doc/src/loader.rs",
+    "crates/hylla-cli/src/cmd/common.rs",
+    "crates/hylla-cli/src/cmd/ingest.rs",
+    "crates/hylla-mcp/src/tools/ingest.rs",
+    "crates/hylla-config/src/pdf_gate.rs",
+    "crates/hylla-ingest/tests/builder_doc.rs"
+  ],
+  "crates": [
+    "hylla-doc",
+    "hylla-cli",
+    "hylla-mcp",
+    "hylla-config",
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "After the cascade closes, `rg -n 'PdfGateCaps::default' crates/ --type rust` returns ZERO hits outside #[cfg(test)] blocks and outside hylla-doc/src/gate.rs's own impl Default.",
+    "resolve_pdf_gate_caps has at least one PRODUCTION caller on each of the two doc-loader construction paths (hylla-cli/src/cmd/ingest.rs::resolve_doc_loader, hylla-mcp/src/tools/ingest.rs::resolve_doc_loader) - named, non-test call sites.",
+    "PC-P0 (control, at pre-fix HEAD) records that a declared doc.pdf_gate.max_pages = 1 is IGNORED: the real two-PDF ingest still succeeds. PC-P1 (accept, post-fix) records the SAME declaration producing a typed PdfGateError::PageCountExceeded and a failed ingest. A green PC-P1 without a RED PC-P0 does not close this cascade.",
+    "A cap declared out of domain (0, negative, non-integer) or absent still fails LOUD through the existing hylla-config typed errors on both surfaces - never a silent fallback to the compiled MAX_* constants.",
+    "No crate re-implements cap resolution: `rg -n 'doc.pdf_gate.' crates/ --type rust` shows the dotted keys only in crates/hylla-config/src/pdf_gate.rs."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": "crates/hylla-config/src/pdf_gate.rs:108-117",
+      "importance": "primary",
+      "label": "resolve_pdf_gate_caps - the resolver with zero PRODUCTION callers (its only callers are its own unit tests at :133,:152,:175,:194,:211,:228,:245)"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-doc/src/loader.rs:160-165",
+      "importance": "primary",
+      "label": "the sole real gate call site: gate(&bytes, &PdfGateCaps::default()) - the silent coercion"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-config/src/pdf_gate.rs:38-46",
+      "importance": "primary",
+      "label": "PDF_GATE_DEFAULTS_TOML - the six defaults; folded into NO binary's defaults layer today"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-doc/src/gate.rs:63-93",
+      "importance": "supporting",
+      "label": "hylla_doc::gate::PdfGateCaps (usize/u64 plain struct) + its Default impl over the MAX_* constants"
+    },
+    {
+      "kind": "doc",
+      "ref": "HYLLA.md:1",
+      "importance": "primary",
+      "label": "section 1 HARDCODES NOTHING + SEVEN INVARIANTS (NO SILENT CAPS); section 3 hardening / trust boundary pdfium hostile-PDF class"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/HANDOFF.md:1",
+      "importance": "supporting",
+      "label": "section 4b row 9 / task #34 - the tracked defect this cascade closes"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 9,
+    "prod_loc": 118,
+    "test_loc": 150,
+    "prod_files": 5
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask ci   # orchestrator only, no builder in flight (CASCADE_METHODOLOGY 5.1)"
+  ],
+  "unknowns": [
+    "DESIGN FORK, routed to PC-FORK: where the hylla_config::PdfGateCaps -> hylla_doc::gate::PdfGateCaps mapping lives. Default planned = a mirrored private helper per caller (zero new dep edges). Alternative = a single TryFrom in hylla-doc, which needs a NEW hylla-doc -> hylla-config dependency edge (ORCHESTRATOR-ONLY).",
+    "hylla-config/src/pdf_gate.rs:17-19 claims a hylla-config -> hylla-doc dep would be 'a crate cycle'. That is only true once hylla-doc depends on hylla-config; today hylla-config's Cargo.toml:11-19 carries ZERO hylla deps. Routed to PC-B6 as a docstring correction, not a code change.",
+    "PC-P0/PC-P1 require the vendored native library at vendor/pdfium/lib/libpdfium.dylib (present on this machine, 7150544 bytes) and fixtures/papers/*.pdf (two real arXiv PDFs present). On a machine without the dylib the probes report SKIP and this cascade CANNOT close - SKIP is never acceptance."
+  ],
+  "require_children_complete": true
+}
