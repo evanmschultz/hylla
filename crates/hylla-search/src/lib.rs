@@ -1,5 +1,5 @@
 //! Search-first projections over the storage capability (SPEC §5.9,
-//! `docs/RUST_REWRITE_EVALUATION.md` "mcp-surface" CHANGE item: search is
+//! `docs/archive/RUST_REWRITE_EVALUATION.md` "mcp-surface" CHANGE item: search is
 //! promoted to the FIRST tool, not an afterthought).
 //!
 //! `hylla-search` is deliberately thin: `hylla-storage-libsql` already bakes
@@ -27,7 +27,7 @@
 //!   the above together over [`hylla_storage::Storage::search`].
 //! - [`analytics`] — graphify-parity read-side analytics (`god_nodes`,
 //!   `shortest_path`, `graph_stats`, `get_concept_group`) the Go MVP never had
-//!   (`docs/RUST_REWRITE_LESSONS.md`'s parity table).
+//!   (`docs/archive/RUST_REWRITE_LESSONS.md`'s parity table).
 //! - [`activation`] — the pure recency/usage decay curve over the NON-VERSIONED
 //!   activation side-table (SPEC §14.4 layer 3, §1.1.27); the rerank blend
 //!   (Wt4) multiplies rank scores by it, cold nodes floored (anti

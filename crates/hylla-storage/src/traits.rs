@@ -2,7 +2,7 @@
 //! (`hylla-storage-libsql`) implements. It stays a trait, not a concrete type,
 //! so the SPEC-planned storage seam remains a real dependency-inversion port.
 //!
-//! Per `docs/RUST_REWRITE_EVALUATION.md` storage-model CHANGE item, this
+//! Per `docs/archive/RUST_REWRITE_EVALUATION.md` storage-model CHANGE item, this
 //! collapses the Go MVP's five uncoordinated write methods into one atomic
 //! [`Storage::apply`], and replaces its silent `first:100`-shaped reads with
 //! cursor-drained streams (`nodes`/`edges`) as the default plus an explicit,

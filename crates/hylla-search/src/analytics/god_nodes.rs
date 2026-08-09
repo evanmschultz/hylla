@@ -1,5 +1,5 @@
 //! [`god_nodes`] — global degree/centrality ranking (graphify parity: see
-//! `docs/RUST_REWRITE_LESSONS.md`'s god_nodes / global-hotspots row — v1 only
+//! `docs/archive/RUST_REWRITE_LESSONS.md`'s god_nodes / global-hotspots row — v1 only
 //! ever computed fan-in inside a single skill run; this promotes it to a
 //! standalone, whole-scope ranking).
 //!

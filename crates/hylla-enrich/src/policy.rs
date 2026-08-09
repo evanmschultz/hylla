@@ -1,9 +1,9 @@
 //! Eligibility policy — decides which nodes are valid enrichment (summary)
-//! targets (SPEC §4.14, `docs/RUST_REWRITE_EVALUATION.md` "concept-analogy"
+//! targets (SPEC §4.14, `docs/archive/RUST_REWRITE_EVALUATION.md` "concept-analogy"
 //! trait sketch).
 //!
 //! The Go MVP defined an `enrichment_ineligible` status but nothing ever
-//! stamped it (`docs/RUST_REWRITE_EVALUATION.md` line ~397), so anonymous
+//! stamped it (`docs/archive/RUST_REWRITE_EVALUATION.md` line ~397), so anonymous
 //! blocks were summarized as trivia — wasted LLM calls and noise nodes that
 //! rendered as bare numbers in the FE. This module makes the policy an
 //! explicit, testable trait rather than an unimplemented status value: decls
@@ -35,7 +35,7 @@ impl Eligibility {
     /// dependency the same way an actual summary would.
     ///
     /// This is the "ineligible counts as satisfied" rule
-    /// (`docs/RUST_REWRITE_EVALUATION.md` line ~383): it is how stub/external
+    /// (`docs/archive/RUST_REWRITE_EVALUATION.md` line ~383): it is how stub/external
     /// deps and anonymous blocks avoid deadlocking the bottom-up cascade
     /// without the gate needing any special-case code — see
     /// [`crate::gate::containment_complete`], which is passed the set of
@@ -150,7 +150,7 @@ pub trait EligibilityPolicy: Send + Sync {
 /// (declarations, files, packages, doc sections/pages) is summarizable. This
 /// is a denylist rather than an allowlist deliberately: the alternative (an
 /// allowlist of every decl kind across 20+ languages) is exactly the
-/// per-language kind-map duplication `RUST_REWRITE_EVALUATION.md` flags as a
+/// per-language kind-map duplication `docs/archive/RUST_REWRITE_EVALUATION.md` flags as a
 /// Go MVP defect, whereas "not one of these two carve-outs" is stable across
 /// languages.
 #[derive(Debug, Default, Clone, Copy)]

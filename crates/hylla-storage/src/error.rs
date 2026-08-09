@@ -3,7 +3,7 @@
 //!
 //! The Go MVP's storage adapter leaned on substring-matching driver error
 //! text to distinguish "not found" from "backend broke" (see
-//! `RUST_REWRITE_EVALUATION.md` storage-model DROP item: "string-substring
+//! `docs/archive/RUST_REWRITE_EVALUATION.md` storage-model DROP item: "string-substring
 //! error detection"). Every adapter-observable outcome this crate's callers
 //! need to branch on gets its own variant here instead: a missing artifact is
 //! never a zero-value `ArtifactMeta`, it is `StorageError::ArtifactNotFound`.

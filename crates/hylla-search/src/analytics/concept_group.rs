@@ -1,5 +1,5 @@
 //! [`get_concept_group`] — lists every corpus concept with the nodes that
-//! express it (graphify parity: `docs/RUST_REWRITE_LESSONS.md`'s concept-group
+//! express it (graphify parity: `docs/archive/RUST_REWRITE_LESSONS.md`'s concept-group
 //! parity row — v1 resolved individual concept edges but never listed a
 //! concept's full membership as a group).
 //!

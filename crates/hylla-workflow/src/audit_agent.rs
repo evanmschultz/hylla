@@ -5,7 +5,7 @@
 //! - per-agent contribution % (byte-share MVP measure — region-anchor provenance
 //!   is W7 fusion's job; NEVER a fabricated 1.0),
 //! - MAST classification over the CLOSED [`FailureMode`] taxonomy (14 modes,
-//!   verified arXiv 2503.13657v3 / `docs/WAVE2_PLAN.md:10-12`; no free-text),
+//!   verified arXiv 2503.13657v3 / `docs/archive/WAVE2_PLAN.md:10-12`; no free-text),
 //! - a prompting-vs-model [`RootCause`] verdict, and
 //! - self-report-vs-stream [`AuditDiscrepancy`]s → `audit_discrepancy` events (W4).
 //!
@@ -84,7 +84,7 @@ pub const AUDIT_RUN_KIND: &str = "audit";
 const STUB_TOKENS: [&str; 3] = ["test", "a", "b"];
 
 /// The CLOSED MAST failure-mode taxonomy — 3 categories, 14 modes, verified from
-/// arXiv 2503.13657v3 (`docs/WAVE2_PLAN.md:10-12`, DL-10). This is an ENUM, never
+/// arXiv 2503.13657v3 (`docs/archive/WAVE2_PLAN.md:10-12`, DL-10). This is an ENUM, never
 /// free text: the audit agent may only classify into a known mode, and
 /// [`Self::label`]/[`Self::code`] are the exact wire strings (golden-tested).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -162,7 +162,7 @@ impl FailureMode {
     }
 
     /// The EXACT verified failure-mode string (arXiv 2503.13657v3). Golden-tested
-    /// against `docs/WAVE2_PLAN.md:10-12` — drift = QA finding.
+    /// against `docs/archive/WAVE2_PLAN.md:10-12` — drift = QA finding.
     pub fn label(&self) -> &'static str {
         match self {
             FailureMode::DisobeyTaskSpecification => "Disobey task specification",
@@ -1476,7 +1476,7 @@ mod tests {
     use super::*;
 
     /// AC3: the closed MAST enum's (code,label) golden == the 14 verified strings
-    /// (arXiv 2503.13657v3, `docs/WAVE2_PLAN.md:10-12`). Any drift fails here.
+    /// (arXiv 2503.13657v3, `docs/archive/WAVE2_PLAN.md:10-12`). Any drift fails here.
     #[test]
     fn mast_enum_golden_matches_14_verified_strings() {
         let golden: [(&str, &str); 14] = [

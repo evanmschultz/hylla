@@ -5,7 +5,7 @@
 //! the other. Collapsing each strongly connected component (SCC) into one
 //! condensation node turns an arbitrary directed dependency graph into a DAG
 //! whose nodes are either a single node or a cycle-of-nodes to be enriched
-//! together as one atomic batch (`docs/RUST_REWRITE_EVALUATION.md`
+//! together as one atomic batch (`docs/archive/RUST_REWRITE_EVALUATION.md`
 //! `EnrichmentPlan` sketch: "Tarjan SCC condensation … pre-satisfied nodes
 //! are never units"). `petgraph::algo::tarjan_scc` does the actual
 //! computation; this module wraps it with the level-numbering [`plan`] needs
@@ -145,7 +145,7 @@ impl Condensation {
 
     /// Computes each component's dep-level: `0` if it depends on no other
     /// component, else `1 + max(level(dep))` over every component it
-    /// depends on (`docs/RUST_REWRITE_EVALUATION.md`: "level(u) = 0 if deps
+    /// depends on (`docs/archive/RUST_REWRITE_EVALUATION.md`: "level(u) = 0 if deps
     /// empty else 1 + max(level(dep))").
     ///
     /// `depends_on` is normally [`Condensation::depends_on`]'s own output

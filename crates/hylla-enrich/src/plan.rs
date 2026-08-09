@@ -3,7 +3,7 @@
 //! safe to summarize right now.
 //!
 //! An [`EnrichmentPlan`] is built once from the corpus's dependency graph
-//! (`docs/RUST_REWRITE_EVALUATION.md` `EnrichmentPlan::from_graph` sketch):
+//! (`docs/archive/RUST_REWRITE_EVALUATION.md` `EnrichmentPlan::from_graph` sketch):
 //! nodes are grouped into [`Unit`]s (an SCC-collapsed batch — usually one
 //! node, but a whole mutually-recursive cycle when [`crate::scc`] finds one)
 //! and each unit is assigned a bottom-up dep-level. [`crate::ready::ready`]

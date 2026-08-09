@@ -2,7 +2,7 @@
 //!
 //! Builds a [`crate::plan::EnrichmentPlan`] from a scope's current nodes and
 //! its dependency edges — structural containment (`from = parent, to = child`,
-//! matching `docs/RUST_REWRITE_EVALUATION.md` "EDGES AT INGEST") PLUS `imports`
+//! matching `docs/archive/RUST_REWRITE_EVALUATION.md` "EDGES AT INGEST") PLUS `imports`
 //! deps (`from = importer, to = target`), the R5 frontier widening — derives
 //! the current
 //! [`crate::ready::EnrichState`] from each node's stamped eligibility +

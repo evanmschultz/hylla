@@ -1,6 +1,6 @@
 //! [`graph_stats`] — whole-scope node/edge/kind counts plus an edge
 //! confidence-tier breakdown (graphify parity:
-//! `docs/RUST_REWRITE_LESSONS.md`'s "graph_stats | none" row — v1 had no
+//! `docs/archive/RUST_REWRITE_LESSONS.md`'s "graph_stats | none" row — v1 had no
 //! aggregate view at all).
 //!
 //! Counts are exhaustive, never sampled: this drains
