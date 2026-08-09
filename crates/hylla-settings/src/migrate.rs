@@ -1413,6 +1413,159 @@ mod tests {
         );
     }
 
+    /// The four artifacts SQLite may write beside a `settings.db`. Scanned
+    /// UNCONDITIONALLY by [`scan_artifacts`] — an absent sidecar is
+    /// `found = false`, never a skip.
+    const DISK_ARTIFACTS: [&str; 4] = [
+        "settings.db",
+        "settings.db-wal",
+        "settings.db-shm",
+        "settings.db-journal",
+    ];
+
+    /// `(sentinel_found, control_found, rendered)` across all four artifacts.
+    /// Naive whole-buffer scan: a line/UTF-8 reader would skip the freelist and
+    /// overflow-page residue where a dropped secret would actually survive.
+    fn scan_artifacts(
+        dir: &std::path::Path,
+        sentinel: &str,
+        control: &str,
+    ) -> (bool, bool, String) {
+        let mut hit = false;
+        let mut ctl = false;
+        let mut rendered = Vec::new();
+        for name in DISK_ARTIFACTS {
+            let (s, c, size) = match std::fs::read(dir.join(name)) {
+                Ok(b) => (
+                    b.windows(sentinel.len()).any(|w| w == sentinel.as_bytes()),
+                    b.windows(control.len()).any(|w| w == control.as_bytes()),
+                    i64::try_from(b.len()).unwrap_or(i64::MAX),
+                ),
+                Err(_) => (false, false, -1),
+            };
+            hit |= s;
+            ctl |= c;
+            rendered.push(format!("file={name} sentinel={s} control={c} size={size}"));
+        }
+        (hit, ctl, rendered.join(" | "))
+    }
+
+    /// d3.14 case (B) — THE ERASURE LOCK, and the permanent replacement for the
+    /// one-shot probe artifact `docs/evidence/D2A_V10_DELETE_MODE.txt`.
+    ///
+    /// A REAL v9 FILE (frozen `DDL_V1..DDL_V9`, stamped 9 — private, hence
+    /// in-crate) carrying a plaintext env VALUE is migrated by the production
+    /// `SettingsDb::open`, and the value's bytes are then absent from
+    /// `settings.db` AND all three sidecars, while a non-secret salvaged column
+    /// is still findable.
+    ///
+    /// NON-VACUITY, three ways: the PRE-migration scan asserts the sentinel IS
+    /// on disk (a broken fixture goes red before the claim is made); the value is
+    /// ≥100 KB with the sentinel MID-value so it lands in overflow pages rather
+    /// than whatever page a scrub happens to touch; and `api_base_url` is a
+    /// positive control that must survive the same grep. The control is NOT
+    /// `OPENROUTER_API_KEY` — that NAME is also written into
+    /// `migration.v10.env_dropped`, so a name-based control could be satisfied by
+    /// the marker row alone.
+    ///
+    /// GOES RED on a pre-fix tree: at `SCHEMA_VERSION = 9` the `9 =>` arm never
+    /// runs, `env` survives, and the post-migration scan finds the sentinel.
+    #[tokio::test]
+    async fn v9_file_upgrade_erases_env_value_from_disk() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock >= epoch")
+            .as_nanos();
+        // Dep-free uniqueness: `uuid` is not a dependency.
+        let sentinel = format!("sk-PROBE-{nanos}");
+        let control = format!("https://d2a-ctl-{nanos}.example/v1");
+        let filler = "f".repeat(50_000);
+        let value = format!("{filler}{sentinel}{filler}");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+
+        // A v9 FILE, not `v9_conn()`'s `:memory:` — zero bytes reach disk there,
+        // which is exactly why no shipped test could grep the artifacts.
+        {
+            let raw = Builder::new_local(path.as_std_path())
+                .build()
+                .await
+                .expect("build v9 file");
+            let conn = raw.connect().expect("connect");
+            for ddl in [
+                DDL_V1,
+                DDL_V2,
+                DDL_V3,
+                DDL_V4,
+                DDL_V5,
+                DDL_V6_REFS,
+                DDL_V6_DURABLE,
+                DDL_V7,
+                DDL_V8,
+                DDL_V9,
+            ] {
+                conn.execute_batch(ddl).await.expect("v1..v9 ddl");
+            }
+            conn.execute_batch("PRAGMA user_version = 9")
+                .await
+                .expect("stamp 9");
+            let env = serde_json::json!({ "OPENROUTER_API_KEY": value }).to_string();
+            conn.execute(
+                "INSERT INTO harness_profiles (prefix, cmd, headless_cmd, args, env, cwd, \
+                 config_dir, mcp_seed, output_mode, timeout_ms, api_auth_mode, api_key_env_var, \
+                 api_base_url, updated_at) VALUES ('legacy', 'c', 'h', '[]', ?1, '/legacy/cwd', \
+                 '/cfg', NULL, 'jsonl', 4242, 'api_key', 'OPENROUTER_API_KEY', ?2, \
+                 '2019-05-06T07:08:09Z')",
+                [Value::Text(env), Value::Text(control.clone())],
+            )
+            .await
+            .expect("seed legacy env value");
+        }
+
+        let (pre_hit, pre_ctl, pre) = scan_artifacts(dir.path(), &sentinel, &control);
+        assert!(pre_hit, "fixture never reached disk — vacuous probe: {pre}");
+        assert!(pre_ctl, "control never reached disk: {pre}");
+
+        let db = crate::SettingsDb::open(&path)
+            .await
+            .expect("migrate 9 -> 10");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), 10);
+        let cols = profile_columns(db.conn()).await;
+        assert!(
+            !cols.iter().any(|(name, _)| name == "env"),
+            "env column survived: {cols:?}"
+        );
+        let marker = read_marker(db.conn()).await.expect("marker written");
+        assert!(marker.contains("OPENROUTER_API_KEY"), "NAME not harvested");
+        assert!(!marker.contains(&sentinel), "VALUE leaked into marker");
+        let got = read_profile_row(db.conn(), "legacy").await;
+        assert_eq!(got.api_base_url.as_deref(), Some(control.as_str()));
+        assert_eq!(got.cwd.as_deref(), Some("/legacy/cwd"));
+        assert_eq!(got.timeout_ms, 4242);
+        drop(db); // close BEFORE the grep: pending journal state must be settled.
+
+        let (hit, ctl, post) = scan_artifacts(dir.path(), &sentinel, &control);
+        assert!(ctl, "POSITIVE CONTROL gone — the grep is broken: {post}");
+        assert!(!hit, "env VALUE still on disk after v10: {post}");
+
+        // Co-located with the grep: a switch to WAL relocates bytes into
+        // sidecars, and a stale artifact list would turn "not found" into a
+        // vacuous pass. Re-audit DISK_ARTIFACTS before changing this. Opened
+        // AFTER the grep so the probe cannot create what it would measure.
+        let probe = Builder::new_local(path.as_std_path())
+            .build()
+            .await
+            .expect("probe build");
+        let probe_conn = probe.connect().expect("probe connect");
+        assert_eq!(
+            journal_mode(&probe_conn).await,
+            "delete",
+            "shipped journal mode changed; re-audit DISK_ARTIFACTS: {post}"
+        );
+    }
+
     /// S8 PERMANENT LOCK. `column_exists` on a table that does not exist is
     /// `Ok(false)`, NOT `Err` — probed as `missing_table_rows=0
     /// missing_table_err=none` (`docs/evidence/D2A_V10_MECHANISM.txt` P5:

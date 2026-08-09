@@ -1,138 +1,205 @@
-//! D2-α d1 — RED BASELINE probe: proves a resolved API-key VALUE lands on disk
-//! in plaintext at pre-v10 `SCHEMA_VERSION` (`harness.rs:140` serializes the
-//! whole `env` map into the `env` column).
+//! D2-α d3.14 — the PERMANENT CI lock for "a resolved env VALUE never reaches
+//! `settings.db` bytes", case (A): a FRESH v10 file.
 //!
-//! WHY IT ASSERTS **PRESENCE**: this is the measurement the v10 fix is scored
-//! against. A probe that merely reports would go vacuously green if it were
-//! broken (wrong file, handle not closed, sentinel never written), and the
-//! later "secret is GONE" test would then be measured against nothing. Asserting
-//! the defect makes the probe FAIL CLOSED.
+//! Supersedes the d1 `#[ignore]`d RED baseline (commit `b89ebef0`), which
+//! asserted the pre-v10 DEFECT and whose "superseded by the v10 GREEN test"
+//! note was false until this file existed. Case (B) — the legacy v9 UPGRADE,
+//! which is what actually proves ERASURE — lives in-crate at
+//! `src/migrate.rs::tests::v9_file_upgrade_erases_env_value_from_disk` because
+//! the frozen `DDL_V1..DDL_V9` fixture constants are private.
 //!
-//! WHY FILE-BACKED: `SettingsDb::open_in_memory` (`lib.rs:115`) writes zero
-//! bytes — grepping it proves nothing.
+//! WHY FILE-BACKED: the four v10 tests shipped in `migrate.rs` run on
+//! `v9_conn()` = `Builder::new_local(":memory:")`, which writes ZERO bytes — no
+//! in-memory test can grep `settings.db`, `-wal`, `-shm`, or `-journal`, so
+//! before this file the byte-level claim rested only on a one-shot probe
+//! artifact whose probe module was deleted.
 //!
-//! WHY A UNIQUE CONTROL: bare `OPENROUTER_API_KEY` also appears in the shipped
-//! omp default profile (`harness.rs:403`), so a bare positive control can be
-//! satisfied by the wrong row or the wrong file.
-//!
-//! One-shot, `#[ignore]`d: superseded by the v10 GREEN test.
+//! NEVER `#[ignore]`: this is a permanent gate, not a probe.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use camino::Utf8PathBuf;
-use hylla_settings::{ApiAuthMode, HarnessProfile, OutputMode, SettingsDb};
+use hylla_settings::{ApiAuthMode, HarnessProfile, OutputMode, SettingsDb, SettingsError};
 use time::OffsetDateTime;
 
-/// Byte-offset of `needle` in `hay`, or `None`. Naive scan — fixture-sized
-/// inputs, and a whole-file search must reach freelist/overflow residue that a
-/// line reader would skip.
+/// The four artifacts SQLite may write beside a `settings.db`. Scanned
+/// UNCONDITIONALLY — an absent sidecar is `found = false`, never a skip, so a
+/// journal-mode change cannot silently shrink the search space.
+const ARTIFACTS: [&str; 4] = [
+    "settings.db",
+    "settings.db-wal",
+    "settings.db-shm",
+    "settings.db-journal",
+];
+
+/// Byte-offset of `needle` in `hay`. Naive whole-buffer scan: a line/UTF-8
+/// reader would skip freelist + overflow-page residue, which is exactly where a
+/// dropped secret would survive.
 fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
-#[ignore = "one-shot pre-v10 RED baseline; ASSERTS THE DEFECT"]
+/// One artifact's scan verdict; `size = None` means the file does not exist.
+struct ArtifactScan {
+    name: &'static str,
+    sentinel: bool,
+    control: bool,
+    size: Option<usize>,
+}
+
+/// Reads all four artifacts whole and reports sentinel/control presence in each.
+fn scan_artifacts(dir: &Path, sentinel: &str, control: &str) -> Vec<ArtifactScan> {
+    ARTIFACTS
+        .into_iter()
+        .map(|name| match std::fs::read(dir.join(name)) {
+            Ok(bytes) => ArtifactScan {
+                name,
+                sentinel: find_bytes(&bytes, sentinel.as_bytes()).is_some(),
+                control: find_bytes(&bytes, control.as_bytes()).is_some(),
+                size: Some(bytes.len()),
+            },
+            Err(_) => ArtifactScan {
+                name,
+                sentinel: false,
+                control: false,
+                size: None,
+            },
+        })
+        .collect()
+}
+
+/// Renders the scan for failure output — a bare `false` tells nobody which file.
+fn render(scans: &[ArtifactScan]) -> String {
+    scans
+        .iter()
+        .map(|s| {
+            format!(
+                "file={} sentinel={} control={} size={}",
+                s.name,
+                s.sentinel,
+                s.control,
+                s.size
+                    .map_or(-1_i64, |n| i64::try_from(n).unwrap_or(i64::MAX))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+/// An env value ≥100 KB with `sentinel` embedded MID-value, so it cannot sit in
+/// whatever page a scrub happens to touch: 50 000 filler bytes each side push it
+/// into overflow pages. A short fixture passes for the wrong reason.
+fn overflow_value(sentinel: &str) -> String {
+    let filler = "f".repeat(50_000);
+    format!("{filler}{sentinel}{filler}")
+}
+
+/// Effective `PRAGMA journal_mode`, read on its OWN connection AFTER the grep so
+/// the probe cannot create the very sidecars it would be measuring.
+async fn journal_mode(path: &Utf8PathBuf) -> String {
+    let db = libsql::Builder::new_local(path.as_std_path())
+        .build()
+        .await
+        .expect("probe build");
+    let conn = db.connect().expect("probe connect");
+    let mut rows = conn.query("PRAGMA journal_mode", ()).await.expect("pragma");
+    rows.next()
+        .await
+        .expect("pragma row")
+        .expect("pragma some")
+        .get(0)
+        .expect("pragma text")
+}
+
+/// Case (A) — FRESH v10, the write-path lock: a profile carrying a non-empty
+/// `env` is refused with typed [`SettingsError::EnvValuesNotPersistable`], the
+/// error text names the VARIABLE and never the value, and no byte of the value
+/// reaches ANY of the four on-disk artifacts.
+///
+/// The positive control is a PRIOR SUCCESSFUL upsert of the same profile with an
+/// empty `env`: its `api_base_url` is a non-secret salvaged column that MUST be
+/// findable, proving the grep works before "sentinel absent" is believed.
 #[tokio::test]
-async fn secret_on_disk_red_baseline_finds_plaintext_api_key_value() {
+async fn fresh_v10_refuses_env_value_and_leaves_no_byte_on_disk() {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock >= epoch")
         .as_nanos();
-    // Dep-free uniqueness: `uuid` is not a dev-dep and builders never add deps.
+    // Dep-free uniqueness: `uuid` is not a dependency and builders never add deps.
     let sentinel = format!("sk-PROBE-{nanos}");
-    let control = format!("OPENROUTER_API_KEY__D2A_{nanos}");
+    // Deliberately NOT `OPENROUTER_API_KEY`: that NAME is also written into the
+    // `migration.v10.env_dropped` marker, so a name-based control could be
+    // satisfied by the marker row alone and would prove nothing about the grep.
+    let control = format!("https://d2a-ctl-{nanos}.example/v1");
 
     let dir = tempfile::tempdir().expect("tempdir");
     let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
 
-    let mut env = BTreeMap::new();
-    env.insert(control.clone(), sentinel.clone());
-    let profile = HarnessProfile {
-        prefix: "d2a-probe".into(),
+    let base = HarnessProfile {
+        prefix: "d2a-d314".into(),
         cmd: "x".into(),
         headless_cmd: "x -q".into(),
         args: vec!["--flag".into()],
-        env,
+        env: BTreeMap::new(),
         cwd: None,
         config_dir: Utf8PathBuf::from("cfg"),
         mcp_seed: None,
         output_mode: OutputMode::Jsonl,
         timeout_ms: 90_000,
         api_auth_mode: ApiAuthMode::ApiKey,
-        api_key_env_var: Some(control.clone()),
-        api_base_url: Some("https://example.test/v1".into()),
+        api_key_env_var: Some("OPENROUTER_API_KEY".into()),
+        api_base_url: Some(control.clone()),
         updated_at: OffsetDateTime::UNIX_EPOCH,
     };
 
     let db = SettingsDb::open(&path).await.expect("open file-backed");
-    db.harness_upsert(&profile).await.expect("upsert");
-    drop(db); // close BEFORE grep: pending WAL/journal state must be settled.
+    // Lands the positive control on disk.
+    db.harness_upsert(&base).await.expect("env-less upsert");
 
-    // Whole-file reads of every artifact SQLite may have written.
-    let names = [
-        "settings.db",
-        "settings.db-wal",
-        "settings.db-shm",
-        "settings.db-journal",
-    ];
-    let mut facts = Vec::new();
-    let mut sentinel_hit = false;
-    let mut control_hit = false;
-    for name in names {
-        let p = dir.path().join(name);
-        let (found, offset, size) = match std::fs::read(&p) {
-            Ok(bytes) => {
-                let off = find_bytes(&bytes, sentinel.as_bytes());
-                if off.is_some() {
-                    sentinel_hit = true;
-                }
-                if find_bytes(&bytes, control.as_bytes()).is_some() {
-                    control_hit = true;
-                }
-                (
-                    off.is_some(),
-                    off.map_or(-1, |o| o as i64),
-                    bytes.len() as i64,
-                )
-            }
-            // Absent sidecar = a FACT of the journal mode, reported as size=-1.
-            Err(_) => (false, -1, -1),
-        };
-        facts.push(format!(
-            "file={name} found={found} offset={offset} size={size}"
-        ));
-    }
-
-    // Own connection, opened AFTER the grep so it cannot create sidecars that
-    // perturb the artifacts just measured (`SettingsDb::conn` is pub(crate),
-    // `lib.rs:123`).
-    let probe = libsql::Builder::new_local(path.as_std_path())
-        .build()
+    let mut secret = base.clone();
+    secret
+        .env
+        .insert("OPENROUTER_API_KEY".into(), overflow_value(&sentinel));
+    let err = db
+        .harness_upsert(&secret)
         .await
-        .expect("probe build");
-    let conn = probe.connect().expect("probe connect");
-    let mut rows = conn.query("PRAGMA journal_mode", ()).await.expect("pragma");
-    let journal_mode: String = rows
-        .next()
-        .await
-        .expect("pragma row")
-        .expect("pragma some")
-        .get(0)
-        .expect("pragma text");
-
-    println!("journal_mode={journal_mode}");
-    for f in &facts {
-        println!("{f}");
-    }
-    println!("sentinel={sentinel}");
-    println!("control={control}");
-
+        .expect_err("env values must be refused");
+    let SettingsError::EnvValuesNotPersistable { prefix, names } = &err else {
+        panic!("expected EnvValuesNotPersistable, got {err:?}");
+    };
+    assert_eq!(prefix, "d2a-d314");
+    assert_eq!(names, &["OPENROUTER_API_KEY".to_string()]);
+    // The error is itself a disclosure surface (logs, MCP results).
     assert!(
-        sentinel_hit,
-        "RED BASELINE BROKEN: resolved env VALUE not found on disk — probe is vacuous"
+        !format!("{err}").contains(&sentinel),
+        "value leaked: Display"
     );
     assert!(
-        control_hit,
-        "POSITIVE CONTROL absent: the byte search itself does not work"
+        !format!("{err:?}").contains(&sentinel),
+        "value leaked: Debug"
+    );
+
+    drop(db); // close BEFORE the grep: pending journal state must be settled.
+
+    let scans = scan_artifacts(dir.path(), &sentinel, &control);
+    let rendered = render(&scans);
+    assert!(
+        scans.iter().any(|s| s.control),
+        "POSITIVE CONTROL absent — the byte search itself does not work: {rendered}"
+    );
+    assert!(
+        !scans.iter().any(|s| s.sentinel),
+        "env VALUE reached disk: {rendered}"
+    );
+
+    // Co-located with the grep on purpose: a future switch to WAL would relocate
+    // bytes into sidecars, and a stale artifact list would turn "not found" into
+    // a vacuous pass. Re-audit the scan set before changing this expectation.
+    assert_eq!(
+        journal_mode(&path).await,
+        "delete",
+        "shipped journal mode changed; re-audit ARTIFACTS: {rendered}"
     );
 }
