@@ -15,20 +15,22 @@
 //! store — DL-88, v10 drops the plaintext `harness_profiles.env` column after
 //! harvesting its variable NAMES to the durable `migration.v10.env_dropped`
 //! marker, under `secure_delete` + a truncating checkpoint so freed pages
-//! cannot retain secret VALUES — DL-168). Each future change appends a `DDL_V{n}`
+//! cannot retain secret VALUES — DL-168, v11 rebuilds `harness_profiles` as
+//! `name` PK + ONE `argv` array, collapsing `prefix|cmd|headless_cmd|args` —
+//! DL-178). Each future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
 //! later reshapes are new steps, never edits to an old block.
 
 use std::collections::BTreeSet;
 
-use libsql::{Connection, Value};
+use libsql::{Connection, TransactionBehavior, Value};
 use serde_json::Value as JsonValue;
 
 use crate::{SettingsError, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch`. The `user_version` stamp is a SEPARATE `execute_batch`
@@ -320,6 +322,49 @@ const DDL_V10_DROP_ENV: &str = r#"
 ALTER TABLE harness_profiles DROP COLUMN env;
 "#;
 
+/// The v11 DDL: the REBUILT `harness_profiles` under its staging name, plus the
+/// column copy. Collapses `prefix|cmd|headless_cmd|args` into `name` (PK) +
+/// ONE `argv` JSON array (HYLLA.md §1 — *calling an agent is JUST running a CLI
+/// command*: the split shape is structurally disjoint from
+/// `hylla-harness/src/profile.rs`'s `Vec<String>` argv, and that crate's
+/// `deny_unknown_fields` boundary makes every shipped row un-spawnable).
+///
+/// `argv` here is only the PLACEHOLDER `json_array(cmd)`; the real
+/// `[cmd] ++ args` value is bound per row by [`collapse_profiles_to_argv`].
+/// WHY not in SQL: argv ORDER is the entire semantic, and the only pure-SQL
+/// prepend (`json_group_array` over a `UNION ALL` with an ordering column)
+/// rests on aggregate input order, which SQLite does not guarantee. The whole
+/// rebuild runs in ONE transaction, so the placeholder never ships.
+///
+/// `DROP TABLE IF EXISTS` first: reached only while the ORIGINAL table is still
+/// intact (the `prefix` probe in [`collapse_profiles_to_argv`]), so any staging
+/// residue is garbage, never data. `mcp_seed` NULLability and the
+/// `timeout_ms > 0` CHECK are carried across deliberately — a rebuild silently
+/// dropping a CHECK is invisible to a column count. FROZEN once shipped.
+const DDL_V11: &str = r#"
+DROP TABLE IF EXISTS harness_profiles_v11;
+
+CREATE TABLE harness_profiles_v11 (
+    name            TEXT PRIMARY KEY NOT NULL,
+    argv            TEXT NOT NULL CHECK (json_valid(argv)),
+    cwd             TEXT,
+    config_dir      TEXT NOT NULL,
+    mcp_seed        TEXT CHECK (mcp_seed IS NULL OR json_valid(mcp_seed)),
+    output_mode     TEXT NOT NULL,
+    timeout_ms      INTEGER NOT NULL CHECK (timeout_ms > 0),
+    api_auth_mode   TEXT NOT NULL,
+    api_key_env_var TEXT,
+    api_base_url    TEXT,
+    updated_at      TEXT NOT NULL
+);
+
+INSERT INTO harness_profiles_v11 (name, argv, cwd, config_dir, mcp_seed, output_mode,
+    timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at)
+SELECT prefix, json_array(cmd), cwd, config_dir, mcp_seed, output_mode,
+    timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at
+FROM harness_profiles;
+"#;
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -498,6 +543,120 @@ async fn checkpoint_truncate(conn: &Connection) -> Result<(), SettingsError> {
     Ok(())
 }
 
+/// Rebuilds `harness_profiles` into the v11 shape: `name` PK + ONE `argv`
+/// (`[cmd] ++ args`, DL-178 — never a whitespace split of `headless_cmd`, the
+/// shell-splitting `hylla-harness/src/profile.rs` forbids).
+///
+/// DIVERGENT `headless_cmd != cmd` = LOUD REFUSAL naming the ROWS, issued
+/// BEFORE any DDL: two commands cannot collapse into one argv, and guessing
+/// which survives would be silent data loss. Lossless for all three shipped
+/// defaults (each has `headless_cmd == cmd`); only user-edited rows block.
+///
+/// CRASH MODEL — two guards, both load-bearing (DL-179 F3/F5):
+/// 1. the rebuild is ONE `BEGIN IMMEDIATE` transaction, so `execute_batch`'s
+///    per-statement autocommit can never expose a dropped-but-unrenamed state;
+/// 2. the replay probe tests the SURVIVING artifact, not the vanished one. The
+///    v10-style `column_exists` guard is correct for a single `DROP COLUMN`
+///    (column gone ⇒ done) and WRONG here: probed on `prefix` alone, a replay
+///    over a dropped-but-unrenamed db reports "already v11" and loses
+///    `harness_profiles` FOREVER while `user_version` is still 10 (measured,
+///    `docs/evidence/D2B_V11_PROBE.txt` LEG E). So an absent `prefix` plus a
+///    present `harness_profiles_v11` RESUMES the rename.
+///
+/// BUSY POSTURE = FAIL LOUD, no retry (DECIDED, not defaulted). `settings.db`
+/// is multi-process, and LEG D reproduced `database is locked` at `CREATE
+/// TABLE` with ZERO mutation whenever another connection held an UNDRAINED
+/// cursor. A schema rebuild is not the DL-118 create-only-INSERT case: a rival
+/// connection that survives the swap holds a STALE schema (LEG D measured `no
+/// such column: name` on it), so the operator must quiesce, not have Hylla
+/// spin. A lock NEVER becomes overwrite authority.
+///
+/// # Errors
+/// Driver failures (incl. BUSY), a divergent `headless_cmd`, a non-array
+/// `args`, or an argv update that fails to touch exactly its row — all
+/// [`SettingsError::CorruptRow`] (`error.rs` is outside this change's scope,
+/// matching [`checkpoint_truncate`]). Messages name ROWS and COLUMNS only; the
+/// `args` decode is untyped (`JsonValue`) with the serde error DISCARDED, since
+/// a type-mismatch `Display` quotes stored content verbatim (DL-169).
+async fn collapse_profiles_to_argv(conn: &Connection) -> Result<(), SettingsError> {
+    if !column_exists(conn, "harness_profiles", "prefix").await? {
+        let mut rows = conn
+            .query(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [Value::Text("harness_profiles_v11".to_string())],
+            )
+            .await?;
+        let staged = rows.next().await?.is_some();
+        drop(rows); // Undrained cursor => `database is locked` on the next DDL.
+        if staged {
+            conn.execute_batch("ALTER TABLE harness_profiles_v11 RENAME TO harness_profiles")
+                .await?;
+        }
+        return Ok(());
+    }
+    let mut diverged: Vec<String> = Vec::new();
+    let mut rows = conn
+        .query(
+            "SELECT prefix FROM harness_profiles WHERE headless_cmd <> cmd ORDER BY prefix",
+            (),
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        diverged.push(row.get(0)?);
+    }
+    drop(rows);
+    if !diverged.is_empty() {
+        return Err(SettingsError::CorruptRow(format!(
+            "v11 refused: headless_cmd differs from cmd in harness_profiles row(s): [{}] \
+             — declare ONE argv for each before upgrading",
+            diverged.join(", ")
+        )));
+    }
+    let mut collapsed: Vec<(String, String)> = Vec::new();
+    let mut rows = conn
+        .query("SELECT prefix, cmd, args FROM harness_profiles", ())
+        .await?;
+    while let Some(row) = rows.next().await? {
+        let (prefix, cmd, raw): (String, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        let Ok(JsonValue::Array(args)) = serde_json::from_str::<JsonValue>(&raw) else {
+            return Err(SettingsError::CorruptRow(format!(
+                "harness_profiles.args is not a JSON array in row {prefix}"
+            )));
+        };
+        let argv: Vec<JsonValue> = std::iter::once(JsonValue::String(cmd))
+            .chain(args)
+            .collect();
+        collapsed.push((prefix, serde_json::to_string(&argv)?));
+    }
+    drop(rows);
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .await?;
+    tx.execute_batch(DDL_V11).await?;
+    for (name, argv) in collapsed {
+        let touched = tx
+            .execute(
+                "UPDATE harness_profiles_v11 SET argv = ?2 WHERE name = ?1",
+                [Value::Text(name.clone()), Value::Text(argv)],
+            )
+            .await?;
+        if touched != 1 {
+            // Fail loud: a miss would ship the `json_array(cmd)` placeholder,
+            // silently discarding that row's declared args.
+            return Err(SettingsError::CorruptRow(format!(
+                "v11 argv update touched {touched} rows for profile {name}"
+            )));
+        }
+    }
+    tx.execute_batch(
+        "DROP TABLE harness_profiles; \
+         ALTER TABLE harness_profiles_v11 RENAME TO harness_profiles",
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Reads the current `PRAGMA user_version` (0 on a fresh file).
 async fn user_version(conn: &Connection) -> Result<i64, SettingsError> {
     let mut rows = conn.query("PRAGMA user_version", ()).await?;
@@ -600,7 +759,12 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
                 // WAL. See `checkpoint_truncate` — NOT a crash-window fix.
                 checkpoint_truncate(conn).await?;
             }
-            // Unreachable while SCHEMA_VERSION == 10: every gap has a step above.
+            10 => {
+                // NOT a `column_exists` guard — see `collapse_profiles_to_argv`
+                // (DL-179 F3): a multi-step rebuild must probe the SURVIVOR.
+                collapse_profiles_to_argv(conn).await?;
+            }
+            // Unreachable while SCHEMA_VERSION == 11: every gap has a step above.
             other => {
                 return Err(SettingsError::CorruptRow(format!(
                     "no migration step from schema version {other}"
@@ -963,12 +1127,15 @@ mod tests {
         conn
     }
 
-    /// Seeds one legacy `harness_profiles` row carrying `env`.
+    /// Seeds one legacy `harness_profiles` row carrying `env`. `headless_cmd`
+    /// EQUALS `cmd`, as every shipped default does — a divergent fixture is
+    /// refused by the v11 collapse, so it would test the refusal, not the step
+    /// under assertion.
     async fn seed_profile(conn: &Connection, prefix: &str, env: &str) {
         conn.execute(
             "INSERT INTO harness_profiles (prefix, cmd, headless_cmd, args, env, cwd, config_dir, \
              mcp_seed, output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, \
-             updated_at) VALUES (?1, 'c', 'h', '[]', ?2, NULL, '/cfg', NULL, 'text', 1000, \
+             updated_at) VALUES (?1, 'c', 'c', '[]', ?2, NULL, '/cfg', NULL, 'text', 1000, \
              'none', NULL, NULL, '2020-01-01T00:00:00Z')",
             [
                 Value::Text(prefix.to_string()),
@@ -1132,7 +1299,7 @@ mod tests {
             Ok(db) => db,
             Err(err) => panic!("hostile marker aborted the migration: {err}"),
         };
-        assert_eq!(user_version(db.conn()).await.expect("uv"), 10);
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
         let cols = profile_columns(db.conn()).await;
         assert!(
             !cols.iter().any(|(name, _)| name == "env"),
@@ -1337,16 +1504,15 @@ mod tests {
         );
     }
 
-    /// The 13 surviving `harness_profiles` columns, in v10 order. A STRUCT, not
-    /// a tuple: std's `Debug`/`PartialEq` impls stop at 12 elements, and a
-    /// field-named diff is what makes a salvage mismatch readable.
-    /// `cwd`/`mcp_seed`/`api_*` are NULLable, hence `Option<String>`.
+    /// The 11 `harness_profiles` columns in v11 order (the four split columns
+    /// collapsed to `name` + `argv`). A STRUCT, not a tuple: std's
+    /// `Debug`/`PartialEq` impls stop at 12 elements, and a field-named diff is
+    /// what makes a salvage mismatch readable. `cwd`/`mcp_seed`/`api_*` are
+    /// NULLable, hence `Option<String>`.
     #[derive(Debug, PartialEq, Eq)]
     struct ProfileRow {
-        prefix: String,
-        cmd: String,
-        headless_cmd: String,
-        args: String,
+        name: String,
+        argv: String,
         cwd: Option<String>,
         config_dir: String,
         mcp_seed: Option<String>,
@@ -1358,14 +1524,14 @@ mod tests {
         updated_at: String,
     }
 
-    /// Reads one profile back through the v10 column list.
-    async fn read_profile_row(conn: &Connection, prefix: &str) -> ProfileRow {
+    /// Reads one profile back through the v11 column list.
+    async fn read_profile_row(conn: &Connection, name: &str) -> ProfileRow {
         let mut rows = conn
             .query(
-                "SELECT prefix, cmd, headless_cmd, args, cwd, config_dir, mcp_seed, output_mode, \
+                "SELECT name, argv, cwd, config_dir, mcp_seed, output_mode, \
                  timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at \
-                 FROM harness_profiles WHERE prefix = ?1",
-                [Value::Text(prefix.to_string())],
+                 FROM harness_profiles WHERE name = ?1",
+                [Value::Text(name.to_string())],
             )
             .await
             .expect("query profile");
@@ -1375,19 +1541,17 @@ mod tests {
             .expect("next")
             .expect("profile row exists");
         ProfileRow {
-            prefix: row.get(0).expect("prefix"),
-            cmd: row.get(1).expect("cmd"),
-            headless_cmd: row.get(2).expect("headless_cmd"),
-            args: row.get(3).expect("args"),
-            cwd: row.get(4).expect("cwd"),
-            config_dir: row.get(5).expect("config_dir"),
-            mcp_seed: row.get(6).expect("mcp_seed"),
-            output_mode: row.get(7).expect("output_mode"),
-            timeout_ms: row.get(8).expect("timeout_ms"),
-            api_auth_mode: row.get(9).expect("api_auth_mode"),
-            api_key_env_var: row.get(10).expect("api_key_env_var"),
-            api_base_url: row.get(11).expect("api_base_url"),
-            updated_at: row.get(12).expect("updated_at"),
+            name: row.get(0).expect("name"),
+            argv: row.get(1).expect("argv"),
+            cwd: row.get(2).expect("cwd"),
+            config_dir: row.get(3).expect("config_dir"),
+            mcp_seed: row.get(4).expect("mcp_seed"),
+            output_mode: row.get(5).expect("output_mode"),
+            timeout_ms: row.get(6).expect("timeout_ms"),
+            api_auth_mode: row.get(7).expect("api_auth_mode"),
+            api_key_env_var: row.get(8).expect("api_key_env_var"),
+            api_base_url: row.get(9).expect("api_base_url"),
+            updated_at: row.get(10).expect("updated_at"),
         }
     }
 
@@ -1415,7 +1579,7 @@ mod tests {
                  prefix, cmd, headless_cmd, args, env, cwd, config_dir, mcp_seed,
                  output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at
                ) VALUES (
-                 'legacy-omp', 'omp-cmd', 'omp-headless --run', '["--flag","--two"]',
+                 'legacy-omp', 'omp-cmd', 'omp-cmd', '["--flag","--two"]',
                  '{"OPENROUTER_API_KEY":"sk-d3p12-unique-plaintext"}',
                  '/legacy/cwd', '/legacy/cfg', '{"mcpServers":{}}',
                  'jsonl', 4242, 'api_key', 'OPENROUTER_API_KEY',
@@ -1425,9 +1589,9 @@ mod tests {
         .await
         .expect("seed legacy v9 profile");
 
-        migrate(&conn).await.expect("migrate 9 -> 10");
+        migrate(&conn).await.expect("migrate 9 -> current");
 
-        assert_eq!(user_version(&conn).await.expect("uv"), 10, "stamped v10");
+        assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
         let cols = profile_columns(&conn).await;
         assert!(
             !cols.iter().any(|(name, _)| name == "env"),
@@ -1448,10 +1612,8 @@ mod tests {
         assert_eq!(
             got,
             ProfileRow {
-                prefix: "legacy-omp".to_string(),
-                cmd: "omp-cmd".to_string(),
-                headless_cmd: "omp-headless --run".to_string(),
-                args: r#"["--flag","--two"]"#.to_string(),
+                name: "legacy-omp".to_string(),
+                argv: r#"["omp-cmd","--flag","--two"]"#.to_string(),
                 cwd: Some("/legacy/cwd".to_string()),
                 config_dir: "/legacy/cfg".to_string(),
                 mcp_seed: Some(r#"{"mcpServers":{}}"#.to_string()),
@@ -1462,10 +1624,10 @@ mod tests {
                 api_base_url: Some("https://legacy.example/v1".to_string()),
                 updated_at: "2019-05-06T07:08:09Z".to_string(),
             },
-            "every non-secret column survives the DROP COLUMN table rewrite byte-for-byte"
+            "every non-secret column survives the v10 DROP COLUMN + v11 rebuild byte-for-byte"
         );
         assert_ne!(
-            got.prefix, "claude",
+            got.name, "claude",
             "the fixture row survived; it was not replaced by a shipped default"
         );
     }
@@ -1494,7 +1656,7 @@ mod tests {
         migrate(&conn)
             .await
             .expect("replay must be Ok, not `no such column`");
-        assert_eq!(user_version(&conn).await.expect("uv2"), 10);
+        assert_eq!(user_version(&conn).await.expect("uv2"), SCHEMA_VERSION);
         assert_eq!(
             read_marker(&conn).await.as_deref(),
             Some(before.as_str()),
@@ -1513,8 +1675,12 @@ mod tests {
         let after_first = read_marker(&conn).await.expect("marker");
 
         migrate(&conn).await.expect("second migrate is a no-op");
-        assert_eq!(user_version(&conn).await.expect("uv"), 10);
-        assert_eq!(profile_columns(&conn).await.len(), 13, "shape unchanged");
+        assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
+        assert_eq!(
+            profile_columns(&conn).await.len(),
+            11,
+            "v11 shape unchanged"
+        );
         assert_eq!(
             read_marker(&conn).await.as_deref(),
             Some(after_first.as_str())
@@ -1528,9 +1694,9 @@ mod tests {
     async fn zero_eligible_v9_migrates_to_v10_with_no_marker() {
         let conn = v9_conn().await;
 
-        migrate(&conn).await.expect("migrate 9 -> 10");
+        migrate(&conn).await.expect("migrate 9 -> current");
 
-        assert_eq!(user_version(&conn).await.expect("uv"), 10);
+        assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
         assert!(
             !profile_columns(&conn)
                 .await
@@ -1646,7 +1812,7 @@ mod tests {
             conn.execute(
                 "INSERT INTO harness_profiles (prefix, cmd, headless_cmd, args, env, cwd, \
                  config_dir, mcp_seed, output_mode, timeout_ms, api_auth_mode, api_key_env_var, \
-                 api_base_url, updated_at) VALUES ('legacy', 'c', 'h', '[]', ?1, '/legacy/cwd', \
+                 api_base_url, updated_at) VALUES ('legacy', 'c', 'c', '[]', ?1, '/legacy/cwd', \
                  '/cfg', NULL, 'jsonl', 4242, 'api_key', 'OPENROUTER_API_KEY', ?2, \
                  '2019-05-06T07:08:09Z')",
                 [Value::Text(env), Value::Text(control.clone())],
@@ -1661,8 +1827,8 @@ mod tests {
 
         let db = crate::SettingsDb::open(&path)
             .await
-            .expect("migrate 9 -> 10");
-        assert_eq!(user_version(db.conn()).await.expect("uv"), 10);
+            .expect("migrate 9 -> current");
+        assert_eq!(user_version(db.conn()).await.expect("uv"), SCHEMA_VERSION);
         let cols = profile_columns(db.conn()).await;
         assert!(
             !cols.iter().any(|(name, _)| name == "env"),
@@ -1694,6 +1860,227 @@ mod tests {
             journal_mode(&probe_conn).await,
             "delete",
             "shipped journal mode changed; re-audit DISK_ARTIFACTS: {post}"
+        );
+    }
+
+    /// A REAL FILE-backed v10 db (frozen `DDL_V1..DDL_V9` + the v10 `env` drop,
+    /// stamped 10) — the exact substrate the v11 step runs against. FILE, never
+    /// `:memory:`: an in-memory fixture writes zero bytes and cannot exercise
+    /// the transaction/rename semantics this step rests on.
+    async fn v10_file_conn(dir: &tempfile::TempDir) -> Connection {
+        let db = Builder::new_local(dir.path().join("settings.db"))
+            .build()
+            .await
+            .expect("build v10 file");
+        let conn = db.connect().expect("connect");
+        for ddl in [
+            DDL_V1,
+            DDL_V2,
+            DDL_V3,
+            DDL_V4,
+            DDL_V5,
+            DDL_V6_REFS,
+            DDL_V6_DURABLE,
+            DDL_V7,
+            DDL_V8,
+            DDL_V9,
+        ] {
+            conn.execute_batch(ddl).await.expect("v1..v9 ddl");
+        }
+        conn.execute_batch(DDL_V10_DROP_ENV).await.expect("v10");
+        conn.execute_batch("PRAGMA user_version = 10")
+            .await
+            .expect("stamp 10");
+        conn
+    }
+
+    /// Seeds one v10-shaped `harness_profiles` row (post-`env`-drop columns).
+    async fn seed_v10_profile(conn: &Connection, prefix: &str, cmd: &str, hl: &str, args: &str) {
+        conn.execute(
+            "INSERT INTO harness_profiles (prefix, cmd, headless_cmd, args, cwd, config_dir, \
+             mcp_seed, output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, \
+             updated_at) VALUES (?1, ?2, ?3, ?4, NULL, '/cfg', NULL, 'json', 120000, \
+             'subscription', NULL, NULL, '2020-01-01T00:00:00Z')",
+            [
+                Value::Text(prefix.to_string()),
+                Value::Text(cmd.to_string()),
+                Value::Text(hl.to_string()),
+                Value::Text(args.to_string()),
+            ],
+        )
+        .await
+        .expect("seed v10 profile");
+    }
+
+    /// Comma-joined `harness_profiles` column names, in `table_info` order.
+    async fn profile_column_list(conn: &Connection) -> String {
+        profile_columns(conn)
+            .await
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// True iff `table` exists in `sqlite_master`.
+    async fn table_present(conn: &Connection, table: &str) -> bool {
+        let mut rows = conn
+            .query(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [Value::Text(table.to_string())],
+            )
+            .await
+            .expect("query master");
+        rows.next().await.expect("next").is_some()
+    }
+
+    /// One profile's `argv` by `name` (v11 shape), or `None`.
+    async fn read_argv(conn: &Connection, name: &str) -> Option<String> {
+        let mut rows = conn
+            .query(
+                "SELECT argv FROM harness_profiles WHERE name = ?1",
+                [Value::Text(name.to_string())],
+            )
+            .await
+            .expect("query argv");
+        rows.next()
+            .await
+            .expect("next")
+            .map(|r| r.get::<String>(0).expect("argv"))
+    }
+
+    const V11_COLUMNS: &str = "name,argv,cwd,config_dir,mcp_seed,output_mode,timeout_ms,\
+                               api_auth_mode,api_key_env_var,api_base_url,updated_at";
+    const V10_COLUMNS: &str = "prefix,cmd,headless_cmd,args,cwd,config_dir,mcp_seed,output_mode,\
+                               timeout_ms,api_auth_mode,api_key_env_var,api_base_url,updated_at";
+
+    /// D2β-1 acceptance 1 + 2: a real v10 FILE reaches `user_version = 11` with
+    /// `name`(PK) + `argv` present and every split column GONE, and `argv` is
+    /// byte-exact `[cmd] ++ args` (DL-178, probe LEG A).
+    #[tokio::test]
+    async fn v10_file_migrates_to_v11_argv_is_cmd_then_args() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = v10_file_conn(&dir).await;
+        seed_v10_profile(&conn, "claude", "claude", "claude", r#"["-p"]"#).await;
+        seed_v10_profile(&conn, "codex", "codex", "codex", r#"["exec","--json"]"#).await;
+
+        migrate(&conn).await.expect("migrate 10 -> 11");
+
+        assert_eq!(user_version(&conn).await.expect("uv"), 11);
+        assert_eq!(profile_column_list(&conn).await, V11_COLUMNS);
+        assert!(
+            profile_columns(&conn)
+                .await
+                .iter()
+                .any(|(name, pk)| name == "name" && *pk == 1),
+            "name is the PK"
+        );
+        assert_eq!(
+            read_argv(&conn, "claude").await.as_deref(),
+            Some(r#"["claude","-p"]"#)
+        );
+        assert_eq!(
+            read_argv(&conn, "codex").await.as_deref(),
+            Some(r#"["codex","exec","--json"]"#)
+        );
+    }
+
+    /// D2β-1 acceptance 3 (probe LEG B): a row whose `headless_cmd` differs from
+    /// `cmd` cannot collapse into ONE argv, so the migration REFUSES, naming
+    /// that row and no other — `user_version` stays 10, the v10 shape and every
+    /// value are byte-identical, and NO staging table is left behind.
+    #[tokio::test]
+    async fn v11_refuses_divergent_headless_cmd_and_mutates_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = v10_file_conn(&dir).await;
+        seed_v10_profile(&conn, "claude", "claude", "claude", r#"["-p"]"#).await;
+        seed_v10_profile(&conn, "omp", "omp", "omp-headless", r#"["-p"]"#).await;
+
+        let msg = migrate(&conn).await.expect_err("must refuse").to_string();
+
+        assert!(msg.contains("omp"), "offending row unnamed: {msg}");
+        assert!(!msg.contains("claude"), "conforming row named: {msg}");
+        assert_eq!(user_version(&conn).await.expect("uv"), 10, "no stamp");
+        assert_eq!(profile_column_list(&conn).await, V10_COLUMNS);
+        assert!(
+            !table_present(&conn, "harness_profiles_v11").await,
+            "orphan staging table left behind"
+        );
+        // v10 columns, read inline: `read_profile_row` projects the v11 shape,
+        // which by construction does not exist after a refusal.
+        let mut rows = conn
+            .query(
+                "SELECT cmd, headless_cmd, args FROM harness_profiles WHERE prefix = 'omp'",
+                (),
+            )
+            .await
+            .expect("query omp");
+        let row = rows.next().await.expect("next").expect("omp row survives");
+        let got: (String, String, String) = (
+            row.get(0).expect("cmd"),
+            row.get(1).expect("headless_cmd"),
+            row.get(2).expect("args"),
+        );
+        assert_eq!(
+            (got.0.as_str(), got.1.as_str(), got.2.as_str()),
+            ("omp", "omp-headless", r#"["-p"]"#),
+            "rows must be byte-identical after a refusal"
+        );
+    }
+
+    /// D2β-1 acceptance 4 — THE F3 LOCK (DL-179, probe LEG E). Hand-built crash
+    /// state: staging table populated with the FINAL argv, `harness_profiles`
+    /// DROPPED, RENAME never issued, `user_version` still 10. A v10-style
+    /// `column_exists("prefix")` guard reports "already v11" here and loses the
+    /// table permanently; the SURVIVOR probe must instead RESUME the rename.
+    ///
+    /// GOES RED on any guard that probes the vanished column.
+    #[tokio::test]
+    async fn v11_crash_between_drop_and_rename_recovers_the_table_on_replay() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = v10_file_conn(&dir).await;
+        seed_v10_profile(&conn, "claude", "claude", "claude", r#"["-p"]"#).await;
+
+        conn.execute_batch(DDL_V11).await.expect("stage");
+        conn.execute_batch(r#"UPDATE harness_profiles_v11 SET argv = '["claude","-p"]'"#)
+            .await
+            .expect("argv");
+        conn.execute_batch("DROP TABLE harness_profiles")
+            .await
+            .expect("crash point");
+        assert!(!table_present(&conn, "harness_profiles").await);
+
+        migrate(&conn).await.expect("replay must recover, not skip");
+
+        assert!(
+            table_present(&conn, "harness_profiles").await,
+            "F3: harness_profiles PERMANENTLY LOST"
+        );
+        assert_eq!(user_version(&conn).await.expect("uv"), 11);
+        assert_eq!(profile_column_list(&conn).await, V11_COLUMNS);
+        assert_eq!(
+            read_argv(&conn, "claude").await.as_deref(),
+            Some(r#"["claude","-p"]"#)
+        );
+    }
+
+    /// D2β-1 acceptance 5: a second full `migrate` over an already-v11 file is a
+    /// clean no-op — no re-rebuild, no argv rewrite, no staging residue.
+    #[tokio::test]
+    async fn v11_migration_is_idempotent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = v10_file_conn(&dir).await;
+        seed_v10_profile(&conn, "codex", "codex", "codex", r#"["exec","--json"]"#).await;
+
+        migrate(&conn).await.expect("first migrate");
+        migrate(&conn).await.expect("second migrate is a no-op");
+
+        assert_eq!(user_version(&conn).await.expect("uv"), 11);
+        assert_eq!(profile_column_list(&conn).await, V11_COLUMNS);
+        assert!(!table_present(&conn, "harness_profiles_v11").await);
+        assert_eq!(
+            read_argv(&conn, "codex").await.as_deref(),
+            Some(r#"["codex","exec","--json"]"#)
         );
     }
 
