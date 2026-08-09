@@ -318,6 +318,125 @@ TOOL ALLOWLIST, not on the `settings.db` row. **Document that dependency or it "
 `pin_tools` is ruled built IN-PROCESS in `hylla-runtime` (DL-176) with WF5C later becoming the single
 source and that constructor DELETED — that deletion is owed.
 
+### GENERATION ARCHITECTURE — how Hylla is SUPPOSED to produce summaries and concepts, and what is actually missing (DL-193, 2026-08-09)
+
+**READ THIS BEFORE SCOPING ANY INGESTION, ENRICHMENT, OR CONCEPT WORK.** Every fact below was
+byte-verified or `cargo tree`-verified on 2026-08-09. This section exists because the orchestrator's
+own status tables covered embeddings and silently omitted everything else that needs a model — the
+developer caught it.
+
+**THE RULING (DL-193): ALL summary and concept GENERATION runs as SPAWNED HARNESS AGENTS —
+subscription/OAuth-authed, in their own RunDirs, under their lagom seals, tool-call streams promoted
+to `audit.db`. `ChatModel` is NOT the generation path.** Rationale is HYLLA.md §1 itself: *"Users BYO
+harness … Hylla builds NO LLM infrastructure."* §1 already names enrichment and concept-mapping among
+the agents Hylla LAUNCHES. **The ruling does not add a design; it makes the code match the ratified
+one.**
+
+#### AUTH — three disjoint systems, and only one can do OAuth
+
+| crate | type | modes | OAuth? |
+|---|---|---|---|
+| `hylla-llm` | bare field `api_key: Option<String>` (`openai_compat.rs:32-36`) | token, or nothing | **NOT REPRESENTABLE** |
+| `hylla-config` | `ProviderAuthMode` (`providers.rs:69-77`) | `None \| ApiKey` | no |
+| `hylla-harness` | `AuthMode` (`profile.rs:49-65`) | `Subscription \| ApiKey \| None` | **the ONLY one** |
+
+**AND THE OAUTH LEG IS ORPHANED:** `cargo tree --workspace -i hylla-harness` → only `hylla-runtime`;
+`cargo tree --workspace -i hylla-runtime` → **ZERO reverse deps**. `hylla-cli`/`hylla-mcp`/
+`hylla-fe-api` do not depend on `hylla-harness` at all. `hylla-runtime`'s `admission`/`run` are empty
+braces. **Nothing in Hylla can spawn an agent.** `default_claude()` — the subscription-authed profile
+— has zero production callers.
+
+**⚠ THE `--bare` TRADE, ruled 2026-08-07, is load-bearing and easy to re-break.** `claude --help`:
+under `--bare`, *"Anthropic auth is strictly `ANTHROPIC_API_KEY` or `apiKeyHelper` via `--settings`
+(OAuth and keychain are never read)"*. So `--bare` **disables OAuth**. It was REMOVED from
+`default_claude` so subscription auth works at all — at the documented cost
+(`defaults.rs:67-69`) of losing `~/.claude` / `CLAUDE.md` / `.mcp.json` / hooks / skills / plugin
+auto-discovery suppression. **A subscription-authed agent spawned today INHERITS the user's
+`~/.claude` context.** `defaults.rs:71` states it plainly: *"What remains today is config ROUTING,
+NOT zero-inheritance."* A guard test (`no_subscription_default_combines_bare_with_subscription_auth`)
+prevents a future default from silently reintroducing the contradiction. **Replacing that suppression
+by non-auth-breaking means is a NAMED FOLLOW-UP that is not done.**
+
+#### WHAT DOES NOT EXIST AT ALL
+- **NO SUMMARY GENERATOR.** `cargo tree -p hylla-enrich --edges normal --depth 1` shows **no
+  `hylla-llm` and no `hylla-harness`**. The crate is gate + queue + CAS-write only. Hylla ACCEPTS
+  summaries via `hylla_submit_summary`; the text must come from an agent the user drives themselves.
+  `rg 'AgentSpawner|SpawnRequest|HarnessProfile'` in `hylla-enrich` → **zero**.
+- **MCP SAMPLING IS ABSENT.** `rg 'sampling|create_message|CreateMessageRequest' --type rust` →
+  **zero, repo-wide.** HYLLA.md's "MCP sampling = optional fast path" describes nothing that exists.
+- **`packaging/lagom/enrichment.toml` declares the sealed 5-tool allowlist for an enrichment fleet
+  and has NO SPAWNER TO CONSUME IT.**
+
+#### PROMPTS — two systems, and the wrong one is wired
+
+| | system A | system B |
+|---|---|---|
+| where | `hylla-llm/src/prompts/mod.rs`, 343 LOC | `settings.db` `prompt_templates` (`hylla-settings/src/migrate.rs:76-82`) |
+| key | `PromptKind` — node-type × action ✅ | `PRIMARY KEY (node_type, action)` ✅ |
+| bodies | **hardcoded `&'static str`**, one version tag `V = "v0.1.0"` | user rows |
+| editable | ❌ | FE ✅ (`devserver.rs:527,947,994`; `settings_cmds.rs:264-353`) / **orch MCP ❌** (0 prompt hits across all 36 registered tools) |
+| **readers on a model path** | **1 of 19** | **ZERO** |
+
+**HYLLA.md's prompt claims are HALF TRUE.** Key shape ✅ and no-generic-fallback ✅
+(`PromptError::UnknownNodeType`, test passes). **"Persisted in settings.db" and "editable" are FALSE
+in effect** — the table exists, the FE can edit it, and **nothing ever reads it.**
+**The only production consumer of any template is `analogy/verdict.rs` using
+`PromptKind::AnalogyJudge`** — and it is reachable only via the authless path below. HANDOFF's
+long-standing *"zero code prompts reach production"* is CONFIRMED.
+
+**MECHANISM OWED (DL-193 consequence 5):** give `prompt_templates` a reader on the model path, and
+decide whether system A becomes the seed-on-first-run DEFAULTS for system B (the obvious shape:
+compiled defaults seed the table, the table is what is read, FE + orch MCP edit the table).
+
+#### THE AUTHLESS CONCEPT PATH — the one place Hylla drives a model today
+`crates/hylla-mcp/src/tools/concepts.rs:766-767` builds `OpenAiCompat::new` **twice** — `api_key:
+None` (`openai_compat.rs:53`) and **no timeouts** (`:49-50`, `TIMEOUT-GUARD-EXEMPT`; doc `:40` reads
+*"E8-OWNED, UNBOUNDED — do not use on any new path"*). Note the asymmetry: `embed_algo_id` routes
+through `resolve_algo_model` + `build_embed_guard`, while **`judge_model` / `judge_base_url` are RAW
+CALLER STRINGS with no config resolution, no guard, no auth.** `hylla_link_corpus` is registered
+(authority class `C`) and reachable over MCP, so it can only talk to a local/authless endpoint.
+**DL-193 SUPERSEDES this path rather than patching it** — the judge moves onto a spawned agent, which
+means `ChatAnalogyJudge<C: ChatModel>` (`analogy/verdict.rs:151`) + `handlers/link.rs` is an **owed
+refactor**, not a config fix.
+
+#### ALGO / MODEL TIERING — the mechanism is right, the coverage is one
+`models.<algo_id>` — **`algo_id` is a free `&str`, not an enum** (correctly §1-compliant; nothing
+hardcoded). Resolver `resolve_algo_model` (`hylla-config/src/models.rs:474`), probe inventory
+`algo_probe_keys` (`:625`), seven leaf fields (`MODEL_ENTRY_LEAF_FIELDS`, `:607`): `model`,
+`reasoning_effort` (low|medium|high|xhigh), `max_input_tokens`, `embedding_dim`, `tokenizer`,
+`fallback_policy` (resummarize|split|reject), `margin`.
+**`models.rs:5`'s own doc names `dm_llm`, `summarization`, `concept_extraction` as intended algos —
+none is a defined constant, and `rg 'resolve_algo_model(' crates/ | grep -v tests` shows EVERY
+production resolution is `embed_content`.** `summarize` / `concept_extract` / `analogy_verdict`:
+no constant, no resolution site, no caller. The concept judge bypasses tiering entirely.
+**⚠ NODE-TYPE AND ALGO COVERAGE IS BEING MEASURED — see the in-flight probe.** Known so far:
+`PromptKind` covers `Code(10)` + `Paper(4)` + `Concept(3)` + `EmbedInput` + `AnalogyJudge` = 19, and
+**`document` / `book` / `ebook` axes DO NOT EXIST** though G12's PR1a/b/c requires them. The
+developer's standing question — *"even for code there should probably be more than 10 types"* — is
+open pending that measurement; `"enum"` currently COLLAPSES into `StructOrClass`, which is at least
+one known conflation.
+
+#### WHAT MUST BE BUILT FOR INGESTION TO WORK AS INTENDED (the minimal set)
+1. **`hylla-runtime::run`** — the assembly site joining `Engine` + `WorkflowAgentSpawner` + audit.
+   Self-named "the D2.5 gap" at `hylla-runtime/src/lib.rs:35-36`. **Prerequisite for everything else
+   here**, which is why D2.5 now gates summaries, concepts AND fusion simultaneously.
+2. **An algo → harness-profile ROUTE** so an enrichment or concept run selects a declared profile.
+   Same `agent_routes` surface DL-188 ruled — but it **must cover hylla-INTERNAL agents**, not only
+   workflow agents. That widening is owed and is not in `docs/cascades/d2-5.md` today.
+3. **Agent setup per spawn** — RunDir + generated `settings.json` + lagom-gated MCP config + seeded
+   agent-protocol skill (SPEC §6.14). The seeding machinery exists in `hylla-harness`
+   (`SeededRunDir`, `seed_extra`, `ExtraSeedFile`); **the system prompt / task text comes from
+   `AgentRoute.task_text`, whose source is one of DL-188's unruled-then-ruled fields — it binds from
+   the prompt registry by node-type × action, which is precisely why the registry must gain a reader.**
+4. **`prompt_templates` reader** + the seed-defaults mechanism (above).
+5. **`document`/`book`/`ebook` prompt axes** and whatever the node-type measurement says is missing
+   for code.
+6. **Move the analogy judge off `ChatModel`** onto a spawned agent.
+
+**FALSIFIABLE (DL-193):** a summary or concept verdict produced in production by a `ChatModel` call
+rather than a spawned harness agent; a generation path that cannot use a subscription; `hylla-llm`
+growing an OAuth arm.
+
 ### EMB2 — embeddings on every surface (DL-161) — BLOCKS THE DEMOS
 
 **EMBEDDINGS REQUIRED is a graph-validity invariant, not a provider policy.** Users declare provider,
