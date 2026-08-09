@@ -610,13 +610,23 @@ mod tests {
     }
 
     /// Env-gated live bisect against the REAL OpenAI embeddings API (DL-41: OUR
-    /// embeddings tests hit the OpenAI API, NEVER Ollama). Gated on
-    /// `OPENAI_API_KEY` → SKIP-loud when unset, never a false PASS. Bearer auth
-    /// is now wired ([`OpenAiCompat::with_api_key`]), so this exercises the
-    /// authed hosted path end-to-end: a genuinely over-length input isolated to
-    /// a provider-decided `TooLong { tokens: None, .. }` slot while short
-    /// siblings embed. `HYLLA_EMBED_GUARD_LIVE_URL`/`_MODEL` override the
-    /// endpoint/model for a compatible authed gateway; defaults = OpenAI.
+    /// embeddings tests hit the OpenAI API, NEVER Ollama). Bearer auth is wired
+    /// ([`OpenAiCompat::with_api_key`]), so this exercises the authed hosted
+    /// path end-to-end: a genuinely over-length input isolated to a
+    /// provider-decided `TooLong { tokens: None, .. }` slot while short siblings
+    /// embed. `HYLLA_EMBED_GUARD_LIVE_URL`/`_MODEL` override the endpoint/model
+    /// for a compatible authed gateway; defaults = OpenAI.
+    ///
+    /// GATE (DL-166): SKIP-loud when `OPENAI_API_KEY` is unset **OR** the
+    /// DECLARED endpoint is unreachable (`Transport`/`Timeout`); FAIL on any
+    /// other error and on a semantic violation of the three outcomes. WHY:
+    /// presence of a credential is NOT evidence of reachability, and
+    /// reachability of one provider says nothing about the declared one — a key
+    /// without OpenAI-direct egress previously turned a HEALTHY tree red, which
+    /// teaches the process to discount red gates and disarms every true red.
+    /// Transport-vs-semantic is a TYPED distinction ([`LlmError`]), never a
+    /// string match (HYLLA.md §8); variants are enumerated with NO catch-all so
+    /// an auth reject / 4xx-5xx / malformed body stays a REAL failure.
     #[tokio::test]
     async fn live_bisect_isolates_over_length_offender() {
         let Ok(api_key) = std::env::var("OPENAI_API_KEY") else {
@@ -629,6 +639,7 @@ mod tests {
             .unwrap_or_else(|_| "https://api.openai.com/v1".to_string());
         let model = std::env::var("HYLLA_EMBED_GUARD_MODEL")
             .unwrap_or_else(|_| "text-embedding-3-small".to_string());
+        let endpoint = url.clone();
         let adapter = OpenAiCompat::with_api_key(url, model, api_key);
         // Cap 0 disables pre-flight rejection (nothing is ≤0 unless empty), so
         // the provider itself must reject the long input via the bisect path.
@@ -640,9 +651,27 @@ mod tests {
         let inputs = ["hello", long.as_str(), "world"];
         // Pre-flight would reject all at cap 0; use a counter that returns 0 so
         // everything is "sendable" and the provider is the sole arbiter.
-        let out = guard_embed(&adapter, &inputs, &cfg, |_| 0)
-            .await
-            .expect("live embed");
+        let out = match guard_embed(&adapter, &inputs, &cfg, |_| 0).await {
+            Ok(out) => out,
+            // DECLARED endpoint unreachable ⇒ no evidence either way, SKIP-loud
+            // (DL-166). A key is not egress; a red here would be a lie.
+            Err(e @ (LlmError::Transport(_) | LlmError::Timeout { .. })) => {
+                eprintln!(
+                    "SKIP live_bisect_isolates_over_length_offender: declared endpoint {endpoint} unreachable ({e}); set HYLLA_EMBED_GUARD_LIVE_URL to a reachable authed gateway (DL-41 canonical route = OpenRouter)"
+                );
+                return;
+            }
+            // Enumerated, NO `_` arm: auth reject / 4xx-5xx / malformed body /
+            // registry misconfig are REAL failures, and a future variant must
+            // break the build rather than be silently skipped into a false green.
+            Err(
+                e @ (LlmError::Status { .. }
+                | LlmError::Decode(_)
+                | LlmError::EmptyResult(_)
+                | LlmError::Prompt(_)
+                | LlmError::UnknownTokenizer { .. }),
+            ) => panic!("live embed against {endpoint} failed with a NON-transport error: {e}"),
+        };
         assert_eq!(out.len(), 3);
         assert!(matches!(out[0], EmbedOutcome::Embedded(_)));
         // Provider-isolated → no authoritative local count (finding Em2-5#5).
