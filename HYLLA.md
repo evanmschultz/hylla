@@ -611,7 +611,9 @@ Active sequencing = `docs/HANDOFF.md` §0-NOW; unit specs/tracks =
   3. **Coverage writes a THIRD artifact tree** (`llvm-cov-target`) and `.profraw` on every run,
      because instrumented tests always execute.
   **What IS floor:** 185 test executables averaging ~19.9 MiB, each statically linking libsql-ffi,
-  21 tree-sitter grammars, pdfium and rustls. **Steady state ~20-25 GB, NOT single digits.**
+  20 tree-sitter grammars, pdfium and rustls. **Steady state ~20-25 GB, NOT single digits.**
+  (bage `v0.8.4` ships **19** grammar crates — `tree-sitter-typescript` supplies two languages — so
+  20 grammars and `Lang::ALL` = 21 variants counting the grammar-free `Text` fallback.)
   **NO ECOSYSTEM ANSWER IS BEING MISSED:** ripgrep, rust-lang/cargo and tokio ship no local build
   tuning at all; rustc-dev-guide's own advice is to "check the size of the build directory from time
   to time" — i.e. exactly what `cargo xtask reclaim` does. Cargo has NO target GC, stable or unstable:
