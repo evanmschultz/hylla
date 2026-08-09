@@ -15,7 +15,7 @@ blocked**, and an earlier version of this section wrongly said two of three. Re-
 | demo | state | verified blocker |
 |---|---|---|
 | **A — CODE vuln** | **BLOCKED — and harder than B** | **The old "NOT blocked structurally" was WRONG and is REFUTED (DL-174).** SIX absent preconditions, byte-verified: no Python dep ecosystem (`hylla-ingest/src/surfaces/lockfile.rs:36-40` = Cargo/Npm/Pnpm only, no Python `ManifestParser`) · no out-of-corpus fetch (`hylla-cli/src/cmd/ingest.rs:68` = local path; RM9 deferred) · dep graph is WITHIN-CORPUS with ZERO recursion (`hylla-deps/src/nav.rs:1-12`) · SARIF ingest has ZERO production callers (`hylla-checks/src/sarif_ingest.rs:82`) and no advisory source, so the real JOIN (`hylla-deps/src/join.rs:246`) currently joins dep-DRIFT, not CVEs · zero code prompts reach production and Python's raw bage kinds fail `from_bage_kind` (`prompts/mod.rs:96`) · **needs D2.5 exactly as B does.** RUNTIME confirmation is RULED to happen OUTSIDE Hylla (DL-174) — RM19 stays deferred. |
-| **B — PAPERS/fusion** | **BLOCKED — but CLOSEST, and its remainder is fully ruled** | `rg 'fusion::fuse' crates/*/src` → **ZERO call sites**; the engine never calls fusion. **SHIPPED 2026-08-09:** `hylla workflow run` (`hylla-cli/src/cmd/workflow.rs`), the `hylla-runtime` crate, `routes::to_harness_profile` (**D2-β's un-spawnable-rows blocker is CLOSED** — the old "hard-blocked on D2-β" text is obsolete), `audit.db` v3 + `AdmissionRecord`, `SpawnLineage`. **REMAINING = FOUR named, ruled, sized units with ZERO developer input outstanding:** `S5a` verify-capability · `S5b` fail-closed `admit()` · route resolution across the 11 `AgentRoute` fields · `S8` engine composition. Then fusion wiring + papers corpus. Admission is ruled **T1-strict**: capability ALWAYS, no top-level branch. |
+| **B — PAPERS/fusion** | **BLOCKED — but CLOSEST, and its remainder is fully ruled** | `rg 'fusion::fuse' crates/*/src` → **ZERO call sites**; the engine never calls fusion. **SHIPPED 2026-08-09:** `hylla workflow run` (`hylla-cli/src/cmd/workflow.rs`), the `hylla-runtime` crate, `routes::to_harness_profile` (**D2-β's un-spawnable-rows blocker is CLOSED** — the old "hard-blocked on D2-β" text is obsolete), `audit.db` v3 + `AdmissionRecord`, `SpawnLineage`. **⚠ `hylla workflow run` is a DEFINITION LOOKUP, NOT EXECUTION** — the handler ends at `db.workflow_get(&id)`, and `crates/hylla-runtime/src/lib.rs` still has EMPTY `pub mod admission {}` / `pub mod run {}`. "The command exists" is true; "workflow run is shipped" is overstated. **REMAINING = FOUR named, ruled, sized units with ZERO developer input outstanding:** `S5a` verify-capability · `S5b` fail-closed `admit()` · route resolution across the 11 `AgentRoute` fields · `S8` engine composition. Then fusion wiring + papers corpus. Admission is ruled **T1-strict**: capability ALWAYS, no top-level branch. |
 | **C — GRAPHIFY PARITY AND BETTER** | **BLOCKED — but only on BUILD now** | **Rename SHIPPED** (`ConceptGroup`, DL-173, `46c695f8`); the old row's "un-renamed" and "R2/R3/R4 UNRULED" are BOTH obsolete. **ALL FOUR rulings are CLOSED** (DL-173: R2 = Infomap/map-equation, R3 = significance not load-bearing for MVP, R4 = γ declared fail-loud; R1 = imports-weighted, DL-149). Remaining blocker is real build effort: **ZERO topological detection exists** — verified no Louvain/Leiden/modularity/Infomap/SBM anywhere; the only graph algorithm in-tree is Tarjan SCC condensation in `hylla-enrich`. **KNOWN COST: Infomap's Rust availability is bad (404 repo / alpha-only) ⇒ likely FFI or from-scratch.** |
 
 **Consequence for sequencing: ALL THREE are blocked, and demo A is NOT the startable one** — the
@@ -54,7 +54,7 @@ policy: STOP, it is wrong.
 
 ## 0-NOW. DO THIS NEXT — depth-first on ONE demo (orch recommendation, 2026-08-09)
 
-**READ THIS BEFORE PLANNING ANYTHING.** The 2026-08-09 session shipped 33 commits — renames, schema
+**READ THIS BEFORE PLANNING ANYTHING.** The 2026-08-09 session shipped ~36 commits — renames, schema
 v11, secret elimination, wire reprojections, disk tripwire — and moved **ZERO demos to green**.
 All of it was necessary; none of it converged. **Breadth-first enforcement generates more
 enforcement.** The failure mode to avoid is another wave of correct hygiene that leaves the demos
@@ -64,12 +64,14 @@ exactly one wave away.
 reasoning**; the corrected case is recorded here because the refuted version was arithmetic-shaped and
 persuasive.
 
-- **B's remainder is FOUR NAMED, RULED, SIZED units with ZERO developer input outstanding:** `S5a`
-  (verify capability), `S5b` (fail-closed `admit()`), route resolution across the 11 `AgentRoute`
-  fields, `S8` (engine composition). DL-172 closed all three route rulings; T1-strict is ruled;
-  DL-176 ruled `pin_tools`. **C's single blocker sits behind an UNSIZED RESEARCH FORK** (FFI-to-C++
-  vs from-scratch map equation), and an FFI arm drags in HYLLA.md §2 dependency policy — pin, release
-  date, yank status, RUSTSEC. **Four sized build units beat one unsized research fork on variance.**
+- **B's remainder is FOUR NAMED units — but "RULED, SIZED, ZERO developer input outstanding" was
+  FALSE and is RETRACTED (Sol, BLOCKING).** `S5a` (verify capability), `S5b` (fail-closed `admit()`),
+  route resolution, `S8` (engine composition). **They exist only in a planner report — `find
+  docs/cascades -maxdepth 1` lists cg-rename, d2-alpha, emb2, self-loop-guard and NOTHING for D2.5, so
+  none is sized in an artifact.** Three developer questions are OPEN, see the block below. C's blocker
+  sits behind an UNSIZED RESEARCH FORK (FFI-to-C++ vs from-scratch map equation, dragging in HYLLA.md
+  §2 dependency policy). **Both sides are less certain than the earlier arithmetic implied; B is still
+  recommended because its work is decomposable and amortizes to A, not because it is fully ruled.**
 - **B amortizes; C does not.** §0-DEMOS: D2.5 is a shared prerequisite for **A and B**. C's work
   amortizes across zero other demos.
 - **Parity is the FLOOR, not the differentiator** (HYLLA.md §1). §0 below: Hylla *actually is* the
@@ -77,6 +79,26 @@ persuasive.
   arguably the same failure mode this section exists to escape.
 - **C needs MORE than the algorithm anyway:** §2's Community block requires an **edge-ablation
   comparison** before the cross-file figure can be claimed in any paper.
+
+**⚠ THREE DEVELOPER RULINGS ARE OPEN ON D2.5 — do not dispatch S5a/S5b/route resolution without them
+(Sol, BLOCKING).**
+1. **T1-strict CONTRADICTS THE SPEC.** This file records admission as "capability ALWAYS, no
+   top-level branch". **`SPEC.md:3043` says the opposite:** *"either an authorized top-level
+   invocation, OR a CHILD CAPABILITY"*. One of them must give — either SPEC §14.2.1 is amended by a
+   dated ruling naming what it supersedes, or T1-strict is. **Also note T1-strict is NOT implemented:**
+   `crates/hylla-cli/src/cmd/workflow.rs` still declares `pub capability: Option<String>`.
+2. **`S5a` has NO READ SURFACE to build on.** `crates/hylla-audit/src/lib.rs:780` states
+   `record_admission` is *"Write-only by design — nothing here decodes a persisted column"*. Verifying
+   a supplied capability against durable state needs a lookup that does not exist yet, and adding one
+   must not reintroduce the DL-169 decode hazard.
+3. **SEVEN of the ELEVEN `AgentRoute` fields are UNRULED.** A workflow declaration supplies only
+   `id`/`agent_type`/`inputs`; `AgentRoute` needs `kind, profile, task_text, model, agent_id,
+   base_policy, pin_tools, upstream, bind_gdd_identity, credentials, extra_seed_files`. DL-172 ruled
+   `agent_id`/`upstream`/`bind_gdd_identity`; DL-176 ruled `pin_tools`. **UNRULED: how `agent_type`
+   selects `HarnessKind`/profile, which prompt action supplies `task_text`, and where `model`,
+   `base_policy`, `credentials`, `extra_seed_files` bind from.** And no persisted schema exists —
+   `rg 'AgentRoute|base_policy|pin_tools|bind_gdd_identity|extra_seed_files' crates/hylla-settings/src`
+   → **0**.
 
 **THE "C has exactly ONE dependency" CLAIM WAS FALSE and this file refuted it.** §2 states
 "EMB2 … BLOCKS THE DEMOS"; §3 states the demos run through REAL Hylla workflows (⇒ D2.5); §4 states
@@ -95,30 +117,53 @@ The 2026-08-09 orchestrator defects clustered into THREE shapes, each with a con
    shipped; a developer ruling requested on a false premise.) **RULE: every brief premise carries a
    `file:line` OR is labelled `UNVERIFIED — verify first`. No premise stated bare.**
 2. **Costed prose and fixtures at ZERO.** (Repeatedly; every over-budget droplet cited this cause.)
-   **RULE, stated as a countable procedure because the category version is a platitude: a planner's
-   budget line is `prod_code + rustdoc + fixture_churn`, where `fixture_churn` = the COUNT of existing
-   tests the change invalidates, derived by `rg` BEFORE the budget is written, and stated in the
-   droplet. A rename touching N tests costs N.** Plan-QA rejects any budget that omits the `rg` that
-   produced the fixture count. **Reconciles with DL-143 as follows: the hard 100 applies to the SUM;
-   a droplet exceeding it purely on fixture_churn is a re-cut, not an exception.**
+   **RULE — and note Sol rejected the first rewrite for summing incompatible units (production LOC
+   plus a COUNT of tests), so this states TWO separate numbers rather than one sum:**
+   a planner declares **(a) `prod_lines = code + rustdoc`**, which is the figure DL-143's hard 100
+   governs, and **(b) `fixture_sites` = the number of EXISTING test locations the change invalidates,
+   produced by a stated `rg` whose exact invocation appears in the droplet.** They are reported
+   separately and never added. **DL-143 is unchanged** — it still caps PRODUCTION LOC and excludes
+   tests. `fixture_sites` exists so a planner stops pricing a 12-fixture migration at zero, not to
+   move the cap. A droplet whose `fixture_sites` dwarfs its `prod_lines` is a re-cut candidate; that
+   is a judgement, not a threshold.
 3. **Reasoned about concepts, not callers.** (TWO backwards cascade edges: `C/D/F4 blocked_by B`, and
-   `F2/F3 blocked_by F4`.) **RULE: no `blocked_by` without an enumerated call-site table. Edges
-   follow callers.**
+   `F2/F3 blocked_by F4`.) **RULE, CORRECTED after Sol showed the first draft conflicted with the
+   methodology: an edge must be justified by EITHER an enumerated call-site table OR a shared-file
+   collision — and the droplet must SAY WHICH.** The naive form ("edges follow callers") contradicts
+   `docs/CASCADE_METHODOLOGY.md:334` — *"Planners MUST set static `blocked_by` whenever sibling
+   droplets share a file or a crate"* — and would have deleted legitimate edges like
+   `EMB2-A-const blocked_by J4`, which exists precisely because both edit `embedding.rs`.
+   **The defect was never "edges from files"; it was edges from NEITHER, asserted from conceptual
+   dependency.**
 
-**FE EVIDENCE — an orchestrator's root cause was REFUTED BY EXPERIMENT. Read this before "fixing" it.**
-§9 requires Playwright vs a real backend, and the 2026-08-09 session reported `NOT EXECUTED` for the
-harness settings surface. An orchestrator diagnosed "Tauri APIs called UNGUARDED AT MOUNT throw and
-tear down the React root", naming `useWindowFocus.ts:12`, `useWindowTitle.ts:45`,
-`settings/store.ts:19`, `ai/lib/*`. **QA RAN the spec. The React root RENDERED** — Playwright resolved
-`[data-testid="harness-new"]` and attempted the click. **Every named mechanism is wrong:**
-- **`LazyStore` is ASYNC-ONLY** (`@tauri-apps/plugin-store` — every method `async`, lazy `get store()`).
-  It yields REJECTED PROMISES, never a sync throw, so it **cannot** tear down a React root. Five of
-  the seven cited sites were LazyStore.
-- **`useWindowFocus`/`useWindowTitle`/`useAppCloseGuard` mount from `app/src/app/App.tsx` —
-  `index.html` ONLY, not on `settings.html`'s tree.** Zero of the named mechanisms are on the path of
-  the surface in question.
-- `settings/store.ts:19` is an **import line**; construction is `:344`. You cannot guard a call site
-  at an import.
+**FE EVIDENCE — TWO lenses, TWO corrections, and the SECOND reversed the FIRST. Read all of it before
+"fixing" anything.** §9 requires Playwright vs a real backend, and the 2026-08-09 session reported
+`NOT EXECUTED` for the harness settings surface.
+
+**Round 1 — an orchestrator diagnosed** "Tauri APIs called UNGUARDED AT MOUNT throw and tear down the
+React root", naming `useWindowFocus.ts:12`, `useWindowTitle.ts:45`, `settings/store.ts:19`, `ai/lib/*`.
+**Round 2 — an Opus lens ran the spec, saw the root RENDER, and declared the mechanism refuted.**
+**Round 3 — Sol showed round 2 OVERSHOT (BLOCKING).** The spec **installs a Tauri mock BEFORE
+mounting** and says so itself (`settings-harness.spec.ts:22-29`: *"ThemeProvider / preferences store
+call `window.__TAURI_INTERNALS__` unconditionally on mount, so a bare Chromium tab would throw"*).
+Sol re-ran WITHOUT the mock and captured real throws:
+`TypeError: Cannot read properties of undefined (reading 'metadata')` at
+**`getCurrentWebviewWindow`, `app/src/settings/SettingsApp.tsx:149`**; an unhandled rejection from
+`LazyStore.entries` at **`app/src/modules/settings/store.ts:361`**; and `getCurrentWindow` at
+**`app/src/settings/main.tsx:22`**.
+
+**THE SETTLED TRUTH, all three rounds reconciled:**
+- **The MECHANISM is REAL** — unguarded Tauri access at mount does throw on the settings tree.
+- **The FILE LIST was WRONG in both round 1 and round 2.** The actual sites are
+  `SettingsApp.tsx:149`, `settings/main.tsx:22`, `settings/store.ts:361` — **none of which either
+  earlier round named.**
+- **Round 2's sub-claims stand where they were narrow:** `LazyStore` is async-only and yields
+  rejections, not sync throws; `useWindowFocus`/`useWindowTitle`/`useAppCloseGuard` are on the
+  `index.html` tree, not settings; `store.ts:19` is an import, not a call site. **What did not stand
+  was the CONCLUSION drawn from them** — "zero named mechanisms are on the path" was true, and
+  "therefore the diagnosis is refuted" did not follow.
+- **The spec passes because it MOCKS.** That is legitimate for the spec, but **"the settings surface
+  renders in a browser without Tauri" is FALSE.** Do not cite the green spec as evidence for it.
 
 **THE ACTUAL ROOT CAUSE — two things, both real, neither architectural:**
 1. **The orchestrator never supplied a live devserver.** §9 requires orch to pass the live-backend URL
@@ -129,13 +174,16 @@ tear down the React root", naming `useWindowFocus.ts:12`, `useWindowTitle.ts:45`
    **`harness-field-argv`** (`app/src/settings/sections/HarnessSection.tsx`). **The prescribed
    "guard the call sites" fix would NOT have made this spec pass.** ← fix this first.
 
-**Do NOT delete the guarding idea outright** — `rg -n 'getCurrentWindow\(\)|getCurrentWebview\(\)|new LazyStore' app/src --glob '!**/*.test.*'`
-returns **22 sites in 13 files** (the orchestrator's list undercounted by 15, missing
-`src/main.tsx:36`, `src/settings/main.tsx:22`, `useAppCloseGuard.ts:34,47,63`, `WindowControls.tsx:23,38`,
-`useExplorerFileDrop.ts:56`, `useTerminalFileDrop.ts:33`, `spaces/lib/store.ts:27`,
-`ThemesSection.tsx:1003,1008,1237,1248`). Guarding may still be needed for `index.html`-tree surfaces —
-but it must be **driven by an executed failure, never by inference.** `isTauriRuntime()`
-(`app/src/lib/hylla/transport.ts:105`) and `client.ts:564` are confirmed real and are the right probe.
+**GUARDING IS NEEDED — but only at sites proven by an executed failure, never by inference.**
+`rg -n 'getCurrentWindow\(\)|getCurrentWebview\(\)|new LazyStore' app/src --glob '!**/*.test.*'`
+returns **22 sites in 16 files** (an earlier count said 13 files — the site count was right, the file
+count was not). `isTauriRuntime()` (`app/src/lib/hylla/transport.ts:105`) and `client.ts:564` are
+confirmed real and are the right probe.
+**START WITH THE THREE SOL PROVED**, since those are the ones with a captured stack:
+`SettingsApp.tsx:149`, `settings/main.tsx:22`, `settings/store.ts:361`. **Then decide deliberately
+whether browser-mode rendering is even a GOAL** — if the settings surface is Tauri-only by design,
+the honest answer is that its Playwright evidence comes from a mocked shell and the doc should say so,
+not that 22 call sites need guarding. **That is a product question, not a QA finding.**
 
 **MAKE THE EVIDENCE MANDATORY:** FE acceptance requires three RETAINED
 `.playwright-mcp/<droplet>-<viewport>.png` artifacts + a console-error assertion, and **orch MUST

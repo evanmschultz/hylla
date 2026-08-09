@@ -90,7 +90,7 @@ Each worktree gets its own branch and its own `CARGO_TARGET_DIR`.
 | EMB2-A-err-core | droplet | build | — | 1 | ~40 / ~12 | 2 | no |
 | EMB2-A-err-payload | droplet | build | A-err-core | **1** | ~40 / ~13 | 1 | no |
 | EMB2-A-const | droplet | build | A-err-payload, **J4** (both edit `embedding.rs`) | 2 | ~8 / ~10 | 2 | no |
-| EMB2-A-fn | drop | **plan** | J, A-err-payload, A-const | 1 | **~100 — at the HARD cap, no headroom** | 2 | YES |
+| ~~EMB2-A-fn~~ | ~~drop~~ | **SUPERSEDED — SHIPPED as A-fn-a + A-fn-b** | — | — | measured 91 + 103 churn, NOT the ~100 estimated for one unit | — | — |
 | EMB2-B | drop | plan | A-fn (**B's CLOSING droplets B-2/B-3 additionally blocked_by C, D, F4 — see F-ORDER**) | ≥4 | over budget | 2 | YES |
 | EMB2-C | drop | plan | A-fn ~~B~~ | ≥4 | over budget (~150) | 2 | YES |
 | EMB2-D | drop | plan | A-fn, C ~~B~~ | ≥4 | over budget | 3 | YES |
@@ -102,7 +102,16 @@ Each worktree gets its own branch and its own `CARGO_TARGET_DIR`.
 | EMB2-H | segment | qa-proof | C, D, F2, F3, F4, B, J | 0 | 0 | 0 | — |
 | EMB2-Z | confluence | audit | J, A-err-core, A-err-payload, A-const, A-fn, B, C, D, F1, F2, F3, F4, P, H | 0 | 0 | 0 | — |
 
-Blocker graph acyclic. **J has zero predecessors and precedes A-fn ⇒ no surface is ever wired to an
+**⚠ ARROW DIRECTION IS NOT CONSISTENT IN THIS FILE — read each occurrence carefully (Sol, 2026-08-09).**
+In **F-ORDER** below, `C→A-fn` means **dependent → prerequisite** (matching `blocked_by`). In
+**F-ORDER-2**, `F1 → {F2-r,F3-r} → F4-b` means **prerequisite → dependent** (execution order). The
+`blocked_by` COLUMN of the table is always authoritative; the prose arrows are not.
+
+**The blocker graph is acyclic among the nodes DEFINED HERE, but it is NOT CLOSED:** `A-const
+blocked_by J4` and `P blocked_by J1, J2b, J3` reference J-subnodes that have **no node-table
+definition** in this file (they live in the J sub-planner's output). Same for EMB2-C's `C1a…C7` and
+F4's `a1/a2/P`. **Write a sub-plan into this file before dispatching it, or its edges are
+unresolvable to a reader.** **J has zero predecessors and precedes A-fn ⇒ no surface is ever wired to an
 unbounded client.**
 
 ## ACCEPTANCE (falsifiable; the full text QA must verify)
