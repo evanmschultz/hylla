@@ -87,7 +87,17 @@ enforced at the tool layer, never by prompt.
 
 ## Checking
 
-`unknowns` present · every `blocked_by` resolves · no cycles · no duplicate id · `confluence` has
-non-empty `blocked_by` · `droplet` has no children · QA nodes carry `target_id`.
-Deferred until one full cascade has run under this format (§14 — do not build a checker for an
-unvalidated shape).
+```
+python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/<cascade-id>
+```
+
+Checks: valid JSON · filename matches `id` · no duplicate id · required keys present (including
+`unknowns` — empty array legal, key absent is a FAIL) · droplets carry the planner field set ·
+QA nodes carry `target_id` · every `blocked_by` resolves · **acyclic**, by Kahn.
+
+**Not a CI gate, deliberately.** Coupling the product merge gate to dev-tooling format is a
+dependency we do not want. The orchestrator runs it at plan-close; plan-QA-falsification re-runs it.
+
+First run: `docs/cascades/pdfcaps`, 11 nodes, **GREEN** — and it caught nothing, which is the point.
+The shape survived a real planner writing to it cold. Broaden the checker only when a real defect
+gets past it.
