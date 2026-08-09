@@ -624,15 +624,29 @@ Active sequencing = `docs/HANDOFF.md` §0-NOW; unit specs/tracks =
   **Measured 2026-08-09: ~80 GiB across NINE `hylla-*` gate dirs; after reclaim, ~58 GB across the
   TWO standing dirs** — DL-167 traded unbounded COUNT for unbounded SIZE and nothing watched the size.
   **Re-derive with `cargo xtask reclaim`; do not expect these figures to hold.**
-  **WHERE THE BYTES ACTUALLY ARE, measured — do not guess at this:** `debug/incremental` was **~22 GB
-  of the 58** (19-21 GB in `hylla-gate`, 3.0 GB in `hylla-gate-tauri`) and is **PURE CACHE**.
-  Incremental compilation helps an edit-compile loop and HURTS a gate dir, which runs full-workspace
-  suites reusing almost nothing. **`export CARGO_INCREMENTAL=0` in the gate recipe is the single
-  largest standing-disk lever** (see `docs/HANDOFF.md` §6). By contrast `debug/deps` (~16 GB) is close
-  to the honest floor: 24 crates × test binaries statically linking libsql-ffi, 21 tree-sitter
-  grammars, pdfium, rustls and tauri, with `debug = "line-tables-only"` already applied.
-  **Steady state after both is ~20-25 GB, NOT single digits** — the dependency set is genuinely heavy
-  and a target claiming otherwise is wrong.
+  **WHERE THE BYTES ACTUALLY ARE — research-verified 2026-08-09, and the naive read is WRONG.**
+  `CARGO_INCREMENTAL=0` was worth ~22 GB and is APPLIED (gate `incremental/` now measures 0 B);
+  Cargo already defaults it off when `CI` is set (`config.md:639-651`), so it is load-bearing LOCALLY
+  only. **That lever is now SPENT — the remaining three are different:**
+  1. **`[profile.test] opt-level = 1` (root `Cargo.toml`) DUPLICATES THE ENTIRE DEPENDENCY ARTIFACT
+     SET.** `cargo test` selects the `test` profile and it "applies to all Cargo targets"
+     (`profiles.md:399-420`) — there is no dependency carve-out. Executed probe: one dep built twice
+     under different hashes, `debug/deps` **2.24×**. **So `debug/deps` is NOT near-floor — roughly 30%
+     is duplication.** **DO NOT delete it without measuring WALL-CLOCK first**: it exists to make the
+     suite fast, and the trade is disk-vs-time.
+  2. **`CARGO_PROFILE_TEST_DEBUG=0` in the gate** (applied, `docs/HANDOFF.md` §6). On macOS
+     `split-debuginfo` is unpacked, so workspace DWARF lives in `.o` files — measured 3.55 GiB across
+     52,565 `.o` files, ALL workspace crates. **`CARGO_PROFILE_DEV_DEBUG=0` is a NO-OP here** and must
+     not be added: `[profile.dev.package."*"] debug = false` is precedence rank 2, the env var rank 4
+     (`profiles.md:473-481`), so the manifest override WINS.
+  3. **Coverage writes a THIRD artifact tree** (`llvm-cov-target`) and `.profraw` on every run,
+     because instrumented tests always execute.
+  **What IS floor:** 185 test executables averaging ~19.9 MiB, each statically linking libsql-ffi,
+  21 tree-sitter grammars, pdfium and rustls. **Steady state ~20-25 GB, NOT single digits.**
+  **NO ECOSYSTEM ANSWER IS BEING MISSED:** ripgrep, rust-lang/cargo and tokio ship no local build
+  tuning at all; rustc-dev-guide's own advice is to "check the size of the build directory from time
+  to time" — i.e. exactly what `cargo xtask reclaim` does. Cargo has NO target GC, stable or unstable:
+  even `-Zgc`/`cargo clean gc` is global-cache-only (`unstable.md:1654`), and #13136 is still open.
   `cargo xtask reclaim` now REPORTS gate-dir sizes; it is report-only BY DESIGN and deletes nothing,
   because scratch holds §5 acceptance evidence (Sol transcripts, probe stdout) until promoted into
   `docs/evidence/`. **An over-broad reaper costs evidence, silently, which is worse than costing disk.**

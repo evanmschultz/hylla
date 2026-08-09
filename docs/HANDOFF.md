@@ -613,7 +613,19 @@ export GATE_TARGET=/private/tmp/hylla-gate   # STABLE + REUSED. Never mktemp -d 
 # libsql-ffi, 21 tree-sitter grammars, pdfium, rustls, tauri. `debug = "line-tables-only"` already
 # minimizes it; that figure is near the floor for this dependency set.
 export CARGO_INCREMENTAL=0
-mkdir -p "$GATE_TARGET"; echo "GATE_TARGET=$GATE_TARGET CARGO_INCREMENTAL=$CARGO_INCREMENTAL"
+# TEST_DEBUG only — and NOT `CARGO_PROFILE_DEV_DEBUG` (research-verified 2026-08-09). Cargo Book
+# profiles.md:473-481 gives first-match-wins precedence: `[profile.dev.package."*"]` is rank 2, a
+# `CARGO_PROFILE_DEV_*` env var is rank 4. Our `"*"` override already sets `debug = false`, so it
+# WINS over the env var and DEV_DEBUG=0 would buy ~nothing. The gate's only dev-profile step is
+# clippy (check semantics: .rmeta, no .o, no linked binaries).
+# TEST_DEBUG=0 is the real lever: on macOS `split-debuginfo` is unpacked, so workspace DWARF lives in
+# .o files — measured 3.55 GiB across 52,565 .o files in a 17.7 GiB debug/deps, ALL workspace crates.
+# COST, accept it knowingly: `debug = "line-tables-only"` is documented as the minimum that keeps
+# filename/line in backtraces; `0` is none. A failing gate gives a symbol-only backtrace — re-run
+# without this var, or in the workspace target/, to debug. Acceptable ONLY because the gate dir is
+# disposable and the workspace target/ keeps line-tables-only.
+export CARGO_PROFILE_TEST_DEBUG=0
+mkdir -p "$GATE_TARGET"; echo "GATE_TARGET=$GATE_TARGET CARGO_INCREMENTAL=$CARGO_INCREMENTAL CARGO_PROFILE_TEST_DEBUG=$CARGO_PROFILE_TEST_DEBUG"
 GATE_FAILURES=""
 step() { echo "=== $1 ==="; shift; "$@" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: $*"; }
 
