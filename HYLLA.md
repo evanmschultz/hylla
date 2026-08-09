@@ -617,6 +617,17 @@ Active sequencing = `docs/HANDOFF.md` §0-NOW; unit specs/tracks =
   `.cargo-lock` blocks concurrent Cargo rather than corrupting state. Mint a throwaway dir ONLY to
   diagnose an HK8 recurrence, and delete it that session. NEVER delete/rotate the old
   `<workspace>/target` cache without explicit approval.
+- **THE GATE DIRS ARE STANDING AND REUSED — there are exactly TWO, and churning them recreates DL-167
+  inverted.** `/private/tmp/hylla-gate` (workspace) and `/private/tmp/hylla-gate-tauri` (the `app/`
+  gate — needed because `app/` is workspace-EXCLUDED, DL-168). **Never `mktemp -d`; never rotate
+  these.** Mint a third ONLY to diagnose an HK8 recurrence, and delete it that session.
+  **Measured 2026-08-09: ~64 GB across SIX `hylla-gate*` dirs** (41 + 13 + 9.2 + three sub-GB
+  one-offs) — DL-167 traded unbounded COUNT for unbounded SIZE and nothing watched the size.
+  `cargo xtask reclaim` now REPORTS gate-dir sizes; it is report-only BY DESIGN and deletes nothing,
+  because scratch holds §5 acceptance evidence (Sol transcripts, probe stdout) until promoted into
+  `docs/evidence/`. **An over-broad reaper costs evidence, silently, which is worse than costing disk.**
+  Reclaim deliberately: `cargo llvm-cov clean --workspace` (reclaimed 6.2 GB on 2026-08-09),
+  `cargo clean --doc`, `cargo clean --profile <unused>`, and delete finished ONE-OFF gate dirs.
 - **`target/` GROWS WITHOUT BOUND — Cargo has NO target GC.** `<workspace>/target` reached **266 GB**
   (238 GB `debug`, 23 GB `llvm-cov-target`) on 2026-08-08. Per-artifact debuginfo is already
   minimized (`[profile.dev] debug = "line-tables-only"`, deps `debug = false`) — **the growth is

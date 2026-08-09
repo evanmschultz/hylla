@@ -4690,6 +4690,58 @@ FE ingest paths is a named blocker for the demos, not a nice-to-have.**
 The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
 **authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
 
+## DL-183 · DL-175 SUPERSEDED: the conversion lives ABOVE, in `hylla-runtime::routes` (dev-ruled, 2026-08-09)
+
+**SUPERSEDES DL-175's leaf-crate placement.** DL-175 ruled a new leaf crate `hylla-harness-profile`
+below both `hylla-settings` and `hylla-harness`. **That ruling was made on a premise the planner then
+FALSIFIED, and on a rejected-alternatives list written before the alternative existed.**
+
+**THE FALSIFIED PREMISE — correct the record, this was an orchestrator error.** The orchestrator
+claimed "the SHAPE already matches; only the type IDENTITY is duplicated." **FALSE.**
+`crates/hylla-harness/src/profile.rs:120-157` still declares the 4-way split — `prefix: Vec<String>`
+(`:123`), `cmd` (`:125`), `headless_cmd` (`:129`), `args` (`:131`). **D2-β converted `hylla-settings`
+ONLY.** `HYLLA.md` §1 still listing the split as an open pending defect was CORRECT and should have
+been believed over the inference. Consequence: collapsing the types requires argv-izing the harness
+crate first — **≫100 prod LOC across 8 prod files** (`spawn.rs:197-212`, `adapters/mod.rs:335-340`
+`base_argv`, the four adapters, `defaults.rs`, plus 3 insta snapshots), which is roughly an order of
+magnitude beyond what DL-175 budgeted.
+
+**A FALSE CLAIM SHIPPED IN A DOCSTRING as a direct result.** `crates/hylla-settings/src/harness.rs:90-92`
+asserts the old split was "un-spawnable against `hylla-harness/src/profile.rs`'s `Vec<String>` argv."
+**`profile.rs` has NO `argv` field** — the `Vec<String> argv` lives on `SpawnRequest`
+(`spawn.rs:172`). The framing came from the orchestrator's brief. **Owed: correct that docstring.**
+
+**RULED: LAYER-ABOVE.** `crates/hylla-runtime/` already exists (landed this session) and its own header
+states the case verbatim: *"`hylla-harness` refuses a `hylla-settings` dependency by layering ruling,
+not by compile constraint … That boundary names a caller 'sitting above both'. This crate is that
+caller."* Its `routes` module (`lib.rs:32-37`) is spec'd as *"declared agent kind → the harness tuple
+that runs it … resolution of `Node::Agent` kinds against `settings.db` harness profiles"* — **exactly
+the conversion DL-175 proposed to eliminate from below.** Fill it.
+
+**STATED COST, do not let it be forgotten:** two nominal types survive, so **`HYLLA.md` §1's
+`split prefix/cmd/headless_cmd/args (profile.rs)` pending-defect bullet STAYS OPEN**, and the mapping
+is hand-written and must stay in sync. What is bought: ONE place converts, and it is already the ruled
+home for route resolution. Argv-izing `hylla-harness` remains independently valuable and may be taken
+later on its own merits.
+
+**SECOND RULING — canonical token direction, for whenever the enums are touched: adopt the SETTINGS
+disk tokens.** `output_mode` is `"json"/"jsonl"/"text"` on disk (`harness.rs:37-48`) vs harness
+`ClaudeJson/CodexJsonl/Text` serialized `"claude_json"/"codex_jsonl"` (`profile.rs:35-47`), and
+`parse/mod.rs:55-59 parser_for_mode` dispatches the real output parser on those. Settings tokens win
+because v11 just shipped and the FE wire already speaks them. **Cost:** the harness names encode WHICH
+harness produced the format, and flattening loses that distinction in the type — under layer-above the
+mapping stays explicit and testable in `routes`, which is where the loss is visible.
+Related fork, moot under layer-above but recorded: `AuthMode` has 3 variants in harness vs 2 in
+settings, and the extra `AuthMode::None` has LIVE fail-loud arms at `adapters/mod.rs:302-313`;
+also `Option<String>` vs `Option<Url>` base_url, `key_env_var` absence encoding, and `mcp_seed`
+`Option<Json>` vs non-Option `Value` where `Null` hard-fails `AdapterError::MissingMcpSeed`.
+
+**BONUS FINDING — `settings_boundary` is DEAD in production.** `to_settings_json`/`from_settings_json`
+have **ZERO production callers**; `hylla-settings` builds SQL columns directly. It is 151 LOC of
+never-called code. **But two of its tests are load-bearing and must be RELOCATED, never deleted:**
+`to_settings_json_never_carries_a_resolved_secret_env_value` (`:132`) is a D2-α secret-hygiene guard,
+and `:106`/`:119` lock `deny_unknown_fields` fail-loud parse.
+
 ## DL-182 · v11 landed; a schema bump has NO COMPILE SIGNAL, and D2β-1's overage is ACCEPTED (orch, 2026-08-09)
 
 **THE GOTCHA, and it generalizes well beyond this migration.** After `SCHEMA_VERSION = 11` dropped
