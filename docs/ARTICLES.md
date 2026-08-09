@@ -124,6 +124,15 @@ total, not only the ones that misfired — otherwise it is survivorship bias dre
 6. **Second-hand reasoning.** An academic framing (Formal Concept Analysis) was proposed for a data
    structure the author had never opened, on the strength of one agent's one-line summary. It was
    withdrawn — the formalism required a lattice derivation the system does not perform.
+7. **A gate that lies RED (DL-166).** `guard.rs:621`'s live embed test gates on `OPENAI_API_KEY`
+   being merely SET (`:622`), then hardcodes `api.openai.com` (`:629`) and `.expect`s the response
+   (`:645`). Our DECLARED route is OpenRouter. On a machine with an OpenAI key but no OpenAI-direct
+   egress, a HEALTHY tree reports a product failure; CI stays green only because CI has no key and
+   never reaches the assertion. **Presence of a credential is not evidence of reachability, and
+   reachability of one provider says nothing about the DECLARED one.** This is the mirror of
+   false-green and is not milder: a false green hides one defect, whereas a false red teaches the
+   process to discount a red gate, disarming every subsequent true red — and it makes local and
+   hosted CI disagree about the same commit, so neither is authoritative.
 **Test:** classify every verification step in a bounded window as true-green / false-green /
 true-red / false-red, with the ground truth established independently. Report the base rate.
 **Falsifier:** if false readings are rare relative to total verification steps, this is anecdote, not

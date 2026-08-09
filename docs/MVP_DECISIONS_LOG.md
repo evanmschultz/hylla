@@ -4690,6 +4690,32 @@ FE ingest paths is a named blocker for the demos, not a nice-to-have.**
 The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
 **authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
 
+## DL-166 · A gate that goes red on a healthy tree is as corrosive as one that goes green on a sick one (orch, 2026-08-08)
+
+**MEASURED, this session.** `cargo nextest run -p hylla-llm` fails locally on
+`guard::tests::live_bisect_isolates_over_length_offender` (`crates/hylla-llm/src/guard.rs:621`) with
+`Transport("error sending request for url (https://api.openai.com/v1/embeddings)")`. The EMB2-J4
+builder correctly flagged it, correctly declined to claim a clean run, and correctly proved it
+pre-existing (its diff touches zero `hylla-llm` files).
+
+**Root cause, byte-verified.** The test gates on `OPENAI_API_KEY` being merely **SET** (`:622` — unset
+takes the SKIP branch at `:626`), then hardcodes `https://api.openai.com/v1` (`:629`) and
+`.expect("live embed")` (`:645`). Our canonical embeddings route is **OpenRouter** (DL-41, and the
+proven 2026-08-08 CLI ingest run). So on a developer machine that has an OpenAI key but no
+OpenAI-direct egress, a healthy tree reports a product failure. **CI stays green only because CI has
+no key and never reaches the assertion.**
+
+**WHY THIS IS A RULING AND NOT A CHORE.** HYLLA.md §3 says env-gated tiers "report SKIP, never false
+PASS." The stated concern is a gate that lies GREEN. This is the mirror failure — a gate that lies
+RED — and it is not less dangerous. A false green hides one defect; a **false red teaches the whole
+process to discount a red gate**, which disarms every future true red. It also produces a
+local/CI divergence in which the two instruments disagree about the same commit, so neither is
+authoritative. **Presence of a credential is not evidence of reachability, and reachability of one
+provider is not evidence about the DECLARED provider.** A live tier must gate on the DECLARED
+route being reachable and SKIP-loud otherwise.
+
+Filed as a test-only droplet. Extends `docs/ARTICLES.md` B5 with a second measured instance.
+
 ## DL-165 · D2-α: `prefix→name` DROPPED; drop-column probed, not argued (orch, 2026-08-08)
 
 **FORK-B REVERSED — DL-164's `name TEXT PRIMARY KEY` adoption is WITHDRAWN.** The d3 sub-planner
