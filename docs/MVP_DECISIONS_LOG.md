@@ -4690,6 +4690,51 @@ FE ingest paths is a named blocker for the demos, not a nice-to-have.**
 The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
 **authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
 
+## DL-169 · A deserializer is an exfiltration path; C2 squash set narrowed (orch, 2026-08-08)
+
+**THE FINDING — verified by EXECUTION, not argument.** The d3.7 dispatch (orchestrator-authored)
+instructed the builder to parse each legacy `env` cell as `BTreeMap<String, String>`. **That decode
+leaks the secret it exists to protect.** Measured:
+
+```
+serde_json::from_str::<BTreeMap<String,String>>(r#"{"API_KEY":9876543210}"#)
+  => invalid type: integer `9876543210`, expected a string at line 1 column 21
+```
+
+serde embeds the OFFENDING VALUE verbatim in its type-mismatch message. That `SettingsError` then
+propagates up through `migrate()` — into logs, into a `Display`, into whatever a caller renders. In
+the ONE function whose entire contract is *names only, never values*, the brief specified a value
+exfiltration path. **The builder refused the instruction, stated why, and substituted a
+`JsonValue::Object` walk whose two error arms are fixed literals** (`migrate.rs:376` also
+`.map_err(|_| …)`, discarding the serde error outright). Orchestrator re-verified by running the
+decode.
+
+**THE GENERALIZATION, which is the reason this is a ruling and not a code comment: TYPE-DRIVEN
+DESERIALIZATION IS AN UNAUDITED FORMATTING SURFACE.** Any `serde` decode into a typed shape may embed
+the input in a diagnostic. Wherever the input is SECRET, the decode target must be a shape that cannot
+fail on content — `JsonValue` — with errors reduced to fixed literals. **Applies beyond this crate:**
+every parse boundary that touches untrusted-or-secret input (SARIF, PDF metadata, MCP params, config
+cascade, harness declarations) inherits this hazard. Auditing them is a named follow-up, not done here.
+*Falsifier:* any code path where a secret value can reach a `Display`, log line, panic, or persisted
+error through a deserializer diagnostic.
+
+**PROCESS NOTE, recorded because the ratio is the finding.** This is the NINTH orchestrator brief
+defect this session against ZERO shipped builder defects, and the most serious: the previous eight
+were unsatisfiable criteria, stale paths, or wrong pre-state — this one would have introduced a
+security regression. **The builders' willingness to refuse a written instruction is doing more work
+than the instructions themselves.** Dispatches must keep saying "STOP and report if this is wrong,"
+and a builder that returns BLOCKED or deviates-with-reason is functioning correctly, never failing.
+
+**C2 SQUASH SET NARROWED — amends DL-168.** DL-168 ruled the v10 change lands as six droplets
+squashed into ONE commit. **The squash set is hereby reduced to `d3.10 + d3.11 + d3.12`.** The stated
+PURPOSE was to forbid a releasable intermediate in which the column is dropped while the writers still
+name it — a window that opens ONLY at `d3.10` (version bump) and closes at `d3.11` (write-path column
+lists). `d3.7`, `d3.8`, and `d3.9` cannot create that state: at `SCHEMA_VERSION == 9` the `9 => {}` arm
+is unreachable (`while v < 9` never enters), so each is inert, independently green, and independently
+releasable. Holding them uncommitted bought no safety and carried real risk — this session already
+lost a worktree to disk exhaustion mid-commit and repeatedly confused sibling-lane residue for a
+droplet's own diff. **Commit `d3.7`/`d3.8`/`d3.9` as they land; squash only the true atomic unit.**
+
 ## DL-168 · WORKSPACE GREEN IS NOT REPO GREEN; FORK-C ruled C2 (orch, 2026-08-08)
 
 **F1 — A COMMIT LANDED THAT LEFT THE TREE RED, AND EVERY GATE PASSED.** `aa601c19` (d3.3) added the
