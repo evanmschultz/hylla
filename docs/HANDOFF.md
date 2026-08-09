@@ -1007,6 +1007,10 @@ item 7 (`compiled policy → definitions`).
   ADVERTISED to the model and fail closed at the approval gate. On that adapter the denylist buys
   authority-gating-by-refusal and buys NOTHING for context. Only the claude adapter actually removes
   tools from the advertised set.
+- **Lagom's cross-harness settings/instruction TRANSLATION half is NOT BUILT.** Only the authority
+  gating half (narrow-only merge) ships. `HYLLA.md` §1 states the dual-purpose requirement as
+  normative; nothing implements translation, and **no unit for it exists in
+  `docs/MVP_EXECUTION_PLAN.md`** — the older claim that it "is a named unit" was false.
 - **Every settings.db-sourced profile has an EMPTY env.** `PROFILE_COLUMNS` omits the column and
   `row_to_profile` synthesizes `env: BTreeMap::new()` (`hylla-settings/src/harness.rs:364`). That is
   intended for secret safety, but it also means api-key spawns cannot resolve their key
@@ -1014,10 +1018,14 @@ item 7 (`compiled policy → definitions`).
 
 ### Search, embeddings, enrichment — measured state
 
-- **`search` has neither a caller `limit` nor a cursor** (`SearchQuery`,
-  `hylla-model/src/search_types.rs:44-69`) and is capped at `DEFAULT_SEARCH_LIMIT = 20`
-  (`hylla-storage-libsql/src/search.rs:110`). Truncation IS reported, so NO-SILENT-CAPS holds, but
-  hit 21 is structurally unreachable.
+- **`search` has no caller `limit`; it DOES carry a cursor.** `SearchQuery`
+  (`hylla-model/src/search_types.rs:44-74`) has no `limit` field, but `after: Option<Cursor>` sits
+  at `:73`. It is capped at `DEFAULT_SEARCH_LIMIT = 20` (`hylla-storage-libsql/src/search.rs:110`),
+  and truncation IS reported, so NO-SILENT-CAPS holds.
+  **UNVERIFIED — route as an UNKNOWN, do not assert either way: whether the adapter actually honors
+  `after` to page past hit 20.** The prior wording here claimed search had NO cursor, citing
+  `:44-69` — a range that stops four lines short of the field refuting it. That error originated in
+  `HYLLA.md` §1 and was carried in faithfully; DL-200's class (a move is a new claim) applies.
 - **`Storage` ships 19 mutating methods.** Any claim of "three entrypoints, one write unit" is
   false; see `HYLLA.md` §1's two-band write contract for which are general and which are narrow.
 - **Exactly ONE production `with_content_embedding` call exists**
@@ -1040,6 +1048,10 @@ pre-v10 `UPDATE`s are NOT reached by `DROP COLUMN`, and no `VACUUM` runs. Page-s
 larger legacy DBs, and `secure_delete=FAST` are UNMEASURED. **Proven: the column is gone and the
 probed value's pages were zeroed. NOT proven: that every byte any prior version wrote is
 unrecoverable.**
+**Method + control leg** (four scan points, the `secure_delete=OFF` control that stayed RED at all
+four, the 100 KB overflow-page fixture, `journal_mode=delete`): `docs/cascades/d2-alpha.md:151-201`.
+**Raw artifacts:** `docs/evidence/D2A_V10_DELETE_MODE.txt`, `docs/evidence/D2A_SECRET_BASELINE.txt`.
+§3 comms rigor requires method + data for every published metric; these were orphaned until now.
 **The marker row is user-writable.** `settings` permits any key/value, so `migration.v10.env_dropped`
 may pre-exist with user-authored content, and a pre-existing STRING is byte-indistinguishable from a
 harvested variable name, so the merge preserves it. Hylla does NOT guess whether a string "looks
