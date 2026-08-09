@@ -4,7 +4,7 @@
 //!
 //! Per `docs/MVP_BUILD_PLAN.md` U7.1's acceptance line, this crate's `FeApi`
 //! surface is exactly: artifacts list, `graph_view` (decl-level granularity,
-//! folding info, and concept communities), `search`, node detail,
+//! folding info, and concept groups), `search`, node detail,
 //! `graph_stats`, synchronous ingest, enrichment coverage. The fuller
 //! seventeen-method sketch in `docs/RUST_REWRITE_EVALUATION.md` is a
 //! later-wave superset, not this unit's scope.
@@ -41,7 +41,7 @@ pub trait FeApi: Send + Sync {
     async fn list_artifacts(&self) -> Result<Vec<ArtifactSummary>, FeError>;
 
     /// A filtered, decl-level-by-default view of one scope's graph, with
-    /// folding info and (optionally) concept communities.
+    /// folding info and (optionally) concept groups.
     async fn graph_view(&self, q: GraphViewQuery) -> Result<GraphView, FeError>;
 
     /// Runs `q` through `hylla_search::keyword::search` (imports facet +
@@ -316,8 +316,8 @@ impl FeApi for LiveFeApi {
             })
             .collect();
 
-        let communities = if q.include_communities {
-            hylla_search::analytics::get_community(self.storage.as_ref()).await?
+        let concept_groups = if q.include_concept_groups {
+            hylla_search::analytics::get_concept_group(self.storage.as_ref()).await?
         } else {
             Vec::new()
         };
@@ -328,7 +328,7 @@ impl FeApi for LiveFeApi {
             node_total,
             edge_total,
             truncated: false,
-            communities,
+            concept_groups,
         })
     }
 
@@ -715,7 +715,7 @@ mod tests {
             .graph_view(GraphViewQuery {
                 scope,
                 kinds: Vec::new(),
-                include_communities: false,
+                include_concept_groups: false,
             })
             .await
             .expect("graph_view");
@@ -761,7 +761,7 @@ mod tests {
             .graph_view(GraphViewQuery {
                 scope,
                 kinds: Vec::new(),
-                include_communities: false,
+                include_concept_groups: false,
             })
             .await
             .expect("graph_view");
@@ -829,7 +829,7 @@ mod tests {
             .graph_view(GraphViewQuery {
                 scope,
                 kinds: Vec::new(),
-                include_communities: false,
+                include_concept_groups: false,
             })
             .await
             .expect("graph_view");

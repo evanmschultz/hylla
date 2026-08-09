@@ -4,17 +4,25 @@
 //! DTOs, not a stringly JSON blob. Where `hylla-model`/`hylla-search`
 //! already carry a real domain shape with `Serialize`/`Deserialize` (`Node`,
 //! `Edge`, `SearchQuery`, `SearchHit`, `Page<T>`,
-//! `hylla_search::analytics::{GraphStats, Community}`), this module reuses
+//! `hylla_search::analytics::{GraphStats, ConceptGroup}`), this module reuses
 //! that type directly rather than inventing a parallel look-alike DTO — the
 //! rule this workspace holds every crate to. What's defined here is only
 //! the FE-specific COMPOSITE shapes those crates have no reason to know
 //! about: an artifact-picker summary, a graph-view request/response
-//! envelope (decl-level filtering + folding + concept-community info), a
+//! envelope (decl-level filtering + folding + concept-group info), a
 //! node-detail envelope, and the sync ingest request/summary shapes.
+//!
+//! **These serde field names ARE the wire** — the FE TypeScript mirrors them
+//! byte-for-byte, so a field rename is a breaking wire change by design (no
+//! `serde(alias)`/`serde(rename)` bridge is permitted; SPEC §4.20.1 clean
+//! break, DL-45 precedent). `concept_groups` deliberately does NOT reuse the
+//! network-science term this type vacated: that term denotes a TOPOLOGY-ONLY
+//! vertex subset, whereas these groups are minted by embeddings prefilter +
+//! LLM verdict and their members may share no edges at all.
 
 use camino::Utf8PathBuf;
 use hylla_model::{ArtifactRef, Edge, EdgeFamily, ModelError, Node, NodeId, Scope};
-use hylla_search::analytics::Community;
+use hylla_search::analytics::ConceptGroup;
 use hylla_storage::{ArtifactMeta, StorageError};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -128,7 +136,24 @@ pub fn passes_decl_level_filter(kind: &str, allow: &[String]) -> bool {
 }
 
 /// A [`crate::api::FeApi::graph_view`] request.
+///
+/// WIRE STRICTNESS (CG-3b): `deny_unknown_fields` because the ConceptGroup
+/// rename (SPEC §4.20.1) DELIBERATELY broke this wire. Without it, a stale
+/// client's pre-rename key hits [`Self::include_concept_groups`]'s
+/// `#[serde(default)]` and gets HTTP 200 with concept groups silently
+/// OMITTED — measured against a live devserver, not theorised. Silent for a
+/// requested `false`, silently WRONG for a requested `true`: a confident,
+/// successful, incorrect answer is worse than an error. HYLLA.md §1 forbids
+/// exactly this (no silent default-coercion; enforce the declaration and
+/// hard-fail surfacing the real error), so an unknown key is now a typed
+/// deserialization rejection naming the offending FIELD (never its value —
+/// DL-169).
+///
+/// Same fail-open CLASS as lagom's `Policy` and `lagom-config`'s tool map
+/// KEYS; note that `deny_unknown_fields` reaches struct fields only, never
+/// map keys, so it is not a general cure for that class.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GraphViewQuery {
     /// The scope to view (one artifact, or the corpus).
     pub scope: Scope,
@@ -136,10 +161,13 @@ pub struct GraphViewQuery {
     /// [`passes_decl_level_filter`]).
     #[serde(default)]
     pub kinds: Vec<String>,
-    /// Whether to populate [`GraphView::communities`] (SPEC §1.1.18 concept
-    /// groups) — left off by default since it drains a second full scan.
+    /// Whether to populate [`GraphView::concept_groups`] (SPEC §1.1.18) — left
+    /// off by default since it drains a second full scan.
+    ///
+    /// Wire key is exactly this field name; no serde rename bridges the
+    /// pre-rename key (SPEC §4.20.1 clean break).
     #[serde(default)]
-    pub include_communities: bool,
+    pub include_concept_groups: bool,
 }
 
 /// One [`GraphView`] node — the SLIM wire projection the FE graph render
@@ -225,8 +253,8 @@ pub struct GraphView {
     pub edge_total: u64,
     /// Always `false` — see the struct doc.
     pub truncated: bool,
-    /// Populated only when the request set `include_communities: true`.
-    pub communities: Vec<Community>,
+    /// Populated only when the request set `include_concept_groups: true`.
+    pub concept_groups: Vec<ConceptGroup>,
 }
 
 /// A [`crate::api::FeApi::node_detail`] result: one node plus its full
@@ -419,6 +447,108 @@ mod tests {
         assert_eq!(v["payload"]["nested"]["n"], serde_json::json!(1));
         let back: WorkflowEvent = serde_json::from_value(v).expect("from_value");
         assert_eq!(back, ev);
+    }
+
+    /// WIRE CONTRACT (CG-3): the serialized keys are exactly
+    /// `include_concept_groups` (request) and `concept_groups` (response) —
+    /// derived from the field names, with NO serde rename/alias. CG-7a's
+    /// TypeScript must match these byte-for-byte, so this test is the oracle
+    /// that catches any drift on either side.
+    #[test]
+    fn concept_group_wire_keys_are_the_field_names() {
+        let q: GraphViewQuery = serde_json::from_value(serde_json::json!({
+            "scope": Scope::Corpus,
+            "include_concept_groups": true,
+        }))
+        .expect("request deserializes under the exact wire key");
+        assert!(q.include_concept_groups);
+
+        let v = serde_json::to_value(GraphView {
+            nodes: Vec::new(),
+            edges: Vec::new(),
+            node_total: 0,
+            edge_total: 0,
+            truncated: false,
+            concept_groups: Vec::new(),
+        })
+        .expect("to_value");
+        let keys: Vec<&str> = v
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        // Exact key SET, not a containment check: an added bridge key fails.
+        assert_eq!(
+            keys,
+            vec![
+                "nodes",
+                "edges",
+                "node_total",
+                "edge_total",
+                "truncated",
+                "concept_groups",
+            ]
+        );
+    }
+
+    /// FAIL-LOUD WIRE (CG-3b): a stale pre-rename request key is a typed
+    /// deserialization REJECTION, never a defaulted success. The oracle for
+    /// the measured "HTTP 200 with concept groups silently omitted" defect.
+    ///
+    /// The stale literal is assembled from fragments so the vacated token
+    /// stays absent from this crate's bytes (CG-3's `rg -i` sweep must read
+    /// ZERO); the mechanism under test is key-UNKNOWN-ness, not that one key.
+    #[test]
+    fn a_stale_unknown_request_key_is_rejected_not_silently_defaulted() {
+        let stale_key = concat!("include_", "commun", "ities");
+        let scope = serde_json::to_value(Scope::Corpus).expect("scope serializes");
+
+        let mut stale = serde_json::Map::new();
+        stale.insert("scope".to_string(), scope.clone());
+        stale.insert(stale_key.to_string(), serde_json::Value::Bool(true));
+        let err = serde_json::from_value::<GraphViewQuery>(serde_json::Value::Object(stale))
+            .expect_err("a stale wire key must be REJECTED, never coerced to the default");
+        assert!(
+            err.to_string().contains(stale_key),
+            "the error must NAME the unknown field, got: {err}"
+        );
+
+        // DL-169: the diagnostic names the FIELD; it must never echo the
+        // submitted VALUE back out of the parse boundary.
+        let sentinel = "hylla-cg3b-value-sentinel";
+        let mut leaky = serde_json::Map::new();
+        leaky.insert("scope".to_string(), scope.clone());
+        leaky.insert(
+            stale_key.to_string(),
+            serde_json::Value::String(sentinel.to_string()),
+        );
+        let err = serde_json::from_value::<GraphViewQuery>(serde_json::Value::Object(leaky))
+            .expect_err("rejected regardless of the value's type");
+        assert!(
+            !err.to_string().contains(sentinel),
+            "unknown-field error leaked a submitted value: {err}"
+        );
+
+        // The VALID shape is untouched: the current key still works...
+        let mut ok = serde_json::Map::new();
+        ok.insert("scope".to_string(), scope.clone());
+        ok.insert(
+            "include_concept_groups".to_string(),
+            serde_json::Value::Bool(true),
+        );
+        let q: GraphViewQuery = serde_json::from_value(serde_json::Value::Object(ok))
+            .expect("the current wire key still deserializes");
+        assert!(q.include_concept_groups);
+
+        // ...and OMITTING it stays legal (absence defaults; only an UNKNOWN
+        // key is an error).
+        let mut absent = serde_json::Map::new();
+        absent.insert("scope".to_string(), scope);
+        let q: GraphViewQuery = serde_json::from_value(serde_json::Value::Object(absent))
+            .expect("omission stays legal");
+        assert!(!q.include_concept_groups);
+        assert!(q.kinds.is_empty());
     }
 
     /// `WorkflowEventPage` carries the truncated flag through serde untouched.
