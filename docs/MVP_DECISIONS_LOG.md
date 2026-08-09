@@ -6880,3 +6880,77 @@ modules." The real unit is **dependency edges + an entrypoint + admission + rout
 Cargo.toml edges are trivial; the entrypoint is the work. It is ONE lever that unblocks the workflow
 engine, audit writes, and the three dead MCP tools together — which raises its priority relative to
 everything except the Tier-0 data-corruption fixes.
+
+## DL-205 · The DL-203 restructure, as executed, and what both lenses caught (2026-08-09)
+
+**PART 1 — ARCHIVE: DONE** (`80dc21a7`). Ten files / 3,306 lines `git mv`'d to `docs/archive/` behind
+a `HISTORICAL — NOT AUTHORITATIVE — DO NOT CITE` header, indexed by `docs/archive/README.md`. Nothing
+deleted. Surviving markdown repointed. Append-only log entries were NOT rewritten — a path note in
+this file's header resolves pre-DL-203 citations instead.
+**List correction found by executing it:** `REWRITE_KICKOFF.md` lived at the REPOSITORY ROOT, not in
+`docs/`. All nine other line counts verified exactly.
+All 57 rustdoc citations of those paths repointed across 47 crate files, comment-only, 0 prod LOC,
+0 prod symbols (`58a64d85` + `dfc19943`).
+
+**PART 2 — FOUR AUTHORITIES.** `HYLLA.md` §1 rewritten 376 → 219 lines (`11e3bc2d`, `92630bd8`):
+NORMATIVE ARCHITECTURE ONLY, in MUST language, opening with an explicit "NEVER cite this section as
+evidence that something is SHIPPED". Current state moved to a new `docs/HANDOFF.md` §4b — the
+hardcodes-nothing conformance inventory (14 compiled-policy rows + isolation/search/embeddings/
+enrichment/secrets state). Correction narrative stripped from SPEC, SECURITY, DEPENDENCIES, DEFERRED.
+
+**GENERATE WHAT IS GENERATABLE — shipped, not just ruled.** `cargo xtask doc-counts`
+(`xtask/src/doc_counts.rs`, `31b2e87a`) derives BOTH sides — expected = `crates/*` dirs + `xtask` +
+`app/`, declared = parsed from §10's toon header — and fails loud on count OR set mismatch in either
+direction. Nothing hardcoded; proven RED by mutation before being accepted. Wired into `xtask ci` as
+step 2.
+
+### DEFECTS THE RESTRUCTURE SURFACED BY ITSELF, which three correction rounds had missed
+
+1. **`docs/HANDOFF.md` CONTRADICTED ITSELF on the `count(*)` hazard** — §8 carried the absolute form
+   ("returns 0 on a FULLY POPULATED table") that DL-192 had already REFUTED by execution, while
+   another block in the same file carried the corrected ANALYZE-state-dependent form. §8 also
+   duplicated four `HYLLA.md` §11 gotchas outright. Resolved: the hazard has ONE home, `HYLLA.md`
+   §11; HANDOFF §8 deleted.
+2. **`SPEC.md` still called the MCP-sampling adapter an "OPTIONAL FAST PATH"**, superseded by
+   DL-193 and already contradicted by §1. Corrected to UNIMPLEMENTED AND NOT A PRODUCTION PATH.
+3. **`HYLLA.md`'s PROTECTED-range citation is off.** The header declares
+   `docs/PLATFORM_VISION.md:200-202` PROTECTED, but the fusion ruling is at `:202-204`; `:200-201`
+   is the omp ruling. **The fusion CITATION was corrected; the PROTECTED declaration was NOT
+   touched — redefining what is protected is a developer call. RULING OWED.**
+
+### WHAT THE LENSES CAUGHT — both returned FAIL; neither confirmed
+
+**Opus proof lane** built a 132-clause ledger: 86 KEPT, 30 MOVED, 12 CITED, **4 LOST**, zero dangling
+DL cites, 24 of 25 anchors exact, §10 count exact. Lost and restored: the lagom translation half's
+unbuilt status; the GDD orphan/external-HEAD residual qualifier; the named test lock
+`schema_node_kind_enumerates_seven_variants` (`def.rs:535`); the D2-α erase METHOD + evidence
+pointers (`docs/cascades/d2-alpha.md:151-201`, `docs/evidence/D2A_V10_DELETE_MODE.txt`), which had
+been orphaned in violation of §3 comms rigor.
+
+**Sol falsification lane** returned **one BLOCKING Class-B falsehood the proof lane did not**:
+§1 asserted "ALL summary and concept GENERATION **runs** as spawned harness agents". **FALSE.**
+`crates/hylla-mcp/src/tools/concepts.rs:766-768` builds `OpenAiCompat` + `ChatAnalogyJudge` and
+`crates/hylla-concept/src/analogy/verdict.rs:206` calls `self.chat.generate` — production code (the
+file's `#[cfg(test)]` boundary is `:952`). **This is DL-200's exact defect class — a RULING imported
+as a FACT — committed inside the rewrite written to eliminate it.** Sol further found ~8 Class-C
+status claims surviving in a section whose own banner forbids them ("is SHIPPED", "we test", "ships",
+"legs ARE real") and ~7 Class-D facts duplicated across `HYLLA.md` and HANDOFF. All corrected in
+`92630bd8` by converting §1 to MUST language and deleting the duplicated halves.
+
+**METHOD NOTE, load-bearing: the cross-family lens earned its keep again.** Two Opus lanes (author +
+proof) both passed over the present-tense generation claim; Sol found it first and rated it BLOCKING.
+DL-140's "Opus-vs-Opus is not an independent lens" holds.
+
+### TWO NEW PROCESS RULES — encoded in `docs/CASCADE_METHODOLOGY.md` §11.4
+
+1. **MOVING A CLAIM IS A NEW CLAIM.** §1 said `search` "has neither a caller `limit` nor a cursor",
+   citing `search_types.rs:44-69`. The move carried it verbatim into HANDOFF §4b, where it became
+   authoritative. Re-derived: the struct spans `:44-74` and `after: Option<Cursor>` sits at `:73` —
+   **the cited range stopped four lines short of the field refuting it.** Re-derive every `file:line`
+   you MOVE, exactly as if writing it fresh.
+2. **The orchestrator NEVER runs `git add -A` while any agent is in flight.** Measured this session:
+   a blanket stage captured 23 files of a still-running builder's UNFINISHED work under a message
+   describing an unrelated one-line doc edit (`58a64d85`). Comment-only, so nothing broke, but bytes
+   entered history without the §5 tool-call-stream audit. **A commit is an ACCEPTANCE; never let one
+   happen by accident.** The builder detected the moved HEAD and reported it; the orchestrator had
+   not noticed.
