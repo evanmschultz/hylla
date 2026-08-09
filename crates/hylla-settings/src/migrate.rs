@@ -389,9 +389,23 @@ async fn enable_secure_delete(conn: &Connection) -> Result<(), SettingsError> {
 /// Merge, never overwrite — an earlier partial run's names would otherwise be
 /// lost. Empty harvest writes nothing (no vacuous marker on an env-less db).
 ///
+/// PRIOR MARKER = UNTRUSTED, AND ITS DECODE MUST NEVER ABORT. `setting_set`
+/// admits any key/value, so `migration.v10.env_dropped` can pre-exist with
+/// arbitrary user-authored JSON. Two rules, both deliberate, DO NOT "fix" them
+/// back into a hard failure:
+/// 1. non-string array entries are DROPPED SILENTLY — a non-string is not a
+///    variable name, so nothing of value is lost, whereas a serde type-mismatch
+///    error would quote the offending element VERBATIM (same leak class as the
+///    `env` walk above);
+/// 2. an unparseable marker, or one that is not a JSON array, is treated as
+///    EMPTY and the harvest + DROP proceed. TRADEOFF, stated explicitly:
+///    aborting here leaves the plaintext-value `env` column ON DISK — a
+///    denial-of-migration that is strictly worse than an imperfect names list.
+///    Erasing the secret outranks completeness of the marker.
+///
 /// # Errors
-/// Driver failures, a non-object/invalid-JSON `env` blob, a marker that is not
-/// a JSON string array, or timestamp formatting.
+/// Driver failures, a non-object/invalid-JSON `env` blob, or timestamp
+/// formatting. A malformed prior marker is NOT an error (above).
 async fn record_dropped_env_names(conn: &Connection) -> Result<(), SettingsError> {
     if !column_exists(conn, "harness_profiles", "env").await? {
         return Ok(());
@@ -419,7 +433,17 @@ async fn record_dropped_env_names(conn: &Connection) -> Result<(), SettingsError
         .await?;
     if let Some(row) = prior.next().await? {
         let raw: String = row.get(0)?;
-        names.extend(serde_json::from_str::<Vec<String>>(&raw)?);
+        // Serde error DISCARDED, never wrapped: its `Display` quotes the
+        // offending element and `SettingsError`'s source rendering would carry
+        // it out to any caller that logs. Non-array => empty, never abort.
+        let prior_items = match serde_json::from_str::<JsonValue>(&raw) {
+            Ok(JsonValue::Array(items)) => items,
+            Ok(_) | Err(_) => Vec::new(),
+        };
+        names.extend(prior_items.into_iter().filter_map(|item| match item {
+            JsonValue::String(name) => Some(name),
+            _ => None,
+        }));
     }
     // `settings.value` is CHECK(json_valid) — the marker is a JSON array, never
     // a bare string. Raw upsert: `migrate` holds only a `Connection`, so
@@ -1048,6 +1072,113 @@ mod tests {
 
         record_dropped_env_names(&conn).await.expect("record");
         assert!(read_marker(&conn).await.is_none(), "no marker warranted");
+    }
+
+    /// Writes a raw `migration.v10.env_dropped` row — the hostile-input seam.
+    /// `setting_set` admits any `json_valid` value, so this models a real user
+    /// row, not an invented shape.
+    async fn seed_marker(conn: &Connection, value: &str) {
+        conn.execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES \
+             ('migration.v10.env_dropped', ?1, '2020-01-01T00:00:00Z')",
+            [Value::Text(value.to_string())],
+        )
+        .await
+        .expect("seed marker");
+    }
+
+    /// d3.15 acceptance (a). Sol's EXECUTED attack, verbatim: a pre-existing
+    /// marker of `[9876543210]` used to make `Vec<String>` decoding fail, and
+    /// the `?` carried `invalid type: integer '9876543210', expected a string`
+    /// out of production `SettingsDb::open` — leaking the row's content AND
+    /// aborting the migration BEFORE the DROP, so the plaintext `env` column
+    /// stayed on disk. A real FILE through the production open path, because
+    /// the abort was observed there.
+    ///
+    /// GOES RED on a pre-fix tree: `open` returns `Err` and nothing reaches v10.
+    #[tokio::test]
+    async fn hostile_prior_marker_cannot_abort_the_v10_migration() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path =
+            camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
+        {
+            let raw = Builder::new_local(path.as_std_path())
+                .build()
+                .await
+                .expect("build v9 file");
+            let conn = raw.connect().expect("connect");
+            for ddl in [
+                DDL_V1,
+                DDL_V2,
+                DDL_V3,
+                DDL_V4,
+                DDL_V5,
+                DDL_V6_REFS,
+                DDL_V6_DURABLE,
+                DDL_V7,
+                DDL_V8,
+                DDL_V9,
+            ] {
+                conn.execute_batch(ddl).await.expect("v1..v9 ddl");
+            }
+            conn.execute_batch("PRAGMA user_version = 9")
+                .await
+                .expect("stamp 9");
+            seed_profile(&conn, "a", r#"{"KEEP_ME":"s3cret"}"#).await;
+            seed_marker(&conn, "[9876543210]").await;
+        }
+
+        let db = match crate::SettingsDb::open(&path).await {
+            Ok(db) => db,
+            Err(err) => panic!("hostile marker aborted the migration: {err}"),
+        };
+        assert_eq!(user_version(db.conn()).await.expect("uv"), 10);
+        let cols = profile_columns(db.conn()).await;
+        assert!(
+            !cols.iter().any(|(name, _)| name == "env"),
+            "DROP skipped — secret still on disk: {cols:?}"
+        );
+        let marker = read_marker(db.conn()).await.expect("marker");
+        assert!(marker.contains("KEEP_ME"), "harvest lost: {marker}");
+        assert!(
+            !marker.contains("9876543210"),
+            "hostile content re-emitted: {marker}"
+        );
+        assert!(!marker.contains("s3cret"), "VALUE leaked: {marker}");
+    }
+
+    /// d3.15 acceptance (b): a marker that is valid JSON but NOT an array is
+    /// treated as EMPTY — `migrate` still reaches v10 and still drops `env`.
+    /// Both shapes pass the `json_valid` CHECK, so both are reachable.
+    #[tokio::test]
+    async fn non_array_prior_marker_still_completes_the_migration() {
+        for value in [r#"{"a":1}"#, r#""hello""#] {
+            let conn = v9_conn().await;
+            seed_profile(&conn, "a", r#"{"A":"1"}"#).await;
+            seed_marker(&conn, value).await;
+
+            migrate(&conn).await.expect("migrate must not abort");
+            assert_eq!(user_version(&conn).await.expect("uv"), SCHEMA_VERSION);
+            assert!(
+                !column_exists(&conn, "harness_profiles", "env")
+                    .await
+                    .expect("probe"),
+                "env survived for marker {value}"
+            );
+        }
+    }
+
+    /// d3.15 acceptance (c): mixed array — JSON strings are KEPT, non-strings
+    /// DROPPED SILENTLY, harvested names still merged.
+    #[tokio::test]
+    async fn mixed_prior_marker_keeps_strings_and_drops_non_strings() {
+        let conn = v9_conn().await;
+        seed_profile(&conn, "a", r#"{"A":"1"}"#).await;
+        seed_marker(&conn, r#"["KEEP_ME", 42, {"x":1}]"#).await;
+
+        record_dropped_env_names(&conn).await.expect("record");
+        let marker = read_marker(&conn).await.expect("marker");
+        assert_eq!(marker, r#"["A","KEEP_ME"]"#, "unexpected marker {marker}");
     }
 
     /// Column names of `harness_profiles`, in `PRAGMA table_info` order, paired
