@@ -95,7 +95,7 @@ Pre-1.0: only the latest release receives security fixes.
   dispatch, and is BLOCKING where it runs. Absent = advisory scanning; present = nightly coverage.
   **Also honest about the ledger itself:** ~17 direct manifest dependencies have no entry in
   `docs/DEPENDENCIES.md` at all (including `focaccia`, the Unicode case-fold crate the trust-path
-  boundary runs on), and exactly ONE pin in that file carries the re-evaluation trigger HYLLA.md §2
+  boundary runs on), and only two pins in that file carry the re-evaluation trigger HYLLA.md §2
   makes mandatory per pin. Both are named gaps, not claims.
 
 ## What we can't promise

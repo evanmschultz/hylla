@@ -151,7 +151,7 @@ omp context claim, the CI-"only" claim) · `README.md` (present-tense generation
   drifted `loader.rs:133` citation.
 
 ### STILL OWED — the plan artifacts, NOT yet fixed
-`docs/cascades/*` were audited but not repaired this round. **BLOCKING for the next planning
+`docs/cascades/*` received amendment blocks (4 of 5 — `self-loop-guard.md` did not) but were NOT repaired this round. **⚠ The amendment blocks were inserted at the TOP of each file, which SHIFTED every line number cited inside them; re-derive any `:N` in a cascade amendment before acting on it.** **BLOCKING for the next planning
 session:** `d2-5.md` has **4** RISKY-evidence cycles (two are length-2 self-deadlocks: `R1`↔`PR-R`,
 `R3d`↔`PR-R`) · `d2-5.md:239` closed the `credentials` defect in the **WRONG DIRECTION** (it cites
 DL-171; **DL-188 is later** and rules the key NAME is persisted) · **api-key routes are structurally
@@ -161,7 +161,7 @@ retired `A-fn` still referenced by 5 edges · `emb2.md:41-46` names an already-c
 (`LlmError::Timeout` exists) and `:29-38` re-plans already-shipped `BoundedEmbedder` work ·
 `d2-5.md:302` CO-DOC orders a `HYLLA.md` row that already exists · **17 cross-file id collisions**,
 worst being `S1`–`S7` used simultaneously as emb2 shared-abstraction ids AND d2-alpha Sol-finding
-ids · 4 of 5 files lack the mandatory status line · `d2-alpha.md` opens on a FALSE present-tense
+ids · all five files now carry a `## Status` line (added this round); `self-loop-guard.md` is the one that did NOT receive a round-2 amendment block · `d2-alpha.md` opens on a FALSE present-tense
 security claim (the leak is fixed). Full evidence: this session's lane reports.
 
 ### PROBED 2026-08-09 — the last unknown is now ANSWERED, and it is worse than inferred

@@ -6,10 +6,10 @@
 > decision.
 >
 > **⚠ ORDER IS MIXED — do NOT assume position implies recency. ALWAYS resolve by DL NUMBER
-> (highest = newest), never by scanning to the end.** Corrected 2026-08-09: the header previously
-> promised "newest last" and that is false. DL-1 → DL-160 are APPENDED newest-last; the recent
-> block DL-198 → DL-161 is PREPENDED newest-FIRST, so the file's LAST entry is DL-161 and its
-> newest entry sits mid-file; DL-191 is misfiled ahead of both blocks. **This matters because
+> (highest = newest), never by scanning to the end.** THREE regimes coexist: DL-1 → DL-160 are
+> APPENDED newest-last; the block DL-198 → DL-161 is PREPENDED newest-FIRST, so DL-161 sits
+> mid-file rather than at the end; DL-199 onward are APPENDED at the end per the rule below. DL-191
+> is misfiled ahead of both earlier blocks. **This matters because
 > HYLLA.md's precedence rule is "most recent wins" — a reader who scans to the end lands on the
 > wrong ruling.** The physical layout is preserved deliberately: this file is the audit trail,
 > never prune, and re-sequencing ~1,800 lines of dated intent-of-record to satisfy a header is a
@@ -6665,16 +6665,21 @@ prior snapshot remain OPEN.** The graph reports a 27-page PDF as a 110-page PDF 
 **ROOT CAUSE — the doc path has BOTH the code defect and its own, which is fatal alone.**
 1. Shared with code: `hylla-ingest/src/pipeline.rs:1027` `evict_file_paths.push(path)` sits INSIDE
    the `FileWork::Built` arm, so an unwalked file is never listed. Explains leg 1.
-2. **Doc-specific:** `hylla-storage-libsql/src/apply.rs:1608` iterates `cs.evict_file_paths`, and
-   the predicate at `:1615` is `AND file_path = ?4`. `file_path` derives from `node.core.locator`
-   (`apply.rs:2961`). **EVERY doc node is minted `locator: None` BY DESIGN** —
-   `builder/docload.rs:205` (`doc.Doc`), `:230` (`doc.Page`), `builder/chunk.rs:316` (`doc.Chunk`),
-   per SPEC §6.6 `Position == nil`. So eviction matches **ZERO rows for 100% of doc nodes, always,
-   even when the path is correctly declared.** Verified by row query: 284 doc nodes, `file_path`
-   NULL on every one. Explains leg 2.
+2. **PDF-pipeline-specific:** `hylla-storage-libsql/src/apply.rs:1608` iterates
+   `cs.evict_file_paths`, and the predicate at `:1615` is `AND file_path = ?4`. `file_path` derives
+   from `node.core.locator` (`apply.rs:2961`). **Every node the PDF pipeline mints carries
+   `locator: None` BY DESIGN** — `builder/docload.rs:205` (`doc.Doc`), `:230` (`doc.Page`),
+   `builder/chunk.rs:316` (`doc.Chunk`), per SPEC §6.6 `Position == nil`. So eviction matches ZERO
+   rows for those kinds even when the path is correctly declared. Verified by row query: 284
+   PDF-derived nodes, `file_path` NULL on every one. Explains leg 2.
 
-The code corpus is only PARTLY NULL (`code.File`, `registry.SlotAnchor`). **The doc corpus is
-entirely NULL**, so eviction is inert there by construction. The 451/193 closes observed came from
+**⚠ SCOPE CORRECTION — an earlier version of this ruling said "100% of doc nodes" and "the doc
+corpus is entirely NULL". THAT IS FALSE and is withdrawn.** `builder/doc.rs` mints `doc.File`
+(`:315`) and `doc.Section` (`:355`) **WITH** locators, so markdown-style sectioned documents ARE
+locator-bearing and their eviction predicate matches normally. The defect is scoped to the
+**PDF/paged pipeline** (`doc.Doc`/`doc.Page`/`doc.Chunk`), which is where the probe ran.
+The code corpus is likewise only PARTLY NULL (`code.File`, `registry.SlotAnchor`).
+**Do not restate this as a universal about "documents".** The 451/193 closes observed came from
 identity-upsert window close plus `close_incident_edges` seeded by node identity — which covers only
 nodes the batch RE-STATES. Non-restated nodes have no closing mechanism at all.
 
