@@ -29,6 +29,10 @@
 //!   stub-value guard, and [`spawn_audit`] routing the auditor through the
 //!   [`AgentSpawner`] seam `run_kind = audit` (itself audited).
 //!
+//! D2.5 adds the spawn-containment substrate (SPEC §14.2.1):
+//! - [`lineage`] — [`SpawnLineage`], the cross-process ancestry a fresh CLI
+//!   process must RECOVER rather than reset to depth 0. Carries no depth bound.
+//!
 //! Persistence deliberately RIDES the existing `hylla-settings` repos (the
 //! `workflow_defs` JSON envelope + the `workflow_events` append-only log), so no
 //! schema is duplicated. [`WorkflowDefinition::persist`]/[`load`] serialize the
@@ -41,6 +45,7 @@ pub mod engine;
 pub mod event;
 pub mod fusion;
 pub mod hooks;
+pub mod lineage;
 pub mod selector;
 pub mod validate;
 
@@ -66,6 +71,7 @@ pub use fusion::{
     JudgeVerdict, PanelResponse, Segment, attribute, ensure_eval_gate, fuse, fuse_naive,
 };
 pub use hooks::{HookError, HookKind, HookLimits, HookRuntime};
+pub use lineage::SpawnLineage;
 pub use selector::{Selector, StepKey, StepSeg, resolves};
 pub use validate::{MAX_NESTING, ValidationCode, ValidationError, validate};
 

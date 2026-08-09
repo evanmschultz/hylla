@@ -540,6 +540,26 @@ pub enum EngineError {
         /// What invariant broke.
         detail: String,
     },
+    /// A workflow run reached admission carrying NO [`SpawnLineage`] (missing,
+    /// omitted, or client-invented) — SPEC §14.2.1. Fatal because the ONLY
+    /// alternative is treating it as a new top-level run at depth 0, which is
+    /// exactly the containment hole: a Hylla-spawned agent shelling
+    /// `hylla workflow run` gets a fresh process, and silently restarting the
+    /// chain makes the DECLARED `SpawnBudget` unenforceable. NOT a depth limit —
+    /// no bound is compiled in (HYLLA.md §1); this reports ABSENT lineage.
+    ///
+    /// [`SpawnLineage`]: crate::lineage::SpawnLineage
+    #[error(
+        "workflow run {run_id:?} (definition {definition_id:?}) reached admission with no spawn \
+         lineage: containment cannot be established and admitting it would silently reset depth \
+         to 0 — recover the bound lineage from durable state or refuse the run"
+    )]
+    MissingSpawnLineage {
+        /// The `RunSpec.run_id` that arrived unlineaged.
+        run_id: String,
+        /// The definition it tried to enter (the ancestry entry never appended).
+        definition_id: String,
+    },
 }
 
 /// A single step-failure disposition surfaced out of graph execution (mapped to
@@ -1362,6 +1382,27 @@ mod tests {
     use crate::event::Event;
     use hylla_settings::SettingsDb;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// AC2: `MissingSpawnLineage` is constructible and its `Display` names the
+    /// REAL cause (absent lineage + the depth-0 reset it would cause), carrying
+    /// the offending run/definition — never a generic string (HYLLA.md §8).
+    #[test]
+    fn missing_spawn_lineage_display_names_the_real_cause() {
+        let err = EngineError::MissingSpawnLineage {
+            run_id: "run-77".into(),
+            definition_id: "wf.child".into(),
+        };
+        let msg = err.to_string();
+        for needle in [
+            "run-77",
+            "wf.child",
+            "no spawn lineage",
+            "containment",
+            "depth to 0",
+        ] {
+            assert!(msg.contains(needle), "Display must name {needle:?}: {msg}");
+        }
+    }
 
     // ---- fake-harness AgentSpawner: a REAL subprocess echoing scripted NDJSON
     // (`sh -c` that sleeps then `printf`s a `{"output": …}` line), never a mock
