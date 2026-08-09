@@ -194,6 +194,36 @@ pub struct Contribution {
     pub pct: f64,
 }
 
+/// One workflow's durable spawn-lineage record — one row of `workflow_admissions`
+/// (SPEC §14.2.1), persisted BEFORE its first spawn. Without it a child PROCESS
+/// re-enters at depth 0 and recursion is structurally undetectable, so a DECLARED
+/// budget could never be checked across process boundaries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdmissionRecord {
+    /// Primary key: the ADMITTED workflow run (never an agent run id).
+    pub workflow_run_id: String,
+    /// Lineage root; equals `workflow_run_id` for a top-level admission.
+    pub root_workflow_run_id: String,
+    /// Parent workflow run, `None` only at the root.
+    pub parent_workflow_run_id: Option<String>,
+    /// Parent AGENT audit run that reached the trigger surface — a DISTINCT
+    /// domain from `parent_workflow_run_id`; `None` only at the root.
+    pub parent_agent_run_id: Option<String>,
+    /// Lineage depth as STORED DATA. No bound/default is compiled in anywhere
+    /// (HYLLA §1 hardcodes-nothing): the ceiling is DECLARED per definition and
+    /// enforced at admission, never by this type or the schema.
+    pub depth: i64,
+    /// JSON array of definition ids, stored VERBATIM (never parsed here); the
+    /// column's `json_valid` CHECK rejects malformed text at the storage layer.
+    pub definition_ancestry: String,
+    /// A HASH of the bound child capability — NEVER the capability VALUE. A
+    /// secret reaching disk is a breach (D2-α); this field must stay
+    /// non-invertible so a lineage dump is not a credential dump.
+    pub capability_hash: String,
+    /// Admission wall-clock, epoch millis (caller-supplied — no ambient clock).
+    pub created_ms: i64,
+}
+
 /// The retention policy handed to [`AuditDb::gc`]. Default = a 30-day window
 /// ([`DEFAULT_RETENTION_DAYS`]); `Forever` disables pruning entirely.
 ///

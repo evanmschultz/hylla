@@ -31,9 +31,9 @@ mod model;
 pub use error::AuditError;
 pub use migrate::SCHEMA_VERSION;
 pub use model::{
-    Contribution, DEFAULT_RETENTION_DAYS, GcReport, LifecycleRun, LifecycleToolCall, Listing,
-    LiveRunFinish, LiveRunStart, LiveToolCallFinish, LiveToolCallStart, PromoteReport, Retention,
-    RunLifecycle, RunMeta, ToolCallLifecycle, ToolCallRecord,
+    AdmissionRecord, Contribution, DEFAULT_RETENTION_DAYS, GcReport, LifecycleRun,
+    LifecycleToolCall, Listing, LiveRunFinish, LiveRunStart, LiveToolCallFinish, LiveToolCallStart,
+    PromoteReport, Retention, RunLifecycle, RunMeta, ToolCallLifecycle, ToolCallRecord,
 };
 
 use std::sync::Arc;
@@ -775,6 +775,64 @@ impl AuditDb {
         .await?;
         tx.commit().await?;
         Ok(report)
+    }
+
+    /// Durably records ONE workflow's spawn lineage before its first spawn
+    /// ([`AdmissionRecord`], SPEC §14.2.1). Fail-CLOSED: the existence probe and
+    /// the INSERT share one `IMMEDIATE` transaction, and the statement is a plain
+    /// `INSERT` (never `OR REPLACE`), so a replayed admission can NEVER rewrite the
+    /// lineage or `capability_hash` already on disk. Write-only by design — nothing
+    /// here decodes a persisted column, so no stored content can surface in an
+    /// error (DL-169).
+    ///
+    /// No depth ceiling is applied: `depth` is stored data and the budget is
+    /// DECLARED per definition (HYLLA §1).
+    ///
+    /// # Errors
+    /// [`AuditError::EmptyRunId`] on a blank `workflow_run_id`;
+    /// [`AuditError::RunAlreadyExists`] when that run identity is already admitted
+    /// (the durable row is left untouched); backend failures otherwise, including
+    /// the column's `json_valid(definition_ancestry)` CHECK.
+    pub async fn record_admission(&self, admission: &AdmissionRecord) -> Result<(), AuditError> {
+        if admission.workflow_run_id.trim().is_empty() {
+            return Err(AuditError::EmptyRunId);
+        }
+        let conn = self.acquire().await?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .await?;
+        if count_text(
+            &tx,
+            "SELECT COUNT(*) FROM workflow_admissions WHERE workflow_run_id = ?1",
+            &admission.workflow_run_id,
+        )
+        .await?
+            > 0
+        {
+            // Dropping `tx` unread rolls back; the stored row is never touched.
+            return Err(AuditError::RunAlreadyExists {
+                run_id: admission.workflow_run_id.clone(),
+            });
+        }
+        tx.execute(
+            "INSERT INTO workflow_admissions (
+                workflow_run_id, root_workflow_run_id, parent_workflow_run_id,
+                parent_agent_run_id, depth, definition_ancestry, capability_hash, created_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                admission.workflow_run_id.clone(),
+                admission.root_workflow_run_id.clone(),
+                opt_text(admission.parent_workflow_run_id.clone()),
+                opt_text(admission.parent_agent_run_id.clone()),
+                admission.depth,
+                admission.definition_ancestry.clone(),
+                admission.capability_hash.clone(),
+                admission.created_ms,
+            ],
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     /// Borrows the shared in-memory connection (tests only). Memory-substrate
@@ -2257,6 +2315,115 @@ mod tests {
             )
             .await;
         assert!(e.is_err(), "post-migration CHECK must reject out-of-range");
+    }
+
+    /// Opens a FILE-BACKED audit.db (never `:memory:` — an in-memory suite proves
+    /// nothing about a real on-disk row) and reads one admission back verbatim.
+    async fn admission_row(db: &AuditDb, id: &str) -> Option<AdmissionRecord> {
+        let conn = db.acquire().await.expect("conn");
+        let mut rows = conn
+            .query(
+                "SELECT workflow_run_id, root_workflow_run_id, parent_workflow_run_id, \
+                 parent_agent_run_id, depth, definition_ancestry, capability_hash, created_ms \
+                 FROM workflow_admissions WHERE workflow_run_id = ?1",
+                [id],
+            )
+            .await
+            .expect("query");
+        let row = rows.next().await.expect("rows")?;
+        Some(AdmissionRecord {
+            workflow_run_id: row.get(0).expect("pk"),
+            root_workflow_run_id: row.get(1).expect("root"),
+            parent_workflow_run_id: row.get(2).expect("parent wf"),
+            parent_agent_run_id: row.get(3).expect("parent agent"),
+            depth: row.get(4).expect("depth"),
+            definition_ancestry: row.get(5).expect("ancestry"),
+            capability_hash: row.get(6).expect("hash"),
+            created_ms: row.get(7).expect("created"),
+        })
+    }
+
+    fn admission(id: &str, depth: i64) -> AdmissionRecord {
+        AdmissionRecord {
+            workflow_run_id: id.to_owned(),
+            root_workflow_run_id: "wf-root".to_owned(),
+            parent_workflow_run_id: Some("wf-parent".to_owned()),
+            parent_agent_run_id: Some("agent-parent".to_owned()),
+            depth,
+            definition_ancestry: r#"["def-root","def-child"]"#.to_owned(),
+            capability_hash: "xxh64:abc123".to_owned(),
+            created_ms: 1_700_000_000_000,
+        }
+    }
+
+    async fn file_db(dir: &tempfile::TempDir) -> AuditDb {
+        let path = camino::Utf8PathBuf::from_path_buf(dir.path().join("audit.db")).expect("utf8");
+        AuditDb::open(&path).await.expect("open file db")
+    }
+
+    /// One row lands and every field round-trips byte-equal, ancestry included
+    /// (valid JSON, stored verbatim).
+    #[tokio::test]
+    async fn record_admission_persists_every_field_verbatim() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = file_db(&dir).await;
+        let rec = admission("wf-1", 2);
+        db.record_admission(&rec).await.expect("admit");
+        assert_eq!(admission_row(&db, "wf-1").await.as_ref(), Some(&rec));
+        // Ancestry round-trips as JSON the SQLite json1 layer itself can parse
+        // (no serde_json dep here); two elements, in order.
+        let conn = db.acquire().await.expect("conn");
+        let mut rows = conn
+            .query(
+                "SELECT json_array_length(definition_ancestry), \
+                 json_extract(definition_ancestry, '$[0]') FROM workflow_admissions",
+                (),
+            )
+            .await
+            .expect("json query");
+        let row = rows.next().await.expect("rows").expect("row");
+        assert_eq!(row.get::<i64>(0).expect("len"), 2);
+        assert_eq!(row.get::<String>(1).expect("first"), "def-root");
+    }
+
+    /// A replayed `workflow_run_id` is typed-rejected AND leaves the durable row
+    /// untouched — a silent upsert would let a replayed capability rewrite its own
+    /// lineage (fail-closed security record).
+    #[tokio::test]
+    async fn duplicate_admission_is_rejected_without_overwriting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = file_db(&dir).await;
+        let first = admission("wf-1", 2);
+        db.record_admission(&first).await.expect("first");
+
+        let mut replay = admission("wf-1", 9);
+        replay.capability_hash = "xxh64:ATTACKER".to_owned();
+        replay.root_workflow_run_id = "wf-other-root".to_owned();
+        let err = db.record_admission(&replay).await.expect_err("duplicate");
+        assert!(
+            matches!(err, AuditError::RunAlreadyExists { ref run_id } if run_id == "wf-1"),
+            "typed duplicate error, got {err:?}"
+        );
+        assert_eq!(
+            admission_row(&db, "wf-1").await.as_ref(),
+            Some(&first),
+            "stored lineage must be byte-identical to the first admission"
+        );
+    }
+
+    /// `depth` is stored data: a value far above any plausible declared budget is
+    /// accepted, proving no ceiling is compiled into type or schema (HYLLA §1).
+    #[tokio::test]
+    async fn deep_admission_is_accepted_no_compiled_in_ceiling() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = file_db(&dir).await;
+        db.record_admission(&admission("wf-deep", 4096))
+            .await
+            .expect("deep lineage accepted");
+        assert_eq!(
+            admission_row(&db, "wf-deep").await.expect("row").depth,
+            4096
+        );
     }
 
     /// The default retention is a 30-day window ([`DEFAULT_RETENTION_DAYS`]).
