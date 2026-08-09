@@ -13,12 +13,14 @@ blocked on named units that DO NOT EXIST. Verified by grep at this SHA, re-deriv
 
 | demo | state | verified blocker |
 |---|---|---|
-| **A — CODE vuln** | NOT blocked structurally | needs ingest → transitive dep closure to LEVEL 0 → a REAL previously-unreported vuln confirmed STATIC + DYNAMIC + RUNTIME. Multi-agent consensus is a PREFILTER only, never the confirmation. |
-| **B — PAPERS/fusion** | **BLOCKED** | `rg 'fusion::fuse' crates/*/src` → **ZERO call sites.** No `hylla workflow run` subcommand in `hylla-cli`. `hylla_workflow` appears only in `hylla-settings` (persistence), `hylla-harness`, `app/src-tauri` — **no production execution entry point.** Unblocked by D2.5. |
-| **C — GRAPHIFY PARITY AND BETTER** | **BLOCKED** | `get_community` still un-renamed (`hylla-search/src/analytics/community.rs:59`), and **ZERO topological detection** — no Louvain/Leiden/modularity/Infomap anywhere. Needs the community ADDITION, not just the rename; gated on SPEC §4.20.3a R2/R3/R4, which are UNRULED. Naming is a developer ratification (`SPEC.md:1237-1239`) and must NOT be guessed. |
+| **A — CODE vuln** | **BLOCKED — and harder than B** | **The old "NOT blocked structurally" was WRONG and is REFUTED (DL-174).** SIX absent preconditions, byte-verified: no Python dep ecosystem (`hylla-ingest/src/surfaces/lockfile.rs:36-40` = Cargo/Npm/Pnpm only, no Python `ManifestParser`) · no out-of-corpus fetch (`hylla-cli/src/cmd/ingest.rs:68` = local path; RM9 deferred) · dep graph is WITHIN-CORPUS with ZERO recursion (`hylla-deps/src/nav.rs:1-12`) · SARIF ingest has ZERO production callers (`hylla-checks/src/sarif_ingest.rs:82`) and no advisory source, so the real JOIN (`hylla-deps/src/join.rs:246`) currently joins dep-DRIFT, not CVEs · zero code prompts reach production and Python's raw bage kinds fail `from_bage_kind` (`prompts/mod.rs:96`) · **needs D2.5 exactly as B does.** RUNTIME confirmation is RULED to happen OUTSIDE Hylla (DL-174) — RM19 stays deferred. |
+| **B — PAPERS/fusion** | **BLOCKED** | `rg 'fusion::fuse' crates/*/src` → **ZERO call sites**; the engine never calls fusion. **`hylla workflow run` NOW EXISTS** (`hylla-cli/src/cmd/workflow.rs`, wired at `cmd/mod.rs`), and `hylla-runtime` exists — but route resolution + admission are NOT built, and route resolution is **hard-blocked on D2-β** (the settings/harness `HarnessProfile` shapes are structurally disjoint, so shipped rows are un-spawnable). Admission is ruled T1-strict: capability ALWAYS, no top-level branch. |
+| **C — GRAPHIFY PARITY AND BETTER** | **BLOCKED — but only on BUILD now** | **Rename SHIPPED** (`ConceptGroup`, DL-173, `46c695f8`); the old row's "un-renamed" and "R2/R3/R4 UNRULED" are BOTH obsolete. **ALL FOUR rulings are CLOSED** (DL-173: R2 = Infomap/map-equation, R3 = significance not load-bearing for MVP, R4 = γ declared fail-loud; R1 = imports-weighted, DL-149). Remaining blocker is real build effort: **ZERO topological detection exists** — verified no Louvain/Leiden/modularity/Infomap/SBM anywhere; the only graph algorithm in-tree is Tarjan SCC condensation in `hylla-enrich`. **KNOWN COST: Infomap's Rust availability is bad (404 repo / alpha-only) ⇒ likely FFI or from-scratch.** |
 
-**Consequence for sequencing:** demo A is the only one startable today. B and C each need a real
-build chain first. A plan that schedules all three as if they were equally reachable is wrong.
+**Consequence for sequencing: ALL THREE are blocked, and demo A is NOT the startable one** — the
+earlier claim to that effect is deleted, not softened. D2.5 (route resolution + admission) is a shared
+prerequisite for A and B; D2-β gates D2.5. C is the only one whose remaining work is purely additive
+and needs no other unit.
 
 ## 0. WHAT HYLLA IS FOR — read this before scoping anything
 
@@ -182,13 +184,15 @@ rows** — the invariant is about eligible content, never a raw row count.
   `docs/PLATFORM_VISION.md` (PROTECTED), `docs/DEFERRED.md`, `docs/BAKEOFF.md` (dated measurement —
   rewriting it would falsify its provenance). graphify's own `get_community` is a DIFFERENT PRODUCT,
   out of scope.
-- **RESIDUAL, not closed (CG-12 F5):** nothing in the suite structurally forbids the OLD wire name
-  from being re-added. `registry_and_router_are_in_bidirectional_parity` proves registry↔router SET
-  EQUALITY, which passes if the old name is re-added to BOTH; the generated-docs assert is
-  positive-only. A literal absence assert is impossible — its own string would be a survivor of the
-  zero-token oracle. **The honest fix is an exhaustive PINNED wire-name set equality**, which forbids
-  re-adding any name without naming a literal. Absence is currently guaranteed only by a one-shot
-  audit grep.
+- **CG-12's "F5 residual" was WRONG and is WITHDRAWN — Sol refuted it (DL-181).** The claim was that
+  nothing structurally forbids re-adding the old wire name. **False:** `crates/hylla-mcp/src/registry.rs:623-660`
+  already holds an EXHAUSTIVE PINNED wire-name map, asserted with `assert_eq!(REGISTRY.len(),
+  expected.len())` plus a per-entry `find(|(name, _)| *name == spec.wire_name)`. That structurally
+  rejects an extra alias — a re-added old name fails on the length assert alone. Locked by
+  `registry::tests::every_entry_has_the_expected_authority_class`, executed green.
+  **Remaining item is ADVISORY only:** `crates/hylla-mcp/src/lib.rs:816-819` attributes old-name
+  absence to router/registry parity alone; the comment should cite the pinned registry map and the
+  doc-drift test instead, because parity by itself genuinely cannot exclude dual registration.
 
 ## 3. MVP ACCEPTANCE — three e2e demos (DL-159)
 

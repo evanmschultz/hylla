@@ -1212,7 +1212,7 @@ When any node has `enrichment_review_due=true` and the spawn's cadence is `disab
 
 `algo_scope` entry format defers to the algorithm registry definition at §4.3.
 
-### 4.20 Topological community detection — MVP FEATURE; literature research DONE, rulings R1–R4 OPEN (dev-ruled 2026-08-05)
+### 4.20 Topological community detection — MVP FEATURE; research DONE, **R1–R4 ALL RULED** (R1 dev 2026-08-05 · R2/R3/R4 dev 2026-08-09, DL-173)
 
 **Status: RULED INTO MVP (dev, 2026-08-05). NOT designed, NOT scheduled, NOT implemented.** The
 heading's "dev-ruled" and this line agree: inclusion is decided; everything below the ruling —
@@ -1360,9 +1360,13 @@ error the project's comms posture (§1 paper-posture) does not tolerate.
 
 #### 4.20.3 Research + planning required BEFORE design
 
-**STATUS 2026-08-05: the LITERATURE research (items 1, 5, 6) is COMPLETE — see §4.20.3a. What
-remains is not research but four DEVELOPER RULINGS, R1–R4, and R1 gates the rest.** Items 2, 3, and
-4 are design decisions, not lookups.
+**STATUS 2026-08-09: literature research COMPLETE (items 1, 5, 6 — see §4.20.3a) AND all four
+DEVELOPER RULINGS R1–R4 are now CLOSED.** R1 dev-ruled 2026-08-05 (DL-149, imports-weighted); R2, R3,
+R4 dev-ruled 2026-08-09 (DL-173 — R2 = the FLOW objective, Infomap / map equation; R3 = statistical
+significance NOT load-bearing for MVP, SBM to roadmap; R4 = CPM's γ is a DECLARED setting, fail-loud
+when absent, largely moot under Infomap). **Nothing further is owed by the developer — what remains
+is BUILD EFFORT.** Known cost carried forward: Infomap's Rust availability is bad (404 repo /
+alpha-only), so this likely means FFI or from-scratch.
 
 1. **Objective choice — literature retrieved and quoted 2026-08-05.** Three families:
    - **Modularity Q** — Newman & Girvan, "Finding and evaluating community structure in
@@ -1468,9 +1472,16 @@ remains is not research but four DEVELOPER RULINGS, R1–R4, and R1 gates the re
      in `docs/DEPENDENCIES.md` with the exact pin, release date, yank/advisory status, and a dated
      re-evaluation trigger, per §2.
 
-#### 4.20.3a Recommendation and OPEN DEVELOPER RULINGS (research complete 2026-08-05)
+#### 4.20.3a Recommendation and developer rulings — **ALL FOUR NOW CLOSED** (research complete 2026-08-05; R2/R3/R4 ruled 2026-08-09, DL-173)
 
-**This recommendation is CONDITIONAL ON R1 and is not a decision.** R1 (which edge set) must be
+**⚠ HISTORICAL FRAMING BELOW.** This subsection was written while R1–R4 were open, and its
+conditional/recommendation language is preserved as the reasoning of record. **Do not read any
+"OPEN"/"needs a ruling" phrasing here as still live** — R1 is DL-149 (imports-weighted) and R2/R3/R4
+are DL-173 (Infomap/map-equation · significance not load-bearing for MVP · γ declared fail-loud).
+Note especially that R1's ruling made the edge set a genuine FLOW graph, which is why R2 landed on
+Infomap rather than inheriting the CPM lean this subsection recommends.
+
+**This recommendation was CONDITIONAL ON R1 and was not a decision.** R1 (which edge set) had to be
 settled first; the objective choice is only well-posed afterwards. What follows is what the cited
 literature supports IF the edge set includes a non-tree relation such as `imports`.
 

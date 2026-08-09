@@ -4690,6 +4690,43 @@ FE ingest paths is a named blocker for the demos, not a nice-to-have.**
 The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
 **authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
 
+## DL-181 · Sol REFUTED the Opus audit's F5; the pinned oracle already existed (Sol, 2026-08-09)
+
+**The second lens caught the first lens's error, and the orchestrator had already written that error
+into `docs/HANDOFF.md` as a standing residual.** This is the cleanest demonstration yet of why both
+lenses run, and it cuts the opposite way from DL-180: there Sol found what Opus missed; here Sol found
+what Opus got WRONG.
+
+**THE REFUTED CLAIM.** CG-12 (Opus audit) filed F5: *"nothing in the suite structurally forbids the
+OLD wire name from being re-added"* — reasoning that `registry_and_router_are_in_bidirectional_parity`
+proves only registry↔router SET EQUALITY, which would pass if the old name were re-added to BOTH.
+That reasoning about the parity test is CORRECT. The conclusion was not.
+
+**WHY IT IS FALSE.** `crates/hylla-mcp/src/registry.rs:623-660` already contains an **EXHAUSTIVE
+PINNED wire-name map**, asserted with `assert_eq!(REGISTRY.len(), expected.len())` plus a per-entry
+`.find(|(name, _)| *name == spec.wire_name)`. A re-added old name fails on the length assert alone.
+Locked by `registry::tests::every_entry_has_the_expected_authority_class`, executed green. Sol found
+it by explicitly re-checking before finalising — its own words: *"one last attack is changing my
+preliminary view … otherwise I'd overstate a finding."*
+
+**WHAT SURVIVES, advisory only:** `crates/hylla-mcp/src/lib.rs:816-819` attributes old-name absence to
+router/registry parity alone. The guarantee is real but the comment cites the wrong mechanism; it
+should name the pinned registry map and the doc-drift test. A correct guarantee justified by a wrong
+reason is a future defect, because the next person deletes the thing actually doing the work.
+
+**PROCESS LESSON, and it is not the comfortable one.** An audit finding is a CLAIM, not a fact — the
+same standard already applied to builder self-reports (HYLLA.md §5: summaries are claims to check,
+never the audit source). The orchestrator folded F5 into HANDOFF within minutes of receiving it,
+WITHOUT byte-verifying it, which is precisely the failure §5's "byte-verify every external-lens
+finding before acting" clause exists to prevent. HANDOFF's F5 residual is now WITHDRAWN.
+
+**Sol's non-findings are also evidence and are recorded as such:** zero old-token survivors in scoped
+surfaces; no alias/shim/bridge/dual-registration; all four declared wire sites converged; FE↔Rust key
+ORDER matched exactly on all three shapes; authority tests 4 before / 4 after, all passing; generated
+docs emit `hylla_concept_group` with old-name count 0; the only graph algorithm in-tree is Tarjan SCC
+condensation in `hylla-enrich` — no Louvain/Leiden/modularity/Infomap/SBM, so the rename's premise
+holds. It also judged the rustdoc NOT evasive: the WHY survives intact without the vacated token.
+
 ## DL-180 · The rename had a FIFTH wire site, and it was an ALLOW-LIST (Sol, 2026-08-09)
 
 **Sol's cross-family falsification found what the plan, every builder, and the Opus audit all missed.**
