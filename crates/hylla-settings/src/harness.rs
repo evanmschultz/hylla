@@ -87,9 +87,11 @@ impl ApiAuthMode {
 /// One `harness_profiles` row — the v11 tuple + audit timestamp.
 ///
 /// Shape follows HYLLA.md §1 (*calling an agent is JUST running a CLI
-/// command*): ONE declared `argv`, never a `cmd`/`args`/`headless_cmd` split —
-/// the split was structurally un-spawnable against
-/// `hylla-harness/src/profile.rs`'s `Vec<String>` argv (DL-168).
+/// command*): ONE declared `argv`, never a `cmd`/`args`/`headless_cmd` split
+/// (DL-168). `hylla-harness/src/profile.rs` still carries that 4-way split and
+/// has NO `argv` field — the flat `Vec<String> argv` is `SpawnRequest`'s
+/// (`spawn.rs`), which `SpawnRequest::from_profile` builds by concatenation.
+/// `hylla-runtime::routes` lowers this row onto that split (DL-183).
 ///
 /// Field group `api_*` deliberately holds NO secret value: `api_key_env_var`
 /// is the NAME of the env var a run reads its key from; the value stays in the

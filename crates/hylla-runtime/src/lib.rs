@@ -34,7 +34,7 @@ pub mod admission {}
 /// Owns resolution of `hylla_workflow::def::Node::Agent` kinds against `settings.db` harness
 /// profiles, producing `hylla_harness::AgentRoute`s. The named D2.5 gap: engine and spawner both
 /// exist, nothing maps between them. Unknown kind = fail loud, never a default route.
-pub mod routes {}
+pub mod routes;
 
 /// Run: compose the resolved pieces and execute.
 ///
@@ -66,6 +66,27 @@ pub enum RuntimeError {
     /// that silently coerces a sealed allowlist to passthrough (DEPENDENCIES.md:193).
     #[error(transparent)]
     Policy(#[from] lagom_config::ConfigError),
+    /// A declared harness tuple failed the harness's own structural `validate()`.
+    #[error(transparent)]
+    Profile(#[from] hylla_harness::HarnessProfileError),
+    /// Declared `argv` was empty — no program to exec, so no split can be produced.
+    #[error("harness profile {name:?}: declared argv is empty")]
+    EmptyArgv {
+        /// Settings primary key of the offending declaration.
+        name: String,
+    },
+    /// Declared `api_base_url` is not a URL. The REJECTED VALUE IS NEVER CARRIED: a base URL may
+    /// legally embed credentials (`https://user:pass@host`), so echoing it through `Display`/
+    /// `Debug` leaks a secret — the DL-169 class D2-α closed by naming VARIABLES, never values.
+    /// `url::ParseError` describes the structural fault only, so it is safe as `#[source]`.
+    #[error("harness profile {name:?}: api_base_url is not a valid URL")]
+    InvalidBaseUrl {
+        /// Settings primary key of the offending declaration — a row key, not user content.
+        name: String,
+        /// `url`'s own typed parse fault; callers branch on it, never on a string.
+        #[source]
+        source: url::ParseError,
+    },
 }
 
 #[cfg(test)]
