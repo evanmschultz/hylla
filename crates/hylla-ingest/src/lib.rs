@@ -36,7 +36,9 @@ pub use code_only::{
     CodeOnlyBlobStore, CodeOnlyDocLoadError, CodeOnlyDocLoader, CodeOnlyIngestPipeline,
     code_only_pipeline,
 };
-pub use content_runtime::ContentRuntimeError;
+pub use content_runtime::{
+    ContentRuntimeError, EMBED_CONTENT_ALGO, resolve_content_embedding_runtime,
+};
 pub use git::{
     CommitProvenance, GitError, first_parent_ordinal, head_hash, head_provenance, is_dirty,
 };

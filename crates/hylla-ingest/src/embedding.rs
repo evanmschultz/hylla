@@ -506,6 +506,11 @@ pub fn validate_content_fallback(
 /// unbounded `Arc<dyn Embedder>` has NO path into this carrier (HYLLA §8 —
 /// outbound HTTP always sets `timeout` + `connect_timeout`). An allowlist scan
 /// is one-shot and evadable; the compiler is neither.
+///
+/// `Clone` because one resolved runtime is handed to several ingest call sites
+/// (server state, per-request pipelines) — cloning shares the same `Arc`'d
+/// embedder, so it can never mean a SECOND, differently-declared provider.
+#[derive(Clone)]
 pub struct ContentEmbeddingRuntime {
     embedder: BoundedEmbedder,
     guard: GuardConfig,
@@ -1334,6 +1339,30 @@ mod tests {
         assert_eq!(runtime.model(), "provider/embed-v1");
         assert_eq!(runtime.dimension(), NonZeroU32::new(384).unwrap());
         assert_eq!(runtime.fallback(), ContentFallback::Split);
+    }
+
+    /// Clone must carry the SAME declaration — a clone that renegotiated model
+    /// or embedder would let two surfaces embed under different providers.
+    #[test]
+    fn content_embedding_runtime_clone_keeps_the_exact_declaration() {
+        let embedder = fake_embedder("provider/embed-v1");
+        let same_embedder = Arc::clone(&embedder);
+        let runtime = ContentEmbeddingRuntime::new(
+            BoundedEmbedder::from_untimed_for_tests(embedder),
+            runtime_guard(),
+            runtime_counter(),
+            "provider/embed-v1",
+            NonZeroU32::new(384).unwrap(),
+            FallbackPolicy::Split,
+        )
+        .unwrap();
+
+        let cloned = runtime.clone();
+
+        assert_eq!(cloned.model().as_bytes(), runtime.model().as_bytes());
+        assert!(Arc::ptr_eq(cloned.embedder(), &same_embedder));
+        assert_eq!(cloned.dimension(), runtime.dimension());
+        assert_eq!(cloned.fallback(), runtime.fallback());
     }
 
     #[test]

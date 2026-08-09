@@ -6,16 +6,29 @@
 //! single definition lives in this crate, not in `embedding.rs` (2400+ lines).
 //! The CLI original leaned on untyped `Context`/`ensure!` error strings, which a
 //! library crate may not use (§8: `thiserror` typed, never the binary-edge crate)
-//! — hence the typed error below. This droplet lays only that error foundation;
-//! the resolver fn arrives with EMB2-A-fn.
+//! — hence the typed error below.
 
 use std::num::NonZeroU32;
+use std::time::Duration;
 
-use hylla_config::{ConfigError, Provenance};
-use hylla_llm::LlmError;
+use hylla_config::{
+    Cascade, ConfigError, ModelEntry, Provenance, Resolved, resolve_provider_model,
+    resolve_secret_from_env,
+};
+use hylla_llm::{GuardConfig, LlmError, OpenAiCompat, TokenCounter};
 use thiserror::Error;
 
-use crate::embedding::EmbeddingRuntimeError;
+use crate::embedding::{ContentEmbeddingRuntime, EmbeddingRuntimeError};
+
+/// The ONE algo key every surface resolves `models.embed_content.*` under.
+///
+/// WHY A CONST HERE: this literal was copy-pasted into three surfaces
+/// (`hylla-cli/src/cmd/common.rs`, `hylla-fe-api/src/bin/devserver.rs`,
+/// `app/src-tauri/src/hylla.rs`), which drift independently — a rename or typo
+/// in one silently changes which declaration that surface reads, and DL-161
+/// requires IDENTICAL resolution everywhere. Single definition ⇒ divergence is
+/// a compile error, not a runtime vector-less publish.
+pub const EMBED_CONTENT_ALGO: &str = "embed_content";
 
 /// Fail-loud reasons a content-embedding runtime could not be resolved.
 ///
@@ -69,6 +82,16 @@ pub enum ContentRuntimeError {
     /// cascade's own typed reason is kept as the source, never restated.
     #[error("resolve models.embed_content provider route")]
     ProviderRouteUnresolved(#[from] ConfigError),
+    /// The DECLARATION was fine but the local HTTP stack could not be built
+    /// (`OpenAiCompat::bounded` → reqwest TLS backend / system resolver init),
+    /// so no `BoundedEmbedder` exists to embed with. Kept distinct from every
+    /// config variant so an operator is not sent to edit a correct cascade.
+    #[error("build the timeout-bounded embedding client for models.embed_content")]
+    EmbedderBuildFailed {
+        /// Underlying client-build failure.
+        #[source]
+        source: LlmError,
+    },
     /// Declared tokenizer is not one this build can construct, so the §6.3.2
     /// pre-flight guard cannot be armed. Names the DECLARED tokenizer.
     #[error("models.embed_content.tokenizer `{tokenizer}` could not be resolved")]
@@ -101,13 +124,448 @@ pub enum ContentRuntimeError {
     RuntimeInvalid(#[from] EmbeddingRuntimeError),
 }
 
+/// Lowers a `models.embed_content` entry into the three §6.3.2 pre-flight guard
+/// dependencies: cap+margin, token counter, over-cap policy.
+///
+/// WHY SPLIT OUT: this is the config→guard half of the shared resolver, and it
+/// needs neither a `Cascade` nor a network client, so it is unit-testable from a
+/// TOML fixture alone; `EMB2-A-fn-b` composes it with route/auth/client build.
+///
+/// WHY `pub`, NOT `pub(crate)`: this lands one commit AHEAD of its caller, and
+/// an unused `pub(crate)` fn is `dead_code` ⇒ a `clippy -D warnings` failure in
+/// the non-test build. It is deliberately NOT re-exported from `lib.rs` — the
+/// crate's public surface stays the resolver, not its internals.
+///
+/// EVERY absent key is a REJECT, never a Hylla-chosen value (DL-161). The lone
+/// exception is `margin`, whose `None`→`0` is the config authority's documented
+/// honest no-buffer (`ModelEntry::margin_tokens`): the hard cap still enforces,
+/// so absence caps nothing silently.
+///
+/// # Errors
+/// [`ContentRuntimeError::MissingTokenizer`] /
+/// [`ContentRuntimeError::MissingMaxInputTokens`] /
+/// [`ContentRuntimeError::MissingFallbackPolicy`] for absent declarations;
+/// [`ContentRuntimeError::TokenizerUnresolved`] when the declared tokenizer is
+/// not wired in this build; [`ContentRuntimeError::TokenCountOverflow`] when a
+/// declared count exceeds this platform's `usize`;
+/// [`ContentRuntimeError::FallbackPolicyUnmapped`] when the declared token has
+/// no embedding-domain counterpart (e.g. content-illegal `resummarize`).
+pub fn resolve_embedding_guard_deps(
+    entry: &ModelEntry,
+) -> Result<(GuardConfig, TokenCounter, hylla_llm::FallbackPolicy), ContentRuntimeError> {
+    let tokenizer = entry
+        .tokenizer
+        .as_ref()
+        .ok_or(ContentRuntimeError::MissingTokenizer)?;
+    let counter = TokenCounter::resolve(&tokenizer.value).map_err(|source| {
+        ContentRuntimeError::TokenizerUnresolved {
+            tokenizer: tokenizer.value.clone(),
+            source,
+        }
+    })?;
+    // `map_err`, NEVER a bare `?`: `require_max_input_tokens` yields `ConfigError`,
+    // which `ProviderRouteUnresolved` accepts via `#[from]` — a bare `?` would
+    // silently relabel a missing cap as a route failure and make this variant
+    // unreachable. The discarded source only names the algo, which is the const.
+    let cap = entry
+        .require_max_input_tokens(EMBED_CONTENT_ALGO)
+        .map_err(|_| ContentRuntimeError::MissingMaxInputTokens)?;
+    let margin = entry.margin_tokens();
+    let guard = GuardConfig {
+        max_input_tokens: usize::try_from(cap.value).map_err(|_| {
+            ContentRuntimeError::TokenCountOverflow {
+                key: "models.embed_content.max_input_tokens".to_owned(),
+                value: cap.value,
+            }
+        })?,
+        margin: usize::try_from(margin).map_err(|_| ContentRuntimeError::TokenCountOverflow {
+            key: "models.embed_content.margin".to_owned(),
+            value: margin,
+        })?,
+    };
+    let declared = entry
+        .fallback_policy
+        .as_ref()
+        .ok_or(ContentRuntimeError::MissingFallbackPolicy)?;
+    // Two distinct enums bridged by the SHARED canonical token per
+    // `hylla_llm::fallback`'s contract — never a hand-written variant map that
+    // could drift as either domain grows. `from_token` is `Option`, so the
+    // unmapped arm is an explicit typed reject, not a `?`-propagated default.
+    let token = declared.value.as_str();
+    let fallback = hylla_llm::FallbackPolicy::from_token(token).ok_or_else(|| {
+        ContentRuntimeError::FallbackPolicyUnmapped {
+            token: token.to_owned(),
+        }
+    })?;
+    Ok((guard, counter, fallback))
+}
+
+/// The ONE cascade→[`ContentEmbeddingRuntime`] resolver every ingest surface
+/// calls. Absence of ANY declaration is a REJECT, never `None` (DL-161).
+///
+/// WHY `&Cascade`, NOT a config path: the CLI original built a SECOND cascade
+/// inside itself (`common.rs` `resolve_dirs_and_embedding_dim` vs the resolver),
+/// so a mid-run env edit could open the corpus at one width and the runtime at
+/// another. One borrowed cascade makes that disagreement unrepresentable.
+///
+/// WHY `corpus_dim` is `&Resolved`, not `Option`: a vector-less corpus has
+/// nowhere for a vector to land, so the caller must fail before it opens
+/// storage — this fn never downgrades to a silent no-embeddings ingest.
+///
+/// AUTH = THE DECLARATION: `auth_mode = "api_key"` resolves the value of the
+/// variable NAMED by `key_env_var` at THIS call, through `hylla-config` (SOLE
+/// env reader, §14.3). The value only ever reaches the client constructor —
+/// never a log, error, or store; an unset variable errors with the NAME alone.
+///
+/// WIRE MODEL, NOT PREFIXED ID: both the client and the runtime take
+/// `route.wire_model`, since [`ContentEmbeddingRuntime::new`] requires the model
+/// string be byte-identical to `Embedder::model_id()`, which echoes what the
+/// adapter was constructed with. A `provider/…`-prefixed value = `ModelMismatch`.
+///
+/// TIMEOUTS CONVERTED, NEVER DEFAULTED: both bounds are REQUIRED
+/// `Resolved<NonZeroU64>` on the provider, converted here; `bounded` is the only
+/// ctor minting the `BoundedEmbedder` the runtime demands (HYLLA §8).
+///
+/// # Errors
+/// [`ContentRuntimeError::ProviderRouteUnresolved`] when `models.embed_content`
+/// names no resolvable route; [`ContentRuntimeError::MissingEmbeddingDim`] when
+/// the entry declares no width; [`ContentRuntimeError::DimensionMismatch`] when
+/// it disagrees with `corpus_dim`; [`ContentRuntimeError::ApiKeyEnvVarUnset`]
+/// when the declared key variable is unset/blank;
+/// [`ContentRuntimeError::EmbedderBuildFailed`] when the local HTTP stack cannot
+/// be built; every [`resolve_embedding_guard_deps`] variant; and
+/// [`ContentRuntimeError::RuntimeInvalid`] when the runtime rejects the
+/// assembled dependencies.
+pub fn resolve_content_embedding_runtime(
+    cascade: &Cascade,
+    corpus_dim: &Resolved<NonZeroU32>,
+) -> Result<ContentEmbeddingRuntime, ContentRuntimeError> {
+    let resolved = resolve_provider_model(cascade, EMBED_CONTENT_ALGO)?;
+    let entry = &resolved.model;
+    // `map_err`, NEVER a bare `?`: `require_embedding_dim` yields `ConfigError`,
+    // which `ProviderRouteUnresolved` accepts via `#[from]`, so a bare `?` would
+    // relabel a missing width as a route failure and make this variant dead.
+    let entry_dim = entry
+        .require_embedding_dim(EMBED_CONTENT_ALGO)
+        .map_err(|_| ContentRuntimeError::MissingEmbeddingDim)?;
+    if entry_dim.value != corpus_dim.value {
+        return Err(ContentRuntimeError::DimensionMismatch {
+            entry_dim: entry_dim.value,
+            entry_provenance: entry_dim.provenance.clone(),
+            corpus_dim: corpus_dim.value,
+            corpus_provenance: corpus_dim.provenance.clone(),
+        });
+    }
+    let api_key = match &resolved.provider.key_env_var {
+        // `map_err`, NEVER a bare `?`, for the same `#[from] ConfigError`
+        // collapse — and here it also keeps the message to the NAME.
+        Some(name) => Some(resolve_secret_from_env(&name.value).map_err(|_| {
+            ContentRuntimeError::ApiKeyEnvVarUnset {
+                var: name.value.as_str().to_owned(),
+            }
+        })?),
+        None => None,
+    };
+    let wire = resolved.route.wire_model.as_str();
+    let embedder = OpenAiCompat::bounded(
+        resolved.provider.base_url.value.as_str(),
+        wire,
+        api_key,
+        Duration::from_millis(resolved.provider.timeout_ms.value.get()),
+        Duration::from_millis(resolved.provider.connect_timeout_ms.value.get()),
+    )
+    .map_err(|source| ContentRuntimeError::EmbedderBuildFailed { source })?;
+    let (guard, counter, fallback) = resolve_embedding_guard_deps(entry)?;
+    Ok(ContentEmbeddingRuntime::new(
+        embedder,
+        guard,
+        counter,
+        wire,
+        corpus_dim.value,
+        fallback,
+    )?)
+}
+
 #[cfg(test)]
 mod tests {
     use std::error::Error as _;
 
     use camino::Utf8PathBuf;
+    use hylla_config::{Cascade, Layer, resolve_provider_model};
 
     use super::*;
+
+    const CAP: &str = "max_input_tokens = 8192";
+    const TOK: &str = r#"tokenizer = "cl100k_base""#;
+    const FB: &str = r#"fallback_policy = "split""#;
+
+    /// Authless local provider: reaching it is never attempted here — every
+    /// resolver test fails, or constructs a client, BEFORE any request.
+    const OLLAMA: &str = "[providers.ollama]\nbase_url = \"http://127.0.0.1:11434/v1\"\nauth_mode = \"none\"\ntimeout_ms = 30000\nconnect_timeout_ms = 5000\n";
+
+    /// The `models.embed_content` env leaves that would inject a REAL declaration
+    /// into a fixture cascade and silently falsify an "absent" case. Asserted
+    /// unset — never mutated; a test that writes the process env is not hermetic.
+    const HERMETIC_ENV_NAMES: [&str; 8] = [
+        "HYLLA_MODELS__EMBED_CONTENT",
+        "HYLLA_MODELS__EMBED_CONTENT__MODEL",
+        "HYLLA_MODELS__EMBED_CONTENT__REASONING_EFFORT",
+        "HYLLA_MODELS__EMBED_CONTENT__MAX_INPUT_TOKENS",
+        "HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM",
+        "HYLLA_MODELS__EMBED_CONTENT__TOKENIZER",
+        "HYLLA_MODELS__EMBED_CONTENT__FALLBACK_POLICY",
+        "HYLLA_MODELS__EMBED_CONTENT__MARGIN",
+    ];
+
+    fn assert_hermetic_env_unset() {
+        for name in HERMETIC_ENV_NAMES {
+            assert!(
+                std::env::var_os(name).is_none(),
+                "{name} must be unset for this test to be hermetic"
+            );
+        }
+    }
+
+    /// A REAL cascade over a DECLARED fixture TOML — the resolver's own input
+    /// type, so "absent" means genuine cascade absence, not a stubbed `None`.
+    fn cascade(body: &str) -> Cascade {
+        assert_hermetic_env_unset();
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(body).expect("valid fixture toml"));
+        cascade
+    }
+
+    /// The already-opened corpus width the caller passes in, with the provenance
+    /// a mismatch diagnostic must name.
+    fn corpus_width(dim: u32, provenance: Provenance) -> Resolved<NonZeroU32> {
+        Resolved {
+            value: NonZeroU32::new(dim).expect("nonzero fixture width"),
+            provenance,
+        }
+    }
+
+    #[test]
+    fn declared_and_agreeing_binds_the_runtime_to_the_wire_model_and_width() {
+        let cascade = cascade(&format!(
+            "[models.embed_content]\nmodel = \"ollama/nomic-embed-text\"\nembedding_dim = 8\n{CAP}\n{TOK}\n{FB}\n\n{OLLAMA}"
+        ));
+        let runtime =
+            resolve_content_embedding_runtime(&cascade, &corpus_width(8, Provenance::Default))
+                .expect("a complete, agreeing declaration resolves");
+        // Wire model, never the `ollama/`-prefixed config value.
+        assert_eq!(runtime.model(), "nomic-embed-text");
+        assert_eq!(runtime.embedder().model_id(), "nomic-embed-text");
+        assert_eq!(runtime.dimension().get(), 8);
+    }
+
+    /// Both provenances must RENDER, not just both integers: the operator has to
+    /// know WHICH layer supplied each width to fix the right declaration.
+    #[test]
+    fn width_disagreement_names_both_widths_and_both_provenances() {
+        let cascade = cascade(&format!(
+            "[models.embed_content]\nmodel = \"ollama/nomic-embed-text\"\nembedding_dim = 1536\n{CAP}\n{TOK}\n{FB}\n\n{OLLAMA}"
+        ));
+        let corpus = corpus_width(
+            384,
+            Provenance::Env("HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM".to_owned()),
+        );
+        let err = resolve_content_embedding_runtime(&cascade, &corpus)
+            .expect_err("Hylla coerces to neither declared width");
+        assert!(
+            matches!(err, ContentRuntimeError::DimensionMismatch { .. }),
+            "{err:?}"
+        );
+        let rendered = err.to_string();
+        assert!(rendered.contains("1536"), "{rendered}");
+        assert!(rendered.contains("built-in default"), "{rendered}");
+        assert!(rendered.contains("384"), "{rendered}");
+        assert!(
+            rendered.contains("env:HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn unset_api_key_variable_rejects_naming_only_the_variable() {
+        // NOT `HYLLA_`-prefixed: that namespace is reserved and would reject as
+        // an INVALID name before the unset-variable path could be reached.
+        const ABSENT: &str = "CONTENT_RUNTIME_TEST_ABSENT_EMBED_KEY";
+        assert!(std::env::var_os(ABSENT).is_none(), "{ABSENT} must be unset");
+        let cascade = cascade(&format!(
+            "[models.embed_content]\nmodel = \"openrouter/text-embedding-3-small\"\nembedding_dim = 8\n{CAP}\n{TOK}\n{FB}\n\n[providers.openrouter]\nbase_url = \"https://openrouter.ai/api/v1\"\nauth_mode = \"api_key\"\nkey_env_var = \"{ABSENT}\"\ntimeout_ms = 30000\nconnect_timeout_ms = 5000\n"
+        ));
+        let err =
+            resolve_content_embedding_runtime(&cascade, &corpus_width(8, Provenance::Default))
+                .expect_err("an unset key must not silently build an authless client");
+        assert!(
+            matches!(&err, ContentRuntimeError::ApiKeyEnvVarUnset { var } if var == ABSENT),
+            "{err:?}"
+        );
+        assert!(format!("{err:?}").contains(ABSENT), "{err:?}");
+    }
+
+    /// A RESOLVED secret never reaches an error surface: `PATH` stands in for a
+    /// SET key variable (read before the tokenizer step), and the later
+    /// fail-loud unknown-tokenizer error must carry neither its `Display` nor
+    /// its `Debug` form.
+    #[test]
+    fn a_resolved_key_value_never_appears_in_an_error_display_or_debug() {
+        let secret = std::env::var("PATH").expect("PATH is set in every test process");
+        assert!(!secret.is_empty());
+        let cascade = cascade(&format!(
+            "[models.embed_content]\nmodel = \"openrouter/text-embedding-3-small\"\nembedding_dim = 8\n{CAP}\ntokenizer = \"o200k_base\"\n{FB}\n\n[providers.openrouter]\nbase_url = \"https://openrouter.ai/api/v1\"\nauth_mode = \"api_key\"\nkey_env_var = \"PATH\"\ntimeout_ms = 30000\nconnect_timeout_ms = 5000\n"
+        ));
+        let err =
+            resolve_content_embedding_runtime(&cascade, &corpus_width(8, Provenance::Default))
+                .expect_err("an unwired tokenizer is fail-loud, never a silent wrong BPE");
+        let rendered = format!("{err:#} {err:?}");
+        assert!(rendered.contains("o200k_base"), "real cause: {rendered}");
+        assert!(
+            !rendered.contains(&secret),
+            "a resolved key value must never survive into an error"
+        );
+    }
+
+    /// No `models.embed_content` at all is a REJECT, proving no `Ok`/`None`
+    /// vector-less path exists through this resolver (DL-161).
+    #[test]
+    fn absent_embed_content_table_rejects_with_the_cascade_reason_kept() {
+        let cascade = cascade(OLLAMA);
+        let err =
+            resolve_content_embedding_runtime(&cascade, &corpus_width(8, Provenance::Default))
+                .expect_err("a missing declaration is invalid input, never a silent None");
+        assert!(
+            matches!(err, ContentRuntimeError::ProviderRouteUnresolved(_)),
+            "{err:?}"
+        );
+        assert!(err.source().is_some(), "typed cascade source dropped");
+    }
+
+    /// The guard deps are asserted at their own layer too; this locks that they
+    /// still surface DISTINCTLY end-to-end through the composed resolver.
+    #[test]
+    fn absent_guard_declarations_surface_distinctly_through_the_resolver() {
+        let reject = |extras: &str| {
+            let cascade = cascade(&format!(
+                "[models.embed_content]\nmodel = \"ollama/nomic-embed-text\"\nembedding_dim = 8\n{extras}\n\n{OLLAMA}"
+            ));
+            resolve_content_embedding_runtime(&cascade, &corpus_width(8, Provenance::Default))
+                .expect_err("an absent guard declaration rejects")
+        };
+        let err = reject(&format!("{CAP}\n{FB}"));
+        assert!(
+            matches!(err, ContentRuntimeError::MissingTokenizer),
+            "{err:?}"
+        );
+        let err = reject(&format!("{TOK}\n{FB}"));
+        assert!(
+            matches!(err, ContentRuntimeError::MissingMaxInputTokens),
+            "{err:?}"
+        );
+        let err = reject(&format!("{CAP}\n{TOK}"));
+        assert!(
+            matches!(err, ContentRuntimeError::MissingFallbackPolicy),
+            "{err:?}"
+        );
+    }
+
+    /// Real `Cascade`/`Layer` + real `resolve_provider_model`, no network and no
+    /// doubles: `entry_extras` are the DECLARED optional `models.embed_content`
+    /// keys under test, so "absent" is genuine cascade absence, not a stubbed
+    /// `None`. Every numeric here is a fixture DECLARATION, never a Hylla default.
+    fn entry(entry_extras: &str) -> ModelEntry {
+        let toml = format!(
+            r#"
+[models.embed_content]
+model = "ollama/nomic-embed-text"
+embedding_dim = 8
+{entry_extras}
+
+[providers.ollama]
+base_url = "http://127.0.0.1:11434/v1"
+auth_mode = "none"
+timeout_ms = 30000
+connect_timeout_ms = 5000
+"#
+        );
+        let mut cascade = Cascade::new();
+        cascade.push(Layer::defaults(&toml).expect("valid fixture toml"));
+        resolve_provider_model(&cascade, EMBED_CONTENT_ALGO)
+            .expect("fixture route resolves")
+            .model
+    }
+
+    #[test]
+    fn complete_entry_yields_declared_cap_zero_margin_and_a_live_counter() {
+        let entry = entry(&format!("{CAP}\n{TOK}\n{FB}"));
+        let (guard, counter, fallback) =
+            resolve_embedding_guard_deps(&entry).expect("complete declaration resolves");
+        assert_eq!(guard.max_input_tokens, 8192);
+        // `margin` undeclared ⇒ 0: honest no-buffer, hard cap still enforced.
+        assert_eq!(guard.margin, 0);
+        assert_eq!(guard.effective_cap(), 8192);
+        assert_eq!(counter.count("hello world"), 2);
+        assert_eq!(fallback, hylla_llm::FallbackPolicy::Split);
+    }
+
+    #[test]
+    fn absent_tokenizer_rejects() {
+        let entry = entry(&format!("{CAP}\n{FB}"));
+        let err = resolve_embedding_guard_deps(&entry).expect_err("no tokenizer declared");
+        assert!(
+            matches!(err, ContentRuntimeError::MissingTokenizer),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn absent_fallback_policy_rejects() {
+        let entry = entry(&format!("{CAP}\n{TOK}"));
+        let err = resolve_embedding_guard_deps(&entry).expect_err("no fallback declared");
+        assert!(
+            matches!(err, ContentRuntimeError::MissingFallbackPolicy),
+            "{err:?}"
+        );
+    }
+
+    /// Locks the `map_err`: `require_max_input_tokens` returns `ConfigError`,
+    /// which `ProviderRouteUnresolved` accepts via `#[from]`, so a bare `?` would
+    /// mislabel a missing cap as a route failure. Both arms asserted.
+    #[test]
+    fn absent_cap_rejects_as_missing_cap_never_as_a_route_failure() {
+        let entry = entry(&format!("{TOK}\n{FB}"));
+        let err = resolve_embedding_guard_deps(&entry).expect_err("no cap declared");
+        assert!(
+            matches!(err, ContentRuntimeError::MissingMaxInputTokens),
+            "{err:?}"
+        );
+        assert!(
+            !matches!(err, ContentRuntimeError::ProviderRouteUnresolved(_)),
+            "missing cap collapsed into the route variant: {err:?}"
+        );
+    }
+
+    #[test]
+    fn unwired_tokenizer_rejects_naming_the_declared_id() {
+        let entry = entry(&format!("{CAP}\ntokenizer = \"not-a-tokenizer\"\n{FB}"));
+        let err = resolve_embedding_guard_deps(&entry).expect_err("tokenizer not wired");
+        assert!(
+            matches!(&err, ContentRuntimeError::TokenizerUnresolved { tokenizer, .. } if tokenizer == "not-a-tokenizer"),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("not-a-tokenizer"), "{err}");
+        assert!(err.source().is_some(), "typed source dropped");
+    }
+
+    #[test]
+    fn embedder_build_failed_names_the_stage_and_keeps_the_typed_source() {
+        let err = ContentRuntimeError::EmbedderBuildFailed {
+            source: LlmError::Transport("bounded client build failed".to_owned()),
+        };
+        let rendered = err.to_string();
+        assert!(rendered.contains("models.embed_content"), "{rendered}");
+        assert!(err.source().is_some(), "typed source dropped");
+    }
 
     #[test]
     fn unset_api_key_display_names_the_variable_never_a_value() {
