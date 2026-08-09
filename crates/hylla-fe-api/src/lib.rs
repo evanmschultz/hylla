@@ -17,3 +17,16 @@ pub use dto::{
     GraphViewQuery, IngestRequest, IngestSummary, NodeDetail, WorkflowEvent, WorkflowEventPage,
     parse_node_id, passes_decl_level_filter,
 };
+/// DL-163: the ONE path by which `app/src-tauri` reaches the shared
+/// content-embedding resolver.
+///
+/// WHY A RE-EXPORT, NEVER A SECOND DEP EDGE: Tauri must NOT gain a `hylla-ingest`
+/// dependency (falsifier: `rg -n "hylla-ingest" app/src-tauri/Cargo.toml` stays
+/// ZERO). This crate is already the single seam both front ends hold, so the
+/// resolver arrives with it; a private dep would let Tauri resolve embeddings on
+/// its own path and drift from DL-161's identical-resolution-everywhere rule —
+/// exactly the copy-paste divergence `EMBED_CONTENT_ALGO` was centralized to kill.
+pub use hylla_ingest::{
+    ContentRuntimeError, EMBED_CONTENT_ALGO, embedding::ContentEmbeddingRuntime,
+    resolve_content_embedding_runtime,
+};
