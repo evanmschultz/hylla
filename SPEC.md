@@ -1234,10 +1234,16 @@ prefilter + LLM pairwise verdict over grounded summaries, and members may share 
 Two different objects wearing one name.
 
 **Rulings:**
-- `Community` / `get_community` / MCP `hylla_community` are RENAMED (`ConceptGroup` proposed;
-  final name still pending — the §4.20.3 research is COMPLETE as of 2026-08-05 and did not
-  displace `ConceptGroup`, so what remains is a developer ratification, not more research).
-  Clean break, no aliases, per DL-45 precedent.
+- `Community` / `get_community` / MCP `hylla_community` are RENAMED to **`ConceptGroup` /
+  `get_concept_group` / `hylla_concept_group`**. **RATIFIED by the developer 2026-08-09 (DL-173)** —
+  the §4.20.3 research completed 2026-08-05 and did not displace `ConceptGroup`, so only ratification
+  remained. **SHIPPED 2026-08-09**, clean break, ZERO aliases, per DL-45 precedent. Seven identifiers
+  moved together (the type, both `get_*` fns, the module filename, the MCP wire name, and BOTH FE-API
+  fields `concept_groups` / `include_concept_groups`); the wire break is real and the FE moved with it.
+  The four wire-name sites — `tools/analytics.rs` `#[tool(name)]` and `check_tool`, `registry.rs`
+  `wire_name`, `packaging/lagom/researcher.toml` — are byte-identical; divergence between any two
+  would be a silent authority hole, since a policy gating a name no live tool answers to grants and
+  denies nothing.
 - The name `community` is RESERVED for genuine topological detection per this subsection.
 - `concept` is KEPT — see §4.20.2.
 

@@ -4690,6 +4690,67 @@ FE ingest paths is a named blocker for the demos, not a nice-to-have.**
 The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
 **authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
 
+## DL-179 · D2β-P1 REFUTED replay safety: the v10 guard shape loses data at v11 (probe, 2026-08-09)
+
+Probe `D2β-P1` validated the v11 `argv` collapse against a **REAL file-backed v10 DB** built through
+production `SettingsDb::open` + `harness_upsert`, zero production LOC changed. Evidence:
+`docs/evidence/D2B_V11_PROBE.txt`. **Verdict: `hypothesis-supported` for the argv/PK/refusal
+semantics, `hypothesis-REFUTED` for replay safety.**
+
+**CONFIRMED — DL-178 semantics are correct and executable.** `argv=[cmd]++args` collapsed byte-exact
+for the shipped defaults (`["claude","-p"]`, `["codex","exec","--json"]`); the divergent `omp` row
+produced a loud NAMED refusal with **zero mutation and no partial `harness_profiles_v11` left behind**;
+`user_version` stayed 10 and all three rows byte-identical.
+
+**F3 — BLOCKING, AND THE ORCHESTRATOR BRIEF CAUSED IT.** I told the builder to follow the
+`migrate.rs:592-597` column-existence guard. **That shape is WRONG for v11: it probes the column that
+DISAPPEARS.** With an injected crash between `DROP TABLE harness_profiles` and `ALTER … RENAME`, the
+replay reported `skipped: prefix column absent (already v11)` and **`harness_profiles` was PERMANENTLY
+LOST while `user_version` was still 10** — measured, `harness_profiles recovered = false`.
+**PRECISE SCOPE, do not overclaim:** the guard is CORRECT for v10's single `DROP COLUMN` (if the
+column is gone the operation completed and nothing is pending). It fails only for a MULTI-STEP
+rebuild, where "the probe target is gone" no longer implies "the whole step finished". The v10
+migration is not retroactively defective.
+**REQUIRED for v11:** guard on the SURVIVING artifact (`harness_profiles_v11` present in
+`sqlite_master`) and resume the RENAME — or make the rebuild one explicit transaction.
+
+**F5.** `execute_batch("DROP …; ALTER … RENAME …")` is TWO autocommit statements — precisely the F3
+window. Real v11 must wrap CREATE/COPY/DROP/RENAME in `BEGIN IMMEDIATE … COMMIT`.
+
+**F4.** `database is locked` reproduced DETERMINISTICALLY at `CREATE TABLE`, zero mutation, no retry —
+caused solely by another connection holding an **undrained** `rows` cursor. A drained cursor on a
+still-open connection migrates fine. `settings.db` is explicitly multi-process (`migrate.rs:616-619`),
+so v11 needs a documented BUSY posture: bounded retry per the DL-118 family, or fail loud.
+
+**Secret discipline held** (DL-169/DL-170): only `prefix`/row names appear in refusal strings, and
+`args` was decoded as untyped `JsonValue` with the serde error discarded.
+
+**The lesson is the probe's existence, not the bug.** This is the third time a generalized pattern was
+applied one context over from where it was validated (DL-169→DL-170 being the first two). A guard is
+correct for an OPERATION SHAPE, never for "migrations" as a category.
+
+## DL-178 · D2-β FORK-2: a divergent `headless_cmd` FAILS THE MIGRATION LOUDLY (orch, 2026-08-09)
+
+The v11 `argv` collapse must turn a v10 row into `argv: Vec<String>`. Settings stores `headless_cmd`
+as ONE `TEXT` (`hylla-settings/src/migrate.rs:60`; e.g. `"x -q"`, `"omp-headless --run"`).
+
+**RULED (i): `argv = [cmd] ++ args`, and the migration FAILS LOUD, naming the offending row, when
+`headless_cmd != cmd`.**
+
+Rejected **(ii)** `argv = [cmd, headless_cmd, ..args]` — it silently produces a single broken argv
+ELEMENT `"x -q"`, which is exactly the shell-splitting `hylla-harness/src/profile.rs:5-9` forbids and
+a direct §3 fail-loud violation. Rejected **(iii)** quarantine-and-drop — it destroys user data to
+avoid an error message, and §12 forbids deleting without approval.
+
+**Why (i) is cheap, and this bounding fact is what makes it the right call:** all three SHIPPED
+defaults have `headless_cmd == cmd` (`hylla-settings/src/harness.rs:388-391`, `:405-409`, `:423-428`),
+so `argv = [cmd] ++ args` is **LOSSLESS for every default row**. Only a user-EDITED divergent row
+blocks the upgrade, and that user is exactly the person who can resolve it. A refused upgrade naming
+the row is recoverable; a silently mangled `argv` is a spawn failure at some later, unrelated moment.
+
+Whitespace-splitting `headless_cmd` was never a candidate — §1's whole point is that ONE `argv` list
+is DECLARED, never shell-parsed by Hylla.
+
 ## DL-177 · Orchestrator calls made alongside DL-173..176 (orch, 2026-08-09)
 
 Recorded because each unblocked a dispatch and none is a design fork.

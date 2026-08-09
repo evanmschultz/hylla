@@ -145,8 +145,14 @@ rows** — the invariant is about eligible content, never a raw row count.
 
 ### Community — TWO units, not a rename (DL-160)
 
-- **(A) RENAME** the current concept-plus-`expresses` aggregate. It is a MISNOMER: no
-  Louvain/Leiden/modularity/Infomap/SBM code exists anywhere.
+- **(A) RENAME — ✅ DONE 2026-08-09, `ConceptGroup` ratified (DL-173).** Shipped as CG-1..CG-8 +
+  CG-3b: `analytics/concept_group.rs`, `ConceptGroup`, `get_concept_group[_bounded]`, MCP wire
+  `hylla_concept_group`, FE-API `concept_groups` / `include_concept_groups`, TS mirrored, lagom policy
+  key converged. **Clean break, ZERO aliases.** Premise re-verified at baseline: no
+  Louvain/Leiden/modularity/Infomap/SBM code exists anywhere
+  (`docs/evidence/CGRENAME_BASELINE.txt`). Wire break confirmed END TO END against a live devserver on
+  the canonical 65,275-node fixture, 12/12 across three breakpoints, response key order byte-matching
+  the Rust lock. **Do NOT read this as parity achieved — see (B).**
 - **(B) ADD genuine imports-weighted topological community detection.** Graphify produces ~716
   communities, ~360 of them spanning multiple files (re-derive; volatile). Hylla has ZERO. **Rename
   alone does not satisfy graphify parity.** **Do NOT over-read the cross-file figure:** it proves only
@@ -159,11 +165,15 @@ rows** — the invariant is about eligible content, never a raw row count.
   was WITHDRAWN (FCA concepts are lattice-derived; Hylla's are LLM-extracted) — `ConceptExtension`
   on Frege/Carnap intension-extension grounds is an orchestrator suggestion only and carries no
   authority over the recorded `ConceptGroup` proposal.
-- **R1 RULED; R2, R3, and R4 OPEN.** R1: imports-weighted, containment low/zero weight (DL-149).
-  R4's standing RECOMMENDATION is that CPM γ be a user/orchestrator-visible declared setting rather
-  than a universal constant — **but that is a recommendation, not a ratification** (`SPEC.md:1480-1502`
-  still lists R4 among open developer rulings). **Unit B is blocked on R2, R3, AND R4.** Do not
-  dispatch it on the strength of the recommendation.
+- **ALL FOUR RULINGS ARE NOW CLOSED (DL-173, dev-ruled 2026-08-09). Unit B is blocked on BUILD
+  EFFORT ONLY — no developer input is outstanding.** R1: imports-weighted, containment low/zero
+  weight (DL-149). **R2: the FLOW objective — Infomap / map equation**, per `SPEC.md:1476` and because
+  R1 made the edge set a genuine flow graph (`SPEC.md:1489-1491` directs re-weighing R2 against R1
+  rather than inheriting the earlier CPM lean). **KNOWN COST: Infomap's Rust availability is bad
+  (404 repo / alpha-only), so this likely means FFI or from-scratch — size the unit accordingly.**
+  **R3: statistical significance is NOT load-bearing for MVP** — ship without it and state the
+  limitation honestly in any paper; SBM to the roadmap. **R4: CPM's γ is a DECLARED setting,
+  fail-loud when absent** (largely moot under Infomap, ratified so it cannot be assumed either way).
 - **Inventory: ≈141 identifier sites across ~20 files + 1 file rename** (`analytics/community.rs` →
   new name). **52 Rust** (`analytics/community.rs`31 · `fe-api/api.rs`8 · `fe-api/dto.rs`7 ·
   `analytics/mod.rs`4 · `hylla-search/lib.rs`1 · `handlers/submit.rs`1) · **63 MCP**
