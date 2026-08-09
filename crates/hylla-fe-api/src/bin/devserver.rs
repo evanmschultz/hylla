@@ -814,16 +814,18 @@ async fn trust_list(
     Ok(Json(rows))
 }
 
-/// The full 10-field harness tuple on the wire (SPEC §14.1). Enum fields are
-/// lowercase string tokens; `updated_at` (Unix seconds) is OUTPUT-only —
+/// The full harness tuple on the wire (SPEC §14.1, schema v11). Enum fields
+/// are lowercase string tokens; `updated_at` (Unix seconds) is OUTPUT-only —
 /// `harness_upsert` restamps it, so an inbound value is ignored.
+///
+/// `argv` crosses the wire as a JSON ARRAY and is NEVER joined/split — a
+/// string round-trip would shell-split any element containing a space, which
+/// `hylla-harness/src/profile.rs` forbids (DL-168).
 #[derive(Serialize, Deserialize)]
 struct HarnessWire {
-    prefix: String,
-    cmd: String,
-    headless_cmd: String,
+    name: String,
     #[serde(default)]
-    args: Vec<String>,
+    argv: Vec<String>,
     #[serde(default)]
     env: BTreeMap<String, String>,
     #[serde(default)]
@@ -846,10 +848,8 @@ impl HarnessWire {
     /// [`HarnessProfile`] → wire (all fields; enums stringified).
     fn from_profile(p: HarnessProfile) -> Self {
         HarnessWire {
-            prefix: p.prefix,
-            cmd: p.cmd,
-            headless_cmd: p.headless_cmd,
-            args: p.args,
+            name: p.name,
+            argv: p.argv,
             env: p.env,
             cwd: p.cwd.map(|c| c.into_string()),
             config_dir: p.config_dir.into_string(),
@@ -868,10 +868,8 @@ impl HarnessWire {
     /// overwrites it anyway). Unknown enum tokens fail loud as 400.
     fn into_profile(self, donor: &HarnessProfile) -> Result<HarnessProfile, SettingsHttpError> {
         Ok(HarnessProfile {
-            prefix: self.prefix,
-            cmd: self.cmd,
-            headless_cmd: self.headless_cmd,
-            args: self.args,
+            name: self.name,
+            argv: self.argv,
             env: self.env,
             cwd: self.cwd.map(Utf8PathBuf::from),
             config_dir: Utf8PathBuf::from(self.config_dir),
@@ -1197,6 +1195,36 @@ mod tests {
         assert_eq!(trust_decision_str(TrustDecision::Unknown), "unknown");
     }
 
+    /// v11 wire contract: `argv` survives `HarnessWire` VERBATIM as a list.
+    /// A join/split round-trip would turn `"two words"` into two elements —
+    /// the shell splitting `hylla-harness/src/profile.rs` forbids (DL-168).
+    /// Donor comes from a REAL `SettingsDb` (its `updated_at` type is
+    /// un-nameable here).
+    #[tokio::test]
+    async fn harness_wire_preserves_argv_element_containing_space() {
+        let db = SettingsDb::open_in_memory().await.expect("open");
+        db.seed_default_harness_profiles().await.expect("seed");
+        let donor = db
+            .harness_list(Some(1))
+            .await
+            .expect("list")
+            .items
+            .into_iter()
+            .next()
+            .expect("seeded row");
+
+        let mut profile = donor.clone();
+        profile.name = "spacey".into();
+        profile.argv = vec!["claude".into(), "-p".into(), "two words".into()];
+
+        let back = HarnessWire::from_profile(profile.clone())
+            .into_profile(&donor)
+            .expect("into_profile");
+
+        assert_eq!(back.argv.len(), 3, "argv re-split: {:?}", back.argv);
+        assert_eq!(back, profile);
+    }
+
     /// output_mode / auth_mode tokens parse and reject loudly.
     #[test]
     fn mode_tokens_round_trip_and_reject() {
@@ -1247,7 +1275,7 @@ mod tests {
         );
         assert_eq!(
             status(SettingsHttpError::Settings(SettingsError::InvalidTimeout {
-                prefix: "p".into(),
+                name: "p".into(),
             })),
             StatusCode::BAD_REQUEST
         );
