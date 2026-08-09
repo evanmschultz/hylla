@@ -1,0 +1,31 @@
+# hylla-runtime — the wiring layer: resolves DECLARED definitions out of settings.db into an
+# executable run (route resolution + admission + engine composition). Exists as its OWN crate
+# because hylla-harness bans a hylla-settings dep by LAYERING RULING (Cargo.toml:3-4,
+# settings_boundary.rs:1-33) — not by cycle: hylla-settings has no hylla-harness edge, so that
+# dep would compile. The ruling puts the declaration reader ABOVE both; this crate is it.
+[package]
+name = "hylla-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+thiserror = { workspace = true }
+# the DAG engine + its AgentSpawner port (Engine/EngineError consumed at composition).
+hylla-workflow = { path = "../hylla-workflow" }
+# the production AgentSpawner impl (WorkflowAgentSpawner) + RunDir/profile spawn surface.
+hylla-harness = { path = "../hylla-harness" }
+# sole reader of the persisted DECLARATIONS (workflow defs, harness tuples, prompts).
+hylla-settings = { path = "../hylla-settings" }
+# audit.db run/tool-call lifecycle — a composed run must be durably recorded (§14.5).
+hylla-audit = { path = "../hylla-audit" }
+# kebab-aware lagom Policy loader. Raw `toml::from_str::<Policy>` SILENTLY coerces
+# `default-presence = "drop"` to Keep (DEPENDENCIES.md:187-193) — a sealed allowlist
+# degrading to open. Admission MUST load through this, never raw toml.
+lagom-config = { workspace = true }
+
+[lints]
+workspace = true
