@@ -6678,13 +6678,14 @@ prior snapshot remain OPEN.** The graph reports a 27-page PDF as a 110-page PDF 
    rows for those kinds even when the path is correctly declared. Verified by row query: 284
    PDF-derived nodes, `file_path` NULL on every one. Explains leg 2.
 
-**⚠ SCOPE CORRECTION — an earlier version of this ruling said "100% of doc nodes" and "the doc
-corpus is entirely NULL". THAT IS FALSE and is withdrawn.** `builder/doc.rs` mints `doc.File`
-(`:315`) and `doc.Section` (`:355`) **WITH** locators, so markdown-style sectioned documents ARE
-locator-bearing and their eviction predicate matches normally. The defect is scoped to the
-**PDF/paged pipeline** (`doc.Doc`/`doc.Page`/`doc.Chunk`), which is where the probe ran.
-The code corpus is likewise only PARTLY NULL (`code.File`, `registry.SlotAnchor`).
-**Do not restate this as a universal about "documents".** The 451/193 closes observed came from
+**⚠⚠ THIS PARAGRAPH'S SCOPE CORRECTION IS ITSELF SUPERSEDED BY DL-208 (2026-08-09). DO NOT USE IT.**
+It correctly withdrew the too-broad "100% of doc nodes", then over-narrowed in the other direction:
+it claimed `doc.File` (`:315`) mints a locator. **FALSE — `builder/doc.rs:317` is `locator: None`.**
+Only `doc.Section` (`:357`) is locator-bearing. The defect is NOT scoped to the PDF/paged pipeline;
+it covers EVERY locator-less kind and spans the CODE pipeline too. **Read DL-208 for the verified
+enumeration.** Retained here unedited because this log is append-only and the error is instructive:
+it is the DL-200 class recurring inside a correction written to stop it.
+**Do not restate this as a universal about "documents" either.** The 451/193 closes observed came from
 identity-upsert window close plus `close_incident_edges` seeded by node identity — which covers only
 nodes the batch RE-STATES. Non-restated nodes have no closing mechanism at all.
 
@@ -7032,3 +7033,54 @@ finding ids per file to close the 17 cross-file id collisions; re-derive every a
 to improvise the build order, which makes the plan decorative. But serializing the corruption fixes
 behind a planning pass leaves the corruption running. Doing both at once costs nothing — they share
 no files.
+
+## DL-208 · SUPERSEDES DL-199's scope correction — eviction is broken for EVERY locator-less kind, in BOTH pipelines (2026-08-09)
+
+**This entry names what it supersedes: the "SCOPE CORRECTION" paragraph inside DL-199, and the
+matching text in `docs/HANDOFF.md`. Both were WRONG, in OPPOSITE directions.**
+
+- `docs/HANDOFF.md` said eviction is inert for **"100% of doc nodes"** — TOO BROAD. `doc.Section`
+  mints a locator (`crates/hylla-ingest/src/builder/doc.rs:357`) and evicts correctly today.
+- DL-199 said the defect is **PDF/paged-pipeline only, because `doc.File` and `doc.Section` both
+  mint locators and evict fine** — FALSE about `doc.File`. Byte-verified 2026-08-09:
+  `builder/doc.rs:310 fn file_node`, `:315 kind: "doc.File"`, **`:317 locator: None`**.
+
+**THE ACTUAL SCOPE — every ingest-minted kind with `locator: None`, re-derived and spot-verified:**
+
+| kind | mint site | locator |
+|---|---|---|
+| `code.File` | `builder/code.rs:653` | `None` |
+| `registry.SlotAnchor` | `builder/code.rs:670` · `builder/doc.rs:334` · `builder/registry.rs:136` | `None` |
+| `code.ImportTarget` | `builder/code.rs:714` | `None` |
+| `doc.File` | `builder/doc.rs:317` | `None` |
+| `doc.Doc` | `builder/docload.rs:205` | `None` |
+| `doc.Page` | `builder/docload.rs:230` | `None` |
+| `doc.Chunk` | `builder/chunk.rs:316` | `None` |
+
+Locator-BEARING, and therefore evictable today: `code.<decl>` (`code.rs:697`), tier-2
+(`code.rs:1001`), `doc.Section` (`doc.rs:357`), lockfile (`surfaces/lockfile.rs:244`), dockerfile
+(`:118`), gh_actions (`:149`).
+
+**CONSEQUENCE: this is NOT a document-pipeline defect. It spans CODE ingest too** — `code.File`,
+`registry.SlotAnchor` and `code.ImportTarget` are all unevictable by the `file_path = ?4` predicate.
+DL-198 already noted the `code.File`/`SlotAnchor` half; DL-199 then narrowed the scope to PDFs and
+lost it again. Items 0 and 1 share one root cause — **eviction identity** — but remain TWO patches
+in a mandatory order (see the T0 plan), because item 0 fails in the storage PREDICATE with a
+correctly-populated list while item 1 fails in ingest LIST CONSTRUCTION and never reaches storage.
+
+**A HARD CONSTRAINT ON ANY FIX, found the same run: the eviction predicate may only be
+OR-EXTENDED, never replaced.** `crates/hylla-test-support/src/contract.rs:5179-5216` asserts that a
+locator-less node SURVIVES eviction while a located node under the same path is retired. A fix that
+swaps the key breaks the shipped storage contract suite. Re-derive that assertion before designing.
+
+**ALSO FOUND, separate defect:** `crates/hylla-model/src/changeset.rs:44-48` docstring claims
+"incident EDGE windows are left open today … a DEFERRED decision, not current behavior". FALSE —
+refuted by `apply.rs:1836 close_incident_edges` and `contract.rs:5160-5230`.
+
+**PROCESS NOTE — this is the DL-200 class recurring INSIDE the correction written to stop it.**
+DL-199's scope correction was authored by an orchestrator who had just byte-verified the underlying
+finding, and it still imported a true property of `doc.Section` onto `doc.File`. It was caught only
+by a cross-checking planner that re-derived the anchors instead of trusting the ruling.
+**Reinforces `docs/CASCADE_METHODOLOGY.md` §11.3 rule 1: a correction inherits NONE of the
+confidence of the finding it fixes.** The `doc.File`-has-a-locator claim must be grepped out of the
+whole doc set, not just the two places named here (§11.3 rule 3).

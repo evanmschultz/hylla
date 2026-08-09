@@ -82,7 +82,7 @@ Data corruption outranks absent capability; both outrank ergonomics.
 
 | # | unit | why here |
 |---|---|---|
-| **0** | **Doc-node eviction (DL-199)** | Worst of the set. `locator: None` + `file_path = ?4` ⇒ eviction is inert for 100% of doc nodes; **every ordinary PDF edit strands the old graph.** Blocks demo B. Fix the eviction KEY, not the locator — `locator: None` is correct per SPEC §6.6. |
+| **0** | **Eviction identity (DL-199, scope SUPERSEDED by DL-208)** | Worst of the set. `locator: None` + `file_path = ?4` ⇒ eviction matches zero rows for **every locator-less kind, in BOTH the code and doc pipelines** — `code.File`, `registry.SlotAnchor`, `code.ImportTarget`, `doc.File`, `doc.Doc`, `doc.Page`, `doc.Chunk`. **Not doc-only and not PDF-only; `doc.Section` DOES evict.** Every ordinary PDF edit strands the old graph. Blocks demo B. Fix the eviction KEY, not the locator — `locator: None` is correct per SPEC §6.6 — and only ever OR-EXTEND the predicate: `contract.rs:5179-5216` asserts a locator-less node SURVIVES eviction. |
 | **1** | **Code deletion detection (DL-198)** | `pipeline.rs:1027` push inside the `Built` arm. Same family as #0 and probably the same patch; both are silent corruption with a green CLI. |
 | **2** | **D2.5, RE-SCOPED (DL-204): link the four crates + build an entrypoint + admission + route resolution** | It was framed as "fill the empty `admission`/`run` modules". That is not sufficient — `hylla-cli` links NONE of `hylla-runtime`/`hylla-workflow`/`hylla-harness`/`hylla-audit`, so ~26,888 LOC ships in no binary. **They ARE built and tested (`xtask ci` is `--workspace`) — unreachable, not unproven**, so the code is likely sound and the missing piece is assembly. The `Cargo.toml` edges are trivial; the entrypoint is the work. ONE lever that unblocks the workflow engine, audit WRITES, and the three dead `hylla_audit_*` MCP tools together. **Blocked on the FORK-3 ruling and the plan re-cut.** |
 | **3** | Vector read leg (DL-194) — **a LARGE unit** | The differentiator, and currently write-only. **Do NOT scope the `COUNT`**: DL-201 refuted that by execution — `vector_top_k` ranks globally and filters afterwards, so a scoped `fetch_k` returned 0 hits where the true scoped top-2 is 2. That is a silent undercount, worse than the O(N) scan. Real mechanism = per-scope PARTIAL ANN indexes (executed, works), plus a `kind` column or JOIN, plus a temporal parameter `top_k` does not have. Size it fresh. |
@@ -197,13 +197,16 @@ ids · all five files now carry a `## Status` line (added this round); `self-loo
 security claim (the leak is fixed). Full evidence: this session's lane reports.
 
 ### PROBED 2026-08-09 — the last unknown is now ANSWERED, and it is worse than inferred
-**Doc/paper/book temporal parity: DEFECT CONFIRMED BY EXECUTION, see DL-199.** Deletion behaves like
-the code path (58 nodes / 57 edges stay open). **But the re-chunk case is worse and was not
-predicted:** because every doc node is minted `locator: None` by design (SPEC §6.6) and
-`apply.rs:1615` evicts on `file_path = ?4`, **eviction matches zero rows for 100% of doc nodes even
-when the file IS walked** — 171 nodes + 87 edges stranded on an ordinary content edit. Deletion needs
-a file to vanish; **re-chunk strands on every edit.** This directly blocks demo B and outranks the
-vector read leg.
+**Doc/paper/book temporal parity: DEFECT CONFIRMED BY EXECUTION, see DL-199 — SCOPE SUPERSEDED BY
+DL-208.** Deletion behaves like the code path (58 nodes / 57 edges stay open). **The re-chunk case is
+worse and was not predicted:** paged doc nodes are minted `locator: None` by design (SPEC §6.6) and
+`apply.rs:1615` evicts on `file_path = ?4`, so **eviction matches zero rows even when the file IS
+walked** — 171 nodes + 87 edges stranded on an ordinary content edit. Deletion needs a file to
+vanish; **re-chunk strands on every edit.** Blocks demo B; outranks the vector read leg.
+**SCOPE, per DL-208 — do NOT use the figure "100% of doc nodes", it is wrong in both directions:**
+the inert set is every LOCATOR-LESS kind and it spans the CODE pipeline too (`code.File`,
+`registry.SlotAnchor`, `code.ImportTarget`, `doc.File`, `doc.Doc`, `doc.Page`, `doc.Chunk`), while
+`doc.Section` mints a locator (`builder/doc.rs:357`) and evicts correctly.
 
 ## 0-DEMOS. THE THREE MVP DEMOS — BLOCKER STATE, rows re-verified 2026-08-09
 
