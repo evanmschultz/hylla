@@ -4705,11 +4705,19 @@ simultaneously grants nothing.
 
 **WHY EVERY OTHER LENS MISSED IT.** The plan enumerated FOUR wire sites (`#[tool(name)]`,
 `check_tool`, `registry.rs` `wire_name`, `packaging/lagom/researcher.toml`). CG-12's Oracle A scanned
-`crates/ packaging/ app/src/ app/tests/`. **`.codex/` was outside every declared scope, and both files
-are UNTRACKED**, so no gate, no CI run, and no repo grep could ever have reached them. An
-allow-list fails CLOSED-but-SILENT: nothing errors, the capability simply disappears.
+`crates/ packaging/ app/src/ app/tests/`. **`.codex/` was outside every declared scope** — not because
+it was unreachable, but because nobody listed it. An allow-list fails CLOSED-but-SILENT: nothing
+errors, the capability simply disappears.
 
-**FIXED** by the orchestrator (config is orchestrator-owned, §5) in both files: entry → `hylla_concept_group`.
+**CORRECTION, recorded because the orchestrator got it wrong first: `main/.codex/config.toml` is
+GIT-TRACKED.** An initial `git ls-files .codex/` returned empty and was read as "untracked" — but that
+command ran with the shell cwd drifted to the BARE ROOT, which has no worktree. **A repo-scoped oracle
+COULD have caught this site; none was pointed at it.** That is a materially different lesson than
+"invisible to CI," and the weaker excuse should not stand in the record. Only the bare root's own
+`.codex/config.toml` is genuinely untracked local config.
+
+**FIXED** by the orchestrator (config is orchestrator-owned, §5) in both files: entry →
+`hylla_concept_group`. The tracked one is committed at `89c00412`.
 
 **THE GENERALIZABLE LESSON, worth more than the fix.** A wire-name inventory must include **executable
 CLIENT CONFIGURATION**, not only server-side declaration sites — and untracked local config is
