@@ -293,6 +293,30 @@ CREATE TABLE IF NOT EXISTS usage_skills (
 );
 "#;
 
+/// The v10 DDL: DROPS the plaintext `harness_profiles.env` column (HYLLA.md §12
+/// — env NAMES persist, VALUES stay in env/keychain and never land on disk).
+/// Runs only AFTER [`record_dropped_env_names`] has harvested the names.
+///
+/// Shape after the drop: 14 -> 13 columns; PK `prefix` SURVIVES, the
+/// `timeout_ms > 0` CHECK SURVIVES, `mcp_seed` stays NULLABLE (DL-164 FORK-2).
+/// SQLite's `DROP COLUMN` rewrites the table, so those survivals are asserted,
+/// not assumed. The column-level `CHECK (json_valid(env))` does NOT block the
+/// drop on this libsql (measured: d3.7's `dropped_env_column_replays_as_noop`
+/// executes this exact ALTER) — no manual table rebuild needed.
+///
+/// THE DROP DOES NOT ERASE. `docs/evidence/D2A_V10_DELETE_MODE.txt` M4: with
+/// `secure_delete=OFF` the sentinel value stayed readable at `offset=130091` at
+/// all four measurement points AFTER the drop. Byte erasure comes from
+/// [`enable_secure_delete`], never from this ALTER.
+///
+/// NOT self-idempotent — M5 measured the bare replay as
+/// `no such column: "env"`, so a crash between this DDL and its `user_version`
+/// stamp would hard-fail the db FOREVER. [`migrate`] therefore guards it with
+/// the same [`column_exists`] probe as v5/v6/v8. FROZEN once shipped.
+const DDL_V10_DROP_ENV: &str = r#"
+ALTER TABLE harness_profiles DROP COLUMN env;
+"#;
+
 /// True iff `table` already has a column named `column`, via `PRAGMA
 /// table_info`. Backs the idempotent guard for the non-idempotent v5 `ALTER
 /// TABLE ADD COLUMN` step. `table`/`column` are in-crate constants (never user
@@ -501,6 +525,12 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
                 // column. Dead while SCHEMA_VERSION == 9 (`while v < 9` never
                 // enters), live the moment d3.10 bumps it.
                 record_dropped_env_names(conn).await?;
+                // Guarded: `DROP COLUMN` is not self-idempotent (measured
+                // replay = `no such column: "env"`), so a crash between this
+                // DDL and its `user_version` stamp must re-enter cleanly.
+                if column_exists(conn, "harness_profiles", "env").await? {
+                    conn.execute_batch(DDL_V10_DROP_ENV).await?;
+                }
             }
             // Unreachable while SCHEMA_VERSION == 9: every gap has a step above.
             other => {
@@ -974,6 +1004,79 @@ mod tests {
 
         record_dropped_env_names(&conn).await.expect("record");
         assert!(read_marker(&conn).await.is_none(), "no marker warranted");
+    }
+
+    /// Column names of `harness_profiles`, in `PRAGMA table_info` order, paired
+    /// with each column's `pk` flag.
+    async fn profile_columns(conn: &Connection) -> Vec<(String, i64)> {
+        let mut rows = conn
+            .query("PRAGMA table_info(harness_profiles)", ())
+            .await
+            .expect("table_info");
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await.expect("next") {
+            out.push((row.get(1).expect("name"), row.get(5).expect("pk")));
+        }
+        out
+    }
+
+    /// d3.8 acceptance (a): the v10 DDL takes `harness_profiles` 14 -> 13
+    /// columns with `env` GONE, while the table rewrite `DROP COLUMN` performs
+    /// preserves the `prefix` PK and the `timeout_ms > 0` CHECK (a lost CHECK
+    /// would be a silent constraint regression, invisible to a column count).
+    #[tokio::test]
+    async fn v10_ddl_drops_env_keeping_pk_and_checks() {
+        let conn = v9_conn().await;
+        assert_eq!(profile_columns(&conn).await.len(), 14, "v9 shape");
+
+        conn.execute_batch(DDL_V10_DROP_ENV)
+            .await
+            .expect("drop env");
+
+        let cols = profile_columns(&conn).await;
+        assert_eq!(cols.len(), 13, "14 -> 13 columns");
+        assert!(
+            !cols.iter().any(|(name, _)| name == "env"),
+            "env column absent: {cols:?}"
+        );
+        assert!(
+            cols.iter().any(|(name, pk)| name == "prefix" && *pk == 1),
+            "prefix PK survives: {cols:?}"
+        );
+        conn.execute(
+            "INSERT INTO harness_profiles (prefix, cmd, headless_cmd, args, cwd, config_dir, \
+             mcp_seed, output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, \
+             updated_at) VALUES ('bad', 'c', 'h', '[]', NULL, '/cfg', NULL, 'text', 0, 'none', \
+             NULL, NULL, '2020-01-01T00:00:00Z')",
+            (),
+        )
+        .await
+        .expect_err("timeout_ms > 0 CHECK survives the rewrite");
+    }
+
+    /// d3.8 acceptance (b) — the M5 lock. The GUARDED step is replay-safe: a
+    /// second pass over an already-dropped column is a clean no-op, never the
+    /// measured bare-ALTER `no such column: "env"`
+    /// (`docs/evidence/D2A_V10_DELETE_MODE.txt` M5). Invokes the guard as
+    /// `migrate` does, since the v10 arm is unreachable at `SCHEMA_VERSION == 9`.
+    #[tokio::test]
+    async fn v10_guarded_drop_replays_as_noop() {
+        let conn = v9_conn().await;
+        for pass in 1..=2 {
+            if column_exists(&conn, "harness_profiles", "env")
+                .await
+                .expect("probe")
+            {
+                conn.execute_batch(DDL_V10_DROP_ENV)
+                    .await
+                    .unwrap_or_else(|e| panic!("pass {pass} must not error: {e}"));
+            }
+        }
+        assert_eq!(
+            profile_columns(&conn).await.len(),
+            13,
+            "still 13 after replay"
+        );
     }
 
     /// S8 PERMANENT LOCK. `column_exists` on a table that does not exist is
