@@ -65,7 +65,7 @@ pub(crate) const CONCEPT_VERSION: Snapshot = Snapshot(Snapshot::SCALE);
 /// id↔scope coherence check and this constructor share ONE definition (the
 /// validator must agree with the constructor). Re-exported here so every
 /// existing `hylla_concept::handlers::corpus_concept_namespace` call site
-/// (`hylla-search` community fixtures, `hylla-mcp` analytics fixtures) keeps
+/// (`hylla-search` concept-group fixtures, `hylla-mcp` analytics fixtures) keeps
 /// compiling unchanged. U2 single-source is PRESERVED and strengthened: the
 /// pairing now lives in the leaf crate the whole workspace already depends on.
 pub use hylla_model::corpus_concept_namespace;
