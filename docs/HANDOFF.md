@@ -15,7 +15,7 @@ blocked**, and an earlier version of this section wrongly said two of three. Re-
 | demo | state | verified blocker |
 |---|---|---|
 | **A — CODE vuln** | **BLOCKED — and harder than B** | **The old "NOT blocked structurally" was WRONG and is REFUTED (DL-174).** SIX absent preconditions, byte-verified: no Python dep ecosystem (`hylla-ingest/src/surfaces/lockfile.rs:36-40` = Cargo/Npm/Pnpm only, no Python `ManifestParser`) · no out-of-corpus fetch (`hylla-cli/src/cmd/ingest.rs:68` = local path; RM9 deferred) · dep graph is WITHIN-CORPUS with ZERO recursion (`hylla-deps/src/nav.rs:1-12`) · SARIF ingest has ZERO production callers (`hylla-checks/src/sarif_ingest.rs:82`) and no advisory source, so the real JOIN (`hylla-deps/src/join.rs:246`) currently joins dep-DRIFT, not CVEs · zero code prompts reach production and Python's raw bage kinds fail `from_bage_kind` (`prompts/mod.rs:96`) · **needs D2.5 exactly as B does.** RUNTIME confirmation is RULED to happen OUTSIDE Hylla (DL-174) — RM19 stays deferred. |
-| **B — PAPERS/fusion** | **BLOCKED — but CLOSEST, and its remainder is fully ruled** | `rg 'fusion::fuse' crates/*/src` → **ZERO call sites**; the engine never calls fusion. **SHIPPED 2026-08-09:** `hylla workflow run` (`hylla-cli/src/cmd/workflow.rs`), the `hylla-runtime` crate, `routes::to_harness_profile` (**D2-β's un-spawnable-rows blocker is CLOSED** — the old "hard-blocked on D2-β" text is obsolete), `audit.db` v3 + `AdmissionRecord`, `SpawnLineage`. **⚠ `hylla workflow run` is a DEFINITION LOOKUP, NOT EXECUTION** — the handler ends at `db.workflow_get(&id)`, and `crates/hylla-runtime/src/lib.rs` still has EMPTY `pub mod admission {}` / `pub mod run {}`. "The command exists" is true; "workflow run is shipped" is overstated. **REMAINING = FOUR named, ruled, sized units with ZERO developer input outstanding:** `S5a` verify-capability · `S5b` fail-closed `admit()` · route resolution across the 11 `AgentRoute` fields · `S8` engine composition. Then fusion wiring + papers corpus. Admission is ruled **T1-strict**: capability ALWAYS, no top-level branch. |
+| **B — PAPERS/fusion** | **BLOCKED — but CLOSEST, and its remainder is fully ruled** | `rg 'fusion::fuse' crates/*/src` → **ZERO call sites**; the engine never calls fusion. **SHIPPED 2026-08-09:** `hylla workflow run` (`hylla-cli/src/cmd/workflow.rs`), the `hylla-runtime` crate, `routes::to_harness_profile` (**D2-β's un-spawnable-rows blocker is CLOSED** — the old "hard-blocked on D2-β" text is obsolete), `audit.db` v3 + `AdmissionRecord`, `SpawnLineage`. **⚠ `hylla workflow run` is a DEFINITION LOOKUP, NOT EXECUTION** — the handler ends at `db.workflow_get(&id)`, and `crates/hylla-runtime/src/lib.rs` still has EMPTY `pub mod admission {}` / `pub mod run {}`. "The command exists" is true; "workflow run is shipped" is overstated. **REMAINING = FOUR named units, now FULLY RULED (DL-186/187/188, 2026-08-09) but NOT YET SIZED —** `S5a` verify-capability · `S5b` fail-closed `admit()` · route resolution across the 11 `AgentRoute` fields · `S8` engine composition. **"sized" was FALSE when this row previously claimed it and stays false until `docs/cascades/d2-5.md` exists.** Then fusion wiring + papers corpus. Admission ruled **T1-strict** (DL-186): capability ALWAYS, no top-level branch. |
 | **C — GRAPHIFY PARITY AND BETTER** | **BLOCKED — but only on BUILD now** | **Rename SHIPPED** (`ConceptGroup`, DL-173, `46c695f8`); the old row's "un-renamed" and "R2/R3/R4 UNRULED" are BOTH obsolete. **ALL FOUR rulings are CLOSED** (DL-173: R2 = Infomap/map-equation, R3 = significance not load-bearing for MVP, R4 = γ declared fail-loud; R1 = imports-weighted, DL-149). Remaining blocker is real build effort: **ZERO topological detection exists** — verified no Louvain/Leiden/modularity/Infomap/SBM anywhere; the only graph algorithm in-tree is Tarjan SCC condensation in `hylla-enrich`. **KNOWN COST: Infomap's Rust availability is bad (404 repo / alpha-only) ⇒ likely FFI or from-scratch.** |
 
 **Consequence for sequencing: ALL THREE are blocked, and demo A is NOT the startable one** — the
@@ -80,25 +80,30 @@ persuasive.
 - **C needs MORE than the algorithm anyway:** §2's Community block requires an **edge-ablation
   comparison** before the cross-file figure can be claimed in any paper.
 
-**⚠ THREE DEVELOPER RULINGS ARE OPEN ON D2.5 — do not dispatch S5a/S5b/route resolution without them
-(Sol, BLOCKING).**
-1. **T1-strict CONTRADICTS THE SPEC.** This file records admission as "capability ALWAYS, no
-   top-level branch". **`SPEC.md:3043` says the opposite:** *"either an authorized top-level
-   invocation, OR a CHILD CAPABILITY"*. One of them must give — either SPEC §14.2.1 is amended by a
-   dated ruling naming what it supersedes, or T1-strict is. **Also note T1-strict is NOT implemented:**
-   `crates/hylla-cli/src/cmd/workflow.rs` still declares `pub capability: Option<String>`.
-2. **`S5a` has NO READ SURFACE to build on.** `crates/hylla-audit/src/lib.rs:780` states
-   `record_admission` is *"Write-only by design — nothing here decodes a persisted column"*. Verifying
-   a supplied capability against durable state needs a lookup that does not exist yet, and adding one
-   must not reintroduce the DL-169 decode hazard.
-3. **SEVEN of the ELEVEN `AgentRoute` fields are UNRULED.** A workflow declaration supplies only
-   `id`/`agent_type`/`inputs`; `AgentRoute` needs `kind, profile, task_text, model, agent_id,
-   base_policy, pin_tools, upstream, bind_gdd_identity, credentials, extra_seed_files`. DL-172 ruled
-   `agent_id`/`upstream`/`bind_gdd_identity`; DL-176 ruled `pin_tools`. **UNRULED: how `agent_type`
-   selects `HarnessKind`/profile, which prompt action supplies `task_text`, and where `model`,
-   `base_policy`, `credentials`, `extra_seed_files` bind from.** And no persisted schema exists —
-   `rg 'AgentRoute|base_policy|pin_tools|bind_gdd_identity|extra_seed_files' crates/hylla-settings/src`
-   → **0**.
+**✅ ALL THREE D2.5 DEVELOPER RULINGS ARE CLOSED (dev, 2026-08-09) — DL-186 / DL-187 / DL-188.**
+S5a/S5b/route resolution are now dispatchable. What was ruled:
+1. **DL-186 — admission is T1-STRICT and `SPEC.md:3043-3048` is SUPERSEDED** (the SPEC paragraph is
+   amended in place and cites the ruling). Capability ALWAYS; **no top-level branch**, because probe
+   D2.5-P2 measured that no unforgeable child-side signal exists — the branch was forgeable by
+   construction. **⚠ T1's unforgeability rests on the TOOL ALLOWLIST, not on the `settings.db` row —
+   every implementing surface must say so in rustdoc or the design only LOOKS like security.**
+   **NOT YET IMPLEMENTED:** `crates/hylla-cli/src/cmd/workflow.rs:51` still declares
+   `pub capability: Option<String>`; making it required is in scope.
+2. **DL-187 — `S5a`'s read surface is a NARROW TYPED LOOKUP in `hylla-audit`** (capability hash →
+   lineage, **already-typed scalars, never a serde round trip of a stored blob**). `audit.db` stays
+   the single source of admission truth. Shaped around DL-169: every error path names COLUMNS, never
+   values, locked by a test that `format!("{err:?}")` on a malformed row carries no row content.
+   **OWED:** `crates/hylla-audit/src/lib.rs:784`'s *"Write-only by design"* docstring must be
+   corrected by the droplet that adds the read, not left contradicting the code.
+3. **DL-188 — `AgentRoute` binds from a PERSISTED `agent_routes` declaration in `settings.db`**,
+   keyed by `agent_type`, type-checked on load, **fail-loud on any missing field**. The rejected
+   alternative (derive each field from an existing surface) would have made every binding a
+   compiled-in convention, which HYLLA.md §1 forbids. `AgentRoute`'s own docstring
+   (`hylla-harness/src/workflow.rs:81-86`) already stated this intent; only the persistence was
+   missing (`rg … crates/hylla-settings/src` → **0**). DL-172 and DL-176 stand. `credentials` is
+   NON-serialized with a redacted `Debug` — the declaration stores the key NAME, never the value.
+   **This adds a `settings.db` migration at SCHEMA_VERSION 11+, which DL-179 makes its own hazard
+   class** (survivor probe, `TransactionBehavior::Immediate`, crash-replay test).
 
 **THE "C has exactly ONE dependency" CLAIM WAS FALSE and this file refuted it.** §2 states
 "EMB2 … BLOCKS THE DEMOS"; §3 states the demos run through REAL Hylla workflows (⇒ D2.5); §4 states

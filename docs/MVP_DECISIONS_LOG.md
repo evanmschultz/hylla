@@ -4690,6 +4690,243 @@ FE ingest paths is a named blocker for the demos, not a nice-to-have.**
 The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
 **authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
 
+## DL-191 · ALL THREE EMB2 sub-plans REFUTED by both lenses; the shared defect was ONE missing abstraction (QA, 2026-08-09)
+
+**Four planners decomposed EMB2-B / -C / -F4 / -F2-F3. Every one of the three that reached QA was
+REFUTED — by the Opus proof twin AND, independently, by Sol.** The individual findings matter less
+than the shape they share, which is recorded here so the re-plan does not reproduce it.
+
+**THE SHARED ROOT CAUSE: every lane needs an embeddings test substrate and NO NODE OWNED ONE.**
+`docs/cascades/emb2.md`'s §2.2.1 PRE-DECLARED SHARED ABSTRACTIONS table lists S1-S7 and **omits the
+test substrate entirely**, so three planners each invented a different private answer: C planned a
+loopback fixture server it never budgeted, F4 invented a `StubEmbedder` + two dependency changes,
+F2/F3 pushed 22 constructor migrations onto `F4-b` with no test budget at all. **§2.2.1 exists
+precisely to prevent this and it failed by OMISSION, not by violation** — nothing in the process
+catches a shared abstraction that was never declared. Closed by DL-190.
+
+**SOL REFUTED THE OPUS PLANNER'S OWN BLOCKING FINDING.** F4's planner claimed
+`ContentEmbeddingRuntime` is UNCONSTRUCTIBLE in `hylla-fe-api` and built a whole node (`F4-t`) plus
+two dep changes on that premise. **Sol showed it is constructible** — `hylla-fe-api/src/lib.rs:29-32`
+already re-exports `resolve_content_embedding_runtime`, which reaches `OpenAiCompat::bounded`
+(`content_runtime.rs:270-279`) using DECLARED timeout values, so it is not a §1 compiled-default
+violation either. What is genuinely unavailable is *an arbitrary untimed trait double*
+(`bounded.rs:28` `pub(crate) fn new`; the `test-doubles` hatch at `:43-44` is off for `hylla-fe-api`).
+**"Unconstructible" was wrong; "no direct deterministic trait-double path" was right, and only the
+second justifies a new node.** Sol also refuted "does not depend on `hylla-llm` at all" — the edge
+exists TRANSITIVELY through both `hylla-concept` and `hylla-ingest`.
+
+**THREE PLANNERS PRODUCED THREE DIFFERENT COUNTS OF THE SAME THING.** How many `hylla-fe-api` test
+sites would attempt real HTTP embeds once the runtime is attached: the planner said **11**, the Opus
+proof twin re-derived **8**, Sol re-derived **7** provider-reaching calls (and separately: 19
+constructor sites in `api.rs`, 13 test `ingest_start` calls, one PDF/contentless). **The conclusion —
+a substrate is needed — survives all three. The number does not, and a fabricated count inside a
+re-derivation report is exactly what that report existed to prevent.**
+
+**AN ORACLE THAT GOES RED ON CORRECT CODE.** F4-b's acceptance clause 1 was
+`rg -n "content_embedding: ContentEmbeddingRuntime" api.rs` → **exactly ONE**. The natural
+implementation yields **TWO** — the struct field and the constructor parameter, spelled identically —
+and nothing in the plan constrains the parameter name. **An oracle that fails on correct code is as
+bad as one that cannot fail.**
+
+**AN ORACLE THAT CANNOT GO RED AT ALL.** C3's `rg 'with_content_embedding' ingest.rs` → exactly ONE
+**is already ONE today** (`ingest.rs:191`), so it cannot distinguish "C3 landed" from "C3 did
+nothing" — the identical vacuity `emb2.md:207-210` already documents for EMB2-D. Only its second half
+(`rg 'None => pipeline'` → ZERO) discriminates.
+
+**AN UNDECIDABLE ACCEPTANCE.** F2-r/F3-r's named test A asserts
+`ContentRuntimeError::ProviderRouteUnresolved`, but under the design the same paragraph implies that
+variant is **unreachable**: with no declaration the probe returns `Ok(None)` and the resolver is never
+called. The reachable variant is `CorpusWidthUnresolved` (`content_runtime.rs:44-45`), which has
+**zero constructors anywhere in the repo** today. Two viable designs yield two different variants and
+the plan pinned neither.
+
+**C0's SCOPE WAS FALSE BY BYTES.** Stated "2 files (TEST REGIONS ONLY) / 15 fixture_sites"; re-derived
+**≥5 files / ~25 sites**, missing `retraction.rs:498,555,581,598`, `skill.rs:620`, and all five
+`crates/hylla-cli/tests/*.rs`. Worse, it cannot be pure pre-declaration: `common.rs:946-949` asserts
+`Storage::vector(&storage).is_none()`, an assertion that INVERTS. **A droplet that rewrites
+invariant-locking assertions is RISKY and it was unmarked.**
+
+**SIZING WAS LOW IN EVERY PLAN, ALWAYS FOR THE SAME REASON.** F2-r ~42 → re-derived 47-55; F3-r ~46 →
+47-60; F4-t ~45 → ~53-65; F4-b ~22 → ~28-40. **Every gap is the rustdoc rewrite**, and in the F2/F3
+case the existing docstrings *assert* that vector-less is legitimate and REPORTED — prose that becomes
+FALSE and must be rewritten, never trimmed. This is the twelfth-through-fifteenth instance of the
+zero-cost-prose defect and the reason `prod_lines = code + rustdoc` is now stated separately.
+
+**ONE PLANNER'S "THE PARENT UNDERSTATES" CLAIM WAS ITSELF UNSUPPORTED.** C measured ~247 churn vs the
+parent's ~150 — but applying the plan's OWN FORK-2 pure-deletion ruling (`emb2.md:306-313`) to C4
+yields **~143 ≈ the parent's ~150**. The overage was an artifact of applying added+deleted accounting
+to a pure-deletion droplet, which that ruling forbids.
+
+**FOUR STALE CITATIONS IN THE PLAN OF RECORD, found independently by multiple lenses:** `emb2.md:219`
+cites `api.rs:402` as the attach site — it is a COMMENT, the real site is `:409`; `:220` cites
+`IngestSummary` at `dto.rs:267-281` — it is `:293-321`; `:97` lists F1 as pending though it SHIPPED;
+`:266-268` states the `EMBED_CONTENT_ALGO: &str` baseline is THREE — it is **FOUR**, so the required
+transition is 4→1, not 3→1.
+
+**AND A THIRD INVERTED EDGE.** F-ORDER-2 declared `F1 → {F2-r,F3-r} → F4-b → {F2-w,F3-w}`. Both
+lenses confirmed that is unsatisfiable: `open_corpus_storage` returns only storage, so `F4-b`'s arity
+flip cannot compile until `F2-w` has plumbed the runtime into `main`. Corrected: `F2-r → F2-w → F4-b`
+and `F3-r → F4-b`. **Third of its class in one artifact, and found the same way each time — by
+enumerating call sites rather than reasoning about concepts.**
+
+**STILL OPEN AT THE TIME OF WRITING** — Sol's BLOCKING 4, that `count(node_id)` may not be assertable
+through current public APIs (`LibsqlStorage.conn` is `pub(crate)`; `VectorIndex` exposes only `dim`/
+`top_k`/`apply_embedding_outcomes`), which would invalidate the acceptance oracle at `emb2.md:202,
+203, 221, 251, 254, 256`. **Referred to an executed probe rather than ruled from reading.**
+
+## DL-190 · The embeddings test substrate has ONE owner: `hylla-llm`'s existing fixture server (dev-ruled, 2026-08-09)
+
+**Closes the shared-abstraction gap DL-191 records.** `spawn_fixture_server` ALREADY EXISTS at
+`crates/hylla-llm/src/openai_compat.rs:291` but is `#[cfg(test)]`-private to `hylla-llm`, so no
+consumer can reach it. **RULED: move it behind the EXISTING `test-doubles` feature**
+(`hylla-llm/Cargo.toml:28`), making it the single shared substrate for every EMB2 lane.
+
+**WHY THIS ONE.** Zero new crates, one owner, and it reuses code that already works. Consumers add an
+optional `hylla-llm` dev-dep with `features = ["test-doubles"]` — **the exact pattern
+`hylla-ingest/Cargo.toml:44` already uses**, so there is precedent in-tree rather than a new
+convention. It also composes with Sol's refutation (DL-191): because
+`resolve_content_embedding_runtime` CAN construct a real runtime from `hylla-fe-api`, a loopback HTTP
+fixture exercises the **production client on declared timeouts** rather than substituting an untimed
+fake — strictly better evidence, and it removes the need for `F4-t` as originally conceived.
+
+**REJECTED — `hylla-test-support`:** the canonical home, but it would need a dep on
+`hylla-ingest`/`hylla-llm` (a probable dev-dep cycle), and it is prod churn under `emb2.md:49`'s own
+convention with no child owning it. **REJECTED — per-crate `test_doubles` modules:** keeps worktree
+lanes fully disjoint, which is a real argument, but writes the same double three times, and §2.2.1
+exists to stop exactly that.
+
+**OWED:** add the substrate to `emb2.md`'s §2.2.1 table as **S8, sole owner `hylla-llm`**, before any
+lane is re-dispatched. The table's omission is what caused the failure; re-planning without fixing the
+table reproduces it.
+
+## DL-189 · The desktop startup PANIC is a BLOCKING defect, not an accepted cost (dev-ruled, 2026-08-09)
+
+**Sol classified this BLOCKING; the F2/F3 plan had listed it as a parenthetical stated cost, and the
+Opus proof twin as a named follow-up. The developer ruled with Sol.**
+
+**THE DEFECT.** `app/src-tauri/src/hylla.rs:329-332`:
+`init_state()` calls `block_on(build_state_with(None)).expect(...)`, and `lib.rs:198` registers it
+directly via `.manage(hylla::init_state())`. Once EMB2-F3-r makes an absent `[models.embed_content]`
+declaration a typed reject, **every desktop install without that declaration panics at setup.** In a
+bundled `.app` stderr is invisible, so the user gets a window that never appears and zero diagnostic.
+
+**WHY IT IS BLOCKING RATHER THAN COSMETIC — two clauses, not a preference.** HYLLA.md §1 requires
+Hylla to **HARD-FAIL passing the real error UP**; a panic behind an invisible stderr does not pass it
+anywhere. HYLLA.md §9 requires error surfaces to assert `[role="alert"]` / `[data-tone="error"]`.
+**And the blast radius is what changes the classification:** this path was previously reachable only
+via a broken database — rare — and DL-161's universal reject makes it the NORMAL path for every
+undeclared install.
+
+**RULED: fix it — a NAMED DROPLET threading a typed error through Tauri's fallible setup path plus a
+user-facing error surface.** Not deferred behind EMB2, because the window in which shipped desktop
+behaviour is a silent non-launch is itself the harm. An explicit accept-the-panic ruling was offered
+and DECLINED.
+
+**NOTE the propagation/surfacing distinction, because it is why two lenses disagreed:** `.expect` on a
+`Result<_, Box<dyn Error>>` DOES print the typed `ContentRuntimeError` `Debug` into the panic payload,
+so the error is not lost on the propagation axis. It is lost on the **surfacing** axis, for a GUI
+binary with no console. Both readings were locally correct; the surfacing axis governs.
+
+## DL-188 · `AgentRoute` binds from a PERSISTED route declaration in `settings.db` (dev-ruled, 2026-08-09)
+
+**CLOSES the third of DL-185's three BLOCKING open rulings.** Seven of `AgentRoute`'s eleven fields
+were unruled: how `agent_type` selects `HarnessKind`/`profile`, which prompt action supplies
+`task_text`, and where `model`, `base_policy`, `credentials`, `extra_seed_files` bind from.
+
+**RULED: a user-declared `agent_routes` surface in `settings.db`, keyed by `agent_type`, type-checked
+on load, FAIL-LOUD on any missing field — never a default, never a fallback.**
+
+**WHY, and this is the load-bearing part:** the alternative (derive each field from an existing
+surface — profile by name, `task_text` from the prompt registry, `model` from the provider cascade,
+`base_policy` from `packaging/lagom/*.toml`) requires no new table but turns each of those bindings
+into a **compiled-in convention**, which HYLLA.md §1 forbids outright. The declaration surface IS the
+ruling. It also matches `AgentRoute`'s OWN docstring, which already stated the intent:
+`hylla-harness/src/workflow.rs:81-86` — *"The caller (a wiring/service crate) resolves EVERYTHING from
+`settings.db`/env up-front and hands it in whole — this crate reads no settings/env itself (DF-4)"*.
+The type was designed for this and the persistence was simply never built:
+`rg 'AgentRoute|base_policy|pin_tools|bind_gdd_identity|extra_seed_files' crates/hylla-settings/src`
+→ **0**, verified 2026-08-09.
+
+**PRIOR PARTIAL RULINGS STAND, not superseded:** DL-172 ruled `agent_id`/`upstream`/
+`bind_gdd_identity`; DL-176 ruled `pin_tools` built IN-PROCESS in `hylla-runtime`, with WF5C later
+becoming the single source and that constructor **DELETED — that deletion remains OWED.**
+
+**CONSTRAINTS the field docstrings already impose** (`workflow.rs:88-131`, read before planning):
+a route that hand-writes an authority flag on `upstream` is a fail-loud
+`GateError::UpstreamAuthorityPresent`; `bind_gdd_identity` is REQUIRED for any route whose sealed
+base keeps a `WgS` write tool. **`credentials` is NON-serialized with a redacted `Debug`** — the
+persisted declaration stores the key NAME, never the value (HYLLA.md §12, and the D2-α secret
+lesson).
+
+**COST, stated honestly:** this is the largest of the three options and adds a `settings.db`
+migration at SCHEMA_VERSION 11+, which DL-179 makes a hazard class of its own (survivor probe,
+`TransactionBehavior::Immediate`, crash-replay test).
+
+## DL-187 · S5a's read surface = a NARROW TYPED LOOKUP in `hylla-audit` (dev-ruled, 2026-08-09)
+
+**CLOSES the second of DL-185's three BLOCKING open rulings.** `S5a` must verify a supplied
+capability against durable state, but `crates/hylla-audit/src/lib.rs:784` states `record_admission`
+is *"Write-only by design — nothing here decodes a persisted column"* (verified 2026-08-09). The
+lookup did not exist.
+
+**RULED: add a single-purpose lookup in `hylla-audit` (capability hash → lineage) returning
+ALREADY-TYPED SCALARS — never a serde round trip of a stored blob.** `audit.db` stays the single
+source of admission truth.
+
+**WHY NOT the alternatives.** Putting the capability record in `settings.db` splits admission truth
+across two databases while the lineage it binds to still lives in `audit.db`. Verifying purely
+in-process breaks exactly the case `SPEC.md:3046-3048` names — a fresh CLI process recovering lineage
+from durable state — which is the whole reason admission exists.
+
+**THE HAZARD THIS RULING IS SHAPED AROUND (DL-169):** type-driven deserialization embeds the
+OFFENDING VALUE in its error message. A capability is secret-class. So: every error path names
+COLUMNS, never values, and acceptance REQUIRES a test proving `format!("{err:?}")` on a malformed row
+contains no row content. This is the same defect that was recreated 19 lines below its own fix in
+D2-α (DL-170) — the generalized ruling did not audit its own neighbourhood, and this one is written
+to be checked by a test rather than by care.
+
+**OWED:** the `record_admission` docstring at `:784` must be CORRECTED by the droplet that adds the
+read, not left contradicting the code.
+
+## DL-186 · Admission is T1-STRICT; `SPEC.md:3043-3048` is SUPERSEDED (dev-ruled, 2026-08-09)
+
+**CLOSES the first of DL-185's three BLOCKING open rulings, and this entry is the dated ruling that
+supersedes the SPEC clause.**
+
+**THE CONTRADICTION, byte-verified 2026-08-09.** `docs/HANDOFF.md` recorded admission as T1-strict —
+capability ALWAYS, no top-level branch. `SPEC.md:3043-3044` says the opposite: *"Every entry MUST
+carry a trusted `WorkflowInvocationContext`: either an authorized top-level invocation, or a CHILD
+CAPABILITY bound server-side to the parent agent's audit run and its persisted lineage."*
+
+**RULED: T1-STRICT WINS. `hylla workflow run` ALWAYS requires a capability. There is NO top-level
+branch.** `SPEC.md:3043-3048`'s two-branch admission is amended away by this ruling; SPEC §14.2.1
+must be corrected to match.
+
+**WHY — the measurement, not the argument.** Probe D2.5-P2 measured that **NO unforgeable child-side
+signal exists**: `env_clear()` is total; cwd, env and ppid are ALL child-settable; and the RunDir is
+**not confinement** (the child read AND wrote outside it via `../../..`). A "top-level" branch is
+therefore **forgeable by construction** — any test distinguishing top-level from child can be
+satisfied by a child that claims to be top-level. The SPEC clause described a branch that cannot be
+implemented safely.
+
+**THE DEPENDENCY THAT MUST BE STATED IN CODE, or this design "looks like security" without being it:**
+**T1's unforgeability rests on the TOOL ALLOWLIST, not on the `settings.db` row.** A spawned agent
+cannot mint a capability because it has no tool that reaches the minting surface — not because the
+row is cryptographically protected. Every implementing droplet carries this in rustdoc.
+
+**ACCEPTED COST:** a human running a workflow from a terminal must obtain a capability first. That is
+a real ergonomic regression and it is accepted deliberately; a convenience escape hatch was offered
+and DECLINED, because an escape hatch that Hylla must refuse to pass to spawned agents is one more
+thing to get wrong.
+
+**NOT YET IMPLEMENTED:** `crates/hylla-cli/src/cmd/workflow.rs:51` still declares
+`pub capability: Option<String>` (verified 2026-08-09). Making it required is in D2.5 scope.
+
+**THIS DOES NOT REPEAL** `SPEC.md:3050-3057`: Hylla still compiles in NO spawn-lineage depth bound,
+NO reentry policy, NO total-spawn ceiling, and `validate.rs:20,174`'s `MAX_NESTING = 3` still
+constrains ONE definition's graph shape only. T1-strict is about WHO MAY ADMIT, never about how deep
+a declared workflow may recurse.
+
 ## DL-185 · Sol REFUTED the corrected handoff; THREE D2.5 rulings are OPEN (Sol, 2026-08-09)
 
 **The independent lens refuted the document that had ALREADY been corrected by the same-family lens.**

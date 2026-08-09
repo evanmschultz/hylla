@@ -3040,12 +3040,29 @@ process will later enter — and it returns `AgentSpawnError`, not an engine bud
 **every CLI / MCP / Tauri workflow entry is part of the containment boundary**, and CLI-first does
 NOT get to skip it.
 
-Every entry MUST carry a trusted `WorkflowInvocationContext`: either an authorized top-level
-invocation, or a CHILD CAPABILITY bound server-side to the parent agent's audit run and its
-persisted lineage. Missing, omitted, or client-invented child lineage is
+**ADMISSION IS T1-STRICT (dev-ruled 2026-08-09, DL-186 — this paragraph SUPERSEDES the prior
+two-branch wording, which read "either an authorized top-level invocation, or a CHILD CAPABILITY").**
+Every entry MUST carry a trusted `WorkflowInvocationContext` **carrying a CAPABILITY — ALWAYS. There
+is NO top-level branch to fall into.** The capability is bound server-side to the parent agent's audit
+run and its persisted lineage. Missing, omitted, or client-invented child lineage is
 `EngineError::MissingSpawnLineage` — **it MUST NOT silently reset to depth 0.** A Hylla-spawned
 agent invoking a fresh CLI process must present the bound capability and recover lineage from
 durable state, or admission fails before `Engine::run`.
+
+**WHY THE TOP-LEVEL BRANCH WAS REMOVED — a measurement, not a preference.** Probe D2.5-P2 measured
+that **no unforgeable child-side signal exists**: `env_clear()` is total; cwd, env and ppid are all
+child-settable; and the RunDir is **not** filesystem confinement (the child read AND wrote outside it
+via `../../..`). Any test that tried to distinguish an "authorized top-level invocation" from a child
+could be satisfied by a child asserting it was top-level, so the branch was forgeable BY
+CONSTRUCTION.
+
+**⚠ STATE THIS DEPENDENCY IN CODE OR THE DESIGN ONLY LOOKS LIKE SECURITY: T1's unforgeability rests
+on the TOOL ALLOWLIST, not on the `settings.db` row.** A spawned agent cannot mint a capability
+because no tool in its declared allowlist reaches the minting surface — not because the row is
+cryptographically protected. Every implementing surface carries that sentence in its rustdoc.
+
+**ACCEPTED COST:** a human invoking a workflow from a terminal must obtain a capability first. A
+local-operator escape hatch was offered and DECLINED (DL-186).
 
 **This is NOT a compiled-in recursion policy, and MUST NOT become one.** Hylla compiles in no
 **spawn-lineage** depth bound, no workflow-definition reentry policy, and no total-spawn ceiling.
