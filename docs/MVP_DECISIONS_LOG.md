@@ -6644,3 +6644,83 @@ ordinal as the version." Also re-derive `SPEC.md:239` per ruling 4's declared su
 reactive commit-leg detection ships, subject to documented orphan/external-HEAD residuals."
 `HANDOFF.md:58` → "load `packaging/lagom/*.toml` as tool-authority projections; these are not
 harness-profile/default-definition files and are currently loaded by nothing."
+
+## DL-199 · doc-node eviction is a TOTAL no-op; every PDF edit strands the graph (probe, 2026-08-09)
+
+**EXECUTED PROBE, not inference.** The 2026-08-08 handoff listed doc/paper/book temporal parity as
+NOT PROBED and said structural inference "says the DL-198 deletion gap applies identically and is
+WORSE there." The probe was run 2026-08-09 under an isolated `HYLLA_DATA_DIR` (resolved path
+asserted in-run; `io.hylla.app-dev` untouched) against the standing gate dir. **Inference was right
+about direction and WRONG about mechanism — there are TWO independent defects, and the second is
+strictly worse than DL-198.**
+
+**Leg 1 — deletion.** Ingest 2 real repo PDFs → `rm a.pdf` → re-ingest. Result: all **58** `a.pdf`
+nodes and **57** edges remain `version_end IS NULL`, at `version_start=1000000` while HEAD is
+`3000000`. CLI exit 0, `files_skipped: 0`, `skipped: []`, no warning. Same shape as DL-198.
+
+**Leg 2 — re-chunk, and this is the new finding.** Replace `b.pdf`'s bytes (110 pages → 27), do NOT
+delete it. The file IS walked and IS in `evict_file_paths`. Result: **171 nodes + 87 edges from the
+prior snapshot remain OPEN.** The graph reports a 27-page PDF as a 110-page PDF at HEAD.
+
+**ROOT CAUSE — the doc path has BOTH the code defect and its own, which is fatal alone.**
+1. Shared with code: `hylla-ingest/src/pipeline.rs:1027` `evict_file_paths.push(path)` sits INSIDE
+   the `FileWork::Built` arm, so an unwalked file is never listed. Explains leg 1.
+2. **Doc-specific:** `hylla-storage-libsql/src/apply.rs:1608` iterates `cs.evict_file_paths`, and
+   the predicate at `:1615` is `AND file_path = ?4`. `file_path` derives from `node.core.locator`
+   (`apply.rs:2961`). **EVERY doc node is minted `locator: None` BY DESIGN** —
+   `builder/docload.rs:205` (`doc.Doc`), `:230` (`doc.Page`), `builder/chunk.rs:316` (`doc.Chunk`),
+   per SPEC §6.6 `Position == nil`. So eviction matches **ZERO rows for 100% of doc nodes, always,
+   even when the path is correctly declared.** Verified by row query: 284 doc nodes, `file_path`
+   NULL on every one. Explains leg 2.
+
+The code corpus is only PARTLY NULL (`code.File`, `registry.SlotAnchor`). **The doc corpus is
+entirely NULL**, so eviction is inert there by construction. The 451/193 closes observed came from
+identity-upsert window close plus `close_incident_edges` seeded by node identity — which covers only
+nodes the batch RE-STATES. Non-restated nodes have no closing mechanism at all.
+
+**RULING.** (a) This is a SEPARATE defect from DL-198 and needs its own fix; closing DL-198 alone
+leaves the doc corpus broken. (b) `locator: None` is CORRECT per SPEC §6.6 — the fix is NOT to
+fabricate locators, it is to give eviction a doc-valid key (artifact+node-id prefix, or an explicit
+per-artifact reconciliation pass). (c) **Deletion requires a file to vanish; re-chunk strands on
+every ordinary content edit**, so this is a routine-use corruption, not an edge case. (d) It
+DIRECTLY blocks demo B (papers). It outranks the vector read leg in the code sequence.
+
+**UNMEASURED, do not assume:** `.epub`; whether `node_embeddings` rows for stranded nodes are
+likewise retired; git-repo ingest (fixture dir was non-git, so no snapshot↔version mapping row);
+MCP and fe-api ingest surfaces (CLI only).
+
+## DL-200 · the correction pass introduced a defect class of its own (orch, 2026-08-09)
+
+Seven independent lanes re-verified the 2026-08-09 corrections (`96f642f6..1de09d18`). **Sol
+returned REFUTED on five of six items and UNDERSTATED on the sixth — zero confirmations.** Every
+Opus lane also returned REFUTED. Recorded because the FAILURE MODE is now measured and repeatable,
+not because the individual fixes matter.
+
+**THE CLASS: each correction imported a true property of one thing onto a different thing.**
+- `workflow` was the developer's MOTIVATING EXAMPLE of a tool worth denying → written into
+  `HYLLA.md` as a member of the shipped `DEFAULT_DENY_TOOLS`. It is in neither adapter's array.
+- The claude adapter REMOVES tools from context → asserted of the omp adapter, which
+  `adapters/omp.rs:52-58` says keeps them ADVERTISED.
+- DL-193 RULES that generation route through harness agents → `README.md` said it DOES, while
+  `hylla-runtime` ships empty modules.
+- CI genuinely lacks advisory scanning → extended to "runs env-guard, fmt, clippy and nextest
+  ONLY", and `.github/workflows/coverage.yml` runs nightly blocking `llvm-cov`.
+
+**Three defects landed in `HANDOFF.md` §0-STOP — the block written to PREVENT this**: a citation to
+`harness.rs:382` in a crate that has no `harness.rs` (it is `hylla-settings`); "fixture server
+3 copies → 1" (git shows two identically-named copies collapsed to one, with a third
+differently-named survivor and `SF1b` owed) **filed under "do NOT re-litigate"**; and an unqualified
+"ZERO callers" for `to_harness_profile`, which its own tests call at `routes.rs:142-256`.
+
+**RULINGS.**
+1. **"ZERO callers" is BANNED unqualified.** Write "zero PRODUCTION callers" and cite the test sites
+   that exist. Bare absence claims are the CASCADE_METHODOLOGY §11.2 class and this is the fourth
+   measured instance.
+2. **A "do NOT re-litigate" list requires the SAME evidence bar as a blocking claim**, because it
+   removes the thing from future scrutiny. A wrong entry there is worse than a wrong entry anywhere
+   else. `§0-STOP`'s WHAT-IS-SOUND list carried one.
+3. **A correction is a new claim and gets a fresh lens** — never inherit the confidence of the
+   finding it fixes. Same-session self-review did not catch any of the four above.
+4. **HYLLA.md §1 and §10 must be diffed against EACH OTHER** whenever either changes. DL-196
+   refuted a claim in §10; the §10 row was fixed and the identical claim in §1 was left standing
+   one page up. Fixing the instance you were TOLD about is not fixing the defect.
