@@ -18,10 +18,17 @@ Hylla's aggregate is the opposite — membership decided by embeddings prefilter
 over grounded summaries, and members may share NO edges at all. Two objects wearing one name.
 
 ## PREMISE CHECK — verified NEGATIVE, and it is load-bearing
-`rg 'Louvain|Leiden|modularity|Infomap|stochastic.block' crates/ app/src/ xtask/` → **ZERO
-implementation hits.** Every match is PROSE in `SPEC.md` §4.20.3a, `docs/HANDOFF.md:149`,
-`docs/ARTICLES.md:416-417`, `docs/MVP_DECISIONS_LOG.md:3983-3985`, `HYLLA.md:582`. CG-0 re-runs this
-as its first act; **a hit under `crates/` STOPS the unit.**
+At CG-0 baseline, `rg 'Louvain|Leiden|modularity|Infomap|stochastic.block' crates/ app/src/ xtask/`
+returned **ZERO**. Every match lived in PROSE under `docs/` and `SPEC.md`.
+
+**⚠ THIS COMMAND IS NOW SELF-POISONING — do not re-run it as written (CG-12 F3).** CG-2's mandated
+rustdoc rewrite put those very words into `crates/hylla-search/src/analytics/concept_group.rs:21-22`
+as DISCLAIMING PROSE ("no Louvain/Leiden/modularity/Infomap/SBM code exists"), so the command now
+returns exit 0 with 2 hits and would trip a STOP on the unit's own documentation.
+
+**The premise is about IMPLEMENTATION, never the token.** Any re-check needs a prose discriminator —
+e.g. exclude comment lines, or grep for call/definition syntax rather than bare names. Verified still
+true 2026-08-09 by CG-12: the only hits under `crates/` are those two prose lines.
 
 ## INVENTORY — RE-DERIVED, and it CORRECTS the recorded figure
 **132 renameable lines / ~162 token substitutions / 21 files + 1 file rename.**

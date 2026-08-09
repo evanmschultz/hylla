@@ -158,13 +158,10 @@ rows** — the invariant is about eligible content, never a raw row count.
   alone does not satisfy graphify parity.** **Do NOT over-read the cross-file figure:** it proves only
   that the clusters are not file-local — it does NOT prove containment edges failed to drive the
   clustering. An edge-ablation comparison is required before making that claim in any paper.
-- **Names are NOT ratified.** `ConceptGroup` is the RECORDED standing proposal (`SPEC.md:1237-1239`,
-  `HYLLA.md:582`); final developer ratification remains. **SEVEN identifiers move together:** the Rust
-  type, both `get_*` fns, the module filename, the MCP wire name, and BOTH FE-API fields
-  (`communities` and `include_communities`). A `ConceptExtent`-via-Formal-Concept-Analysis argument
-  was WITHDRAWN (FCA concepts are lattice-derived; Hylla's are LLM-extracted) — `ConceptExtension`
-  on Frege/Carnap intension-extension grounds is an orchestrator suggestion only and carries no
-  authority over the recorded `ConceptGroup` proposal.
+- **Name RATIFIED and SHIPPED** (`SPEC.md:1237`, `HYLLA.md:582`). All SEVEN identifiers moved
+  together and are verified converged: the Rust type (`analytics/concept_group.rs:41`), both `get_*`
+  fns (`:70`, `:97`), the module filename, the MCP wire name (`tools/analytics.rs:248`), and BOTH
+  FE-API fields (`dto.rs:257` `concept_groups`, `:170` `include_concept_groups`).
 - **ALL FOUR RULINGS ARE NOW CLOSED (DL-173, dev-ruled 2026-08-09). Unit B is blocked on BUILD
   EFFORT ONLY — no developer input is outstanding.** R1: imports-weighted, containment low/zero
   weight (DL-149). **R2: the FLOW objective — Infomap / map equation**, per `SPEC.md:1476` and because
@@ -174,17 +171,24 @@ rows** — the invariant is about eligible content, never a raw row count.
   **R3: statistical significance is NOT load-bearing for MVP** — ship without it and state the
   limitation honestly in any paper; SBM to the roadmap. **R4: CPM's γ is a DECLARED setting,
   fail-loud when absent** (largely moot under Infomap, ratified so it cannot be assumed either way).
-- **Inventory: ≈141 identifier sites across ~20 files + 1 file rename** (`analytics/community.rs` →
-  new name). **52 Rust** (`analytics/community.rs`31 · `fe-api/api.rs`8 · `fe-api/dto.rs`7 ·
-  `analytics/mod.rs`4 · `hylla-search/lib.rs`1 · `handlers/submit.rs`1) · **63 MCP**
-  (`tools/analytics.rs`56 · `registry.rs`4 · `lib.rs`3; includes wire name `hylla_community` and
-  `communities:`/`include_communities`, **wire-breaking for FE**) · **0 CLI** · **0 Tauri** ·
-  **13 FE/TS** · **1 packaging** (`packaging/lagom/researcher.toml:53`) · **~7 live docs, 12 hits**.
-- **MUST NOT be renamed:** `app/src/features/graph/spike/{generateGraph.ts,GraphSpike.tsx}` synthetic
-  clusters (correct network-science usage), open-source/user "community" prose, the `mlx-community/…`
-  HF org name. graphify's own `get_community` is a different product, out of scope.
-- **COLLISION:** GDD ∩ rename both edit `hylla-mcp/{registry.rs,lib.rs}` (4 + 3 sites). U5 requires
-  registry↔router parity, so they must not interleave — one atomic owner, or an explicit `blocked_by`.
+- **Executed inventory (supersedes the pre-work "≈141" estimate, which was inflated — it folded ~12
+  DOC hits into the identifier count and undercounted FE/TS by 3):** **132 renameable lines across 21
+  files + 1 file rename**. Full node table, substitution table, and fork rulings:
+  `docs/cascades/cg-rename.md`. Baseline: `docs/evidence/CGRENAME_BASELINE.txt`.
+- **STILL MUST NOT be renamed — verified untouched by sha256, not just by count:**
+  `app/src/features/graph/spike/{generateGraph.ts,GraphSpike.tsx}` (synthetic clusters, correct
+  network-science usage), `app/src/features/graph/sigmaSettings.ts`,
+  `app/src/settings/sections/ModelsSection.tsx` (the `mlx-community/…` HF org name), `README.md`,
+  `docs/PLATFORM_VISION.md` (PROTECTED), `docs/DEFERRED.md`, `docs/BAKEOFF.md` (dated measurement —
+  rewriting it would falsify its provenance). graphify's own `get_community` is a DIFFERENT PRODUCT,
+  out of scope.
+- **RESIDUAL, not closed (CG-12 F5):** nothing in the suite structurally forbids the OLD wire name
+  from being re-added. `registry_and_router_are_in_bidirectional_parity` proves registry↔router SET
+  EQUALITY, which passes if the old name is re-added to BOTH; the generated-docs assert is
+  positive-only. A literal absence assert is impossible — its own string would be a survivor of the
+  zero-token oracle. **The honest fix is an exhaustive PINNED wire-name set equality**, which forbids
+  re-adding any name without naming a literal. Absence is currently guaranteed only by a one-shot
+  audit grep.
 
 ## 3. MVP ACCEPTANCE — three e2e demos (DL-159)
 

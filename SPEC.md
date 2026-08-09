@@ -1222,10 +1222,13 @@ begin before the research and planning named below are complete.**
 
 #### 4.20.1 The terminology defect being corrected
 
-`crates/hylla-search/src/analytics/community.rs:7` states verbatim: *"A community IS a
-`concept.Concept` node ... plus every node with an `expresses` edge pointing at it."* That type is
-a concept plus its members. **It is not a community**, and the workspace contains no Louvain,
-Leiden, modularity, Infomap, or stochastic-block-model code of any kind.
+**PRE-RENAME STATE, quoted as the historical record** — the file was renamed to
+`analytics/concept_group.rs` in `9afa2658` (2026-08-09) and this rustdoc no longer exists in this
+form. As it then stood, `crates/hylla-search/src/analytics/community.rs:7` said verbatim: *"A
+community IS a `concept.Concept` node ... plus every node with an `expresses` edge pointing at it."*
+That type is a concept plus its members. **It was not a community**, and the workspace contains no
+Louvain, Leiden, modularity, Infomap, or stochastic-block-model code of any kind — **re-verified
+2026-08-09 at `docs/evidence/CGRENAME_BASELINE.txt`, and still the falsifier for everything below.**
 
 In network science a **community** is a vertex subset more densely connected internally than
 externally, and detection is **topology-only** — computable from the adjacency structure alone,
