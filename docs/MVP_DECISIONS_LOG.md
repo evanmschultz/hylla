@@ -4690,6 +4690,67 @@ FE ingest paths is a named blocker for the demos, not a nice-to-have.**
 The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
 **authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
 
+## DL-185 · Sol REFUTED the corrected handoff; THREE D2.5 rulings are OPEN (Sol, 2026-08-09)
+
+**The independent lens refuted the document that had ALREADY been corrected by the same-family lens.**
+DL-184 recorded round 2; this is round 3, and it reverses part of round 2. Verdict: **REFUTED**, two
+BLOCKING, five MAJOR, at `3deb2dad`.
+
+**BLOCKING 1 — "Demo B: four NAMED, RULED, SIZED units with ZERO developer input outstanding" is
+FALSE, and it was the whole arithmetic behind recommending B over C.**
+- **Not sized:** `find docs/cascades -maxdepth 1` → `cg-rename, d2-alpha, emb2, self-loop-guard`.
+  **No D2.5 artifact exists**; `S5a`/`S5b`/`S8` live only in a planner report.
+- **THREE RULINGS ARE OPEN, listed in HANDOFF §0-NOW:**
+  (a) **T1-strict CONTRADICTS `SPEC.md:3043`**, which permits *"either an authorized top-level
+  invocation, OR a CHILD CAPABILITY"*. One must be amended by a dated ruling naming what it
+  supersedes. T1-strict is also UNIMPLEMENTED — `cmd/workflow.rs` still has
+  `pub capability: Option<String>`.
+  (b) **`S5a` has NO read surface** — `hylla-audit/src/lib.rs:780` says `record_admission` is
+  *"Write-only by design — nothing here decodes a persisted column"*. Adding a lookup must not
+  reintroduce the DL-169 decode hazard.
+  (c) **SEVEN of ELEVEN `AgentRoute` fields are UNRULED.** DL-172 ruled `agent_id`/`upstream`/
+  `bind_gdd_identity`; DL-176 ruled `pin_tools`. Unruled: how `agent_type` selects `HarnessKind`/
+  profile, which prompt action supplies `task_text`, and where `model`/`base_policy`/`credentials`/
+  `extra_seed_files` bind from. No persisted schema:
+  `rg 'AgentRoute|base_policy|pin_tools|bind_gdd_identity|extra_seed_files' crates/hylla-settings/src` → **0**.
+
+**BLOCKING 2 — round 2's FE refutation OVERSHOT, and the original mechanism is REAL.**
+The Playwright spec **installs a Tauri mock BEFORE mounting** and says so
+(`settings-harness.spec.ts:22-29`: *"a bare Chromium tab would throw"*). Round 2 concluded "the root
+renders, therefore the diagnosis is refuted" — but it rendered BECAUSE of the mock. Sol removed the
+mock and captured real throws at **`SettingsApp.tsx:149`** (`getCurrentWebviewWindow`),
+**`settings/main.tsx:22`** (`getCurrentWindow`), and **`settings/store.ts:361`** (`LazyStore.entries`).
+**Reconciled: the MECHANISM was right in round 1, the FILE LIST was wrong in BOTH rounds, and round
+2's narrow sub-claims all stand while its CONCLUSION did not follow.** "The settings surface renders
+in a browser without Tauri" is FALSE; the green spec is not evidence for it.
+
+**MAJOR — `hylla workflow run` is a DEFINITION LOOKUP, not execution.** The handler ends at
+`db.workflow_get(&id)`; `hylla-runtime/src/lib.rs` still has empty `pub mod admission {}` /
+`pub mod run {}`. Scoped suite green (528 passed / 2 skipped) but it exercises neither module.
+**"The command exists" ≠ "workflow run is shipped".**
+
+**MAJOR — the process rules were themselves defective.** Rule 3's naive form ("edges follow callers")
+**CONTRADICTS `CASCADE_METHODOLOGY.md:334`** — *"Planners MUST set static `blocked_by` whenever
+sibling droplets share a file or a crate"* — and would have deleted legitimate edges like
+`EMB2-A-const blocked_by J4` (both edit `embedding.rs`). Corrected to: an edge needs EITHER a
+call-site table OR a shared-file collision, and must say which. Rule 2 summed **incompatible units**
+(production LOC + a COUNT of tests); corrected to two separately-reported numbers, leaving DL-143's
+production-LOC cap untouched.
+
+**MINOR:** 22 sites in **16** files, not 13 · "33 commits" was 36 at the target SHA · `emb2.md`
+declared the blocker graph "acyclic" while `J1/J2b/J3/J4`, `C1a…C7` and `F4-a*` have no node-table
+definitions · arrow direction flips between F-ORDER (dependent→prerequisite) and F-ORDER-2
+(prerequisite→dependent) · the file's own "CURRENT TRUTH ONLY, no correction narratives" header is
+violated by the correction narratives the rewrites added.
+
+**Sol could NOT verify CI** — its `gh` token was invalid — so it neither affirms nor refutes the
+CI-success statements. **Do not read this verdict as CI confirmation.**
+
+**THE PROCESS LESSON: a same-family lens corrected the doc, and an independent lens then reversed
+part of that correction.** DL-140's "Opus-vs-Opus is NOT an independent lens" is now demonstrated in
+BOTH directions in one session — round 2 found real errors round 1 missed, and round 3 found that
+round 2's own conclusion was overbroad. **Neither lens alone was sufficient; the sequence was.**
+
 ## DL-184 · Doc-QA REFUTED the orchestrator's FE root cause BY EXPERIMENT (QA, 2026-08-09)
 
 **The orchestrator diagnosed the Playwright gap from source inference. QA RAN the spec and the
