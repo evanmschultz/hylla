@@ -483,6 +483,43 @@ document until (a) an accept-vs-control probe distinguishes "rejected" from "unk
 self-correcting; absence claims are not, and they are the shape that keeps shipping wrong. This
 applies with double force to anything asserting an external vendor gap.
 
+**"ZERO CALLERS" IS BANNED UNQUALIFIED (DL-200, 2026-08-09 — fourth measured instance).** Write
+**"zero PRODUCTION callers"** and name the test sites that do exist. Three separate documents
+asserted `to_harness_profile`, `content_runtime.rs:239`, and `vector_search` had "zero callers";
+all three have test callers, and in each case the *interesting* claim — nothing in production
+reaches this — was true and was made unfalsifiable by overstating it. `rg` the symbol, then split
+the hits into production and `#[cfg(test)]` before writing the number.
+
+### 11.3 A CORRECTION IS A NEW CLAIM (DL-200)
+
+**Measured 2026-08-09: seven lanes re-verified one session's doc corrections. Sol returned REFUTED
+on five of six items and UNDERSTATED on the sixth — zero confirmations. Every Opus lane also
+returned REFUTED.** The corrections were written by an author who had just byte-verified the
+underlying findings, which is exactly why they were trusted and exactly why they were wrong.
+
+**The defect class, stated so it can be recognized: each correction imported a true property of one
+thing onto a DIFFERENT thing.** A tool named as a *desirable* denial became a member of the shipped
+denylist. A property of the claude adapter was asserted of the omp adapter. A *ruling* that
+generation should route through harness agents became a statement that it *does*. A true "CI has no
+advisory scanning" became a false "CI runs these four things only."
+
+Rules that follow:
+
+1. **A correction inherits none of the confidence of the finding it fixes.** It gets its own lens,
+   ideally cross-family. Self-review in the same session caught none of the four above.
+2. **A "do NOT re-litigate" / "verified, settled" list carries the SAME evidence bar as a BLOCKING
+   claim**, because its function is to remove items from future scrutiny. A false entry there is
+   strictly worse than a false entry anywhere else. One shipped, inside the very block written to
+   stop this class.
+3. **Fixing the instance you were TOLD about is not fixing the defect.** A ruling refuted a claim in
+   `HYLLA.md` §10; the §10 row was corrected and the identical claim in §1, one page up, was left
+   standing. **When a ruling refutes a claim, grep the whole doc set for that claim.**
+4. **When a doc cites a command AND its output, re-execute the command.** A `SECURITY.md` bullet
+   published a grep as proof of absence; the pattern matched 8 lines of ordinary prose. An
+   `ARTICLES.md` count line carried its own verifying command and was still wrong, because the
+   command was never re-run after an item was inserted. A reproducible claim whose command does not
+   reproduce is worse than an unsourced one — it looks checked.
+
 ## 12. State, audit, and retro
 
 **Tree state (DL-145):** built-in Task tools drive execution and give the developer a live view;
