@@ -1771,6 +1771,7 @@ mod tests {
                 "gc_log".to_owned(),
                 "runs".to_owned(),
                 "tool_calls".to_owned(),
+                "workflow_admissions".to_owned(),
             ]
         );
         // A corpus/settings-shaped db has none of the audit tables — proving
@@ -2068,7 +2069,7 @@ mod tests {
             err,
             AuditError::UnsupportedSchemaVersion {
                 found: 999,
-                supported: 2
+                supported: 3
             }
         ));
     }
@@ -2222,8 +2223,9 @@ mod tests {
             .expect("seed row");
         }
 
-        // Open through AuditDb: migrates 1 -> 2.
-        let _db = AuditDb::open(&path).await.expect("open + migrate v1->v2");
+        // Open through AuditDb: migrates 1 -> SCHEMA_VERSION, i.e. THROUGH v2. The
+        // subject stays the v2 `pct` CHECK; the stamp lands at the current version.
+        let _db = AuditDb::open(&path).await.expect("open + migrate from v1");
 
         // Verify on a fresh raw connection to the same file.
         let raw = Builder::new_local(path.as_std_path())
@@ -2234,8 +2236,8 @@ mod tests {
         let mut rows = conn.query("PRAGMA user_version", ()).await.expect("ver");
         assert_eq!(
             rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
-            2,
-            "migrated to v2"
+            3,
+            "migrated past v2 to the current SCHEMA_VERSION"
         );
         let mut rows = conn
             .query("SELECT pct FROM contributions WHERE run_id = 'r1'", ())
