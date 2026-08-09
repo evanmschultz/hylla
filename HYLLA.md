@@ -189,11 +189,20 @@ Decided, load-bearing every wave:
   page_size variation, much larger legacy DBs, and `secure_delete=FAST` are UNMEASURED (the evidence
   file lists these gaps itself). **The proven claim is: the column is gone and the probed value's
   pages were zeroed — NOT that every byte any prior version ever wrote is unrecoverable.**
-  **NOT YET LOCKED IN CI (named gap, d4 FAIL):** `crates/hylla-settings/tests/secret_on_disk.rs` is
-  still the `#[ignore]`d pre-v10 RED baseline and its "superseded by the v10 GREEN test" note is
-  false — that GREEN test does not exist. The four v10 tests run in-memory (`v9_conn` = `:memory:`),
-  so NO test greps `settings.db`/`-wal`/`-shm`/`-journal`. The byte-level erase rests on a one-shot
-  probe artifact, not a permanent lock.
+  **CI-LOCKED (was a d4 FAIL, now closed):** `crates/hylla-settings/tests/secret_on_disk.rs` is a
+  PERMANENT gate, never `#[ignore]`d — case (A) fresh-v10 refusal and case (B) real v9-file upgrade,
+  both file-backed, both grepping all four artifacts unconditionally with `journal_mode` asserted
+  alongside, a 100 KB overflow-page fixture, and a per-run-nonce positive control that the marker row
+  cannot satisfy. Red-ability proven by execution against a forced-v9 tree.
+  **THE MARKER ROW IS USER-WRITABLE — a bounded residual, stated because it is real (Sol S2).**
+  `settings` permits any key/value, so `migration.v10.env_dropped` may pre-exist with user-authored
+  content, and a pre-existing STRING is byte-indistinguishable from a harvested variable name, so the
+  merge preserves it. A malformed marker can no longer abort the migration or leak through a
+  deserializer diagnostic (d3.15) — but Hylla does NOT guess whether a string "looks like a secret";
+  that heuristic is exactly the compiled-in policy the first rule forbids. Bounding facts: the value
+  was already in that row before migration, Hylla neither put it there nor moves it, and it is not
+  the dropped `env` column, so no `secure_delete` claim regresses. **NAMED FOLLOW-UP, not done:** have
+  `setting_set` REJECT writes to reserved `migration.*` keys — declaration enforcement, not a guess.
   **STILL TRUE, do not read this as blanket safety:** a declared env VALUE is REFUSED, not stored —
   callers must supply values at spawn time. **Deserializers remain an exfiltration surface** and
   parse boundaries outside this crate are UNAUDITED (DL-169). Embeddings = own openai-compat
