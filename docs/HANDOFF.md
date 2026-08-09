@@ -6,6 +6,74 @@
 > `git`, or `gh` on 2026-08-08; anything that could not be verified is marked **[UNVERIFIED]** and
 > must be re-derived before it is acted on. **Line numbers from any source are hints to RE-DERIVE.**
 
+## 0-STOP. READ FIRST — THE 2026-08-09 SWEEP, AND WHY NO PLANNING HAPPENS UNTIL IT IS RE-CONFIRMED
+
+**MANDATE (developer, 2026-08-09): EVERY CLAIM IN EVERY DOC MUST BE RE-INVESTIGATED AND CONFIRMED,
+AND EVERY DOC DEFECT FIXED, BEFORE ANY FURTHER PLANNING. Planning resumes only after the NEXT
+handoff + compaction.** An eight-lane read-only audit ran on 2026-08-09. **Every lane returned
+REFUTED.** The constitution itself was refuted on five blocking points. **Treat nothing below as
+settled; treat every `file:line` as a hint to re-derive.**
+
+**WHY THE BAR IS THIS HIGH — the orchestrator shipped three defects INTO docs that four agent lanes
+were told to copy verbatim:** a `u32::MAX` that does not typecheck (`traits.rs:2344` is
+`NonZeroU32`), an `S8` id collision minted twenty minutes after writing a warning about that exact
+class, and a claim that a `k=1` smoke query was a count oracle — pointing builders at the footgun
+the same sentence banned. All three were caught by lenses, not by the author. **A doc that has been
+"corrected" is not therefore correct.**
+
+### THE FIVE THAT REORDER EVERYTHING — evidence inline, all orchestrator-verified
+
+| # | finding | evidence | ruling |
+|---|---|---|---|
+| **1** | **DELETION DETECTION IS BROKEN.** A vanished file's nodes+edges stay `version_end IS NULL` at HEAD **forever**; the CLI reports success. | `pipeline.rs:1021-1032` — `evict_file_paths.push(path)` sits INSIDE the `FileWork::Built` arm, so an unwalked file is never listed; `apply.rs:1608` iterates only that list; **no reconciliation pass exists**. Executed: `rm b.rs` + re-ingest → all 4 nodes still open. 2nd defect: `apply.rs:1613-1616` matches `file_path`, but `code.File`/`registry.SlotAnchor` have it NULL. | **DL-198** |
+| **2** | **EMBEDDINGS ARE WRITE-ONLY.** The differentiator is unshipped. | `vector_search` (`hylla-search/src/vector.rs:27`) — callers are ONLY its own `#[cfg(test)]` mod. 36 MCP tools, zero vector/semantic. `LibsqlStorage::search()` is FTS5 only. **Completing EMB2 perfectly still ships zero semantic search.** | **DL-194** |
+| **3** | **NO SUMMARY GENERATOR; the OAuth leg is ORPHANED.** | `cargo tree -p hylla-enrich` → no `hylla-llm`, no `hylla-harness`. MCP sampling absent repo-wide. `cargo tree -i hylla-runtime` → **zero reverse deps**; `admission`/`run` are empty braces. | **DL-193** |
+| **4** | **THE PROMPT AXIS MATCHES 3 OF 92 KINDS, coincidentally.** | bage emits RAW tree-sitter kinds (`inspect.rs:141-188`); `builder/code.rs:695` stores them verbatim. Measured: `DISTINCT recognized=3 unknown=89`, `INSTANCES 573 / 1054144`. 9 of 10 `CodeBlockKind` variants unreachable. `from_bage_kind` has **zero production callers**. | **DL-195** |
+| **5** | **THE CANONICAL EMBEDDING RESOLVER HAS ZERO CALLERS; the DRIFTED copy is wired.** So the DL-161 fix is dead code and the bug is the product. | canonical `content_runtime.rs:239`; the wired one is `hylla-cli/src/cmd/common.rs:277` via `ingest.rs:190`, and it returns `Ok(None)` → vector-less SUCCESS, plus it builds a SECOND cascade (`common.rs:284`) — the exact width-mismatch the canonical exists to kill. | DL-191 lane D |
+
+### ALSO BLOCKING, same sweep
+- **The constitution's security posture was FALSE.** §1 said "tight ALLOWLIST (never a denylist)"; both adapters ship `DEFAULT_DENY_TOOLS` (`claude.rs:38,88` unconditional; `omp.rs:60`). **Dev ruled the DENYLIST IS CORRECT AND WANTED for context minimality (DL-197)** — but it must ship as a user-editable DEFINITION, not a compiled constant, and the measured-bypass finding about AUTHORITY still stands.
+- **§10 contradicted §1** on compiled kinds: the row claimed judge/fusion/MAST are "shipped DEFINITIONS"; `def.rs:114/122` `Judge{`/`Fusion{` are compiled variants and **zero definition assets exist** (DL-196).
+- **The "hard" 70% coverage floor silently degrades** — `xtask/src/main.rs:135-140` warns and returns `Ok(())` when `cargo-llvm-cov` is absent (DL-196).
+- **`app/src-tauri` is compiled by NO automated gate** — `xtask` is `--workspace`, `app/` is excluded, and the only CI reference is `release.yml`.
+- **Identity is SLOT-INDEXED**: delete `alpha`, add `gamma` → `node_id=…/alpha`, `name=gamma`, plus a `renamed-to` edge whose target node **does not exist** (DL-198).
+- **Enrichment context is HALF-DELIVERED**: R5 makes the frontier WAIT on `imports` deps (`handlers/ready.rs:125`), then `EnrichmentContext` (`context.rs:332-344`) hands the agent **containment children only**. Pure cost, no benefit (DL-198).
+- **13 duplicate abstractions**, incl. `"concept.Concept"` hand-typed at 7 sites — one of which is a lagom `check_write` **security gate** with zero compile signal.
+
+### WHAT IS SOUND — verified, do NOT re-litigate
+Three temporal tiers real + distinct, `snapshot_versions` mapping, injective git-hash index ·
+**supersede-by-window-close WORKS** (`apply.rs:3186-3199`, executed 3-window proof) ·
+**enrichment parallelism is BETTER than the docs say** — levels computed but never consulted for
+dispatch; `ready.rs:83-99` gates per-unit, **no barrier**, depth-15 and depth-5 dispatch together ·
+ineligible-node deadlock guard works · SPEC's DL-186 amendment is internally consistent ·
+`PLATFORM_VISION.md:200-202` untouched · ConceptGroup rename holds at all four wire sites ·
+`SF1a` shipped (`3035eb02`), fixture server 3 copies → 1, gate re-run 53/53.
+
+### DOCS FIXED THIS SESSION (verify each landed; do not assume)
+`HYLLA.md` §1 auth paragraph + §10 `crates[25]` + `hylla-runtime` row + `hylla-workflow` row ·
+`SPEC.md:3043-3065` T1-strict amendment · `SECURITY.md` (install-hooks + advisory-scanning claims
+REMOVED) · `README.md` (React 19/terax fork; sampling) · this file's §8 gate-dir bullet ·
+`emb2.md` (`SF1` rename, refuted F-ORDER-2 edges, false width justification) · `d2-5.md` created.
+
+### DOCS STILL WRONG — OWED BEFORE PLANNING RESUMES
+`HYLLA.md` §10's `hylla-cli` db-path cell (resolves to platform app_data_dir, NOT `.hylla/db.sqlite3`
+— probe-confirmed), `hylla-doc` chunking cell (it is `hylla-ingest/src/builder/chunk.rs`),
+`hylla-model` `VersionWindow` rename is DONE, `hylla-settings` omits SCHEMA_VERSION 11 ·
+§1's pending-defect list omits compiled policy at `harness.rs:382`, `hooks.rs:127-131`,
+`fusion/mod.rs:49`, `chunk.rs:65-67` · §1 claims an enrichment crash-recovery test that **does not
+exist** (zero `crash`/`restart`/`resume` hits in `crates/hylla-enrich/`) · `SPEC.md:1837` still calls
+MCP sampling the "production default" · `DEPENDENCIES.md` ~17 unrecorded direct deps (incl.
+`focaccia`, the trust-path case-fold crate) and ONE re-evaluation trigger in the whole file ·
+`DEFERRED.md:19` RM22 pre-parse gate SHIPPED but still filed deferred · `ENRICHMENT_PARALLELISM.md`
+asserts one-node-per-slug (superseded by CS1) and claims supremacy over SPEC ·
+`MVP_DECISIONS_LOG.md` ordering violates its own "newest last" header · `ARTICLES.md` count is 21 ·
+the 13 duplicates.
+
+### NOT PROBED — do not assume either way
+**Doc/paper/book temporal parity.** No PDF two-pass probe was run. Structural inference says the
+deletion gap applies identically and is WORSE there (a re-chunk can strand many nodes) — **inference,
+not evidence.**
+
 ## 0-DEMOS. THE THREE MVP DEMOS — BLOCKER STATE, rows re-verified 2026-08-09
 
 **Do not plan demo work without reading this.** The demos are not merely unstarted: **ALL THREE are
