@@ -245,11 +245,10 @@ in git). **Every agent running an e2e demo MUST be given that file's content in 
 - **Sold on** GDD (an IDE for LLMs), the harness-of-harnesses context reduction, workflow
   flexibility, graphify parity. **Actually is** the grounding-moment engine.
 
-**THE ONE RULE (HYLLA.md §1):** Hylla hardcodes NOTHING. Users DECLARE; Hylla type-checks, runs,
-ENFORCES that what was declared actually happened, and HARD-FAILS surfacing the real error.
-**⚠ The docs state this contract; the CODE does not conform yet — that gap IS the work.** If a unit
-you are about to build would compile in a workflow, fusion, taxonomy, hook, tool, or isolation
-policy: STOP, it is wrong.
+**Apply `HYLLA.md` §1's first rule — it is stated there and nowhere else.** What belongs HERE is the
+consequence: **the CODE does not conform yet, and that gap IS the work.** If a unit you are about to
+build would compile in a workflow, fusion, taxonomy, hook, tool, or isolation policy: STOP, it is
+wrong. Current violations are inventoried in §4b.
 
 ## 0-NOW. PROPOSED sequencing — **SUSPENDED BY §0-STOP; DO NOT DISPATCH FROM THIS SECTION**
 
@@ -535,12 +534,13 @@ byte-verified or `cargo tree`-verified on 2026-08-09. This section exists becaus
 own status tables covered embeddings and silently omitted everything else that needs a model — the
 developer caught it.
 
-**THE RULING (DL-193): ALL summary and concept GENERATION runs as SPAWNED HARNESS AGENTS —
-subscription/OAuth-authed, in their own RunDirs, under their lagom seals, tool-call streams promoted
-to `audit.db`. `ChatModel` is NOT the generation path.** Rationale is HYLLA.md §1 itself: *"Users BYO
-harness … Hylla builds NO LLM infrastructure."* §1 already names enrichment and concept-mapping among
-the agents Hylla LAUNCHES. **The ruling does not add a design; it makes the code match the ratified
-one.**
+**The ruling is DL-193 and is stated in `HYLLA.md` §1 — not restated here.** It adds no design; it
+makes the code match the ratified one. **CURRENT VIOLATION, re-derived 2026-08-09: production
+concept analogy still generates through `ChatModel`.** `crates/hylla-mcp/src/tools/concepts.rs:766-768`
+builds `OpenAiCompat` + `ChatAnalogyJudge` (the `#[cfg(test)]` boundary in that file is at `:952`, so
+this is production), and `crates/hylla-concept/src/analogy/verdict.rs:206` calls
+`self.chat.generate(&prompt)`. Any doc sentence saying generation *runs* through harness agents is
+FALSE today; DL-193 is a target.
 
 #### AUTH — **FOUR** disjoint systems, and only one can do OAuth
 
@@ -672,11 +672,8 @@ growing an OAuth arm.
 
 ### EMB2 — embeddings on every surface (DL-161) — BLOCKS THE DEMOS
 
-**EMBEDDINGS REQUIRED is a graph-validity invariant, not a provider policy.** Users declare provider,
-model, dimension, guards, fallback; Hylla chooses none. A missing declaration is invalid input and
-every surface REJECTS it before publication. Every eligible content node exits with an embedding or a
-persisted, reported rejection. **Contentless nodes and zero-eligible ingests legitimately yield zero
-rows** — the invariant is about eligible content, never a raw row count.
+**The invariant is stated in `HYLLA.md` §1 (DL-161) — not restated here.** What follows is
+conformance state only.
 
 **PROGRESS 2026-08-09 — the A-chain is DONE; plan + rulings live in `docs/cascades/emb2.md`.**
 SHIPPED: **J** (`BoundedEmbedder` newtype — an unbounded client has NO type-level path into
