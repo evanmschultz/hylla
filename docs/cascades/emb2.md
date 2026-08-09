@@ -141,8 +141,9 @@ Each worktree gets its own branch and its own `CARGO_TARGET_DIR`.
 | EMB2-D | drop | plan | A-fn, C ~~B~~ | ≥4 | over budget | 3 | YES |
 | EMB2-F1 | droplet | build | A-err-payload, A-const, A-fn | 1 | ~18 / ~20 | 1 | no |
 | EMB2-F4 | drop | plan | F1 ~~B~~ | **≥5** (`IngestSummary`, `ingest_summary`, `LiveFeApi`, `LiveFeApi::new`, `LiveFeApi::ingest_start`) | over budget | 2 | YES |
-| EMB2-F2 | drop | **plan** | **SPLIT `-r`/`-w`:** F2-r → F1 · F2-w → F4-b (see F-ORDER-2) | **3 — HARD over** | ~55 / ~40 | 1 | no |
-| EMB2-F3 | droplet | build | **SPLIT `-r`/`-w`:** F3-r → F1 · F3-w → F4-b (see F-ORDER-2) | 2 | ~55 / ~40 | 1 | no |
+| EMB2-F2 | drop | **plan** | **SPLIT:** `F2-r blocked_by F1` · `F2-w blocked_by F2-r` **(CORRECTED — see F-ORDER-2)** | **3 — HARD over** | re-derive: ~47-55 prod | 1 | no |
+| EMB2-F3 | droplet | build | **`F3-r blocked_by F1`. `F3-w` DELETED as vacuous — but see the caveat in F-ORDER-2 before relying on it.** | 2 | re-derive: ~47-60 prod | 1 | no |
+| **↳ F4-b** | — | — | **`blocked_by F1, F2-w, F3-r`** (gained `{F2-w, F3-r}` per DL-191) | — | — | — | — |
 | EMB2-P | droplet | probe | **J1, J2b, J3** (NOT J wholesale — P needs declared values, a bounded client, and the class oracle; it does NOT need J4/J5) | 0 | 0 / ~60 | 0 | — |
 | EMB2-H | segment | qa-proof | C, D, F2, F3, F4, B, J | 0 | 0 | 0 | — |
 | EMB2-Z | confluence | audit | J, A-err-core, A-err-payload, A-const, A-fn, B, C, D, F1, F2, F3, F4, P, H | 0 | 0 | 0 | — |
@@ -367,12 +368,25 @@ resolves a `ContentEmbeddingRuntime` today** — both only probe the corpus widt
 (`devserver.rs:130-136`, `hylla.rs:264-271`). So an arity flip on `new` has no runtime to pass until
 F2/F3 land, while F2/F3 wait on F4.
 **RULED: split F2 and F3 into `-r` (resolve) and `-w` (wire) legs.**
-Edges: `F1 → {F2-r, F3-r} → F4-b → {F2-w, F3-w}`.
-The `-r` legs consume the runtime NON-VACUOUSLY by sourcing the width from
-`ContentEmbeddingRuntime::dimension()` (`crates/hylla-ingest/src/embedding.rs:618`) instead of the
-separate `Option` probe — so there is no dead binding, `-D warnings` stays satisfiable, and **the tree
-is green at every step.** That last property is what makes this the right split rather than a
-bookkeeping one.
+
+**❌ THE EDGE LINE BELOW WAS ITSELF REFUTED (DL-191, both lenses). DO NOT USE IT.**
+~~`F1 → {F2-r, F3-r} → F4-b → {F2-w, F3-w}`~~ — **unsatisfiable.** `open_corpus_storage` returns only
+storage, so `F4-b`'s arity flip **cannot compile** until `F2-w` has plumbed the runtime into `main`.
+Taking this direction while the table stands creates a real `F2-w ↔ F4-b` cycle.
+**✅ AUTHORITATIVE: `F2-r → F2-w → F4-b` and `F3-r → F4-b`**, and `F4-b.blocked_by` GAINS
+`{F2-w, F3-r}`. **This is the THIRD inverted edge in this one artifact** — F-ORDER, F-ORDER-2, and
+F-ORDER-2's own replacement. All three were written by reasoning about conceptual dependency; all
+three were caught by enumerating call sites.
+
+**⚠ AND THE JUSTIFICATION BELOW IS FACTUALLY FALSE (DL-191).** The `-r` legs CANNOT source the width
+from `ContentEmbeddingRuntime::dimension()` instead of the probe:
+`content_runtime.rs:239-242` takes `corpus_dim: &Resolved<NonZeroU32>` as an **INPUT**, checked at
+`:251-258`. **The width is an input, not an output — sourcing it from the runtime is circular.** The
+probe is not removed; it becomes REQUIRED (`None` → typed reject). **The split survives; its stated
+reason does not.**
+**⚠ `F3-w`'s deletion is NOT SAFE until `F4-b`'s file list is written into this table and shown to
+own `app/src-tauri/src/hylla.rs:292` and `:351`** — otherwise deleting it orphans that work and
+strands EMB2-H leg 4, which needs a Tauri named test asserting the receipt.
 **TWO inverted edges in one artifact is a pattern, not bad luck:** both were written by reasoning about
 what a unit *conceptually depends on* rather than enumerating who actually calls what. Both were found
 only because a sub-planner enumerated call sites.
