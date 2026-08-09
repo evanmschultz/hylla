@@ -10,9 +10,55 @@
 
 **MANDATE (developer, 2026-08-09): EVERY CLAIM IN EVERY DOC MUST BE RE-INVESTIGATED AND CONFIRMED,
 AND EVERY DOC DEFECT FIXED, BEFORE ANY FURTHER PLANNING. Planning resumes only after the NEXT
-handoff + compaction.** An eight-lane read-only audit ran on 2026-08-09. **Every lane returned
-REFUTED.** The constitution itself was refuted on five blocking points. **Treat nothing below as
-settled; treat every `file:line` as a hint to re-derive.**
+handoff + compaction.**
+
+### ROUND 2 IS COMPLETE — this is the sign-off state (2026-08-09, `d800abbb`…`407623a2`)
+
+Round 1 (eight lanes) refuted the constitution on five blocking points. **Round 2 ran SEVEN lanes
+against round 1's CORRECTIONS — six Opus plus Sol via `codex exec`. Sol returned REFUTED on five of
+six items and UNDERSTATED on the sixth: ZERO confirmations. Every Opus lane also returned REFUTED.**
+The corrections had introduced a defect class of their own; it is recorded as **DL-200** and encoded
+as `CASCADE_METHODOLOGY.md` §11.3 so it is enforced rather than remembered.
+
+**DONE this round:** every doc defect on the previous OWED list is applied (constitution §1 + §10,
+SPEC, SECURITY, README, DEPENDENCIES, DEFERRED, ENRICHMENT_PARALLELISM, MVP_DECISIONS_LOG header,
+ARTICLES) · the four errors round 1 introduced are corrected · **three errors inside §0-STOP itself**
+are corrected · all five cascade plan artifacts carry amendment blocks + status lines · the one
+unprobed question was **answered by execution** (DL-199) · the mandate-vs-§0-NOW conflict that made
+this block unenforceable is closed.
+
+**WHAT PLANNING MUST STILL DO FIRST — the sweep did not fix these, deliberately:**
+1. **The five cascade plan artifacts are AMENDED, NOT RE-CUT.** Repairing 19 dangling `blocked_by`
+   ids and 4 RISKY-evidence cycles IS re-planning, which this session excluded. `d2-5.md` and
+   `emb2.md` are **NOT DISPATCHABLE** until re-cut. Read their status blocks first.
+2. **FORK-3 is open and needs a DEV/ORCH ruling** before D2.5 can be planned: `SpawnCredentials`
+   has no declared source, and api-key routes are structurally unspawnable post-D2-α. See
+   `d2-5.md` B3.
+3. **DL-199 reorders the code plan.** Doc-node eviction is a total no-op — it now outranks the
+   vector read leg, and it blocks demo B directly.
+4. **17 cross-file id collisions** across `docs/cascades/*` (worst: `S1`–`S7` used simultaneously
+   as emb2 shared-abstraction ids and d2-alpha Sol-finding ids). Prefix finding ids at re-cut.
+5. **`DEPENDENCIES.md`'s 16-dep gap section is an INVENTORY, not a verification.** No crate in it
+   has been live-fetched. `focaccia` — the trust-boundary case-fold crate — is the one to close first.
+
+**Treat every `file:line` below as a hint to re-derive.** Two rounds of this have now shown that
+re-verification finds real defects every time, including in text written to prevent them.
+
+### THE ORDERED CODE PLAN — recorded so it is not re-derived, REORDERED by DL-199
+
+Data corruption outranks absent capability; both outrank ergonomics.
+
+| # | unit | why here |
+|---|---|---|
+| **0** | **Doc-node eviction (DL-199)** | Worst of the set. `locator: None` + `file_path = ?4` ⇒ eviction is inert for 100% of doc nodes; **every ordinary PDF edit strands the old graph.** Blocks demo B. Fix the eviction KEY, not the locator — `locator: None` is correct per SPEC §6.6. |
+| **1** | **Code deletion detection (DL-198)** | `pipeline.rs:1027` push inside the `Built` arm. Same family as #0 and probably the same patch; both are silent corruption with a green CLI. |
+| **2** | `hylla-runtime::run` + admission (D2.5) | Gates summaries, concepts AND fusion simultaneously. **Blocked on the FORK-3 ruling and the plan re-cut.** |
+| **3** | Vector read leg (DL-194) with a **scope-aware** `COUNT` | The differentiator. DL-198 corrected DL-194's O(N) framing — scoping the COUNT preserves the no-undercount guarantee, so this is small and safe, not an inherent limit. |
+| **4** | DL-195 raw→semantic kind normalization | Prompt axis matches 3 of 92 kinds. Must ship as a user-editable DEFINITION, fail-loud on undeclared kinds — never a compiled map. |
+| **5** | DL-193 generation path through the harness | The OAuth leg is orphaned; `hylla-runtime` has zero reverse deps. Follows #2. |
+| **6** | DL-189 fallible Tauri startup | |
+| **7** | Compiled-policy → definitions | `DEFAULT_DENY_TOOLS`, `HookLimits`, `ChunkParams`, **`resolve_pdf_gate_caps` (zero prod callers — declared caps silently ignored)**, `Judge`/`Fusion`/`HookKind`/`FailureMode`. All are §1 hardcodes-nothing violations. |
+| **8** | EMB2 re-cut against `SF1`; `SF1b`; the 13 duplicates | `SF1b` is owed and was summarized nowhere until now. |
 
 **WHY THE BAR IS THIS HIGH — the orchestrator shipped three defects INTO docs that four agent lanes
 were told to copy verbatim:** a `u32::MAX` that does not typecheck (`traits.rs:2344` is
