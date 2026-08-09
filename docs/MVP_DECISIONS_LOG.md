@@ -4774,6 +4774,79 @@ through current public APIs (`LibsqlStorage.conn` is `pub(crate)`; `VectorIndex`
 `top_k`/`apply_embedding_outcomes`), which would invalidate the acceptance oracle at `emb2.md:202,
 203, 221, 251, 254, 256`. **Referred to an executed probe rather than ruled from reading.**
 
+## DL-196 · Sol REFUTED the CONSTITUTION: the shipped isolation default is a DENYLIST, and §10 contradicts §1 (Sol, 2026-08-09)
+
+**The independent lens swept `HYLLA.md` + `SPEC.md` against real code. VERDICT: REFUTED — 5 BLOCKING,
+8 MAJOR, 4 MINOR.** The three most severe were re-verified by the orchestrator against real bytes
+before recording. **This is the operative authority every harness loads as project memory; a false
+claim here propagates into every plan unre-derived.**
+
+**BLOCKING 1 — THE SHIPPED ISOLATION DEFAULT IS A DENYLIST, AND §1 SAYS A DENYLIST IS NOT A
+CAPABILITY BOUNDARY.** HYLLA.md §1 states the shipped DEFAULT profile declares *"a tight ALLOWLIST
+(never a denylist — deny-by-name is not a capability boundary, measured bypass)"*. Orchestrator-verified:
+```
+crates/hylla-harness/src/adapters/claude.rs:38  const DEFAULT_DENY_TOOLS: [&str; 5] =
+    ["Bash", "Read", "Edit", "Write", "NotebookEdit"];
+crates/hylla-harness/src/adapters/claude.rs:88      "deny": DEFAULT_DENY_TOOLS,
+crates/hylla-harness/src/adapters/omp.rs:60     const DEFAULT_DENY_TOOLS: [&str; 12] = [...]
+```
+**Both adapters ship a denylist, and claude's is unconditional — the tuple has no opt-out
+(`adapters/claude.rs:82-89` writes `permissions.deny`).** So the code does precisely what the
+constitution declares is NOT a capability boundary, and the constitution presents it as the security
+posture. **No downloadable workflow/definition asset exists** to make it a declaration instead
+(`git ls-tree -r d4bdcac0 | rg '(workflow|definitions)'` → only Rust sources and `.github/workflows`).
+**This is a security-posture claim that is false in the shipped artifact. It is the single most
+consequential finding of the sweep.**
+
+**BLOCKING 2 — §10 CONTRADICTS §1 ON COMPILED KINDS.** §10's `hylla-workflow` row says
+*"judge/fusion/MAST = shipped DEFINITIONS, not compiled kinds"*. Orchestrator-verified:
+`crates/hylla-workflow/src/def.rs:114 Judge {`, `:122 Fusion {`, plus `engine.rs:960/964`
+`Node::Judge`/`Node::Fusion` match arms and `audit_agent.rs:92 pub enum FailureMode`. **They ARE
+compiled variants**, and `rg 'MAST|judge|fusion' packaging crates/hylla-settings --glob '*.json'
+--glob '*.toml' --glob '*.yaml'` finds **no definition asset at all**.
+**§1 is HONEST about this** — its pending-defect bullet names *"closed `Node` enum … carrying
+`Judge`/`Fusion`"*. **§10 DENIES what §1 ADMITS, in the same file.** §10 is the defect.
+
+**BLOCKING 3 — THE "HARD" COVERAGE FLOOR SILENTLY DEGRADES.** §2 advertises
+`cargo xtask ci` as *"nextest + 70% coverage floor (hard)"*. Orchestrator-verified
+`xtask/src/main.rs:135-140`: if `cargo-llvm-cov` is absent it prints a warning, runs `test()`
+**without the floor**, and returns `Ok(())`. `:124-128` does the same for `cargo-nextest` →
+`cargo test`. **A gate that degrades to a warning is not "hard".** Related (Sol MAJOR 13): the §2
+recipe is not self-contained — `run()` inherits the caller environment and xtask sets no
+`CARGO_TARGET_DIR`/`CARGO_INCREMENTAL`/`CARGO_PROFILE_TEST_DEBUG`, so the naked command selects
+neither the standing gate dir nor the §11 flags.
+
+**BLOCKING 4-5 — HYLLA.md IS NARROWER THAN ITS OWN RECORD** on DL-187 (no typed capability-hash
+lookup; `hylla-audit/src/lib.rs:784` still "Write-only by design"), DL-188 (no `agent_routes`;
+`rg` over `crates/hylla-settings/src` → exit 1), and DL-189 (the blocking desktop panic is absent
+from HYLLA.md entirely while `app/src-tauri/src/hylla.rs:329-331` + `lib.rs:198` remain live).
+Per HYLLA.md's own precedence rule, **a clause in the record and absent here is a DEFECT HERE.**
+
+**MAJOR, condensed:** DL-193 refutes BOTH files' generation architecture — SPEC calls MCP sampling
+the *"production default"* at `:1837` while `rg 'sampling|create_message' --type rust` → exit 1
+repo-wide, and `hylla-concept` still deps `hylla-llm` with `verdict.rs:206 self.chat.generate(...)`
+live · the pending-defect list OMITS further compiled policy (`harness.rs:382 default_profiles()`,
+`hooks.rs:127-131` 8 MiB/256 KiB/5M-ops/1 MiB/1 s, `fusion/mod.rs:49 DEFAULT_EVIDENCE_BYTES`,
+`chunk.rs:65-67` 500/1000/100 chars) · §10 declares `crates[24]` but ships 26 rows against 25 real
+crates and **omits `hylla-runtime`** · the `hylla-workflow` row's *"no CLI subcommand"* is false
+(`cmd/mod.rs:85,101,143-153`) · the `hylla-cli` row's `.hylla/db.sqlite3`-relative-to-cwd default
+contradicts `common.rs:41-46` (*"never the caller's cwd"*) · the `hylla-doc` row assigns chunking to
+the wrong crate (it is `hylla-ingest/src/builder/chunk.rs`) and claims config keys that do not exist ·
+§1's embedding-row oracle omits `top_k`, `k > expected`, and HEAD-only semantics, and its absolute
+*"both report 0"* is refuted by DL-192's ANALYZE leg.
+
+**MINOR:** the `VersionWindow→SnapshotWindow` rename is DONE, not pending (`snapshot.rs:203`) ·
+the `hylla-settings` row omits SCHEMA_VERSION 11 and the argv migration · §11's disk figures do not
+reproduce (measured now: 21.7 GiB + 13.2 GiB standing, 64.4 GiB total; 57,189 `.o` files, not 52,565)
+— HYLLA.md does say to re-derive, so these are stale measurements, not fabrications ·
+the Homebrew/rustup version skew is gone (both 1.97.1) though the PATH failure mode survives.
+
+**SURVIVED ATTACK, worth recording:** all six §1 pending defects still exist — none is stale ·
+exactly ONE production `.with_content_embedding` at `hylla-cli/src/cmd/ingest.rs:191` · SPEC's DL-186
+amendment is internally consistent with no second admission branch · `PLATFORM_VISION.md:200-202`
+untouched · the ConceptGroup rename holds at all four wire sites · `Engine` still has zero production
+callers.
+
 ## DL-195 · THE PROMPT AXIS IS MIS-SHAPED: bage emits RAW grammar kinds, the registry expects semantic ones — 3 of 92 match, and by accident (probe, 2026-08-09)
 
 **MEASURED, not reasoned. The developer asked "even for code there should probably be more than 10
