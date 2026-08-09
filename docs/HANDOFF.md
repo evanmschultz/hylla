@@ -15,7 +15,7 @@ blocked**, and an earlier version of this section wrongly said two of three. Re-
 | demo | state | verified blocker |
 |---|---|---|
 | **A — CODE vuln** | **BLOCKED — and harder than B** | **The old "NOT blocked structurally" was WRONG and is REFUTED (DL-174).** SIX absent preconditions, byte-verified: no Python dep ecosystem (`hylla-ingest/src/surfaces/lockfile.rs:36-40` = Cargo/Npm/Pnpm only, no Python `ManifestParser`) · no out-of-corpus fetch (`hylla-cli/src/cmd/ingest.rs:68` = local path; RM9 deferred) · dep graph is WITHIN-CORPUS with ZERO recursion (`hylla-deps/src/nav.rs:1-12`) · SARIF ingest has ZERO production callers (`hylla-checks/src/sarif_ingest.rs:82`) and no advisory source, so the real JOIN (`hylla-deps/src/join.rs:246`) currently joins dep-DRIFT, not CVEs · zero code prompts reach production and Python's raw bage kinds fail `from_bage_kind` (`prompts/mod.rs:96`) · **needs D2.5 exactly as B does.** RUNTIME confirmation is RULED to happen OUTSIDE Hylla (DL-174) — RM19 stays deferred. |
-| **B — PAPERS/fusion** | **BLOCKED — but CLOSEST, and its remainder is fully ruled** | `rg 'fusion::fuse' crates/*/src` → **ZERO call sites**; the engine never calls fusion. **SHIPPED 2026-08-09:** `hylla workflow run` (`hylla-cli/src/cmd/workflow.rs`), the `hylla-runtime` crate, `routes::to_harness_profile` (**D2-β's un-spawnable-rows blocker is CLOSED** — the old "hard-blocked on D2-β" text is obsolete), `audit.db` v3 + `AdmissionRecord`, `SpawnLineage`. **⚠ `hylla workflow run` is a DEFINITION LOOKUP, NOT EXECUTION** — the handler ends at `db.workflow_get(&id)`, and `crates/hylla-runtime/src/lib.rs` still has EMPTY `pub mod admission {}` / `pub mod run {}`. "The command exists" is true; "workflow run is shipped" is overstated. **REMAINING = FOUR named units, now FULLY RULED (DL-186/187/188, 2026-08-09) but NOT YET SIZED —** `S5a` verify-capability · `S5b` fail-closed `admit()` · route resolution across the 11 `AgentRoute` fields · `S8` engine composition. **"sized" was FALSE when this row previously claimed it and stays false until `docs/cascades/d2-5.md` exists.** Then fusion wiring + papers corpus. Admission ruled **T1-strict** (DL-186): capability ALWAYS, no top-level branch. |
+| **B — PAPERS/fusion** | **BLOCKED — but CLOSEST, and its remainder is fully ruled** | `rg 'fusion::fuse' crates/*/src` → **ZERO call sites**; the engine never calls fusion. **SHIPPED 2026-08-09:** `hylla workflow run` (`hylla-cli/src/cmd/workflow.rs`), the `hylla-runtime` crate, `routes::to_harness_profile` (**D2-β's un-spawnable-rows blocker is CLOSED** — the old "hard-blocked on D2-β" text is obsolete), `audit.db` v3 + `AdmissionRecord`, `SpawnLineage`. **⚠ `hylla workflow run` is a DEFINITION LOOKUP, NOT EXECUTION** — the handler ends at `db.workflow_get(&id)`, and `crates/hylla-runtime/src/lib.rs` still has EMPTY `pub mod admission {}` / `pub mod run {}`. "The command exists" is true; "workflow run is shipped" is overstated. **REMAINING = FOUR named units, FULLY RULED (DL-186/187/188) and now SIZED in `docs/cascades/d2-5.md` (22 nodes, 4 lanes) —** `S5a` verify-capability · `S5b` fail-closed `admit()` · `S5c` route resolution across the 11 `AgentRoute` fields · `S8` engine composition. **TWO plan defects owed before dispatch:** `credentials` has no declared source, and the RISKY-evidence graph is cyclic. **⚠ DL-193 WIDENS THIS ROW: "then fusion wiring + papers corpus" UNDERSTATES IT — there is NO SUMMARY GENERATOR (`hylla-enrich` has no `hylla-llm`/`hylla-harness` dep), MCP sampling is absent repo-wide, and the OAuth leg is orphaned (`hylla-runtime` has zero reverse deps). Summaries + concept generation now route through spawned harness agents, so D2.5 gates them too.** Admission ruled **T1-strict** (DL-186). |
 | **C — GRAPHIFY PARITY AND BETTER** | **BLOCKED — but only on BUILD now** | **Rename SHIPPED** (`ConceptGroup`, DL-173, `46c695f8`); the old row's "un-renamed" and "R2/R3/R4 UNRULED" are BOTH obsolete. **ALL FOUR rulings are CLOSED** (DL-173: R2 = Infomap/map-equation, R3 = significance not load-bearing for MVP, R4 = γ declared fail-loud; R1 = imports-weighted, DL-149). Remaining blocker is real build effort: **ZERO topological detection exists** — verified no Louvain/Leiden/modularity/Infomap/SBM anywhere; the only graph algorithm in-tree is Tarjan SCC condensation in `hylla-enrich`. **KNOWN COST: Infomap's Rust availability is bad (404 repo / alpha-only) ⇒ likely FFI or from-scratch.** |
 
 **Consequence for sequencing: ALL THREE are blocked, and demo A is NOT the startable one** — the
@@ -64,14 +64,21 @@ exactly one wave away.
 reasoning**; the corrected case is recorded here because the refuted version was arithmetic-shaped and
 persuasive.
 
-- **B's remainder is FOUR NAMED units — but "RULED, SIZED, ZERO developer input outstanding" was
-  FALSE and is RETRACTED (Sol, BLOCKING).** `S5a` (verify capability), `S5b` (fail-closed `admit()`),
-  route resolution, `S8` (engine composition). **They exist only in a planner report — `find
-  docs/cascades -maxdepth 1` lists cg-rename, d2-alpha, emb2, self-loop-guard and NOTHING for D2.5, so
-  none is sized in an artifact.** Three developer questions are OPEN, see the block below. C's blocker
-  sits behind an UNSIZED RESEARCH FORK (FFI-to-C++ vs from-scratch map equation, dragging in HYLLA.md
-  §2 dependency policy). **Both sides are less certain than the earlier arithmetic implied; B is still
-  recommended because its work is decomposable and amortizes to A, not because it is fully ruled.**
+- **B's remainder is FOUR NAMED units — `S5a` (verify capability), `S5b` (fail-closed `admit()`),
+  `S5c` (route resolution), `S8` (engine composition) — and as of 2026-08-09 they ARE ruled AND
+  sized.** The earlier "exists only in a planner report / nothing for D2.5 in `docs/cascades`" text is
+  **OBSOLETE: `docs/cascades/d2-5.md` now exists** as the plan of record — 22 nodes across four lanes,
+  every node carrying `prod_lines`, `fixture_sites`, and a `[F]`/`[C]`-justified `blocked_by`. The
+  three developer questions are **CLOSED** (DL-186/187/188). **Two defects in that plan are OWED and
+  must be fixed before lane R or lane A dispatches** (doc-QA, BLOCKING/MAJOR): `R2a`'s 8 columns
+  supply no source for `AgentRoute.credentials` while `R3d` asserts all 11 fields are non-defaulted;
+  and the RISKY-**evidence** graph is cyclic (`A4b` needs `PR-A`; `PR-A` is blocked_by `S8d` ← `S8c` ←
+  `A4b`) even though the `blocked_by` DAG itself is acyclic.
+  **⚠ AND DL-193 WIDENED B: there is no summary generator at all** (see the DL-193 bullet in §2), so
+  D2.5 now gates summaries and concept generation as well as fusion.
+  C's blocker still sits behind an UNSIZED RESEARCH FORK (FFI-to-C++ vs from-scratch map equation,
+  dragging in HYLLA.md §2 dependency policy). **B remains recommended — now more strongly, because
+  D2.5 amortizes across summaries, concepts, fusion, and demo A simultaneously.**
 - **B amortizes; C does not.** §0-DEMOS: D2.5 is a shared prerequisite for **A and B**. C's work
   amortizes across zero other demos.
 - **Parity is the FLOOR, not the differentiator** (HYLLA.md §1). §0 below: Hylla *actually is* the
@@ -335,11 +342,40 @@ reader cannot locate them.** Re-derive F4's decomposition before dispatching it,
 sub-plan into `emb2.md` first. Same applies to EMB2-C's ten children (`C1a`…`C7`, `C-audit`), which
 live only in a planner report.
 
-**⚠ TWO CASCADE EDGES IN `emb2.md` WERE BACKWARDS AND ARE CORRECTED — do not re-derive them from the
-old table.** `C/D/F4 blocked_by B` (F-ORDER) and `F2/F3 blocked_by F4` (F-ORDER-2) were both written
-by reasoning about conceptual dependency instead of enumerating callers. Corrected: `C→A-fn`,
-`D→A-fn,C`, `F4→F1`, `{B-2,B-3}→{C,D,F4}`, and F2/F3 split into `-r`/`-w` legs
-(`F1→{F2-r,F3-r}→F4-b→{F2-w,F3-w}`) so the tree is green at every step.
+**⚠ THREE CASCADE EDGES IN `emb2.md` WERE BACKWARDS. The first two are corrected; THE THIRD
+CORRECTION WAS ITSELF WRONG — read the whole bullet before acting.**
+`C/D/F4 blocked_by B` (F-ORDER) and `F2/F3 blocked_by F4` (F-ORDER-2) were both written by reasoning
+about conceptual dependency instead of enumerating callers. Corrected: `C→A-fn`, `D→A-fn,C`,
+`F4→F1`, `{B-2,B-3}→{C,D,F4}`.
+**❌ F-ORDER-2's REPLACEMENT `F1→{F2-r,F3-r}→F4-b→{F2-w,F3-w}` IS ALSO REFUTED (DL-191) — an earlier
+version of THIS BULLET told readers "do not re-derive" it, which was actively wrong.** Both lenses
+showed it unsatisfiable: `open_corpus_storage` returns only storage, so `F4-b`'s arity flip **cannot
+compile** until `F2-w` has plumbed the runtime into `main`.
+**AUTHORITATIVE EDGES: `F2-r → F2-w → F4-b` and `F3-r → F4-b`**, and `F4-b`'s `blocked_by` must GAIN
+`{F2-w, F3-r}`. **`emb2.md:99-100` still carries the refuted form — re-derive from DL-191, not from
+that table.** Third of its class in one artifact, and found the same way each time: by enumerating
+call sites.
+
+**⚠ ALL THREE EMB2 SUB-PLANS THAT REACHED QA WERE REFUTED (DL-191) — B, C, F4, F2/F3 must be RE-CUT,
+not patched.** The shared cause was ONE missing shared abstraction: §2.2.1 listed S1-S7 and never
+listed a TEST SUBSTRATE, so three planners each invented a private answer. **Closed by DL-190: `SF1`
+= move `spawn_fixture_server` from `hylla-llm/src/openai_compat.rs:291` into `hylla-test-support`
+(the dep already exists at `hylla-cli/Cargo.toml:44-47` for exactly this, and the server was never
+written). Build `SF1` FIRST; nothing else in EMB2 is safely plannable until it exists.**
+**Row-verification is settled (DL-192):** use `Storage::vector().top_k(&vec![0.0; dim], u32::MAX,
+scope)` — an EXACT count, already used at `hylla-ingest/tests/embedding_pipeline.rs:182-197`.
+**`k` MUST be `u32::MAX`** (`k=1` returns 1 on a 2-row table — a silent cap), and `count(*)` stays
+banned because the external-`sqlite3` misplan is **ANALYZE-state-dependent**.
+
+**⚠ DL-193 CHANGES WHAT DEMO B NEEDS — read it before scoping papers.** There is **NO SUMMARY
+GENERATOR**: `cargo tree -p hylla-enrich` shows no `hylla-llm` and no `hylla-harness`; Hylla only
+ACCEPTS summaries. MCP sampling is **absent repo-wide**. The OAuth/subscription leg exists ONLY in
+`hylla-harness`, whose sole dependent `hylla-runtime` has **zero reverse dependencies** and still has
+empty `admission`/`run` modules. **RULED: all summary + concept GENERATION runs as spawned harness
+agents, never `ChatModel`** — which makes **D2.5 the critical path for summaries, concepts AND
+fusion at once**, and makes `analogy/verdict.rs`'s move off `ChatModel` an owed refactor.
+Also owed: `prompt_templates` has **zero readers** on any model path, and `document`/`book`/`ebook`
+prompt axes **do not exist** though G12 requires them.
 
 - **CLI with NO declaration still returns vector-less SUCCESS** — EMB2-C makes it a rejection.
   **DEV-RULED 2026-08-09: the reject is UNIVERSAL across `hylla-cli`, not ingest-only.** It lands in

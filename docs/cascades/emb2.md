@@ -60,9 +60,42 @@ where a child deletes (EMB2-C deletes ~95 lines).
 | S5 | `pub const hylla_ingest::EMBED_CONTENT_ALGO` (the ONE definition) | EMB2-A-const |
 | S6 | `hylla_fe_api` re-export of S3/S4/S5 + `ContentEmbeddingRuntime` | EMB2-F1 |
 | S7 | vector-less receipt on `IngestSummary` | EMB2-F4 |
+| **SF1** | **embeddings loopback fixture server (openai-compat wire)** | **`hylla-test-support` (DL-190)** |
 
 New module for S3/S4/S5: `crates/hylla-ingest/src/content_runtime.rs` — NOT `embedding.rs` (2400+
 lines; B edits its neighbours).
+
+**⚠ S8 WAS ADDED 2026-08-09 AFTER ITS OMISSION REFUTED ALL THREE SUB-PLANS (DL-191). READ THIS BEFORE
+PLANNING ANY LANE.** This table listed S1-S7 and **never listed a test substrate**, so three planners
+each invented a different private answer — C planned an unbudgeted loopback server, F4 invented a
+`StubEmbedder` plus two dependency changes, F2/F3 pushed 22 constructor migrations onto `F4-b` with no
+test budget. **§2.2.1 failed by OMISSION, not by violation: nothing in the process catches a shared
+abstraction that was never declared.**
+**S8 = MOVE `spawn_fixture_server` from `crates/hylla-llm/src/openai_compat.rs:291` (where it is
+`#[cfg(test)]`-private and unreachable) into `hylla-test-support`. MOVE, never copy.** The dep already
+exists for exactly this: `crates/hylla-cli/Cargo.toml:44-47` carries a committed **EMB2-C** comment
+naming the server, and `hylla-test-support = { path = "../hylla-test-support" }` on the next line. **A
+dependency was added for a server that was never written.** `hylla-test-support/Cargo.toml:11-21` deps
+`hylla-model`, `hylla-storage`, `tokio`, `futures`, `serde`, `serde_json`, `smol_str`, `anyhow`,
+`tempfile`, `pretty_assertions` — **no `hylla-llm`, no `hylla-ingest`, so no cycle** (an orchestrator
+claimed otherwise and was refuted; see DL-190).
+
+**⚠ ROW-VERIFICATION ORACLE — GLOBAL, SUPERSEDES the bare `count(node_id)` wording everywhere below
+(DL-192, resolved by executed probe).** Use the PUBLIC port, which already works cross-crate and is
+already used at `crates/hylla-ingest/tests/embedding_pipeline.rs:182-197`:
+`Storage::vector()` → `top_k(&vec![0.0; dim().get()], u32::MAX, Some(&scope))` → `hits.len()`.
+It is an EXACT count because `vector.rs:818-830` sets `fetch_k = total` and early-returns on zero, so
+the candidate pool is the whole table and only `LIMIT ?k` truncates. All four surfaces already dep
+`hylla-storage-libsql`; **no manifest change.**
+- **MANDATORY: `k` must exceed the expected row count.** Measured: **`k=1` returns 1 on a 2-row
+  table** — a too-small `k` is a SILENT CAP. Use `u32::MAX`.
+- **SEMANTICS: `top_k` is HEAD-only** (`hylla-storage/src/traits.rs:2338-2340`) — it counts OPEN
+  windows. For "eligible content has a LIVE embedding" that is the CORRECT oracle, not a compromise.
+  Only a surface needing CLOSED windows falls back to a file-backed `SELECT COUNT(node_id)`.
+- **`count(*)`/`count(rowid)` STAY FORBIDDEN, and the reason is sharper than the docs said:** the
+  external-`sqlite3` misplan is **ANALYZE-STATE-DEPENDENT** — same corpus, `count(*)=0` before
+  `ANALYZE`, `=2` after, with IDENTICAL `EXPLAIN QUERY PLAN` text. Do not relax the ban on the
+  strength of "pinned libsql plans it correctly today."
 
 ## WORKTREE LANES (§2.1)
 **A worktree does NOT create ordering — `blocked_by` is the only ordering primitive. Nodes sharing a

@@ -4774,6 +4774,95 @@ through current public APIs (`LibsqlStorage.conn` is `pub(crate)`; `VectorIndex`
 `top_k`/`apply_embedding_outcomes`), which would invalidate the acceptance oracle at `emb2.md:202,
 203, 221, 251, 254, 256`. **Referred to an executed probe rather than ruled from reading.**
 
+## DL-193 · ALL summary + concept GENERATION routes through the HARNESS (OAuth), never `ChatModel` (dev-ruled, 2026-08-09)
+
+**This is the largest architectural ruling of the session and it REORDERS THE CRITICAL PATH. It was
+prompted by the developer asking a question the orchestrator's own tables had not covered: what models
+and harness produce SUMMARIES and CONCEPT MAPPINGS, and where are their prompts?** The answer, once
+executed rather than read, is that the machinery to do it on a subscription exists and is ORPHANED.
+
+### THE MEASURED STATE — three disjoint auth systems that never meet
+
+| crate | auth type | modes | OAuth? |
+|---|---|---|---|
+| `hylla-llm` | bare field `api_key: Option<String>` (`openai_compat.rs:32-36`) | token, or nothing | **NOT REPRESENTABLE** |
+| `hylla-config` | `ProviderAuthMode` (`providers.rs:69-77`) | `None \| ApiKey` | no |
+| `hylla-harness` | `AuthMode` (`profile.rs:49-65`) | `Subscription \| ApiKey \| None` | **the ONLY place** |
+
+**AND THE OAUTH LEG IS ORPHANED, proven by `cargo tree`:**
+`cargo tree --workspace -i hylla-harness --depth 1` → only `hylla-runtime`.
+`cargo tree --workspace -i hylla-runtime --depth 1` → **ZERO reverse dependencies.**
+`hylla-cli`, `hylla-mcp`, `hylla-fe-api` do not depend on `hylla-harness` at all, and
+`hylla-runtime`'s `pub mod admission {}` / `pub mod run {}` are still empty braces (`lib.rs:30,44`),
+self-documented at `lib.rs:35-36` as *"The named D2.5 gap: engine and spawner both exist, nothing maps
+between them."* `default_claude()` — the deliberately `--bare`-free, subscription-authed profile — has
+**zero production callers.**
+
+### WHAT DOES NOT EXIST AT ALL
+- **NO SUMMARY GENERATOR.** `cargo tree -p hylla-enrich --edges normal --depth 1` shows no
+  `hylla-llm` and no `hylla-harness`. The crate is a gate + queue + CAS-write surface. Hylla only
+  ACCEPTS summaries via `hylla_submit_summary`; the text must come from an agent the user drives.
+  `rg 'AgentSpawner|SpawnRequest|HarnessProfile'` in `hylla-enrich` → **zero**.
+- **MCP SAMPLING IS ABSENT.** `rg 'sampling|create_message|CreateMessageRequest' --type rust` →
+  **zero output, repo-wide.** HYLLA.md's "MCP sampling = optional fast path" describes nothing.
+- **`packaging/lagom/enrichment.toml` declares the sealed 5-tool allowlist for an enrichment fleet —
+  a declaration with NO SPAWNER TO CONSUME IT.**
+
+### THE RULING
+**ALL summary and concept GENERATION runs as spawned harness agents** — subscription/OAuth-authed,
+in their own RunDirs, under their lagom seals, with their tool-call streams promoted to `audit.db`.
+**`ChatModel` is NOT the generation path.**
+
+**WHY — it is HYLLA.md §1, not a preference.** §1: *"Users BYO harness (Claude Code, Codex, omp, …) +
+API keys; Hylla builds NO LLM infrastructure."* Giving `hylla-llm` an OAuth arm would have Hylla
+building exactly the LLM infrastructure §1 forbids, and would duplicate auth logic across two crates.
+§1 also already names enrichment and concept-mapping as agents Hylla LAUNCHES: *"EVERY agent Hylla
+launches — workflow, fusion, judge, AND hylla-internal enrichment/summary + concept-mapping — runs in
+its OWN short-lived isolated tmp dir."* **The ruling does not add a design; it makes the shipped code
+match the one already ratified.**
+
+**REJECTED — an OAuth arm on `hylla-llm`:** smaller blast radius, but builds LLM plumbing §1 forbids.
+**REJECTED — the split (harness for summaries, API-key judge):** unblocks papers sooner, but leaves
+TWO generation paths to audit, and per-agent contribution logging would cover only one — which
+defeats the audit substrate §1 requires.
+
+### CONSEQUENCES, stated so they are not discovered later
+1. **`hylla-runtime::run` IS A PREREQUISITE FOR DEMO B, not just for fusion.** Nothing can spawn an
+   agent until the D2.5 gap closes. **This makes D2.5 the critical path for summaries, concepts, AND
+   fusion simultaneously** — a stronger reason to finish it than the one §0-NOW recorded.
+2. **`analogy/verdict.rs` + `handlers/link.rs` must move OFF `ChatModel`.** `ChatAnalogyJudge<C:
+   ChatModel>` (`verdict.rs:151`) becomes a spawned-agent call. **This is a real refactor and it is
+   owed, not optional.**
+3. **The authless defect is superseded, not fixed-in-place.** `concepts.rs:766-767` builds
+   `OpenAiCompat::new` with `api_key: None` AND no timeouts (`openai_compat.rs:49-50`,
+   `TIMEOUT-GUARD-EXEMPT`), and takes `judge_model`/`judge_base_url` as **raw caller strings with no
+   config resolution and no guard** — while `embed_algo_id` on the same call routes through
+   `resolve_algo_model` + `build_embed_guard`. Routing generation to the harness removes this path
+   rather than patching it. **Until then `hylla_link_corpus` can only reach a local/authless
+   endpoint.**
+4. **An algo → harness-profile ROUTE is needed** so an enrichment or concept run selects a declared
+   profile. This is the same `agent_routes` surface DL-188 ruled for `AgentRoute` — **it must cover
+   hylla-INTERNAL agents, not only workflow agents.**
+5. **`prompt_templates` MUST GAIN A READER.** `hylla-settings/src/migrate.rs:76-82` declares
+   `PRIMARY KEY (node_type, action)` and the FE has full CRUD (`devserver.rs:527,947,994`;
+   `settings_cmds.rs:264-353`) — but **there is not one read on any model path.** A user can edit
+   templates today and nothing will ever use them.
+6. **`document` / `book` / `ebook` prompt axes are ABSENT and G12 requires them.** `PromptKind`
+   (`prompts/mod.rs:131`) covers `Code(10)` + `Paper(4)` + `Concept(3)` + 2 = 19, and **1 of 19 has a
+   production consumer** (`AnalogyJudge`, via the authless path). HANDOFF's *"zero code prompts reach
+   production"* is CONFIRMED. G12's PR1a/b/c clause — *"registry presence alone ≠ acceptance"* —
+   is currently unsatisfiable for three document kinds that do not exist.
+7. **`--bare` STAYS OFF and the isolation cost stays real.** `defaults.rs:57-69`: `--bare` makes
+   claude read ONLY `ANTHROPIC_API_KEY`/`apiKeyHelper` — *"OAuth and keychain are never read"* — so it
+   was removed for subscription auth to work at all, at the documented cost of losing
+   `~/.claude`/`CLAUDE.md`/`.mcp.json` auto-discovery suppression. **A subscription-authed summary
+   agent spawned today would inherit the user's `~/.claude` context.** That is the §1 "NOT YET TRUE"
+   isolation gap, and this ruling makes it load-bearing rather than theoretical.
+
+**FALSIFIABLE:** a summary or concept verdict produced in production by a `ChatModel` call rather than
+a spawned harness agent; a generation path that cannot use a subscription; `hylla-llm` growing an
+OAuth arm.
+
 ## DL-192 · The `count(node_id)` oracle is FINE; `top_k` already solves it, and the misplan is ANALYZE-SENSITIVE (probe, 2026-08-09)
 
 **RESOLVES Sol's BLOCKING 4 (DL-191) by EXECUTION. Sol's PREMISE is true and its CONCLUSION is
