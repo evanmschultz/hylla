@@ -130,7 +130,7 @@ mod tests {
     use super::*;
 
     /// Acceptance (a): a fresh open migrates through every step to
-    /// `user_version = SCHEMA_VERSION` (v9), creating all base + trust +
+    /// `user_version = SCHEMA_VERSION` (v10), creating all base + trust +
     /// event-log + lsp + usage-skill tables, and re-opening the same file is idempotent.
     #[tokio::test]
     async fn fresh_open_creates_tables_at_current_version() {
@@ -142,7 +142,7 @@ mod tests {
 
         let v = pragma_user_version(&db).await;
         assert_eq!(v, SCHEMA_VERSION);
-        assert_eq!(v, 9);
+        assert_eq!(v, 10);
 
         for table in [
             "settings",
@@ -223,7 +223,7 @@ mod tests {
             .expect("seed v1");
         }
 
-        // Open migrates 1 -> 9 (through the v2..v9 steps).
+        // Open migrates 1 -> 10 (through the v2..v10 steps).
         let db = SettingsDb::open(&path).await.expect("open v1 file");
         assert_eq!(pragma_user_version(&db).await, SCHEMA_VERSION);
 

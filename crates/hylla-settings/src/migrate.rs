@@ -7,12 +7,15 @@
 //! ([`SettingsError::UnsupportedSchemaVersion`]) rather than being read
 //! through stale column assumptions.
 //!
-//! Nine versions today (v1 base tables, v2 `trusted_paths`, v3
+//! Ten versions today (v1 base tables, v2 `trusted_paths`, v3
 //! `workflow_events`, v4 `lsp_servers`, v5 `trusted_paths.artifact_id`
 //! target-binding, v6 `trusted_paths.reserve_refs` + `.bound_durable`
 //! refcounted first-write reserves, v7 `gdd_sessions` identity registry, v8
 //! `gdd_sessions.generation` owner token, v9 `usage_skills` harness usage-skill
-//! store — DL-88). Each future change appends a `DDL_V{n}`
+//! store — DL-88, v10 drops the plaintext `harness_profiles.env` column after
+//! harvesting its variable NAMES to the durable `migration.v10.env_dropped`
+//! marker, under `secure_delete` + a truncating checkpoint so freed pages
+//! cannot retain secret VALUES — DL-168). Each future change appends a `DDL_V{n}`
 //! step keyed on the pre-step version in [`migrate`] and bumps
 //! [`SCHEMA_VERSION`]; every shipped `DDL_V*` block is FROZEN once released —
 //! later reshapes are new steps, never edits to an old block.
@@ -25,7 +28,7 @@ use serde_json::Value as JsonValue;
 use crate::{SettingsError, util};
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// The v1 DDL: the four table definitions, applied by [`migrate`] as one
 /// `execute_batch`. The `user_version` stamp is a SEPARATE `execute_batch`
@@ -560,8 +563,7 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
             }
             9 => {
                 // Harvest env NAMES BEFORE the v10 DROP (d3.8) destroys the
-                // column. Dead while SCHEMA_VERSION == 9 (`while v < 9` never
-                // enters), live the moment d3.10 bumps it.
+                // column. LIVE since d3.10 bumped SCHEMA_VERSION to 10.
                 record_dropped_env_names(conn).await?;
                 // Guarded: `DROP COLUMN` is not self-idempotent (measured
                 // replay = `no such column: "env"`), so a crash between this
@@ -574,7 +576,7 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), SettingsError> {
                 // WAL. See `checkpoint_truncate` — NOT a crash-window fix.
                 checkpoint_truncate(conn).await?;
             }
-            // Unreachable while SCHEMA_VERSION == 9: every gap has a step above.
+            // Unreachable while SCHEMA_VERSION == 10: every gap has a step above.
             other => {
                 return Err(SettingsError::CorruptRow(format!(
                     "no migration step from schema version {other}"
@@ -1099,8 +1101,9 @@ mod tests {
     /// d3.8 acceptance (b) — the M5 lock. The GUARDED step is replay-safe: a
     /// second pass over an already-dropped column is a clean no-op, never the
     /// measured bare-ALTER `no such column: "env"`
-    /// (`docs/evidence/D2A_V10_DELETE_MODE.txt` M5). Invokes the guard as
-    /// `migrate` does, since the v10 arm is unreachable at `SCHEMA_VERSION == 9`.
+    /// (`docs/evidence/D2A_V10_DELETE_MODE.txt` M5). Invokes the guard directly
+    /// rather than via `migrate`, to assert REPLAY over a v9 fixture — `migrate`
+    /// itself now reaches the arm exactly once at `SCHEMA_VERSION == 10`.
     #[tokio::test]
     async fn v10_guarded_drop_replays_as_noop() {
         let conn = v9_conn().await;
@@ -1121,10 +1124,11 @@ mod tests {
         );
     }
 
-    /// Opens a REAL file-backed v9 db through the production
-    /// `SettingsDb::open` (`SCHEMA_VERSION == 9`, so the file lands at v9 with
-    /// `env` still present) — in-memory dbs have different journal behaviour,
-    /// so checkpoint claims must be made on a file.
+    /// Opens a REAL file-backed db through the production `SettingsDb::open`
+    /// — in-memory dbs have different journal behaviour, so checkpoint claims
+    /// must be made on a file. STALE NAME since d3.10: at
+    /// `SCHEMA_VERSION == 10` the file lands at v10 with `env` already dropped,
+    /// so callers asserting a pre-drop shape are red until d3.11.
     async fn v9_file_db(dir: &tempfile::TempDir) -> crate::SettingsDb {
         let path =
             camino::Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8 path");
@@ -1199,6 +1203,213 @@ mod tests {
                 .await
                 .expect("probe2"),
             "env gone after the sequence"
+        );
+    }
+
+    /// The 13 surviving `harness_profiles` columns, in v10 order. A STRUCT, not
+    /// a tuple: std's `Debug`/`PartialEq` impls stop at 12 elements, and a
+    /// field-named diff is what makes a salvage mismatch readable.
+    /// `cwd`/`mcp_seed`/`api_*` are NULLable, hence `Option<String>`.
+    #[derive(Debug, PartialEq, Eq)]
+    struct ProfileRow {
+        prefix: String,
+        cmd: String,
+        headless_cmd: String,
+        args: String,
+        cwd: Option<String>,
+        config_dir: String,
+        mcp_seed: Option<String>,
+        output_mode: String,
+        timeout_ms: i64,
+        api_auth_mode: String,
+        api_key_env_var: Option<String>,
+        api_base_url: Option<String>,
+        updated_at: String,
+    }
+
+    /// Reads one profile back through the v10 column list.
+    async fn read_profile_row(conn: &Connection, prefix: &str) -> ProfileRow {
+        let mut rows = conn
+            .query(
+                "SELECT prefix, cmd, headless_cmd, args, cwd, config_dir, mcp_seed, output_mode, \
+                 timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at \
+                 FROM harness_profiles WHERE prefix = ?1",
+                [Value::Text(prefix.to_string())],
+            )
+            .await
+            .expect("query profile");
+        let row = rows
+            .next()
+            .await
+            .expect("next")
+            .expect("profile row exists");
+        ProfileRow {
+            prefix: row.get(0).expect("prefix"),
+            cmd: row.get(1).expect("cmd"),
+            headless_cmd: row.get(2).expect("headless_cmd"),
+            args: row.get(3).expect("args"),
+            cwd: row.get(4).expect("cwd"),
+            config_dir: row.get(5).expect("config_dir"),
+            mcp_seed: row.get(6).expect("mcp_seed"),
+            output_mode: row.get(7).expect("output_mode"),
+            timeout_ms: row.get(8).expect("timeout_ms"),
+            api_auth_mode: row.get(9).expect("api_auth_mode"),
+            api_key_env_var: row.get(10).expect("api_key_env_var"),
+            api_base_url: row.get(11).expect("api_base_url"),
+            updated_at: row.get(12).expect("updated_at"),
+        }
+    }
+
+    /// d3.12 test 1 — THE END-TO-END v10 LOCK, and the restoration of the
+    /// legacy-plaintext coverage d3.11 had to delete (`read_path_ignores_legacy_
+    /// env_column`: its raw INSERT of an `env` value is a hard SQL error once the
+    /// column is gone, so only a real v9-shaped db migrated FORWARD can still
+    /// exercise legacy data).
+    ///
+    /// A v9 db carrying one profile with a plaintext `OPENROUTER_API_KEY` value
+    /// and DISTINCT values in all 13 surviving columns migrates to v10: version
+    /// stamped, `env` gone, NAME harvested, VALUE absent, and every other column
+    /// byte-identical. Salvage is asserted by VALUE, never by a column count — a
+    /// migration that replaced the row with a shipped default would satisfy a
+    /// count, hence the explicit `prefix != "claude"` check.
+    ///
+    /// FAILS on a pre-d3.10 tree by construction: at `SCHEMA_VERSION == 9` the
+    /// `9 =>` arm never runs, so `migrate` stamps 9 (not 10), `env` survives, and
+    /// `migration.v10.env_dropped` is never written.
+    #[tokio::test]
+    async fn v9_file_migrates_to_v10_env_column_dropped_names_recorded() {
+        let conn = v9_conn().await;
+        conn.execute_batch(
+            r#"INSERT INTO harness_profiles (
+                 prefix, cmd, headless_cmd, args, env, cwd, config_dir, mcp_seed,
+                 output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at
+               ) VALUES (
+                 'legacy-omp', 'omp-cmd', 'omp-headless --run', '["--flag","--two"]',
+                 '{"OPENROUTER_API_KEY":"sk-d3p12-unique-plaintext"}',
+                 '/legacy/cwd', '/legacy/cfg', '{"mcpServers":{}}',
+                 'jsonl', 4242, 'api_key', 'OPENROUTER_API_KEY',
+                 'https://legacy.example/v1', '2019-05-06T07:08:09Z'
+               )"#,
+        )
+        .await
+        .expect("seed legacy v9 profile");
+
+        migrate(&conn).await.expect("migrate 9 -> 10");
+
+        assert_eq!(user_version(&conn).await.expect("uv"), 10, "stamped v10");
+        let cols = profile_columns(&conn).await;
+        assert!(
+            !cols.iter().any(|(name, _)| name == "env"),
+            "env absent from table_info: {cols:?}"
+        );
+
+        let marker = read_marker(&conn).await.expect("marker written");
+        assert!(
+            marker.contains("OPENROUTER_API_KEY"),
+            "harvested NAME missing from marker {marker}"
+        );
+        assert!(
+            !marker.contains("sk-d3p12-unique-plaintext"),
+            "plaintext VALUE leaked into marker {marker}"
+        );
+
+        let got = read_profile_row(&conn, "legacy-omp").await;
+        assert_eq!(
+            got,
+            ProfileRow {
+                prefix: "legacy-omp".to_string(),
+                cmd: "omp-cmd".to_string(),
+                headless_cmd: "omp-headless --run".to_string(),
+                args: r#"["--flag","--two"]"#.to_string(),
+                cwd: Some("/legacy/cwd".to_string()),
+                config_dir: "/legacy/cfg".to_string(),
+                mcp_seed: Some(r#"{"mcpServers":{}}"#.to_string()),
+                output_mode: "jsonl".to_string(),
+                timeout_ms: 4242,
+                api_auth_mode: "api_key".to_string(),
+                api_key_env_var: Some("OPENROUTER_API_KEY".to_string()),
+                api_base_url: Some("https://legacy.example/v1".to_string()),
+                updated_at: "2019-05-06T07:08:09Z".to_string(),
+            },
+            "every non-secret column survives the DROP COLUMN table rewrite byte-for-byte"
+        );
+        assert_ne!(
+            got.prefix, "claude",
+            "the fixture row survived; it was not replaced by a shipped default"
+        );
+    }
+
+    /// d3.12 test 2 — CRASH REPLAY. The v10 DDL and its `user_version` stamp are
+    /// separate autocommits, so a crash between them re-enters the `9 =>` arm with
+    /// `env` already gone. Simulated by dropping the column while leaving the
+    /// stamp at 9. `migrate` must return `Ok` (never the measured bare-ALTER
+    /// `no such column: "env"`), reach 10, and leave the already-harvested marker
+    /// byte-identical — a re-harvest over a missing column would clobber it.
+    #[tokio::test]
+    async fn v10_migration_replays_after_crash_between_drop_and_stamp() {
+        let conn = v9_conn().await;
+        seed_profile(&conn, "a", r#"{"OPENROUTER_API_KEY":"sk-crash"}"#).await;
+        record_dropped_env_names(&conn)
+            .await
+            .expect("pre-crash harvest");
+        let before = read_marker(&conn).await.expect("marker");
+
+        // Crash point: DDL applied, stamp never landed.
+        conn.execute_batch(DDL_V10_DROP_ENV)
+            .await
+            .expect("drop env");
+        assert_eq!(user_version(&conn).await.expect("uv"), 9, "stamp still 9");
+
+        migrate(&conn)
+            .await
+            .expect("replay must be Ok, not `no such column`");
+        assert_eq!(user_version(&conn).await.expect("uv2"), 10);
+        assert_eq!(
+            read_marker(&conn).await.as_deref(),
+            Some(before.as_str()),
+            "marker unchanged by the replay"
+        );
+    }
+
+    /// d3.12 test 3 — a second `migrate` over an already-v10 db is a clean no-op:
+    /// no unguarded ALTER re-fires, and the marker is not rewritten.
+    #[tokio::test]
+    async fn v10_migration_is_idempotent() {
+        let conn = v9_conn().await;
+        seed_profile(&conn, "a", r#"{"OPENROUTER_API_KEY":"sk-idem"}"#).await;
+
+        migrate(&conn).await.expect("first migrate");
+        let after_first = read_marker(&conn).await.expect("marker");
+
+        migrate(&conn).await.expect("second migrate is a no-op");
+        assert_eq!(user_version(&conn).await.expect("uv"), 10);
+        assert_eq!(profile_columns(&conn).await.len(), 13, "shape unchanged");
+        assert_eq!(
+            read_marker(&conn).await.as_deref(),
+            Some(after_first.as_str())
+        );
+    }
+
+    /// d3.12 test 5 — ZERO ELIGIBLE. A v9 db with NO `harness_profiles` rows
+    /// migrates to 10 and writes NO `migration.v10.env_dropped` row. An empty
+    /// marker would be a false durable claim that names were erased.
+    #[tokio::test]
+    async fn zero_eligible_v9_migrates_to_v10_with_no_marker() {
+        let conn = v9_conn().await;
+
+        migrate(&conn).await.expect("migrate 9 -> 10");
+
+        assert_eq!(user_version(&conn).await.expect("uv"), 10);
+        assert!(
+            !profile_columns(&conn)
+                .await
+                .iter()
+                .any(|(name, _)| name == "env"),
+            "env still dropped on an empty table"
+        );
+        assert!(
+            read_marker(&conn).await.is_none(),
+            "no rows harvested, so no marker may be claimed"
         );
     }
 

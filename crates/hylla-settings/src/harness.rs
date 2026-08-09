@@ -3,8 +3,10 @@
 //! for `claude` / `codex` / `omp`.
 //!
 //! SECURITY (HYLLA.md §12): a profile carries an API-key env-var *NAME*
-//! ([`HarnessProfile::api_key_env_var`]), NEVER a secret value. There is no
-//! column, field, or code path here that persists a key value — see the
+//! ([`HarnessProfile::api_key_env_var`]), NEVER a secret value. As of schema
+//! v10 (D2-α) this holds in FACT, not just intent: the plaintext
+//! `harness_profiles.env` column is dropped and no write path here names it, so
+//! no column, field, or code path persists a key value — see the
 //! `no_secret_value_field` type-level test below.
 
 use std::collections::BTreeMap;
@@ -139,7 +141,6 @@ impl SettingsDb {
         }
         reject_env_values(profile)?;
         let args_json = serde_json::to_string(&profile.args)?;
-        let env_json = serde_json::to_string(&profile.env)?;
         let mcp_seed = profile
             .mcp_seed
             .as_ref()
@@ -150,12 +151,12 @@ impl SettingsDb {
         self.conn()
             .execute(
                 "INSERT INTO harness_profiles (
-                    prefix, cmd, headless_cmd, args, env, cwd, config_dir, mcp_seed,
+                    prefix, cmd, headless_cmd, args, cwd, config_dir, mcp_seed,
                     output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT(prefix) DO UPDATE SET
                     cmd = excluded.cmd, headless_cmd = excluded.headless_cmd,
-                    args = excluded.args, env = excluded.env, cwd = excluded.cwd,
+                    args = excluded.args, cwd = excluded.cwd,
                     config_dir = excluded.config_dir, mcp_seed = excluded.mcp_seed,
                     output_mode = excluded.output_mode, timeout_ms = excluded.timeout_ms,
                     api_auth_mode = excluded.api_auth_mode,
@@ -166,7 +167,6 @@ impl SettingsDb {
                     profile.cmd.clone(),
                     profile.headless_cmd.clone(),
                     args_json,
-                    env_json,
                     opt_text(profile.cwd.as_ref().map(|p| p.as_str().to_string())),
                     profile.config_dir.as_str().to_string(),
                     opt_text(mcp_seed),
@@ -248,21 +248,19 @@ impl SettingsDb {
         for profile in default_profiles() {
             reject_env_values(&profile)?;
             let args_json = serde_json::to_string(&profile.args)?;
-            let env_json = serde_json::to_string(&profile.env)?;
             let affected = self
                 .conn()
                 .execute(
                     "INSERT INTO harness_profiles (
-                        prefix, cmd, headless_cmd, args, env, cwd, config_dir, mcp_seed,
+                        prefix, cmd, headless_cmd, args, cwd, config_dir, mcp_seed,
                         output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                      ON CONFLICT(prefix) DO NOTHING",
                     libsql::params![
                         profile.prefix.clone(),
                         profile.cmd.clone(),
                         profile.headless_cmd.clone(),
                         args_json,
-                        env_json,
                         opt_text(profile.cwd.as_ref().map(|p| p.as_str().to_string())),
                         profile.config_dir.as_str().to_string(),
                         Value::Null, // no default MCP seed
@@ -286,19 +284,22 @@ impl SettingsDb {
 /// silently misassigns every later field, so `profile_columns_index_contract`
 /// locks the order against a real row's `column_name`.
 ///
-/// `env` is DELIBERATELY ABSENT (D2-α d3.6). The column still exists at schema
-/// v9 and is dropped at v10; a v9 file therefore still carries legacy plaintext
-/// values (HYLLA.md §12). Omitting it from the projection makes those values
-/// UNREADABLE through this API before the drop lands — a `SELECT` skipping a
-/// column is valid at both versions, so the read side moves first.
+/// `env` is ABSENT because the column no longer EXISTS: schema v10 dropped it
+/// (HYLLA.md §12). The read side moved first (d3.6, while v9 still carried
+/// legacy plaintext values) so migration never had a window where they were
+/// readable through this API.
 const PROFILE_COLUMNS: &str = "prefix, cmd, headless_cmd, args, cwd, config_dir, mcp_seed, \
      output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at";
 
-/// Preflight: refuses a profile carrying env VALUES before ANY write can reach
-/// the plaintext `env` column (HYLLA.md §12 — names persist, values stay in the
-/// environment). Schema still HAS the column; this makes the leak unreachable
-/// through the public API until it is dropped. Called by EVERY write path so
-/// the two cannot drift (DL-164: a one-path preflight is the recorded defect).
+/// Preflight: refuses a profile carrying env VALUES (HYLLA.md §12 — names
+/// persist, values stay in the environment). The plaintext `env` column is GONE
+/// at schema v10, so this is no longer a stopgap around a leaky column: it is
+/// the PERMANENT fail-loud contract that a declared env VALUE is never
+/// persisted. Without it a caller's values would vanish SILENTLY — the write
+/// would succeed and the round-trip would just come back empty, which is
+/// exactly the silent default-coercion HYLLA.md §3 forbids.
+/// Called by EVERY write path so the two cannot drift (DL-164: a one-path
+/// preflight is the recorded defect).
 /// `names` comes straight from `BTreeMap::keys`, already key-sorted — no
 /// re-sort. Values are never read, so neither the error nor a log can leak one.
 fn reject_env_values(profile: &HarnessProfile) -> Result<(), SettingsError> {
@@ -514,18 +515,35 @@ mod tests {
         assert_eq!(got.api_base_url, p.api_base_url);
     }
 
-    /// Acceptance (c), D2-α d3.6: a legacy v9 row carrying plaintext env VALUES
-    /// (raw INSERT — the public write path refuses them) reads back EMPTY. Locks
-    /// that the read projection stopped surfacing the column BEFORE the v10 drop.
+    /// RENAMED + PREMISE REWRITTEN (D2-α d3.11). Was
+    /// `read_path_ignores_legacy_env_column`: it raw-INSERTed plaintext env
+    /// VALUES to prove the v9-era projection skipped them. At v10 the column is
+    /// DROPPED, so that INSERT is a hard SQL error and the premise is dead — the
+    /// leak is designed out, not filtered out. What still needs locking: `env`
+    /// cannot come back through the schema, and `row_to_profile` maps every
+    /// remaining position correctly with `env` synthesized EMPTY.
     #[tokio::test]
-    async fn read_path_ignores_legacy_env_column() {
+    async fn read_path_yields_empty_env_after_v10_drop() {
         let db = SettingsDb::open_in_memory().await.expect("open");
+        let mut cols = db
+            .conn()
+            .query("PRAGMA table_info(harness_profiles)", ())
+            .await
+            .expect("pragma");
+        while let Some(row) = cols.next().await.expect("next") {
+            assert_ne!(
+                row.get::<String>(1).expect("col name"),
+                "env",
+                "v10 dropped the plaintext env column; it must not return"
+            );
+        }
+
         db.conn()
             .execute(
                 "INSERT INTO harness_profiles (
-                    prefix, cmd, headless_cmd, args, env, cwd, config_dir, mcp_seed,
+                    prefix, cmd, headless_cmd, args, cwd, config_dir, mcp_seed,
                     output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, updated_at
-                 ) VALUES ('legacy', 'x', 'x -q', '[\"a\"]', '{\"K\":\"V\"}', NULL, 'cfg', NULL,
+                 ) VALUES ('legacy', 'x', 'x -q', '[\"a\"]', NULL, 'cfg', NULL,
                     'jsonl', 1000, 'api_key', 'MY_KEY_NAME', NULL, '1970-01-01T00:00:00Z')",
                 (),
             )
@@ -533,7 +551,7 @@ mod tests {
             .expect("raw insert");
 
         let got = db.harness_get("legacy").await.expect("get").expect("some");
-        assert!(got.env.is_empty(), "legacy env values must not surface");
+        assert!(got.env.is_empty(), "env is synthesized empty, never stored");
         // Every OTHER field still lands correctly (index shift is not silent).
         assert_eq!(got.args, vec!["a".to_string()]);
         assert_eq!(got.config_dir, Utf8PathBuf::from("cfg"));
@@ -709,7 +727,12 @@ mod tests {
             cols.push(row.get::<String>(1).expect("col name"));
         }
         assert!(cols.contains(&"api_key_env_var".to_string()));
+        // `env` is FIRST-CLASS here (D2-α d3.12, sol S9): it was the ONE column
+        // that actually persisted plaintext secret VALUES, yet the list omitted
+        // it while the destructure above spells `env: _` — so this test was
+        // vacuous on the exact column the v10 migration exists to remove.
         for forbidden in [
+            "env",
             "api_key",
             "api_secret",
             "api_key_value",
