@@ -621,8 +621,9 @@ Active sequencing = `docs/HANDOFF.md` §0-NOW; unit specs/tracks =
   inverted.** `/private/tmp/hylla-gate` (workspace) and `/private/tmp/hylla-gate-tauri` (the `app/`
   gate — needed because `app/` is workspace-EXCLUDED, DL-168). **Never `mktemp -d`; never rotate
   these.** Mint a third ONLY to diagnose an HK8 recurrence, and delete it that session.
-  **Measured 2026-08-09: ~64 GB across SIX `hylla-gate*` dirs** (41 + 13 + 9.2 + three sub-GB
-  one-offs) — DL-167 traded unbounded COUNT for unbounded SIZE and nothing watched the size.
+  **Measured 2026-08-09: ~80 GiB across NINE `hylla-*` gate dirs; after reclaim, ~58 GB across the
+  TWO standing dirs** — DL-167 traded unbounded COUNT for unbounded SIZE and nothing watched the size.
+  **Re-derive with `cargo xtask reclaim`; do not expect these figures to hold.**
   `cargo xtask reclaim` now REPORTS gate-dir sizes; it is report-only BY DESIGN and deletes nothing,
   because scratch holds §5 acceptance evidence (Sol transcripts, probe stdout) until promoted into
   `docs/evidence/`. **An over-broad reaper costs evidence, silently, which is worse than costing disk.**

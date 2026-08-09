@@ -6,21 +6,28 @@
 > `git`, or `gh` on 2026-08-08; anything that could not be verified is marked **[UNVERIFIED]** and
 > must be re-derived before it is acted on. **Line numbers from any source are hints to RE-DERIVE.**
 
-## 0-DEMOS. THE THREE MVP DEMOS — BLOCKER STATE, byte-verified 2026-08-08 at `9c75a74b`
+## 0-DEMOS. THE THREE MVP DEMOS — BLOCKER STATE, rows re-verified 2026-08-09
 
-**Do not plan demo work without reading this.** The demos are not merely unstarted; TWO of THREE are
-blocked on named units that DO NOT EXIST. Verified by grep at this SHA, re-derive before acting.
+**Do not plan demo work without reading this.** The demos are not merely unstarted: **ALL THREE are
+blocked**, and an earlier version of this section wrongly said two of three. Re-derive every cited
+`file:line` before acting — they drift.
 
 | demo | state | verified blocker |
 |---|---|---|
 | **A — CODE vuln** | **BLOCKED — and harder than B** | **The old "NOT blocked structurally" was WRONG and is REFUTED (DL-174).** SIX absent preconditions, byte-verified: no Python dep ecosystem (`hylla-ingest/src/surfaces/lockfile.rs:36-40` = Cargo/Npm/Pnpm only, no Python `ManifestParser`) · no out-of-corpus fetch (`hylla-cli/src/cmd/ingest.rs:68` = local path; RM9 deferred) · dep graph is WITHIN-CORPUS with ZERO recursion (`hylla-deps/src/nav.rs:1-12`) · SARIF ingest has ZERO production callers (`hylla-checks/src/sarif_ingest.rs:82`) and no advisory source, so the real JOIN (`hylla-deps/src/join.rs:246`) currently joins dep-DRIFT, not CVEs · zero code prompts reach production and Python's raw bage kinds fail `from_bage_kind` (`prompts/mod.rs:96`) · **needs D2.5 exactly as B does.** RUNTIME confirmation is RULED to happen OUTSIDE Hylla (DL-174) — RM19 stays deferred. |
-| **B — PAPERS/fusion** | **BLOCKED** | `rg 'fusion::fuse' crates/*/src` → **ZERO call sites**; the engine never calls fusion. **`hylla workflow run` NOW EXISTS** (`hylla-cli/src/cmd/workflow.rs`, wired at `cmd/mod.rs`), and `hylla-runtime` exists — but route resolution + admission are NOT built, and route resolution is **hard-blocked on D2-β** (the settings/harness `HarnessProfile` shapes are structurally disjoint, so shipped rows are un-spawnable). Admission is ruled T1-strict: capability ALWAYS, no top-level branch. |
+| **B — PAPERS/fusion** | **BLOCKED — but CLOSEST, and its remainder is fully ruled** | `rg 'fusion::fuse' crates/*/src` → **ZERO call sites**; the engine never calls fusion. **SHIPPED 2026-08-09:** `hylla workflow run` (`hylla-cli/src/cmd/workflow.rs`), the `hylla-runtime` crate, `routes::to_harness_profile` (**D2-β's un-spawnable-rows blocker is CLOSED** — the old "hard-blocked on D2-β" text is obsolete), `audit.db` v3 + `AdmissionRecord`, `SpawnLineage`. **REMAINING = FOUR named, ruled, sized units with ZERO developer input outstanding:** `S5a` verify-capability · `S5b` fail-closed `admit()` · route resolution across the 11 `AgentRoute` fields · `S8` engine composition. Then fusion wiring + papers corpus. Admission is ruled **T1-strict**: capability ALWAYS, no top-level branch. |
 | **C — GRAPHIFY PARITY AND BETTER** | **BLOCKED — but only on BUILD now** | **Rename SHIPPED** (`ConceptGroup`, DL-173, `46c695f8`); the old row's "un-renamed" and "R2/R3/R4 UNRULED" are BOTH obsolete. **ALL FOUR rulings are CLOSED** (DL-173: R2 = Infomap/map-equation, R3 = significance not load-bearing for MVP, R4 = γ declared fail-loud; R1 = imports-weighted, DL-149). Remaining blocker is real build effort: **ZERO topological detection exists** — verified no Louvain/Leiden/modularity/Infomap/SBM anywhere; the only graph algorithm in-tree is Tarjan SCC condensation in `hylla-enrich`. **KNOWN COST: Infomap's Rust availability is bad (404 repo / alpha-only) ⇒ likely FFI or from-scratch.** |
 
 **Consequence for sequencing: ALL THREE are blocked, and demo A is NOT the startable one** — the
-earlier claim to that effect is deleted, not softened. D2.5 (route resolution + admission) is a shared
-prerequisite for A and B; D2-β gates D2.5. C is the only one whose remaining work is purely additive
-and needs no other unit.
+earlier claim to that effect is deleted, not softened.
+
+**THE CRITICAL PATH IS SHARED, and this is the single most useful fact in this file:**
+**EMB2 + D2.5 + PR1a sit under EVERY demo, C included.** A second earlier claim — that "C is the only
+one whose remaining work is purely additive and needs no other unit" — was **REFUTED by this file's
+own §2/§3/§4**: §2 states EMB2 BLOCKS THE DEMOS; §3 states the demos run through REAL Hylla workflows
+(⇒ D2.5); §4 states PR1a is BLOCKING and **re-ingest IS required** (so "the corpus already exists" is
+also false). **Finish the shared path before choosing a demo — the choice matters less than it
+appears.** D2.5 additionally gates A and B specifically. See §0-NOW.
 
 ## 0. WHAT HYLLA IS FOR — read this before scoping anything
 
@@ -45,13 +52,108 @@ ENFORCES that what was declared actually happened, and HARD-FAILS surfacing the 
 you are about to build would compile in a workflow, fusion, taxonomy, hook, tool, or isolation
 policy: STOP, it is wrong.
 
+## 0-NOW. DO THIS NEXT — depth-first on ONE demo (orch recommendation, 2026-08-09)
+
+**READ THIS BEFORE PLANNING ANYTHING.** The 2026-08-09 session shipped 33 commits — renames, schema
+v11, secret elimination, wire reprojections, disk tripwire — and moved **ZERO demos to green**.
+All of it was necessary; none of it converged. **Breadth-first enforcement generates more
+enforcement.** The failure mode to avoid is another wave of correct hygiene that leaves the demos
+exactly one wave away.
+
+**RECOMMENDED: drive DEMO B depth-first.** An orchestrator first recommended C and QA **REFUTED the
+reasoning**; the corrected case is recorded here because the refuted version was arithmetic-shaped and
+persuasive.
+
+- **B's remainder is FOUR NAMED, RULED, SIZED units with ZERO developer input outstanding:** `S5a`
+  (verify capability), `S5b` (fail-closed `admit()`), route resolution across the 11 `AgentRoute`
+  fields, `S8` (engine composition). DL-172 closed all three route rulings; T1-strict is ruled;
+  DL-176 ruled `pin_tools`. **C's single blocker sits behind an UNSIZED RESEARCH FORK** (FFI-to-C++
+  vs from-scratch map equation), and an FFI arm drags in HYLLA.md §2 dependency policy — pin, release
+  date, yank status, RUSTSEC. **Four sized build units beat one unsized research fork on variance.**
+- **B amortizes; C does not.** §0-DEMOS: D2.5 is a shared prerequisite for **A and B**. C's work
+  amortizes across zero other demos.
+- **Parity is the FLOOR, not the differentiator** (HYLLA.md §1). §0 below: Hylla *actually is* the
+  grounding-moment engine. Going depth-first on the floor while the differentiator stays unbuilt is
+  arguably the same failure mode this section exists to escape.
+- **C needs MORE than the algorithm anyway:** §2's Community block requires an **edge-ablation
+  comparison** before the cross-file figure can be claimed in any paper.
+
+**THE "C has exactly ONE dependency" CLAIM WAS FALSE and this file refuted it.** §2 states
+"EMB2 … BLOCKS THE DEMOS"; §3 states the demos run through REAL Hylla workflows (⇒ D2.5); §4 states
+PR1a is BLOCKING and **re-ingest IS required** (so "the corpus exists" was also wrong). **Whichever
+demo is chosen, EMB2 + D2.5 + PR1a are on the path.** That is the actual critical path — it is
+SHARED, not demo-specific, which is the strongest argument for finishing D2.5 next regardless.
+
+If C is chosen anyway, its first node is RESEARCH, not build: DL-173 ruled R2 = Infomap / map
+equation and **`SPEC.md:1497-1498`** records its Rust availability as bad (404 repo / alpha-only).
+Size it before committing — "plausibly modest" is exactly the class of estimate this session got
+wrong repeatedly.
+
+**PROCESS FIXES OWED — encode in `docs/CASCADE_METHODOLOGY.md`, they are not optional hygiene.**
+The 2026-08-09 orchestrator defects clustered into THREE shapes, each with a concrete rule:
+1. **Inferred over a correct document.** (harness split; "shape already matches"; a false docstring
+   shipped; a developer ruling requested on a false premise.) **RULE: every brief premise carries a
+   `file:line` OR is labelled `UNVERIFIED — verify first`. No premise stated bare.**
+2. **Costed prose and fixtures at ZERO.** (Repeatedly; every over-budget droplet cited this cause.)
+   **RULE, stated as a countable procedure because the category version is a platitude: a planner's
+   budget line is `prod_code + rustdoc + fixture_churn`, where `fixture_churn` = the COUNT of existing
+   tests the change invalidates, derived by `rg` BEFORE the budget is written, and stated in the
+   droplet. A rename touching N tests costs N.** Plan-QA rejects any budget that omits the `rg` that
+   produced the fixture count. **Reconciles with DL-143 as follows: the hard 100 applies to the SUM;
+   a droplet exceeding it purely on fixture_churn is a re-cut, not an exception.**
+3. **Reasoned about concepts, not callers.** (TWO backwards cascade edges: `C/D/F4 blocked_by B`, and
+   `F2/F3 blocked_by F4`.) **RULE: no `blocked_by` without an enumerated call-site table. Edges
+   follow callers.**
+
+**FE EVIDENCE — an orchestrator's root cause was REFUTED BY EXPERIMENT. Read this before "fixing" it.**
+§9 requires Playwright vs a real backend, and the 2026-08-09 session reported `NOT EXECUTED` for the
+harness settings surface. An orchestrator diagnosed "Tauri APIs called UNGUARDED AT MOUNT throw and
+tear down the React root", naming `useWindowFocus.ts:12`, `useWindowTitle.ts:45`,
+`settings/store.ts:19`, `ai/lib/*`. **QA RAN the spec. The React root RENDERED** — Playwright resolved
+`[data-testid="harness-new"]` and attempted the click. **Every named mechanism is wrong:**
+- **`LazyStore` is ASYNC-ONLY** (`@tauri-apps/plugin-store` — every method `async`, lazy `get store()`).
+  It yields REJECTED PROMISES, never a sync throw, so it **cannot** tear down a React root. Five of
+  the seven cited sites were LazyStore.
+- **`useWindowFocus`/`useWindowTitle`/`useAppCloseGuard` mount from `app/src/app/App.tsx` —
+  `index.html` ONLY, not on `settings.html`'s tree.** Zero of the named mechanisms are on the path of
+  the surface in question.
+- `settings/store.ts:19` is an **import line**; construction is `:344`. You cannot guard a call site
+  at an import.
+
+**THE ACTUAL ROOT CAUSE — two things, both real, neither architectural:**
+1. **The orchestrator never supplied a live devserver.** §9 requires orch to pass the live-backend URL
+   into FE spawns; it did not, so `route.fetch()` to `127.0.0.1:4952` failed. **This is a dispatch
+   defect, not a product defect.**
+2. **`app/tests/e2e/settings-harness.spec.ts` IS STALE W.R.T. D2-β.** It fills
+   `harness-field-prefix` and `harness-field-headless_cmd`; the shipped UI renders
+   **`harness-field-argv`** (`app/src/settings/sections/HarnessSection.tsx`). **The prescribed
+   "guard the call sites" fix would NOT have made this spec pass.** ← fix this first.
+
+**Do NOT delete the guarding idea outright** — `rg -n 'getCurrentWindow\(\)|getCurrentWebview\(\)|new LazyStore' app/src --glob '!**/*.test.*'`
+returns **22 sites in 13 files** (the orchestrator's list undercounted by 15, missing
+`src/main.tsx:36`, `src/settings/main.tsx:22`, `useAppCloseGuard.ts:34,47,63`, `WindowControls.tsx:23,38`,
+`useExplorerFileDrop.ts:56`, `useTerminalFileDrop.ts:33`, `spaces/lib/store.ts:27`,
+`ThemesSection.tsx:1003,1008,1237,1248`). Guarding may still be needed for `index.html`-tree surfaces —
+but it must be **driven by an executed failure, never by inference.** `isTauriRuntime()`
+(`app/src/lib/hylla/transport.ts:105`) and `client.ts:564` are confirmed real and are the right probe.
+
+**MAKE THE EVIDENCE MANDATORY:** FE acceptance requires three RETAINED
+`.playwright-mcp/<droplet>-<viewport>.png` artifacts + a console-error assertion, and orch MUST supply
+the live-backend URL. **NO PRECEDENT ARTIFACT EXISTS TODAY** — a CG-8 run claiming "12/12 across three
+breakpoints with retained screenshots" left **ZERO artifacts** (`app/.playwright-mcp` has 107 files,
+none matching; `docs/evidence/` has only `CGRENAME_BASELINE.txt`). HYLLA.md §9: *a claimed measurement
+with no retained artifact is not evidence.* **Mandating retention while citing an unretained precedent
+is exactly the gap this rule closes.**
+
 ## 1. LIVE STATE
 
-- **CI: last GREEN at `45ecb06e` (ci + coverage SUCCESS). `origin/main` is AHEAD of that** — this
-  file's own commit and any later docs commits are NOT covered by that run. **Never read this bullet
-  as "HEAD is green."** Re-derive both halves: `git rev-parse --short HEAD` AND
-  `gh run list --limit 5 --json conclusion,headSha,name`. Never quote a CI verdict from prose, and
-  never treat a shell exit code as the verdict (ARTICLES.md B5 #1).
+- **CI: re-derive it, never quote it from here.** `git rev-parse --short HEAD` AND
+  `gh run list --limit 5 --json conclusion,headSha,name`. As of 2026-08-09 both `88e3a07f` and
+  `7bd7e374` concluded **ci = success**. **`ci` and `coverage` are DIFFERENT WORKFLOWS and conflating
+  them has already caused a false claim here:** `coverage` is **nightly SCHEDULED**, not
+  push-triggered — check it separately with `gh run list --workflow coverage`, and do not read a green
+  `ci` as covering it. **Never read any bullet here as "HEAD is green", and never treat a shell exit
+  code as the verdict** (ARTICLES.md B5 #1).
 - **SIBLING REPO `lagom` HAS UNCOMMITTED WORK — `/Users/evanschultz/Developer/hylla/lagom/main` @
   `5c7ac1a`.** Two modified files (`crates/lagom-core/src/policy.rs`,
   `crates/lagom-proxy/src/lib.rs`), `just ci` GREEN (90 core / 33 config / 28 proxy / 21 cli / 18
@@ -99,12 +201,24 @@ depends on `hylla-harness`. **This is a LAYERING RULING, not a compile constrain
   the `migration.v10.env_dropped` marker row is user-writable and a pre-existing STRING is
   indistinguishable from a harvested name; parse boundaries outside `hylla-settings` are UNAUDITED
   (DL-169). Named follow-up: have `setting_set` REJECT writes to reserved `migration.*` keys.
-- **D2-β — canonical `HarnessProfile`.** Two incompatible types share the name:
-  `hylla-settings/src/harness.rs:95 prefix: String` vs `hylla-harness/src/profile.rs:123
-  prefix: Vec<String>`, so **every shipped default row is un-spawnable by construction.** Canonical
-  type lives in `hylla-settings` (`hylla-settings → hylla-harness` would cycle via
-  `hylla-workflow/Cargo.toml:21`). Collapse `prefix|cmd|headless_cmd|args` into ONE
-  `argv: Vec<String>` + new `name` PK.
+- **D2-β — `argv` + `name` PK. ✅ DONE 2026-08-09, schema v11, all four transports green.**
+  `hylla-settings` 115/115 · `hylla-fe-api --features devserver` **43/43** (28 without the feature —
+  the count depends on the feature set, so always state which) · Tauri 360/360 (2 leaky) ·
+  TS 654 passed / **3 SKIPPED** / 657. **"Green" here means vitest + cargo ONLY — the browser e2e for
+  the harness surface is STALE AND FAILING** (`settings-harness.spec.ts` fills
+  `harness-field-prefix`/`-headless_cmd`; the shipped UI renders `harness-field-argv`). See §0-NOW.
+  Every leg locks `argv`
+  against shell-splitting with an embedded-space element (`["claude","-p","two words"]` stays 3).
+  DL-179's data-loss bug is now a PERMANENT crash-replay test that goes RED with
+  `F3: harness_profiles PERMANENTLY LOST`. DL-178's divergent-`headless_cmd` refusal is executable.
+  **⚠ THE TYPE COLLAPSE DID NOT HAPPEN, and the earlier "canonical type lives in `hylla-settings`"
+  placement is SUPERSEDED by DL-183.** `hylla-harness/src/profile.rs:120-157` **STILL declares the
+  4-way split** — `prefix: Vec<String>`, `cmd`, `headless_cmd`, `args`. Only `hylla-settings` was
+  converted. **`HYLLA.md` §1's `split prefix/cmd/headless_cmd/args (profile.rs)` pending-defect
+  bullet REMAINS OPEN and is CORRECT** — an orchestrator inferred otherwise and shipped a false
+  docstring for it (since corrected). **DL-183 ruled LAYER-ABOVE:** the conversion lives in
+  `hylla_runtime::routes::to_harness_profile`, NOT a new leaf crate. Argv-izing `hylla-harness`
+  (≫100 prod LOC across 8 files + 3 insta snapshots) remains independently valuable and unclaimed.
 - **D2-γ — placeholder substitution AND ENFORCEMENT** (`${RUN_DIR}` form, `$${` escape), plus the
   adapter argv rewrite. Hylla must verify every REQUIRED placeholder was declared and hard-fail —
   substitution alone is the half §1 forbids.
@@ -115,6 +229,23 @@ as the FIRST caller; MCP second. G12 does NOT require MCP triggering. Spawn cont
 `SPEC.md` §14.2.1 — enforced at workflow ADMISSION, not only at `AgentSpawner`, because a fresh CLI
 process otherwise resets lineage to depth 0.
 
+**D2.5 — WHAT LANDED 2026-08-09 (crate `hylla-runtime`), and what is left.**
+DONE: `audit.db` schema **v3** + `workflow_admissions` · `AdmissionRecord` + `record_admission`
+(duplicate `workflow_run_id` → typed error, NEVER overwrites — mutation-tested) ·
+`SpawnLineage` + `EngineError::MissingSpawnLineage` (`hylla-workflow`) · the `hylla-runtime` crate ·
+`routes::to_harness_profile` (settings row → spawnable harness profile, argv round-trip locked
+through the REAL `SpawnRequest::from_profile`, all five field forks tested) · `hylla workflow run`
+wired into the CLI command tree + `--json` report.
+**LEFT: admission itself (`S5a` verify capability, `S5b` fail-closed `admit()`), route resolution
+across all 11 `AgentRoute` fields, and engine composition (`S8`).**
+**ADMISSION IS RULED T1-STRICT (dev, 2026-08-09):** `hylla workflow run` REQUIRES a capability;
+there is **no top-level branch to fall into**. Probe D2.5-P2 measured that NO unforgeable child-side
+signal exists — `env_clear()` is total, cwd/env/ppid are all child-settable, the RunDir is not
+confinement (child read AND wrote outside it via `../../..`), and T1's unforgeability rests on the
+TOOL ALLOWLIST, not on the `settings.db` row. **Document that dependency or it "looks like security".**
+`pin_tools` is ruled built IN-PROCESS in `hylla-runtime` (DL-176) with WF5C later becoming the single
+source and that constructor DELETED — that deletion is owed.
+
 ### EMB2 — embeddings on every surface (DL-161) — BLOCKS THE DEMOS
 
 **EMBEDDINGS REQUIRED is a graph-validity invariant, not a provider policy.** Users declare provider,
@@ -123,14 +254,41 @@ every surface REJECTS it before publication. Every eligible content node exits w
 persisted, reported rejection. **Contentless nodes and zero-eligible ingests legitimately yield zero
 rows** — the invariant is about eligible content, never a raw row count.
 
-- **Exactly ONE production `with_content_embedding` call exists:** `hylla-cli/src/cmd/ingest.rs:191`.
-- **CONFIGURED CLI ingest embeds — PROVEN** end-to-end against OpenRouter (`"embedded": 8`, 8 rows,
-  every vector 6144 B = 1536×f32, production `top_k` returning 5 hits with the exact match ranked #1).
-- **CLI with NO declaration still returns vector-less SUCCESS** — must become a rejection.
-- **MCP ingest and `hylla-fe-api`/Tauri/devserver never attach a runtime** and return success DTOs
-  that omit the vector-less receipt. MCP builds a bare pipeline (`hylla-mcp/src/tools/ingest.rs:457`);
-  FE uses `code_only_pipeline` (`hylla-fe-api/src/api.rs:402`) whose constructor fixes
-  `content_embedding: None`.
+**PROGRESS 2026-08-09 — the A-chain is DONE; plan + rulings live in `docs/cascades/emb2.md`.**
+SHIPPED: **J** (`BoundedEmbedder` newtype — an unbounded client has NO type-level path into
+`ContentEmbeddingRuntime`; declared `timeout_ms`/`connect_timeout_ms`; probe EMB2-P proved both fire,
+753 ms / 702 ms, with an `ECONNREFUSED` control proving the oracle non-degenerate) · **A-err-core**,
+**A-err-payload**, **A-const**, **A-fn-a**, **A-fn-b** (the ONE shared
+`resolve_content_embedding_runtime(&Cascade, &Resolved<NonZeroU32>)`) · **F1** (the `hylla_fe_api`
+re-export — DL-163: Tauri reaches the seam through it, NEVER a new `app/src-tauri` dep, and
+`rg 'hylla-ingest' app/src-tauri/Cargo.toml` must stay ZERO) · **F4-a1** (the three-state
+`IngestSummary.embedded` receipt).
+**REMAINING: B, C, D, F2, F3, F4, H, Z** — all planned, none dispatched. **⚠ The F4 SUB-node ids
+(`F4-a1`/`F4-a2`/`F4-P`/`F4-b`) come from the F4 sub-planner's output, and only `F4-b` was written
+back into `docs/cascades/emb2.md`. The other three are UNRESOLVABLE from the plan of record — a
+reader cannot locate them.** Re-derive F4's decomposition before dispatching it, or write the
+sub-plan into `emb2.md` first. Same applies to EMB2-C's ten children (`C1a`…`C7`, `C-audit`), which
+live only in a planner report.
+
+**⚠ TWO CASCADE EDGES IN `emb2.md` WERE BACKWARDS AND ARE CORRECTED — do not re-derive them from the
+old table.** `C/D/F4 blocked_by B` (F-ORDER) and `F2/F3 blocked_by F4` (F-ORDER-2) were both written
+by reasoning about conceptual dependency instead of enumerating callers. Corrected: `C→A-fn`,
+`D→A-fn,C`, `F4→F1`, `{B-2,B-3}→{C,D,F4}`, and F2/F3 split into `-r`/`-w` legs
+(`F1→{F2-r,F3-r}→F4-b→{F2-w,F3-w}`) so the tree is green at every step.
+
+- **CLI with NO declaration still returns vector-less SUCCESS** — EMB2-C makes it a rejection.
+  **DEV-RULED 2026-08-09: the reject is UNIVERSAL across `hylla-cli`, not ingest-only.** It lands in
+  `resolve_embed_content_dim` (`common.rs:218`), which feeds `open_storage` and is reached by
+  `serve.rs:132`, `skill.rs:196` AND `retraction.rs:298`. **COST accepted deliberately: a user with an
+  existing VECTOR-LESS corpus can no longer run `hylla skill`, `hylla serve`, or retraction until they
+  declare an embedding model.** Bonus: `build_server` then Errs before `serve_stdio` for free,
+  pre-satisfying half of EMB2-D.
+- **MCP ingest and Tauri/devserver still never attach a runtime.** MCP builds a bare pipeline
+  (`hylla-mcp/src/tools/ingest.rs:457`); FE `code_only_pipeline` (`hylla-fe-api/src/api.rs:409`) fixes
+  `content_embedding: None` — **now the ONE remaining production `content_embedding: None`, at
+  `pipeline.rs:496`.** `code_only.rs:79`'s `None` is the **DOC LOADER**, NOT the runtime; an
+  acceptance grep written against the false two-site pre-state reads as already-satisfied and catches
+  nothing.
 - **The concept path cannot authenticate:** `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
   AUTHLESS `OpenAiCompat::new` for both embedder and chat.
 - **openai-compat timeouts — CORRECTED 2026-08-08, the old "adapter has NO HTTP timeouts" is FALSE.**
@@ -155,9 +313,11 @@ rows** — the invariant is about eligible content, never a raw row count.
   (`docs/evidence/CGRENAME_BASELINE.txt`). Wire break confirmed END TO END against a live devserver on
   the canonical 65,275-node fixture, 12/12 across three breakpoints, response key order byte-matching
   the Rust lock. **Do NOT read this as parity achieved — see (B).**
-- **(B) ADD genuine imports-weighted topological community detection.** Graphify produces ~716
-  communities, ~360 of them spanning multiple files (re-derive; volatile). Hylla has ZERO. **Rename
-  alone does not satisfy graphify parity.** **Do NOT over-read the cross-file figure:** it proves only
+- **(B) ADD genuine imports-weighted topological community detection.** Graphify produces several
+  hundred communities, a large fraction spanning multiple files — **RE-DERIVE the numbers from
+  `graphify-out/graph.json` immediately before use; they drift every rebuild** (a 2026-08-08 snapshot
+  read 716/360, a 2026-08-09 one read 686). Hylla has ZERO. **Rename alone does not satisfy graphify
+  parity.** **Do NOT over-read the cross-file figure:** it proves only
   that the clusters are not file-local — it does NOT prove containment edges failed to drive the
   clustering. An edge-ablation comparison is required before making that claim in any paper.
 - **Name RATIFIED and SHIPPED** (`SPEC.md:1237`, `HYLLA.md:582`). All SEVEN identifiers moved

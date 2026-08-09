@@ -4690,6 +4690,62 @@ FE ingest paths is a named blocker for the demos, not a nice-to-have.**
 The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
 **authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
 
+## DL-184 · Doc-QA REFUTED the orchestrator's FE root cause BY EXPERIMENT (QA, 2026-08-09)
+
+**The orchestrator diagnosed the Playwright gap from source inference. QA RAN the spec and the
+diagnosis was wrong on every named mechanism.** Recorded because the wrong answer was specific,
+confident, and would have produced a real code change that fixed nothing.
+
+**THE REFUTED CLAIM.** §0-NOW asserted: "modules call Tauri APIs UNGUARDED AT MOUNT, which throws and
+tears down the React root", naming `useWindowFocus.ts:12`, `useWindowTitle.ts:45`,
+`settings/store.ts:19`, `ai/lib/*`. Fix proposed: guard them with the existing `isTauriRuntime()`.
+
+**REFUTED.** QA ran `playwright test tests/e2e/settings-harness.spec.ts --project=desktop-1280x800`.
+**The React root RENDERED** — Playwright resolved `[data-testid="harness-new"]` and attempted a click.
+- **`LazyStore` is ASYNC-ONLY** — every method `async`, lazy `get store()`. It yields REJECTED
+  PROMISES, never a sync throw, so it **cannot** tear down a React root. **Five of the seven cited
+  sites were LazyStore.**
+- **`useWindowFocus`/`useWindowTitle`/`useAppCloseGuard` mount from `app/src/app/App.tsx` —
+  `index.html` ONLY, not on `settings.html`'s tree.** Zero named mechanisms were on the path.
+- `settings/store.ts:19` is an IMPORT line; construction is `:344`. A call site cannot be guarded at
+  an import.
+- The site list also UNDERCOUNTED: `rg 'getCurrentWindow\(\)|getCurrentWebview\(\)|new LazyStore'` →
+  **22 sites in 13 files**, not 7.
+
+**ACTUAL ROOT CAUSE — two, both mundane, both orchestrator-side:**
+1. **Orch never supplied a live devserver.** §9 requires the orchestrator to pass the live-backend URL
+   into FE spawns. It did not, so `route.fetch()` to `127.0.0.1:4952` failed. **A DISPATCH defect
+   reported as a PRODUCT defect** — and the prior `NOT EXECUTED` verdicts inherited it.
+2. **`app/tests/e2e/settings-harness.spec.ts` was STALE since D2-β** — filling
+   `harness-field-prefix`/`-headless_cmd` against a UI that now renders `harness-field-argv`. A
+   sibling droplet had updated that file's `?prefix=`→`?name=` URLs and missed the field testids, so
+   it was HALF-migrated. **The proposed fix would not have made it pass.**
+
+**SECOND FINDING, worse in kind — A CITED PRECEDENT HAD NO ARTIFACT.** §0-NOW cited CG-8 as proof the
+pattern works: "12/12 across three breakpoints, with retained screenshots." **ZERO artifacts exist**
+(`app/.playwright-mcp` holds 107 files, none matching; `docs/evidence/` has only
+`CGRENAME_BASELINE.txt`). HYLLA.md §9: *a claimed measurement with no retained artifact is not
+evidence.* **The paragraph MANDATED retention while citing an unretained claim.** Retention is now an
+explicit acceptance item: three `.playwright-mcp/<droplet>-<viewport>.png` files that must be shown to
+EXIST by `ls`.
+
+**THIRD — the demo-C recommendation was refuted by the same file.** "C has exactly ONE hard
+dependency" is contradicted by §2 (EMB2 blocks the demos), §3 (demos run through REAL workflows ⇒
+D2.5), and §4 (PR1a BLOCKING, re-ingest IS required ⇒ "the corpus exists" is false). **EMB2 + D2.5 +
+PR1a are SHARED critical path under every demo.** Recommendation corrected to B, whose remainder is
+four named, ruled, sized units with zero developer input outstanding, versus C's unsized research fork
+plus a required edge-ablation study. Also: *parity is the FLOOR, not the differentiator* (HYLLA.md §1).
+
+**PROCESS NOTE, load-bearing.** QA declared in its FIRST LINE that it was the **Opus FALLBACK lens on
+an Opus-authored doc** — same family as the author, the measured blind spot DL-140 names. It found
+these anyway, but **Sol should re-run before this handoff is treated as RISKY-clean.** A lens
+declaring its own weakness is doing the job; treating its verdict as final would not be.
+
+**THE GENERALIZABLE RULE, now in HANDOFF §0-NOW as Rule 1:** every brief premise carries a `file:line`
+or is labelled `UNVERIFIED — verify first`. This session produced FOUR instances of the same shape —
+the harness split, "the shape already matches", a false Rust docstring, and this FE diagnosis. **All
+four were inference presented as fact, and all four were caught by someone who executed something.**
+
 ## DL-183 · DL-175 SUPERSEDED: the conversion lives ABOVE, in `hylla-runtime::routes` (dev-ruled, 2026-08-09)
 
 **SUPERSEDES DL-175's leaf-crate placement.** DL-175 ruled a new leaf crate `hylla-harness-profile`
