@@ -570,9 +570,21 @@ Active sequencing = `docs/HANDOFF.md` §0-NOW; unit specs/tracks =
   so rustc, llvm-cov, llvm-profdata come from ONE matched rustup toolchain.
 - Local nextest discovery/loader stall = old target-directory state (HK8/DL-100). Signature:
   `target/debug/deps` at `nlink=65535`, `size_bytes=28390560`; `hylla-* --list` children stuck
-  at macOS `_dyld_start` after compilation. Fix: run w/ a brand-new `CARGO_TARGET_DIR` (e.g.
-  `/private/tmp/hylla-nextest-norun-dl100`). NEVER delete/rotate the old cache without explicit
-  approval.
+  at macOS `_dyld_start` after compilation. Fix: run against the ONE STABLE gate target dir
+  `/private/tmp/hylla-gate` — **REUSED, never `mktemp -d` (DL-167)**. The old "brand-new
+  `CARGO_TARGET_DIR`" wording is SUPERSEDED: taken literally it produced **166 orphaned dirs / 91 GB
+  by 2026-08-08**, filling the volume to 291 MiB and breaking `git` mid-commit. Cargo never GCs a
+  target dir (rust-lang/cargo#13136, open), so only a human reclaims them; reuse is safe because
+  `.cargo-lock` blocks concurrent Cargo rather than corrupting state. Mint a throwaway dir ONLY to
+  diagnose an HK8 recurrence, and delete it that session. NEVER delete/rotate the old
+  `<workspace>/target` cache without explicit approval.
+- **`target/` GROWS WITHOUT BOUND — Cargo has NO target GC.** `<workspace>/target` reached **266 GB**
+  (238 GB `debug`, 23 GB `llvm-cov-target`) on 2026-08-08. Per-artifact debuginfo is already
+  minimized (`[profile.dev] debug = "line-tables-only"`, deps `debug = false`) — **the growth is
+  artifact COUNT and staleness, not artifact size**, so no profile knob fixes it. `cargo clean` has
+  no staleness-aware mode (#13136/#6229 open); `cache.auto-clean-frequency` bounds `$CARGO_HOME`
+  ONLY and reclaims nothing from `target/` — do not conflate the two. Reclaim deliberately:
+  `cargo llvm-cov clean --workspace`, `cargo clean --doc`, `cargo clean --profile <unused>`.
 - graphify incremental extraction can under-report deletions; after a deletion/refactor, inspect
   the rebuilt delta and use `graphify update . --force` ONLY when the shrink is expected +
   byte-verified.

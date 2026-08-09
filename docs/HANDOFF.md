@@ -305,6 +305,17 @@ to that exact SHA. **Documentation-only changes ride with the next code wave.**
 unexported step silently measures the HK8-saturated default. Prefix `PATH` so
 rustc/llvm-cov/llvm-profdata come from ONE rustup toolchain (§7).
 
+**`GATE_TARGET` IS ONE STABLE PATH, REUSED FOREVER — NEVER `mktemp -d` (DL-167).** This line
+previously read `export GATE_TARGET="$(mktemp -d)"`, which minted a fresh multi-GB target dir on
+every gate run. **Measured 2026-08-08: 166 orphaned dirs, 91 GB**, on a volume that reached 291 MiB
+free and began failing `git` mid-commit. Cargo NEVER garbage-collects a target directory
+(rust-lang/cargo#13136, open, every cleanup box unticked), so nothing reclaims these but a human.
+Reuse is SAFE for sequential runs: Cargo's `.cargo-lock` blocks a second process rather than
+corrupting the dir (`src/compiler/layout.rs`, `Layout::new` — "will block if the directory is
+already locked"). Mint a fresh dir ONLY to diagnose an HK8 recurrence, and DELETE it in the same
+session. Reclaim the coverage dir explicitly — `cargo llvm-cov clean --workspace` — because
+cargo-llvm-cov cleans only pre-run for correctness and never reclaims after itself.
+
 **⚠ THE GATE MUST FAIL LOUD.** An earlier version ended `|| echo "PARTITION $N FAILED"`, which SWALLOWS
 failures: when executed literally, partition 6 failed, `cargo xtask coverage` exited 100, and the block
 still returned exit 0. **`GATE_RESULT: PASS` with exit 0 is the ONLY pass.**
@@ -316,8 +327,8 @@ still returned exit 0. **`GATE_RESULT: PASS` with exit 0 is the ONLY pass.**
 ```bash
 set -o pipefail
 export PATH="/Users/evanschultz/.cargo/bin:$PATH"
-export GATE_TARGET="$(mktemp -d)"
-echo "GATE_TARGET=$GATE_TARGET"
+export GATE_TARGET=/private/tmp/hylla-gate   # STABLE + REUSED. Never mktemp -d — see DL-167.
+mkdir -p "$GATE_TARGET"; echo "GATE_TARGET=$GATE_TARGET"
 GATE_FAILURES=""
 step() { echo "=== $1 ==="; shift; "$@" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: $*"; }
 

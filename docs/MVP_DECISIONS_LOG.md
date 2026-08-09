@@ -4690,6 +4690,54 @@ FE ingest paths is a named blocker for the demos, not a nice-to-have.**
 The concept path is separately broken: `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
 **authless** `OpenAiCompat::new`, so bearer auth never attaches there either.
 
+## DL-167 · The HK8 workaround ate 91 GB; `GATE_TARGET` is now ONE stable reused dir (dev-approved, 2026-08-08)
+
+**MEASURED.** The volume reached **291 MiB free of 926 GB**. `git commit` failed mid-operation
+("unable to write new index file"), a QA twin's `clippy` died on `ENOSPC`, and every `Bash` call
+failed because the harness could not write its own output file. Breakdown, verified by `du`:
+
+| | |
+|---|---|
+| `main/target` | **266 GB** (238 `debug`, 23 `llvm-cov-target`, 4.8 `release`) |
+| `/private/tmp/hylla-*` | **91 GB across 166 dirs** |
+| orphaned `~/Library/Application Support` (Notion, Autodesk — both UNINSTALLED) | 40 GB |
+
+**ROOT CAUSE, and why "we already fixed this" was half true.** Two changes landed at different
+times and the second silently defeated the first. (1) The profile fix is REAL and still in force —
+`[profile.dev] debug = "line-tables-only"`, `[profile.dev.package."*"] debug = false`. It bounds
+per-artifact SIZE. (2) DL-100/HK8 then told every session to run with **"a brand-new
+`CARGO_TARGET_DIR`"**, and `docs/HANDOFF.md:319` implemented it as `export
+GATE_TARGET="$(mktemp -d)"`. That bounds nothing and multiplies artifact COUNT — a full cold
+workspace build (~1.5 GB `debug` + ~5.3 GB coverage instrumentation) per gate run, ×166.
+`docs/DEFERRED.md` HK8 had already recorded the correct intent — *"reuse clean target for
+subsequent gates"* — **but only the `fresh` half was ever implemented. Reuse was never wired in.**
+
+**THE GENERAL LESSON: a workaround is a change to the system and needs the same cost accounting as
+a feature.** HK8's brief was "make the loader stall go away," it did, and nobody priced the
+recurring 7 GB. A gotcha entry in a constitution is an INSTRUCTION that every future session
+executes literally — §11 is read and obeyed without re-derivation, exactly like §0-NOW.
+
+**PRIMARY-SOURCE FINDINGS** (verified 2026-08-08, quotes in the research artifact):
+- **Cargo NEVER garbage-collects `target/`.** rust-lang/cargo#13136 OPEN, every cleanup box
+  unticked. The Cargo Book: build-artifact tracking "is not yet implemented."
+- **`cache.auto-clean-frequency` (stable 1.88) covers `$CARGO_HOME` ONLY.** It reclaims ZERO bytes
+  from `target/`. Conflating these is the likeliest error in this area — stated so it is not made.
+- **A shared target dir is safe for sequential runs.** `.cargo-lock` + `Layout::new` "will block if
+  the directory is already locked" — it blocks, it does not corrupt. The real hazard of sharing is
+  spurious rebuild churn between differing configurations, which is a TIME cost, not a disk one.
+- **`cargo-llvm-cov` never reclaims after itself** (cleans only pre-run, for correctness). Its 23 GB
+  is steady state; `cargo llvm-cov clean --workspace` is required.
+- **`cargo-sweep` REJECTED as a dependency:** its own README's first line declares it UNMAINTAINED.
+  Adopting it would violate HYLLA.md §2's maintenance-evidence policy.
+
+**RULINGS.** (1) `GATE_TARGET` = `/private/tmp/hylla-gate`, stable and reused; `mktemp -d` is
+BANNED there. (2) A throwaway dir is permitted ONLY to diagnose an HK8 recurrence and MUST be
+deleted that session. (3) Reclaim is explicit and Cargo-native — no unmaintained tooling. (4) No
+new profile knob: `split-debuginfo` packing and `incremental = false` are UNVERIFIED for size
+impact and MUST NOT be adopted on reasoning alone (`docs/DEPENDENCIES.md` §2 discipline applies to
+build config too). Falsifier for this whole ruling: a `du` showing `/private/tmp/hylla-*` above one
+directory, or `target/` growth outpacing source growth between two dated measurements.
+
 ## DL-166 · A gate that goes red on a healthy tree is as corrosive as one that goes green on a sick one (orch, 2026-08-08)
 
 **MEASURED, this session.** `cargo nextest run -p hylla-llm` fails locally on
