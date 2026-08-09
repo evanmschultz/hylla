@@ -16,8 +16,10 @@
 //!   coverage   cargo llvm-cov ... --fail-under-lines 70
 //!   size       release-build hylla-cli, run the full-CLI size regression tripwire (DL-111)
 //!   env-guard  deny std::env::var/vars reads outside hylla-config (SPEC §14.3)
+//!   reclaim    report target/ + gate-dir disk use; `--execute` runs Cargo-native reclaims (DL-167)
 
 mod env_guard;
+mod reclaim;
 mod size;
 
 use std::path::{Path, PathBuf};
@@ -41,9 +43,15 @@ fn main() -> Result<()> {
         Some("coverage") => coverage(),
         Some("size") => size::size(&workspace_root()),
         Some("env-guard") => env_guard::check(&workspace_root()),
+        // Report-only unless `--execute`; even then it deletes nothing (see reclaim docs).
+        Some("reclaim") => reclaim::reclaim(
+            &workspace_root(),
+            std::env::args().any(|a| a == "--execute"),
+        ),
         other => {
             eprintln!(
-                "unknown xtask '{}'.\nusage: cargo xtask <ci|fmt|lint|test|coverage|size|env-guard>",
+                "unknown xtask '{}'.\nusage: cargo xtask \
+                 <ci|fmt|lint|test|coverage|size|env-guard|reclaim [--execute]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);

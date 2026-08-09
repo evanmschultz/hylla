@@ -88,14 +88,19 @@ fn mib(bytes: u64) -> String {
     format!("{:.2} MiB", bytes as f64 / MIB as f64)
 }
 
-/// Locate the release `hylla` binary. Honors `CARGO_TARGET_DIR` (CI may
-/// redirect the target dir); falls back to `<workspace>/target`. xtask is
-/// exempt from the env-guard (it never ships), so a direct read is legitimate.
-fn release_binary_path(workspace_root: &Path) -> PathBuf {
-    let target_dir = std::env::var("CARGO_TARGET_DIR")
+/// The active Cargo target dir. Honors `CARGO_TARGET_DIR` (CI and the DL-167
+/// gate redirect it); falls back to `<workspace>/target`. xtask is exempt from
+/// the env-guard (it never ships), so a direct read is legitimate. Single-sourced
+/// here so `size` and `reclaim` can never disagree about which tree they measure.
+pub(crate) fn target_dir(workspace_root: &Path) -> PathBuf {
+    std::env::var("CARGO_TARGET_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| workspace_root.join("target"));
-    target_dir.join("release").join("hylla")
+        .unwrap_or_else(|_| workspace_root.join("target"))
+}
+
+/// Locate the release `hylla` binary inside [`target_dir`].
+fn release_binary_path(workspace_root: &Path) -> PathBuf {
+    target_dir(workspace_root).join("release").join("hylla")
 }
 
 /// `cargo xtask size`: release-build the full `hylla` CLI, stat it, apply the
