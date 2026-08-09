@@ -12,40 +12,37 @@
 AND EVERY DOC DEFECT FIXED, BEFORE ANY FURTHER PLANNING. Planning resumes only after the NEXT
 handoff + compaction.**
 
-### ⇒ NEXT SESSION'S FIRST ACT: THE DOC RESTRUCTURE (DL-203). Not another correction round.
-
-**Do this BEFORE any planning and BEFORE any code.** Three correction rounds returned ZERO
-confirmations each; round 3 found 14 defects that round 2's corrections had introduced. The cause is
-structural and measured: **18,568 doc lines, and `sampling` appears in 10 files, `SolidJS` in 10
-(reversed a month ago), `as_of_version` in 9, `AGENTS.md` in 5 (deleted 2026-08-04).** A fact
-restated ten times needs ten edits and reliably gets six. **A fourth correction round produces
-round-four findings, not convergence.**
+### ⇒ THE DOC RESTRUCTURE (DL-203) IS EXECUTED. Do NOT redo it. Details: DL-205.
 
 **FOUR AUTHORITIES (DL-203). Nothing else is authoritative:** `SPEC.md` = NORMATIVE ·
 `docs/MVP_DECISIONS_LOG.md` = RATIFIED INTENT (append-only, resolve by DL NUMBER) ·
 `docs/HANDOFF.md` = CURRENT STATE (delete freely when stale) ·
-`docs/CASCADE_METHODOLOGY.md` = PROCESS. `HYLLA.md` stays the harness-loaded entry point but
-**STOPS SUMMARIZING RULINGS** — its own header concedes a summary can lose a clause, and that is
-what generated most of this round's constitution findings.
+`docs/CASCADE_METHODOLOGY.md` = PROCESS. `HYLLA.md` is the harness-loaded entry point and **does not
+summarize rulings** — §1 is normative architecture and explicitly is NOT a status report.
 
 **THE ONE RULE: a fact lives in exactly ONE file; every other mention is a LINK.** Grep-checkable.
 
-**GENERATE WHAT IS GENERATABLE.** Nearly every finding across three rounds was a COUNT or a
-`file:line`. Generate §10's crate table from `Cargo.toml`; make published counts carry their command
-and be CI-re-run.
+**WHAT LANDED:** ten files / 3,306 lines archived to `docs/archive/` behind a
+`HISTORICAL — NOT AUTHORITATIVE — DO NOT CITE` header and an index README (`80dc21a7`) · all 57
+rustdoc citations of those paths repointed across 47 crate files, comment-only, zero prod LOC
+(`58a64d85` + `dfc19943`) · `HYLLA.md` §1 rewritten 376 → 219 lines with current state moved to §4b
+below (`11e3bc2d`) · correction narrative stripped from SPEC, SECURITY, DEPENDENCIES, DEFERRED
+(`f48055b0`, `58a64d85`) · **`cargo xtask doc-counts` now mechanically locks §10's crate table to the
+real workspace and is wired into `xtask ci` as step 2** (`31b2e87a`) · four clauses the move dropped
+restored after a proof lane caught them (`d2679a72`).
 
-**ARCHIVE — DONE 2026-08-09. Ten files, 3,306 lines, now under `docs/archive/` with a
-`HISTORICAL — NOT AUTHORITATIVE — DO NOT CITE` header and an index README. Nothing was deleted.**
-Inventory and rationale: `docs/archive/README.md`. Surviving markdown references were repointed;
-**~55 docstring citations in ~30 crate files still name the pre-archive paths** and are owed as a
-comment-only builder droplet (task #42).
-DEFERRED, not ruled: folding `ENRICHMENT_PARALLELISM.md` into SPEC, merging `MVP_BUILD_PLAN.md` into
-`MVP_EXECUTION_PLAN.md`, relocating `PLATFORM_VISION.md`'s rulings.
+**STILL DEFERRED, not ruled:** folding `ENRICHMENT_PARALLELISM.md` into SPEC, merging
+`MVP_BUILD_PLAN.md` into `MVP_EXECUTION_PLAN.md`, relocating `PLATFORM_VISION.md`'s rulings.
 
-**ALSO DEV-RULED: clean statements only, in ALL docs.** Strip correction narrative ("corrected
-2026-08-09", "the former wording said…", struck-through text) unless it is genuinely needed to stop
-an agent re-introducing the error. Keep the FACT, drop the NARRATIVE. **This session only partially
-applied it — much of what it added is exactly that narrative, and it is surface area for round four.**
+**STANDING RULE — clean statements only, ALL docs.** Strip correction narrative ("corrected
+2026-08-09", "the former wording said…") unless genuinely needed to stop an agent re-introducing the
+error. Keep the FACT, drop the NARRATIVE.
+
+**⚠ ONE CITATION DISCREPANCY NEEDS A DEV RULING, deliberately NOT self-resolved.** `HYLLA.md`'s
+header declares `docs/PLATFORM_VISION.md:200-202` PROTECTED, but the fusion ruling that protection
+was presumably meant to cover is at **`:202-204`**; `:200-201` is the omp ruling. The fusion
+CITATION has been corrected to `:202-204`; **the PROTECTED range declaration is untouched**, because
+redefining what is protected is a developer call, not an orchestrator one.
 
 ### ROUND 2 IS COMPLETE — this is the sign-off state (2026-08-09, `d800abbb`…`407623a2`)
 
