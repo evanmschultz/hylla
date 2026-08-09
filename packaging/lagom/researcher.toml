@@ -50,9 +50,9 @@ description = "Fewest-hops directed path between two nodes (read-only)."
 presence = "keep"
 description = "Exhaustive node/edge counts by kind and confidence tier (read-only)."
 
-[tools.hylla_community]
+[tools.hylla_concept_group]
 presence = "keep"
-description = "Lists corpus concept groups and authority-pinned member nodes (read-only)."
+description = "Lists corpus concept groups with their member nodes (read-only)."
 
 # --- skill ---------------------------------------------------------------
 
