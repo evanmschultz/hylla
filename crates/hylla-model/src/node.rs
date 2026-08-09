@@ -5,7 +5,7 @@
 //! callers (e.g. `hylla-enrich`'s dep-leveling, which only needs `id`/`kind`,
 //! not enrichment state); `Node` adds the version lineage and optional
 //! enrichment predicates on top. Splitting them mirrors the trait sketches in
-//! `docs/RUST_REWRITE_EVALUATION.md` (`EnrichmentPlan::from_graph(nodes:
+//! `docs/archive/RUST_REWRITE_EVALUATION.md` (`EnrichmentPlan::from_graph(nodes:
 //! &[NodeCore], ...)`).
 //!
 //! [`Validate`] is the shared per-item validation contract every

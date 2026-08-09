@@ -6,7 +6,7 @@
 //! surface is exactly: artifacts list, `graph_view` (decl-level granularity,
 //! folding info, and concept groups), `search`, node detail,
 //! `graph_stats`, synchronous ingest, enrichment coverage. The fuller
-//! seventeen-method sketch in `docs/RUST_REWRITE_EVALUATION.md` is a
+//! seventeen-method sketch in `docs/archive/RUST_REWRITE_EVALUATION.md` is a
 //! later-wave superset, not this unit's scope.
 
 use std::sync::Arc;

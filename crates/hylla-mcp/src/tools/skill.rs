@@ -3,7 +3,7 @@
 //!
 //! `hylla-skill` is pure domain logic with no filesystem skill-def loader yet
 //! (`.hylla/skills/*.toml` config-cascade loading is a later build unit,
-//! not this one — see `docs/RUST_REWRITE_EVALUATION.md`'s skill-engine
+//! not this one — see `docs/archive/RUST_REWRITE_EVALUATION.md`'s skill-engine
 //! open questions). This module ships a small, fixed [`BUILTIN_SKILLS`]
 //! table instead of inventing a loader outside this unit's file scope: every
 //! entry is a real, valid [`hylla_skill::SkillDef`] TOML, `hylla_skill_list`

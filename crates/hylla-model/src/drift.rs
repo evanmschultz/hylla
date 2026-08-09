@@ -1,6 +1,6 @@
 //! `DriftFinding` — a dependency-drift observation surfaced by
 //! `Storage::dep_drift` and the `hylla-deps` drift-checker (SPEC §6.12,
-//! `docs/RUST_REWRITE_EVALUATION.md` `checks-gdd` KEEP item: "the dep-drift
+//! `docs/archive/RUST_REWRITE_EVALUATION.md` `checks-gdd` KEEP item: "the dep-drift
 //! vuln JOIN... the only piece that ran live end-to-end").
 //!
 //! This is a pure read-side projection shape, not a `ChangeSet` write item —

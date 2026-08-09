@@ -1,5 +1,6 @@
 //! Per-node-type × action prompt registry (dev ruling 2026-07-12; SPEC §4.1b/§6.3.3,
-//! `docs/ENRICHMENT_PARALLELISM.md` §4 rule 1b, `docs/REMEDIATION_AND_ENRICHMENT_PLAN.md` E1).
+//! `docs/ENRICHMENT_PARALLELISM.md` §4 rule 1b,
+//! `docs/archive/REMEDIATION_AND_ENRICHMENT_PLAN.md` E1).
 //!
 //! ONE generic prompt is FORBIDDEN. Every node type gets its own registered
 //! template whose TASK body states specifically what that type needs; all bodies

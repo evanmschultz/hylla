@@ -1,6 +1,6 @@
 //! FE contract for the Hylla desktop app.
 //!
-//! Per `docs/RUST_REWRITE_EVALUATION.md`'s `hylla-fe-api` sketch, this crate
+//! Per `docs/archive/RUST_REWRITE_EVALUATION.md`'s `hylla-fe-api` sketch, this crate
 //! is shared by two front ends over the same [`api::FeApi`] trait: the
 //! `bin/devserver.rs` axum server (JSON, the Playwright e2e target,
 //! since a "binding-less Vite dev server" was the exact v1 postmortem

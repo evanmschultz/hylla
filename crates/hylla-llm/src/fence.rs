@@ -1,5 +1,5 @@
 //! Prompt-injection fence (SPEC §6.3.3 + `docs/ENRICHMENT_PARALLELISM.md` §4.2,
-//! dev ruling 2026-07-12; R8 token ruling `docs/REMEDIATION_AND_ENRICHMENT_PLAN.md`).
+//! dev ruling 2026-07-12; R8 token ruling `docs/archive/REMEDIATION_AND_ENRICHMENT_PLAN.md`).
 //!
 //! Every prompt that interpolates gathered corpus content (code, chunk text,
 //! child summaries, search results) MUST wrap that UNTRUSTED content in an

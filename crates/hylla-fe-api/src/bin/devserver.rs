@@ -1,7 +1,7 @@
 //! The axum dev server: exposes [`hylla_fe_api::FeApi`] as JSON over a
 //! REAL libsql [`LibsqlStorage`] core, so Playwright never talks to a
 //! binding-less server backed by fixture data alone (the exact v1 Wails/
-//! Astro-devserver failure `docs/RUST_REWRITE_EVALUATION.md`'s fe-postmortem
+//! Astro-devserver failure `docs/archive/RUST_REWRITE_EVALUATION.md`'s fe-postmortem
 //! item calls out — `docs/MVP_BUILD_PLAN.md` U7.1).
 //!
 //! Binds `127.0.0.1:4952` by default (the pinned FE endpoint ruling in

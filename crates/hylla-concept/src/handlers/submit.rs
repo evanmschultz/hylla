@@ -35,7 +35,7 @@ use crate::{
 /// (`1 * SCALE`), the band-encoded equivalent of the old raw `version 1`.
 ///
 /// Mirrors the Go MVP's "fixed CorpusVersion" trick
-/// (`docs/RUST_REWRITE_EVALUATION.md` Q2 evidence: "the fixed-version trick
+/// (`docs/archive/RUST_REWRITE_EVALUATION.md` Q2 evidence: "the fixed-version trick
 /// (equal-version upsert is never a forward-only rewind) is subtle and
 /// load-bearing — port it verbatim"): a normal fresh `Missing` initialization
 /// uses this fixed lineage, and later grounded submissions converge without a
