@@ -121,7 +121,7 @@ test.describe("FE2 search pane vs live corpus", () => {
       data: {
         scope: { Artifact: SEARCH_ARTIFACT },
         kinds: [],
-        include_communities: false,
+        include_concept_groups: false,
       },
     });
     expect(

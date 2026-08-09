@@ -39,11 +39,11 @@ describe("serde wire-shape fidelity", () => {
     const query: GraphViewQuery = {
       scope: { Artifact: { artifact_id: "github.com/me/foo", branch: "main" } },
       kinds: ["code.Function"],
-      include_communities: false,
+      include_concept_groups: false,
     };
     expect(JSON.stringify(query)).toBe(
       '{"scope":{"Artifact":{"artifact_id":"github.com/me/foo","branch":"main"}},' +
-        '"kinds":["code.Function"],"include_communities":false}',
+        '"kinds":["code.Function"],"include_concept_groups":false}',
     );
   });
 });
@@ -462,7 +462,7 @@ describe.skipIf(!liveUrl)("HTTP transport vs live devserver", () => {
     const query: GraphViewQuery = {
       scope,
       kinds: [],
-      include_communities: false,
+      include_concept_groups: false,
     };
 
     const view = await client.graphView(query);

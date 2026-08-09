@@ -161,7 +161,7 @@ function parseHarnessProfile(raw: HarnessProfile): HarnessProfile {
 export interface HyllaClient {
   /** Every artifact storage tracks, for the artifact picker. */
   listArtifacts(): Promise<ArtifactSummary[]>;
-  /** Filtered, decl-level-by-default view of one scope's graph (+ optional communities). */
+  /** Filtered, decl-level-by-default view of one scope's graph (+ optional concept groups, SPEC §4.20.1). */
   graphView(query: GraphViewQuery): Promise<GraphView>;
   /** Search-first query (imports facet + qualified-id ranking). */
   search(query: SearchQuery): Promise<Page<SearchHit>>;

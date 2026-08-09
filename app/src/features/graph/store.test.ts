@@ -27,7 +27,7 @@ function view(nodes: GraphNode[]): GraphView {
     node_total: nodes.length,
     edge_total: 0,
     truncated: false,
-    communities: [],
+    concept_groups: [],
   };
 }
 

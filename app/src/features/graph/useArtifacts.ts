@@ -195,7 +195,7 @@ export function useArtifacts(client?: HyllaClient): {
     store.setLoading();
     try {
       const [view, head] = await Promise.all([
-        api.graphView({ scope, kinds: [], include_communities: false }),
+        api.graphView({ scope, kinds: [], include_concept_groups: false }),
         api.graphHead(scope),
       ]);
       store.setScope(scope);

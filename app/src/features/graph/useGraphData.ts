@@ -116,7 +116,7 @@ export function useGraphData(client?: HyllaClient): void {
       const view = await api.graphView({
         scope,
         kinds: [],
-        include_communities: false,
+        include_concept_groups: false,
       });
       if (ac.signal.aborted) return;
       useGraphStore.getState().setView(view);

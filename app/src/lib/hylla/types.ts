@@ -166,8 +166,15 @@ export interface Edge {
   version: SnapshotWindow;
 }
 
-/** One concept group — `hylla_search::analytics::Community`. */
-export interface Community {
+/**
+ * One concept group — `hylla_search::analytics::ConceptGroup`. Membership =
+ * embeddings prefilter + LLM pairwise verdict over grounded summaries, so
+ * members may share NO edges at all. That is why this type vacated the
+ * network-science name it once bore (`SPEC.md` §4.20.1): that construct is
+ * detected from topology ALONE, the exact opposite basis. The vacated name is
+ * RESERVED for genuine topological detection, which does not exist yet.
+ */
+export interface ConceptGroup {
   concept_id: NodeId;
   slug: string;
   summary: string;
@@ -176,13 +183,13 @@ export interface Community {
 
 /**
  * `graph_view` request — `hylla_fe_api::GraphViewQuery`. `kinds: []` = decl-
- * level default (everything but bookkeeping kinds); `include_communities`
+ * level default (everything but bookkeeping kinds); `include_concept_groups`
  * off by default (a second full scan).
  */
 export interface GraphViewQuery {
   scope: Scope;
   kinds: string[];
-  include_communities: boolean;
+  include_concept_groups: boolean;
 }
 
 /**
@@ -196,7 +203,7 @@ export interface GraphView {
   node_total: number;
   edge_total: number;
   truncated: boolean;
-  communities: Community[];
+  concept_groups: ConceptGroup[];
 }
 
 /** Node inspector envelope — `hylla_fe_api::NodeDetail` (both edge sets drained). */
