@@ -100,6 +100,28 @@ for nid, n in nodes.items():
         continue
     require_twins(nid, "build", "DL-213 — a node cannot be complete without build-QA")
 
+# DL-212 SEAL, STRUCTURAL. A QA node is `complete` only when its verdict SEALS. Marking a
+# refuting lens complete unblocks every dependent that named it in blocked_by — which is the
+# whole seal, silently gone, with the checker GREEN. Found round 4 on t0-eviction, where both
+# plan-QA records sat `complete` carrying `not supported` while A0/B0/P0 listed them as blockers.
+# The "no builder may dispatch" bar lived only in comments, and this cascade's own ruling is that
+# COMMENTS DO NOT BOUND EXECUTION. A refuting lens belongs in `failed` (first-class, §8).
+SEALING_VERDICTS = {"supported", "sealed", "sealed-pre-fork", "supported-pre-fork"}
+for nid, n in nodes.items():
+    if not n.get("kind", "").startswith("qa") or n.get("status") != "complete":
+        continue
+    oc = n.get("outcome")
+    if not isinstance(oc, dict) or not oc.get("verdict"):
+        problems.append(f"{nid}: QA node is 'complete' with no outcome.verdict — a QA node "
+                        f"cannot be complete without a recorded verdict (DL-212)")
+        continue
+    v = str(oc["verdict"]).strip().lower()
+    if v not in SEALING_VERDICTS:
+        problems.append(f"{nid}: QA node is 'complete' but its verdict {oc['verdict']!r} does not "
+                        f"SEAL. A refuting lens must be status 'failed', not 'complete' — "
+                        f"otherwise its dependents are structurally unblocked (DL-212). "
+                        f"Sealing verdicts: {sorted(SEALING_VERDICTS)}")
+
 # FORMAT.md: unknown keys are a validation error, not a warning.
 KNOWN = set(REQUIRED) | set(PLANNER_FIELDS) | {
     "parent","lens","risky","multiplicity","require_children_complete",

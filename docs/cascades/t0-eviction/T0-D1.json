@@ -19,7 +19,7 @@
   "acceptance": [
     "The sub-plan passes its OWN plan-QA twins.",
     "Every droplet is at or under DL-143 budget.",
-    "Probe legs B and D flip ACCEPT-GREEN. Leg C MUST STAY CONTROL-RED under a D1-only tree and belongs to T0-D2: P0:27 records leg C as requiring items 0 AND 1, and pipeline.rs:1027 cannot list a deleted PDF under D1 alone. Failing case: leg C goes GREEN here — that is not success, it is proof D1 is OVER-BROAD, and it is a BLOCKING over-eviction finding. This clause and T0-D2:27 must be read together; they previously contradicted each other.",
+    "Probe legs B and D flip ACCEPT-GREEN. Both are MODIFY arms whose paths DO enter evict_file_paths, so item 0 alone can flip them - leg D was a DELETE arm until round 4 and could not have. Leg C MUST STAY CONTROL-RED under a D1-only tree and belongs to T0-D2: P0:27 records leg C as requiring items 0 AND 1, and pipeline.rs:1027 cannot list a deleted PDF under D1 alone. Failing case: leg C goes GREEN here — that is not success, it is proof D1 is OVER-BROAD, and it is a BLOCKING over-eviction finding. This clause and T0-D2:27 must be read together; they previously contradicted each other.",
     "E1-E4 stay GREEN.",
     "The storage contract suite is UNCHANGED and green - the locator-less-survivor assertion at contract.rs:5179-5216 still passes, because the predicate was OR-EXTENDED and not replaced."
   ],
@@ -39,7 +39,7 @@
   "unknowns": [
     "SIZING IS DEFERRED TO THE SUB-PLAN. The source table records (sub-plan) rather than a LOC pair, so prod_loc/test_loc/prod_symbols are 0 here and are NOT a measurement. prod_files = 3 is the declared file scope, not a budget claim.",
     "SCOPE IS CONDITIONAL ON THE FK-1 RULING AND THIS NODE MAY NOT BE BUILT UNTIL IT EXISTS. The declared 3-file scope fits arm (c) ONLY. Arms (a) and (b) require NodeCore/ChangeSet field churn, producer changes, persistence and migration - a 166-site change needing its own sub-plan under HYLLA.md section 5. MANDATORY RE-PLAN TRIGGER: if T0-FORK rules anything other than (c), this node's paths, crates and sizing are INVALID and it must be re-planned from the ruling before any droplet is authored. Do NOT stretch the declared scope to fit a different arm.",
-    "Whether code.ImportTarget and build_cross_file outputs are reachable by ANY eviction mechanism."
+    "code.ImportTarget is VERIFIED unreachable by any path-keyed mechanism (code.rs:1443-1452) and is OUT OF SCOPE for this node - do not reopen it during re-planning or stretch T0 to cover it. build_cross_file outputs remain unchecked and belong to the owed orphan unit, not here."
   ],
   "seams": [
     { "producer_ref": "crates/hylla-ingest/src/pipeline.rs:1027",

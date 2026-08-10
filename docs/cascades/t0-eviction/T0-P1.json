@@ -6,7 +6,7 @@
   "kind": "probe",
   "lens": null,
   "title": "FK-1(c) mechanism - does the additive NodeId-range predicate select exactly the stranded rows",
-  "objective": "Scratch harness, real libsql, production DDL. Determine whether the additive NodeId-range predicate selects every locator-less kind and spares corpus, working and foreign rows, and whether it plans as an index range-scan.",
+  "objective": "Scratch harness, real libsql, production DDL. Determine whether the additive NodeId-range predicate selects every IN-MECHANISM locator-less kind (the SIX enumerated in acceptance, NOT all eight - deps.Package and code.ImportTarget are excluded as unreachable) and spares corpus, working and foreign rows, and whether it plans as an index range-scan.",
   "status": "pending",
   "risky": true,
   "blocked_by": [

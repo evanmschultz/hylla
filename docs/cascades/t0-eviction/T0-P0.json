@@ -25,14 +25,14 @@
     "Leg A - ingest1 then rm code/b.rs then ingest2. ACCEPT: every b.rs node AND incident edge has version_end = snapshot(ingest2). CONTROL: rows read version_end IS NULL. Isolates item 1.",
     "Leg B - ingest1 then replace papers/y.pdf with a strictly shorter PDF, no delete, then ingest2. ACCEPT: open doc.Page count == new page count exactly, no page index at or above the new count left open. CONTROL: open page count == OLD count (171 nodes plus 87 edges, DL-199). Isolates item 0 alone - the path IS in the list.",
     "Leg C - rm papers/x.pdf then ingest3. ACCEPT: all doc.Doc/doc.Page/doc.Chunk for x.pdf closed. CONTROL: all open. Items 0 AND 1 together.",
-    "Leg D - rm docs/m.md then ingest4. ACCEPT: doc.Section (located), doc.File (doc.rs:317, locator-less) and its registry.SlotAnchor (doc.rs:334) all closed. CONTROL: measure, do not assume, which of the three survive. Decides item 0 scope and confirms DL-208.",
+    "Leg D - MODIFY docs/m.md (drop one level-two heading), do NOT delete it, then ingest4. The file stays FileWork::Built so its path DOES enter evict_file_paths (pipeline.rs:1027), which is what isolates item 0. ACCEPT: doc.File (doc.rs:317, locator-less) and its registry.SlotAnchor (doc.rs:334) close, and the dropped section's doc.Section closes. CONTROL: the locator-less pair survives while the located doc.Section closes - that split IS the item-0 signature. Decides item 0 scope and confirms DL-208. A DELETE arm here would be item 1 (identical to leg C) and could not discriminate locator-less from located, because with the path absent from the list the located doc.Section survives too.",
     "E1 - a Scope::Corpus concept.Concept node (mint.rs:144) stays open across every ingest.",
     "E2 - a node under an untouched file stays open.",
     "E3 - ingest fixture/code and fixture/papers as two runs under ONE --artifact-id, then re-ingest fixture/code only. papers rows stay open. Kills FK-1(d). Permanent must-not baseline.",
     "E4 - a GDD working-band row (scaled snapshot) under an evicted path: reject_working_clobber (apply.rs:1629) still fires, zero clobber.",
     "Environment asserted IN-RUN or the probe is void: CARGO_TARGET_DIR=/private/tmp/hylla-gate (standing dir, never mktemp -d) and HYLLA_DATA_DIR=<scratch>/t0-probe-<nonce>, with the resolved corpus path printed in-run and asserted NOT to contain io.hylla.app-dev.",
     "Embedding declaration present per DL-161. If unavailable the embedding sub-question reports SKIP, never PASS.",
-    "Fixture, two arms, git and non-git (DL-199 measured non-git only): code/a.rs and code/b.rs (2 or more decls each), papers/x.pdf and papers/y.pdf from real fixtures/papers/1708.00887.pdf and fixtures/papers/quant-ph-0702225.pdf, docs/m.md (2 or more level-two headings). SHA-256 of every fixture byte recorded.",
+    "Fixture, two arms, git and non-git (DL-199 measured non-git only): code/a.rs and code/b.rs (2 or more decls each), papers/x.pdf and papers/y.pdf from real fixtures/papers/1708.00887.pdf and fixtures/papers/quant-ph-0702225.pdf, docs/m.md (3 or more level-two headings, so leg D can drop one and still leave a section behind). SHA-256 of every fixture byte recorded, before AND after the leg-D modification.",
     "Row-reading rules: never read an ingest success report, files_evicted or windows_closed as an answer - enumerate (node_id, kind, file_path, version_start, version_end) and diff pass-over-pass. Reads go through the libsql engine (in-process reader or hylla --json), never the external sqlite3 binary. node_embeddings: never count(*) or count(rowid) (DL-192) - use count(node_id) or enumerate, and top_k is HEAD-only (traits.rs:2338) so k strictly exceeds the expected row count. Capture the HEAD snapshot per pass (next_committed_snapshot, cmd/ingest.rs:337) so closed at ingest N is a VALUE assertion. Every leg raw stdout plus row dump preserved - no retained capture means not evidence (DL-107/108).",
     "ABORT: any leg A-D whose CONTROL is not RED means the defect is not where the docs say - STOP and re-plan, do not proceed to T0-P1. Any control E1-E4 already RED is a second separate defect - escalate before any fix."
   ],
@@ -160,7 +160,7 @@
   "sizing": {
     "prod_symbols": 0,
     "prod_loc": 0,
-    "test_loc": 220,
+    "test_loc": 235,
     "prod_files": 0
   },
   "validation_plan": [
@@ -172,7 +172,7 @@
     "Whether node_embeddings rows for stranded nodes are retired - SKIP-able sub-question, never PASS by omission.",
     "git-repo ingest arm is UNMEASURED - DL-199 ran non-git only.",
     "Probe execution is a build-running role. Per METHODOLOGY section 5.1 the planner runs nothing that builds - orchestrator or a dispatched probe runner executes these commands.",
-    "deps.Package.<ecosystem> rows are reachable by NEITHER item and are OUT OF MECHANISM here (see the two supporting anchors). They are therefore SUSPECTED PERMANENT ORPHANS - the same shape as the code.ImportTarget unknown, and needing their own unit, NOT a leg of this probe. Do not fold this into T0.",
+    "deps.Package.<ecosystem> rows are reachable by NEITHER item and are OUT OF MECHANISM here (see the two supporting anchors). They are therefore PERMANENT ORPHANS - VERIFIED, not suspected, exactly as code.ImportTarget now is (code.rs:1443-1452) - and need their own unit, NOT a leg of this probe. Do not fold this into T0.",
     "WITHDRAWN 2026-08-09, orchestrator-ruled on bytes: the claimed deps.Package.Cargo-vs-.cargo duplicate-case hazard IS FABRICATED. lockfile.rs:37's \"Cargo\" feeds kind build.Lockfile.{ecosystem} at lockfile.rs:242 — a DIFFERENT kind. The deps.Package kind is built at nav.rs:126 from the value passed to build_dependency_graph, and the ONLY production caller is lockfile.rs:321, which passes parser.ecosystem() = \"cargo\" (manifest.rs:134). Ingesting Cargo.lock yields deps.Package.cargo and nothing else. Retained as a withdrawal record, not a finding."
   ],
   "seams": [],

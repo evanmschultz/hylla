@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Plan-QA proof \u2014 T0",
   "objective": "Is the plan SUPPORTED? Target: the T0 cascade root \u2014 the whole eviction-identity plan. Read-only; verdict only, never an edit.",
-  "status": "complete",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "T0"
@@ -56,12 +56,17 @@
     {
       "ts": "2026-08-09",
       "author": "orchestrator",
-      "body": "SUPERSEDED IN PART, APPENDED NOT EDITED. This record is status:complete — a sealed lens verdict and part of the audit trail DL-212 rests on — so its acceptance and outcome text stay exactly as written. For the record: the 'seven locator-less kinds' this verdict examined is superseded by DL-214, which makes the set EIGHT (deps.Package.<ecosystem>, nav.rs:128). Round 2 then established that the eighth kind is OUT OF MECHANISM for this cascade, so the substance of what this verdict checked is unaffected — only the count is. T0-A0's carve-out now names records like this one explicitly, because its docs/-wide count sweep would otherwise have rewritten this text."
+      "body": "SUPERSEDED IN PART, APPENDED NOT EDITED. This record is status:complete \u2014 a sealed lens verdict and part of the audit trail DL-212 rests on \u2014 so its acceptance and outcome text stay exactly as written. For the record: the 'seven locator-less kinds' this verdict examined is superseded by DL-214, which makes the set EIGHT (deps.Package.<ecosystem>, nav.rs:128). Round 2 then established that the eighth kind is OUT OF MECHANISM for this cascade, so the substance of what this verdict checked is unaffected \u2014 only the count is. T0-A0's carve-out now names records like this one explicitly, because its docs/-wide count sweep would otherwise have rewritten this text."
     },
     {
       "ts": "2026-08-09",
       "author": "orchestrator",
       "body": "BLOCKING B1 was OUR defect, not the plan's: subagent_gate.py refused python3 to QA personas, so this node's own validation_plan was unexecutable by the persona the node assigns it to. The lane reported BLOCKED and did NOT work around it \u2014 correct behaviour. FIXED same session: the gate now exempts exactly `python3 -B .claude/skills/cascade/check_nodes.py <dir>`; -c, any other .py, a second .py and look-alike paths all still DENY (7 new asserted cases, suite 32/32). The lane's jq/rg re-derivation of every check agreed: nodes=22 qa_nodes=8 problems=0."
+    },
+    {
+      "ts": "2026-08-09",
+      "author": "orchestrator",
+      "body": "STATUS complete -> failed (round 4). This lens REFUTED; marking it complete left T0-A0/T0-B0/T0-P0, which name it in blocked_by, structurally UNBLOCKED. The DL-212 seal existed only in cascade.json comments, and this cascade already ruled that comments do not bound execution. check_nodes.py now enforces it: a QA node may be complete only with a SEALING verdict. failed is first-class per METHODOLOGY section 8 and stays visible in position."
     }
   ],
   "outcome": {

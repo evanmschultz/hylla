@@ -79,6 +79,26 @@ RESULTS = [
          seams("PC-B1.json", [{"producer_ref": "a.rs:1",
                                "consumer_ref": "b.rs:2"}])),
 
+    # --- DL-212: a FAILED verdict may not be laundered into `complete` ---
+    # The seal was prose only: a QA node marked complete while carrying a
+    # refuting verdict left its dependents structurally unblocked, and the
+    # checker was GREEN through it. Comments do not bound execution.
+    case("qa node complete with a refuting verdict", "RED",
+         lambda d: edit(d, "PC-plan-qa-proof.json",
+                        lambda n: (n.__setitem__("status", "complete"),
+                                   n.__setitem__("outcome", {
+                                       "verdict": "not supported",
+                                       "evidence": [], "ts": "2026-08-09"})))),
+    case("qa node complete with a sealing verdict is legal", "GREEN",
+         lambda d: edit(d, "PC-plan-qa-proof.json",
+                        lambda n: (n.__setitem__("status", "complete"),
+                                   n.__setitem__("outcome", {
+                                       "verdict": "supported",
+                                       "evidence": ["ran it"], "ts": "2026-08-09"})))),
+    case("qa node complete with no outcome at all", "RED",
+         lambda d: edit(d, "PC-plan-qa-proof.json",
+                        lambda n: n.__setitem__("status", "complete"))),
+
     # --- schema integrity ---
     case("unknown key rejected", "RED",
          lambda d: edit(d, "PC-B1.json", lambda n: n.__setitem__("bogus", 1))),

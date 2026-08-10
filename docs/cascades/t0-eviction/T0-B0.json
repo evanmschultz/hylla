@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "Correct the false evict_file_paths docstring (T0-F2)",
-  "objective": "changeset.rs:42-48 states that incident EDGE windows are left open today and that closing them is a DEFERRED decision. Both clauses are FALSE - refuted by apply.rs:1836 close_incident_edges and by the shipped port contract at contract.rs:5160-5230. Doc comment only, no behaviour change.",
+  "objective": "changeset.rs:42-48 states that incident EDGE windows are left open today and that closing them is a DEFERRED decision. Both clauses are FALSE - refuted by the CALL to close_incident_edges on the evict path at apply.rs:1680 (its definition at :1836 proves only that the function exists) and by the shipped port contract at contract.rs:5160-5230. Doc comment only, no behaviour change.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
