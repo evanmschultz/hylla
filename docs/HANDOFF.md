@@ -231,7 +231,7 @@ the same sentence banned. All three were caught by lenses, not by the author. **
 ### ALSO BLOCKING, same sweep
 - **The constitution's security posture was FALSE.** §1 said "tight ALLOWLIST (never a denylist)"; both adapters ship `DEFAULT_DENY_TOOLS` (`claude.rs:38,88` unconditional; `omp.rs:60`). **Dev ruled the DENYLIST IS CORRECT AND WANTED for context minimality (DL-197)** — but it must ship as a user-editable DEFINITION, not a compiled constant, and the measured-bypass finding about AUTHORITY still stands.
 - **§10 contradicted §1** on compiled kinds: the row claimed judge/fusion/MAST are "shipped DEFINITIONS"; `def.rs:114/122` `Judge{`/`Fusion{` are compiled variants and **zero definition assets exist** (DL-196).
-- **The "hard" 70% coverage floor silently degrades** — `xtask/src/main.rs:135-140` warns and returns `Ok(())` when `cargo-llvm-cov` is absent (DL-196).
+- **The "hard" 70% coverage floor silently degrades** — `xtask/src/main.rs:138-145` warns and returns `Ok(())` when `cargo-llvm-cov` is absent (DL-196).
 - **`app/src-tauri` is compiled by NO automated gate** — `xtask` is `--workspace`, `app/` is excluded, and the only CI reference is `release.yml`.
 - **Identity is SLOT-INDEXED**: delete `alpha`, add `gamma` → `node_id=…/alpha`, `name=gamma`, plus a `renamed-to` edge whose target node **does not exist** (DL-198).
 - **Enrichment context is HALF-DELIVERED**: R5 makes the frontier WAIT on `imports` deps (`handlers/ready.rs:125`), then `EnrichmentContext` (`context.rs:332-344`) hands the agent **containment children only**. Pure cost, no benefit (DL-198).
@@ -1257,8 +1257,8 @@ export GATE_TARGET=/private/tmp/hylla-gate   # STABLE + REUSED. Never mktemp -d 
 # hylla-gate-tauri's 14 GB — ~22 GB of PURE CACHE. Incremental compilation is a win for an
 # edit-compile loop and a LOSS for a gate dir, which runs full-workspace suites where almost nothing
 # is reused. Turning it off is the single largest standing-disk lever available (58 GB -> ~36 GB).
-# `debug/deps` (16 GB) is NOT comparable waste: 24 crates x test binaries each statically linking
-# libsql-ffi, 21 tree-sitter grammars, pdfium, rustls, tauri. `debug = "line-tables-only"` already
+# `debug/deps` (16 GB) is NOT comparable waste: 25 crates x test binaries each statically linking
+# libsql-ffi, 20 tree-sitter grammars, pdfium, rustls, tauri. `debug = "line-tables-only"` already
 # minimizes it; that figure is near the floor for this dependency set.
 export CARGO_INCREMENTAL=0
 # TEST_DEBUG only — and NOT `CARGO_PROFILE_DEV_DEBUG` (research-verified 2026-08-09). Cargo Book

@@ -40,7 +40,7 @@ doesn't fit the roadmap.
 - Branch prefixes: `feat/` `fix/` `refactor/` `test/` `chore/` `docs/` `perf/` `security/`.
 - Commits and PR titles: conventional `type(scope): message`, subject line only, ≤72 chars,
   lowercase except proper nouns/acronyms. The PR title becomes the squash commit.
-- Merge gate: `cargo xtask ci` — fmt, clippy `-D warnings`, nextest, **70% coverage floor
+- Merge gate: `cargo xtask ci` — fmt, clippy `-D warnings`, nextest, **70% coverage floor (REPORTED SKIP when cargo-llvm-cov is absent, not hard — `xtask/src/main.rs:138-145`)
   (hard fail)**, and the storage contract suite are blocking. Size is a measured DL-111
   regression tripwire: its command may be red until the result is diagnosed and either fixed
   or explicitly rebaselined. Never silently skip it, and never treat an old numeric goal as a

@@ -505,7 +505,14 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   instead of our system. Provenance belongs in `docs/MVP_DECISIONS_LOG.md` (ratified intent) and git
   history; state belongs in `docs/HANDOFF.md`. Never in the source. *Falsifiable: any comment
   naming a date, a round, a DL number as narrative, or describing a prior version of the code.*
-  Sweep of the existing tree = roadmap RM24; new and touched code conforms NOW.
+  **THE SAME RULE GOVERNS PROSE — every `.md`, not just code.** A doc states what is true NOW.
+  Correction narrative ("corrected 2026-08-09", "the former wording said", "was X now Y", "round 2
+  found") is changelog, and `git log` already holds it losslessly.
+  **TWO carve-outs, both narrow:** `docs/MVP_DECISIONS_LOG.md` is append-only BY DESIGN and
+  deliberately retains superseded claims — that IS its function; and a single line may name a past
+  error where it is genuinely load-bearing to stop an agent re-introducing it. Everything else goes.
+  **`HYLLA.md` itself currently violates this at 11 sites** — that is a defect here, not a licence.
+  Sweep of the existing tree, code AND prose = roadmap RM24; new and touched material conforms NOW.
 - Docstrings where warranted are dense (rustdoc; TSDoc in app/): telegraphic, why > what.
   Verbose narrative = QA finding.
 - No silent caps anywhere. Reference lookups (Context7/docs.rs) before unfamiliar APIs and
