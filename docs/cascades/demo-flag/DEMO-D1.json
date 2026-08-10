@@ -1,0 +1,34 @@
+{
+  "id": "DEMO-D1",
+  "cascade": "demo-flag",
+  "parent": "DEMO",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "Sub-plan: wire the flag",
+  "objective": "Sub-planner. Decomposes into two build droplets.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DEMO-plan-qa-proof",
+    "DEMO-plan-qa-falsification"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

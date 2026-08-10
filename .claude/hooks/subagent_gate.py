@@ -117,6 +117,11 @@ INPLACE_EDIT = re.compile(r"(?:^|\s)-i(?:\.\w+)?(?:\s|$)")
 # still refused (it is code, not a path), and no other `.py` may appear — so
 # this cannot be widened into "python3 is allowed".
 VALIDATOR = ".claude/skills/cascade/check_nodes.py"
+# The ONLY write path for confined personas. Field-level by construction: a field
+# its subcommands do not expose is unreachable, not merely forbidden. Stands in for
+# the Hylla MCP + kanban surface; delete with its tool once Hylla writes nodes (RM25).
+NODE_WRITER = ".claude/skills/cascade/node.py"
+EXEMPT_SCRIPTS = (VALIDATOR, NODE_WRITER)
 # Repo root, from the hook payload. Set in main(); used to resolve the
 # validator exemption to ONE absolute path.
 REPO_CWD = ""
@@ -138,8 +143,8 @@ def _is_validator_run(cmd: str, args) -> bool:
     if len(pys) != 1:
         return False
     target = os.path.realpath(os.path.join(REPO_CWD, pys[0].strip("'\"")))
-    canonical = os.path.realpath(os.path.join(REPO_CWD, VALIDATOR))
-    return target == canonical
+    return any(target == os.path.realpath(os.path.join(REPO_CWD, s))
+               for s in EXEMPT_SCRIPTS)
 
 
 # shlex.split does NOT separate a redirection operator from its target, so a
@@ -156,16 +161,35 @@ def _redirect_target(tok: str):
 
 
 def _confined(path: str) -> bool:
-    """True if `path` is inside docs/cascades/ (repo-relative or absolute)."""
+    """True if `path` may be written directly by a confined persona.
+
+    Node records are EXCLUDED even though they live under WRITE_ROOT: they are
+    written only through NODE_WRITER, so field authority is structural rather
+    than advisory. A shell that can rewrite the whole file can set any field.
+    """
     p = path.strip().strip("'\"")
     if not p or p.startswith("-"):
         return True  # a flag, not a target
     norm = os.path.normpath(p)
+    if norm.endswith(".json"):
+        return False
     if os.path.isabs(norm):
         marker = "/" + WRITE_ROOT + "/"
         return (marker in norm + "/") and ".." not in p
     return (norm == WRITE_ROOT or norm.startswith(WRITE_ROOT + os.sep)) \
         and ".." not in norm
+
+
+def _deny_write(target: str) -> str:
+    """Name the ACTUAL reason. A node record inside WRITE_ROOT is denied for a
+    different reason than a path outside it, and saying `outside` for an inside
+    path sends the agent hunting a path bug it does not have."""
+    if os.path.normpath(target.strip().strip("'\"")).endswith(".json"):
+        return (f"direct write to a node record ('{target}') denied: records are "
+                f"written ONLY through `python3 -B {NODE_WRITER}` so field "
+                "authority is structural. Run it with --help for subcommands.")
+    return (f"write outside {WRITE_ROOT}/ denied: '{target}'. Planner and QA "
+            f"personas may write ONLY under {WRITE_ROOT}/ (DL-211).")
 
 
 def write_segment_verdict(tokens) -> str | None:
@@ -179,9 +203,10 @@ def write_segment_verdict(tokens) -> str | None:
     if cmd in INTERPRETERS and not _is_validator_run(cmd, args):
         return (f"`{cmd}` is refused for planner/QA personas: an interpreter "
                 "can write anywhere, so no path check on it is meaningful. "
-                f"The ONE exemption is `python3 -B {VALIDATOR} <dir>`. "
-                "Write node records with a shell redirection into "
-                f"{WRITE_ROOT}/, or report BLOCKED to the orchestrator.")
+                f"Exempt, exactly: `python3 -B {NODE_WRITER} <subcommand> <dir> ...` "
+                f"to write node records, and `python3 -B {VALIDATOR} <dir>` to "
+                "validate them. Run `node.py --help` for the subcommands. "
+                "Report BLOCKED to the orchestrator if neither covers what you need.")
 
     # Redirection targets — BOTH spaced (`> path`) and attached (`>path`).
     for k, tok in enumerate(tokens):
@@ -200,10 +225,8 @@ def write_segment_verdict(tokens) -> str | None:
                         "command.")
             target = tokens[k + 1]
         if not _confined(target):
-            return (f"write outside {WRITE_ROOT}/ denied: redirect to "
-                    f"'{target}'. Planner and QA personas may write "
-                    f"ONLY under {WRITE_ROOT}/ (DL-211). Report BLOCKED "
-                    "with what you needed written.")
+            return (_deny_write(target) + " Report BLOCKED with what you "
+                    "needed written.")
 
     if cmd in ("sed", "perl") and INPLACE_EDIT.search(" ".join(args)):
         return (f"in-place edit (`{cmd} -i`) denied for planner/QA personas "
@@ -216,8 +239,7 @@ def write_segment_verdict(tokens) -> str | None:
             targets = targets[-1:]
         for t in targets:
             if not _confined(t):
-                return (f"`{cmd} {t}` writes outside {WRITE_ROOT}/ — denied "
-                        "for planner/QA personas (DL-211). Report BLOCKED to "
+                return (f"`{cmd}`: " + _deny_write(t) + " Report BLOCKED to "
                         "the orchestrator.")
     return None
 

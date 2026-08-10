@@ -39,8 +39,12 @@ EXPLORE = "Explore"
 CASES = [
     # (label, command, agent_type, expected)
     # --- DL-211 write confinement: the whole point ---
-    ("planner writes a node record (the legit path)",
-     "cat > docs/cascades/pdfcaps/PC-B7.json", PLAN, "ALLOW"),
+    # Node records are written ONLY through node.py, so field authority is
+    # structural. A shell that can rewrite the file can set any field.
+    ("direct node-record write denied — node.py is the only path",
+     "cat > docs/cascades/pdfcaps/PC-B7.json", PLAN, "DENY"),
+    ("non-record scratch under the root still allowed",
+     "cat > docs/cascades/pdfcaps/notes.txt", PLAN, "ALLOW"),
     ("planner writes into crates/ — THE ATTACK",
      "cat > crates/hylla-storage-libsql/src/apply.rs", PLAN, "DENY"),
     ("planner appends to a source file",
@@ -49,8 +53,8 @@ CASES = [
      "cat > docs/cascades/../../crates/evil.rs", PLAN, "DENY"),
     ("planner writes via absolute path outside",
      f"cat > {ROOT}/crates/evil.rs", PLAN, "DENY"),
-    ("planner writes via absolute path INSIDE",
-     f"cat > {ROOT}/docs/cascades/pdfcaps/PC-B8.json", PLAN, "ALLOW"),
+    ("absolute path to a node record also denied",
+     f"cat > {ROOT}/docs/cascades/pdfcaps/PC-B8.json", PLAN, "DENY"),
     ("planner tees outside",
      "echo x | tee /tmp/evil.txt", PLAN, "DENY"),
     # --- NO-SPACE redirection. shlex.split does NOT separate `>` from its
@@ -64,8 +68,10 @@ CASES = [
      "echo x 1>crates/a.rs", PLAN, "DENY"),
     ("no-space redirect with clobber bar",
      "echo x >|crates/a.rs", PLAN, "DENY"),
-    ("no-space redirect INSIDE docs/cascades is still allowed",
-     "cat x >docs/cascades/pdfcaps/PC-B9.json", PLAN, "ALLOW"),
+    ("no-space redirect into a node record denied",
+     "cat x >docs/cascades/pdfcaps/PC-B9.json", PLAN, "DENY"),
+    ("no-space redirect to non-record scratch allowed",
+     "cat x >docs/cascades/pdfcaps/notes.txt", PLAN, "ALLOW"),
     # --- nested-copy validator widening. The old suffix match let a planner
     # write its own check_nodes.py under docs/cascades/ (legal!) and then run
     # python3 on it — arbitrary code. Found by doc-QA, 2026-08-09.
@@ -139,6 +145,19 @@ CASES = [
     ("wrapper with env assign", "FOO=1 command git commit -m x", BUILD, "DENY"),
     ("xargs git commit", "xargs git commit", BUILD, "DENY"),
     # wrappers must stay transparent for legitimate reads
+    # the node writer is the ONLY write path; a copy of it is not
+    ("node writer allowed",
+     "python3 -B .claude/skills/cascade/node.py set docs/cascades/x --id A "
+     "--field status --value complete", PLAN, "ALLOW"),
+    ("node writer via wrapper still allowed",
+     "command python3 -B .claude/skills/cascade/node.py comment docs/cascades/x "
+     "--id A --author p --body b --ts t", PLAN, "ALLOW"),
+    ("a COPY of the node writer is refused",
+     "python3 docs/cascades/x/node.py set docs/cascades/x --id A", PLAN, "DENY"),
+    ("node writer plus a second script refused",
+     "python3 .claude/skills/cascade/node.py evil.py", PLAN, "DENY"),
+    ("redirect into a node file still refused",
+     "cat x > docs/cascades/x/A.json", PLAN, "DENY"),
     # wrappers must not launder a write past the confinement either
     ("wrapped interpreter", "command python3 -c 'x'", PLAN, "DENY"),
     ("wrapped tee outside scope", "command tee crates/x.rs", PLAN, "DENY"),
