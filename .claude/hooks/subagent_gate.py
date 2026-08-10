@@ -78,8 +78,9 @@ GIT_FLAG_WITH_ARG = frozenset({"-C", "-c", "--git-dir", "--work-tree",
 # NOT a verb denylist. HYLLA.md §1 records why deny-by-name is not a capability
 # boundary, and a `>`/`tee` blocklist is exactly that. Instead: every mutation
 # must NAME its target and the target must be inside docs/cascades/, and
-# interpreters are refused outright — so an agent cannot author a script that
-# writes elsewhere, because authoring the script is itself a gated write.
+# interpreters are refused EXCEPT the one pinned validator path (DL-216) — so
+# an agent cannot author a script that writes elsewhere: authoring it is itself
+# a gated write, and a COPY of the validator fails the realpath equality check.
 WRITE_CONFINED_AGENTS = frozenset({
     "cas_rs_plan", "cas_fe_plan",
     "cas_rs_qa_proof", "cas_rs_qa_falsification",
@@ -95,8 +96,9 @@ MUTATING_CMDS = {
     "truncate": "ALL", "chmod": "ALL", "chown": "ALL", "shred": "ALL",
     "dd": "ALL", "patch": "ALL", "tee": "ALL", "unlink": "ALL",
 }
-# Interpreters: refused outright for these personas. An agent that can run one
-# can write anywhere, so no path check on the interpreter itself is meaningful.
+# Interpreters: refused for these personas, with the single VALIDATOR exemption
+# below. An agent that can run one can write anywhere, so no path check on the
+# interpreter itself is meaningful.
 INTERPRETERS = frozenset({
     "python", "python3", "node", "deno", "bun", "ruby", "perl", "php",
     "sh", "bash", "zsh", "ksh", "fish", "osascript", "awk", "xargs", "env",
@@ -115,18 +117,44 @@ INPLACE_EDIT = re.compile(r"(?:^|\s)-i(?:\.\w+)?(?:\s|$)")
 # still refused (it is code, not a path), and no other `.py` may appear — so
 # this cannot be widened into "python3 is allowed".
 VALIDATOR = ".claude/skills/cascade/check_nodes.py"
+# Repo root, from the hook payload. Set in main(); used to resolve the
+# validator exemption to ONE absolute path.
+REPO_CWD = ""
 
 
 def _is_validator_run(cmd: str, args) -> bool:
+    """True only for the pinned validator script — never a copy of it.
+
+    A SUFFIX match was exploitable: the persona may legally write under
+    docs/cascades/, so it could create
+    docs/cascades/z/.claude/skills/cascade/check_nodes.py and then execute it
+    as arbitrary code. Resolve to one absolute realpath and compare equal.
+    """
     if os.path.basename(cmd) not in ("python", "python3"):
         return False
-    if any(a == "-c" or a.startswith("-c") and len(a) > 2 for a in args):
+    if any(a == "-c" or (a.startswith("-c") and len(a) > 2) for a in args):
         return False
-    pys = [a for a in args if a.endswith(".py")]
+    pys = [a for a in args if a.strip("'\"").endswith(".py")]
     if len(pys) != 1:
         return False
-    norm = os.path.normpath(pys[0].strip("'\""))
-    return norm == VALIDATOR or norm.endswith("/" + VALIDATOR)
+    target = os.path.realpath(os.path.join(REPO_CWD, pys[0].strip("'\"")))
+    canonical = os.path.realpath(os.path.join(REPO_CWD, VALIDATOR))
+    return target == canonical
+
+
+# `>path`, `>>path`, `2>path`, `>|path` — shlex.split does NOT separate a
+# redirection operator from its target, so a spaced-only check misses every
+# no-space form. Measured 2026-08-09: five bypasses, all writing production
+# code past the boundary.
+REDIRECT = re.compile(r"^\d*>{1,2}\|?")
+
+
+def _redirect_target(tok: str):
+    """Return the write target embedded in a redirection token, or None."""
+    m = REDIRECT.match(tok)
+    if not m:
+        return None
+    return tok[m.end():] or ""  # "" = target is the NEXT token
 
 
 def _confined(path: str) -> bool:
@@ -159,14 +187,27 @@ def write_segment_verdict(tokens) -> str | None:
                 "Write node records with a shell redirection into "
                 f"{WRITE_ROOT}/, or report BLOCKED to the orchestrator.")
 
-    # Redirection targets: the token AFTER any > or >> (shlex keeps them).
+    # Redirection targets — BOTH spaced (`> path`) and attached (`>path`).
     for k, tok in enumerate(tokens):
-        if tok in (">", ">>") and k + 1 < len(tokens):
-            if not _confined(tokens[k + 1]):
-                return (f"write outside {WRITE_ROOT}/ denied: redirect to "
-                        f"'{tokens[k+1]}'. Planner and QA personas may write "
-                        f"ONLY under {WRITE_ROOT}/ (DL-211). Report BLOCKED "
-                        "with what you needed written.")
+        embedded = _redirect_target(tok)
+        if embedded is None:
+            continue
+        target = embedded
+        if target == "":
+            if k + 1 >= len(tokens):
+                # Dangling operator: the target is not visible in this
+                # segment (e.g. `>|path`, where SEPARATORS already split on
+                # the `|`). We cannot prove confinement, so FAIL CLOSED.
+                return (f"redirection with no visible target — denied for "
+                        f"planner/QA personas, whose writes must be provably "
+                        f"confined to {WRITE_ROOT}/ (DL-211). Simplify the "
+                        "command.")
+            target = tokens[k + 1]
+        if not _confined(target):
+            return (f"write outside {WRITE_ROOT}/ denied: redirect to "
+                    f"'{target}'. Planner and QA personas may write "
+                    f"ONLY under {WRITE_ROOT}/ (DL-211). Report BLOCKED "
+                    "with what you needed written.")
 
     if cmd in ("sed", "perl") and INPLACE_EDIT.search(" ".join(args)):
         return (f"in-place edit (`{cmd} -i`) denied for planner/QA personas "
@@ -270,6 +311,8 @@ def main() -> int:
             return 0
         agent_type = str(hook_input.get("agent_type") or "")
         write_confined = agent_type in WRITE_CONFINED_AGENTS
+        global REPO_CWD
+        REPO_CWD = cwd
         mentions_git = re.search(r"\b(git|gh)\b", command)
         if not mentions_git and not write_confined:
             return 0

@@ -42,10 +42,10 @@ error. Keep the FACT, drop the NARRATIVE.
 
 **LANE 1 — Tier-0 code starts FIRST and needs no cascade artifact.** Code-plan items 0 and 1
 (DL-199 eviction, DL-198 deletion detection) are live silent corruption with a green CLI. Plan:
-`docs/cascades/t0-eviction.md`. Its plan-QA twins are OWED and are the next dispatch.
+`docs/cascades/t0-eviction/` (node RECORDS; the old `.md` is now only a pointer). **Plan-QA twins RAN 2026-08-09 and BOTH FAILED** — see "T0 IS PLANNED … NOT SEALED" below. The next dispatch is the REVISION PASS, not the twins.
 **Scope per DL-208, which SUPERSEDES DL-199's scope correction:** eviction is inert for EVERY
 locator-less kind across BOTH the code and doc pipelines — `code.File`, `registry.SlotAnchor`,
-`code.ImportTarget`, `doc.File`, `doc.Doc`, `doc.Page`, `doc.Chunk`. **Never write "100% of doc
+`code.ImportTarget`, `doc.File`, `doc.Doc`, `doc.Page`, `doc.Chunk`, `deps.Package.<ecosystem>` (DL-214). **Never write "100% of doc
 nodes" (too broad) or "PDF-only" (too narrow); `doc.Section` mints a locator and evicts correctly.**
 Any fix may only OR-EXTEND the predicate — `contract.rs:5179-5216` asserts a locator-less node
 SURVIVES eviction.
@@ -99,7 +99,7 @@ is the one to close first.
 ### CASCADE INFRASTRUCTURE — mechanical work owed, no ruling needed
 
 Found by the two QA lanes over the rewritten methodology; none is a design question.
-1. ~~**Persona sync.**~~ **DONE 2026-08-09.** Fixed across 9 of 13 personas, each finding
+1. ~~**Persona sync.**~~ **DONE 2026-08-09.** Fixed across 11 of 13 personas, each finding
    byte-verified before edit: both builders authored their own sizing (DL-152 violation) and now
    report it ONLY inside a `BLOCKED — OVERSIZE` refusal · `cas_rs_build` ordered
    `cargo build`/`clippy`/`fmt` and `cas_rs_qa_proof` ordered workspace clippy + coverage, both now
@@ -121,9 +121,9 @@ Found by the two QA lanes over the rewritten methodology; none is a design quest
    for. The frontmatter `description` also still advertised "per-branch parallelism" after DL-212.
 3. ~~**DL-211's real fix.**~~ **DONE 2026-08-09 and PROVEN LIVE.** `subagent_gate.py` now confines
    the six planner/QA `agent_type`s to writes under `docs/cascades/` — path-checked redirections and
-   mutating commands, interpreters refused outright (so no script bypass), unparseable segments fail
-   CLOSED. Not a verb denylist, per HYLLA.md §1. Evidence: `.claude/hooks/subagent_gate_test.py`
-   (24 asserted cases, all green) PLUS a live `cas_rs_plan` canary — write outside DENIED, read
+   mutating commands, interpreters refused EXCEPT the ONE pinned validator path (DL-216), unparseable
+   segments and target-less redirects fail CLOSED. Not a verb denylist, per HYLLA.md §1. Evidence: `.claude/hooks/subagent_gate_test.py`
+   (40 asserted cases, all green) PLUS a live `cas_rs_plan` canary — write outside DENIED, read
    ALLOWED, `python3` DENIED, `VERDICT: GATE-LIVE`, corroborated by the `agent_audit` stream.
    The synthetic suite alone proved nothing: it assumed `agent_type` arrives as `"cas_rs_plan"`, and
    the canary is what confirmed it does.
@@ -192,7 +192,7 @@ Data corruption outranks absent capability; both outrank ergonomics.
 
 | # | unit | why here |
 |---|---|---|
-| **0** | **Eviction identity (DL-199, scope SUPERSEDED by DL-208)** | Worst of the set. `locator: None` + `file_path = ?4` ⇒ eviction matches zero rows for **every locator-less kind, in BOTH the code and doc pipelines** — `code.File`, `registry.SlotAnchor`, `code.ImportTarget`, `doc.File`, `doc.Doc`, `doc.Page`, `doc.Chunk`. **Not doc-only and not PDF-only; `doc.Section` DOES evict.** Every ordinary PDF edit strands the old graph. Blocks demo B. Fix the eviction KEY, not the locator — `locator: None` is correct per SPEC §6.6 — and only ever OR-EXTEND the predicate: `contract.rs:5179-5216` asserts a locator-less node SURVIVES eviction. |
+| **0** | **Eviction identity (DL-199, scope SUPERSEDED by DL-208)** | Worst of the set. `locator: None` + `file_path = ?4` ⇒ eviction matches zero rows for **every locator-less kind, in BOTH the code and doc pipelines** — `code.File`, `registry.SlotAnchor`, `code.ImportTarget`, `doc.File`, `doc.Doc`, `doc.Page`, `doc.Chunk`, `deps.Package.<ecosystem>` (EIGHT per DL-208 as AMENDED by DL-214). **Not doc-only and not PDF-only; `doc.Section` DOES evict.** Every ordinary PDF edit strands the old graph. Blocks demo B. Fix the eviction KEY, not the locator — `locator: None` is correct per SPEC §6.6 — and only ever OR-EXTEND the predicate: `contract.rs:5179-5216` asserts a locator-less node SURVIVES eviction. |
 | **1** | **Code deletion detection (DL-198)** | `pipeline.rs:1027` push inside the `Built` arm. Same family as #0 and probably the same patch; both are silent corruption with a green CLI. |
 | **2** | **D2.5, RE-SCOPED (DL-204): link the four crates + build an entrypoint + admission + route resolution** | It was framed as "fill the empty `admission`/`run` modules". That is not sufficient — `hylla-cli` links NONE of `hylla-runtime`/`hylla-workflow`/`hylla-harness`/`hylla-audit`, so ~26,888 LOC ships in no binary. **They ARE built and tested (`xtask ci` is `--workspace`) — unreachable, not unproven**, so the code is likely sound and the missing piece is assembly. The `Cargo.toml` edges are trivial; the entrypoint is the work. ONE lever that unblocks the workflow engine, audit WRITES, and the three dead `hylla_audit_*` MCP tools together. **Blocked on the FORK-3 ruling and the plan re-cut.** |
 | **3** | Vector read leg (DL-194) — **a LARGE unit** | The differentiator, and currently write-only. **Do NOT scope the `COUNT`**: DL-201 refuted that by execution — `vector_top_k` ranks globally and filters afterwards, so a scoped `fetch_k` returned 0 hits where the true scoped top-2 is 2. That is a silent undercount, worse than the O(N) scan. Real mechanism = per-scope PARTIAL ANN indexes (executed, works), plus a `kind` column or JOIN, plus a temporal parameter `top_k` does not have. Size it fresh. |
@@ -293,7 +293,7 @@ omp context claim, the CI-"only" claim) · `README.md` (present-tense generation
   drifted `loader.rs:133` citation.
 
 ### STILL OWED — the plan artifacts, NOT yet fixed
-`docs/cascades/*` received amendment blocks (4 of 5 — `self-loop-guard.md` did not) but were NOT repaired this round. **⚠ The amendment blocks were inserted at the TOP of each file, which SHIFTED every line number cited inside them; re-derive any `:N` in a cascade amendment before acting on it.** **BLOCKING for the next planning
+`docs/cascades/*` received amendment blocks (4 of the then-5 `.md` files — `self-loop-guard.md` did not) but were NOT repaired this round. **⚠ COUNT IS STALE as of 2026-08-09: `docs/cascades/` now holds 6 `.md` files plus 2 node-record DIRECTORIES (`pdfcaps/`, `t0-eviction/`), and `t0-eviction.md` is a pointer stub, not a node table. Re-derive with `ls docs/cascades/` before acting.** **⚠ The amendment blocks were inserted at the TOP of each file, which SHIFTED every line number cited inside them; re-derive any `:N` in a cascade amendment before acting on it.** **BLOCKING for the next planning
 session:** `d2-5.md` has **4** RISKY-evidence cycles (two are length-2 self-deadlocks: `R1`↔`PR-R`,
 `R3d`↔`PR-R`) · `d2-5.md:239` closed the `credentials` defect in the **WRONG DIRECTION** (it cites
 DL-171; **DL-188 is later** and rules the key NAME is persisted) · **api-key routes are structurally
@@ -315,7 +315,7 @@ walked** — 171 nodes + 87 edges stranded on an ordinary content edit. Deletion
 vanish; **re-chunk strands on every edit.** Blocks demo B; outranks the vector read leg.
 **SCOPE, per DL-208 — do NOT use the figure "100% of doc nodes", it is wrong in both directions:**
 the inert set is every LOCATOR-LESS kind and it spans the CODE pipeline too (`code.File`,
-`registry.SlotAnchor`, `code.ImportTarget`, `doc.File`, `doc.Doc`, `doc.Page`, `doc.Chunk`), while
+`registry.SlotAnchor`, `code.ImportTarget`, `doc.File`, `doc.Doc`, `doc.Page`, `doc.Chunk`, `deps.Package.<ecosystem>` — EIGHT per DL-214), while
 `doc.Section` mints a locator (`builder/doc.rs:357`) and evicts correctly.
 
 ## 0-DEMOS. THE THREE MVP DEMOS — BLOCKER STATE, rows re-verified 2026-08-09

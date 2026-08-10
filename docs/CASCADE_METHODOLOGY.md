@@ -81,7 +81,7 @@ expresses LOGICAL ordering; a shared worktree imposes PHYSICAL ordering the plan
 **Rules:**
 1. **One worktree per independent lane**, branched from the current `main`. File-disjoint drops (per
    plan-QA's shared-file analysis) are exactly the lanes that qualify.
-2. **Each lane gets its own `CARGO_TARGET_DIR`.** Sharing one re-imposes the lock contention the
+2. **Every lane pins `CARGO_TARGET_DIR` to a STANDING gate dir — never `mktemp -d` (DL-167).** Sharing one re-imposes the lock contention the
    worktrees exist to remove (and see HK8/DL-100 on saturated target dirs).
 3. **The ORCHESTRATOR owns every worktree operation** — create, merge, remove — exactly as it owns all
    other git state (HYLLA.md §6). Subagents remain read-only on git, unconditionally.

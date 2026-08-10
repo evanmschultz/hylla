@@ -7340,3 +7340,79 @@ say "eight kinds on the structural-ingest eviction path" instead.**
 **STANDING RULE:** a locator-less-kind inventory is derived by `rg 'locator: None' crates/` with
 each hit classified production-vs-test against that file's `#[cfg(test)]` line — never by reasoning
 from surfaces or from a previous DL's table.
+
+## DL-215 · CORRECTS DL-213 — DL-143 carried THREE clauses, and DL-213 misattributed the sizing band (2026-08-09)
+
+**Found by adversarial QA of the orchestrator's own doc output, same session. DL-213 stands; these
+two factual errors inside it are corrected here rather than by rewriting it, because this log is
+append-only.**
+
+**ERROR 1 — "DL-143 carried two independent findings" is WRONG. It carried THREE.**
+DL-143 (`:3859-3873`): (1) QA placement, `:3861-3864`; (2) sizing, `:3868-3869`; (3) **the DOMAIN
+CAVEAT at `:3871-3873`** — *"research/literature cascades have NO deterministic leaf oracle, so QA
+density INVERTS there — every leaf needs grounding verification."* DL-213 never mentioned it, while
+`CASCADE_METHODOLOGY.md` §5.6 had already been rewritten to say *"This section no longer describes
+an inversion."* Per HYLLA.md's precedence rule, a clause present in the record and absent from the
+summary is a DEFECT IN THE SUMMARY, never a repeal — so §5.6 was, until this entry, an unbacked
+repeal of a ratified clause.
+
+**RULING on clause 3: SUBSUMED, not repealed.** DL-213 makes proof ∥ falsification universal across
+every domain, so there is no longer an asymmetry for the caveat to describe — research does not
+"invert" relative to code because both now carry twins on every droplet. **What survives verbatim is
+the FACT the caveat rests on:** research/literature has NO deterministic leaf oracle, so §5.1's
+`cargo xtask ci` step has no counterpart there and grounding verification is the only leaf check.
+`CASCADE_METHODOLOGY.md` §5.6 already states exactly this; it is now RATIFIED rather than assumed.
+
+**ERROR 2 — DL-213 attributed DL-152's sizing band to DL-143.** DL-213 states DL-143's sizing as
+"≥3 symbols / >100 prod LOC hard / 61-100 by written justification / >3 prod files". **DL-143:3869
+actually says: "1-2 code blocks, NEVER more than 60 prod LOC (doc said 80)."** The soft/hard band is
+**DL-152 ruling (d)** (`:4118-4125`), which turned DL-143's flat hard 60 into a SOFT/HARD pair.
+DL-203 mandates resolving by DL NUMBER, so a reader following DL-213 to DL-143 would find a hard 60
+that contradicts DL-213's own text.
+
+**CORRECT CITATION, use this form everywhere: "DL-143 as amended by DL-152(d)."** The operative
+budget is unchanged and remains: **≥3 production symbols · >100 prod LOC HARD · 61-100 allowed only
+with written planner justification that plan-QA attacks · >3 production files.**
+
+**WHY THIS ENTRY EXISTS AT ALL:** DL-213 is a supersession, and a supersession with a wrong scope
+silently repeals live rules. It claimed to name what it superseded — which the precedence rule
+requires — and got the enumeration wrong. **Naming what you supersede is not a formality; it is the
+thing that has to be CHECKED.**
+
+## DL-216 · The write gate's ONE interpreter exemption, and the two bypasses that preceded it (2026-08-09)
+
+**A security-boundary change, recorded as a dated ruling because DL-211's boundary is load-bearing
+and was silently weakened without one.**
+
+**THE EXEMPTION.** `.claude/hooks/subagent_gate.py` refuses interpreters to the six planner/QA
+`agent_type`s, with exactly ONE exemption: `python3 -B .claude/skills/cascade/check_nodes.py <dir>`.
+**Why it is necessary:** those nodes carry that command in their own `validation_plan`, so a blanket
+refusal made every QA node unexecutable BY THE PERSONA THE NODE ASSIGNS IT TO. Found when the T0
+plan-QA proof lane reported BLOCKED rather than working around it.
+
+**THREE MEASURED DEFECTS, all found by adversarial QA of the orchestrator's own output, all fixed
+and all now regression-tested (`.claude/hooks/subagent_gate_test.py`, 40 asserted cases):**
+
+1. **The exemption was WIDENABLE — arbitrary code execution.** It matched by SUFFIX
+   (`norm.endswith("/" + VALIDATOR)`). A planner may legally write under `docs/cascades/`, so it
+   could create `docs/cascades/z/.claude/skills/cascade/check_nodes.py` and then execute it.
+   **Fixed:** resolve to ONE absolute `realpath` against the repo root and compare for equality.
+2. **NO-SPACE REDIRECTION BYPASSED THE WHOLE BOUNDARY.** `shlex.split(posix=True)` is not a shell
+   parser and does NOT separate a redirection operator from its target: `cat x >crates/a.rs` tokenizes
+   as `['cat','x','>crates/a.rs']`. The check only fired on `tok in (">", ">>")`, so **every
+   attached-form redirect wrote wherever it liked.** `cat docs/cascades/x >crates/hylla-model/src/lib.rs`
+   was ALLOWED. **Fixed:** regex-normalize `>`/`>>`/`N>`/`>|` prefixes and path-check the remainder.
+3. **A redirect whose target is not visible in the segment now FAILS CLOSED.** `>|path` was split by
+   the `|` separator, leaving a dangling operator the old code skipped.
+
+**THE PROCESS LESSON, which is the point of recording this.** The suite was **32/32 green while both
+bypasses were live**, because every escape case it contained used a SPACED redirect. **A test suite
+that only exercises the shape the implementation already handles measures nothing.** The earlier
+"PROVEN LIVE" canary was also stale — it certified the pre-exemption gate. The gate is re-canaried
+against the fixed code: no-space redirect DENIED, append DENIED, validator ALLOWED, read ALLOWED,
+in-scope write ALLOWED, verdict GATE-LIVE, corroborated by the `agent_audit` stream.
+
+**RESIDUALS — never round these up to "confined":** fail-open BY OMISSION (a new persona is
+unconfined until its `agent_type` is added to `WRITE_CONFINED_AGENTS`) · this parses shell TEXT and
+is NOT OS-enforced — real filesystem confinement needs the settings sandbox `denyWrite` (HYLLA.md §1)
+· builders are intentionally unconfined.

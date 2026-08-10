@@ -13,8 +13,12 @@
 
 ## What the conversion changed, so nothing is silently lost
 
-- **Node count 15 → 22.** The 15 source rows converted 1:1, minus the two legacy plan-QA rows
-  (`T0-QP`/`T0-QF`), plus 8 QA nodes the orchestrator authored independently per §4.6.
+- **Node count 17 → 22.** The source table had **17** rows. Two (`T0-QP`/`T0-QF`) were dropped, so
+  **15 carried over**; two of those 15 were RENAMED into the build-QA twins (next bullet); the
+  orchestrator then authored **6** new plan-QA nodes independently per §4.6; and the cascade ROOT
+  `T0` lives in `cascade.json`. 15 + 6 + 1 = 22.
+  *(An earlier version of this line said "15 → 22 … minus the two", which double-subtracted the
+  dropped rows, double-counted the renamed pair as newly authored, and summed to 21.)*
 - **`T0-QP`/`T0-QF` are GONE by id.** They predate §4.6's derived naming and were unresolvable as
   written. Every `blocked_by` naming them now names `T0-plan-qa-proof` /
   `T0-plan-qa-falsification`. Same targets, same phase, same lenses.

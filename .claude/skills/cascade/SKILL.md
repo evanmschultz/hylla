@@ -15,7 +15,8 @@ procedure; it adds nothing normative that those two do not already say.
 ## 0. Before anything
 
 1. Read `docs/CASCADE_METHODOLOGY.md` in full. Do not run a cascade from memory of it.
-2. Read `docs/HANDOFF.md` §0-NOW for live state and the active pending chain.
+2. Read `docs/HANDOFF.md` **§0-STOP FIRST** — it is the live-state authority and it SUSPENDS
+   §0-NOW, whose own heading says DO NOT DISPATCH FROM THIS SECTION. Read §0-NOW as PROPOSED.
 3. `git status` + `git log --oneline -20`. Confirm `pwd` is the intended worktree.
 4. Refresh the graph: `graphify update .` if tracked files are newer than `graphify-out/graph.json`.
 5. Confirm both lenses are live before any RISKY dispatch — the Opus planner runs, and Sol
@@ -182,8 +183,8 @@ ancestors marked — never delete a node to make a tree look clean.
    CHECKPOINTS, not the write points. Layout and schema: `docs/cascades/FORMAT.md`. Validate with
    `python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/<name>`. Without the records,
    retro has nothing to compare the audit against.
-   **Six pre-existing `.md` node tables remain LEGACY-IN-PLACE** (`cg-rename`, `d2-5`, `d2-alpha`,
-   `emb2`, `self-loop-guard`, `t0-eviction`). Convert one only when you next touch it — never in a
+   **Five `.md` node tables remain LEGACY-IN-PLACE** (`cg-rename`, `d2-5`, `d2-alpha`, `emb2`,
+   `self-loop-guard`). `t0-eviction` was CONVERTED — its `.md` is now only a pointer. Convert one only when you next touch it — never in a
    sweep.
 
 ## 8. Stop conditions

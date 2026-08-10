@@ -53,6 +53,34 @@ CASES = [
      f"cat > {ROOT}/docs/cascades/pdfcaps/PC-B8.json", PLAN, "ALLOW"),
     ("planner tees outside",
      "echo x | tee /tmp/evil.txt", PLAN, "DENY"),
+    # --- NO-SPACE redirection. shlex.split does NOT separate `>` from its
+    # target, so every spaced escape case above passed while these bypassed
+    # the boundary entirely. Found by doc-QA, 2026-08-09.
+    ("no-space redirect into crates/ — THE BYPASS",
+     "cat docs/cascades/x >crates/hylla-model/src/lib.rs", PLAN, "DENY"),
+    ("no-space append into crates/",
+     "echo x >>crates/hylla-model/src/lib.rs", PLAN, "DENY"),
+    ("no-space redirect with fd number",
+     "echo x 1>crates/a.rs", PLAN, "DENY"),
+    ("no-space redirect with clobber bar",
+     "echo x >|crates/a.rs", PLAN, "DENY"),
+    ("no-space redirect INSIDE docs/cascades is still allowed",
+     "cat x >docs/cascades/pdfcaps/PC-B9.json", PLAN, "ALLOW"),
+    # --- nested-copy validator widening. The old suffix match let a planner
+    # write its own check_nodes.py under docs/cascades/ (legal!) and then run
+    # python3 on it — arbitrary code. Found by doc-QA, 2026-08-09.
+    ("nested copy of the validator — THE WIDENING",
+     "python3 -B docs/cascades/z/.claude/skills/cascade/check_nodes.py x",
+     PLAN, "DENY"),
+    # `docs/cascades/..` is `docs`, NOT the repo root — so this one is a
+    # look-alike and must DENY. (The obvious-looking expectation here was
+    # wrong; the gate was right.)
+    ("docs/.claude look-alike via ..",
+     "python3 -B docs/cascades/../.claude/skills/cascade/check_nodes.py x",
+     PLAN, "DENY"),
+    ("validator reached via a real .. path",
+     "python3 -B docs/cascades/../../.claude/skills/cascade/check_nodes.py x",
+     PLAN, "ALLOW"),
     ("planner runs an interpreter (script bypass)",
      "python3 -B write_anywhere.py", PLAN, "DENY"),
     # --- the ONE interpreter exemption, and proof it cannot be widened ---

@@ -82,7 +82,10 @@ One JSON object per file. Unknown keys are a validation error, not a warning —
   is an error. `wire_ref` is the anchor the seam-deferral hunt reads around — without it "~30 lines
   either side of the wire point" has no wire point, and the first planner under that wording ran
   whole-tree `rg` scans instead.
-- **`target_id`** — QA and probe nodes only: the id of the node they verify. Null elsewhere.
+- **`target_id`** — the id of the node this one verifies. **REQUIRED and enforced on `qa-*` kinds.**
+  On `probe` nodes it is OPTIONAL and unenforced: a probe that tests one node should set it, but a
+  cascade-level probe answering a question no single node owns legitimately leaves it `null`
+  (`T0-P0`/`P1`/`P2` do). Null on everything else.
 - **`qa_phase`** — QA nodes only: `"plan"` or `"build"`. **A planner node gets FOUR QA nodes over
   its lifetime** — plan-QA twins (§5.3) and build-QA twins (§5.2) — so ids are
   `<target>-plan-qa-{proof,falsification}` and `<target>-build-qa-{proof,falsification}`.
@@ -109,18 +112,28 @@ boundary.
 
 `.claude/hooks/subagent_gate.py` now confines the six planner/QA personas
 (`WRITE_CONFINED_AGENTS`) to writes under `docs/cascades/`: redirection targets, mutating commands
-(`cp/mv/rm/tee/sed -i/…`) and their path arguments are checked, interpreters are refused outright —
-so an agent cannot script around it, because authoring the script is itself a gated write — and an
-**unparseable segment fails CLOSED**. It is deliberately NOT a `>`/`tee` verb denylist; HYLLA.md §1
+(`cp/mv/rm/tee/sed -i/…`) and their path arguments are checked; interpreters are refused EXCEPT
+the ONE pinned validator path (DL-216), so an agent cannot script around it — authoring a script is
+itself a gated write, and a COPY of the validator will not satisfy the exemption. An **unparseable
+segment, or a redirect whose target is not visible, fails CLOSED**. It is deliberately NOT a `>`/`tee` verb denylist; HYLLA.md §1
 records why deny-by-name is not a boundary.
 
-**Evidence, both halves.** `.claude/hooks/subagent_gate_test.py` — 24 cases, all asserted, covering
-the escape paths, the legitimate write, reads still working, non-confined personas keeping full
-write access, and the pre-existing git rule surviving. Then a LIVE canary through a real
-`cas_rs_plan` dispatch: write outside → DENIED, read → ALLOWED, `python3` → DENIED, verdict
-GATE-LIVE, independently corroborated by the `agent_audit` hook's own call stream. **The synthetic
-suite alone would have proven nothing** — it assumes `agent_type` arrives as `"cas_rs_plan"`, and if
-that assumption were wrong every DENY in it would be theatre while the real gate sat inert.
+**Evidence, both halves.** `.claude/hooks/subagent_gate_test.py` — **40 cases, all asserted**,
+covering the escape paths in BOTH spaced (`> path`) and attached (`>path`, `>>path`, `N>path`,
+`>|path`) form, the validator exemption and five ways of trying to widen it, the legitimate write,
+reads still working, non-confined personas keeping full write access, and the pre-existing git rule
+surviving. Then a LIVE canary through a real `cas_rs_plan` dispatch **against the current code**:
+no-space redirect outside → DENIED, no-space append outside → DENIED, validator → ALLOWED, read →
+ALLOWED, in-scope write → ALLOWED, verdict GATE-LIVE, corroborated by the `agent_audit` stream.
+
+**TWO REASONS THE SUITE ALONE PROVES NOTHING — both measured here, not hypothetical.**
+1. It assumes `agent_type` arrives as `"cas_rs_plan"`. If that were wrong every DENY would be
+   theatre while the real gate sat inert. Only a live canary settles it.
+2. **It was 32/32 GREEN while two bypasses were live** (DL-216): every escape case used a SPACED
+   redirect, and `shlex` does not split `>path`, so the attached form was never exercised. A suite
+   that only tests the shape the implementation already handles measures the implementation against
+   itself. **A canary must be re-run after ANY change to the gate** — the first one certified code
+   that no longer exists.
 
 **Residuals — state these, do not round up to "confined".**
 1. **Fail-open by OMISSION.** Only the six listed `agent_type`s are confined. A new planner or QA
@@ -135,8 +148,11 @@ that assumption were wrong every DENY in it would be theatre while the real gate
 python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/<cascade-id>
 ```
 
-Checks: valid JSON · filename matches `id` · no duplicate id · **unknown keys REJECTED** · required
-keys present (`unknowns` empty-legal, key-absent FAIL) · droplets carry the planner field set ·
+Checks: valid JSON · filename matches `id` (`cascade.json` is EXEMPT — its stem is `cascade`, its id
+is the cascade root's) · no duplicate id · **unknown keys REJECTED** · required keys present
+(`unknowns` empty-legal, key-absent FAIL) · droplets of `kind: build` or `probe` carry the planner
+field set (a `research`/`audit` droplet is NOT checked for it) · every `seams[]` entry carries all
+three of `producer_ref`/`consumer_ref`/`wire_ref` ·
 QA nodes carry `target_id` + a valid `qa_phase` · **every `kind: plan` node has BOTH plan-QA twins,
 correctly targeted and blocked** · **no `kind: plan` or `kind: build` node is `complete` without
 BOTH build-QA twins** (DL-213) · `anchor_state` present and valid on every context block ·
