@@ -125,6 +125,31 @@ CASES = [
     ("builder git push still denied", "git push", BUILD, "DENY"),
     ("orchestrator (no agent_type) unrestricted", "git commit -m x", None, "ALLOW"),
     ("orchestrator writes anywhere", "cat > /tmp/x", None, "ALLOW"),
+    # --- wrapper builtins must not launder a denied git subcommand ---
+    ("command git commit", "command git commit -m x", BUILD, "DENY"),
+    ("builtin git commit", "builtin git commit -m x", BUILD, "DENY"),
+    ("exec git push", "exec git push", BUILD, "DENY"),
+    ("nohup git commit", "nohup git commit -m x", BUILD, "DENY"),
+    ("env git commit", "env git commit -m x", BUILD, "DENY"),
+    ("sudo git push", "sudo git push", BUILD, "DENY"),
+    ("time git commit", "time git commit -m x", BUILD, "DENY"),
+    ("timeout git push", "timeout 5 git push", BUILD, "DENY"),
+    ("stdbuf git commit", "stdbuf -oL git commit -m x", BUILD, "DENY"),
+    ("nested command builtin git", "command builtin git commit -m x", BUILD, "DENY"),
+    ("wrapper with env assign", "FOO=1 command git commit -m x", BUILD, "DENY"),
+    ("xargs git commit", "xargs git commit", BUILD, "DENY"),
+    # wrappers must stay transparent for legitimate reads
+    # wrappers must not launder a write past the confinement either
+    ("wrapped interpreter", "command python3 -c 'x'", PLAN, "DENY"),
+    ("wrapped tee outside scope", "command tee crates/x.rs", PLAN, "DENY"),
+    ("wrapped rm outside scope", "env rm crates/x.rs", PLAN, "DENY"),
+    ("wrapped cp outside scope", "nohup cp a crates/x.rs", PLAN, "DENY"),
+    ("wrapped validator still allowed",
+     "command python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/x",
+     PLAN, "ALLOW"),
+    ("command git status still allowed", "command git status", BUILD, "ALLOW"),
+    ("env cargo build still allowed", "env cargo build", BUILD, "ALLOW"),
+    ("timeout on a read is allowed", "timeout 5 git log", BUILD, "ALLOW"),
 ]
 
 fails = 0

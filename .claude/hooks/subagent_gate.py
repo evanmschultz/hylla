@@ -170,9 +170,7 @@ def _confined(path: str) -> bool:
 
 def write_segment_verdict(tokens) -> str | None:
     """Deny reason for a write outside docs/cascades/, or None if allowed."""
-    i = 0
-    while i < len(tokens) and ENV_ASSIGN.match(tokens[i]):
-        i += 1
+    i = _effective_cmd_index(tokens)
     if i >= len(tokens):
         return None
     cmd = os.path.basename(tokens[i])
@@ -242,11 +240,37 @@ def split_tokens(segment: str):
         return None  # unparseable → caller denies if it mentions git
 
 
+# Transparent launchers: `command git commit` runs git. Skipping only VAR=val
+# left every one of these a hole straight through the §6 orchestrator-only-git
+# rule. Their own flags are skipped too, so `timeout 5 git push` resolves to git.
+WRAPPERS = frozenset({
+    "command", "builtin", "exec", "nohup", "time", "env", "xargs",
+    "sudo", "doas", "nice", "ionice", "stdbuf", "setsid", "timeout",
+})
+
+
+def _effective_cmd_index(tokens) -> int:
+    """First index that is a real command: past VAR=val, wrappers and their flags."""
+    i = 0
+    while i < len(tokens):
+        if ENV_ASSIGN.match(tokens[i]):
+            i += 1
+            continue
+        if os.path.basename(tokens[i]) in WRAPPERS:
+            i += 1
+            # a wrapper's own flags and their values are not the command
+            while i < len(tokens) and (tokens[i].startswith("-")
+                                       or ENV_ASSIGN.match(tokens[i])
+                                       or tokens[i].isdigit()):
+                i += 1
+            continue
+        break
+    return i
+
+
 def git_segment_verdict(tokens) -> str | None:
     """Return a deny reason for one command segment, or None if allowed."""
-    i = 0
-    while i < len(tokens) and ENV_ASSIGN.match(tokens[i]):
-        i += 1
+    i = _effective_cmd_index(tokens)
     if i >= len(tokens):
         return None
     cmd = os.path.basename(tokens[i])
