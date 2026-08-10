@@ -64,8 +64,12 @@ every inbound reference INCLUDING FROM CODE before deleting any file.**
    with no gate, anything contradicting a DL.
 2. **Fold + delete the plan docs.** Analysis at `scratchpad/plandocs_fold.md`.
    `MVP_EXECUTION_PLAN.md` owns CS1/E7b/E7c/E8 sequencing and the DEFINITION of MVP feature-complete
-   (`HANDOFF.md:924`) — HANDOFF must own that text directly before the file goes. `MVP_BUILD_PLAN.md`
-   is cited as provenance by 8 Rust files; strip those (RM24 class), then delete.
+   (`HANDOFF.md:934`, pointing at `MVP_EXECUTION_PLAN.md:20-57` `active_units[36]`) — HANDOFF must own
+   that text directly before the file goes. Filtered against real code that is **18 OPEN UNITS**, and
+   `HANDOFF.md:936` currently names a subset that OMITS 9 of them.
+   `MVP_BUILD_PLAN.md` is cited as provenance at **16 sites across 14 files** (12 production Rust, 1
+   production TS `app/src/lib/hylla/transport.ts:69`, 1 test); strip those (RM24 class), then delete.
+   Three of those comments carry a fact that must survive the strip.
    `ENRICHMENT_PARALLELISM.md` deletes once the new SPEC lands with its content.
 3. **Strip HANDOFF.** Measured 89% not-durable. It is current state ONLY.
 4. **Then code**, in this order: `#46` embeddings batching (one ingest issues ONE request, 330,808

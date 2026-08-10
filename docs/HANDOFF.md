@@ -41,8 +41,9 @@ carries material that exists nowhere else, so the fold precedes the delete:
   unverified sections into SPEC, repoint the three Rust citations, then delete.
 - `MVP_EXECUTION_PLAN.md` — carries CS1/E7b/E7c/E8 unit sequencing (`HYLLA.md:86`) and the definition
   of MVP feature-complete (`:924` here). Fold into this file, then delete.
-- `MVP_BUILD_PLAN.md` — self-declared superseded; 8 Rust files cite it as provenance, the exact
-  comment class HYLLA.md §8 bans. Strip those (RM24), then delete.
+- `MVP_BUILD_PLAN.md` — self-declared superseded; cited as provenance at 16 sites across 14 files
+  (12 production Rust, 1 production TS `app/src/lib/hylla/transport.ts:69`, 1 test), the exact comment
+  class HYLLA.md §8 bans. Three carry a fact that must survive. Strip those (RM24), then delete.
 
 **STANDING RULE — clean statements only, ALL docs.** Strip correction narrative ("corrected
 2026-08-09", "the former wording said…") unless genuinely needed to stop an agent re-introducing the
