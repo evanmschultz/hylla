@@ -9,9 +9,17 @@
   "objective": "Real libsql plus real ingest, isolated HYLLA_DATA_DIR, scratch harness only - zero production files. Establishes that the defect is where the docs say it is. A leg whose CONTROL is not RED aborts the cascade as vacuous.",
   "status": "pending",
   "risky": true,
-  "blocked_by": ["T0-plan-qa-proof", "T0-plan-qa-falsification"],
+  "blocked_by": [
+    "T0-plan-qa-proof",
+    "T0-plan-qa-falsification"
+  ],
   "paths": [],
-  "crates": ["hylla-cli", "hylla-ingest", "hylla-storage-libsql", "hylla-doc"],
+  "crates": [
+    "hylla-cli",
+    "hylla-ingest",
+    "hylla-storage-libsql",
+    "hylla-doc"
+  ],
   "acceptance": [
     "Legs A-D each print CONTROL=RED with enumerated row dumps. E1-E4 print GREEN.",
     "Leg A - ingest1 then rm code/b.rs then ingest2. ACCEPT: every b.rs node AND incident edge has version_end = snapshot(ingest2). CONTROL: rows read version_end IS NULL. Isolates item 1.",
@@ -29,23 +37,118 @@
     "ABORT: any leg A-D whose CONTROL is not RED means the defect is not where the docs say - STOP and re-plan, do not proceed to T0-P1. Any control E1-E4 already RED is a second separate defect - escalate before any fix."
   ],
   "context_blocks": [
-    { "kind": "code", "ref": "crates/hylla-storage-libsql/src/apply.rs:1613-1616", "importance": "primary", "anchor_state": "existing", "label": "the eviction predicate legs B/C/D attack" },
-    { "kind": "code", "ref": "crates/hylla-ingest/src/pipeline.rs:1021-1032", "importance": "primary", "anchor_state": "existing", "label": "evict_file_paths fold - the list construction leg A attacks" },
-    { "kind": "code", "ref": "crates/hylla-ingest/src/builder/doc.rs:317", "importance": "primary", "anchor_state": "existing", "label": "doc.File locator None - leg D subject" },
-    { "kind": "code", "ref": "crates/hylla-ingest/src/builder/doc.rs:334", "importance": "primary", "anchor_state": "existing", "label": "registry.SlotAnchor under doc.File - leg D subject" },
-    { "kind": "code", "ref": "crates/hylla-ingest/src/builder/doc.rs:357", "importance": "supporting", "anchor_state": "existing", "label": "doc.Section carries Some(locator) - the located control inside leg D" },
-    { "kind": "code", "ref": "crates/hylla-ingest/src/builder/docload.rs:230", "importance": "primary", "anchor_state": "existing", "label": "doc.Page locator None - leg B subject" },
-    { "kind": "code", "ref": "crates/hylla-ingest/src/builder/docload.rs:205", "importance": "supporting", "anchor_state": "existing", "label": "doc.Doc locator None - leg C subject" },
-    { "kind": "code", "ref": "crates/hylla-ingest/src/builder/chunk.rs:316", "importance": "supporting", "anchor_state": "existing", "label": "doc.Chunk locator None - leg C subject" },
-    { "kind": "code", "ref": "crates/hylla-concept/src/mint.rs:144", "importance": "supporting", "anchor_state": "existing", "label": "concept.Concept mint - the E1 Scope::Corpus control subject" },
-    { "kind": "code", "ref": "crates/hylla-storage-libsql/src/apply.rs:1629", "importance": "primary", "anchor_state": "existing", "label": "reject_working_clobber - the E4 invariant" },
-    { "kind": "code", "ref": "crates/hylla-cli/src/cmd/ingest.rs:337", "importance": "supporting", "anchor_state": "existing", "label": "next_committed_snapshot - per-pass HEAD snapshot capture" },
-    { "kind": "code", "ref": "crates/hylla-cli/src/cmd/ingest.rs:66-72", "importance": "supporting", "anchor_state": "existing", "label": "IngestArgs - repo and --artifact-id are independent, which is what makes E3 legal" },
-    { "kind": "code", "ref": "crates/hylla-storage/src/traits.rs:2338", "importance": "supporting", "anchor_state": "existing", "label": "top_k HEAD-only docline - a vector probe cannot verify a historical window" },
-    { "kind": "file", "ref": "fixtures/papers/1708.00887.pdf", "importance": "supporting", "anchor_state": "existing", "label": "real arXiv PDF, 538.9K" },
-    { "kind": "file", "ref": "fixtures/papers/quant-ph-0702225.pdf", "importance": "supporting", "anchor_state": "existing", "label": "real arXiv PDF, 2.3M" }
+    {
+      "kind": "code",
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:1613-1616",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the eviction predicate legs B/C/D attack"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1021-1032",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "evict_file_paths fold - the list construction leg A attacks"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-ingest/src/builder/doc.rs:317",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "doc.File locator None - leg D subject"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-ingest/src/builder/doc.rs:334",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "registry.SlotAnchor under doc.File - leg D subject"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-ingest/src/builder/doc.rs:357",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "doc.Section carries Some(locator) - the located control inside leg D"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-ingest/src/builder/docload.rs:230",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "doc.Page locator None - leg B subject"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-ingest/src/builder/docload.rs:205",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "doc.Doc locator None - leg C subject"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-ingest/src/builder/chunk.rs:316",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "doc.Chunk locator None - leg C subject"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-concept/src/mint.rs:144",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "concept.Concept mint - the E1 Scope::Corpus control subject"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:1629",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "reject_working_clobber - the E4 invariant"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:337",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "next_committed_snapshot - per-pass HEAD snapshot capture"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:66-72",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "IngestArgs - repo and --artifact-id are independent, which is what makes E3 legal"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-storage/src/traits.rs:2338",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "top_k HEAD-only docline - a vector probe cannot verify a historical window"
+    },
+    {
+      "kind": "file",
+      "ref": "fixtures/papers/1708.00887.pdf",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "real arXiv PDF, 538.9K"
+    },
+    {
+      "kind": "file",
+      "ref": "fixtures/papers/quant-ph-0702225.pdf",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "real arXiv PDF, 2.3M"
+    }
   ],
-  "sizing": { "prod_symbols": 0, "prod_loc": 0, "test_loc": 220, "prod_files": 0 },
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 220,
+    "prod_files": 0
+  },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo build -p hylla-cli",
     "HYLLA_DATA_DIR=<scratch>/t0-probe-<nonce> hylla ingest repo <fixture> --artifact-id t0 --json   # one invocation per pass, legs A-D",
@@ -54,7 +157,8 @@
   "unknowns": [
     "Whether node_embeddings rows for stranded nodes are retired - SKIP-able sub-question, never PASS by omission.",
     "git-repo ingest arm is UNMEASURED - DL-199 ran non-git only.",
-    "Probe execution is a build-running role. Per METHODOLOGY section 5.1 the planner runs nothing that builds - orchestrator or a dispatched probe runner executes these commands."
+    "Probe execution is a build-running role. Per METHODOLOGY section 5.1 the planner runs nothing that builds - orchestrator or a dispatched probe runner executes these commands.",
+    "DL-214 CONSEQUENCE \u2014 FIXTURE GAP: this fixture (code/a.rs, code/b.rs, papers/x.pdf, papers/y.pdf, docs/m.md) contains NO LOCKFILE, so no leg exercises a deps.Package row: CONTROL never goes RED for that kind and ACCEPT never proves it fixed. A lockfile arm is OWED before this probe can claim to cover the locator-less class."
   ],
   "seams": [],
   "require_children_complete": false,

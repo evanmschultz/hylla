@@ -258,7 +258,7 @@ ONE `hylla-config` crate = sole reader of env/config (fail-loud, provenance-trac
 ```bash
 cargo xtask ci      # merge gate: fmt + clippy -D warnings + nextest + 70% coverage floor
                     #   (NOT hard — degrades to a REPORTED SKIP when cargo-llvm-cov is absent,
-                    #    xtask/src/main.rs:132-141; the former "(hard)" was false. Nightly
+                    #    xtask/src/main.rs:138-145; the former "(hard)" was false. Nightly
                     #    .github/workflows/coverage.yml IS blocking where it runs.)
                     #   + storage contract suite + measured size regression tripwire
 cargo check --locked -q          # quick sanity
@@ -562,7 +562,7 @@ crates[27]{crate,role,invariants_gotchas}:
   hylla-audit,"audit.db store: agent tool-call streams, per workflow/agent/run query","third db; retention default 30d settable, 'forever' allowed (OQ7); rundir transcript promotes on completion before GC"
   hylla-blob-fs,"content-addressed BlobStore filesystem impl","split out of hylla-doc; lossless doc bytes"
   hylla-skill,"graph-pull/graph-nav primitive (Sk1 rename landed)","wire names hylla_skill_run/hylla_skill_list; types SkillDef (skilldef.rs:56) / SkillResult (lib.rs:177) — both correct. ⚠ BUILTIN_SKILLS is NOT in this crate (corrected 2026-08-09): it is hylla-mcp/src/tools/skill.rs:469, contra SPEC.md:2381 which places it here. §10 describes REALITY, so §10 was the defect; contract per §1 skill bullet"
-  xtask,"gate runner: ci, size (Q3), reclaim (report-only gate-dir sizing, §11), env-guard (denies std::env::var outside hylla-config)","never silently skip measurement/review; explicit measured rebaseline follows DL-111. ⚠ THE 70% COVERAGE FLOOR IS NOT HARD (DL-196, still true 2026-08-09): main.rs:132-141 — when cargo-llvm-cov is absent it prints a notice, runs the tests, and returns Ok(()). It is a REPORTED SKIP by design, but §2 advertises the floor as '(hard)' and that word is wrong on any machine without the tool"
+  xtask,"gate runner: ci, size (Q3), reclaim (report-only gate-dir sizing, §11), env-guard (denies std::env::var outside hylla-config)","never silently skip measurement/review; explicit measured rebaseline follows DL-111. ⚠ THE 70% COVERAGE FLOOR IS NOT HARD (DL-196, still true 2026-08-09): main.rs:138-145 — when cargo-llvm-cov is absent it prints a notice, runs the tests, and returns Ok(()). It is a REPORTED SKIP by design, but §2 advertises the floor as '(hard)' and that word is wrong on any machine without the tool"
   app/,"terax fork (Tauri v2 + React 19), excluded from workspace","hylla crates consumed as path deps from src-tauri; keep LICENSE+attribution; size-limit regression goals stay subject to DL-111"
 ```
 

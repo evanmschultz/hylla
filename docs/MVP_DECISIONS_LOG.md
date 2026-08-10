@@ -7294,3 +7294,49 @@ require an **executed probe** and a cross-family Sol lens, and §5.1's per-role 
 still holds.
 
 **Falsifiable:** a droplet reported complete with no proof lane and no falsification lane against it.
+
+## DL-214 · AMENDS DL-208 — the locator-less set is EIGHT kinds, not seven: `deps.Package.<ecosystem>` was omitted (2026-08-09)
+
+**Found by the T0 plan-QA proof lens; orchestrator byte-verified all three hops before recording.**
+
+`crates/hylla-deps/src/nav.rs:122-132`, inside `build_dependency_graph` (`:102`), mints
+`kind: format!("deps.Package.{ecosystem}")` with **`locator: None`** (`:128`). It reaches the same
+inert eviction predicate by the same path as DL-208's seven:
+
+1. `crates/hylla-ingest/src/surfaces/lockfile.rs:321` calls `build_dependency_graph(...)` — this is
+   **production**: the file's `#[cfg(test)] mod tests` opens at `:479`.
+2. `:325-332` folds `graph.nodes` into `surface.output.nodes`.
+3. `crates/hylla-ingest/src/pipeline.rs:1073` `nodes.extend(lockfile_surface.output.nodes)` — the
+   SAME `nodes` vec as the `evict_file_paths` fold at `:1021-1032`.
+
+So every lockfile re-ingest strands the previous dependency graph, exactly as the other seven kinds
+do. **The set is now EIGHT:** `code.File`,
+`registry.SlotAnchor`, `code.ImportTarget`, `doc.File`, `doc.Doc`, `doc.Page`, `doc.Chunk`,
+**`deps.Package.<ecosystem>`**.
+
+**HOW THE OMISSION HAPPENED — it is the DL-200 class, one level deeper than DL-208 caught it.**
+DL-208 lists "lockfile (`surfaces/lockfile.rs:244`)" as locator-BEARING. That is TRUE of the
+whole-file `lockfile` node (`:244 locator: Some(locator)`, verified) — and that true property of ONE
+node in the surface was imported onto the WHOLE surface. DL-208's own process note warns about
+precisely this. **A surface is not a kind. Enumerate mint sites, never surfaces.**
+
+**Consequence for T0, which is why this is not merely a documentation fix.**
+`docs/cascades/t0-eviction/T0-P0.json:27`'s fixture is `code/a.rs`, `code/b.rs`, `papers/x.pdf`,
+`papers/y.pdf`, `docs/m.md` — **no lockfile**. So no probe leg exercises a `deps.Package` row: the
+CONTROL never goes RED for this kind and the ACCEPT never proves it fixed. **T0-P0 needs a lockfile
+arm**, and `T0-A0`'s doc sweep must correct the seven→eight count.
+
+**Design impact: NONE.** FK-1(c)'s NodeId-range predicate is kind-agnostic, so the chosen fix arm
+does not change. The enumeration is load-bearing for PROBE COVERAGE and doc accuracy, not for the
+mechanism.
+
+**Also recorded, deliberately NOT added to the set:** `external.RetractionNotice`
+(`crates/hylla-ingest/src/retraction/apply.rs:716-726`, `:722 locator: None`, production — `mod
+tests` at `:1124`) is locator-less but arrives via `hylla ingest retractions`, which builds no
+`evict_file_paths`. It is outside the item-0/item-1 mechanism. **But `t0-eviction/cascade.json`'s
+phrase "seven ingest-minted kinds carry locator None" reads as exhaustive over ingest and is not —
+say "eight kinds on the structural-ingest eviction path" instead.**
+
+**STANDING RULE:** a locator-less-kind inventory is derived by `rg 'locator: None' crates/` with
+each hit classified production-vs-test against that file's `#[cfg(test)]` line — never by reasoning
+from surfaces or from a previous DL's table.

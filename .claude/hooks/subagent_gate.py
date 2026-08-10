@@ -105,6 +105,29 @@ INTERPRETERS = frozenset({
 # In-place editors — mutate without a redirection token.
 INPLACE_EDIT = re.compile(r"(?:^|\s)-i(?:\.\w+)?(?:\s|$)")
 
+# The ONE interpreter exemption. QA and planner nodes carry
+# `check_nodes.py <cascade-dir>` in their own `validation_plan`, so a blanket
+# python3 refusal made those nodes unexecutable BY THE PERSONA THE NODE ASSIGNS
+# THEM TO — found by the T0 plan-QA proof lens, which reported BLOCKED rather
+# than working around it. The validator only reads and prints.
+#
+# Narrow by construction: the script token must BE this exact path, `-c` is
+# still refused (it is code, not a path), and no other `.py` may appear — so
+# this cannot be widened into "python3 is allowed".
+VALIDATOR = ".claude/skills/cascade/check_nodes.py"
+
+
+def _is_validator_run(cmd: str, args) -> bool:
+    if os.path.basename(cmd) not in ("python", "python3"):
+        return False
+    if any(a == "-c" or a.startswith("-c") and len(a) > 2 for a in args):
+        return False
+    pys = [a for a in args if a.endswith(".py")]
+    if len(pys) != 1:
+        return False
+    norm = os.path.normpath(pys[0].strip("'\""))
+    return norm == VALIDATOR or norm.endswith("/" + VALIDATOR)
+
 
 def _confined(path: str) -> bool:
     """True if `path` is inside docs/cascades/ (repo-relative or absolute)."""
@@ -129,9 +152,10 @@ def write_segment_verdict(tokens) -> str | None:
     cmd = os.path.basename(tokens[i])
     args = tokens[i + 1:]
 
-    if cmd in INTERPRETERS:
+    if cmd in INTERPRETERS and not _is_validator_run(cmd, args):
         return (f"`{cmd}` is refused for planner/QA personas: an interpreter "
                 "can write anywhere, so no path check on it is meaningful. "
+                f"The ONE exemption is `python3 -B {VALIDATOR} <dir>`. "
                 "Write node records with a shell redirection into "
                 f"{WRITE_ROOT}/, or report BLOCKED to the orchestrator.")
 

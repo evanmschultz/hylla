@@ -9,25 +9,56 @@
   "objective": "changeset.rs:42-48 states that incident EDGE windows are left open today and that closing them is a DEFERRED decision. Both clauses are FALSE - refuted by apply.rs:1836 close_incident_edges and by the shipped port contract at contract.rs:5160-5230. Doc comment only, no behaviour change.",
   "status": "pending",
   "risky": false,
-  "blocked_by": ["T0-plan-qa-proof", "T0-plan-qa-falsification"],
-  "paths": ["crates/hylla-model/src/changeset.rs"],
-  "crates": ["hylla-model"],
+  "blocked_by": [
+    "T0-plan-qa-proof",
+    "T0-plan-qa-falsification"
+  ],
+  "paths": [
+    "crates/hylla-model/src/changeset.rs"
+  ],
+  "crates": [
+    "hylla-model"
+  ],
   "acceptance": [
     "The docstring states current behaviour - eviction closes node windows AND incident edges.",
     "No reference to a DEFERRED decision on incident edges survives in that docstring.",
     "cargo xtask ci green."
   ],
   "context_blocks": [
-    { "kind": "code", "ref": "crates/hylla-model/src/changeset.rs:42-48", "importance": "primary", "anchor_state": "existing", "label": "the false docstring - the ONLY bytes this droplet edits" },
-    { "kind": "code", "ref": "crates/hylla-storage-libsql/src/apply.rs:1836", "importance": "primary", "anchor_state": "existing", "label": "close_incident_edges - the production refutation" },
-    { "kind": "code", "ref": "crates/hylla-test-support/src/contract.rs:5160-5230", "importance": "primary", "anchor_state": "existing", "label": "eviction_closes_nodes_and_incident_edges_through_the_port - the port invariant, on BOTH backends" }
+    {
+      "kind": "code",
+      "ref": "crates/hylla-model/src/changeset.rs:42-48",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the false docstring - the ONLY bytes this droplet edits"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:1836",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "close_incident_edges - the production refutation"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-test-support/src/contract.rs:5160-5230",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "eviction_closes_nodes_and_incident_edges_through_the_port - the port invariant, on BOTH backends"
+    }
   ],
-  "sizing": { "prod_symbols": 1, "prod_loc": 10, "test_loc": 0, "prod_files": 1 },
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 10,
+    "test_loc": 0,
+    "prod_files": 1
+  },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask ci"
   ],
   "unknowns": [
-    "The docstring also cites docs/DEFERRED.md AF7 item (e) plus WG1. Whether those DEFERRED entries are themselves now stale is NOT in this droplet scope - it belongs to T0-A0."
+    "The docstring also cites docs/DEFERRED.md AF7 item (e) plus WG1. Whether those DEFERRED entries are themselves now stale is NOT in this droplet scope - it belongs to T0-A0.",
+    "DEBT: T0-B0 is kind=build, so it needs T0-B0-build-qa-{proof,falsification} authored before it may be set complete (DL-213; check_nodes.py ties the assertion to status == complete, so the tree is legally GREEN while it is pending). Orchestrator authors them at build time per \u00a74.6."
   ],
   "seams": [],
   "require_children_complete": false,

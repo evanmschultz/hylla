@@ -58,7 +58,7 @@
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask ci"
   ],
   "unknowns": [
-    "xtask ci degrades the 70 percent coverage floor to a REPORTED SKIP when cargo-llvm-cov is absent (xtask/src/main.rs:132-141). A skipped floor is not a met floor and must be said so in the outcome."
+    "xtask ci degrades the 70 percent coverage floor to a REPORTED SKIP when cargo-llvm-cov is absent (xtask/src/main.rs:138-145). A skipped floor is not a met floor and must be said so in the outcome."
   ],
   "seams": [],
   "require_children_complete": false,

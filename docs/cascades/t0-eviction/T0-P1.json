@@ -9,9 +9,14 @@
   "objective": "Scratch harness, real libsql, production DDL. Determine whether the additive NodeId-range predicate selects every locator-less kind and spares corpus, working and foreign rows, and whether it plans as an index range-scan.",
   "status": "pending",
   "risky": true,
-  "blocked_by": ["T0-P0"],
+  "blocked_by": [
+    "T0-P0"
+  ],
   "paths": [],
-  "crates": ["hylla-storage-libsql", "hylla-model"],
+  "crates": [
+    "hylla-storage-libsql",
+    "hylla-model"
+  ],
   "acceptance": [
     "Every locator-less kind is selected.",
     "corpus, working and foreign rows selected = 0.",
@@ -20,20 +25,56 @@
     "Every ingest-minted id producer enumerated - the two prefix families (primary and content-anchor) are a CLAIM until this leg lists them all."
   ],
   "context_blocks": [
-    { "kind": "code", "ref": "crates/hylla-model/src/ids.rs:49-77", "importance": "primary", "anchor_state": "existing", "label": "NodeIdBuilder - the primary prefix family <artifact>@<branch>/<path>" },
-    { "kind": "code", "ref": "crates/hylla-ingest/src/builder/code.rs:428-430", "importance": "primary", "anchor_state": "existing", "label": "content_anchor_id - the second prefix family, #content:<chain>" },
-    { "kind": "code", "ref": "crates/hylla-model/src/scope.rs:51", "importance": "supporting", "anchor_state": "existing", "label": "corpus_concept_namespace - the single-sourcing precedent FK-1(c) follows, and the corpus rows the predicate must spare" },
-    { "kind": "code", "ref": "crates/hylla-storage-libsql/src/apply.rs:1613-1616", "importance": "primary", "anchor_state": "existing", "label": "the predicate the range clause is OR-EXTENDED onto" },
-    { "kind": "code", "ref": "crates/hylla-test-support/src/contract.rs:5179-5216", "importance": "primary", "anchor_state": "existing", "label": "T0-F4 - the shipped contract that forbids replacing the key" }
+    {
+      "kind": "code",
+      "ref": "crates/hylla-model/src/ids.rs:49-77",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "NodeIdBuilder - the primary prefix family <artifact>@<branch>/<path>"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-ingest/src/builder/code.rs:428-430",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "content_anchor_id - the second prefix family, #content:<chain>"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-model/src/scope.rs:51",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "corpus_concept_namespace - the single-sourcing precedent FK-1(c) follows, and the corpus rows the predicate must spare"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:1613-1616",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the predicate the range clause is OR-EXTENDED onto"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-test-support/src/contract.rs:5179-5216",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "T0-F4 - the shipped contract that forbids replacing the key"
+    }
   ],
-  "sizing": { "prod_symbols": 0, "prod_loc": 0, "test_loc": 140, "prod_files": 0 },
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 140,
+    "prod_files": 0
+  },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --no-capture   # scratch harness leg",
     "EXPLAIN QUERY PLAN captured verbatim for the OR-extended predicate"
   ],
   "unknowns": [
     "Whether code.ImportTarget and build_cross_file outputs are evictable by ANY mechanism, or accumulate as permanent orphans - suspected orphan accumulation, needs its own finding if this probe confirms.",
-    "FK-1(c) is a stringly contract between id construction and a SQL predicate. It requires a test lock, and this probe does not by itself supply one."
+    "FK-1(c) is a stringly contract between id construction and a SQL predicate. It requires a test lock, and this probe does not by itself supply one.",
+    "DL-214: the kind inventory this probe asserts over MUST be derived by `rg 'locator: None' crates/` with each hit classified production-vs-test against that file's #[cfg(test)] line \u2014 NEVER from DL-208's table, which was measurably short by one. Acceptance clause 'every locator-less kind is selected' is only as good as that inventory."
   ],
   "seams": [],
   "require_children_complete": false,

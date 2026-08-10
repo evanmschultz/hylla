@@ -6,7 +6,7 @@
   "kind": "plan",
   "lens": null,
   "title": "Eviction identity: deletion and re-chunk actually close windows",
-  "objective": "Two silent-data-corruption items behind a green CLI. apply.rs:1613-1616 evicts on AND file_path = param4 AND version_end IS NULL. file_path derives from node.core.locator (apply.rs:2961-2965), and seven ingest-minted kinds carry locator None, so windows never close for those kinds and the CLI exits 0. ONE family, TWO patches, strictly ordered: item 0 (storage predicate) then item 1 (ingest list construction).",
+  "objective": "Two silent-data-corruption items behind a green CLI. apply.rs:1613-1616 evicts on AND file_path = param4 AND version_end IS NULL. file_path derives from node.core.locator (apply.rs:2961-2965), and EIGHT kinds on the structural-ingest eviction path carry locator None (DL-208 as AMENDED by DL-214 — the eighth is deps.Package.<ecosystem>), so windows never close for those kinds and the CLI exits 0. ONE family, TWO patches, strictly ordered: item 0 (storage predicate) then item 1 (ingest list construction).",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
@@ -28,16 +28,69 @@
     "T0-D1 and T0-D2 complete, T0-build-qa-proof green, and probe legs A-D flip CONTROL-RED to ACCEPT-GREEN with preserved captures."
   ],
   "context_blocks": [
-    { "kind": "code", "ref": "crates/hylla-storage-libsql/src/apply.rs:1613-1616", "importance": "primary", "anchor_state": "existing", "label": "the eviction predicate - file_path equality plus version_end IS NULL. Loop opens at :1608" },
-    { "kind": "code", "ref": "crates/hylla-storage-libsql/src/apply.rs:2961-2965", "importance": "primary", "anchor_state": "existing", "label": "apply_node (:2940) derives the persisted file_path from node.core.locator, so a locator-less node stores NULL and can never match the predicate" },
-    { "kind": "code", "ref": "crates/hylla-ingest/src/pipeline.rs:1021-1032", "importance": "primary", "anchor_state": "existing", "label": "the fold loop - evict_file_paths.push(path) at :1027 fires ONLY in FileWork::Built. FileWork::Skipped (:1030) never pushes, and a vanished file is neither" },
-    { "kind": "code", "ref": "crates/hylla-ingest/src/builder/doc.rs:317", "importance": "primary", "anchor_state": "existing", "label": "doc.File (kind at :315, fn file_node at :310) mints locator None - REFUTES DL-199 leg that claimed doc.File carries a locator" },
-    { "kind": "code", "ref": "crates/hylla-test-support/src/contract.rs:5179-5216", "importance": "primary", "anchor_state": "existing", "label": "T0-F4 HARD CONSTRAINT - the shipped port contract asserts a locator-less node SURVIVES eviction while a located node under the same path is retired. The predicate may only be OR-EXTENDED, never replaced" },
-    { "kind": "code", "ref": "crates/hylla-storage-libsql/src/apply.rs:1836", "importance": "supporting", "anchor_state": "existing", "label": "close_incident_edges - proves the changeset.rs:42-48 docstring false (T0-F2)" },
-    { "kind": "code", "ref": "crates/hylla-model/src/changeset.rs:42-48", "importance": "supporting", "anchor_state": "existing", "label": "the FALSE docstring T0-B0 corrects - claims incident EDGE windows are left open today as a DEFERRED decision" },
-    { "kind": "doc", "ref": "HYLLA.md:556", "importance": "supporting", "anchor_state": "existing", "label": "T0-F3 - section 10 hylla-cli cell cites cmd/ingest.rs:176 next_committed_snapshot(). Real site is crates/hylla-cli/src/cmd/ingest.rs:337" }
+    {
+      "kind": "code",
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:1613-1616",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the eviction predicate - file_path equality plus version_end IS NULL. Loop opens at :1608"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:2961-2965",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "apply_node (:2940) derives the persisted file_path from node.core.locator, so a locator-less node stores NULL and can never match the predicate"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1021-1032",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the fold loop - evict_file_paths.push(path) at :1027 fires ONLY in FileWork::Built. FileWork::Skipped (:1030) never pushes, and a vanished file is neither"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-ingest/src/builder/doc.rs:317",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "doc.File (kind at :315, fn file_node at :310) mints locator None - REFUTES DL-199 leg that claimed doc.File carries a locator"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-test-support/src/contract.rs:5179-5216",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "T0-F4 HARD CONSTRAINT - the shipped port contract asserts a locator-less node SURVIVES eviction while a located node under the same path is retired. The predicate may only be OR-EXTENDED, never replaced"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:1836",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "close_incident_edges - proves the changeset.rs:42-48 docstring false (T0-F2)"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-model/src/changeset.rs:42-48",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "the FALSE docstring T0-B0 corrects - claims incident EDGE windows are left open today as a DEFERRED decision"
+    },
+    {
+      "kind": "doc",
+      "ref": "HYLLA.md:556",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "T0-F3 - section 10 hylla-cli cell cites cmd/ingest.rs:176 next_committed_snapshot(). Real site is crates/hylla-cli/src/cmd/ingest.rs:337"
+    }
   ],
-  "sizing": { "prod_symbols": 0, "prod_loc": 0, "test_loc": 0, "prod_files": 0 },
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask ci   # orchestrator only, no builder in flight"
   ],
@@ -46,19 +99,28 @@
     ".epub behaviour - no loader ships (DL-202).",
     "MCP and hylla-fe-api ingest surfaces - every anchor in this cascade is the CLI path only.",
     "git-repo ingest under legs A-D - DL-199 measured the non-git arm only.",
-    "RESOLVED 2026-08-09 by the conversion pass, orchestrator-verified: surfaces/lockfile.rs:811 locator None is TEST code, not production — the cfg(test) block in that file opens at :479 and the file is 923 lines. It is therefore NOT one of the DL-208 locator-less production kinds and is out of T0 scope.",
+    "RESOLVED 2026-08-09 by the conversion pass, orchestrator-verified: surfaces/lockfile.rs:811 locator None is TEST code, not production \u2014 the cfg(test) block in that file opens at :479 and the file is 923 lines. It is therefore NOT one of the DL-208 locator-less production kinds and is out of T0 scope.",
     "Whether code.ImportTarget and build_cross_file outputs are evictable by ANY mechanism, or accumulate as permanent orphans. Suspected orphan accumulation - needs its own finding if T0-P1 confirms.",
-    "FK-1(c) claim that two prefix families cover every ingest-minted id. Primary (ids.rs:49-77) and content-anchor (code.rs:428-430) were verified. T0-P1 must enumerate every producer."
+    "FK-1(c) claim that two prefix families cover every ingest-minted id. Primary (ids.rs:49-77) and content-anchor (code.rs:428-430) were verified. T0-P1 must enumerate every producer.",
+    "DL-214 (2026-08-09) AMENDS DL-208: the locator-less set is EIGHT, not seven \u2014 deps.Package.<ecosystem> (hylla-deps/src/nav.rs:128) was omitted. Production path verified: lockfile.rs:321 -> :325-332 -> pipeline.rs:1073, the same nodes vec as the evict_file_paths fold. Design impact NONE (FK-1(c) is kind-agnostic); probe-coverage impact REAL. Also: the cascade objective's phrase 'seven ingest-minted kinds' reads as exhaustive over ingest and is not \u2014 external.RetractionNotice (retraction/apply.rs:722) is locator-less production but rides no evict_file_paths, so it is out of mechanism."
   ],
   "seams": [
-    { "producer_ref": "crates/hylla-ingest/src/pipeline.rs:1027",
+    {
+      "producer_ref": "crates/hylla-ingest/src/pipeline.rs:1027",
       "consumer_ref": "crates/hylla-storage-libsql/src/apply.rs:1608",
       "wire_ref": "crates/hylla-model/src/changeset.rs:49",
-      "note": "ingest builds the eviction path list, storage consumes it, ChangeSet.evict_file_paths is the wire. Item 1 breaks the producer, item 0 breaks the consumer" }
+      "note": "ingest builds the eviction path list, storage consumes it, ChangeSet.evict_file_paths is the wire. Item 1 breaks the producer, item 0 breaks the consumer"
+    }
   ],
   "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-09",
+      "author": "orchestrator",
+      "body": "Plan-QA proof lane returned `not supported`. Root cause of the MAJOR is the DL-200 class recurring one level deeper: DL-208 correctly recorded that the whole-file lockfile node at surfaces/lockfile.rs:244 HAS a locator, then imported that true property of one node onto the whole surface. A surface is not a kind."
+    }
+  ],
   "outcome": null
 }

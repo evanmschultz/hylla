@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Plan-QA proof \u2014 T0",
   "objective": "Is the plan SUPPORTED? Target: the T0 cascade root \u2014 the whole eviction-identity plan. Read-only; verdict only, never an edit.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "T0"
@@ -52,6 +52,23 @@
   "require_children_complete": false,
   "target_id": "T0",
   "qa_phase": "plan",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-09",
+      "author": "orchestrator",
+      "body": "BLOCKING B1 was OUR defect, not the plan's: subagent_gate.py refused python3 to QA personas, so this node's own validation_plan was unexecutable by the persona the node assigns it to. The lane reported BLOCKED and did NOT work around it \u2014 correct behaviour. FIXED same session: the gate now exempts exactly `python3 -B .claude/skills/cascade/check_nodes.py <dir>`; -c, any other .py, a second .py and look-alike paths all still DENY (7 new asserted cases, suite 32/32). The lane's jq/rg re-derivation of every check agreed: nodes=22 qa_nodes=8 problems=0."
+    }
+  ],
+  "outcome": {
+    "verdict": "not supported \u2014 1 BLOCKING (now fixed), 1 MAJOR (now DL-214), 4 MINOR",
+    "evidence": [
+      "All 35 unique anchor_state='existing' refs re-read and resolved; the three previously-drifted anchors (mint.rs:144, scope.rs:51, HYLLA.md:556) confirmed corrected.",
+      "All seven DL-208 kinds traced to real mint sites; doc.Section proven to evict STRUCTURALLY via its caller (doc.rs:205 builds the locator with file_path, stored :357) rather than by citation.",
+      "contract.rs:5179-5216 read: `ext` (locator-less, fixtures.rs:33/:40) must SURVIVE eviction of src/lib.rs. Constraint is real and load-bearing on both backends.",
+      "The OR-EXTEND constraint is COMPATIBLE with FK-1(c): ext's id is <artifact>@<branch>/evc-ext while the evicted path is src/lib.rs, so a NodeId-prefix range does not select it. No hidden contradiction.",
+      "Blocker graph acyclic, T0-FORK genuinely gates D1/D2, no orphan droplets, leaf acceptance composes.",
+      "T0-R1 cost figures verified not merely re-cited: rg -o 'NodeCore {' crates = 166, 'ChangeSet {' = 298."
+    ],
+    "ts": "2026-08-09"
+  }
 }
