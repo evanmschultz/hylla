@@ -103,16 +103,21 @@ cascade `comments[]`. Cascade records are plan state, never facts about the code
 - Remaining: `T0-R1`/`T0-R2` research → **FK-1/FK-2 ruling to the DEV** → re-plan `D1`/`D2` FROM the
   ruling (both carry mandatory re-plan triggers; they were pre-scoped to one arm) → build.
 
-## TWO FORKS THE DEV OWES — do not decide these
+## ONE FORK THE DEV OWES
 
-1. **Task #49 — what "default" means.** Anthropic's terms are documented and restrictive:
-   *"Anthropic does not permit third-party developers to offer Claude.ai login or to route requests
-   through Free, Pro, or Max plan credentials on behalf of their users"*, bounded by *"ordinary,
-   individual usage"* (undefined). Hylla spawns the user's own binary under their own login and
-   never touches the token — textually distinct, **but not settled**. Full verbatim clauses and the
-   API-key alternative in task #49; evidence `docs/evidence/VENDOR_TERMS_cc-legal_2026-08-09.md`
-   (sha256 `d8814ea0…`). **Never publish a claim that Hylla's spawn model is permitted.**
-2. **FK-1/FK-2** for T0, after R1/R2 report.
+**FK-1/FK-2** for T0, after R1/R2 report.
+
+**There is NO ToS fork.** An earlier draft of this brief invented one. Hylla is a LOCAL TOOL — a
+harness of harnesses — that spawns the user's OWN installed CLI, on their OWN machine, under their
+OWN login, and never holds, sees, routes or processes a credential. Anthropic's clause governs
+third-party developers *offering Claude.ai login* or *routing requests on behalf of their users*;
+Hylla performs neither act. Same category as a Makefile shelling out. **Do not reopen this.**
+Task #49 (the defaults conversation) is a PRODUCT discussion, not a legal one.
+
+**Note the failure mode, because mechanization does not catch it:** that fake fork came from
+relaying a researcher's deliberate non-resolution instead of applying judgment. Doc-guards verify
+citations; they cannot verify that a paragraph is *the right frame*. Only the developer's intent
+does that — so surface framing decisions to them rather than writing them into durable artifacts.
 
 ## ORDERED WORK — dev-confirmed 2026-08-09
 
