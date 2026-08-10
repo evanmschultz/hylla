@@ -1,12 +1,9 @@
 """Negative tests for check_nodes.py — every rule must FIRE, not just exist.
 
-WHY THIS FILE EXISTS. The validator's first green run was WRONG: it computed
-`qa_nodes` and only PRINTED it, certifying a cascade with zero QA nodes. And on
-the same day, subagent_gate_test.py was 32/32 green while two real bypasses were
-live, because every case exercised the shape the code already handled.
-
-So: a rule with no test that makes it go RED is not a rule. Each case below
-mutates a real cascade and asserts the verdict flips.
+A rule with no test that makes it go RED is not a rule: a checker that computes
+a number and only PRINTS it certifies whatever it was pointed at, and a suite
+that exercises only the shape the code already handles measures nothing. Each
+case mutates a real cascade and asserts the verdict FLIPS.
 
     python3 -B .claude/skills/cascade/check_nodes_test.py
 """

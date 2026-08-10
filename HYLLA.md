@@ -493,8 +493,21 @@ Hylla = the PRODUCT — never the agents' code-understanding tool.
   wire decoding, timeouts, error mapping without claiming model behavior. OUR canonical
   embedding/dev-corpus evidence uses **OpenRouter-hosted `openai/text-embedding-3-small`** (the
   measured 2026-08-08 run); OpenAI-direct is an equivalent supported route, not the evidence source.
-- Docstrings MANDATORY, dense (rustdoc; TSDoc in app/): telegraphic, why > what. Missing OR
-  verbose-narrative = QA finding.
+- **COMMENTS AND DOCSTRINGS SAY WHY, NEVER HOW, NEVER HISTORY. THE CODE IS THE DOCUMENTATION.**
+  A comment exists ONLY where the code cannot carry the justification itself — and if the code is
+  so vague it needs one, the code is the defect. Telegraphic, caveman grammar, information-dense.
+  **BANNED, all of it, in every comment/docstring in Rust, TS, hooks, xtask, scripts:** narration of
+  what the code does · restating an algorithm the code already states · **decision history, dated
+  provenance, "corrected on <date>", "was X, now Y", "found in round N", "the former wording said",
+  DL/finding references as narrative** · apology or hedging.
+  **WHY THIS IS A HARD RULE, not style:** Hylla INGESTS this repo and agents generate summaries from
+  those bytes. A history-laden comment poisons the summary it feeds — the graph learns our changelog
+  instead of our system. Provenance belongs in `docs/MVP_DECISIONS_LOG.md` (ratified intent) and git
+  history; state belongs in `docs/HANDOFF.md`. Never in the source. *Falsifiable: any comment
+  naming a date, a round, a DL number as narrative, or describing a prior version of the code.*
+  Sweep of the existing tree = roadmap RM24; new and touched code conforms NOW.
+- Docstrings where warranted are dense (rustdoc; TSDoc in app/): telegraphic, why > what.
+  Verbose narrative = QA finding.
 - No silent caps anywhere. Reference lookups (Context7/docs.rs) before unfamiliar APIs and
   after any failure. Idiomatic naming/module layout/import grouping.
 

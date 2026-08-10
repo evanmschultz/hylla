@@ -142,10 +142,8 @@ def _is_validator_run(cmd: str, args) -> bool:
     return target == canonical
 
 
-# `>path`, `>>path`, `2>path`, `>|path` — shlex.split does NOT separate a
-# redirection operator from its target, so a spaced-only check misses every
-# no-space form. Measured 2026-08-09: five bypasses, all writing production
-# code past the boundary.
+# shlex.split does NOT separate a redirection operator from its target, so a
+# spaced-only check misses `>path`, `>>path`, `2>path`, `>|path` entirely.
 REDIRECT = re.compile(r"^\d*>{1,2}\|?")
 
 

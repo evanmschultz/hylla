@@ -100,12 +100,8 @@ for nid, n in nodes.items():
         continue
     require_twins(nid, "build", "DL-213 — a node cannot be complete without build-QA")
 
-# DL-212 SEAL, STRUCTURAL. A QA node is `complete` only when its verdict SEALS. Marking a
-# refuting lens complete unblocks every dependent that named it in blocked_by — which is the
-# whole seal, silently gone, with the checker GREEN. Found round 4 on t0-eviction, where both
-# plan-QA records sat `complete` carrying `not supported` while A0/B0/P0 listed them as blockers.
-# The "no builder may dispatch" bar lived only in comments, and this cascade's own ruling is that
-# COMMENTS DO NOT BOUND EXECUTION. A refuting lens belongs in `failed` (first-class, §8).
+# A refuting lens marked `complete` unblocks every dependent naming it in blocked_by — seal gone,
+# checker green. Refuting verdict belongs in `failed` (DL-212).
 SEALING_VERDICTS = {"supported", "sealed", "sealed-pre-fork", "supported-pre-fork"}
 for nid, n in nodes.items():
     if not n.get("kind", "").startswith("qa") or n.get("status") != "complete":
@@ -142,14 +138,9 @@ for nid, n in nodes.items():
         if k not in KNOWN:
             problems.append(f"{nid}: UNKNOWN key '{k}' — not in the FORMAT.md schema")
 
-# PROSE ANCHORS. `context_blocks[].ref` is resolve-checked, but a `file.rs:NNN` written into an
-# `objective` or `acceptance` string was NOT — so an anchor could be corrected in the structured
-# field and left wrong in the sentence right above it. That is exactly where two round-4 defects
-# hid on t0-eviction (a stale `apply.rs:1836` in an objective after the block moved to `:1680`,
-# and a `HYLLA.md:19-20` citation for a rule that lives at `:11-12`). Objective and acceptance
-# BIND EXECUTION, so they get the same bar as the structured field.
-# `comments[]` is deliberately EXEMPT: it is the append-only audit trail, it records claims that
-# were later withdrawn, and rewriting it to satisfy a checker is the thing FORMAT.md forbids.
+# objective + acceptance BIND EXECUTION, so their file:line refs get the same bar as
+# context_blocks[].ref. comments[] EXEMPT: append-only audit trail, records withdrawn claims —
+# rewriting it to satisfy a checker is what FORMAT.md forbids.
 REPO = pathlib.Path(__file__).resolve().parents[3]
 PROSE_REF = re.compile(r"\b([A-Za-z0-9_][A-Za-z0-9_./-]*\.(?:rs|md|json|py|toml|ya?ml)):(\d+)")
 
