@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Resolve FK-1 - the eviction key for locator-less rows",
   "objective": "Four arms, measured cost, and the crates/hylla-test-support/src/contract.rs:5179-5216 OR-extension constraint. RECOMMEND, DO NOT DECIDE. Measured today: NodeCore literal appears at 166 sites and ChangeSet literal at 298. Rust struct literals are exhaustive, so a new field on either is a 166/298-site change - its own sub-plan, far over any droplet budget. Arm (a) new NodeCore.source_path - cleanest semantics, 166-site churn plus schema migration. Arm (b) new ChangeSet per-node attribution map - 298-site churn, still needs a persisted column. Arm (c) NodeId-range predicate ADDITIVE to the file_path equality (DL-199 ruling b) - no model field, no migration, no literal churn. Arm (d) full-restatement flag on the batch - simplest, but --artifact-id is user-supplied and independent of repo, so two subdirectory ingests under one artifact id are legal and (d) would silently retire half the graph. Probe leg E3 exists to kill it.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "T0-P1",

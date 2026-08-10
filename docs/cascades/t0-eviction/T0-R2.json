@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Resolve FK-2 - source of the vanished-file inventory (item 1)",
   "objective": "NodeQuery { scope, kinds, snapshot } already supports a HEAD read with a kind filter, so NO Storage trait change is needed - but deriving files known at HEAD from a kind ALLOWLIST is a compiled-policy smell against HYLLA.md section 1. Arms: (i) kind-allowlist via existing NodeQuery, (ii) new ingest_files inventory table plus migration, (iii) reverse-derive paths from file-root NodeIds. Interacts with FK-1(c). RECOMMEND, DO NOT DECIDE.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "T0-P0",
@@ -24,7 +24,7 @@
   "acceptance": [
     "Same bar as T0-R1 - each arm carries measured cost, a named failure mode and a probe result, and the recommendation names what would falsify it.",
     "States the interaction with EACH FK-1 arm, not just the expected one.",
-    "Arm (i) kind-allowlist carries an explicit HYLLA.md §1 HARDCODES-NOTHING analysis: either it is declaration-driven (the allowlist is user-supplied and Hylla only enforces it), or the recommendation states plainly that adopting it requires a ruling superseding DL-196/DL-197 by name. Failing case: the recommendation reaches T0-FORK with arm (i) described only in cost/mechanism terms and silent on §1 — T0-FORK's own acceptance would then have nothing to check against."
+    "Arm (i) kind-allowlist carries an explicit HYLLA.md \u00a71 HARDCODES-NOTHING analysis: either it is declaration-driven (the allowlist is user-supplied and Hylla only enforces it), or the recommendation states plainly that adopting it requires a ruling superseding DL-196/DL-197 by name. Failing case: the recommendation reaches T0-FORK with arm (i) described only in cost/mechanism terms and silent on \u00a71 \u2014 T0-FORK's own acceptance would then have nothing to check against."
   ],
   "context_blocks": [
     {

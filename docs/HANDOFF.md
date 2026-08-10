@@ -264,42 +264,10 @@ shipped (`embedding.rs:559-560`).
   DL-186's clauses but OMITTED the ruling's explicit "NOT YET IMPLEMENTED" clause
   (`MVP_DECISIONS_LOG.md:5463-5464`), while `--capability` remains optional and unread
   (`cmd/workflow.rs:44-51,65-82`). Per HYLLA.md's header a summary narrower than its record is the
-  defect. **Clause restored in SPEC §T1-strict, and SPEC's "T1 rests on the TOOL ALLOWLIST" was
-  disambiguated at the same time** — it now names the lagom seal and explicitly excludes
-  `DEFAULT_DENY_TOOLS`, which is a denylist and not a boundary.
-  *(⚠ PROCESS NOTE, recorded because it is the DL-200 class recurring INSIDE the DL-200 fix: an
-  earlier version of this very bullet claimed "Fixed in SPEC 2026-08-09" when no such edit had been
-  made — `rg 'NOT YET IMPLEMENTED' SPEC.md` returned empty. A false "fixed" marker is worse than an
-  open TODO, because it retires the item. **Never write "fixed" from intent; grep for the edit.**)*
-
-### DOCS FIXED THIS SESSION (verify each landed; do not assume)
-`HYLLA.md` §1 auth paragraph + §10 `crates[25]` + `hylla-runtime` row + `hylla-workflow` row ·
-`SPEC.md:3043-3065` T1-strict amendment · `SECURITY.md` (install-hooks + advisory-scanning claims
-REMOVED) · `README.md` (React 19/terax fork; sampling) · this file's §8 gate-dir bullet ·
-`emb2.md` (`SF1` rename, refuted F-ORDER-2 edges, false width justification) · `d2-5.md` created.
-
-### DOCS FIXED 2026-08-09 ROUND 2 (`d800abbb`, `9ea9025d`) — verify, do not assume
-All of the previous "DOCS STILL WRONG" list is now applied: `HYLLA.md` §10's `hylla-cli` /
-`hylla-doc` / `hylla-model` / `hylla-settings` / `hylla-skill` / `hylla-enrich` / `hylla-gdd` /
-`xtask` cells and the `crates[25]`→`[27]` header · §1's pending-defect list widened (with
-`fusion/mod.rs:49` demoted — see below) · §1's phantom enrichment crash-recovery test · §1's
-`judge`/`fusion`-are-definitions, OPEN-`HookKind`, and MAST-ships-as-definition claims (all three
-were §1 restating what §10 had already been corrected FOR) · §1's REAL-time-travel bullet now
-carries the vector-HEAD-only and deletion-broken carve-outs · §1's sampling and `count(*)` absolutes
-· §2's false "(hard)" coverage floor · `SPEC.md:1837` · `SECURITY.md` (false published grep, the
-omp context claim, the CI-"only" claim) · `README.md` (present-tense generation, vector search) ·
-`DEPENDENCIES.md` (16-dep gap section + lopdf row) · `DEFERRED.md` RM22 · `ENRICHMENT_PARALLELISM.md`
-· `MVP_DECISIONS_LOG.md` header · `ARTICLES.md` count.
-
-**THREE ENTRIES ON THE OLD LIST WERE THEMSELVES WRONG** (DL-200):
-- `harness.rs:382` — **no such file in `hylla-harness`.** It is `hylla-settings/src/harness.rs:382
-  default_profiles()`. A fabricated path inside the anti-fabrication block.
-- `fusion/mod.rs:49` — **NOT the same class** as the other three. `FusionConfig` derives serde with
-  `#[serde(default)]`, so a definition CAN set it, and truncation is LOGGED. Listing it beside three
-  genuinely-unreachable constants diluted them. Now recorded separately as lower severity.
-- `DEFERRED.md:19` RM22 — **OVERSTATED.** Its `unblocked_by` field already split the shipped
-  pre-parse gate from the unshipped sandbox worker. The real defect was future-tense prose and a
-  drifted `loader.rs:133` citation.
+  defect. SPEC §T1-strict carries the clause and names the lagom seal, excluding `DEFAULT_DENY_TOOLS`
+  — a denylist, not a boundary.
+  *(A "fixed" marker retires an item, so it is worse than an open TODO when false. **Never write
+  "fixed" from intent; grep for the edit.**)*
 
 ### STILL OWED — the plan artifacts, NOT yet fixed
 `docs/cascades/*` received amendment blocks (4 of the then-5 `.md` files — `self-loop-guard.md` did not) but were NOT repaired this round. **⚠ COUNT IS STALE as of 2026-08-09: `docs/cascades/` now holds 6 `.md` files plus 2 node-record DIRECTORIES (`pdfcaps/`, `t0-eviction/`), and `t0-eviction.md` is a pointer stub, not a node table. Re-derive with `ls docs/cascades/` before acting.** **⚠ The amendment blocks were inserted at the TOP of each file, which SHIFTED every line number cited inside them; re-derive any `:N` in a cascade amendment before acting on it.** **BLOCKING for the next planning

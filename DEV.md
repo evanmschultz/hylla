@@ -1,1 +1,0 @@
-# Dev Notes and Ideas to be FOLLOWED, Some to be Discussed then FOLLOWED
