@@ -147,11 +147,19 @@ already minted an unauthorized 3.7 GB dir).
 `wc -l` on the output and read stderr before interpreting silence.
 
 **Extracting the verdict — the schema is NOT what you would guess.** `.item.item_type` is `null`;
-text items are identified by `.item.type`, and the findings are in the LAST `agent_message`:
+text items are identified by `.item.type`, and the findings are in the LAST `agent_message` (the
+earlier ones are the model narrating its plan). Verified against a real capture,
+`docs/evidence/T0_PLAN_SOL_FALSIFICATION.jsonl`:
 
 ```
-jq -r 'select(.type=="item.completed") | .item | select(has("text")) | .text' <out>.jsonl | tail -n +5
+jq -rs 'map(select(.type=="item.completed") | .item | select(has("text")) | .text) | last' <out>.jsonl
 ```
+
+**Do NOT reach for `| tail -n +5`.** It appears to work — it did on the capture above — but it skips
+LINES, not MESSAGES, and only landed on the verdict because each of the four preamble messages
+happened to be exactly one line. Executed counter-example: with a single two-line preamble it leaks
+a preamble message, and with a longer one it TRUNCATES THE VERDICT'S OPENING FINDINGS. `-s` + `last`
+is exact by construction.
 
 Check `wc -l` first — 80+ lines means it ran; a 0-exit EMPTY file is a FAILED run, never a PASS.
 
