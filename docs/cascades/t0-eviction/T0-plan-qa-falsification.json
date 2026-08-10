@@ -1,0 +1,57 @@
+{
+  "id": "T0-plan-qa-falsification",
+  "cascade": "t0-eviction",
+  "parent": "T0",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Plan-QA falsification \u2014 T0",
+  "objective": "Can the plan be REFUTED? Target: the T0 cascade root \u2014 the whole eviction-identity plan. Read-only; verdict only, never an edit.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "T0"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Attack the DECOMPOSITION, not the prose: hunt orphan droplets, a blocker graph that admits a cycle, and two sibling droplets sharing a production file with no blocked_by between them.",
+    "Hunt SIZING optimism \u2014 re-derive prod_symbols/prod_loc/prod_files from real bytes against DL-143; the planner's number is a claim (DL-152).",
+    "Hunt acceptance that a green gate would satisfy without the defect being fixed \u2014 the deterministic oracle is a FLOOR (DL-213).",
+    "Seam-deferral hunt (\u00a75.5): for every seams[] entry read ~30 lines either side of wire_ref and surface every TODO/DEFERRED/unimplemented!()/todo!()/empty pub mod. A plan wiring a seam with an active deferral FAILS.",
+    "Try to prove the cascade cannot reach its stated outcome: T0-FORK is a human-verify gate, so verify NOTHING downstream of it claims a sizing or an acceptance it cannot have yet.",
+    "T0-P2 largely duplicates T0-P0 leg E3 \u2014 decide whether that is redundant spend or a genuine control, and say which."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/CASCADE_METHODOLOGY.md:445",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "\u00a76 asymmetric verification \u2014 proof and falsification are structurally different passes"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/cascades/FORMAT.md:1",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "the node-record schema this plan must satisfy"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/t0-eviction"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "T0",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

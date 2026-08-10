@@ -1,0 +1,58 @@
+{
+  "id": "T0-D2-plan-qa-proof",
+  "cascade": "t0-eviction",
+  "parent": "T0-D2",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Plan-QA proof \u2014 T0-D2",
+  "objective": "Is the plan SUPPORTED? Target: item 1: vanished files enter evict_file_paths, under the FK-2 ruling. Read-only; verdict only, never an edit.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "T0-D2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every file:line cited by the target node re-derived against real bytes; any that moved is a finding, not a silent fix (\u00a711.1b, \u00a711.4).",
+    "Every context_block with anchor_state 'existing' actually resolves; every 'new' symbol is genuinely absent from the tree.",
+    "check_nodes.py GREEN on docs/cascades/t0-eviction, output pasted verbatim.",
+    "Each leaf acceptance clause is FALSIFIABLE \u2014 name the observation that would refute it. A clause with no failing case is not acceptance.",
+    "A FileWork::Skipped file is NOT evicted \u2014 this is the primary regression risk of item 1.",
+    "Leg C is green BECAUSE D1 landed, proven by re-running leg C against a D1-only tree, not asserted.",
+    "The CLI reports the eviction count truthfully \u2014 no silent cap (HYLLA.md \u00a71)."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/CASCADE_METHODOLOGY.md:445",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "\u00a76 asymmetric verification \u2014 proof and falsification are structurally different passes"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/cascades/FORMAT.md:1",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "the node-record schema this plan must satisfy"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/t0-eviction"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "T0-D2",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

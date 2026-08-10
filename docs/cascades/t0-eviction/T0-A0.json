@@ -1,0 +1,33 @@
+{
+  "id": "T0-A0",
+  "cascade": "t0-eviction",
+  "parent": "T0",
+  "structural_type": "droplet",
+  "kind": "audit",
+  "lens": null,
+  "title": "Land the T0-F1/F2/F3 doc corrections and sweep the doc set",
+  "objective": "Orchestrator-authored doc corrections for T0-F1 (DL-199 doc.File-has-a-locator claim REFUTED), T0-F2 (false changeset.rs docstring - the code fix is owned by T0-B0) and T0-F3 (HYLLA.md section 10 cites cmd/ingest.rs:176, real site :337), plus a whole-doc-set grep for the doc.File-has-a-locator claim per METHODOLOGY section 11.3 rule 3.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": ["T0-plan-qa-proof", "T0-plan-qa-falsification"],
+  "paths": ["docs/"],
+  "crates": [],
+  "acceptance": [
+    "rg doc.File docs/ returns zero instances of the has-a-locator claim.",
+    "DL-199 carries a dated supersession naming DL-208."
+  ],
+  "context_blocks": [
+    { "kind": "code", "ref": "crates/hylla-ingest/src/builder/doc.rs:317", "importance": "primary", "anchor_state": "existing", "label": "doc.File mints locator None - the byte that refutes the DL-199 claim" },
+    { "kind": "doc", "ref": "HYLLA.md:556", "importance": "primary", "anchor_state": "existing", "label": "T0-F3 - the stale cmd/ingest.rs:176 citation in the hylla-cli cell" },
+    { "kind": "code", "ref": "crates/hylla-cli/src/cmd/ingest.rs:337", "importance": "supporting", "anchor_state": "existing", "label": "next_committed_snapshot - the real site" }
+  ],
+  "sizing": { "prod_symbols": 0, "prod_loc": 0, "test_loc": 0, "prod_files": 0 },
+  "validation_plan": ["rg -n doc.File docs/", "rg -n next_committed_snapshot HYLLA.md docs/"],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

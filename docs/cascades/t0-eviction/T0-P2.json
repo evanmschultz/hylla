@@ -1,0 +1,38 @@
+{
+  "id": "T0-P2",
+  "cascade": "t0-eviction",
+  "parent": "T0",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "Partial-ingest hazard - two disjoint subdir ingests under ONE artifact id",
+  "objective": "Scratch harness plus real CLI. Ingest two disjoint subdirectories under one --artifact-id, then re-ingest one, and record which rows survive TODAY as a permanent must-not baseline. This is the leg that decides whether whole-artifact restatement (FK-1(d)) is admissible at all.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": ["T0-P0"],
+  "paths": [],
+  "crates": ["hylla-cli", "hylla-ingest"],
+  "acceptance": [
+    "Records which rows survive today as a permanent MUST-NOT baseline, enumerated, not counted.",
+    "States whether whole-artifact restatement is admissible at all."
+  ],
+  "context_blocks": [
+    { "kind": "code", "ref": "crates/hylla-cli/src/cmd/ingest.rs:66-72", "importance": "primary", "anchor_state": "existing", "label": "IngestArgs - repo is positional and --artifact-id is a separate user-supplied flag, so two subdirectory ingests under one artifact id are LEGAL. This is why FK-1(d) would silently retire half the graph" },
+    { "kind": "code", "ref": "crates/hylla-storage-libsql/src/apply.rs:1608", "importance": "supporting", "anchor_state": "existing", "label": "the per-path eviction loop that a full-restatement flag would replace" }
+  ],
+  "sizing": { "prod_symbols": 0, "prod_loc": 0, "test_loc": 90, "prod_files": 0 },
+  "validation_plan": [
+    "HYLLA_DATA_DIR=<scratch>/t0-p2-<nonce> hylla ingest repo fixture/code --artifact-id t0 --json",
+    "HYLLA_DATA_DIR=<scratch>/t0-p2-<nonce> hylla ingest repo fixture/papers --artifact-id t0 --json",
+    "HYLLA_DATA_DIR=<scratch>/t0-p2-<nonce> hylla ingest repo fixture/code --artifact-id t0 --json   # third pass, then enumerate papers rows"
+  ],
+  "unknowns": [
+    "This leg duplicates E3 of T0-P0 in setup but not in purpose - E3 is a must-not-regress control, T0-P2 is the exploratory baseline. If E3 already answers it, T0-P2 shrinks to a citation."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

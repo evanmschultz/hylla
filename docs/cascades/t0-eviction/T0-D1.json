@@ -1,0 +1,55 @@
+{
+  "id": "T0-D1",
+  "cascade": "t0-eviction",
+  "parent": "T0",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "Item 0 - eviction reaches locator-less rows under the FK-1 ruling",
+  "objective": "Sub-plan. Item 0 fails in the storage PREDICATE with a correctly-populated path list - DL-199 leg 2 stranded 171 nodes plus 87 edges WITH the path present. Ships FIRST because any vanished-file inventory derived from nodes.file_path is blind to a paged PDF, so shipping item 1 first yields a false green on leg A while leg C stays broken.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": ["T0-FORK", "T0-B0"],
+  "paths": [
+    "crates/hylla-model/src/ids.rs",
+    "crates/hylla-ingest/src/builder/code.rs",
+    "crates/hylla-storage-libsql/src/apply.rs"
+  ],
+  "crates": ["hylla-model", "hylla-ingest", "hylla-storage-libsql"],
+  "acceptance": [
+    "The sub-plan passes its OWN plan-QA twins.",
+    "Every droplet is at or under DL-143 budget.",
+    "Probe legs B, C and D flip ACCEPT-GREEN.",
+    "E1-E4 stay GREEN.",
+    "The storage contract suite is UNCHANGED and green - the locator-less-survivor assertion at contract.rs:5179-5216 still passes, because the predicate was OR-EXTENDED and not replaced."
+  ],
+  "context_blocks": [
+    { "kind": "code", "ref": "crates/hylla-storage-libsql/src/apply.rs:1613-1616", "importance": "primary", "anchor_state": "existing", "label": "the predicate to OR-EXTEND. Loop opens :1608" },
+    { "kind": "code", "ref": "crates/hylla-storage-libsql/src/apply.rs:2961-2965", "importance": "primary", "anchor_state": "existing", "label": "where file_path becomes NULL for a locator-less node" },
+    { "kind": "code", "ref": "crates/hylla-model/src/ids.rs:49-77", "importance": "primary", "anchor_state": "existing", "label": "NodeIdBuilder - the prefix family a range predicate must be single-sourced against" },
+    { "kind": "code", "ref": "crates/hylla-ingest/src/builder/code.rs:428-430", "importance": "primary", "anchor_state": "existing", "label": "content_anchor_id - the second prefix family" },
+    { "kind": "code", "ref": "crates/hylla-test-support/src/contract.rs:5179-5216", "importance": "primary", "anchor_state": "existing", "label": "the OR-extension-only constraint" },
+    { "kind": "code", "ref": "crates/hylla-storage-libsql/src/apply.rs:1629", "importance": "supporting", "anchor_state": "existing", "label": "reject_working_clobber - a widened predicate must not clobber the GDD working band" }
+  ],
+  "sizing": { "prod_symbols": 0, "prod_loc": 0, "test_loc": 0, "prod_files": 3 },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask ci",
+    "re-run T0-P0 legs B/C/D against the D1-only tree"
+  ],
+  "unknowns": [
+    "SIZING IS DEFERRED TO THE SUB-PLAN. The source table records (sub-plan) rather than a LOC pair, so prod_loc/test_loc/prod_symbols are 0 here and are NOT a measurement. prod_files = 3 is the declared file scope, not a budget claim.",
+    "The shape of the fix is FK-1-ruling-dependent. Arms (a) and (b) would change the file scope entirely - a NodeCore field is a 166-site change and requires its own sub-plan under HYLLA.md section 5.",
+    "Whether code.ImportTarget and build_cross_file outputs are reachable by ANY eviction mechanism."
+  ],
+  "seams": [
+    { "producer_ref": "crates/hylla-ingest/src/pipeline.rs:1027",
+      "consumer_ref": "crates/hylla-storage-libsql/src/apply.rs:1608",
+      "wire_ref": "crates/hylla-model/src/changeset.rs:49",
+      "note": "item 0 changes the CONSUMER side only - the wire type is untouched" }
+  ],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,69 @@
+{
+  "id": "T0-build-qa-proof",
+  "cascade": "t0-eviction",
+  "parent": "T0",
+  "structural_type": "confluence",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Integration proof on the merged tree - re-execute T0-P0 in full",
+  "objective": "Read-only plus ONE gate run. After D1 and D2 both land, re-execute every T0-P0 leg on the merged tree and read GATE_RESULT literally.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "T0-D1",
+    "T0-D2"
+  ],
+  "paths": [],
+  "crates": [
+    "hylla-storage-libsql",
+    "hylla-ingest",
+    "hylla-model",
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "ONE cargo xtask ci run, with GATE_RESULT read literally and not paraphrased.",
+    "All eight legs (A-D and E1-E4) at target verdict, with preserved captures.",
+    "A leg with no retained capture is not evidence (DL-107/108)."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:1613-1616",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the predicate after D1 - re-derive, do not assume the line numbers survived the edit"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1021-1032",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the fold after D2 - same re-derivation rule"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-test-support/src/contract.rs:5160-5230",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the storage contract suite that must be unchanged and green"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask ci"
+  ],
+  "unknowns": [
+    "xtask ci degrades the 70 percent coverage floor to a REPORTED SKIP when cargo-llvm-cov is absent (xtask/src/main.rs:132-141). A skipped floor is not a met floor and must be said so in the outcome."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "T0",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

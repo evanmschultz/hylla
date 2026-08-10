@@ -1,0 +1,35 @@
+{
+  "id": "T0-C4",
+  "cascade": "t0-eviction",
+  "parent": "T0",
+  "structural_type": "confluence",
+  "kind": "closeout",
+  "lens": null,
+  "title": "Promote captures and retire the versioning carve-out",
+  "objective": "Promote the preserved probe captures to docs/evidence/T0_EVICTION_BASELINE.txt, then update HYLLA.md section 1 carve-outs and HANDOFF section 4b to the measured shipped state.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": ["T0-C3"],
+  "paths": ["docs/evidence/", "HYLLA.md", "docs/HANDOFF.md"],
+  "crates": [],
+  "acceptance": [
+    "The section 1 versioning carve-out is replaced by measured post-fix state citing docs/evidence/T0_EVICTION_BASELINE.txt.",
+    "No fixed marker anywhere without a grep behind it (METHODOLOGY section 11.3 rule 4)."
+  ],
+  "context_blocks": [
+    { "kind": "doc", "ref": "HYLLA.md:1", "importance": "primary", "anchor_state": "existing", "label": "section 1 Versioning bullet - the MEASURED CARVE-OUTS paragraph citing DL-198 and DL-199 that this node retires" },
+    { "kind": "doc", "ref": "docs/HANDOFF.md:1", "importance": "primary", "anchor_state": "existing", "label": "section 4b - the per-leg conformance rows this node updates" },
+    { "kind": "file", "ref": "docs/evidence/T0_EVICTION_BASELINE.txt", "importance": "primary", "anchor_state": "new", "label": "the promoted capture file - does not exist yet" }
+  ],
+  "sizing": { "prod_symbols": 0, "prod_loc": 0, "test_loc": 0, "prod_files": 0 },
+  "validation_plan": ["rg -n T0_EVICTION_BASELINE HYLLA.md docs/", "read-only diff review of the two governance edits"],
+  "unknowns": [
+    "HYLLA.md section 1 edits summarizing a ruling must cite the record file:line and be diffed clause-by-clause against it. Whether a NEW dated DL is required to retire the DL-198/DL-199 carve-out wording is an orchestrator call, not a closeout call."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

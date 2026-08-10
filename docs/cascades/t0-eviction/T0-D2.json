@@ -1,0 +1,48 @@
+{
+  "id": "T0-D2",
+  "cascade": "t0-eviction",
+  "parent": "T0",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "Item 1 - vanished files enter evict_file_paths under the FK-2 ruling",
+  "objective": "Sub-plan. Item 1 fails in ingest LIST CONSTRUCTION and never reaches storage - a path is pushed only from FileWork::Built (pipeline.rs:1027), so a file that vanished between ingests is never walked and never evicted. Strictly SECOND: leg C can only go green because D1 already landed.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": ["T0-FORK", "T0-D1"],
+  "paths": ["crates/hylla-ingest/src/pipeline.rs"],
+  "crates": ["hylla-ingest", "hylla-model", "hylla-cli"],
+  "acceptance": [
+    "The sub-plan passes its own plan-QA twins.",
+    "Leg A flips ACCEPT-GREEN.",
+    "Leg C is green BECAUSE D1 landed, proven by re-running leg C against a D1-only tree.",
+    "A FileWork::Skipped file is NOT evicted.",
+    "The CLI reports the eviction count truthfully."
+  ],
+  "context_blocks": [
+    { "kind": "code", "ref": "crates/hylla-ingest/src/pipeline.rs:1021-1032", "importance": "primary", "anchor_state": "existing", "label": "the fold - push at :1027 under FileWork::Built only, FileWork::Skipped at :1030 never pushes" },
+    { "kind": "code", "ref": "crates/hylla-ingest/src/pipeline.rs:1016", "importance": "primary", "anchor_state": "existing", "label": "the evict_file_paths accumulator this plan must also seed from a vanished-file inventory" },
+    { "kind": "code", "ref": "crates/hylla-model/src/query.rs:79-95", "importance": "primary", "anchor_state": "existing", "label": "NodeQuery - the FK-2 arm (i) substrate. No Storage trait change is needed for a HEAD read with a kind filter" },
+    { "kind": "code", "ref": "crates/hylla-model/src/changeset.rs:49", "importance": "supporting", "anchor_state": "existing", "label": "ChangeSet.evict_file_paths - the wire the inventory feeds" }
+  ],
+  "sizing": { "prod_symbols": 0, "prod_loc": 0, "test_loc": 0, "prod_files": 1 },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask ci",
+    "re-run T0-P0 leg A and leg C on the merged tree, and leg C again on a D1-only tree"
+  ],
+  "unknowns": [
+    "SIZING IS DEFERRED TO THE SUB-PLAN - the source table records (sub-plan). prod_files = 1 plus FK-2-dependent additions, so the file scope is not final until the FORK is ruled.",
+    "Whether the vanished-file inventory may be derived from a kind ALLOWLIST at all - a compiled-policy smell against HYLLA.md section 1, routed to T0-R2 and T0-FORK."
+  ],
+  "seams": [
+    { "producer_ref": "crates/hylla-ingest/src/pipeline.rs:1027",
+      "consumer_ref": "crates/hylla-storage-libsql/src/apply.rs:1608",
+      "wire_ref": "crates/hylla-model/src/changeset.rs:49",
+      "note": "item 1 changes the PRODUCER side - the consumer must already handle locator-less rows, which is why D1 ships first" }
+  ],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,74 @@
+{
+  "id": "T0-build-qa-falsification",
+  "cascade": "t0-eviction",
+  "parent": "T0",
+  "structural_type": "confluence",
+  "kind": "qa-falsification",
+  "lens": "security",
+  "title": "Hunt over-eviction, silent under-eviction, new NO-SILENT-CAPS violations",
+  "objective": "Read-only adversarial pass on the merged tree. Sol HIGH per HYLLA.md section 5. Must specifically attempt E3 and a Scope::Corpus over-close.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "T0-D1",
+    "T0-D2"
+  ],
+  "paths": [],
+  "crates": [
+    "hylla-storage-libsql",
+    "hylla-ingest",
+    "hylla-model"
+  ],
+  "acceptance": [
+    "A named counterexample, or an explicit PASS.",
+    "Must specifically attempt E3 (two subdir ingests under one artifact id) and a Scope::Corpus over-close."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": "crates/hylla-concept/src/mint.rs:144",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "concept.Concept - the Scope::Corpus row an over-broad predicate could retire"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-model/src/scope.rs:51",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "corpus_concept_namespace - the sentinel artifact whose ids a prefix-range predicate must never match"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:1629",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "reject_working_clobber - the GDD working-band guard a widened eviction could bypass"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-cli/src/cmd/ingest.rs:66-72",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the repo / --artifact-id independence that makes the E3 attack legal input, not a contrived one"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only. Falsification runs on Sol HIGH via headless codex exec, with researcher MCP disabled"
+  ],
+  "unknowns": [
+    "The source table records the lens as Sol HIGH, security. Sol HIGH is a MODEL TIER (HYLLA.md section 5), not a lens value - only security is carried in the lens field here."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "T0",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
