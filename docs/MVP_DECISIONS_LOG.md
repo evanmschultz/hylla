@@ -7583,3 +7583,53 @@ the motivating case. Roadmap RM25.
 
 *Falsifiable: a GDD write path admitting a source with no commit boundary; an MVP claim of non-git
 creative support.*
+
+## DL-222 · Enrichment metadata is FLAT INDEXED COLUMNS; the JSON blob is the defect (dev-ruled 2026-08-10)
+
+**SPEC was right and the code diverged.** SPEC §4.1.1 specifies SIX flat, individually-indexed
+enrichment columns and explicitly forbids an `enrichment_metadata` JSON-blob column. The shipped
+schema is the blob it forbids: `nodes.enrichment_json` (`hylla-storage-libsql/src/schema.rs:81`) with
+only THREE promoted projections (`enrichment_status`, `review_due`, `review_pass`).
+
+**Consequence, which is why this is not cosmetic:** `algo_provenance`, `algo_version` and
+`last_reviewed_at` are blob-only and UNINDEXED, so §4.1.1's own stated rationale — index-backed
+scheduler queries — is false in the shipped system. Any "which nodes need re-review by algo version"
+query degrades to a scan-and-parse.
+
+**RULED: the flat indexed columns win. The CODE changes to match SPEC, not the reverse.**
+
+**WHY, and this generalizes beyond enrichment:** filtering must happen AT THE DB LEVEL so a vector,
+keyword or graph search narrows to one artifact and one field set inside SQL — never by shipping
+hundreds of rows to a client that filters them afterwards. A JSON blob is unindexable by
+construction and therefore cannot participate in that. The blob is acceptable ONLY for
+user-supplied metadata the client is expected to filter after the call; it is NOT acceptable for
+fields Hylla itself queries on.
+
+*Falsifiable: an enrichment field Hylla filters or schedules on that is reachable only by parsing a
+JSON blob; a scheduler query that scans rather than seeks.*
+
+## DL-223 · Over-cap CODE content SPLITS; permanent vector-invisibility by specification is repealed (dev-ruled 2026-08-10)
+
+SPEC §6.10 ruled over-cap CODE content to `reject`, full stop, specifying splitting for PROSE only.
+Combined with the fact that `reject` closes the node's `node_embeddings` row and writes none, a
+sufficiently large function or class is **permanently invisible to vector search BY SPECIFICATION** —
+not by defect.
+
+**RULED: that is repealed. Over-cap code content is SPLIT into smaller deterministic chunks, exactly
+as prose is.**
+
+**WHY:** Hylla cannot assume good design habits of what it ingests. A stupidly large function WILL
+arrive, and vector search is the differentiator — a corpus that silently drops its largest units from
+semantic search has lost the property the product exists to provide. "Reject" was a defensible answer
+only while splitting was unimplemented for everything.
+
+**Binding constraints on the implementation.** Chunk ids MUST be DETERMINISTIC and reproducible per
+DL-217's identity rule — positional `chunk-{n}` numbering that renumbers every downstream chunk when
+one is inserted upstream does NOT satisfy this. The split boundary MUST be token-based against the
+declared per-model cap, never a hardcoded character count (DL-218). Splitting code MUST respect
+syntactic structure rather than cutting mid-construct; the prose sentence/clause cascade is not
+directly transferable and needs its own boundary rule.
+
+*Falsifiable: an eligible over-cap code node that exits ingest with neither a vector nor a reported
+rejection; a chunk id that changes when unrelated sibling content is inserted; a split boundary
+derived from a character count.*

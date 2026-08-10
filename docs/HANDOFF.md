@@ -31,8 +31,9 @@ below (`11e3bc2d`) · correction narrative stripped from SPEC, SECURITY, DEPENDE
 real workspace and is wired into `xtask ci` as step 2** (`31b2e87a`) · four clauses the move dropped
 restored after a proof lane caught them (`d2679a72`).
 
-**STILL DEFERRED, not ruled:** folding `ENRICHMENT_PARALLELISM.md` into SPEC, merging
-`MVP_BUILD_PLAN.md` into `MVP_EXECUTION_PLAN.md`, relocating `PLATFORM_VISION.md`'s rulings.
+**STILL DEFERRED, not ruled:** relocating `PLATFORM_VISION.md`'s rulings. `MVP_BUILD_PLAN.md` and
+`MVP_EXECUTION_PLAN.md` are both slated for deletion once their live unit specs fold into this file
+and the 8 Rust provenance citations are stripped (RM24).
 
 **STANDING RULE — clean statements only, ALL docs.** Strip correction narrative ("corrected
 2026-08-09", "the former wording said…") unless genuinely needed to stop an agent re-introducing the
@@ -246,7 +247,7 @@ Three temporal tiers real + distinct, `snapshot_versions` mapping, injective git
 **supersede-by-window-close WORKS** (`apply.rs:3186-3199`, executed 3-window proof) ·
 **enrichment parallelism works and the docs describe it correctly** — `ready.rs:83-97` gates
 per-unit on `deps_satisfied`, `level` is carried and never read, so depth-15 and depth-5 dispatch
-together with no barrier; `ENRICHMENT_PARALLELISM.md:29-35` and `SPEC.md:1800,:2417` already state
+together with no barrier; `SPEC.md:1800,:2417` already state
 this (an earlier claim that the code was "BETTER than the docs say" was wrong — they agree) ·
 ineligible-node deadlock guard works · `PLATFORM_VISION.md:200-204` PROTECTED · ConceptGroup rename
 holds at all four wire sites · `cg-rename.md`'s full inventory arithmetic and all 8 must-not
