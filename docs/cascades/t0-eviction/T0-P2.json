@@ -60,6 +60,11 @@
       "ts": "2026-08-09",
       "author": "orchestrator",
       "body": "Plan-QA proof: acceptance 'states whether whole-artifact restatement is admissible' is satisfied by ANY statement \u2014 refutable only by omission. Needs a substantive failing observation."
+    },
+    {
+      "ts": "2026-08-09",
+      "author": "orchestrator",
+      "body": "Sol (MINOR, verified): enumeration and conclusion are not linked \u2014 the clause does not require the admissibility verdict to FOLLOW from the enumerated rows, so a destructive FK-1(d) recommendation could pass."
     }
   ],
   "outcome": null

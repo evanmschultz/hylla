@@ -74,7 +74,8 @@
   "unknowns": [
     "Whether code.ImportTarget and build_cross_file outputs are evictable by ANY mechanism, or accumulate as permanent orphans - suspected orphan accumulation, needs its own finding if this probe confirms.",
     "FK-1(c) is a stringly contract between id construction and a SQL predicate. It requires a test lock, and this probe does not by itself supply one.",
-    "DL-214: the kind inventory this probe asserts over MUST be derived by `rg 'locator: None' crates/` with each hit classified production-vs-test against that file's #[cfg(test)] line \u2014 NEVER from DL-208's table, which was measurably short by one. Acceptance clause 'every locator-less kind is selected' is only as good as that inventory."
+    "DL-214: the kind inventory this probe asserts over MUST be derived by `rg 'locator: None' crates/` with each hit classified production-vs-test against that file's #[cfg(test)] line \u2014 NEVER from DL-208's table, which was measurably short by one. Acceptance clause 'every locator-less kind is selected' is only as good as that inventory.",
+    "Sol (SUSPECTED, high value): 'foreign rows selected = 0' never defines whether FOREIGN includes another BRANCH. The live predicate carries scope_kind/artifact_id/BRANCH; an OR arm scoped by artifact but not branch would evict across branches and EVERY single-branch fixture would still pass. Add an explicit cross-branch control."
   ],
   "seams": [],
   "require_children_complete": false,

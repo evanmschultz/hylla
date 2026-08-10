@@ -63,7 +63,8 @@
     "read-only. Falsification runs on Sol HIGH via headless codex exec, with researcher MCP disabled"
   ],
   "unknowns": [
-    "The source table records the lens as Sol HIGH, security. Sol HIGH is a MODEL TIER (HYLLA.md section 5), not a lens value - only security is carried in the lens field here."
+    "The source table records the lens as Sol HIGH, security. Sol HIGH is a MODEL TIER (HYLLA.md section 5), not a lens value - only security is carried in the lens field here.",
+    "Sol (verified): acceptance 'a named counterexample, OR an explicit PASS' has NO failing case \u2014 a weak non-asserting run satisfies it textually while the over-close survives. Require the row-level outcome and retained evidence, not merely that an attempt was made."
   ],
   "seams": [],
   "require_children_complete": false,
