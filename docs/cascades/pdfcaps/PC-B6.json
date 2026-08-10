@@ -32,25 +32,29 @@
       "kind": "code",
       "ref": "crates/hylla-config/src/pdf_gate.rs:17-23",
       "importance": "primary",
-      "label": "the module-doc paragraph claiming a hylla-config -> hylla-doc dep 'would be a crate cycle' - true only once hylla-doc depends on hylla-config, which is exactly what may change"
+      "label": "the module-doc paragraph claiming a hylla-config -> hylla-doc dep 'would be a crate cycle' - true only once hylla-doc depends on hylla-config, which is exactly what may change",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-config/src/pdf_gate.rs:35-37",
       "importance": "primary",
-      "label": "'Until hylla-doc consumes this cascade, these numbers are the config-side source of truth'"
+      "label": "'Until hylla-doc consumes this cascade, these numbers are the config-side source of truth'",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-config/src/pdf_gate.rs:148-152",
       "importance": "primary",
-      "label": "config_defaults_mirror_hylla_doc_gate_constants - 'a QA finding until hylla-doc consumes this cascade'"
+      "label": "config_defaults_mirror_hylla_doc_gate_constants - 'a QA finding until hylla-doc consumes this cascade'",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-config/Cargo.toml:11-19",
       "importance": "supporting",
-      "label": "zero hylla deps - the fact the corrected paragraph asserts"
+      "label": "zero hylla deps - the fact the corrected paragraph asserts",
+      "anchor_state": "existing"
     }
   ],
   "sizing": {

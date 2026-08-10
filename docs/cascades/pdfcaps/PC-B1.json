@@ -35,43 +35,50 @@
       "kind": "code",
       "ref": "crates/hylla-doc/src/loader.rs:119-150",
       "importance": "primary",
-      "label": "PdfiumDocLoader { pdfium } + bind_at - the struct gains a caps field (new - not in tree) and bind_at gains the parameter"
+      "label": "PdfiumDocLoader { pdfium } + bind_at - the struct gains a caps field (new - not in tree) and bind_at gains the parameter",
+      "anchor_state": "new"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-doc/src/loader.rs:155-165",
       "importance": "primary",
-      "label": "DocLoader::load - line 165 gate(&bytes, &PdfGateCaps::default()) becomes gate(&bytes, &self.caps)"
+      "label": "DocLoader::load - line 165 gate(&bytes, &PdfGateCaps::default()) becomes gate(&bytes, &self.caps)",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-doc/src/gate.rs:66-93",
       "importance": "primary",
-      "label": "PdfGateCaps derives Copy, so the field costs no clone; Default stays for tests and is NOT removed"
+      "label": "PdfGateCaps derives Copy, so the field costs no clone; Default stays for tests and is NOT removed",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-doc/src/gate.rs:141-148",
       "importance": "supporting",
-      "label": "PdfGateError::PageCountExceeded { pages, cap } - the variant the new test asserts"
+      "label": "PdfGateError::PageCountExceeded { pages, cap } - the variant the new test asserts",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-doc/src/loader.rs:215-290",
       "importance": "supporting",
-      "label": "the hand-built single-page PDF helper + the existing bind_at test call at :287 that must be updated"
+      "label": "the hand-built single-page PDF helper + the existing bind_at test call at :287 that must be updated",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-ingest/tests/builder_doc.rs:311",
       "importance": "primary",
-      "label": "the only OTHER bind_at call site in the tree (test-only, cross-crate) - must be updated in this droplet or hylla-ingest will not compile"
+      "label": "the only OTHER bind_at call site in the tree (test-only, cross-crate) - must be updated in this droplet or hylla-ingest will not compile",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-doc/src/loader.rs:129-132",
       "importance": "supporting",
-      "label": "bind_at's existing docstring already explains why this type takes resolved values rather than reading config itself - extend it, do not contradict it"
+      "label": "bind_at's existing docstring already explains why this type takes resolved values rather than reading config itself - extend it, do not contradict it",
+      "anchor_state": "existing"
     }
   ],
   "sizing": {

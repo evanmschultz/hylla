@@ -38,49 +38,57 @@
       "kind": "code",
       "ref": "crates/hylla-cli/src/cmd/ingest.rs:466-488",
       "importance": "primary",
-      "label": "resolve_doc_loader - already builds the cascade at :474 and already fails loud on a set-but-broken key; caps resolution slots in beside it"
+      "label": "resolve_doc_loader - already builds the cascade at :474 and already fails loud on a set-but-broken key; caps resolution slots in beside it",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-config/src/pdf_gate.rs:103-117",
       "importance": "primary",
-      "label": "resolve_pdf_gate_caps(&Cascade) -> Result<PdfGateCaps, ConfigError> - the function being given its first production caller"
+      "label": "resolve_pdf_gate_caps(&Cascade) -> Result<PdfGateCaps, ConfigError> - the function being given its first production caller",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-config/src/pdf_gate.rs:54-68",
       "importance": "primary",
-      "label": "the source struct: six Resolved<u64>, each carrying Provenance"
+      "label": "the source struct: six Resolved<u64>, each carrying Provenance",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-doc/src/gate.rs:66-80",
       "importance": "primary",
-      "label": "the target struct's field widths - five usize, one u64"
+      "label": "the target struct's field widths - five usize, one u64",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-cli/src/cmd/ingest.rs:490-505",
       "importance": "supporting",
-      "label": "pdfium_lib_dir - the sibling private helper this droplet's to_gate_caps (new - not in tree) sits beside and whose MIRRORS-docstring convention it follows"
+      "label": "pdfium_lib_dir - the sibling private helper this droplet's to_gate_caps (new - not in tree) sits beside and whose MIRRORS-docstring convention it follows",
+      "anchor_state": "new"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-cli/src/cmd/ingest.rs:567-645",
       "importance": "primary",
-      "label": "the existing live-wiring test - template for both new tests, incl. the loud-SKIP guard at :583-589 and the unsafe set_var/remove_var pattern with its SAFETY note at :606-613"
+      "label": "the existing live-wiring test - template for both new tests, incl. the loud-SKIP guard at :583-589 and the unsafe set_var/remove_var pattern with its SAFETY note at :606-613",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-ingest/src/pipeline.rs:919-929",
       "importance": "supporting",
-      "label": "Route::Doc runs run_file(...).await? - a gate rejection propagates as IngestError and fails the whole ingest, so the new test observes a hard failure rather than a skip"
+      "label": "Route::Doc runs run_file(...).await? - a gate rejection propagates as IngestError and fails the whole ingest, so the new test observes a hard failure rather than a skip",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-doc/src/loader.rs:143",
       "importance": "supporting",
-      "label": "bind_at's post-PC-B1 signature (new - not in tree: the caps parameter)"
+      "label": "bind_at's post-PC-B1 signature (new - not in tree: the caps parameter)",
+      "anchor_state": "new"
     }
   ],
   "sizing": {

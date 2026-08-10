@@ -30,31 +30,36 @@
       "kind": "code",
       "ref": "crates/hylla-cli/src/cmd/ingest.rs:567-645",
       "importance": "primary",
-      "label": "ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs - the probe vehicle; already binds vendor/pdfium/lib/libpdfium.dylib and ingests fixtures/papers, asserting files_ingested == 2"
+      "label": "ingest_wires_the_configured_pdfium_lib_path_and_loads_real_pdfs - the probe vehicle; already binds vendor/pdfium/lib/libpdfium.dylib and ingests fixtures/papers, asserting files_ingested == 2",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-cli/src/cmd/common.rs:69-80",
       "importance": "primary",
-      "label": "build_cascade pushes Layer::from_env() last, so HYLLA_DOC__PDF_GATE__MAX_PAGES lands as doc.pdf_gate.max_pages at highest precedence - the declaration IS reaching the cascade; only the consumer is missing"
+      "label": "build_cascade pushes Layer::from_env() last, so HYLLA_DOC__PDF_GATE__MAX_PAGES lands as doc.pdf_gate.max_pages at highest precedence - the declaration IS reaching the cascade; only the consumer is missing",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-config/src/pdf_gate.rs:185-201",
       "importance": "supporting",
-      "label": "env_layer_overrides_a_cap_and_reports_env_provenance - locks the HYLLA_DOC__PDF_GATE__* naming convention this probe relies on"
+      "label": "env_layer_overrides_a_cap_and_reports_env_provenance - locks the HYLLA_DOC__PDF_GATE__* naming convention this probe relies on",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-doc/src/loader.rs:165",
       "importance": "primary",
-      "label": "gate(&bytes, &PdfGateCaps::default()) - why leg A is expected to pass"
+      "label": "gate(&bytes, &PdfGateCaps::default()) - why leg A is expected to pass",
+      "anchor_state": "existing"
     },
     {
       "kind": "file",
       "ref": "fixtures/papers/quant-ph-0702225.pdf",
       "importance": "supporting",
-      "label": "2438489-byte real arXiv PDF, far more than 1 page"
+      "label": "2438489-byte real arXiv PDF, far more than 1 page",
+      "anchor_state": "existing"
     }
   ],
   "sizing": {

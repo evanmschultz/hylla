@@ -30,37 +30,43 @@
       "kind": "code",
       "ref": "crates/hylla-config/src/pdf_gate.rs:54-68",
       "importance": "primary",
-      "label": "hylla_config::PdfGateCaps - six Resolved<u64> fields, widths deliberately u64 so the config layer never carries a platform-dependent usize"
+      "label": "hylla_config::PdfGateCaps - six Resolved<u64> fields, widths deliberately u64 so the config layer never carries a platform-dependent usize",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-doc/src/gate.rs:66-80",
       "importance": "primary",
-      "label": "hylla_doc::gate::PdfGateCaps - the consumer struct: max_file_bytes/max_object_count/max_nesting_depth/max_total_decompressed/max_pages are usize, max_decompression_ratio is u64"
+      "label": "hylla_doc::gate::PdfGateCaps - the consumer struct: max_file_bytes/max_object_count/max_nesting_depth/max_total_decompressed/max_pages are usize, max_decompression_ratio is u64",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-doc/Cargo.toml:11-23",
       "importance": "primary",
-      "label": "hylla-doc deps today: hylla-model, hylla-storage, hylla-blob-fs - NO hylla-config. Option A adds that edge."
+      "label": "hylla-doc deps today: hylla-model, hylla-storage, hylla-blob-fs - NO hylla-config. Option A adds that edge.",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-config/Cargo.toml:11-19",
       "importance": "primary",
-      "label": "hylla-config has ZERO hylla dependencies, so a hylla-doc -> hylla-config edge introduces NO cycle"
+      "label": "hylla-config has ZERO hylla dependencies, so a hylla-doc -> hylla-config edge introduces NO cycle",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-cli/src/cmd/ingest.rs:490-505",
       "importance": "supporting",
-      "label": "pdfium_lib_dir - the existing MIRRORED-helper precedent Option C follows (its twin is crates/hylla-mcp/src/tools/ingest.rs:523-535)"
+      "label": "pdfium_lib_dir - the existing MIRRORED-helper precedent Option C follows (its twin is crates/hylla-mcp/src/tools/ingest.rs:523-535)",
+      "anchor_state": "existing"
     },
     {
       "kind": "doc",
       "ref": "HYLLA.md:1",
       "importance": "primary",
-      "label": "section 1: hylla-config is the SOLE config reader (env-guard enforced). Neither option moves cap RESOLUTION out of hylla-config; only the width mapping moves."
+      "label": "section 1: hylla-config is the SOLE config reader (env-guard enforced). Neither option moves cap RESOLUTION out of hylla-config; only the width mapping moves.",
+      "anchor_state": "existing"
     }
   ],
   "sizing": {

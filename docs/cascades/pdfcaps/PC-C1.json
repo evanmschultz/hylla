@@ -38,19 +38,22 @@
       "kind": "code",
       "ref": "crates/hylla-doc/src/gate.rs:82-93",
       "importance": "primary",
-      "label": "impl Default for PdfGateCaps - stays (tests construct tighter caps from it); it is the ONE legitimate remaining hit"
+      "label": "impl Default for PdfGateCaps - stays (tests construct tighter caps from it); it is the ONE legitimate remaining hit",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-config/src/lib.rs:37",
       "importance": "supporting",
-      "label": "the re-export line that makes resolve_pdf_gate_caps reachable - a hit, not a call site"
+      "label": "the re-export line that makes resolve_pdf_gate_caps reachable - a hit, not a call site",
+      "anchor_state": "existing"
     },
     {
       "kind": "doc",
       "ref": "HYLLA.md:1",
       "importance": "primary",
-      "label": "section 5: orchestrator runs the full gate; section 11 pins CARGO_TARGET_DIR to the standing gate dir, never mktemp -d"
+      "label": "section 5: orchestrator runs the full gate; section 11 pins CARGO_TARGET_DIR to the standing gate dir, never mktemp -d",
+      "anchor_state": "existing"
     }
   ],
   "sizing": {

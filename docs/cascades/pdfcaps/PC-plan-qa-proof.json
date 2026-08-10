@@ -1,0 +1,66 @@
+{
+  "id": "PC-plan-qa-proof",
+  "cascade": "pdfcaps",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "target_id": "PC",
+  "title": "Plan-QA proof of the pdfcaps decomposition",
+  "objective": "Confirm the plan's claims are SUPPORTED. Authored by the orchestrator, independently of the planner, from the node records themselves (METHODOLOGY 4.6) \u2014 the planner did not write this node and must not.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PC"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every file:line in all 11 records re-derived from real bytes and reported EXACT / DRIFTED (give the correct one) / FABRICATED. Spot-checking is not sufficient \u2014 enumerate every context_blocks[].ref.",
+    "Every context_blocks entry marked 'new \u2014 not in tree' genuinely does NOT resolve today, and every UNMARKED ref DOES resolve. A marker on an existing symbol, or a missing marker on an absent one, is a FAIL (METHODOLOGY 11.1b).",
+    "Each droplet's declared sizing re-derived independently from its own objective and paths. The planner sets sizing and the builder never authors it (DL-152); this node re-derives it. Report the planner's number and yours side by side.",
+    "Every acceptance clause across the 11 records is FALSIFIABLE \u2014 name the concrete failing case for each. A clause with no failing case is a FAIL.",
+    "PC-P0's control leg is proven NON-VACUOUS: confirm HYLLA_DOC__PDF_GATE__MAX_PAGES is a config key hylla-config actually reads. If it is not, the control passes for the wrong reason and the whole probe is worthless.",
+    "The blocked_by graph is confirmed to express real file/crate contention: for every pair of droplets sharing a path, an explicit blocked_by exists in one direction."
+  ],
+  "context_blocks": [
+    {
+      "kind": "file",
+      "ref": "docs/cascades/pdfcaps",
+      "importance": "primary",
+      "label": "the 11 node records under proof",
+      "anchor_state": "existing"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/CASCADE_METHODOLOGY.md",
+      "importance": "primary",
+      "label": "3 sizing, 4.5 child record, 5.5 sweep, 11.1b symbols-are-claims",
+      "anchor_state": "existing"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/cascades/FORMAT.md",
+      "importance": "supporting",
+      "label": "the authoritative field schema",
+      "anchor_state": "existing"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/pdfcaps",
+    "rg + Read to re-derive every cited anchor; no cargo build (METHODOLOGY 5.1 \u2014 QA lanes are read-only)"
+  ],
+  "unknowns": [
+    "Neither fixture's page count was measured by the planner. If PC-P1's threshold N cannot be derived without measuring, say so \u2014 do NOT invent a number."
+  ],
+  "require_children_complete": false,
+  "comments": [],
+  "outcome": null,
+  "qa_phase": "plan"
+}

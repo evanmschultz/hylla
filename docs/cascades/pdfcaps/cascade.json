@@ -40,37 +40,43 @@
       "kind": "code",
       "ref": "crates/hylla-config/src/pdf_gate.rs:108-117",
       "importance": "primary",
-      "label": "resolve_pdf_gate_caps - the resolver with zero PRODUCTION callers (its only callers are its own unit tests at :133,:152,:175,:194,:211,:228,:245)"
+      "label": "resolve_pdf_gate_caps - the resolver with zero PRODUCTION callers (its only callers are its own unit tests at :133,:152,:175,:194,:211,:228,:245)",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-doc/src/loader.rs:160-165",
       "importance": "primary",
-      "label": "the sole real gate call site: gate(&bytes, &PdfGateCaps::default()) - the silent coercion"
+      "label": "the sole real gate call site: gate(&bytes, &PdfGateCaps::default()) - the silent coercion",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-config/src/pdf_gate.rs:38-46",
       "importance": "primary",
-      "label": "PDF_GATE_DEFAULTS_TOML - the six defaults; folded into NO binary's defaults layer today"
+      "label": "PDF_GATE_DEFAULTS_TOML - the six defaults; folded into NO binary's defaults layer today",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-doc/src/gate.rs:63-93",
       "importance": "supporting",
-      "label": "hylla_doc::gate::PdfGateCaps (usize/u64 plain struct) + its Default impl over the MAX_* constants"
+      "label": "hylla_doc::gate::PdfGateCaps (usize/u64 plain struct) + its Default impl over the MAX_* constants",
+      "anchor_state": "existing"
     },
     {
       "kind": "doc",
       "ref": "HYLLA.md:1",
       "importance": "primary",
-      "label": "section 1 HARDCODES NOTHING + SEVEN INVARIANTS (NO SILENT CAPS); section 3 hardening / trust boundary pdfium hostile-PDF class"
+      "label": "section 1 HARDCODES NOTHING + SEVEN INVARIANTS (NO SILENT CAPS); section 3 hardening / trust boundary pdfium hostile-PDF class",
+      "anchor_state": "existing"
     },
     {
       "kind": "doc",
       "ref": "docs/HANDOFF.md:1",
       "importance": "supporting",
-      "label": "section 4b row 9 / task #34 - the tracked defect this cascade closes"
+      "label": "section 4b row 9 / task #34 - the tracked defect this cascade closes",
+      "anchor_state": "existing"
     }
   ],
   "sizing": {

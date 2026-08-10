@@ -30,8 +30,15 @@ for f in sorted(d.glob("*.json")):
         for k in PLANNER_FIELDS:
             if k not in n:
                 problems.append(f"{nid}: droplet missing planner field '{k}'")
-    if n.get("kind","").startswith("qa") and not n.get("target_id"):
-        problems.append(f"{nid}: QA node without target_id")
+    if n.get("kind","").startswith("qa"):
+        if not n.get("target_id"):
+            problems.append(f"{nid}: QA node without target_id")
+        if n.get("qa_phase") not in ("plan","build"):
+            problems.append(f"{nid}: QA node qa_phase must be 'plan' or 'build', got {n.get('qa_phase')!r}")
+    for cb in n.get("context_blocks") or []:
+        st = cb.get("anchor_state")
+        if st not in ("existing","new"):
+            problems.append(f"{nid}: context_block ref={cb.get('ref')!r} anchor_state must be 'existing' or 'new', got {st!r}")
 
 # blocked_by resolution
 for nid, n in nodes.items():
@@ -59,11 +66,11 @@ if seen != len(nodes):
 for nid, n in nodes.items():
     if n.get("kind") != "plan":
         continue
-    for lens in ("qa-proof", "qa-falsification"):
+    for lens in ("plan-qa-proof", "plan-qa-falsification"):
         want = f"{nid}-{lens}"
         q = nodes.get(want)
         if q is None:
-            problems.append(f"{nid}: planner node MISSING QA twin '{want}'")
+            problems.append(f"{nid}: planner node MISSING plan-QA twin '{want}'")
             continue
         if q.get("target_id") != nid:
             problems.append(f"{want}: target_id must be '{nid}', got {q.get('target_id')!r}")
@@ -73,7 +80,7 @@ for nid, n in nodes.items():
 # FORMAT.md: unknown keys are a validation error, not a warning.
 KNOWN = set(REQUIRED) | set(PLANNER_FIELDS) | {
     "parent","lens","risky","multiplicity","require_children_complete",
-    "target_id","comments","outcome",
+    "target_id","qa_phase","comments","outcome",
 }
 for nid, n in nodes.items():
     for k in n:

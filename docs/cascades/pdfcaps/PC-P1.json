@@ -33,31 +33,36 @@
       "kind": "code",
       "ref": "crates/hylla-cli/src/cmd/ingest.rs:567-645",
       "importance": "primary",
-      "label": "the same live-wiring test PC-P0 used - identical command, opposite expected outcome"
+      "label": "the same live-wiring test PC-P0 used - identical command, opposite expected outcome",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-doc/src/gate.rs:141-148",
       "importance": "primary",
-      "label": "PdfGateError::PageCountExceeded { pages, cap } - the exact typed rejection to look for"
+      "label": "PdfGateError::PageCountExceeded { pages, cap } - the exact typed rejection to look for",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-ingest/src/pipeline.rs:919-929",
       "importance": "supporting",
-      "label": "run_file(...).await? - why the rejection fails the whole ingest instead of being reported as a skip"
+      "label": "run_file(...).await? - why the rejection fails the whole ingest instead of being reported as a skip",
+      "anchor_state": "existing"
     },
     {
       "kind": "file",
       "ref": "fixtures/papers/1708.00887.pdf",
       "importance": "supporting",
-      "label": "551871-byte real arXiv PDF"
+      "label": "551871-byte real arXiv PDF",
+      "anchor_state": "existing"
     },
     {
       "kind": "file",
       "ref": "vendor/pdfium/lib/libpdfium.dylib",
       "importance": "supporting",
-      "label": "7150544-byte vendored native library required by both probe legs; deliberately not a tracked repo artifact"
+      "label": "7150544-byte vendored native library required by both probe legs; deliberately not a tracked repo artifact",
+      "anchor_state": "existing"
     }
   ],
   "sizing": {

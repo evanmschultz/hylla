@@ -32,37 +32,43 @@
       "kind": "code",
       "ref": "crates/hylla-cli/src/cmd/common.rs:69-80",
       "importance": "primary",
-      "label": "build_cascade - the exact insertion point, after the WEIGHTS_DEFAULTS_TOML push at :73-74"
+      "label": "build_cascade - the exact insertion point, after the WEIGHTS_DEFAULTS_TOML push at :73-74",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-cli/src/cmd/common.rs:57-68",
       "importance": "primary",
-      "label": "build_cascade's docstring, which already explains WHY defaults are folded here rather than resolved in a private cascade - the same reasoning applies verbatim"
+      "label": "build_cascade's docstring, which already explains WHY defaults are folded here rather than resolved in a private cascade - the same reasoning applies verbatim",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-cli/src/cmd/common.rs:26-30",
       "importance": "supporting",
-      "label": "the hylla_config import list that gains PDF_GATE_DEFAULTS_TOML"
+      "label": "the hylla_config import list that gains PDF_GATE_DEFAULTS_TOML",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-config/src/pdf_gate.rs:38-46",
       "importance": "primary",
-      "label": "PDF_GATE_DEFAULTS_TOML - the six keys and their values"
+      "label": "PDF_GATE_DEFAULTS_TOML - the six keys and their values",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-cli/src/cmd/common.rs:960-975",
       "importance": "supporting",
-      "label": "the existing folded-weights-keys test - the shape the two new tests mirror"
+      "label": "the existing folded-weights-keys test - the shape the two new tests mirror",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-config/src/cascade.rs:54-64",
       "importance": "supporting",
-      "label": "resolve_raw walks layers in reverse push order, so a later-pushed defaults layer OUTRANKS an earlier one - push order matters and disjoint keys make it safe here"
+      "label": "resolve_raw walks layers in reverse push order, so a later-pushed defaults layer OUTRANKS an earlier one - push order matters and disjoint keys make it safe here",
+      "anchor_state": "existing"
     }
   ],
   "sizing": {

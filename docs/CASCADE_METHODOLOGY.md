@@ -291,8 +291,13 @@ build output as an independent party. Authoring uses the canonical per-lens chec
 document plus the target node's own record — never the author's account of it.
 
 **A QA node is minted MECHANICALLY and filled SUBSTANTIVELY.** Both halves matter. A derived id
-(`<target-id>-qa-proof` / `-qa-falsification`) makes a MISSING QA node detectable by name
-construction. But a mechanically-minted stub carrying only a title and a status is worthless — its
+makes a MISSING QA node detectable by name construction.
+**THE ID MUST CARRY THE PHASE.** A planner node gets plan-QA twins (§5.3) AND build-QA twins
+(§5.2) — four QA nodes over its lifetime, not two. So the derived ids are
+**`<target-id>-plan-qa-proof` / `-plan-qa-falsification` / `-build-qa-proof` /
+`-build-qa-falsification`**, and every QA record carries a `qa_phase` of `plan` or `build`.
+A phase-less scheme collides the two pairs on one id, silently losing one of them — and a checker
+built on it would enforce the collision. But a mechanically-minted stub carrying only a title and a status is worthless — its
 content would then come entirely from the persona file, making every QA node identical at every
 level and unable to attack *this* plan. Each QA node carries: `target_id` (the back-pointer),
 the acceptance clauses to confirm or attack, the `file:line` anchors to re-derive, and — for
@@ -315,7 +320,9 @@ report complete. Pass/fail is deterministic.
 
 **WHO MAY RUN WHAT — the verification surface is per role, and it is narrow.** §5.1 says which
 crates get gated; this says who may invoke the gate. The reason is measured: a builder and an
-orchestrator `cargo run` deadlocked on one Cargo lock for ~30 minutes (§2.1).
+orchestrator `cargo run` blocked on one Cargo lock (§2.1 — that the block occurred is dev-ruled;
+the often-quoted ~30-minute duration has no retained artifact and is UNVERIFIED, so do not lean on
+the number).
 
 | role | may run |
 |---|---|
@@ -372,7 +379,7 @@ sibling droplets share a file without an explicit `blocked_by` · leaf acceptanc
 into the cascade's stated outcome · no orphan droplets · **every `blocked_by` id resolves to a node
 that exists** · **no id is used twice, in this file or any sibling cascade file.**
 
-**SEAM-DEFERRAL HUNT — the check that graph shape cannot catch.** The four above validate the
+**SEAM-DEFERRAL HUNT — the check that graph shape cannot catch.** The six above validate the
 plan's SHAPE. This one validates the CODE the plan wires INTO. For every integration seam a plan
 touches, read ~30 lines either side of the wire point and surface every `TODO`, `DEFERRED`,
 `unimplemented!()`, `todo!()`, empty `pub mod x {}`, or "blocked on" comment. **A plan that wires a
@@ -564,10 +571,15 @@ range, function, type, test name, expected output — is a CLAIM, and the planne
 real bytes BEFORE writing it.** A dispatch shipped two fabricated paths on 2026-07-29 (HYLLA.md §5);
 this is the control for that class.
 
-**Symbols the droplet will CREATE are marked `new — not in tree`.** Without that marker, plan-QA
-cannot distinguish a fabrication from a plan, and an absence check on a not-yet-written symbol
-produces a false finding. Any unmarked symbol that does not resolve is a plan-QA **FAIL**, not a
-note.
+**Symbols the droplet will CREATE are declared with the STRUCTURED field
+`context_blocks[].anchor_state: "existing" | "new"`, never a prose marker.** Without that
+distinction, plan-QA cannot tell a fabrication from a plan, and an absence check on a not-yet-written
+symbol produces a false finding. **`anchor_state: "existing"` that does not resolve against real
+bytes is a plan-QA FAIL, not a note.**
+**Why structured and not prose: measured.** The rule first shipped as the prose marker
+`new — not in tree`; the first planner under it wrote the ASCII variant `new - not in tree`, and the
+validator returned GREEN because nothing consumed labels at all. A marker no checker reads is
+write-only, and a marker whose exact bytes matter will drift.
 
 ### 11.2 Capability-ABSENCE claims need a control probe and a second lens
 

@@ -32,25 +32,29 @@
       "kind": "code",
       "ref": "crates/hylla-mcp/src/tools/ingest.rs:57-99",
       "importance": "primary",
-      "label": "IngestToolError - the eight existing variants; Config(#[from] ConfigError) at :79-80 already covers every hylla-config failure, so ONLY the width conversion needs a new arm"
+      "label": "IngestToolError - the eight existing variants; Config(#[from] ConfigError) at :79-80 already covers every hylla-config failure, so ONLY the width conversion needs a new arm",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-mcp/src/tools/ingest.rs:63-71",
       "importance": "supporting",
-      "label": "the clippy::result_large_err note explaining why the Ingest arm is boxed - the size floor the new variant must not raise"
+      "label": "the clippy::result_large_err note explaining why the Ingest arm is boxed - the size floor the new variant must not raise",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-mcp/src/tools/ingest.rs:109-113",
       "importance": "supporting",
-      "label": "From<IngestToolError> for rmcp::ErrorData - the new variant surfaces over the wire through Display, so its message text is the operator-facing diagnostic"
+      "label": "From<IngestToolError> for rmcp::ErrorData - the new variant surfaces over the wire through Display, so its message text is the operator-facing diagnostic",
+      "anchor_state": "existing"
     },
     {
       "kind": "code",
       "ref": "crates/hylla-config/src/pdf_gate.rs:88-101",
       "importance": "supporting",
-      "label": "resolve_cap - the fail-loud-per-rule pattern (InvalidCap names key AND value) this variant's message mirrors"
+      "label": "resolve_cap - the fail-loud-per-rule pattern (InvalidCap names key AND value) this variant's message mirrors",
+      "anchor_state": "existing"
     }
   ],
   "sizing": {

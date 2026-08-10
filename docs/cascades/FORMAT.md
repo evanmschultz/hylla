@@ -41,13 +41,14 @@ One JSON object per file. Unknown keys are a validation error, not a warning —
   ],
   "context_blocks": [
     { "kind": "code", "ref": "crates/hylla-storage-libsql/src/apply.rs:1613-1616",
-      "importance": "primary", "label": "the eviction predicate" }
+      "importance": "primary", "anchor_state": "existing", "label": "the eviction predicate" }
   ],
   "sizing": { "prod_symbols": 1, "prod_loc": 40, "test_loc": 55, "prod_files": 1 },
   "validation_plan": ["CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E 'test(evict)'"],
   "unknowns": [],
   "require_children_complete": true,
   "target_id": null,
+  "qa_phase": null,
   "comments": [],
   "outcome": null
 }
@@ -62,12 +63,18 @@ One JSON object per file. Unknown keys are a validation error, not a warning —
   stays visible in position (§8).
 - **`blocked_by`** — the ONLY ordering primitive (§7). Every id must resolve to a node file in this
   cascade. Nesting expresses containment, NEVER order.
-- **`context_blocks[].ref`** — `path:line` or `path:line-line`. Symbols the node will CREATE are
-  marked `new — not in tree` in the label (§11.1b).
+- **`context_blocks[].ref`** — `path:line` or `path:line-line`.
+  **`anchor_state` is REQUIRED on every block: `"existing"` or `"new"`.** `"existing"` MUST resolve
+  against real bytes; the checker enforces it. Never encode this in prose — the first planner under
+  a prose marker wrote an ASCII variant and the validator, which read no labels, passed it (§11.1b).
 - **`sizing`** — planner-authored, plan-QA and build-QA re-derive. The builder never writes it
   (DL-152).
 - **`unknowns`** — empty array legal; **key absent is a validation error** (§12).
 - **`target_id`** — QA and probe nodes only: the id of the node they verify. Null elsewhere.
+- **`qa_phase`** — QA nodes only: `"plan"` or `"build"`. **A planner node gets FOUR QA nodes over
+  its lifetime** — plan-QA twins (§5.3) and build-QA twins (§5.2) — so ids are
+  `<target>-plan-qa-{proof,falsification}` and `<target>-build-qa-{proof,falsification}`.
+  A phase-less id collides the two pairs and silently loses one.
 - **`comments[]`** — append-only `{ts, author, body}`. Where failure reasons, blocked reports and
   `BLOCKED-by-sibling-WIP` land. **Append; never rewrite a prior entry.**
 - **`outcome`** — set at close: `{verdict, evidence[], ts}`. Null while open.
@@ -99,13 +106,18 @@ personas — that is the tool-layer enforcement this paragraph currently only cl
 python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/<cascade-id>
 ```
 
-Checks: valid JSON · filename matches `id` · no duplicate id · required keys present (including
-`unknowns` — empty array legal, key absent is a FAIL) · droplets carry the planner field set ·
-QA nodes carry `target_id` · every `blocked_by` resolves · **acyclic**, by Kahn.
+Checks: valid JSON · filename matches `id` · no duplicate id · **unknown keys REJECTED** · required
+keys present (`unknowns` empty-legal, key-absent FAIL) · droplets carry the planner field set ·
+QA nodes carry `target_id` + a valid `qa_phase` · **every `kind: plan` node has BOTH plan-QA twins,
+correctly targeted and blocked** · `anchor_state` present and valid on every context block ·
+every `blocked_by` resolves · **acyclic**, by Kahn.
 
 **Not a CI gate, deliberately.** Coupling the product merge gate to dev-tooling format is a
 dependency we do not want. The orchestrator runs it at plan-close; plan-QA-falsification re-runs it.
 
-First run: `docs/cascades/pdfcaps`, 11 nodes, **GREEN** — and it caught nothing, which is the point.
-The shape survived a real planner writing to it cold. Broaden the checker only when a real defect
-gets past it.
+**FIRST RUN, and the lesson — do not repeat the mistake it records.** `docs/cascades/pdfcaps`,
+planner-written cold, returned **GREEN at 11 nodes**, and that GREEN was WRONG: the checker computed
+`qa_nodes` and only PRINTED it, so it certified a cascade with ZERO QA nodes — mechanically blessing
+the absence of the review §5.3 mandates. Two independent QA lanes caught it. With the twin check
+added it goes RED on that same input, and GREEN at 13 once the QA nodes exist.
+**A checker that reports a number without asserting on it is not a check.**
