@@ -69,6 +69,7 @@
     "re-run T0-P0 leg A and leg C on the merged tree, and leg C again on a D1-only tree"
   ],
   "unknowns": [
+    "SCOPE IS CONDITIONAL ON THE FK-2 RULING AND THIS NODE MAY NOT BE BUILT UNTIL IT EXISTS. The declared scope authorizes pipeline.rs only, which fits the reconciliation-in-pipeline arm. FK-2 arm (ii) requires a NEW inventory table plus migration plus storage work, none of which can be written within these paths. MANDATORY RE-PLAN TRIGGER: if T0-FORK selects (ii), or any arm needing storage or migration, re-plan this node from the ruling. Do NOT widen the declared scope silently.",
     "SIZING IS DEFERRED TO THE SUB-PLAN - the source table records (sub-plan). prod_files = 1 plus FK-2-dependent additions, so the file scope is not final until the FORK is ruled.",
     "Whether the vanished-file inventory may be derived from a kind ALLOWLIST at all - a compiled-policy smell against HYLLA.md section 1, routed to T0-R2 and T0-FORK."
   ],

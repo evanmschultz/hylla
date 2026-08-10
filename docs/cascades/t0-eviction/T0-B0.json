@@ -34,10 +34,10 @@
     },
     {
       "kind": "code",
-      "ref": "crates/hylla-storage-libsql/src/apply.rs:1836",
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:1680",
       "importance": "primary",
       "anchor_state": "existing",
-      "label": "close_incident_edges - the production refutation"
+      "label": "the CALL to close_incident_edges on the evict path - THIS is what refutes the changeset.rs docstring. Its definition at :1836 proves only that the function exists; orphan the call and the definition still resolves while proving nothing about eviction behaviour."
     },
     {
       "kind": "code",

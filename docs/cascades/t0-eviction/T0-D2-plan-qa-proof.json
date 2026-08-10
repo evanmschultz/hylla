@@ -20,7 +20,7 @@
     "check_nodes.py GREEN on docs/cascades/t0-eviction, output pasted verbatim.",
     "Each leaf acceptance clause is FALSIFIABLE \u2014 name the observation that would refute it. A clause with no failing case is not acceptance.",
     "A FileWork::Skipped file is NOT evicted \u2014 this is the primary regression risk of item 1.",
-    "Leg C is green BECAUSE D1 landed, proven by re-running leg C against a D1-only tree, not asserted.",
+    "Leg C is green BECAUSE D1 landed, proven by re-running leg C against a D1-only tree with the expected verdict named in advance: that rerun MUST print CONTROL-RED (T0-D1:22, T0-D2:27). Failing case: a report recording a D1-only GREEN and still calling the causation 'proven' — a GREEN there refutes causation and is a BLOCKING over-eviction finding.",
     "The CLI reports the eviction count truthfully \u2014 no silent cap (HYLLA.md \u00a71)."
   ],
   "context_blocks": [

@@ -71,7 +71,7 @@
   },
   "validation_plan": [
     "rg -n doc.File docs/",
-    "rg -n 'seven' docs/ HYLLA.md",
+    "rg -n 'locator-less' docs/ HYLLA.md   # the usable oracle. NOT `rg seven`: measured at 198.3 KB dominated by unrelated hits (HYLLA.md 'SEVEN INVARIANTS', 'SEVEN Node variants', HANDOFF 'seven leaf fields'), and an executor obeying 'read each hit in context' could rewrite those",
     "rg -n 'incident' docs/DEFERRED.md",
     "git diff --stat HYLLA.md docs/DEFERRED.md",
     "! git diff HYLLA.md | rg -q 'ingest.rs:176'   # PASS = rg finds NOTHING (exit 1), inverted to 0. NOT bare rg: rg exits 1 on no-match, so the bare form rejects the correct state and accepts the forbidden diff.",

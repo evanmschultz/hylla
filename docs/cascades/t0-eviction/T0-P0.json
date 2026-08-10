@@ -173,7 +173,7 @@
     "git-repo ingest arm is UNMEASURED - DL-199 ran non-git only.",
     "Probe execution is a build-running role. Per METHODOLOGY section 5.1 the planner runs nothing that builds - orchestrator or a dispatched probe runner executes these commands.",
     "deps.Package.<ecosystem> rows are reachable by NEITHER item and are OUT OF MECHANISM here (see the two supporting anchors). They are therefore SUSPECTED PERMANENT ORPHANS - the same shape as the code.ImportTarget unknown, and needing their own unit, NOT a leg of this probe. Do not fold this into T0.",
-    "Ecosystem string case is INCONSISTENT across producers: the lockfile surface maps Cargo.lock -> \"Cargo\" (lockfile.rs:37) while the manifest parser returns \"cargo\" (manifest.rs:134), and nav.rs:126 formats whichever it is given into the kind. So deps.Package.Cargo and deps.Package.cargo can BOTH exist for one ecosystem. Out of T0 scope; belongs with the duplicate-abstraction inventory."
+    "WITHDRAWN 2026-08-09, orchestrator-ruled on bytes: the claimed deps.Package.Cargo-vs-.cargo duplicate-case hazard IS FABRICATED. lockfile.rs:37's \"Cargo\" feeds kind build.Lockfile.{ecosystem} at lockfile.rs:242 — a DIFFERENT kind. The deps.Package kind is built at nav.rs:126 from the value passed to build_dependency_graph, and the ONLY production caller is lockfile.rs:321, which passes parser.ecosystem() = \"cargo\" (manifest.rs:134). Ingesting Cargo.lock yields deps.Package.cargo and nothing else. Retained as a withdrawal record, not a finding."
   ],
   "seams": [],
   "require_children_complete": false,

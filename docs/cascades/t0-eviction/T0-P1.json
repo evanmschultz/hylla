@@ -18,7 +18,7 @@
     "hylla-model"
   ],
   "acceptance": [
-    "Every locator-less kind is selected.",
+    "Every IN-MECHANISM locator-less kind is selected. That set is SIX, not eight: code.File (code.rs:651), registry.SlotAnchor (code.rs:668 / doc.rs:332), doc.File (doc.rs:315), doc.Doc (docload.rs:203), doc.Page (docload.rs:228), doc.Chunk (chunk.rs:314). The other two of the DL-208-as-amended EIGHT are byte-provably unselectable by ANY path-keyed range and are EXCLUDED here, not failures: deps.Package.<eco> (nav.rs:52-57, no path segment) and code.ImportTarget (code.rs:1443-1452, `import:<Lang>[:<dir>]:<spec>` — a package spec carries no path at all). Failing case: any of the six is not selected. NOT a failing case: either excluded kind going unselected.",
     "FOREIGN IS DEFINED, not assumed: a row is foreign if it differs in scope_kind, artifact_id, OR branch. The live predicate carries all three (apply.rs:1614 `scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3`), so the OR arm must too. Corpus, working and foreign rows selected = 0 under that definition.",
     "CROSS-BRANCH CONTROL, mandatory and separately reported: seed the SAME path under two branches of one artifact_id, run the OR-extended predicate scoped to branch A, and assert branch B's rows are untouched. Failing case: an artifact-scoped-but-not-branch-scoped arm passes every other clause here while silently evicting across branches.",
     "EXPLAIN QUERY PLAN shows SEARCH, not SCAN.",
@@ -73,9 +73,10 @@
     "EXPLAIN QUERY PLAN captured verbatim for the OR-extended predicate"
   ],
   "unknowns": [
-    "Whether code.ImportTarget and build_cross_file outputs are evictable by ANY mechanism, or accumulate as permanent orphans - suspected orphan accumulation, needs its own finding if this probe confirms.",
+    "code.ImportTarget orphan accumulation is no longer SUSPECTED — it is VERIFIED at code.rs:1443-1452: the id is `import:<Lang>[:<dir>]:<spec>` and a package spec carries no path segment in EITHER prefix family, so no path-keyed mechanism reaches it. Together with deps.Package and external.RetractionNotice (retraction/apply.rs:722) that is THREE locator-less production kinds riding no evict path. They are owed their own unit; do not fold them into T0.",
     "FK-1(c) is a stringly contract between id construction and a SQL predicate. It requires a test lock, and this probe does not by itself supply one.",
-    "DL-214: the kind inventory this probe asserts over MUST be derived by `rg 'locator: None' crates/` with each hit classified production-vs-test against that file's #[cfg(test)] line \u2014 NEVER from DL-208's table, which was measurably short by one. Acceptance clause 'every locator-less kind is selected' is only as good as that inventory.",
+    "DL-214: the kind inventory this probe asserts over MUST be derived by `rg 'locator: None' crates/` with each hit classified production-vs-test against that file's #[cfg(test)] line \u2014 NEVER from DL-208's table, which was measurably short by one. Then SUBTRACT the two out-of-mechanism kinds named in acceptance. Deriving the full eight and then failing on the two unreachable ones is the round-2 regression this clause exists to prevent.",
+    "concept.Concept (mint.rs:143-146) is BOTH locator-less AND Scope::Corpus, so acceptance clauses 1 and 3 read as contradictory on a literal pass. They are not: the corpus sentinel is __corpus__@concepts (scope.rs:51-52) and apply.rs:1614 already filters scope_kind and artifact_id, so no prefix arm reaches it. It is neither in the six nor a foreign-row failure \u2014 it is filtered before the OR arm is consulted.",
     "Whether the cross-branch control needs a THIRD arm for scope_kind (Corpus vs Artifact) beyond the corpus-sentinel clause already listed - resolve while building the harness, do not assume the sentinel clause covers it."
   ],
   "seams": [],

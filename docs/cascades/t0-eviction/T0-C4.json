@@ -34,7 +34,7 @@
     },
     {
       "kind": "doc",
-      "ref": "docs/HANDOFF.md:1080",
+      "ref": "docs/HANDOFF.md:1149-1157",
       "importance": "primary",
       "anchor_state": "existing",
       "label": "section 4b - the per-leg conformance rows this node updates"
@@ -54,7 +54,8 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "rg -n T0_EVICTION_BASELINE HYLLA.md docs/",
+    "rg -n T0_EVICTION_BASELINE HYLLA.md docs/   # citation present - necessary, NOT sufficient",
+    "read docs/evidence/T0_EVICTION_BASELINE.txt and confirm it carries the per-leg ROW DUMPS (node_id, kind, file_path, version_start, version_end) for the legs each governance sentence claims. A non-empty file that cites no rows does not satisfy acceptance; an empty or stale capture FAILS this node.",
     "read-only diff review of the two governance edits"
   ],
   "unknowns": [

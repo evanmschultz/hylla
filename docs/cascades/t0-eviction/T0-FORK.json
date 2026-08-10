@@ -19,7 +19,7 @@
   "crates": [],
   "acceptance": [
     "A dated ruling naming BOTH arms and the rejected alternatives.",
-    "The ruling MUST state how the chosen arm satisfies HYLLA.md \u00a71 HARDCODES NOTHING \u2014 a kind ALLOWLIST is compiled taxonomy. Either the arm is declaration-driven, or the ruling explicitly supersedes DL-196/DL-197 by name. A ruling silent on this is INCOMPLETE."
+    "The ruling MUST state how the chosen arm satisfies HYLLA.md \u00a71 HARDCODES NOTHING \u2014 a kind ALLOWLIST is compiled taxonomy. EITHER the arm is declaration-driven (the set is user-supplied and Hylla only enforces it), OR the ruling supersedes DL-196/DL-197 by name AND states the correctness, safety or reliability reason the compiled form is warranted here, AND says what a user who disagrees can override. Naming the supersession ALONE is NOT sufficient: HYLLA.md:19-20 makes a dated naming ruling the valid REVERSAL MECHANISM, so a bare naming would pass a weaker clause while leaving \u00a71's first rule materially violated. Failing case: a ruling that selects a static compiled allowlist, writes 'supersedes DL-196/DL-197', and gives no override path and no reason."
   ],
   "context_blocks": [
     {
