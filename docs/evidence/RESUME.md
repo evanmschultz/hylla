@@ -58,10 +58,45 @@ every inbound reference INCLUDING FROM CODE before deleting any file.**
 
 ## PENDING WORK, in order
 
-1. **Install the rebuilt SPEC.** Draft at `scratchpad/SPEC_NEW.md`, written from the four extract
-   tables. It folds in `ENRICHMENT_PARALLELISM.md` §2.3/§2.4/§2.5/§3/§4. **Needs QA twins before
-   install** — proof ∥ falsification, cross-family, hunting: claims about shipped code, invariants
-   with no gate, anything contradicting a DL.
+1. **REVISE the rebuilt SPEC, then install.** Draft R1 = `docs/evidence/SPECNEW_DRAFT_R1.md` (700
+   lines, 155 `INV-` + 31 `DES-`). **BOTH QA LENSES RAN AND BOTH SAY DO NOT INSTALL.** Opus proof:
+   NOT-SUPPORTED. Sol falsification (`docs/evidence/SPECNEW_SOL_FALSIFICATION.jsonl`): REFUTED.
+   Measured citation drift 3.7% (n=54), under the 8% baseline — the citations are fine; the CONTENT
+   is not. R2 must fix, in this order:
+
+   **BLOCKING (Sol, byte-verified):**
+   - `INV-040` states the `snapshot_*` rename as PRESENT FACT. DL-219 RULES it; the shipped DDL is
+     still `version_start`/`version_end` (`schema.rs:79`). It is DESIGN, not current state.
+   - `INV-209`'s gate **ENFORCES THE DEFECT** — the shipped test asserts SEVEN compiled variants
+     including `Judge`/`Fusion` (`def.rs:535`), so the gate locks in the compiled architecture
+     DL-196 rejects. An inverse gate keeps CI green while cementing the bug. Best finding of the day.
+   - `INV-080`/`INV-181` contradict DL-221's git-only MVP, and wrongly equate non-git/read-only with
+     `locator: None` — locator absence depends on BYTE-ADDRESSABILITY (`node.rs:309`), not VCS.
+   - `INV-183` "never gate editing on a server" contradicts `INV-182`, a ratified DL, and production
+     (`gdd.rs:3517,:3556` refuse a code edit with no registered LSP).
+
+   **MAJOR:**
+   - `INV-184` asserts edge provenance by "source file and region". Those fields DO NOT EXIST
+     (`rg source_file|source_region crates/hylla-model/src/edge.rs` = ZERO). Orchestrator-verified.
+   - `DES-181` (fusion: `fuse_naive:29`, `attribute:99`) and `DES-184` (retraction: five real modules)
+     document SHIPPED code as unbuilt design. `DES-180` is half-built. Unwired is NOT unbuilt.
+   - EIGHT invariants carry no named gate (`INV-002/007/008/100/119/129/194/216`) — "manual review"
+     is not a gate, and the draft's own rule requires one.
+   - Many `DES-` blocks and `INV-202` carry shipped-code STATUS INVENTORY ("Shadow ships today",
+     "pre-parse gate ships", "zero production callers"), which is the self-liquidating rule violated.
+   - Forbidden narrative survived at `S:251,643,700`: "REPEALED", "not repealed", "interim".
+   - `INV-085`/`INV-122`/`INV-026` have VACUOUS falsifiers — `INV-122` would not catch
+     embeddings-only OR llm-only membership, which is exactly the DL-161 failure it exists to forbid.
+
+   **SIX KEEP-marked items were silently dropped** and must return — including **the edge
+   `metadata`/`algo_metadata` bags the developer asked for directly** (user-supplied, client-filtered,
+   distinct from DB-level filters). Also: SKOS five-divergence list, WordNet `sense_id` inversion,
+   `node_language`, doc↔code `documents`/`cites`/`implements`, `code.*` core/extension split.
+   **The fold also lost "minor overlap with neighbor chunks"** — a real retrieval property; the
+   char-size guidance it sat beside was legitimately superseded, the overlap was not.
+
+   **Deleting `ENRICHMENT_PARALLELISM.md` dangles three PRODUCTION doc-comment citations**
+   (`hylla-llm/src/fence.rs:1`, `prompts/mod.rs:2,:17`). Fix in the SAME change.
 2. **Fold + delete the plan docs.** Analysis at `scratchpad/plandocs_fold.md`.
    `MVP_EXECUTION_PLAN.md` owns CS1/E7b/E7c/E8 sequencing and the DEFINITION of MVP feature-complete
    (`HANDOFF.md:934`, pointing at `MVP_EXECUTION_PLAN.md:20-57` `active_units[36]`) — HANDOFF must own
