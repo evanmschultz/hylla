@@ -150,10 +150,50 @@ stream audit `HYLLA.md` §5 requires. Every delegate so far was read-only. Build
 it first, with a coverage canary so stream silence is distinguishable from a delegate that made no
 calls.
 
+## THE WRITE PATH CHANGED — planners no longer write files at all
+
+`.claude/skills/cascade/node.py` is now the **ONLY** way a planner/QA persona touches a node record.
+The hook denies every direct write to `*.json` under `docs/cascades/`; the tool and the validator are
+the only interpreter exemptions. Subcommands: `create · set · comment · outcome · block`.
+
+**Field authority is structural, not advisory.** `set` exposes only
+`status/title/objective/risky/require_children_complete` — `sizing`, `outcome`, `comments` and
+`blocked_by` are UNREACHABLE from it, each having its own rule (`sizing` is planner-authored and
+QA-re-derived per DL-152; `comments` is append-only by construction; `outcome` is write-once and
+transition-checked; `block` verifies the blocker exists). Status moves through a state machine —
+`pending → complete` is refused. A refuting QA verdict cannot be `complete` (DL-212), enforced in
+BOTH the tool and the checker.
+
+Proven live, not just in unit tests: a real `cas_rs_plan` persona ran the canary — direct write
+DENIED, no-space redirect DENIED, write to `crates/` DENIED, `command git commit` DENIED,
+`python3 -c` DENIED, `node.py set --field status` ALLOWED, `--field sizing` REFUSED by the tool,
+validator GREEN. `VERDICT: GATE-LIVE`. Suites: gate 67/67, node writer 18/18, checker 24/24.
+
+**This models what Hylla's kanban will do, and gets deleted when it does (RM25).** Modeled: typed
+field ops, legal transitions, append-only audit, write-time validation. NOT modeled: actor
+attribution (`comments[].author` is self-reported), an event stream, or an engine that advances
+nodes — a human still does. `docs/cascades/demo-flag/` is a throwaway proof; delete it
+(`git rm -r docs/cascades/demo-flag`).
+
+**NEVER publish an Artifact or send repo content to any hosted service.** Dev ruled this absolutely
+2026-08-09. Render to a local self-contained HTML file and give the path.
+
 ## SECURITY — fixed this session, note the class
 
 `subagent_gate.py` took `cmd` after skipping only `VAR=val`, so **twelve wrapper forms laundered a
 denied git subcommand** (`command git commit`, `env`, `nohup`, `sudo`, `timeout`, `xargs`, …) —
 straight through the §6 orchestrator-only-git HARD RULE. The write-confinement path had the same
-hole. Both fixed, 60/60. **It had been sitting in `HANDOFF.md` as prose for at least a day.** That is
-the whole argument for STEP 1: a defect described in a doc is a defect nobody is fixing.
+hole. Both fixed. **It had been sitting in `HANDOFF.md` as prose for at least a day.** That is the
+whole argument for STEP 1: a defect described in a doc is a defect nobody is fixing.
+
+**A refusal MESSAGE is part of the boundary.** The canary found three that would have sent an agent
+into a loop — "write outside `docs/cascades/`" for a path INSIDE it, a stale "the ONE exemption"
+naming only the validator, and advice to "write node records with a shell redirection" that the same
+gate now denies. All corrected. When you add a deny, read the message as the agent will.
+
+## T0-P0 SCRATCH — reap when no probe is running
+
+`/private/tmp/hylla-gate-t0reader` (264 MB) is a THIRD target dir minted for an isolated libsql
+reader crate, and later probes reused it. It is not one of the two standing gate dirs. Delete when
+no probe needs it: `rm -rf /private/tmp/hylla-gate-t0reader` (the orchestrator's command classifier
+refuses `rm -rf`; the developer runs it).

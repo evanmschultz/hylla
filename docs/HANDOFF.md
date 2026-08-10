@@ -42,7 +42,7 @@ error. Keep the FACT, drop the NARRATIVE.
 
 **LANE 1 — Tier-0 code starts FIRST and needs no cascade artifact.** Code-plan items 0 and 1
 (DL-199 eviction, DL-198 deletion detection) are live silent corruption with a green CLI. Plan:
-`docs/cascades/t0-eviction/` (node RECORDS; the old `.md` is now only a pointer). **Plan-QA twins RAN 2026-08-09 and BOTH FAILED** — see "T0 IS PLANNED … NOT SEALED" below. The next dispatch is the REVISION PASS, not the twins.
+`docs/cascades/t0-eviction/` (node RECORDS; the old `.md` is now only a pointer). **Four revision rounds ran and all three probes are COMPLETE — both defects confirmed where the docs said** — but the cascade is still NOT SEALED. See "T0 IS PLANNED … NOT SEALED" below. Next is R1/R2 research, then the FK ruling to the dev.
 **Scope per DL-208, which SUPERSEDES DL-199's scope correction:** eviction is inert for EVERY
 locator-less kind across BOTH the code and doc pipelines — `code.File`, `registry.SlotAnchor`,
 `code.ImportTarget`, `doc.File`, `doc.Doc`, `doc.Page`, `doc.Chunk`, `deps.Package.<ecosystem>` (DL-214). **Never write "100% of doc
@@ -162,28 +162,37 @@ already right.** The proof lane asserted the finding was real; Sol refuted it wi
 WITHDRAWN in the record. This is the DL-200 / §11.3 class and is the concrete case for why
 same-family review is not an independent lens.
 
-**Revision owed before re-seal** (full list in `cascade.json`'s `unknowns[]`, each byte-verified):
-1. **BLOCKING** — `T0-R2` offers a **kind-allowlist** arm; `HYLLA.md` §1 forbids compiled taxonomy.
-   `T0-FORK`'s acceptance required only "a dated ruling naming BOTH arms", which a
-   constitution-violating arm would satisfy. Acceptance HARDENED in place: the ruling must now show
-   the arm is declaration-driven or explicitly supersede DL-196/197 by name.
-2. `T0-A0` declares `paths: ["docs/"]` but its objective requires editing `HYLLA.md` at the repo
-   ROOT — it cannot reach its own target.
-3. `T0-A0` and `T0-C4` both edit `HYLLA.md` with **no `blocked_by` between them**.
-4. `T0-A0` must also retire `docs/DEFERRED.md:141` (AF7 item e) and `:172` (WG1) — both still claim
-   eviction leaves incident EDGE windows open, while `apply.rs:1680` CALLS `close_incident_edges`.
-5. Branch scoping: `T0-P1`'s "foreign rows selected = 0" never says whether foreign includes another
-   **BRANCH**. An OR arm scoped by artifact but not branch evicts across branches and every
-   single-branch fixture still passes.
-6. `T0-build-qa-falsification` accepts "a named counterexample, **or an explicit PASS**" — no
-   failing case exists for that clause.
+**FOUR revision rounds ran 2026-08-09; all findings cleared. Both plan-QA records are `failed`
+(a refuting verdict may not be `complete` — now checker-enforced), so the seal still does not lift.**
+The recurring defect across all four rounds was ONE class: a fix applied at one site with its twin
+left standing elsewhere. Round 4's remedy was mechanical — an `rg` over all 22 records per changed
+token — and that procedure is required for any future revision here.
 
-**Both lenses independently agreed the OR-EXTEND constraint is SATISFIABLE** — `contract.rs`
-enforces behavioural superset semantics, not literal SQL, so a path-attributed additive selector
-keeps the locator-less `ext` row alive. **The feared design deadlock is not real**; the revision is
-about scope, acceptance rigour, and one constitutional arm.
+**ALL THREE PROBES ARE COMPLETE. Both hypotheses confirmed; the cascade is NOT vacuous.**
+Evidence: `docs/evidence/T0_EVICTION_BASELINE.txt`, `T0_PARTIAL_INGEST_BASELINE.txt`,
+`T0_P1_RANGE_PREDICATE.txt`, `FULL_{nodes,edges}_final.tsv`, four Sol JSONL rounds.
 
-**Treat every `file:line` below as a hint to re-derive.** Two rounds of this have now shown that
+- **T0-P0** — legs A–D all CONTROL=RED. Leg B stranded **171 nodes + 87 edges, byte-exact to
+  DL-199**. Leg A stronger than documented: rows WITH `file_path` set also survive a delete, so
+  item 1 is independent of item 0. E1–E3 GREEN; E4 split (no-clobber holds, but "the guard fires" is
+  unreachable via ingest — `reconcile.rs:214` deletes working rows before `apply`).
+- **T0-P1** — the range predicate selects exactly the six in-mechanism kinds, nothing foreign, and is
+  branch-scoped by construction. **But it plans as `SCAN nodes` as a single-statement `OR`.** A
+  **UNION-of-arms** form returns the identical rows with four indexed SEARCHes. **ORCHESTRATOR
+  RULED: UNION satisfies OR-EXTEND** — the constraint is semantic (never replace the `file_path`
+  key), not syntactic. **Both prefix arms are required**; primary-only selects 5 of 6.
+- **T0-P2** — **FK-1(d) whole-artifact restatement is INADMISSIBLE.** 17 nodes + 6 edges + 7
+  embedding rows of a non-walked subdir survive. Removes the confound in P0's E3 control.
+
+**SIX, NOT EIGHT.** EIGHT is the locator-less inventory; **SIX is the in-mechanism target set**
+(`code.File`, `registry.SlotAnchor`, `doc.File`, `doc.Doc`, `doc.Page`, `doc.Chunk`).
+`deps.Package.<eco>` and `code.ImportTarget` are VERIFIED unreachable by any path-keyed mechanism and
+are out of scope — owed their own orphan unit, unconditionally.
+
+**Remaining in T0:** `T0-R1`/`T0-R2` research → **FK-1/FK-2 ruling to the DEV** → re-plan `D1`/`D2`
+FROM that ruling (both carry mandatory re-plan triggers; they were pre-scoped to one arm) → build.
+
+**Treat every `file:line` below as a hint to re-derive.** Four rounds have now shown that
 re-verification finds real defects every time, including in text written to prevent them.
 
 ### THE ORDERED CODE PLAN — recorded so it is not re-derived, REORDERED by DL-199
