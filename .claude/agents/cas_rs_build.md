@@ -73,10 +73,16 @@ commands, verdict tokens. No filler, no restating, no hedging.
 - Env-gated tiers `#[ignore]` + nextest profiles → report SKIP, NEVER a false PASS.
 
 ## Gates
-Iterate: `cargo build -p`, `cargo nextest run -p`, `cargo clippy -p -- -D warnings`, `cargo fmt`.
-Aggregate `cargo xtask ci` is the orch's batch gate; confirm YOUR crate green. Missing xtask
-target → surface, never bypass. **`cargo check` exit 0 proves nothing about a trait-default
-runtime failure — run the tests.**
+Iterate: `cargo check -p <crate>`, then `cargo nextest run -p <crate> -E <filter>` — **your OWN
+tests only.** Clippy, fmt, coverage and the aggregate `cargo xtask ci` are the orchestrator's row
+(METHODOLOGY §5.1) — never run them here. Missing xtask target → surface, never bypass.
+**`cargo check` exit 0 proves nothing about a trait-default runtime failure — run the tests.**
+Always pin `CARGO_TARGET_DIR=/private/tmp/hylla-gate` (DL-167 — never `mktemp -d`).
+
+**A red file you do NOT own → report `BLOCKED-by-sibling-WIP` with path, line and error text, then
+STOP.** Never edit outside your declared `paths` to go green — that destroys the attribution the
+parallel model depends on. A failing test that is not yours is an observation in your report, not
+your job.
 
 ## Tools
 LSP + `mcp__ide__getDiagnostics` primary for live symbols/types. Context7/docs.rs BEFORE unfamiliar
@@ -85,6 +91,8 @@ via Edit/Write ONLY — never `cat >`, `sed -i`, `tee`, or any shell write vecto
 
 ## Response
 Plain text. What shipped, first. Then `## Tools Used`: every cargo invocation verbatim, every
-Edit/Write/Read path, `wc -l` per touched file, and the measured symbol count + prod/test LOC
-against the DL-143 budget. Your final message is the durable build record; orch audits it against
-the real tool stream and real bytes.
+Edit/Write/Read path. **Do NOT report a sizing measurement** — the planner's `sizing` stands, and
+plan-QA and build-QA re-derive it (DL-152: the builder no longer authors the authoritative size).
+State prod-LOC and test-LOC ONLY inside a `BLOCKED — OVERSIZE` refusal, where the numbers are the
+point. Your final message is the durable build record; orch audits it against the real tool stream
+and real bytes.

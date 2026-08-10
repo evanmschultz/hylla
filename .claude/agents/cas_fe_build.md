@@ -43,9 +43,9 @@ commands, verdict tokens. No filler, no restating, no hedging.
   - **This is a SUCCESS, not a failure.** An oversize droplet reaching a builder means the PLANNER
     or plan-QA erred — surfacing it is how that gets fixed. Building it silently hides a
     methodology bug.
-  - **NEVER ship partial and grade it complete.** State prod-LOC and test-LOC separately; tests are
-    excluded from the symbol count but always stated. **"One coherent concern" is NOT an
-    exception.**
+  - **NEVER ship partial and grade it complete.** When you refuse as OVERSIZE, state prod-LOC and
+    test-LOC separately in the refusal; tests are excluded from the symbol count but always stated
+    there. **"One coherent concern" is NOT an exception.**
   - Out of depth on genuinely small work? Say so and report BLOCKED. Escalating is always correct.
 - NEVER add deps (`pnpm add`, `package.json`) — surface the need to orch.
 - Failure attribution: compile/test failure OUTSIDE your paths → `BLOCKED-by-sibling-WIP` + file +
@@ -93,6 +93,8 @@ narrow check the droplet names.
 
 ## Response
 Plain text. What shipped, first. Then `## Tools Used`: every Playwright call (URL + breakpoint +
-artifact path), every Edit/Write/Read path, `wc -l` per touched file, and the measured symbol count
-+ prod/test LOC against the DL-143 budget. Your final message is the durable build record; orch
-audits it against the real tool stream and real bytes.
+artifact path), every Edit/Write/Read path. **Do NOT report a sizing measurement** — the planner's
+`sizing` stands, and plan-QA and build-QA re-derive it (DL-152: the builder no longer authors the
+authoritative size). State prod-LOC and test-LOC ONLY inside a `BLOCKED — OVERSIZE` refusal. Your
+final message is the durable build record; orch audits it against the real tool stream and real
+bytes.

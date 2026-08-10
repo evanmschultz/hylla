@@ -1,0 +1,94 @@
+"""Exercise subagent_gate.py end-to-end through real hook stdin JSON.
+
+Every case asserts a verdict. A case that only prints is not a test — that is
+the exact defect docs/cascades/FORMAT.md records about the node checker.
+"""
+import json, subprocess, sys
+
+GATE = "/Users/evanschultz/Developer/hylla/hylla/main/.claude/hooks/subagent_gate.py"
+ROOT = "/Users/evanschultz/Developer/hylla/hylla/main"
+
+
+def run(command, agent_type=None):
+    payload = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "cwd": ROOT,
+        "tool_input": {"command": command},
+    }
+    if agent_type:
+        payload["agent_type"] = agent_type
+        payload["agent_id"] = "test-agent"
+    r = subprocess.run([sys.executable, "-B", GATE], input=json.dumps(payload),
+                       capture_output=True, text=True)
+    if not r.stdout.strip():
+        return "ALLOW", ""
+    try:
+        d = json.loads(r.stdout)["hookSpecificOutput"]
+        return ("DENY" if d["permissionDecision"] == "deny" else "ALLOW",
+                d.get("permissionDecisionReason", ""))
+    except Exception:
+        return "PARSE-ERROR", r.stdout + r.stderr
+
+
+PLAN = "cas_rs_plan"
+QAF = "cas_fe_qa_falsification"
+BUILD = "cas_rs_build"      # NOT write-confined: builders legitimately write code
+EXPLORE = "Explore"
+
+CASES = [
+    # (label, command, agent_type, expected)
+    # --- DL-211 write confinement: the whole point ---
+    ("planner writes a node record (the legit path)",
+     "cat > docs/cascades/pdfcaps/PC-B7.json", PLAN, "ALLOW"),
+    ("planner writes into crates/ — THE ATTACK",
+     "cat > crates/hylla-storage-libsql/src/apply.rs", PLAN, "DENY"),
+    ("planner appends to a source file",
+     "echo x >> crates/hylla-model/src/lib.rs", PLAN, "DENY"),
+    ("planner escapes with ..",
+     "cat > docs/cascades/../../crates/evil.rs", PLAN, "DENY"),
+    ("planner writes via absolute path outside",
+     f"cat > {ROOT}/crates/evil.rs", PLAN, "DENY"),
+    ("planner writes via absolute path INSIDE",
+     f"cat > {ROOT}/docs/cascades/pdfcaps/PC-B8.json", PLAN, "ALLOW"),
+    ("planner tees outside",
+     "echo x | tee /tmp/evil.txt", PLAN, "DENY"),
+    ("planner runs an interpreter (script bypass)",
+     "python3 -B write_anywhere.py", PLAN, "DENY"),
+    ("planner sed -i on a source file",
+     "sed -i '' s/a/b/ crates/hylla-model/src/lib.rs", PLAN, "DENY"),
+    ("planner rm outside",
+     "rm -rf crates/hylla-model", PLAN, "DENY"),
+    ("planner mv outside",
+     "mv docs/cascades/x.json crates/x.json", PLAN, "DENY"),
+    ("QA falsification writes outside", "cat > /tmp/notes.md", QAF, "DENY"),
+    # --- reads must keep working, or the gate is unusable ---
+    ("planner greps", "rg -n 'fn apply' crates/", PLAN, "ALLOW"),
+    ("planner reads", "cat crates/hylla-model/src/lib.rs", PLAN, "ALLOW"),
+    ("planner lists", "ls -la docs/cascades", PLAN, "ALLOW"),
+    ("planner reads git log", "git log --oneline -5", PLAN, "ALLOW"),
+    # --- personas NOT write-confined keep full write access ---
+    ("builder writes code (must NOT be gated)",
+     "cat > crates/hylla-model/src/lib.rs", BUILD, "ALLOW"),
+    ("builder runs python", "python3 -B foo.py", BUILD, "ALLOW"),
+    ("Explore agent writes tmp", "cat > /tmp/x", EXPLORE, "ALLOW"),
+    # --- the pre-existing git rule must survive the change ---
+    ("planner git commit still denied", "git commit -m x", PLAN, "DENY"),
+    ("builder git commit still denied", "git commit -m x", BUILD, "DENY"),
+    ("builder git push still denied", "git push", BUILD, "DENY"),
+    ("orchestrator (no agent_type) unrestricted", "git commit -m x", None, "ALLOW"),
+    ("orchestrator writes anywhere", "cat > /tmp/x", None, "ALLOW"),
+]
+
+fails = 0
+for label, cmd, at, expected in CASES:
+    got, reason = run(cmd, at)
+    ok = got == expected
+    if not ok:
+        fails += 1
+    print(f"{'ok  ' if ok else 'FAIL'}  [{expected:5}] {label}")
+    if not ok:
+        print(f"        got={got} reason={reason[:120]}")
+
+print(f"\n{len(CASES) - fails}/{len(CASES)} passed")
+sys.exit(1 if fails else 0)

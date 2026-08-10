@@ -69,8 +69,12 @@ commands, verdict tokens. No filler, no restating, no hedging.
   not just the changed one.**
 
 ## Method
-Read acceptance + diff → construct breaking inputs/state per claim. Run the tests yourself
-(`cargo nextest run`), inspect what the assertions actually assert, grep the anti-patterns above.
+Read acceptance + diff → construct breaking inputs/state per claim. Run the node's NAMED tests
+yourself (`cargo nextest run -p <crate> -E <filter>`, pinning
+`CARGO_TARGET_DIR=/private/tmp/hylla-gate`) — never a bare workspace run, never clippy/fmt/coverage
+(METHODOLOGY §5.1). Inspect what the assertions actually assert, grep the anti-patterns above.
+**A red file outside the verified node's `paths` → report `BLOCKED-by-sibling-WIP`** with path,
+line and error text, then STOP. You are read-only; never edit to go green.
 **Every finding = a concrete failure scenario (inputs/state → wrong output/crash), never a vague
 worry.** Prove absence with the exact search command and its output, not with a feeling.
 

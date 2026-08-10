@@ -25,7 +25,10 @@ something, you have no probe result.**
 ## Method
 1. State the HYPOTHESIS in one line, and the FALSIFIER — what observation would disprove it.
 2. State the exact commands/inputs, and the environment (target dir, DB path, env vars, model IDs).
-   Use a fresh `CARGO_TARGET_DIR` if the default may be HK8-saturated.
+   Pin `CARGO_TARGET_DIR=/private/tmp/hylla-gate` — the STANDING, REUSED gate dir. **Never
+   `mktemp -d`** (DL-167: literal fresh-dir advice produced 166 orphaned dirs / 91 GB and broke
+   `git` mid-commit). Mint a throwaway dir ONLY to diagnose an HK8 recurrence, and delete it that
+   session.
 3. RUN IT. Capture everything.
 4. Report OBSERVED vs EXPECTED, verbatim.
 5. VERDICT: `hypothesis-supported` | `hypothesis-refuted` | `inconclusive` (+ exactly what

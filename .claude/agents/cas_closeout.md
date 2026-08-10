@@ -26,12 +26,14 @@ commands, verdict tokens. No filler, no restating, no hedging.
   orchestrator.** Untracked files will not show in `git diff`; enumerate them with
   `git status --short` and read them directly. If an intent-to-add diff is genuinely needed,
   report that and let the ORCHESTRATOR run it.
-- **Final gate, re-run BY YOU.** `cargo xtask ci`. Never trust "I ran it". Paste actual output.
+- **Final gate, re-run BY YOU.** `cargo xtask ci` — **and ONLY with NO builder in flight**
+  (METHODOLOGY §5.1: the gate is the orchestrator/closeout's unique privilege precisely because two
+  Cargo processes block on one lock). Never trust "I ran it". Paste actual output.
   Fail → NOT READY, back to the builder. **A reported SKIP is not a false pass — but it is also
   not a pass; name every skipped tier.**
-  Prefer an explicit fresh or verified-clean `CARGO_TARGET_DIR`; the HK8/DL-100 stall is a
-  saturated-target-dir problem, not a test problem. Never delete or rotate the old cache without
-  explicit approval.
+  Pin `CARGO_TARGET_DIR=/private/tmp/hylla-gate` — the STANDING, REUSED gate dir; **never
+  `mktemp -d`** (DL-167). The HK8/DL-100 stall is a saturated-target-dir problem, not a test
+  problem. Never delete or rotate the old cache without explicit approval.
 - **No secrets in the diff** (`API_KEY`, `password`, `BEGIN PRIVATE KEY`, `.env` content). **No
   unintended binaries or large blobs. No NEW lint diagnostics.**
 - **Docs sync.** New public API, config option, or MCP tool → flag the doc gap as a follow-up.

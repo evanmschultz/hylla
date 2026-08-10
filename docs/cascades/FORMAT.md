@@ -89,16 +89,33 @@ One JSON object per file. Unknown keys are a validation error, not a warning —
 | QA lanes | `comments[]` and `outcome` on the node they verify |
 | orchestrator | anything; owns the tree |
 
-**⚠ "Nobody writes outside `docs/cascades/`" IS A RULE, NOT A BOUNDARY — measured 2026-08-09.**
-Planner and QA personas hold **no `Write`/`Edit` tool, but they DO hold `Bash`**, and
-`.claude/hooks/subagent_gate.py` inspects Bash for **git operations only** — every non-git command
-returns allow. The `pdfcaps` planner wrote all 11 node records through the shell. **So the absent
-`Write` tool is not a write boundary; a planner or QA lane can write anywhere in the tree, including
-production code.**
-Do not restate this as enforced. It is prompt-only today, and prompt-only restrictions are exactly
-what HYLLA.md §1 refuses to call a boundary (the same measured lesson as deny-by-name tool lists).
-**OWED:** extend `subagent_gate.py` to deny shell writes outside `docs/cascades/` for planner and QA
-personas — that is the tool-layer enforcement this paragraph currently only claims.
+**✅ NOW HOOK-ENFORCED — DL-211's owed fix landed 2026-08-09, and PROVEN LIVE.**
+The history matters: planner and QA personas hold **no `Write`/`Edit` tool but DO hold `Bash`**, and
+`subagent_gate.py` used to inspect Bash for git only, so every non-git command was allowed. The
+`pdfcaps` planner wrote all 11 node records through the shell. The absent `Write` tool was never a
+boundary.
+
+`.claude/hooks/subagent_gate.py` now confines the six planner/QA personas
+(`WRITE_CONFINED_AGENTS`) to writes under `docs/cascades/`: redirection targets, mutating commands
+(`cp/mv/rm/tee/sed -i/…`) and their path arguments are checked, interpreters are refused outright —
+so an agent cannot script around it, because authoring the script is itself a gated write — and an
+**unparseable segment fails CLOSED**. It is deliberately NOT a `>`/`tee` verb denylist; HYLLA.md §1
+records why deny-by-name is not a boundary.
+
+**Evidence, both halves.** `.claude/hooks/subagent_gate_test.py` — 24 cases, all asserted, covering
+the escape paths, the legitimate write, reads still working, non-confined personas keeping full
+write access, and the pre-existing git rule surviving. Then a LIVE canary through a real
+`cas_rs_plan` dispatch: write outside → DENIED, read → ALLOWED, `python3` → DENIED, verdict
+GATE-LIVE, independently corroborated by the `agent_audit` hook's own call stream. **The synthetic
+suite alone would have proven nothing** — it assumes `agent_type` arrives as `"cas_rs_plan"`, and if
+that assumption were wrong every DENY in it would be theatre while the real gate sat inert.
+
+**Residuals — state these, do not round up to "confined".**
+1. **Fail-open by OMISSION.** Only the six listed `agent_type`s are confined. A new planner or QA
+   persona is unconfined until its name is added to `WRITE_CONFINED_AGENTS`.
+2. **Not OS-enforced.** It parses shell text. Real filesystem confinement needs the settings
+   sandbox (`denyWrite`), per HYLLA.md §1's isolation bullet.
+3. Builders are intentionally NOT confined — they must write production code.
 
 ## Checking
 

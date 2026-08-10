@@ -62,9 +62,103 @@ GH_MUTATING = re.compile(
 
 SEPARATORS = re.compile(r"(?:\|\||&&|;|\||\n)")
 ENV_ASSIGN = re.compile(r"^\w+=(?:'[^']*'|\"[^\"]*\"|\S*)$")
+
 # git global flags that take a value as the NEXT token
 GIT_FLAG_WITH_ARG = frozenset({"-C", "-c", "--git-dir", "--work-tree",
                                "--namespace", "--exec-path"})
+
+
+# ---------------------------------------------------------------- DL-211 ----
+# Planner and QA personas hold no Write/Edit tool but DO hold Bash, so before
+# this gate the absent tool was a RULE, not a boundary: the pdfcaps planner
+# wrote all 11 node records through the shell. They legitimately need to write
+# node records, so the boundary is a PATH one — writes are confined to
+# docs/cascades/.
+#
+# NOT a verb denylist. HYLLA.md §1 records why deny-by-name is not a capability
+# boundary, and a `>`/`tee` blocklist is exactly that. Instead: every mutation
+# must NAME its target and the target must be inside docs/cascades/, and
+# interpreters are refused outright — so an agent cannot author a script that
+# writes elsewhere, because authoring the script is itself a gated write.
+WRITE_CONFINED_AGENTS = frozenset({
+    "cas_rs_plan", "cas_fe_plan",
+    "cas_rs_qa_proof", "cas_rs_qa_falsification",
+    "cas_fe_qa_proof", "cas_fe_qa_falsification",
+})
+WRITE_ROOT = "docs/cascades"
+
+# Commands that mutate the filesystem, mapped to which argv positions are
+# targets. `ALL` = every non-flag token is a target.
+MUTATING_CMDS = {
+    "cp": "LAST", "mv": "LAST", "install": "LAST", "ln": "LAST",
+    "rm": "ALL", "mkdir": "ALL", "rmdir": "ALL", "touch": "ALL",
+    "truncate": "ALL", "chmod": "ALL", "chown": "ALL", "shred": "ALL",
+    "dd": "ALL", "patch": "ALL", "tee": "ALL", "unlink": "ALL",
+}
+# Interpreters: refused outright for these personas. An agent that can run one
+# can write anywhere, so no path check on the interpreter itself is meaningful.
+INTERPRETERS = frozenset({
+    "python", "python3", "node", "deno", "bun", "ruby", "perl", "php",
+    "sh", "bash", "zsh", "ksh", "fish", "osascript", "awk", "xargs", "env",
+    "eval", "source", "cargo-script", "uv", "uvx", "pipx",
+})
+# In-place editors — mutate without a redirection token.
+INPLACE_EDIT = re.compile(r"(?:^|\s)-i(?:\.\w+)?(?:\s|$)")
+
+
+def _confined(path: str) -> bool:
+    """True if `path` is inside docs/cascades/ (repo-relative or absolute)."""
+    p = path.strip().strip("'\"")
+    if not p or p.startswith("-"):
+        return True  # a flag, not a target
+    norm = os.path.normpath(p)
+    if os.path.isabs(norm):
+        marker = "/" + WRITE_ROOT + "/"
+        return (marker in norm + "/") and ".." not in p
+    return (norm == WRITE_ROOT or norm.startswith(WRITE_ROOT + os.sep)) \
+        and ".." not in norm
+
+
+def write_segment_verdict(tokens) -> str | None:
+    """Deny reason for a write outside docs/cascades/, or None if allowed."""
+    i = 0
+    while i < len(tokens) and ENV_ASSIGN.match(tokens[i]):
+        i += 1
+    if i >= len(tokens):
+        return None
+    cmd = os.path.basename(tokens[i])
+    args = tokens[i + 1:]
+
+    if cmd in INTERPRETERS:
+        return (f"`{cmd}` is refused for planner/QA personas: an interpreter "
+                "can write anywhere, so no path check on it is meaningful. "
+                "Write node records with a shell redirection into "
+                f"{WRITE_ROOT}/, or report BLOCKED to the orchestrator.")
+
+    # Redirection targets: the token AFTER any > or >> (shlex keeps them).
+    for k, tok in enumerate(tokens):
+        if tok in (">", ">>") and k + 1 < len(tokens):
+            if not _confined(tokens[k + 1]):
+                return (f"write outside {WRITE_ROOT}/ denied: redirect to "
+                        f"'{tokens[k+1]}'. Planner and QA personas may write "
+                        f"ONLY under {WRITE_ROOT}/ (DL-211). Report BLOCKED "
+                        "with what you needed written.")
+
+    if cmd in ("sed", "perl") and INPLACE_EDIT.search(" ".join(args)):
+        return (f"in-place edit (`{cmd} -i`) denied for planner/QA personas "
+                f"(DL-211). Writes are confined to {WRITE_ROOT}/.")
+
+    spec = MUTATING_CMDS.get(cmd)
+    if spec:
+        targets = [a for a in args if not a.startswith("-")]
+        if spec == "LAST":
+            targets = targets[-1:]
+        for t in targets:
+            if not _confined(t):
+                return (f"`{cmd} {t}` writes outside {WRITE_ROOT}/ — denied "
+                        "for planner/QA personas (DL-211). Report BLOCKED to "
+                        "the orchestrator.")
+    return None
 
 
 def deny(reason: str) -> int:
@@ -150,8 +244,10 @@ def main() -> int:
         command = str((hook_input.get("tool_input") or {}).get("command", ""))
         if not command:
             return 0
+        agent_type = str(hook_input.get("agent_type") or "")
+        write_confined = agent_type in WRITE_CONFINED_AGENTS
         mentions_git = re.search(r"\b(git|gh)\b", command)
-        if not mentions_git:
+        if not mentions_git and not write_confined:
             return 0
         for segment in SEPARATORS.split(command):
             segment = segment.strip()
@@ -163,10 +259,21 @@ def main() -> int:
                     return deny("unparseable shell segment mentioning "
                                 "git/gh — denied (read-only git for "
                                 "subagents). Simplify the command.")
+                if write_confined:
+                    # Fail CLOSED: an unparseable segment from a write-confined
+                    # persona cannot be shown to stay inside docs/cascades/.
+                    return deny("unparseable shell segment — denied for "
+                                "planner/QA personas, whose writes must be "
+                                f"provably confined to {WRITE_ROOT}/ "
+                                "(DL-211). Simplify the command.")
                 continue
             reason = git_segment_verdict(tokens)
             if reason:
                 return deny(reason)
+            if write_confined:
+                reason = write_segment_verdict(tokens)
+                if reason:
+                    return deny(reason)
         return 0
     except Exception:
         try:

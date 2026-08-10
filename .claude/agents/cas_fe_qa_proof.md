@@ -31,6 +31,9 @@ commands, verdict tokens. No filler, no restating, no hedging.
 - **Acceptance.** Read `git diff` YOURSELF — the builder's summary is a claim, not evidence. Map
   each changed symbol → criterion. Out-of-scope shipped code = finding. Path discipline: only the
   droplet's declared file scope touched.
+- **A red file or failing build outside the verified node's `paths` → report
+  `BLOCKED-by-sibling-WIP`** with path, line and error text, then STOP. You are read-only; never
+  edit to go green (METHODOLOGY §5.1).
 - **Playwright RE-RUN (MANDATORY — never trust builder claims).** Orch-supplied live-backend URL.
   **NEVER a backend-less standalone Vite / static page — false-PASS empty state; if the builder
   verified against one, that alone = FAIL.** Per breakpoint {375x667, 768x1024, 1280x800}:

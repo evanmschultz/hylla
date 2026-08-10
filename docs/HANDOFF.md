@@ -99,17 +99,32 @@ is the one to close first.
 ### CASCADE INFRASTRUCTURE — mechanical work owed, no ruling needed
 
 Found by the two QA lanes over the rewritten methodology; none is a design question.
-1. **Persona sync.** `cas_rs_build` still instructs the builder to author its own size measurement —
-   a straight DL-152 violation. §5.1's role matrix contradicts `cas_rs_build` (which orders `cargo
-   build`/`clippy`/`fmt`) and `cas_rs_qa_proof` (workspace clippy + coverage). `cas_rs_plan` still
-   specifies the OLD deliverable shape. `BLOCKED-by-sibling-WIP` reached only `cas_fe_build`.
-   `cas_retro` still reads the `.md` node table.
+1. ~~**Persona sync.**~~ **DONE 2026-08-09.** Fixed across 9 of 13 personas, each finding
+   byte-verified before edit: both builders authored their own sizing (DL-152 violation) and now
+   report it ONLY inside a `BLOCKED — OVERSIZE` refusal · `cas_rs_build` ordered
+   `cargo build`/`clippy`/`fmt` and `cas_rs_qa_proof` ordered workspace clippy + coverage, both now
+   scoped to their §5.1 row · both planners emitted the superseded markdown node TABLE and now emit
+   JSON records per `FORMAT.md` · both planners gated the QA twins on RISKY (now DL-213) ·
+   `BLOCKED-by-sibling-WIP` added to the four QA personas and `cas_rs_build` (it had reached only
+   `cas_fe_build`) · `cas_retro` read the `.md` node table · `cas_probe`/`cas_closeout` advised a
+   fresh `CARGO_TARGET_DIR`, cutting against DL-167's two standing dirs · `cas_closeout` ran the
+   gate without §5.1's "no builder in flight" precondition.
+   **Clean, no changes needed:** `cas_audit`, `cas_research`, and the seal/depth rules — zero
+   persona mentioned builder release, per-subtree build, or a depth-≥3 condition.
 2. **De-duplicate `SKILL.md`.** It declares it "adds nothing normative" then restates §5.1 and §5.5
    — and its copies are ALREADY stale (four sweep checks listed against six; the three-way red
    triage truncated). Replace the bodies with links.
-3. **DL-211's real fix:** extend `.claude/hooks/subagent_gate.py` to deny shell writes outside
-   `docs/cascades/` for planner and QA personas. Until then the write-authority table is a rule,
-   not a boundary.
+3. ~~**DL-211's real fix.**~~ **DONE 2026-08-09 and PROVEN LIVE.** `subagent_gate.py` now confines
+   the six planner/QA `agent_type`s to writes under `docs/cascades/` — path-checked redirections and
+   mutating commands, interpreters refused outright (so no script bypass), unparseable segments fail
+   CLOSED. Not a verb denylist, per HYLLA.md §1. Evidence: `.claude/hooks/subagent_gate_test.py`
+   (24 asserted cases, all green) PLUS a live `cas_rs_plan` canary — write outside DENIED, read
+   ALLOWED, `python3` DENIED, `VERDICT: GATE-LIVE`, corroborated by the `agent_audit` stream.
+   The synthetic suite alone proved nothing: it assumed `agent_type` arrives as `"cas_rs_plan"`, and
+   the canary is what confirmed it does.
+   **Residuals, do not round up:** fail-open BY OMISSION (a new persona is unconfined until added to
+   `WRITE_CONFINED_AGENTS`) · shell-text parsing, not OS-enforced — real confinement needs the
+   settings sandbox `denyWrite` · builders intentionally unconfined.
 4. **`seams[]` is undefined.** §5.5 says "~30 lines either side of the wire point" and nothing
    defines a wire point; the `pdfcaps` planner substituted whole-file and whole-tree `rg` scans.
    Add structured `seams[] = {producer_ref, consumer_ref, wire_ref}`.

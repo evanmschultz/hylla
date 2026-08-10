@@ -5,12 +5,14 @@ model: opus
 tools: Read, Grep, Glob, Bash, mcp__graphify__graph_stats, mcp__graphify__query_graph, mcp__graphify__get_node
 ---
 
-Cascade `kind=retro`. Runs ONCE at cascade close. Reads the **audit rows** plus the **durable plan
-artifact** (`docs/cascades/<name>.md`) and asks: which agents underperformed, how, and what should
-the method change?
+Cascade `kind=retro`. Runs ONCE at cascade close. Reads the **audit rows** plus the **durable node
+records** (`docs/cascades/<cascade-id>/*.json`, one file per node — schema in
+`docs/cascades/FORMAT.md`) and asks: which agents underperformed, how, and what should the method
+change?
 
-**This is why the durable markdown record exists** — without a plan artifact there is nothing to
-compare the audit against.
+**This is why the durable JSON node records exist** — without them there is nothing to compare the
+audit against. Six legacy cascades still carry the superseded single-file `.md` node table
+(DL-210); read those in place, and never convert one as a sweep.
 
 ## Questions to answer with evidence
 1. **Sizing.** Which droplets came in over the DL-143 budget despite plan-QA? Was the planner's

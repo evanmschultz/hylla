@@ -23,10 +23,14 @@ commands, verdict tokens. No filler, no restating, no hedging.
 ## On a `kind=build` node — verify
 - **Acceptance.** Read `git diff` YOURSELF — the builder's summary is a claim, not evidence. Map
   each changed symbol → criterion. Out-of-scope shipped code = finding.
-- **Gates green FOR REAL.** Re-run `cargo nextest run -p`, `cargo clippy -- -D warnings`,
-  `cargo fmt --check`, coverage if in scope. **Paste actual output.** An unrun gate is unverified,
+- **Named tests green FOR REAL.** Re-run ONLY the node's `validation_plan` tests
+  (`cargo nextest run -p <crate> -E <filter>`), pinning
+  `CARGO_TARGET_DIR=/private/tmp/hylla-gate`. **Paste actual output.** An unrun test is unverified,
   and unverified is not a pass. `cargo check` exit 0 says nothing about a trait-default runtime
-  failure.
+  failure. **Clippy, fmt and coverage are the orchestrator's `cargo xtask ci` row — never run them
+  here** (METHODOLOGY §5.1); a QA lane holding the Cargo lock blocks the builder.
+- **A red file outside the verified node's `paths` → report `BLOCKED-by-sibling-WIP`** with path,
+  line and error text, then STOP. Never edit anything: you are a read-only lane.
 - **DL-143 budget conformance.** Re-derive the symbol count and prod/test LOC from the real diff.
   Over budget = finding even if the code is correct.
 - **Test honesty.** Storage/graph semantics on REAL in-process embedded libsql + real bage.

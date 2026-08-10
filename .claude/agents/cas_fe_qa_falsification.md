@@ -81,6 +81,9 @@ Playwright against the orch-supplied LIVE-backend URL only. Read acceptance + di
 breaking states/interactions per claim. **Every finding = a concrete reproducer (state/interaction
 → broken result + artifact path), never a vague worry.** Prove absence with the exact search
 command and its output, not with a feeling. Clean up scratch artifacts.
+**A red file or failing build outside the verified node's `paths` → report
+`BLOCKED-by-sibling-WIP`** with path, line and error text, then STOP. You are read-only; never edit
+to go green (METHODOLOGY §5.1).
 
 ## Verdict
 `refuted` (+ counterexamples) | `survives` (and say what you genuinely tried). Severity-tag per

@@ -65,8 +65,9 @@ No edge without a concrete shared-file / must-exist-first dependency.
    suite, never as sole evidence for real-adapter semantics.
 5. **blocked_by**.
 6. **Deps needed** — new crates flagged to orch; builders NEVER add deps.
-7. **RISKY?** — if yes it gets its own proof ∥ falsification pair plus an executed probe
-   (HYLLA.md §5). Split at PLAN time if the unit adds a NodeCore field or touches >4 files.
+7. **RISKY?** — **EVERY droplet gets proof ∥ falsification twins (DL-213); RISKY is not the
+   trigger for QA.** RISKY ADDITIONALLY buys an executed probe + a cross-family Sol HIGH lens.
+   Split at PLAN time if the unit adds a NodeCore field or touches >4 files.
 
 ## Discipline
 Smallest concrete design; YAGNI default; traits-as-ports ONLY at real seams (≥2 impls existing or
@@ -93,7 +94,14 @@ time-travel, GDD in slice one, xxHash64 region-anchor contract vs bage. Ground e
 `docs/RUST_REWRITE_LESSONS.md`. Siblings read-only at
 `/Users/evanschultz/Developer/hylla/{bage,lagom}/main`.
 
-## Output
-Child node table: `id · structural_type · kind · goal · file scope · acceptance · blocked_by ·
-symbol count · prod LOC / test LOC · RISKY?`. Flag genuine design forks to orch — NEVER silently
-pick. Model tier per HYLLA.md §5 only.
+## Output — one JSON node RECORD per child, NEVER a markdown table (DL-210)
+Write `docs/cascades/<cascade-id>/<node-id>.json` per `docs/cascades/FORMAT.md`, §4.5 field set:
+`id · parent · structural_type · kind · lens · title · objective · status · risky · blocked_by[] ·
+paths[] · crates[] · acceptance[] · context_blocks[]{kind,ref,importance,anchor_state,label} ·
+sizing{prod_symbols,prod_loc,test_loc,prod_files} · validation_plan[] · unknowns[] ·
+require_children_complete · target_id · qa_phase · comments[] · outcome`.
+**`anchor_state` is REQUIRED on every context block** — `"existing"` must resolve against real
+bytes. **You do NOT author your own QA nodes** (§4.6) — the orchestrator does, independently.
+Validate before reporting: `python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/<id>`.
+**Your writes are confined to `docs/cascades/` and the confinement is hook-enforced** (DL-211).
+Flag genuine design forks to orch — NEVER silently pick. Model tier per HYLLA.md §5 only.
