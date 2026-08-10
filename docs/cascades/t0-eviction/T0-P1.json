@@ -19,7 +19,8 @@
   ],
   "acceptance": [
     "Every locator-less kind is selected.",
-    "corpus, working and foreign rows selected = 0.",
+    "FOREIGN IS DEFINED, not assumed: a row is foreign if it differs in scope_kind, artifact_id, OR branch. The live predicate carries all three (apply.rs:1614 `scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3`), so the OR arm must too. Corpus, working and foreign rows selected = 0 under that definition.",
+    "CROSS-BRANCH CONTROL, mandatory and separately reported: seed the SAME path under two branches of one artifact_id, run the OR-extended predicate scoped to branch A, and assert branch B's rows are untouched. Failing case: an artifact-scoped-but-not-branch-scoped arm passes every other clause here while silently evicting across branches.",
     "EXPLAIN QUERY PLAN shows SEARCH, not SCAN.",
     "src/a versus src/ab prefix collision selects 0 cross-hits.",
     "Every ingest-minted id producer enumerated - the two prefix families (primary and content-anchor) are a CLAIM until this leg lists them all."
@@ -75,12 +76,18 @@
     "Whether code.ImportTarget and build_cross_file outputs are evictable by ANY mechanism, or accumulate as permanent orphans - suspected orphan accumulation, needs its own finding if this probe confirms.",
     "FK-1(c) is a stringly contract between id construction and a SQL predicate. It requires a test lock, and this probe does not by itself supply one.",
     "DL-214: the kind inventory this probe asserts over MUST be derived by `rg 'locator: None' crates/` with each hit classified production-vs-test against that file's #[cfg(test)] line \u2014 NEVER from DL-208's table, which was measurably short by one. Acceptance clause 'every locator-less kind is selected' is only as good as that inventory.",
-    "Sol (SUSPECTED, high value): 'foreign rows selected = 0' never defines whether FOREIGN includes another BRANCH. The live predicate carries scope_kind/artifact_id/BRANCH; an OR arm scoped by artifact but not branch would evict across branches and EVERY single-branch fixture would still pass. Add an explicit cross-branch control."
+    "Whether the cross-branch control needs a THIRD arm for scope_kind (Corpus vs Artifact) beyond the corpus-sentinel clause already listed - resolve while building the harness, do not assume the sentinel clause covers it."
   ],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-09",
+      "author": "orchestrator",
+      "body": "REVISION PASS, item 5 cleared. Sol raised branch scoping as SUSPECTED; orchestrator byte-verified and it is now VERIFIED — apply.rs:1614 reads `WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3`, so branch IS part of the live key and an artifact-only OR arm evicts across branches. FOREIGN is now DEFINED in acceptance over all three columns, and the cross-branch control is its own mandatory clause with its own failing case rather than a note in unknowns."
+    }
+  ],
   "outcome": null
 }

@@ -21,20 +21,21 @@
     "hylla-doc"
   ],
   "acceptance": [
-    "Legs A-D each print CONTROL=RED with enumerated row dumps. E1-E4 print GREEN.",
+    "Legs A-D and L each print CONTROL=RED with enumerated row dumps. E1-E4 print GREEN.",
     "Leg A - ingest1 then rm code/b.rs then ingest2. ACCEPT: every b.rs node AND incident edge has version_end = snapshot(ingest2). CONTROL: rows read version_end IS NULL. Isolates item 1.",
     "Leg B - ingest1 then replace papers/y.pdf with a strictly shorter PDF, no delete, then ingest2. ACCEPT: open doc.Page count == new page count exactly, no page index at or above the new count left open. CONTROL: open page count == OLD count (171 nodes plus 87 edges, DL-199). Isolates item 0 alone - the path IS in the list.",
     "Leg C - rm papers/x.pdf then ingest3. ACCEPT: all doc.Doc/doc.Page/doc.Chunk for x.pdf closed. CONTROL: all open. Items 0 AND 1 together.",
     "Leg D - rm docs/m.md then ingest4. ACCEPT: doc.Section (located), doc.File (doc.rs:317, locator-less) and its registry.SlotAnchor (doc.rs:334) all closed. CONTROL: measure, do not assume, which of the three survive. Decides item 0 scope and confirms DL-208.",
+    "Leg L - the EIGHTH locator-less kind (DL-214). Fixture carries a real Cargo.lock with 2 or more [[package]] entries. ingest1, then EITHER rm Cargo.lock (item 1 arm) OR remove one [[package]] entry and keep the file (item 0 arm) - run BOTH sub-arms. ACCEPT: the affected deps.Package.Cargo rows (nav.rs:128, locator None) read version_end = snapshot(ingest2). CONTROL: rows read version_end IS NULL. MUST use Cargo.lock, NOT pnpm-lock.yaml: lockfile.rs:55 records pnpm has no parser here, so a pnpm arm mints zero packages and would print a vacuous GREEN.",
     "E1 - a Scope::Corpus concept.Concept node (mint.rs:144) stays open across every ingest.",
     "E2 - a node under an untouched file stays open.",
     "E3 - ingest fixture/code and fixture/papers as two runs under ONE --artifact-id, then re-ingest fixture/code only. papers rows stay open. Kills FK-1(d). Permanent must-not baseline.",
     "E4 - a GDD working-band row (scaled snapshot) under an evicted path: reject_working_clobber (apply.rs:1629) still fires, zero clobber.",
     "Environment asserted IN-RUN or the probe is void: CARGO_TARGET_DIR=/private/tmp/hylla-gate (standing dir, never mktemp -d) and HYLLA_DATA_DIR=<scratch>/t0-probe-<nonce>, with the resolved corpus path printed in-run and asserted NOT to contain io.hylla.app-dev.",
     "Embedding declaration present per DL-161. If unavailable the embedding sub-question reports SKIP, never PASS.",
-    "Fixture, two arms, git and non-git (DL-199 measured non-git only): code/a.rs and code/b.rs (2 or more decls each), papers/x.pdf and papers/y.pdf from real fixtures/papers/1708.00887.pdf and fixtures/papers/quant-ph-0702225.pdf, docs/m.md (2 or more level-two headings). SHA-256 of every fixture byte recorded.",
+    "Fixture, two arms, git and non-git (DL-199 measured non-git only): code/a.rs and code/b.rs (2 or more decls each), papers/x.pdf and papers/y.pdf from real fixtures/papers/1708.00887.pdf and fixtures/papers/quant-ph-0702225.pdf, docs/m.md (2 or more level-two headings), AND Cargo.lock with 2 or more [[package]] entries for leg L. SHA-256 of every fixture byte recorded.",
     "Row-reading rules: never read an ingest success report, files_evicted or windows_closed as an answer - enumerate (node_id, kind, file_path, version_start, version_end) and diff pass-over-pass. Reads go through the libsql engine (in-process reader or hylla --json), never the external sqlite3 binary. node_embeddings: never count(*) or count(rowid) (DL-192) - use count(node_id) or enumerate, and top_k is HEAD-only (traits.rs:2338) so k strictly exceeds the expected row count. Capture the HEAD snapshot per pass (next_committed_snapshot, cmd/ingest.rs:337) so closed at ingest N is a VALUE assertion. Every leg raw stdout plus row dump preserved - no retained capture means not evidence (DL-107/108).",
-    "ABORT: any leg A-D whose CONTROL is not RED means the defect is not where the docs say - STOP and re-plan, do not proceed to T0-P1. Any control E1-E4 already RED is a second separate defect - escalate before any fix."
+    "ABORT: any leg A-D or L whose CONTROL is not RED means the defect is not where the docs say - STOP and re-plan, do not proceed to T0-P1. Any control E1-E4 already RED is a second separate defect - escalate before any fix."
   ],
   "context_blocks": [
     {
@@ -92,6 +93,20 @@
       "importance": "supporting",
       "anchor_state": "existing",
       "label": "doc.Chunk locator None - leg C subject"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-deps/src/nav.rs:128",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "deps.Package.<ecosystem> mints locator None (kind at :126) - the EIGHTH locator-less kind, leg L subject"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-ingest/src/surfaces/lockfile.rs:55",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "pnpm-lock.yaml has NO parser here - leg L must use Cargo.lock or it mints zero packages and prints a vacuous GREEN"
     },
     {
       "kind": "code",
@@ -158,12 +173,18 @@
     "Whether node_embeddings rows for stranded nodes are retired - SKIP-able sub-question, never PASS by omission.",
     "git-repo ingest arm is UNMEASURED - DL-199 ran non-git only.",
     "Probe execution is a build-running role. Per METHODOLOGY section 5.1 the planner runs nothing that builds - orchestrator or a dispatched probe runner executes these commands.",
-    "DL-214 CONSEQUENCE \u2014 FIXTURE GAP: this fixture (code/a.rs, code/b.rs, papers/x.pdf, papers/y.pdf, docs/m.md) contains NO LOCKFILE, so no leg exercises a deps.Package row: CONTROL never goes RED for that kind and ACCEPT never proves it fixed. A lockfile arm is OWED before this probe can claim to cover the locator-less class."
+    "Whether a lockfile that is .gitignore'd changes leg L's result - lockfile.rs:530-547 shows the walker deliberately does NOT honor .gitignore for lockfiles, so measure rather than assume under the git arm."
   ],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-09",
+      "author": "orchestrator",
+      "body": "REVISION PASS, DL-214 fixture gap CLOSED. Leg L added covering deps.Package.<ecosystem> (nav.rs:128, locator None), with BOTH sub-arms \u2014 lockfile deleted (item 1) and one [[package]] removed with the file kept (item 0) \u2014 because the two items fail through different mechanisms and one arm cannot distinguish them. Fixture gains a real Cargo.lock. Cargo.lock is MANDATED over pnpm-lock.yaml: lockfile.rs:55 records pnpm has no parser, so that arm would mint zero package nodes and print GREEN while measuring nothing \u2014 the same vacuous-green class as the ABORT clause already guards against."
+    }
+  ],
   "outcome": null
 }

@@ -20,8 +20,9 @@
     "hylla-model"
   ],
   "acceptance": [
-    "A named counterexample, or an explicit PASS.",
-    "Must specifically attempt E3 (two subdir ingests under one artifact id) and a Scope::Corpus over-close."
+    "Each of the two mandated attacks reports a ROW-LEVEL OUTCOME with retained evidence: the exact query run, the rows it returned, and their version_end state. A verdict word with no rows behind it is NOT a PASS. Failing case: a run reporting PASS whose transcript contains no query output for E3 or for the Scope::Corpus probe.",
+    "Must specifically attempt E3 (two subdir ingests under one artifact id) and a Scope::Corpus over-close.",
+    "The raw Sol JSONL is retained under docs/evidence/ and is non-empty. A 0-exit EMPTY jsonl is a FAILED run, never a PASS (check wc -l and stderr)."
   ],
   "context_blocks": [
     {
@@ -64,12 +65,18 @@
   ],
   "unknowns": [
     "The source table records the lens as Sol HIGH, security. Sol HIGH is a MODEL TIER (HYLLA.md section 5), not a lens value - only security is carried in the lens field here.",
-    "Sol (verified): acceptance 'a named counterexample, OR an explicit PASS' has NO failing case \u2014 a weak non-asserting run satisfies it textually while the over-close survives. Require the row-level outcome and retained evidence, not merely that an attempt was made."
+    "Whether the over-close hunt must also cover another BRANCH under the same artifact id depends on how T0-P1 resolves branch scoping; inherit that resolution rather than restating it."
   ],
   "seams": [],
   "require_children_complete": false,
   "target_id": "T0",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-09",
+      "author": "orchestrator",
+      "body": "REVISION PASS, item 6 cleared. 'A named counterexample, or an explicit PASS' had no failing case \u2014 a weak non-asserting run satisfied it textually while the over-close survived. Replaced with a row-level-outcome clause carrying its own failing case, plus the non-empty-JSONL rule so a 0-exit empty Sol run cannot read as a PASS."
+    }
+  ],
   "outcome": null
 }

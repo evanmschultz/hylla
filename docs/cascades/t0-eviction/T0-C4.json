@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "T0-C3"
+    "T0-C3",
+    "T0-A0"
   ],
   "paths": [
     "docs/evidence/",
@@ -20,7 +21,8 @@
   "crates": [],
   "acceptance": [
     "The section 1 versioning carve-out is replaced by measured post-fix state citing docs/evidence/T0_EVICTION_BASELINE.txt.",
-    "No fixed marker anywhere without a grep behind it (METHODOLOGY section 11.3 rule 4)."
+    "No fixed marker without a grep behind it (METHODOLOGY section 11.3 rule 4). SCOPE IS BOUNDED to the diff this node itself writes: HYLLA.md section 1 and docs/HANDOFF.md section 4b. Failing case: a line this node adds says a leg is fixed or shipped and no command in validation_plan returns the bytes proving it.",
+    "This node writes HYLLA.md AFTER T0-A0 does. It MUST re-read HYLLA.md rather than plan against a pre-A0 copy, and MUST NOT revert A0's corrections. Failing case: git diff shows this node reintroducing a seven-count or altering the cmd/ingest.rs:176 citation."
   ],
   "context_blocks": [
     {
