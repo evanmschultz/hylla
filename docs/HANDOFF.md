@@ -20,7 +20,7 @@ the place the content belongs.
 
 **RATIFIED INTENT LIVES IN `docs/MVP_DECISIONS_LOG.md` AND IT IS APPEND-ONLY.** It is the only
 authority in this repo that has never rotted, because nothing edits it in place. **When SPEC and a DL
-disagree, the DL WINS and SPEC is the defect.** Read `DL-217` … `DL-223` before acting:
+disagree, the DL WINS and SPEC is the defect.** Read `DL-217` … `DL-225` before acting:
 
 - **DL-217** — TWO ids on every node AND edge: a deterministic path id (navigable, shared across
   versions) plus a per-version UUID. Built NOWHERE today. Carries the `a.b`/`y.z` worked example
@@ -31,6 +31,10 @@ disagree, the DL WINS and SPEC is the defect.** Read `DL-217` … `DL-223` befor
 - **DL-221** — MVP GDD is git-tracked only; the non-git snapshot boundary is roadmap RM25.
 - **DL-222** — enrichment metadata is FLAT INDEXED COLUMNS; the JSON blob is the defect.
 - **DL-223** — over-cap CODE content SPLITS; vector-invisibility-by-spec is repealed.
+- **DL-224** — AMENDS DL-222: the blob test is WHETHER HYLLA QUERIES the field, not who owns it.
+  Queried ⇒ indexed column. Never queried ⇒ a blob is fine, whoever owns it.
+- **DL-225** — a `DES-` block carries at most ONE status line: `*S:*`-prefixed, LAST line, stating
+  only what exists and what does not, NEVER how the current code works. An `INV-` carries none.
 
 ### WHY THE DOCS FAILED
 
