@@ -24,7 +24,7 @@
   "acceptance": [
     "The sub-plan passes its own plan-QA twins.",
     "Leg A flips ACCEPT-GREEN.",
-    "Leg C is green BECAUSE D1 landed, proven by re-running leg C against a D1-only tree.",
+    "Leg C is green BECAUSE D1 landed, proven by re-running leg C against a D1-only tree with the EXPECTED VERDICT NAMED IN ADVANCE: the D1-only rerun MUST print CONTROL-RED. P0:27 records leg C as requiring items 0 AND 1, and pipeline.rs:1027 cannot list a deleted PDF under D1 alone. Failing case: the D1-only rerun comes back GREEN - that does not confirm the fix, it proves D1 is OVER-BROAD and is a BLOCKING over-eviction finding, not a pass.",
     "A FileWork::Skipped file is NOT evicted.",
     "The CLI reports the eviction count truthfully."
   ],

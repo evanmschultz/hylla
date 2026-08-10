@@ -18,7 +18,7 @@
     "A missing, truncated or unmatched call stream FAILS CLOSED - it supplies no acceptance evidence."
   ],
   "context_blocks": [
-    { "kind": "doc", "ref": "HYLLA.md:1", "importance": "primary", "anchor_state": "existing", "label": "section 5 ORCHESTRATOR FULL TOOL-CALL AUDIT - the rule this node executes" }
+    { "kind": "doc", "ref": "HYLLA.md:425-436", "importance": "primary", "anchor_state": "existing", "label": "section 5 ORCHESTRATOR FULL TOOL-CALL AUDIT - the rule this node executes" }
   ],
   "sizing": { "prod_symbols": 0, "prod_loc": 0, "test_loc": 0, "prod_files": 0 },
   "validation_plan": ["read-only. Durable JSONL streams reduced mechanically outside model context"],

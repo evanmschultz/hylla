@@ -19,7 +19,7 @@
   ],
   "acceptance": [
     "Records which rows survive today as a permanent MUST-NOT baseline, enumerated, not counted.",
-    "States whether whole-artifact restatement is admissible at all."
+    "Rules whole-artifact restatement ADMISSIBLE only if the enumeration in the clause above shows ZERO surviving rows that a restatement would destroy; otherwise it MUST be ruled INADMISSIBLE and the surviving rows named. The verdict is DERIVED from the enumeration, not asserted alongside it. Failing case: a report enumerating surviving papers rows and still calling restatement admissible."
   ],
   "context_blocks": [
     {

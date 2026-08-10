@@ -50,7 +50,7 @@
     },
     {
       "kind": "doc",
-      "ref": "HYLLA.md:1",
+      "ref": "HYLLA.md:47-57",
       "importance": "primary",
       "anchor_state": "existing",
       "label": "section 1 HARDCODES NOTHING - the compiled-policy smell a kind allowlist raises"

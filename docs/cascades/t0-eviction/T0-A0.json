@@ -23,7 +23,7 @@
     "DL-199 carries a dated supersession naming DL-208.",
     "Wherever the locator-less set is stated as a COUNT, it reads EIGHT, not seven (DL-214). Verified by rg for 'seven' across docs/ and HYLLA.md, each hit read in context - a count in a superseded DL entry stays under the append-only carve-out below.",
     "docs/DEFERRED.md:141 (AF7 item e) and :172 (WG1) no longer claim eviction leaves incident EDGE windows open. apply.rs:1680 calls close_incident_edges, so both are stale. Retire or amend in place with a dated note; do not silently delete the surrounding entry.",
-    "CARVE-OUT, do not execute the grep clauses literally: docs/MVP_DECISIONS_LOG.md is APPEND-ONLY and deliberately RETAINS superseded false claims (see :6675-6690, which says so in the entry itself). The sweep corrects CURRENT-STATE docs; it MUST NOT edit a historical DL entry to make a grep return zero. A hit inside a superseded DL is correct and stays.",
+    "CARVE-OUT, do not execute the grep clauses literally. TWO protected classes, both under docs/ and both matched by the sweep's own rg: (1) docs/MVP_DECISIONS_LOG.md is APPEND-ONLY and deliberately RETAINS superseded false claims (see :6675-6690, which says so in the entry itself). (2) ANY node record under docs/cascades/ with status 'complete' is a SEALED verdict and is part of the audit trail DL-212 depends on - T0-plan-qa-proof.json and T0-plan-qa-falsification.json are complete TODAY and both contain a seven-count. Correct such a record by APPENDING a comment noting the supersession, NEVER by editing its acceptance or outcome text. Failing case: git diff docs/cascades/t0-eviction/T0-plan-qa-proof.json is non-empty in its acceptance or outcome fields after this node runs.",
     "FORBIDDEN: HYLLA.md's hylla-cli cell citation of cmd/ingest.rs:176 MUST NOT be changed. :176 is the CALL SITE and is the correct anchor for what that sentence documents; :337 is merely the definition. Any diff touching that citation FAILS this node."
   ],
   "context_blocks": [
@@ -74,7 +74,8 @@
     "rg -n 'seven' docs/ HYLLA.md",
     "rg -n 'incident' docs/DEFERRED.md",
     "git diff --stat HYLLA.md docs/DEFERRED.md",
-    "git diff HYLLA.md | rg 'ingest.rs:176' # MUST be empty"
+    "! git diff HYLLA.md | rg -q 'ingest.rs:176'   # PASS = rg finds NOTHING (exit 1), inverted to 0. NOT bare rg: rg exits 1 on no-match, so the bare form rejects the correct state and accepts the forbidden diff.",
+    "git diff HYLLA.md docs/DEFERRED.md   # read the diff; the two count/staleness edits and nothing else"
   ],
   "unknowns": [],
   "seams": [],

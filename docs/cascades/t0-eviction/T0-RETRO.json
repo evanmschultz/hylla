@@ -17,7 +17,7 @@
   ],
   "crates": [],
   "acceptance": [
-    "Names at least one concrete process change, or explicitly states that none is warranted, with reasoning."
+    "Every plan-QA and build-QA finding raised in this cascade is listed with its disposition: became a process change, or explicitly did not and why. A 'none warranted' conclusion is admissible ONLY with that per-finding list behind it. Failing case: a retro asserting no change is warranted while this cascade's own record holds a defect class that recurred across rounds - leg L (a probe leg that measured nothing), the reversed-polarity rg check, and the round-1-to-round-2 recurrence of unfailable acceptance clauses are each already on the record and each needs a named disposition."
   ],
   "context_blocks": [
     {
