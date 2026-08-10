@@ -7633,3 +7633,58 @@ directly transferable and needs its own boundary rule.
 *Falsifiable: an eligible over-cap code node that exits ingest with neither a vector nor a reported
 rejection; a chunk id that changes when unrelated sibling content is inserted; a split boundary
 derived from a character count.*
+
+## DL-224 · AMENDS DL-222 — the blob test is WHETHER HYLLA QUERIES IT, not who owns it (dev-ruled 2026-08-10)
+
+**DL-222 said a JSON blob is acceptable "ONLY for user-supplied metadata the client is expected to
+filter after the call". That wording over-fitted to the enrichment case and names the wrong
+discriminator.** It leaves no home for `algo_metadata` — algorithm-owned structured params that are
+algorithm-DEFINED, open-ended, and never queried by Hylla — and a falsification lens correctly read
+the "ONLY" as forbidding them outright.
+
+**THE RULE, superseding DL-222's ONLY clause and nothing else in DL-222:**
+
+**If Hylla filters, schedules, ranks, or joins on a field, it MUST be an indexed column. A JSON blob
+is acceptable for ANY field Hylla never queries, whoever owns it.**
+
+Ownership — user-supplied vs algorithm-owned — is NOT the test and never was. The test is whether the
+field participates in a query Hylla itself issues. DL-222's core holding stands unchanged: the
+enrichment fields Hylla schedules on (`algo_provenance`, `algo_version`, `last_reviewed_at`) are
+queried, so `enrichment_json` remains the defect and they become flat indexed columns.
+
+**The moment Hylla selects on a field inside a blob, that field leaves the blob and becomes an
+indexed column.** A blob is not a place to park something that later needs querying; promoting it is
+the required move, not an optimization.
+
+*Falsifiable: a query predicate, ORDER BY, or join key that reads a field out of a JSON blob; a field
+Hylla never queries forced into its own column purely because an algorithm rather than a user wrote
+it.*
+
+## DL-225 · A design block carries exactly ONE delimited status line (dev-ruled 2026-08-10)
+
+**DL-220's "if a reader could learn it by reading the code, it does NOT belong in SPEC" is correct and
+stands.** Applied strictly it also forbids a design block from saying it is unbuilt — and a
+falsification lens did read it that way. But a reader who cannot tell design from shipped behaviour
+has to infer it from placement, which is exactly the ambiguity the rebuild exists to remove.
+
+**THE RULE.** A `DES-` block MAY carry **exactly one** status line, and it MUST be:
+- prefixed `*S:*`,
+- the LAST line of the block,
+- one line, stating only what exists and what does not — never HOW the current code works.
+
+`*S:* the scaffold ships; the eval corpus and acceptance threshold do not.` is legal.
+`*S:* Today `run_create_file` mutates after trust and LSP checks with no repo open.` is NOT — that
+narrates the implementation, which is the rot DL-220 forbids and which a reader must get from the code.
+
+**WHY THE DELIMITER IS THE POINT.** A status line is the one part of a design block guaranteed to go
+stale. Marking it mechanically means a gate can FIND every one of them, and the self-liquidating rule
+then disposes of it for free: when the design ships, the whole block is deleted and its status line
+goes with it. An undelimited status sentence is indistinguishable from normative text and is what
+made the previous specification rot.
+
+**An `INV-` block may NOT carry a status line at all.** An invariant states what must always be true;
+it has no "not yet".
+
+*Falsifiable: a `DES-` block with two or more status lines, a status line that is not last or not
+`*S:*`-prefixed, a status line narrating current implementation behaviour, or any status line inside
+an `INV-` block.*
