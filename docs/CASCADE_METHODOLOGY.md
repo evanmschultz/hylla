@@ -259,23 +259,25 @@ A planner does not emit a task list. It emits a **record per child**, and every 
 producer and its consumers, because a field nobody reads is decoration and a field two actors write
 is a conflict.
 
-| field | producer | consumers | notes |
-|---|---|---|---|
-| `id` | planner | everyone | prefixed per cascade, **globally unique in the file set** |
-| `structural_type`, `kind`, `lens` | planner | dispatch, QA | §4.1-4.3 |
-| `objective` | planner | builder | one line: what changes and why |
-| `acceptance` | planner | builder, QA | FALSIFIABLE. A clause with no failing case is not acceptance |
-| `paths` | planner | builder (edit scope), QA, **sibling-blocking input** | the file globs this node WRITES |
-| `crates` | planner | same | blast-radius input (§2.2.3) |
-| `blocked_by` | planner | scheduler | §7 — the ONLY ordering primitive |
-| `context_blocks[]` | planner | builder, QA | `{kind: code\|url\|doc\|file, ref: "path:line-line", importance: primary\|supporting\|tangential}` — our `file:line` discipline as a FIELD, not prose |
-| `sizing` | planner | plan-QA, build-QA | `{prod_symbols, prod_loc, test_loc, prod_files}`, stated SEPARATELY. **The planner sets it; the builder never authors it (DL-152).** |
-| `validation_plan` | planner | builder, QA | the exact commands, per §5.1's role matrix |
-| `unknowns[]` | planner | QA, orchestrator | §12 — empty is legal, ABSENT is not |
-| `require_children_complete` | planner | scheduler | a planner node cannot close while a child is open |
+**THE FIELD SET LIVES IN EXACTLY ONE PLACE: `docs/cascades/FORMAT.md`.** Do not restate it here —
+a duplicated-and-divergent schema is the DL-203 defect the restructure existed to end, and this
+section carried one for several hours before a QA lane caught it. What belongs HERE is the
+SEMANTICS: who produces each field, who consumes it, and which invariant it feeds.
 
-**The planner shows its DL-143 arithmetic per child.** `sizing` is a claim plan-QA re-derives, and a
-planner that cannot count its own children's symbols has not decomposed them.
+- **`paths`** — the planner fills it; the builder reads it as its EDIT SCOPE; QA reads it; and it is
+  the **sibling-blocking input** that §7's `blocked_by` and §5.5's shared-file check are computed
+  from. One field, three consumers, one invariant.
+- **`crates`** — the blast-radius input for §2.2.3.
+- **`acceptance`** — FALSIFIABLE or it is not acceptance. If you cannot name the failing case, the
+  clause is decoration.
+- **`context_blocks[]`** — our `file:line` discipline as a FIELD rather than prose, so §11.1b's
+  verify-before-write rule has something to attach to. Anything the node will CREATE is labelled
+  `new — not in tree`.
+- **`sizing`** — **the planner sets it; the builder NEVER authors it (DL-152)**; plan-QA and
+  build-QA re-derive it. The planner shows its DL-143 arithmetic per child — a planner that cannot
+  count its children's symbols has not decomposed them.
+- **`unknowns[]`** — §12. Empty is legal; ABSENT is not.
+- **`require_children_complete`** — a planner node cannot close while a child is open.
 
 ### 4.6 QA NODES ARE AUTHORED INDEPENDENTLY — never by the node they verify
 

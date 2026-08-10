@@ -7158,3 +7158,71 @@ with `enabled` + `domains`). Mapping:
 **STILL UNVERIFIED, do not assert:** codex execpolicy `.rules` semantics · whether claude MCP
 servers sit inside its Bash sandbox · claude's exact "network fully off" key · whether codex globs
 enforce at a non-OS layer (`codex sandbox` exercises only the OS layer).
+
+## DL-210 · SUPERSEDES DL-145's cascade-artifact shape: node RECORDS, one file per node (2026-08-09)
+
+**This entry names what it supersedes: DL-145's sentence that "`docs/cascades/<name>.md` holds the
+full node table".** That form is retired for NEW cascades. A QA lane caught `CASCADE_METHODOLOGY.md`
+§12 changing the shape while still citing DL-145 — per `HYLLA.md`'s header, reversal requires a
+dated ruling naming what it supersedes, and this is it.
+
+**RULED: `docs/cascades/<cascade-id>/<node-id>.json`, ONE FILE PER NODE, NO SHARED INDEX FILE.**
+Schema and the write-authority table: `docs/cascades/FORMAT.md` — **the single home for the field
+set.** `CASCADE_METHODOLOGY.md` §4.5 carries producer/consumer SEMANTICS only; it must never restate
+the schema (it did for several hours and the two diverged on eight fields — the exact DL-203
+duplication defect).
+
+**WHY one-file-per-node, and why no index.** Under §2.1 worktree lanes, a single shared index file
+conflicts on every node touch. The prior-art system surveyed for DL-209 made exactly that choice and
+it was its fatal defect: its global index's only rebuild path was lossy, and its most recent commit
+is a hand-restore of records the rebuild destroyed. **The directory listing IS the index.**
+
+**WHY records rather than a markdown table — the measured reason.** An agent's returned prose is
+ephemeral: it lands in the orchestrator's context and survives only if hand-copied into a doc. That
+made the orchestrator both the bottleneck and the single point of information loss. Records let an
+agent be POINTED at a key instead of FED the context.
+
+**LEGACY: the six existing `.md` node tables** (`cg-rename`, `d2-5`, `d2-alpha`, `emb2`,
+`self-loop-guard`, `t0-eviction`) **stay in place and remain citable as plans of record.** Convert
+one when it is next touched; **never in a sweep** — sweeps produced three correction rounds that
+each returned zero confirmations.
+
+**VALIDATION:** `python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/<id>`. Checks JSON
+validity, filename/id agreement, duplicate ids, required keys (`unknowns` empty-legal /
+absent-FAIL), planner field presence on droplets, `target_id` on QA nodes, **both QA twins present
+for every `kind: plan` node with correct `target_id` and `blocked_by`**, unknown keys, every
+`blocked_by` resolving, and acyclicity by Kahn. **Not a CI gate** — coupling the product merge gate
+to dev-tooling format is a dependency we do not want.
+
+**FIRST RUN, and what it proves.** `docs/cascades/pdfcaps`, planner-written cold: 11 records, all
+substantive, no vacuous placeholders, `new — not in tree` markers used correctly, the planner
+self-reporting a contested symbol count into `unknowns` rather than hiding it, and shared-file
+`blocked_by` discipline honoured with no mechanical check forcing it. **The format survived contact.**
+**The FIRST version of the checker did NOT** — it computed `qa_nodes` and only PRINTED it, so it
+returned GREEN on a cascade with ZERO QA nodes, mechanically certifying the absence of the very
+review §5.3 mandates. Fixed; it now returns RED on that exact input. **A checker that reports a
+number without asserting on it is not a check.**
+
+## DL-211 · The absent `Write` tool is NOT a write boundary — planners and QA hold `Bash` (2026-08-09)
+
+**Measured.** `docs/cascades/FORMAT.md` claimed: *"Planners and QA have no code-write authority;
+that is enforced at the tool layer, never by prompt."* **That claim was FALSE and is withdrawn.**
+
+`cas_rs_plan`, `cas_fe_plan`, and all four QA personas grant **no `Write`/`Edit` — but they DO grant
+`Bash`**, and `.claude/hooks/subagent_gate.py` inspects Bash for **git operations only**; every
+non-git command returns allow. The `pdfcaps` planner wrote all 11 node records through the shell.
+**A planner or QA lane can therefore write anywhere in the tree, including production code.**
+
+**This is the same defect class as DL-197's denylist finding: a name-based absence presented as a
+capability boundary.** It was written into a NEW document on the same day the constitution was
+rewritten to stop exactly that. Removing a tool from a persona's list is CONTEXT MINIMALITY, never
+AUTHORITY — and that distinction only holds when no other granted tool reaches the same capability.
+`Bash` reaches it.
+
+**OWED, and it is the real fix:** extend `subagent_gate.py` to deny shell writes outside
+`docs/cascades/` for planner and QA personas — tool-layer enforcement to replace a prompt-layer
+claim. Until that ships, `FORMAT.md`'s write-authority table is a RULE, not a boundary, and says so.
+
+**STANDING RULE:** before writing that any restriction is "enforced at the tool layer", name the
+enforcement point and verify every granted tool that could reach the capability. An unenforced
+claim of enforcement is worse than an admitted gap, because it stops anyone looking.

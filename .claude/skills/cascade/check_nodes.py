@@ -54,6 +54,32 @@ while q:
 if seen != len(nodes):
     problems.append(f"CYCLE: only {seen} of {len(nodes)} nodes topologically ordered")
 
+# Every planner node MUST have both QA twins (METHODOLOGY §5.3), authored independently (§4.6).
+# Derived ids exist precisely so a MISSING QA node is detectable by name construction.
+for nid, n in nodes.items():
+    if n.get("kind") != "plan":
+        continue
+    for lens in ("qa-proof", "qa-falsification"):
+        want = f"{nid}-{lens}"
+        q = nodes.get(want)
+        if q is None:
+            problems.append(f"{nid}: planner node MISSING QA twin '{want}'")
+            continue
+        if q.get("target_id") != nid:
+            problems.append(f"{want}: target_id must be '{nid}', got {q.get('target_id')!r}")
+        if nid not in (q.get("blocked_by") or []):
+            problems.append(f"{want}: must be blocked_by '{nid}'")
+
+# FORMAT.md: unknown keys are a validation error, not a warning.
+KNOWN = set(REQUIRED) | set(PLANNER_FIELDS) | {
+    "parent","lens","risky","multiplicity","require_children_complete",
+    "target_id","comments","outcome",
+}
+for nid, n in nodes.items():
+    for k in n:
+        if k not in KNOWN:
+            problems.append(f"{nid}: UNKNOWN key '{k}' — not in the FORMAT.md schema")
+
 qa = [k for k, n in nodes.items() if n.get("kind","").startswith("qa")]
 print(f"nodes={len(nodes)}  qa_nodes={len(qa)}  problems={len(problems)}")
 for p in problems: print("  FAIL:", p)

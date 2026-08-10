@@ -120,20 +120,35 @@ is reached ONLY via headless `codex exec` — NOT the Agent tool:
 ```
 CARGO_TARGET_DIR=/private/tmp/hylla-gate \
 codex exec -m gpt-5.6-sol -c model_reasoning_effort="high" \
-  --ignore-user-config --ephemeral --strict-config \
+  --ignore-user-config --ephemeral --strict-config --skip-git-repo-check \
   -c project_doc_max_bytes=0 \
-  -c mcp_servers.hylla_researcher.enabled=false --json "$(cat <prompt-file>)" < /dev/null
+  --json "$(cat <prompt-file>)" < /dev/null
 ```
 
-**Every flag above is verified present at `codex-cli 0.147.0` (DL-209).** `--ignore-user-config` is
-the biggest isolation win — without it Sol inherits ALL of `~/.codex/config.toml` (your model,
-plugins, `[projects]` trust, every other MCP server); auth still resolves from `CODEX_HOME`, so it
-is safe. `--ephemeral` persists no session files. `--strict-config` hard-fails on an unknown config
-key, which is fail-loud per §1. `project_doc_max_bytes=0` stops discovered `AGENTS.md` files from
-loading. **NEVER add `--ignore-rules`** — it disables execpolicy `.rules`, i.e. it REMOVES a
-restriction; it is not a context lever.
+**EXECUTED end-to-end at `codex-cli 0.147.0` (DL-209, corrected by execution 2026-08-09).**
+`--ignore-user-config` is the isolation win — without it Sol inherits ALL of
+`~/.codex/config.toml` (model, plugins, `[projects]` trust, every other MCP server); auth still
+resolves from `CODEX_HOME`. `--ephemeral` persists no session files. `--strict-config` hard-fails on
+an invalid config, which is fail-loud per §1. `project_doc_max_bytes=0` stops discovered `AGENTS.md`
+files loading.
+
+**TWO INTERACTIONS THAT KILL THE RUN — both measured, do not re-introduce:**
+1. **Do NOT pass `-c mcp_servers.hylla_researcher.enabled=false` with these flags.** Under
+   `--ignore-user-config` the user config is not loaded, so that `-c` MINTS a new
+   `mcp_servers.hylla_researcher` table holding only `enabled` — no `command`, no transport —
+   and `--strict-config` rejects it: `Error loading config.toml: invalid transport`. **Zero output,
+   exit 0, silent empty result file.** The override is also unnecessary: `--ignore-user-config`
+   already excludes every user-declared MCP server.
+2. **`--skip-git-repo-check` is REQUIRED alongside `--ignore-user-config`**, because the ignored
+   config is where `[projects]` trust lives. Without it: `Not inside a trusted directory and
+   --skip-git-repo-check was not specified.`
+
+**NEVER add `--ignore-rules`** — it disables execpolicy `.rules`, i.e. it REMOVES a restriction; it
+is not a context lever.
 **Pin `CARGO_TARGET_DIR` on every Sol dispatch** or DL-167 recurs through the lens (a Sol run
 already minted an unauthorized 3.7 GB dir).
+**A Sol run that exits 0 with an EMPTY jsonl is a FAILED run, never a PASS** — always check
+`wc -l` on the output and read stderr before interpreting silence.
 
 Keep the raw JSONL as a durable artifact outside model context. The `cas_*_qa_falsification`
 personas run on opus and are the **fallback for when codex is unavailable** (exit 143 /
@@ -174,8 +189,13 @@ nothing — and matters doubly for fusion, where it discards an arm of a compari
    pin CI to that exact SHA.
 5. `cas_retro` at cascade close — reads audit rows plus the durable plan artifact and proposes
    method deltas.
-6. Write the durable node table to `docs/cascades/<name>.md` at plan-close, update at
-   cascade-close. Without it, retro has nothing to compare the audit against.
+6. Write the durable node records to `docs/cascades/<name>/` — **one JSON file per node, no shared
+   index** (`docs/cascades/FORMAT.md`) — at plan-close, updated at cascade-close. Validate with
+   `python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/<name>`. Without them, retro has
+   nothing to compare the audit against.
+   **Six pre-existing `.md` node tables remain LEGACY-IN-PLACE** (`cg-rename`, `d2-5`, `d2-alpha`,
+   `emb2`, `self-loop-guard`, `t0-eviction`). Convert one only when you next touch it — never in a
+   sweep.
 
 ## 8. Stop conditions
 

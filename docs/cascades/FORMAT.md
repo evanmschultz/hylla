@@ -82,8 +82,16 @@ One JSON object per file. Unknown keys are a validation error, not a warning —
 | QA lanes | `comments[]` and `outcome` on the node they verify |
 | orchestrator | anything; owns the tree |
 
-**Nobody writes outside `docs/cascades/`.** Planners and QA have no code-write authority; that is
-enforced at the tool layer, never by prompt.
+**⚠ "Nobody writes outside `docs/cascades/`" IS A RULE, NOT A BOUNDARY — measured 2026-08-09.**
+Planner and QA personas hold **no `Write`/`Edit` tool, but they DO hold `Bash`**, and
+`.claude/hooks/subagent_gate.py` inspects Bash for **git operations only** — every non-git command
+returns allow. The `pdfcaps` planner wrote all 11 node records through the shell. **So the absent
+`Write` tool is not a write boundary; a planner or QA lane can write anywhere in the tree, including
+production code.**
+Do not restate this as enforced. It is prompt-only today, and prompt-only restrictions are exactly
+what HYLLA.md §1 refuses to call a boundary (the same measured lesson as deny-by-name tool lists).
+**OWED:** extend `subagent_gate.py` to deny shell writes outside `docs/cascades/` for planner and QA
+personas — that is the tool-layer enforcement this paragraph currently only claims.
 
 ## Checking
 
