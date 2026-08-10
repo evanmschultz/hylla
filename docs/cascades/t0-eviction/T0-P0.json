@@ -7,7 +7,7 @@
   "lens": null,
   "title": "THE BASELINE - accept-vs-control reproduction of four failure legs plus four must-not-regress controls",
   "objective": "Real libsql plus real ingest, isolated HYLLA_DATA_DIR, scratch harness only - zero production files. Establishes that the defect is where the docs say it is. A leg whose CONTROL is not RED aborts the cascade as vacuous.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "T0-plan-qa-proof",
@@ -184,7 +184,26 @@
       "ts": "2026-08-09",
       "author": "orchestrator",
       "body": "REVISION ROUND 2 \u2014 LEG L WITHDRAWN, and the withdrawal is the finding. Round 1 added leg L to close DL-214's fixture gap. BOTH plan-QA lenses independently refuted it as structurally unreachable, and the orchestrator byte-verified them: (a) Cargo.lock is in SKIPPED_FILENAMES (skiplist.rs:18) and walker.rs:78 `continue`s past it, so it is never FileWork::Built and its path never enters evict_file_paths \u2014 the keep-the-file sub-arm cannot exercise item 0 at all; (b) dep_package_id (nav.rs:52-57) mints no path segment, so an FK-1(c) prefix range cannot select those rows either; (c) the lockfile surface ingests via its OWN WalkBuilder (lockfile.rs:183), independent of the skiplisted main walker, which is why the nodes exist at all.\nCONCLUSION: deps.Package.<ecosystem> is OUT OF MECHANISM for T0 \u2014 the same class as external.RetractionNotice, which cascade.json already excludes on identical grounds. DL-214's 'probe-coverage impact REAL' is BACKWARDS and is corrected in the root record. The right response is a separate orphan-accumulation finding, recorded in unknowns, NOT a leg here.\nCorroboration that removal beats repair: T0-build-qa-proof:25 reads 'all eight legs (A-D and E1-E4)', which is correct WITHOUT leg L \u2014 round 1 broke that consistency and round 2 restores it.\nPROCESS NOTE: round 1's leg L carried a warning about the pnpm vacuous-green trap and still shipped a vacuously-green leg through a different mechanism. Checking ONE way a probe can measure nothing does not establish it measures something."
+    },
+    {
+      "ts": "2026-08-09",
+      "author": "orchestrator",
+      "body": "EXECUTED AND ACCEPTED. Orchestrator byte-verified against the raw captures rather than the agent summary: legA_nodes.txt row count, the leg-D split in legD_post.txt, FULL_nodes_final.tsv at 614 lines, clean worktree, and `rg -c embed_batch|batch_size crates/hylla-ingest/src crates/hylla-llm/src` returning nothing.\nTWO INCIDENTAL FINDINGS, both out of T0 scope and both filed: (1) embeddings HARD-FAIL on a real paper corpus - one ingest issues ONE embedding request, 330808 tokens against a 300000 cap, and no batch budgeting exists anywhere; the legs therefore ran vector-less and the DL-161 sub-question is SKIP, never PASS. (2) doc.Section identity drift: after dropping one heading, a node whose id ends `section-beta` carries name \"Section Gamma\" - the id and its content disagree. That is silent identity corruption, a different and arguably worse class than the orphan rows this cascade targets."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "hypothesis-supported",
+    "ts": "2026-08-09",
+    "evidence": [
+      "Legs A-D all CONTROL=RED with enumerated row dumps. No abort condition triggered; the cascade is NOT vacuous.",
+      "LEG A (rm code/b.rs): 13 nodes + 4 edges stay version_end IS NULL. STRONGER THAN DOCUMENTED - even the 4 rows with file_path SET survive, so item 1 is proven independent of item 0: the path never enters evict_file_paths at all.",
+      "LEG B (y.pdf 110pp -> 27pp, no delete): open_pages == 110 == OLD count. Stranded doc.Chunk 88 + doc.Page 83 = 171 nodes, 87 contains edges - a BYTE-EXACT match to the DL-199 figure carried in the plan. Isolates item 0 alone.",
+      "LEG C (rm papers/x.pdf): 58 nodes + 57 edges open, zero closed. Items 0 AND 1 together.",
+      "LEG D (MODIFY docs/m.md, drop one h2 - the round-4 redesign): THE ITEM-0 SIGNATURE, isolated. Same file, same ingest, same orphaning event: .../probe-m-document/section-delta doc.Section file_path SET -> CLOSED@4000000, while .../probe-m-document/#section-3 registry.SlotAnchor file_path NULL -> still OPEN. Only difference is locator presence. The DELETE arm this replaced could not have discriminated, because with the path absent the located row survives too.",
+      "E1 GREEN (Scope::Corpus concept.Concept open across ingests 2/3/4). E2 GREEN (13 identities, 13 open rows). E3 GREEN (two-dir single-artifact re-ingest leaves papers rows open - FK-1(d) killed).",
+      "E4 SPLIT: no-clobber GREEN, but \"reject_working_clobber fires\" is UNREACHABLE via the ingest path - reconcile_working_band (crates/hylla-ingest/src/reconcile.rs:214) is not session-aware and deletes every working row for the artifact BEFORE apply runs. Zero clobber holds via that documented path. Not a second defect: no invariant was violated. The E4 clause as written cannot be satisfied through the CLI by construction.",
+      "ENV asserted in-run: CARGO_TARGET_DIR=/private/tmp/hylla-gate; HYLLA_DATA_DIR isolated, resolved corpus printed and asserted free of io.hylla.app-dev; reads via an in-process libsql 0.9.30 reader, external sqlite3 binary NEVER used; git status --short empty after the run; zero production files touched.",
+      "Evidence: docs/evidence/T0_EVICTION_BASELINE.txt, FULL_nodes_final.tsv (614), FULL_edges_final.tsv (553)."
+    ]
+  }
 }
