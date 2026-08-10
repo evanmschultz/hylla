@@ -6,7 +6,7 @@
   "kind": "plan",
   "lens": null,
   "title": "Item 1 - vanished files enter evict_file_paths under the FK-2 ruling",
-  "objective": "Sub-plan. Item 1 fails in ingest LIST CONSTRUCTION and never reaches storage - a path is pushed only from FileWork::Built (pipeline.rs:1027), so a file that vanished between ingests is never walked and never evicted. Strictly SECOND: leg C can only go green because D1 already landed.",
+  "objective": "Sub-plan. Item 1 fails in ingest LIST CONSTRUCTION and never reaches storage - a path is pushed only from FileWork::Built (crates/hylla-ingest/src/pipeline.rs:1027), so a file that vanished between ingests is never walked and never evicted. Strictly SECOND: leg C can only go green because D1 already landed.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -24,7 +24,7 @@
   "acceptance": [
     "The sub-plan passes its own plan-QA twins.",
     "Leg A flips ACCEPT-GREEN.",
-    "Leg C is green BECAUSE D1 landed, proven by re-running leg C against a D1-only tree with the EXPECTED VERDICT NAMED IN ADVANCE: the D1-only rerun MUST print CONTROL-RED. P0:27 records leg C as requiring items 0 AND 1, and pipeline.rs:1027 cannot list a deleted PDF under D1 alone. Failing case: the D1-only rerun comes back GREEN - that does not confirm the fix, it proves D1 is OVER-BROAD and is a BLOCKING over-eviction finding, not a pass.",
+    "Leg C is green BECAUSE D1 landed, proven by re-running leg C against a D1-only tree with the EXPECTED VERDICT NAMED IN ADVANCE: the D1-only rerun MUST print CONTROL-RED. P0:27 records leg C as requiring items 0 AND 1, and crates/hylla-ingest/src/pipeline.rs:1027 cannot list a deleted PDF under D1 alone. Failing case: the D1-only rerun comes back GREEN - that does not confirm the fix, it proves D1 is OVER-BROAD and is a BLOCKING over-eviction finding, not a pass.",
     "A FileWork::Skipped file is NOT evicted.",
     "The CLI reports the eviction count truthfully."
   ],

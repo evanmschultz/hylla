@@ -54,6 +54,11 @@ def seams(name, value):
     return lambda d: edit(d, name, lambda n: n.__setitem__("seams", value))
 
 
+def prose(name, text):
+    """Append a sentence to acceptance — the field that binds execution."""
+    return lambda d: edit(d, name, lambda n: n["acceptance"].append(text))
+
+
 RESULTS = [
     # --- the reference must be GREEN, or every RED below is meaningless ---
     case("reference cascade is GREEN", "GREEN", lambda _d: None),
@@ -98,6 +103,24 @@ RESULTS = [
     case("qa node complete with no outcome at all", "RED",
          lambda d: edit(d, "PC-plan-qa-proof.json",
                         lambda n: n.__setitem__("status", "complete"))),
+
+    # --- prose anchors: objective/acceptance bind execution, so they get the
+    # structured field's bar. Two round-4 defects hid here — an anchor corrected
+    # in context_blocks and left wrong in the sentence above it. ---
+    case("prose cites a nonexistent file", "RED",
+         prose("PC-B1.json", "see crates/hylla-nope/src/ghost.rs:12")),
+    case("prose cites a line past EOF", "RED",
+         prose("PC-B1.json", "see crates/hylla-model/src/ids.rs:999999")),
+    case("prose cites an ambiguous bare basename", "RED",
+         prose("PC-B1.json", "the predicate at apply.rs:1613")),
+    case("prose cites a qualified, in-range line", "GREEN",
+         prose("PC-B1.json",
+               "the predicate at crates/hylla-storage-libsql/src/apply.rs:1613")),
+    case("comments are EXEMPT — the append-only audit trail is not rewritten "
+         "to satisfy a checker", "GREEN",
+         lambda d: edit(d, "PC-B1.json", lambda n: n["comments"].append(
+             {"ts": "2026-08-09", "author": "orchestrator",
+              "body": "withdrawn claim about ghost.rs:99999"}))),
 
     # --- schema integrity ---
     case("unknown key rejected", "RED",

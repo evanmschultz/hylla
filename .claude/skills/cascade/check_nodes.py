@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Validate a cascade node directory against docs/cascades/FORMAT.md. Fail loud."""
-import json, sys, pathlib
+import json, sys, pathlib, re, functools
 
 REQUIRED = ["id","cascade","structural_type","kind","title","objective","status",
             "blocked_by","acceptance","unknowns"]
@@ -141,6 +141,57 @@ for nid, n in nodes.items():
     for k in n:
         if k not in KNOWN:
             problems.append(f"{nid}: UNKNOWN key '{k}' — not in the FORMAT.md schema")
+
+# PROSE ANCHORS. `context_blocks[].ref` is resolve-checked, but a `file.rs:NNN` written into an
+# `objective` or `acceptance` string was NOT — so an anchor could be corrected in the structured
+# field and left wrong in the sentence right above it. That is exactly where two round-4 defects
+# hid on t0-eviction (a stale `apply.rs:1836` in an objective after the block moved to `:1680`,
+# and a `HYLLA.md:19-20` citation for a rule that lives at `:11-12`). Objective and acceptance
+# BIND EXECUTION, so they get the same bar as the structured field.
+# `comments[]` is deliberately EXEMPT: it is the append-only audit trail, it records claims that
+# were later withdrawn, and rewriting it to satisfy a checker is the thing FORMAT.md forbids.
+REPO = pathlib.Path(__file__).resolve().parents[3]
+PROSE_REF = re.compile(r"\b([A-Za-z0-9_][A-Za-z0-9_./-]*\.(?:rs|md|json|py|toml|ya?ml)):(\d+)")
+
+def _nlines(p: pathlib.Path) -> int:
+    return len(p.read_text(errors="replace").splitlines())
+
+@functools.lru_cache(maxsize=None)
+def _resolve(name: str) -> tuple[str, object]:
+    """-> ('ok', nlines) | ('ambiguous', [candidates]) | ('missing', None).
+
+    A bare basename resolves only by UNIQUE repo match. Ambiguity is a FINDING, not a pass:
+    this repo has two `apply.rs` and two `contract.rs`, and t0-eviction is *about* one of them.
+    """
+    p = REPO / name
+    if p.is_file():
+        return "ok", _nlines(p)
+    if "/" in name:
+        return "missing", None
+    cands = [c for c in REPO.rglob(name)
+             if c.is_file() and ".git" not in c.parts and "target" not in c.parts]
+    if len(cands) == 1:
+        return "ok", _nlines(cands[0])
+    if len(cands) > 1:
+        return "ambiguous", sorted(str(c.relative_to(REPO)) for c in cands)[:4]
+    return "missing", None
+
+for nid, n in nodes.items():
+    prose = [("objective", n.get("objective") or "")]
+    prose += [("acceptance", a) for a in (n.get("acceptance") or []) if isinstance(a, str)]
+    for field, text in prose:
+        for ref, line in sorted(set(PROSE_REF.findall(text))):
+            status, info = _resolve(ref)
+            if status == "ambiguous":
+                cands = info if isinstance(info, list) else []
+                problems.append(f"{nid}: {field} cites bare '{ref}:{line}' — AMBIGUOUS, "
+                                f"{len(cands)}+ files match ({', '.join(cands)}). Qualify the "
+                                f"path; a name that resolves nowhere in particular is unverifiable")
+            elif status == "missing":
+                problems.append(f"{nid}: {field} cites '{ref}:{line}' — NO SUCH FILE")
+            elif isinstance(info, int) and int(line) > info:
+                problems.append(f"{nid}: {field} cites '{ref}:{line}' but that file has only "
+                                f"{info} lines — stale prose anchor")
 
 qa = [k for k, n in nodes.items() if n.get("kind","").startswith("qa")]
 print(f"nodes={len(nodes)}  qa_nodes={len(qa)}  problems={len(problems)}")

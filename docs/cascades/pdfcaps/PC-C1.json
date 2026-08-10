@@ -29,7 +29,7 @@
   ],
   "acceptance": [
     "`rg -n 'PdfGateCaps::default' crates/ --type rust` - every remaining hit is inside a #[cfg(test)] module or is gate.rs's own impl Default. Enumerate the hits; do not report a bare count.",
-    "`rg -n 'resolve_pdf_gate_caps' crates/ --type rust` shows exactly two PRODUCTION call sites, in hylla-cli/src/cmd/ingest.rs and hylla-mcp/src/tools/ingest.rs, plus the definition and the re-export at hylla-config/src/lib.rs:37. Split hits into production and #[cfg(test)] before reporting (DL-200).",
+    "`rg -n 'resolve_pdf_gate_caps' crates/ --type rust` shows exactly two PRODUCTION call sites, in hylla-cli/src/cmd/ingest.rs and hylla-mcp/src/tools/ingest.rs, plus the definition and the re-export at crates/hylla-config/src/lib.rs:37. Split hits into production and #[cfg(test)] before reporting (DL-200).",
     "cargo xtask ci green, run with NO builder in flight.",
     "Every droplet's own named tests re-run green in one pass - a droplet that was green in isolation and red after its siblings landed is a finding, not a merge."
   ],
