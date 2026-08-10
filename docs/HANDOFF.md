@@ -6,13 +6,7 @@
 > `git`, or `gh` on 2026-08-08; anything that could not be verified is marked **[UNVERIFIED]** and
 > must be re-derived before it is acted on. **Line numbers from any source are hints to RE-DERIVE.**
 
-## 0-STOP. READ FIRST — THE 2026-08-09 SWEEP, AND WHY NO PLANNING HAPPENS UNTIL IT IS RE-CONFIRMED
-
-**MANDATE (developer, 2026-08-09): EVERY CLAIM IN EVERY DOC MUST BE RE-INVESTIGATED AND CONFIRMED,
-AND EVERY DOC DEFECT FIXED, BEFORE ANY FURTHER PLANNING. Planning resumes only after the NEXT
-handoff + compaction.**
-
-### ⇒ THE DOC RESTRUCTURE (DL-203) IS EXECUTED. Do NOT redo it. Details: DL-205.
+## 0-START. READ FIRST — THIS IS THE ONLY HANDOFF FILE
 
 **FOUR AUTHORITIES (DL-203). Nothing else is authoritative:** `SPEC.md` = NORMATIVE ·
 `docs/MVP_DECISIONS_LOG.md` = RATIFIED INTENT (append-only, resolve by DL NUMBER) ·
@@ -21,15 +15,123 @@ handoff + compaction.**
 summarize rulings** — §1 is normative architecture and explicitly is NOT a status report.
 
 **THE ONE RULE: a fact lives in exactly ONE file; every other mention is a LINK.** Grep-checkable.
+There is NO separate resume, prompt, or brief file. If you are tempted to create one, this section is
+the place the content belongs.
 
-**WHAT LANDED:** ten files / 3,306 lines archived to `docs/archive/` behind a
-`HISTORICAL — NOT AUTHORITATIVE — DO NOT CITE` header and an index README (`80dc21a7`) · all 57
-rustdoc citations of those paths repointed across 47 crate files, comment-only, zero prod LOC
-(`58a64d85` + `dfc19943`) · `HYLLA.md` §1 rewritten 376 → 219 lines with current state moved to §4b
-below (`11e3bc2d`) · correction narrative stripped from SPEC, SECURITY, DEPENDENCIES, DEFERRED
-(`f48055b0`, `58a64d85`) · **`cargo xtask doc-counts` now mechanically locks §10's crate table to the
-real workspace and is wired into `xtask ci` as step 2** (`31b2e87a`) · four clauses the move dropped
-restored after a proof lane caught them (`d2679a72`).
+**RATIFIED INTENT LIVES IN `docs/MVP_DECISIONS_LOG.md` AND IT IS APPEND-ONLY.** It is the only
+authority in this repo that has never rotted, because nothing edits it in place. **When SPEC and a DL
+disagree, the DL WINS and SPEC is the defect.** Read `DL-217` … `DL-223` before acting:
+
+- **DL-217** — TWO ids on every node AND edge: a deterministic path id (navigable, shared across
+  versions) plus a per-version UUID. Built NOWHERE today. Carries the `a.b`/`y.z` worked example
+  verbatim — that example IS the justification; never compress it away.
+- **DL-218** — user-configurable token limit + deterministic chunking, FE-reachable.
+- **DL-219** — `version_start`/`version_end` hold `Snapshot` values; renamed `snapshot_*`. NOT DONE.
+- **DL-220** — SPEC is REBUILT, not repaired, and is SELF-LIQUIDATING.
+- **DL-221** — MVP GDD is git-tracked only; the non-git snapshot boundary is roadmap RM25.
+- **DL-222** — enrichment metadata is FLAT INDEXED COLUMNS; the JSON blob is the defect.
+- **DL-223** — over-cap CODE content SPLITS; vector-invisibility-by-spec is repealed.
+
+### WHY THE DOCS FAILED
+
+`SPEC.md` is the designated home of normative detail and still describes the deleted Go/Wails system:
+`internal/ports/*.go`, `DROP_N`, mage, `FakeStorage`, Wails-as-primary-UI. An agent that correctly
+follows the documented authority hierarchy lands in a description of software that does not exist.
+**That is not a discipline failure by the agents — the map is wrong.** All 3,220 lines are classified
+(589 claims: 158 keep-invariant, 102 keep-unbuilt, 81 delete-built, 114 delete-dead, 56 contradictions,
+78 history-strips). Tables: `scratchpad/spec_extract_*.md`.
+
+**THE RULE THAT DECIDES EVERY SPEC LINE (DL-220):** if a reader could learn it by reading the code, it
+does NOT belong in SPEC. Only three kinds survive — cross-crate invariants (each with a falsifier AND a
+named enforcing gate), design for what is not yet built (deleted when it ships), and research-backed
+decisions where the code would mislead. Stable `INV-NNN` ids, never §-numbers, because §-numbering is
+itself a rot source.
+
+### VERIFY BEFORE YOU DELETE
+
+`ENRICHMENT_PARALLELISM.md` was deleted after ONE of its sections was verified as duplicated in SPEC.
+It also held §4 prompt rules that production code cites as a dev ruling (`hylla-llm/src/fence.rs:1`,
+`prompts/mod.rs:2,:17`), and had to be restored. **Check every section AND every inbound reference
+INCLUDING FROM CODE before deleting any file.**
+
+### AUDIT EVERY DELEGATE BEFORE ACCEPTING IT
+
+```bash
+python3 -B .claude/hooks/agent_audit.py --agent <agentId>
+```
+
+Renders the full chronological call stream as bounded TOON. **Exit 1 = no transcript = FAILS CLOSED** —
+re-dispatch, never accept. Reading raw JSONL directly overflows context; that is what the reducer
+prevents.
+
+### PENDING WORK, in order
+
+1. **Install the rebuilt SPEC.** R1 (`docs/evidence/SPECNEW_DRAFT_R1.md`, 700 lines, 155 `INV-` + 31
+   `DES-`) was REFUTED by BOTH lenses — Opus proof NOT-SUPPORTED, Sol falsification REFUTED
+   (`docs/evidence/SPECNEW_SOL_FALSIFICATION.jsonl`). Citation drift measured 3.7% (n=54), under the 8%
+   baseline: the citations are fine, the CONTENT was not. R2 is being revised against the fix list
+   below and **must pass twins again before install**.
+
+   **BLOCKING, byte-verified:** `INV-040` states the `snapshot_*` rename as PRESENT FACT when the DDL
+   is still `version_*` · **`INV-209`'s gate ENFORCES THE DEFECT** — it names the shipped test
+   asserting SEVEN compiled variants incl. `Judge`/`Fusion` (`def.rs:535`), so it would keep CI green
+   while cementing the architecture DL-196 rejects; an inverse gate is worse than no gate ·
+   `INV-080`/`INV-181` contradict DL-221's git-only MVP and wrongly tie `locator: None` to VCS rather
+   than BYTE-ADDRESSABILITY (`node.rs:309`) · `INV-183` "never gate editing on a server" contradicts
+   production, which refuses code edits with no registered LSP (`gdd.rs:3517,:3556`).
+
+   **MAJOR:** `INV-184` asserts edge `source_file`/`source_region` — those fields DO NOT EXIST ·
+   `DES-181` (fusion) and `DES-184` (retraction) document SHIPPED code as unbuilt design, `DES-180` is
+   half-built · EIGHT invariants have no named gate · many blocks carry shipped-code STATUS INVENTORY,
+   which the self-liquidating rule forbids · forbidden narrative survived ("REPEALED", "interim") ·
+   `INV-122`/`INV-085`/`INV-026` have VACUOUS falsifiers.
+
+   **SIX KEEP-marked items were silently dropped and must return** — highest priority the edge
+   `metadata`/`algo_metadata` bags (user-supplied, CLIENT-filtered, distinct from the DB-level filters
+   DL-222 keeps indexed); plus SKOS divergences, WordNet `sense_id` inversion, `node_language`,
+   doc↔code `documents`/`cites`/`implements`, `code.*` core/extension split. The fold also lost
+   **chunk overlap with neighbours** — a real retrieval property.
+
+2. **Fold, then delete three docs.** Each holds content that exists nowhere else, so the fold PRECEDES
+   the delete. Analysis: `scratchpad/plandocs_fold.md`.
+   - `ENRICHMENT_PARALLELISM.md` — deletes when R2 lands carrying §2.3/§2.4/§2.5/§3/§4. **Repoint the
+     three production doc-comments in the SAME change** (`hylla-llm/src/fence.rs:1`,
+     `prompts/mod.rs:2,:17`).
+   - `MVP_EXECUTION_PLAN.md` — owns CS1/E7b/E7c/E8 sequencing (`HYLLA.md:86`) and the DEFINITION of
+     MVP feature-complete (`:934` here → `MVP_EXECUTION_PLAN.md:20-57`). Against real code that is
+     **18 OPEN UNITS**, and `:936` here names a subset OMITTING 9 of them. Two rows must NOT carry
+     forward: `E4C-1B0F` is marked PENDING but LANDED, and `ICKPT` says "uncommitted, do not commit"
+     but was committed at `a3bb4f7a`.
+   - `MVP_BUILD_PLAN.md` — 24 of 29 sections dead; cited as provenance at 16 sites across 14 files
+     (12 production Rust, 1 production TS `app/src/lib/hylla/transport.ts:69`, 1 test). Three carry a
+     fact that must survive the strip.
+3. **Strip this file.** Measured 89% not-durable. Current state ONLY.
+4. **Then code:** `#46` embeddings batching · `#51` chunking · `#50` identity · `#47` id drift ·
+   `#27` vector read leg.
+
+### MEASURED CODE DEFECTS — all byte-verified 2026-08-10, none fixed
+
+- **The FE "Max input tokens" control is INERT.** It validates and persists to settings.db; the only
+  bridge into the config cascade is `AlgoModelSetting::to_layer_pairs`, which has ZERO PRODUCTION
+  CALLERS. A user sets it, gets no error, nothing changes.
+- **`fallback_policy = "split"` FAILS THE INGEST** (`hylla-ingest/src/embedding.rs:847`
+  `SplitDeferred`). Only `reject` is reachable, and reject leaves the node with no vector.
+- **`split_prose` (`hylla-doc/src/split.rs:86`) has ZERO callers**; its own docstring falsely claims
+  ingest consumes it today.
+- **Every MCP ingest publishes vector-less** — `mcp/tools/ingest.rs:457` never calls
+  `with_content_embedding`. The CLI is the only production caller, and it bypasses the DL-161 resolver
+  via a duplicate local copy (`cmd/common.rs:277`) that returns `Ok(None)`.
+- **`review_due` has ZERO production writers** — nothing ever marks a summary stale, so the
+  accumulating-summary model of DL-217 has no implementation on any path. GDD edit carries the
+  pre-edit summary forward (`reingest.rs` `existing.clone()`); full ingest wipes every summary to NULL.
+- **Edges never close on an endpoint version change** — `close_incident_edges` is gated on file
+  eviction only.
+- **Id drift is ONE shared mechanism**, the slot registry — not scattered bugs. Two kinds can carry an
+  id/name contradiction (`code.<kind>`, `doc.Section`); `doc.rs` is the weaker consumer with no
+  content-match pass. `ChangeSet::validate` never cross-references edge endpoints against nodes, so
+  dangling edge targets are permitted BY CONSTRUCTION.
+- **Only `cl100k_base` is wired** — `o200k_base` (every current GPT-4o/5/o-series model) returns
+  `UnknownTokenizer`. Fail-loud, but a hard capability ceiling.
 
 **STILL DEFERRED, not ruled:** relocating `PLATFORM_VISION.md`'s rulings.
 
