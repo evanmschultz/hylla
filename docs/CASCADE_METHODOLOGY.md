@@ -24,6 +24,9 @@ deliverables emerge from underneath.
 This is not waterfall. Every level has its own QA, every level can fail and trigger a
 wipe-and-replan, and recursion depth is bounded only by atomic sizing.
 
+**The two phases are SEALED apart (DL-212):** the whole tree is planned and verified as a tree
+before any building begins. Both phases stay wide internally — see §2.
+
 **No cap on children at any level.** Two children or twenty, whatever the work needs. The only
 hard constraint is atomic-droplet sizing (§3). When work exceeds the budget, the planner emits a
 `kind=plan` sub-plan child instead of an oversize `build` child, and the sub-plan recurses with
@@ -38,24 +41,31 @@ recurse several levels further. Planners decompose to where each branch's atomic
 bottoms out. **Cross-branch ordering is ALWAYS `blocked_by` — never artificial nesting, never
 forced serialization.**
 
-## 2. Parallelism is per-branch, not per-phase
+## 2. Parallel WITHIN a phase, SEALED between phases (DL-212)
 
-The descent gate (§5) serializes **one branch's depth**. It never serializes the tree.
+**A cascade has two phases and one barrier.** Planning fans out wide, then the whole tree is
+verified as a tree, and only then does any code move. **No builder anywhere may dispatch until
+EVERY planner node in the cascade has passed BOTH plan-QA twins** — that is the seal (§5.5).
 
-Concretely, all of these run concurrently across code-independent branches:
+Inside each phase, parallelism is unchanged and remains the point:
 
 1. Sibling sub-planners dispatch **in parallel** — decomposition fans out across siblings; only
-   each branch's own depth waits on that branch's plan-QA.
+   each branch's own DEPTH waits on that branch's plan-QA (§5.3).
 2. Plan-QA pairs run **in parallel up the tree** — many nodes' proof+falsification twins in
    flight at once across different branches.
-3. A node's builders launch **as soon as THAT node's plan-QA is green**, even while a sibling
-   subtree is still decomposing. Builds gate per-subtree, never on a global "planning done"
-   barrier.
-4. Build-QA pairs run in parallel up the tree the same way.
-5. Planners, plan-QA, builders, and build-QA can **ALL** be in flight simultaneously.
+3. **THE SEAL.** Planning completes tree-wide; §5.5's whole-tree sweep runs; both its lenses pass.
+   Until that happens **zero builders dispatch**, however green a local subtree looks.
+4. After the seal, **all** builders across **all** branches launch at once, subject only to
+   `blocked_by`. Droplet QA twins (§5.4) and build-QA pairs (§5.2) then run in parallel up the tree.
+5. Within a phase, every unblocked node of every kind should be in flight simultaneously.
 
-The only two ordering constraints are `blocked_by` (real code dependency) and the per-node gates.
-**The orchestrator's job is to keep every unblocked node of every kind moving at once.**
+**What the seal costs, stated plainly:** builds no longer start while siblings decompose. It is
+strictly slower and strictly safer — shared-file collisions, orphan droplets, cycles, and
+leaf-acceptance gaps are found before any code exists rather than after some of it does.
+
+The only ordering constraints are `blocked_by` (real code dependency), the per-node gates, and the
+one phase seal. **The orchestrator's job is to keep every unblocked node of the CURRENT phase
+moving at once.**
 
 ## 2.1 PARALLELISM IS PHYSICAL — one WORKTREE per independent lane (dev-ruled 2026-08-08)
 
@@ -303,11 +313,18 @@ level and unable to attack *this* plan. Each QA node carries: `target_id` (the b
 the acceptance clauses to confirm or attack, the `file:line` anchors to re-derive, and — for
 falsification — **the named most-likely-wrong**, derived independently from the target record.
 
-## 5. QA placement (DL-143 — hybrid by risk tier)
+## 5. QA placement — twins on EVERY dispatch (DL-213)
 
-**The rule, and the reason it is not universal:** code has a **deterministic leaf oracle**
-(`cargo xtask ci`). That is the ONLY reason droplet-level LLM QA can be tiered rather than
-mandatory.
+**The rule: every dispatch gets proof ∥ falsification.** Planner nodes, droplets, routine or RISKY —
+all of them. `HYLLA.md` §5 says this and is correct as written.
+
+**The deterministic leaf oracle (`cargo xtask ci`) is a FLOOR, not a substitute.** DL-213 supersedes
+DL-143's QA tiering precisely here: the oracle catches compile and test failure, and nothing else.
+Silent caps, a fixture modelling an assumed contract, a hand-written port forwarder, a docstring the
+code does not honour, an acceptance clause quietly narrowed — a green gate is consistent with every
+one of them. DL-143's "near-zero signal" was measured against defects the oracle already covers.
+
+**DL-143's measured SIZING half is untouched** and still governs §3.
 
 ### 5.1 Deterministic gate (no LLM)
 
@@ -358,23 +375,37 @@ When any planner node is created at any level, two plan-QA children are created:
 author them** — the orchestrator or a QA-authoring pass does, independently, from the plan's own
 record.
 
-**Descent gate — per branch, not per tree.** A planner cannot spawn its child planners or
-droplets until both its plan-QA twins pass. **This serializes only THAT branch's depth** — sibling
-branches decompose, plan-QA, build, and build-QA fully in parallel (§2).
+**Descent gate — governs PLANNING DEPTH ONLY (DL-212).** A planner cannot spawn its child planners
+until both its plan-QA twins pass. **This serializes only THAT branch's decomposition depth** —
+sibling branches decompose and plan-QA fully in parallel (§2).
 
-### 5.4 Droplet-level QA — RISKY only
+**It no longer authorizes a build.** Green plan-QA on a node used to release that node's builders;
+under DL-212 it releases only its child PLANNERS. Builders wait for the §5.5 seal, tree-wide.
 
-Routine droplets are gated by `cargo xtask ci` alone. **Any droplet flagged RISKY gets its own
-proof ∥ falsification pair plus an executed probe**, per HYLLA.md §5.
+### 5.4 Droplet-level QA — EVERY droplet (DL-213 repeals the RISKY-only tier)
 
-*Rationale:* dogfood found droplet-level LLM QA pays full cost for near-zero signal — but that
-finding depends on the deterministic oracle. Risk-tiering keeps §5's protection exactly where it
-was earned.
+**Every droplet gets its own proof ∥ falsification pair.** Routine included. The deterministic gate
+(§5.1) runs as well; it does not replace the twins.
 
-### 5.5 Second plan-QA sweep — global re-check
+**RISKY droplets additionally require an executed probe** and a cross-family lens — Sol HIGH via
+headless `codex exec`, never same-family (§10, HYLLA.md §5). That extra is what "RISKY" still buys;
+the tier no longer decides *whether* there is QA, only *how much*.
 
-When planning reaches the leaves AND tree depth under a cascade is **≥3**, a second plan-QA pass
-runs with full visibility into the constructed tree. It checks: blocker graph is acyclic · no two
+*Superseded rationale, kept so nobody re-derives it:* DL-143 tiered droplet QA because dogfood
+measured it as full cost for near-zero signal. That measurement was taken against defects
+`cargo xtask ci` already catches, so it never licensed dropping the lens — see DL-213.
+
+### 5.5 THE SEAL — unconditional whole-tree sweep before ANY builder (DL-212)
+
+When planning reaches the leaves **at any depth**, a whole-tree plan-QA pass runs with full
+visibility into the constructed tree. **Both its lenses must pass before a single builder
+dispatches anywhere in the cascade.** This is the phase barrier of §2.
+
+**The depth-≥3 condition is DELETED.** It was a live hole, not a saving: `pdfcaps` is depth 2 and
+was therefore subject to none of the checks below. Shallow cascades are exactly where a missing
+`blocked_by` is easiest to overlook.
+
+It checks: blocker graph is acyclic · no two
 sibling droplets share a file without an explicit `blocked_by` · leaf acceptance criteria compose
 into the cascade's stated outcome · no orphan droplets · **every `blocked_by` id resolves to a node
 that exists** · **no id is used twice, in this file or any sibling cascade file.**
@@ -388,10 +419,12 @@ seam with an active deferral FAILS.** Live example, verified 2026-08-09:
 EMPTY BRACES — a plan wiring admission today dead-ends into nothing, and no shape check would say so.
 Use `rg` and Read; Hylla is the PRODUCT, never our code-understanding tool (HYLLA.md §7).
 
-### 5.6 Domain caveat — research cascades INVERT this
+### 5.6 Domain caveat — research cascades differ in the GATE, not the twins
 
-Literature/research has **no deterministic leaf oracle**. Every leaf needs grounding
-verification, so QA density inverts: the pair sits ON the droplet. See `docs/ARTICLES.md` E1.
+**This section no longer describes an inversion.** Under DL-213 the pair sits on every droplet in
+every domain, so research and code now agree there. What still differs: literature/research has
+**no deterministic leaf oracle**, so §5.1's `cargo xtask ci` step has no counterpart and grounding
+verification is the ONLY leaf check. See `docs/ARTICLES.md` E1.
 
 ## 6. Asymmetric verification — proof ≠ falsification
 

@@ -7226,3 +7226,71 @@ claim. Until that ships, `FORMAT.md`'s write-authority table is a RULE, not a bo
 **STANDING RULE:** before writing that any restriction is "enforced at the tool layer", name the
 enforcement point and verify every granted tool that could reach the capability. An unenforced
 claim of enforcement is worse than an admitted gap, because it stops anyone looking.
+
+## DL-212 · FORK A RESOLVED — planning SEALS the whole tree before ANY builder dispatches (dev-ruled 2026-08-09)
+
+**Ruling: SEAL.** No builder anywhere in a cascade may be dispatched until **every** planner node in
+that cascade has passed **both** plan-QA twins. Decomposition of the whole tree completes and is
+verified first; building starts after.
+
+**What this resolves.** `HYLLA.md` §5 ("Every plan gets an Opus decomposition AND an independent Sol
+HIGH review **before any builder is dispatched**") and the developer's stated requirement both said
+SEAL. `CASCADE_METHODOLOGY.md` §2 item 3 said the opposite — *"A node's builders launch as soon as
+THAT node's plan-QA is green… Builds gate per-subtree, never on a global 'planning done' barrier"* —
+and §5.3's descent gate was explicitly per-branch. The documents genuinely contradicted; this is not
+an orchestrator call. Surfaced 2026-08-09 by Sol falsification over the rewritten methodology.
+
+**The trade, stated honestly.** Per-branch gating was the entire source of §2's build-phase
+parallelism. Sealing is **strictly slower and strictly safer**: whole-tree verification —
+shared-file collisions, orphan droplets, blocker-graph acyclicity, leaf-acceptance composition —
+now happens before any code moves, instead of after some of it already has.
+
+**What SEALING does NOT serialize.** Planning itself stays fully parallel: sibling sub-planners
+dispatch concurrently, and plan-QA twins run concurrently across branches. Only one branch's own
+DEPTH waits on that branch's plan-QA. Once the seal lifts, ALL builders across ALL branches launch
+subject only to `blocked_by`. The barrier is between the planning phase and the build phase — it is
+NOT a barrier inside either phase.
+
+**Consequential edits, all owed in the same change:**
+- `CASCADE_METHODOLOGY.md` §2 items 1-5 — item 3 inverts; the section reframes as
+  "parallel within a phase, sealed between phases".
+- §5.3's descent paragraph — the per-branch descent gate survives for PLANNING depth only; it no
+  longer authorizes a build.
+- §5.5 — the whole-tree sweep becomes **UNCONDITIONAL and the seal itself**. Its former depth-≥3
+  condition is DELETED. That condition was a live hole: `pdfcaps` is depth 2 and was therefore
+  subject to NO shared-file, orphan, or leaf-composition check at all.
+- `.claude/skills/cascade/SKILL.md` §3 — gate order restated.
+
+**Falsifiable:** a builder dispatched while any planner node in its cascade is unverified.
+
+## DL-213 · FORK B RESOLVED — SUPERSEDES DL-143's QA tiering; EVERY dispatch gets proof ∥ falsification (dev-ruled 2026-08-09)
+
+**Ruling: every dispatch gets twins.** Routine droplets are no longer QA-exempt.
+`CASCADE_METHODOLOGY.md` §5.4's RISKY-only tiering is **REPEALED**.
+
+**What this supersedes, named explicitly** (the precedence rule requires it, or this reverts):
+**DL-143's QA-PLACEMENT half only.** DL-143 carried two independent findings. Its **measured sizing**
+half — ≥3 production symbols / >100 prod LOC hard / 61-100 by written justification / >3 prod files —
+is UNTOUCHED and remains in force. Its **QA-tiering** half — droplet-level LLM QA is RISKY-only
+because dogfood measured it as full cost for near-zero signal — is superseded here.
+
+**Why the measurement does not survive the ruling.** DL-143's tiering was legitimate *only* because
+code has a deterministic leaf oracle (`cargo xtask ci`), so the argument was: the oracle catches what
+the twins would. That argument covers **compile and test failure**. It does not cover what
+falsification actually finds — silent caps, fixtures modelling an assumed contract, a hand-written
+port forwarder, a claim in a docstring the code does not honour, an acceptance clause quietly
+narrowed. A green gate is consistent with every one of those. The oracle is a **floor**, not a
+substitute, and "near-zero signal" was measured against defects the oracle already covers.
+
+**The cost is real and accepted.** This multiplies QA spend across the tree. It is the developer's
+call and it is made with the tradeoff on the record.
+
+**Standing:** `HYLLA.md` §5's *"Adversarial review = parallel pair (proof ∥ falsification) after
+EVERY dispatch"* is now CORRECT AS WRITTEN and must not be narrowed. The orchestrator's pre-ruling
+recommendation was the opposite — narrow `HYLLA.md` to match §5.4 — and was NOT taken.
+
+**Unchanged by this ruling:** the deterministic gate (§5.1) still runs, RISKY units still additionally
+require an **executed probe** and a cross-family Sol lens, and §5.1's per-role verification surface
+still holds.
+
+**Falsifiable:** a droplet reported complete with no proof lane and no falsification lane against it.

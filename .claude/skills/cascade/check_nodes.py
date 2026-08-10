@@ -61,21 +61,44 @@ while q:
 if seen != len(nodes):
     problems.append(f"CYCLE: only {seen} of {len(nodes)} nodes topologically ordered")
 
-# Every planner node MUST have both QA twins (METHODOLOGY §5.3), authored independently (§4.6).
-# Derived ids exist precisely so a MISSING QA node is detectable by name construction.
-for nid, n in nodes.items():
-    if n.get("kind") != "plan":
-        continue
-    for lens in ("plan-qa-proof", "plan-qa-falsification"):
-        want = f"{nid}-{lens}"
+def require_twins(nid, phase, why):
+    """Assert both QA lenses exist for <nid> at <phase>, targeted and blocked correctly.
+
+    Derived ids exist precisely so a MISSING QA node is detectable by name construction.
+    """
+    for lens in ("proof", "falsification"):
+        want = f"{nid}-{phase}-qa-{lens}"
         q = nodes.get(want)
         if q is None:
-            problems.append(f"{nid}: planner node MISSING plan-QA twin '{want}'")
+            problems.append(f"{nid}: MISSING {phase}-QA twin '{want}' ({why})")
             continue
         if q.get("target_id") != nid:
             problems.append(f"{want}: target_id must be '{nid}', got {q.get('target_id')!r}")
+        if q.get("qa_phase") != phase:
+            problems.append(f"{want}: qa_phase must be {phase!r}, got {q.get('qa_phase')!r}")
         if nid not in (q.get("blocked_by") or []):
             problems.append(f"{want}: must be blocked_by '{nid}'")
+
+# PLAN-QA: required on every planner node the moment it exists (§5.3). It gates descent, so it
+# cannot be deferred — a plan with no plan-QA may not spawn children at all.
+for nid, n in nodes.items():
+    if n.get("kind") == "plan":
+        require_twins(nid, "plan", "METHODOLOGY §5.3")
+
+# BUILD-QA: required on planner nodes (§5.2) and on every BUILD droplet (§5.4, DL-213 — the
+# RISKY-only tier is repealed). These appear LATER in the node's life than plan-QA, so the
+# assertion is tied to `complete`: a node MAY be pending/in_progress without them, and MAY NOT
+# be complete with them missing. That is what makes `complete` unclaimable without QA.
+#
+# Deliberately EXEMPT: qa-*, probe, audit, human-verify, research. Those kinds ARE verification
+# or evidence dispatches; requiring twins on them recurses without bottom.
+BUILD_QA_KINDS = {"plan", "build"}
+for nid, n in nodes.items():
+    if n.get("kind") not in BUILD_QA_KINDS:
+        continue
+    if n.get("status") != "complete":
+        continue
+    require_twins(nid, "build", "DL-213 — a node cannot be complete without build-QA")
 
 # FORMAT.md: unknown keys are a validation error, not a warning.
 KNOWN = set(REQUIRED) | set(PLANNER_FIELDS) | {

@@ -71,36 +71,26 @@ new node format. `emb2` is still owed.
   `:200-202`; the fusion ruling is at `:202-204`, `:200-201` is the omp ruling).
 - **DL-209 hardened the Sol invocation** and ruled `ta`/`Tillsyn` INSPIRATION-ONLY, never authority.
 
-### ⚠ TWO CASCADE DESIGN FORKS — DEV RULING OWED, answer BEFORE the next dispatch
+### ✅ BOTH CASCADE FORKS RULED 2026-08-09 — DL-212 (Fork A) and DL-213 (Fork B)
 
-Both surfaced 2026-08-09 by Sol falsification over the rewritten methodology. **Neither is a defect
-an orchestrator may resolve — the documents genuinely contradict each other.**
+Surfaced by Sol falsification over the rewritten methodology; neither was an orchestrator call.
+Both are now dev-ruled and the consequential edits are APPLIED — `docs/CASCADE_METHODOLOGY.md` §1,
+§2, §5, §5.3, §5.4, §5.5, §5.6 and `.claude/skills/cascade/SKILL.md` §3-4.
 
-**FORK A — whole-tree planning SEAL vs per-branch descent gate. Ruling changes the very next
-dispatch.**
-- Developer's stated requirement: *plan-QA checks the WHOLE tree before any child dispatches.*
-- `HYLLA.md` §5 agrees: every plan gets an Opus decomposition and an independent Sol HIGH review
-  **"before any builder is dispatched."**
-- `CASCADE_METHODOLOGY.md` §2 item 3 says the OPPOSITE: *"A node's builders launch as soon as THAT
-  node's plan-QA is green, even while a sibling subtree is still decomposing. Builds gate
-  per-subtree, never on a global 'planning done' barrier."* §5.3's descent gate is explicitly
-  per-branch.
-- **The trade:** a seal gives whole-tree verification before any code moves and matches the stated
-  requirement; per-branch gating is the entire source of §2's parallelism. Sealing is strictly
-  slower and strictly safer.
-- **If SEAL is ruled:** rewrite §2 items 1-5 and §5.3's descent paragraph, and add one unconditional
-  whole-tree sweep at every depth (today §5.5 fires only at depth ≥3 — `pdfcaps` is depth 2 and was
-  never subject to the shared-file, orphan, or leaf-composition checks at all).
+**FORK A → SEAL (DL-212).** No builder dispatches anywhere in a cascade until EVERY planner node has
+passed both plan-QA twins. §5.5's whole-tree sweep IS the seal and is now **unconditional at any
+depth** — the former depth-≥3 condition is deleted, and it was a live hole (`pdfcaps` is depth 2 and
+got no shared-file, orphan, or leaf-composition check at all). §5.3's descent gate survives for
+planning DEPTH only; it no longer releases a build. Planning and building each stay fully parallel
+internally — the barrier is BETWEEN the phases, not inside either.
 
-**FORK B — QA on ROUTINE droplets. Two authorities, one must be stale.**
-- `HYLLA.md` §5: *"Adversarial review = parallel pair (proof ∥ falsification) after EVERY
-  dispatch."*
-- `CASCADE_METHODOLOGY.md` §5.4: RISKY droplets only, because dogfood measured routine droplet-level
-  LLM QA as full cost for near-zero signal (DL-143), legitimate *because code has a deterministic
-  leaf oracle*.
-- **Orchestrator's read, offered as a recommendation only:** §5.4 is the later, measured ruling and
-  `HYLLA.md` §5's sentence predates it — so narrow `HYLLA.md`. **But which one you meant to survive
-  is a guess, so it is not self-resolved.**
+**FORK B → twins on EVERY dispatch (DL-213).** §5.4's RISKY-only tier is REPEALED. DL-213 supersedes
+**DL-143's QA-placement half ONLY** — DL-143's measured SIZING (≥3 symbols / >100 prod LOC hard /
+61-100 by written justification / >3 prod files) is untouched and still governs §3. Rationale for
+the reversal: the deterministic oracle catches compile and test failure and nothing else, so
+"near-zero signal" was measured against defects the oracle already covered. RISKY still additionally
+buys an executed probe and a cross-family Sol lens. **The cost is accepted; `HYLLA.md` §5 is correct
+as written and must not be narrowed.**
 
 **STILL OWED, not ruled:** `DEPENDENCIES.md`'s 16-dep gap section is an INVENTORY, not a
 verification — no crate in it has been live-fetched. `focaccia`, the trust-boundary case-fold crate,
@@ -125,9 +115,6 @@ Found by the two QA lanes over the rewritten methodology; none is a design quest
    Add structured `seams[] = {producer_ref, consumer_ref, wire_ref}`.
 5. **Records persist only at plan-close/cascade-close** (§12), so live failure history can vanish.
    Persist on every status/comment/outcome transition; make the closes validation checkpoints.
-
-**Treat every `file:line` below as a hint to re-derive.** Re-verification finds real defects every
-time, including in text written to prevent them.
 
 **Treat every `file:line` below as a hint to re-derive.** Two rounds of this have now shown that
 re-verification finds real defects every time, including in text written to prevent them.

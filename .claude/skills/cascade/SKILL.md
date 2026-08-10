@@ -66,14 +66,20 @@ test it is graded by. The orchestrator or a QA-authoring pass writes them indepe
 derived id (`<target>-qa-proof` / `-qa-falsification`) mechanically and filling it substantively
 from the target's own record.
 
-## 3. Gates — in this order, per branch
+## 3. Gates — in this order. Steps 1-2 are the PLANNING phase; 3 onward may not start until 2 passes.
 
 1. **Plan-QA on EVERY planner node.** Spawn `cas_*_qa_proof` ∥ `cas_*_qa_falsification`, both
-   `blocked_by` the plan. **Both must pass before that node may spawn its children.** This
-   serializes only THAT branch's depth — siblings keep moving.
-2. **Build the droplets.** A node's builders launch as soon as THAT node's plan-QA is green, even
-   while a sibling subtree is still decomposing.
-3. **Deterministic gate.** Every crate that received droplet edits runs `cargo xtask ci` once all
+   `blocked_by` the plan. **Both must pass before that node may spawn its child PLANNERS.** This
+   serializes only THAT branch's decomposition depth — siblings keep decomposing.
+2. **THE SEAL — whole-tree sweep, UNCONDITIONAL at any depth (DL-212, §5.5).** When planning reaches
+   the leaves tree-wide, run the whole-tree pass: acyclic blocker graph · no two sibling droplets
+   sharing a file without `blocked_by` · leaf acceptance composes into the cascade outcome · no
+   orphan droplets · every `blocked_by` resolves · no duplicate id · **seam-deferral hunt** (§5.5).
+   **NO BUILDER DISPATCHES ANYWHERE UNTIL BOTH LENSES PASS**, however green a local subtree looks.
+   The former depth-≥3 condition is DELETED — `pdfcaps` was depth 2 and got no whole-tree check at all.
+3. **Build the droplets.** After the seal, ALL builders across ALL branches launch, subject only to
+   `blocked_by`.
+4. **Deterministic gate.** Every crate that received droplet edits runs `cargo xtask ci` once all
    droplets targeting it report complete. Fail → the enclosing planner writes fix directives and
    sets the causing droplets back to in-progress. Green siblings do not rebuild.
    **Who may run what (§5.1):** planners build nothing · builders run only their OWN tests
@@ -84,21 +90,22 @@ from the target's own record.
    `CARGO_TARGET_DIR=/private/tmp/hylla-gate`.
    **A red file you do not own → report `BLOCKED-by-sibling-WIP` with path, line and error, then
    STOP. Never edit outside your declared `paths` to go green.**
-4. **Droplet-level LLM QA is RISKY-only.** Routine droplets are gated by `cargo xtask ci` alone —
-   this tiering is legitimate ONLY because code has a deterministic leaf oracle. **Any RISKY
-   droplet gets its own proof ∥ falsification pair PLUS an executed probe.**
-5. **Planner-level build-QA.** Once all direct children are complete and their deterministic gates
+5. **Droplet-level LLM QA on EVERY droplet (DL-213 repeals the RISKY-only tier).** Routine included.
+   The deterministic gate is a FLOOR — it catches compile and test failure and nothing else, so it
+   never substituted for the lens. **RISKY droplets additionally get an executed probe and a
+   cross-family Sol lens.**
+6. **Planner-level build-QA.** Once all direct children are complete and their deterministic gates
    green, run the node's build-QA twins in parallel. Both pass → report complete upward.
-6. **Second plan-QA sweep** when planning reaches the leaves and depth under the cascade is ≥3:
-   acyclic blocker graph · no two sibling droplets sharing a file without `blocked_by` · leaf
-   acceptance composes into the cascade outcome · no orphan droplets.
 
-## 4. Keep everything moving
+## 4. Keep everything moving — WITHIN the current phase
 
-The descent gate serializes one branch's depth. **It never serializes the tree.** Sibling
-sub-planners, plan-QA pairs, builders, and build-QA pairs can ALL be in flight simultaneously
-across code-independent branches. **Your core job is to keep every unblocked node of every kind
+**Two phases, one barrier (DL-212).** Planning fans out wide; the seal (§3 step 2) closes it;
+building then fans out wide. Inside a phase, sibling sub-planners and plan-QA pairs — or, after the
+seal, builders, droplet QA twins and build-QA pairs — can ALL be in flight simultaneously across
+code-independent branches. **Your core job is to keep every unblocked node of the CURRENT phase
 moving at once.** Launch independent agents in a single message so they run concurrently.
+**Never dispatch a builder to "get a head start" while planning is open — that is the exact thing
+the seal forbids.**
 
 ## 5. Accepting a result — never on the agent's word
 

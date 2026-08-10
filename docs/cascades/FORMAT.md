@@ -109,8 +109,18 @@ python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/<cascade-id>
 Checks: valid JSON · filename matches `id` · no duplicate id · **unknown keys REJECTED** · required
 keys present (`unknowns` empty-legal, key-absent FAIL) · droplets carry the planner field set ·
 QA nodes carry `target_id` + a valid `qa_phase` · **every `kind: plan` node has BOTH plan-QA twins,
-correctly targeted and blocked** · `anchor_state` present and valid on every context block ·
+correctly targeted and blocked** · **no `kind: plan` or `kind: build` node is `complete` without
+BOTH build-QA twins** (DL-213) · `anchor_state` present and valid on every context block ·
 every `blocked_by` resolves · **acyclic**, by Kahn.
+
+**Why build-QA is checked at `complete` and plan-QA at existence.** Plan-QA gates DESCENT, so a plan
+without it may not spawn children at all — it must exist immediately. Build-QA happens later in the
+node's life, so requiring it up front would red every cascade the moment it is planned. Tying it to
+`complete` is what makes **`complete` unclaimable without QA**. Negative-tested: flipping one build
+droplet and the plan root to `complete` with no QA nodes added yields four FAILs and RED.
+
+**Exempt from build-QA by construction:** `qa-*`, `probe`, `audit`, `human-verify`, `research`.
+Those kinds ARE verification or evidence dispatches; requiring twins on them recurses without bottom.
 
 **Not a CI gate, deliberately.** Coupling the product merge gate to dev-tooling format is a
 dependency we do not want. The orchestrator runs it at plan-close; plan-QA-falsification re-runs it.
