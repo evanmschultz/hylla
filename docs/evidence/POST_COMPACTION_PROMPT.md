@@ -1,142 +1,154 @@
-Run `/cascade`. **Read `docs/HANDOFF.md` §0-STOP first.** It is the current-state authority and it
-is accurate as of 2026-08-09; treat every `file:line` in it as a hint to RE-DERIVE, not as fact.
+# POST-COMPACTION BRIEF — 2026-08-09
 
-## NO DEV RULING IS OWED. Start working immediately.
+Run `/cascade`. **Do NOT start by reading docs to fix them.** Two prior sessions did that; both
+needed a follow-up round. Prose-fixing prose cannot converge. Start at STEP 1 below.
 
-The two forks that blocked the last session are RULED and APPLIED:
-- **DL-212 — THE SEAL.** No builder dispatches anywhere in a cascade until EVERY planner node has
-  passed BOTH plan-QA twins. §5.5's whole-tree sweep IS the seal and is now unconditional at any
-  depth. §5.3's descent gate survives for planning DEPTH only — **it no longer releases a build.**
-- **DL-213 — TWINS ON EVERY DISPATCH.** §5.4's RISKY-only tier is REPEALED. Supersedes **DL-143's
-  QA-placement half ONLY**; DL-143's measured SIZING is untouched and still governs §3. RISKY now
-  buys an executed probe + a cross-family Sol lens ON TOP of the twins, not the twins themselves.
+## THE ONE IDEA
 
-## FIRST TASK — the T0 revision pass
+**A fact must live where it can be mechanically checked, or it must not be written down.**
 
-**T0 is PLANNED, VALIDATED (`check_nodes.py` GREEN, 22 nodes) and NOT SEALED.** Both plan-QA lenses
-failed it: proof `not supported`, Sol `refuted (9)`. Under DL-212 **no builder may dispatch anywhere
-in T0** until a revision clears the six items and BOTH lenses re-run green.
+Measured this session (n=387 sampled prose lines, plus a full 884-citation sweep):
 
-The six are in `docs/cascades/t0-eviction/cascade.json` `unknowns[]`, each byte-verified, summarized
-in HANDOFF §0-STOP. Shape of the work: dispatch `cas_rs_plan` to revise the affected node records in
-place (it may write only under `docs/cascades/` — hook-enforced), then re-author nothing (QA nodes
-already exist), then re-run both lenses.
+| bucket | share | meaning |
+|---|---|---|
+| DERIVABLE from code/graphify | **43%** | should never have been prose — DELETE, don't correct |
+| TESTABLE | **24%** | should be a failing/`#[ignore]`d test that SELF-DELETES when fixed |
+| DURABLE (decisions, rationale) | 14% | the only category that stays prose |
+| DEAD | **20%** | delete outright |
 
-**Item 1 is BLOCKING and constitutional:** `T0-R2` offers a **kind-allowlist** arm; HYLLA.md §1
-forbids compiled taxonomy. `T0-FORK`'s acceptance has ALREADY been hardened to require the eventual
-ruling to show the arm is declaration-driven or supersede DL-196/197 by name — do not weaken it.
+`docs/HANDOFF.md` alone: **89% not durable.** Corpus = 46 files / 20,214 lines; three files are 59%
+of it. Measured citation drift: **8% hard-false, 12% incl. unverifiable** (n=25 semantic sample over
+668 in-tree citations). 45 of 884 citations use a bare basename and are **structurally unauditable**.
 
-**Do NOT re-litigate the OR-EXTEND constraint.** Both lenses independently proved it SATISFIABLE:
-`crates/hylla-test-support/src/contract.rs:5179-5216` enforces behavioural superset semantics, not
-literal SQL, so a path-attributed additive selector keeps the locator-less `ext` row alive. **The
-feared design deadlock is not real.**
+Success is measurable: **how many prose lines must a human read to trust the state.** Target a few
+hundred. Today it is thousands, which is why the developer does not trust the docs — correctly.
 
-**`T0-FORK` still gates descent to `T0-D1`/`T0-D2` and needs a DATED DEV RULING on FK-1/FK-2 — but
-NOT YET.** `T0-R1`/`T0-R2` run first and produce the recommendation it rests on. Do not ask for that
-ruling before the research nodes report.
+## STEP 1 — MECHANIZE FIRST. Three checks, tests before rules.
 
-## WHAT IS ALREADY TRUE — verify, do not redo
+Two rules landed this session and both went RED on real defects within a minute of existing. That is
+the only instrument that has worked here. Extend it:
 
-`git log --oneline 43c19931..HEAD` = 8 commits, tree clean, both cascades GREEN.
+1. **`xtask` doc-guard: resolve every `file:line` in tracked `.md`.** RED on unresolvable path,
+   out-of-range line, or a bare basename matching >1 tracked file. Kills the 8% drift and the 45
+   unauditable citations permanently. Precedent: `xtask env-guard`; the same rule already exists for
+   cascade JSON at `.claude/skills/cascade/check_nodes.py`.
+2. **`xtask` doc-guard: every distinctive number appears in exactly ONE tracked `.md`.** This makes
+   DL-203 mechanical instead of aspirational. It catches the five measured contradictions below.
+3. **`#[ignore]`d failing tests for known defects**, starting with `docs/HANDOFF.md` §4b — all 14
+   rows are the same shape ("declared value X never reaches production"). One `xtask` check that
+   every config key resolves to a production consumer collapses 16 lines of table into a gate.
 
-- **Cascade infrastructure: ALL FIVE items CLOSED.** Persona sync (9 of 13 files) · `SKILL.md`
-  de-duplicated · DL-211's write gate BUILT and PROVEN LIVE · `seams[]` defined and enforced ·
-  records persist per-transition (§12), closes are validation CHECKPOINTS.
-- **The write gate is real, not a rule.** `.claude/hooks/subagent_gate.py` confines the six
-  planner/QA `agent_type`s to `docs/cascades/`. Tests: `.claude/hooks/subagent_gate_test.py`,
-  **40/40**. **ONE interpreter exemption:** `python3 -B .claude/skills/cascade/check_nodes.py <dir>`
-  — `-c`, any other `.py`, a second `.py`, a NESTED COPY of the validator, and look-alike paths all
-  DENY. Re-canaried live against the fixed code: GATE-LIVE (DL-216).
-  **Residuals — do not round up to "confined":** fail-open BY OMISSION (a new persona is unconfined
-  until added to `WRITE_CONFINED_AGENTS`) · shell-text parsing, NOT OS-enforced.
-  **RE-CANARY AFTER ANY CHANGE TO THE GATE.** The first canary certified code that no longer exists,
-  and the suite was **32/32 GREEN while two bypasses were live** — see below.
-- **`check_nodes.py` now makes `complete` unclaimable without build-QA** (DL-213), negative-tested.
-- **DL-214 AMENDS DL-208: the locator-less set is EIGHT, not seven** — `deps.Package.<ecosystem>`
-  (`crates/hylla-deps/src/nav.rs:128`) was omitted. Consequence: `T0-P0`'s fixture has NO LOCKFILE,
-  so that kind's control never goes red. **A lockfile arm is OWED.**
+Then DELETE what those checks made redundant. **Deletion is the deliverable, not correction.**
 
-## THE LESSON THAT COST THE MOST, AND MUST NOT BE RE-LEARNED
+## MEASURED CONTRADICTIONS — fix by mechanizing, not by editing
 
-**T0-F3 was FABRICATED DRIFT — a "correction" of something already correct.** It claimed
-`HYLLA.md:556`'s citation `cmd/ingest.rs:176 next_committed_snapshot()` was stale with the "real
-site" at `:337`. `:176` is the **CALL SITE**; `:337` is merely the definition; §10 documents that the
-unix-timestamp default is gone, so the call site is the RIGHT anchor. **The proof lens asserted the
-finding was real. Sol refuted it with bytes.** Had it executed, it would have written a fabricated
-drift into the constitution.
+- **The locator-less kind set: SIX homes, THREE values** (seven / eight / "six in-mechanism, eight
+  inventory"). `docs/MVP_DECISIONS_LOG.md:7340-7342` states the derivation as a STANDING RULE and
+  then hardcodes the list anyway. Ground truth is `rg 'locator: None' crates/` + prod/test
+  classification. Make it a test; delete all six prose homes.
+- **`xtask` coverage line range**: `HYLLA.md:260-261` correct (`:138-145`); `docs/HANDOFF.md:225`
+  wrong (`:135-140`); `CONTRIBUTING.md:43` advertises the floor with no degradation caveat.
+- **Grammar count**: 21 (HANDOFF:1252) vs 20 (HYLLA.md:627, DEPENDENCIES:53, SPEC:1895). HANDOFF is
+  the outlier.
+- **Crate count**: HANDOFF:1251 says 24; actual `ls -d crates/*/` = 25.
+- **Intra-file, 10 lines apart**: HANDOFF:1251 "16 GB" vs :1261 "17.7 GiB".
 
-Two operational rules follow, both already in the methodology (§11.3 / DL-200):
-1. **A CORRECTION IS A NEW CLAIM.** Before "fixing" any citation, verify the ORIGINAL is actually
-   wrong. A call site and a definition site are BOTH valid anchors — which one is right depends on
-   what the sentence is documenting.
-2. **Same-family review is not an independent lens.** An Opus second pass would most likely have
-   re-confirmed the error. Sol owns falsification (DL-140) for exactly this reason.
+## DELETE — 988 lines, no information loss
 
-**AND THE SECOND ONE, WHICH COST MORE: A GREEN SUITE CAN BE MEASURING NOTHING (DL-216).**
-`subagent_gate_test.py` was **32/32 GREEN while two bypasses of the write boundary were live.**
-Every escape case in it used a SPACED redirect (`> path`), and `shlex.split` does not separate
-`>path`, so the attached form was never exercised — `cat x >crates/hylla-model/src/lib.rs` wrote
-production Rust straight past the gate. The other bypass: the validator exemption matched by SUFFIX,
-so a planner could write its own `check_nodes.py` under `docs/cascades/` (legal!) and execute it as
-arbitrary code. **Both were found by adversarial QA of the orchestrator's own output, not by the
-suite.**
-**Operational rule:** a test suite that only exercises the shape the implementation already handles
-measures the implementation against itself. When you add a guard, enumerate the INPUT FORMS the
-guard must cover — not the ones your code happens to parse.
+`docs/MVP_BUILD_PLAN.md` (342, self-declared superseded) · `docs/evidence/POST_COMPACTION_PROMPT.md`
+(this file, once consumed) · `SPEC.md` mage/Docker/DROP_1/Wails lines (~128, prior Go/Wails system) ·
+`DISCUSSIONS.md` (102, zero inbound) · `HANDOFF.md:266-308` + `:231-265` (78 lines of doc changelog
+inside a file titled "current state") · `DEV.md` (0 bytes, tracked since 07-09).
 
-**THE THIRD: A SUPERSESSION'S SCOPE MUST BE CHECKED, NOT ASSERTED (DL-215).** DL-213 claimed to
-supersede "DL-143's two findings"; DL-143 has THREE clauses, and DL-213 also attributed DL-152(d)'s
-sizing band to DL-143. Both corrected in DL-215. **Naming what you supersede is required precisely
-because it is checkable — so check it against the bytes of the entry you are superseding.** Cite the
-budget as **"DL-143 as amended by DL-152(d)"**.
+**`MVP_BUILD_PLAN.md` is undeletable only because 14 source files cite it as provenance** — exactly
+the comment class `HYLLA.md` §8 now bans. Strip those (RM24), then delete. This is the mechanism of
+doc rot, caught in the act.
 
-## RULES THAT ARE NOT NEGOTIABLE
+**`HYLLA.md` §10's crate table (34 rows, `:552-585`) is ~100% DERIVABLE** and carries 13 of the
+corpus's 22 correction markers. It is a graphify query rendered as prose and re-verified by hand
+every sweep. §7 already makes graphify the mandatory first stop. Kill it at the source.
 
-- **Sol recipe, executed and verified at `codex-cli 0.147.0`** — full form in
-  `.claude/skills/cascade/SKILL.md` §5. Two fatal interactions, both measured: **do NOT pass
-  `-c mcp_servers.hylla_researcher.enabled=false`** with `--ignore-user-config --strict-config` (it
-  mints a transport-less MCP table and codex hard-fails), and **`--skip-git-repo-check` is REQUIRED**
-  (the ignored config holds `[projects]` trust). **A Sol run exiting 0 with an EMPTY jsonl is a
-  FAILED run, never a PASS** — check `wc -l` and stderr. Never `--ignore-rules`.
-- **Pin `CARGO_TARGET_DIR=/private/tmp/hylla-gate` in EVERY dispatch including Sol's.** Never
-  `mktemp -d` (DL-167). Exactly TWO standing gate dirs.
-- **NEVER `git add -A` while any agent is in flight.** A commit is an ACCEPTANCE.
-- **Audit each delegate's tool-call stream as it returns**, from the `agent_audit` hook — never from
-  the agent's own "Tools Used" prose. Byte-verify external findings BEFORE acting on them; two of
-  today's high-value findings were correct and one was refuted by the opposing lens.
-- `sed`/`awk`/`python3 -c` are blocked by the command classifier — use `python3 -B <file>`, Read, or
-  `rg`. Single-line Bash only.
-- Commits: conventional, subject line only, ≤72 chars. Never `--amend`, never `--no-verify`.
-- **No Rust changed this session**, so no full gate and no hosted-CI cycle is owed — documentation
-  reconciliation rides with the next code wave (§5).
+**`HYLLA.md` violates its own §8 in prose at 13 sites** (`:251, :261, :467×2, :553×2, :554, :559,
+:560, :563, :567, :569, :577`).
 
-## THE ORDERED CODE PLAN — after T0
+## OWED: PROMOTE THREE RULINGS OUT OF CASCADE JSON
 
-Full text in HANDOFF §0-STOP. Data corruption outranks absent capability; both outrank ergonomics.
-T0 (items 0+1) · 2 D2.5 re-scoped (DL-204) · 3 vector read leg (**LARGE — do NOT scope the COUNT,
-DL-201 refuted that by execution**) · 4 DL-195 · 5 DL-193 · 6 DL-189 · 7 compiled policy →
-definitions (the 14 rows in §4b) · 8 duplicates, D1 first · 9 EMB2 re-cut + SF1b.
+`docs/cascades/t0-eviction/cascade.json` `comments[]` carries ratified-grade rulings that exist
+nowhere else. **A JSON plan record reversing a ratified DL is a governance breach** — `HYLLA.md:11-12`
+requires a new dated ruling naming what it supersedes. Promote to dated DLs:
+1. `:148` — "SIX not EIGHT": the in-mechanism target set.
+2. `:105` — DL-214's "probe-coverage impact REAL" is BACKWARDS (deps.Package is out of mechanism).
+3. `:153` — the twin-site pattern: *a fix applied at one site with its twin left standing elsewhere*,
+   four rounds running. Highest-value process lesson in the corpus.
 
-**DL-206 blocker, unchanged:** it names `hylla-harness/src/seed.rs` as the credential home, but
-`xtask env-guard` bans `env::var` outside `hylla-config` and `hylla-harness` has no such dep.
-`hylla_config::resolve_secret_from_env` exists (`providers.rs:287`) but `EnvVarName` has no public
-validated constructor. **Re-home before building.**
+Then **forbid it recurring**: `check_nodes.py` should reject `file:line` and ruling language in
+cascade `comments[]`. Cascade records are plan state, never facts about the codebase.
 
-## STANDING RULINGS — do not re-litigate
+## T0 STATE — probes done, both hypotheses confirmed, NOT SEALED
 
-- `ta` / `Tillsyn` are **INSPIRATION ONLY, never authority** (DL-209).
-- **Hylla does not prevent bad user configuration.** It enforces declarations, fails loud, and makes
-  what happened discoverable.
-- Workflow definitions need `content_hash` + `origin` + `version` and TOFU trust reusing the
-  EXISTING `trusted_paths` machinery — **no second trust system**.
-- `docs/PLATFORM_VISION.md:200-204` is PROTECTED. `docs/archive/` is HISTORICAL, never current state.
-- `docs/MVP_DECISIONS_LOG.md` is **APPEND-ONLY and deliberately retains superseded false claims**
-  (see `:6675-6690`). Never edit a historical DL entry to make a grep return zero.
+`docs/cascades/t0-eviction/` 22 nodes, checker GREEN. Evidence in `docs/evidence/`:
+`T0_EVICTION_BASELINE.txt`, `T0_PARTIAL_INGEST_BASELINE.txt`, `T0_P1_RANGE_PREDICATE.txt`,
+`FULL_{nodes,edges}_final.tsv`, four Sol JSONL rounds.
 
-## OPEN / UNVERIFIED — do not assert
+- **P0**: all four legs CONTROL=RED. Leg B stranded **171 nodes + 87 edges — byte-exact to DL-199**.
+  Leg A stronger than documented: even rows with `file_path` SET survive a delete, so item 1 is
+  independent of item 0.
+- **P1**: the range predicate selects exactly the six and nothing foreign, is branch-scoped by
+  construction — but **plans as `SCAN nodes`** as a single-statement `OR`. A **UNION-of-arms** form
+  returns the identical rows with four indexed SEARCHes. ORCHESTRATOR RULED: UNION satisfies the
+  OR-EXTEND constraint (semantic, not syntactic). **Both prefix arms are required** — primary-only
+  selects 5 of 6.
+- **P2**: **FK-1(d) whole-artifact restatement is INADMISSIBLE** — 17 nodes + 6 edges + 7 embedding
+  rows of a non-walked subdir survive. Removes the confound in P0's E3 control.
+- Remaining: `T0-R1`/`T0-R2` research → **FK-1/FK-2 ruling to the DEV** → re-plan `D1`/`D2` FROM the
+  ruling (both carry mandatory re-plan triggers; they were pre-scoped to one arm) → build.
 
-Whether the libsql adapter honours `SearchQuery.after` past hit 20 · whether `deps.Package` ids share
-the primary `NodeIdBuilder` family (`dep_package_id`, `nav.rs:124`, unread) · whether
-`code.ImportTarget` ids sit under a file-path prefix · the two unreconciled prompt-axis measurements
-in HANDOFF · `docs/DEPENDENCIES.md`'s 16-dep gap section is an INVENTORY, not a verification — no
-crate in it has been live-fetched; `focaccia` (trust-boundary case-fold) is the one to close first.
+## TWO FORKS THE DEV OWES — do not decide these
+
+1. **Task #49 — what "default" means.** Anthropic's terms are documented and restrictive:
+   *"Anthropic does not permit third-party developers to offer Claude.ai login or to route requests
+   through Free, Pro, or Max plan credentials on behalf of their users"*, bounded by *"ordinary,
+   individual usage"* (undefined). Hylla spawns the user's own binary under their own login and
+   never touches the token — textually distinct, **but not settled**. Full verbatim clauses and the
+   API-key alternative in task #49; evidence `docs/evidence/VENDOR_TERMS_cc-legal_2026-08-09.md`
+   (sha256 `d8814ea0…`). **Never publish a claim that Hylla's spawn model is permitted.**
+2. **FK-1/FK-2** for T0, after R1/R2 report.
+
+## ORDERED WORK — dev-confirmed 2026-08-09
+
+Dogfooding does NOT need MVP-feature-complete. It needs ingest → correct graph → search → GDD → MCP.
+1. **T0** (in flight) · 2. **#46 embeddings batching** — one ingest issues ONE request, 330,808
+tokens vs a 300,000 cap, HTTP 400, corpus publishes vector-less; `rg 'embed_batch|batch_size'` = zero
+hits · 3. **#47 doc.Section identity drift** — a node id says `section-beta` while carrying Gamma's
+content · 4. **#27 vector read leg**.
+Then **RM24 (comment purge) is the FIRST dogfood target** — run it through Hylla itself. D2.5 (#37,
+27k LOC in no binary) and the rest of MVP after.
+
+## STANDING — do not re-litigate
+
+- `HYLLA.md` §8: comments say WHY, never HOW, **never HISTORY**. Hylla ingests this repo; a
+  history-laden comment poisons the summary it feeds. Sweep = RM24; new/touched code conforms NOW.
+- Cascade is how WE build Hylla. **It never ships.** Hylla enforces the user's declarations.
+- `docs/MVP_DECISIONS_LOG.md` is APPEND-ONLY and deliberately retains superseded false claims.
+- `docs/PLATFORM_VISION.md:200-204` PROTECTED. `docs/archive/` historical, never current state.
+- Gate dirs: exactly TWO standing (`/private/tmp/hylla-gate`, `-tauri`). **Never `mktemp -d`.**
+  A third (`hylla-gate-t0reader`) is in use by probe readers — reap only when no probe is running.
+- Sol: `codex exec` recipe in `.claude/skills/cascade/SKILL.md` §5. A 0-exit EMPTY jsonl is a FAILED
+  run, never a pass.
+- **Never pipe a validator through `tail` in an `&&` chain** — the pipe masks its exit code. Done
+  this session; it let a RED commit through.
+
+## AUDIT GAP — task #48, CLOSE BEFORE THE FIRST BUILDER
+
+The orchestrator has been doing **artifact verification**, not the full chronological tool-call
+stream audit `HYLLA.md` §5 requires. Every delegate so far was read-only. Builders write Rust. Close
+it first, with a coverage canary so stream silence is distinguishable from a delegate that made no
+calls.
+
+## SECURITY — fixed this session, note the class
+
+`subagent_gate.py` took `cmd` after skipping only `VAR=val`, so **twelve wrapper forms laundered a
+denied git subcommand** (`command git commit`, `env`, `nohup`, `sudo`, `timeout`, `xargs`, …) —
+straight through the §6 orchestrator-only-git HARD RULE. The write-confinement path had the same
+hole. Both fixed, 60/60. **It had been sitting in `HANDOFF.md` as prose for at least a day.** That is
+the whole argument for STEP 1: a defect described in a doc is a defect nobody is fixing.
