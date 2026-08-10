@@ -7416,3 +7416,170 @@ in-scope write ALLOWED, verdict GATE-LIVE, corroborated by the `agent_audit` str
 unconfined until its `agent_type` is added to `WRITE_CONFINED_AGENTS`) · this parses shell TEXT and
 is NOT OS-enforced — real filesystem confinement needs the settings sandbox `denyWrite` (HYLLA.md §1)
 · builders are intentionally unconfined.
+
+## DL-217 · TWO IDs on every node AND every edge — deterministic path id + per-version UUID (dev-ruled 2026-08-10)
+
+**Specified NOWHERE before this entry.** `rg -i uuid SPEC.md` returns 6 hits, all concept-sense
+homonyms; the DL log's prior uuid hits are workflow envelopes, shadow namespaces and concept senses.
+`NodeCore` has 8 fields and no uuid; the `nodes` and `edges` DDL have no uuid column. This was a gap
+in the written plan, which is why it was never built.
+
+**THE MODEL.** Every node and every edge carries TWO identifiers:
+1. **A DETERMINISTIC, path-derived id** — navigable, so a reader can reach the thing from the id
+   alone. SHARED across versions of the same logical thing.
+2. **A UUID** — ALWAYS unique. Unique to that version / git-hash / snapshot RANGE, bound to its
+   start and end.
+
+**WHY, in the developer's own worked example — this is the load-bearing part and must not be
+compressed away.** `a.b` consumes `y.z`. `y.z` changes. The edge must CLOSE at that snapshot and a
+NEW edge open. **`a.b` itself becomes a NEW version with a NEW uuid EVEN THOUGH ITS SOURCE BYTES DID
+NOT CHANGE**, because its summary and metadata accumulate from its children and its dependencies.
+The analogy: a version bump never touches all the code, yet the app's version changes; a one-function
+commit changes the repo's hash. The artifact-level summary updates on a small change for the same
+reason. This is the level-0-to-level-n accumulating-summary model, and **a path id cannot express it**
+— two versions of `a.b` share a path id by design. The UUID is REQUIRED, not a convenience.
+
+**MEASURED STATE at ruling time — the cascade exists on NEITHER path.**
+- **GDD edit:** `reingest_changeset` (`hylla-gdd/src/reingest.rs:291-304`) builds a single-node
+  `ChangeSet` with `edges: Vec::new()` and an empty `evict_file_paths`. The incident edge keeps its
+  old `version_start` and stays open, SPANNING TWO VERSIONS OF ITS TARGET. `a.b` is untouched. And
+  `reingest_node` does `existing.clone()`, so the node whose own bytes changed CARRIES ITS PRE-EDIT
+  SUMMARY FORWARD.
+- **Full ingest:** every node gets a new `version_start` regardless of byte change (identity-triple
+  upsert, no content comparison) and every builder mints `enrichment: None`, so EVERY SUMMARY IS
+  WIPED TO NULL. That is churn, not cascade.
+- **The designed staleness flag is inert:** `Enrichment.review_due` has ZERO production writers — all
+  five `review_due = true` sites sit past their file's `#[cfg(test)]` boundary. Nothing in Hylla ever
+  marks a summary stale.
+
+**Edge close-on-endpoint-change does not exist.** `close_incident_edges`
+(`hylla-storage-libsql/src/apply.rs:1836`) has the machinery but is reached from ONE site, gated on
+file eviction, never on an endpoint changing version.
+
+**DL-116 DOES NOT FORECLOSE THIS.** Its "no DDL, NodeCore field, concept table, or eager rewrite was
+added" is scoped to CS1's concept-sense implementation and describes what that unit did not need. It
+is not a ban and this ruling supersedes nothing.
+
+*Falsifiable: a node or edge version that cannot be addressed by a unique opaque id; an edge that
+survives a version change of either endpoint; a dependent whose summary is neither recomputed nor
+marked stale when a dependency changes.*
+
+## DL-218 · Configurable token limit + deterministic node chunking, FE-reachable (dev-ruled 2026-08-10)
+
+**Ingested content cannot be assumed well-designed.** An oversized function, class or paragraph WILL
+arrive, and Hylla may not require good habits of what it ingests.
+
+**REQUIRED:** a user-configurable token limit above which a node is split into smaller DETERMINISTIC
+chunks — deterministic because chunk ids must be reproducible; the setting reachable FROM THE FE, not
+only a config file; and real per-model token counting.
+
+**WHY it is not cosmetic:** an over-cap node is rejected, carries no vector, and is therefore INVISIBLE
+to vector search — the differentiator. A corpus of large functions silently degrades to keyword search.
+
+**MEASURED STATE at ruling time.**
+- Token counting is REAL: `TokenCounter` wraps `tiktoken_rs::CoreBPE` (`tiktoken-rs 0.12.0`). Only
+  `cl100k_base` resolves; `o200k_base` is `UnknownTokenizer`, so current-generation OpenAI models
+  cannot be declared. Fail-loud, never silently wrong.
+- `split_prose` (`hylla-doc/src/split.rs:86`) is pure, total, lossless and determinism-tested — and has
+  ZERO callers. Its module docstring claims hylla-ingest "consumes this rule TODAY"; it does not.
+- Declaring `fallback_policy = "split"` FAILS THE INGEST: `hylla-ingest/src/embedding.rs:847` returns
+  `SplitDeferred`, which propagates to `IngestError`. Only `reject` is usable, and reject closes the
+  node's `node_embeddings` row and writes none.
+- There is NO `node_split` surface anywhere — not CLI, not MCP, not FE.
+- Doc chunking is CHAR-based (`ChunkParams::default()` 500/1000/100 chars), hardcoded, with no
+  `doc.chunk.*` config key. Per HYLLA.md §1 a compiled constant a user cannot override by declaration
+  is a violation.
+- **The FE control exists and is INERT.** `app/src/settings/sections/AlgoModelsPanel.tsx:317` ships a
+  "Max input tokens" input that validates and persists to settings.db. The only bridge from a settings
+  row into the config cascade is `AlgoModelSetting::to_layer_pairs`, which has ZERO PRODUCTION CALLERS.
+  A user sets the limit, receives no error, and nothing changes.
+
+**OPEN — the developer owes a ruling before any build.** SPEC §6.10 rules over-cap CODE content to
+`reject`, full stop; splitting is specified for prose only. So a very large function is permanently
+vector-invisible BY SPECIFICATION, not by defect. The "stupidly big function" case has no designed
+answer and needs one.
+
+*Falsifiable: an FE-set limit that does not reach the ingest guard; a declared fallback that cannot
+run; a chunk boundary a user cannot declare; an over-cap eligible node with neither a vector nor a
+reported rejection.*
+
+## DL-219 · `version_start`/`version_end` hold SNAPSHOT values and are renamed `snapshot_*` (dev-ruled 2026-08-10)
+
+**The rename was already performed at one site and its twin was left standing.** The TYPE rename
+`VersionWindow → SnapshotWindow` landed and is complete (`rg VersionWindow` = zero across 75 files).
+The FIELDS and COLUMNS were not renamed: `SnapshotWindow { version_start: Snapshot, version_end:
+Option<Snapshot> }`, and the `nodes`/`edges` DDL carries `version_start`/`version_end`.
+
+**So the name says VERSION and the type says SNAPSHOT**, across the schema, the model, and every query.
+Snapshot (ingest-count) and Version (release identity) are DISTINCT AXES that must never be conflated —
+the whole three-tier temporal model rests on the distinction — and the field names actively teach the
+conflation.
+
+**RULED:** the fields and columns become `snapshot_start` / `snapshot_end`. `snapshot_versions` KEEPS
+its name: it is the mapping table from a snapshot to its optional release identity, and that is
+honestly what it holds.
+
+**The correct algorithms, verified and unchanged by this ruling.** Semver packs as
+`major << 42 | minor << 21 | patch`, three 21-bit fields in one `i64`, always non-negative, lexicographic
+precedence collapsing onto plain `i64` `Ord`, a component `>= 2^21` a typed fail-loud overflow never
+truncated, prerelease and build metadata excluded and carried on the label. Git release identity is the
+FIRST-PARENT COMMIT ORDINAL per (artifact, branch) — `hylla-ingest/src/git.rs:217`, `.first_parent_only()`,
+fail-loud on a shallow clone, raw hash retained as provenance.
+
+*Falsifiable: a field or column named `version_*` whose type is `Snapshot`; any code path treating an
+ingest count and a release identity as one axis.*
+
+## DL-220 · SPEC.md is REBUILT, not repaired, and is SELF-LIQUIDATING (dev-ruled 2026-08-10)
+
+**SPEC is the designated home of normative detail and it describes a system that was deleted.** Measured
+2026-08-10: 3,220 lines; `internal/` 76 hits, `DROP_` 108, mage 34, `.go:` 23, Wails 16, `FakeStorage` 3.
+It specifies a 38-method `StoragePort` in `internal/ports/storage.go`, Go DTOs, drop sequencing, a
+Magefile target surface, and Wails-as-primary-UI. An agent that correctly follows the documented
+authority hierarchy lands in a description of software that does not exist. **This is why agents do not
+know what they are supposed to do; the map is wrong, and that is not a discipline failure.**
+
+**REPAIR IS FORBIDDEN — REBUILD.** In-place correction has been attempted repeatedly and cannot
+converge: reading a 3,220-line document shows what is WRONG and never what is MISSING or REDUNDANT.
+The new SPEC is written from `docs/MVP_DECISIONS_LOG.md` plus `HYLLA.md` §1 plus the code; the old file
+is read ONCE for rescue and then deleted wholesale.
+
+**THE RULE THAT DECIDES EVERY LINE.** If a reader could learn it by reading the code, it does NOT belong
+in SPEC. Only three kinds of content survive: (1) INVARIANTS THAT SPAN CRATES, which no single file
+states and which break silently — each carrying a `Falsifiable:` clause AND a named test or gate that
+enforces it; (2) DESIGN FOR WHAT IS NOT YET BUILT, deleted on landing; (3) RESEARCH-BACKED decisions
+where reading the code would mislead.
+
+**THIS MAKES SPEC SELF-LIQUIDATING, which is the property that prevents re-rot.** It shrinks
+monotonically as work ships, and "a section describing shipped code" becomes a DETECTABLE DEFECT rather
+than a matter of taste. Target 400-600 lines.
+
+**NO DECISION NARRATIVE ANYWHERE IN SPEC.** No "superseded", no "formerly", no "was X now Y", no
+"AMENDED", no dated dev decisions, no Go-era historical record. SPEC states what is true now.
+`docs/MVP_DECISIONS_LOG.md` remains APPEND-ONLY and is the sole home of ratified intent and its history
+— it is the only authority that has not rotted, precisely because nothing edits it in place.
+
+**STABLE INVARIANT IDS REPLACE §-NUMBERS.** `§6.3.2`-style numbering is itself a rot source: inserting a
+section silently invalidates every citation in every crate. Invariants get stable ids that never
+renumber.
+
+*Falsifiable: a SPEC section a reader could have learned from the code; an invariant with no enforcing
+gate; any decision narrative in SPEC; a citation broken by renumbering.*
+
+## DL-221 · MVP GDD is GIT-TRACKED ONLY; the non-git snapshot boundary is an open community question (dev-ruled 2026-08-10)
+
+GDD's promotion boundary is where working rows stop being ephemeral and become a durable snapshot. For
+code that boundary is a git commit, and `hylla_gdd_commit` runs it THROUGH Hylla. A paper, book, thesis
+or Google Doc has no such event.
+
+**RULED for MVP: git-tracked sources only.** That is a deliberate scope line, not an oversight — git
+supplies a real commit boundary and a real history, and every GDD invariant (promotion at
+`(N+1)*SCALE`, working-residue deletion, unmapped-HEAD fail-loud) is defined against it. Inventing a
+second boundary model before the first is proven would double the surface with no evidence.
+
+**OPEN, POST-MVP, AND WE WANT COMMUNITY INPUT:** what is the creative and scientific equivalent of a
+git commit — an explicit user save, a Drive revision id, a DOI or edition bump, something else — and
+how is history reconstructed for sources that expose only a mutable HEAD? Google Docs and similar are
+the motivating case. Roadmap RM25.
+
+*Falsifiable: a GDD write path admitting a source with no commit boundary; an MVP claim of non-git
+creative support.*
