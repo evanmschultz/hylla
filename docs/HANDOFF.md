@@ -71,9 +71,60 @@ new node format. `emb2` is still owed.
   `:200-202`; the fusion ruling is at `:202-204`, `:200-201` is the omp ruling).
 - **DL-209 hardened the Sol invocation** and ruled `ta`/`Tillsyn` INSPIRATION-ONLY, never authority.
 
+### ⚠ TWO CASCADE DESIGN FORKS — DEV RULING OWED, answer BEFORE the next dispatch
+
+Both surfaced 2026-08-09 by Sol falsification over the rewritten methodology. **Neither is a defect
+an orchestrator may resolve — the documents genuinely contradict each other.**
+
+**FORK A — whole-tree planning SEAL vs per-branch descent gate. Ruling changes the very next
+dispatch.**
+- Developer's stated requirement: *plan-QA checks the WHOLE tree before any child dispatches.*
+- `HYLLA.md` §5 agrees: every plan gets an Opus decomposition and an independent Sol HIGH review
+  **"before any builder is dispatched."**
+- `CASCADE_METHODOLOGY.md` §2 item 3 says the OPPOSITE: *"A node's builders launch as soon as THAT
+  node's plan-QA is green, even while a sibling subtree is still decomposing. Builds gate
+  per-subtree, never on a global 'planning done' barrier."* §5.3's descent gate is explicitly
+  per-branch.
+- **The trade:** a seal gives whole-tree verification before any code moves and matches the stated
+  requirement; per-branch gating is the entire source of §2's parallelism. Sealing is strictly
+  slower and strictly safer.
+- **If SEAL is ruled:** rewrite §2 items 1-5 and §5.3's descent paragraph, and add one unconditional
+  whole-tree sweep at every depth (today §5.5 fires only at depth ≥3 — `pdfcaps` is depth 2 and was
+  never subject to the shared-file, orphan, or leaf-composition checks at all).
+
+**FORK B — QA on ROUTINE droplets. Two authorities, one must be stale.**
+- `HYLLA.md` §5: *"Adversarial review = parallel pair (proof ∥ falsification) after EVERY
+  dispatch."*
+- `CASCADE_METHODOLOGY.md` §5.4: RISKY droplets only, because dogfood measured routine droplet-level
+  LLM QA as full cost for near-zero signal (DL-143), legitimate *because code has a deterministic
+  leaf oracle*.
+- **Orchestrator's read, offered as a recommendation only:** §5.4 is the later, measured ruling and
+  `HYLLA.md` §5's sentence predates it — so narrow `HYLLA.md`. **But which one you meant to survive
+  is a guess, so it is not self-resolved.**
+
 **STILL OWED, not ruled:** `DEPENDENCIES.md`'s 16-dep gap section is an INVENTORY, not a
 verification — no crate in it has been live-fetched. `focaccia`, the trust-boundary case-fold crate,
 is the one to close first.
+
+### CASCADE INFRASTRUCTURE — mechanical work owed, no ruling needed
+
+Found by the two QA lanes over the rewritten methodology; none is a design question.
+1. **Persona sync.** `cas_rs_build` still instructs the builder to author its own size measurement —
+   a straight DL-152 violation. §5.1's role matrix contradicts `cas_rs_build` (which orders `cargo
+   build`/`clippy`/`fmt`) and `cas_rs_qa_proof` (workspace clippy + coverage). `cas_rs_plan` still
+   specifies the OLD deliverable shape. `BLOCKED-by-sibling-WIP` reached only `cas_fe_build`.
+   `cas_retro` still reads the `.md` node table.
+2. **De-duplicate `SKILL.md`.** It declares it "adds nothing normative" then restates §5.1 and §5.5
+   — and its copies are ALREADY stale (four sweep checks listed against six; the three-way red
+   triage truncated). Replace the bodies with links.
+3. **DL-211's real fix:** extend `.claude/hooks/subagent_gate.py` to deny shell writes outside
+   `docs/cascades/` for planner and QA personas. Until then the write-authority table is a rule,
+   not a boundary.
+4. **`seams[]` is undefined.** §5.5 says "~30 lines either side of the wire point" and nothing
+   defines a wire point; the `pdfcaps` planner substituted whole-file and whole-tree `rg` scans.
+   Add structured `seams[] = {producer_ref, consumer_ref, wire_ref}`.
+5. **Records persist only at plan-close/cascade-close** (§12), so live failure history can vanish.
+   Persist on every status/comment/outcome transition; make the closes validation checkpoints.
 
 **Treat every `file:line` below as a hint to re-derive.** Re-verification finds real defects every
 time, including in text written to prevent them.
