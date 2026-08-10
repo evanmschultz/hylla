@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Partial-ingest hazard - two disjoint subdir ingests under ONE artifact id",
   "objective": "Scratch harness plus real CLI. Ingest two disjoint subdirectories under one --artifact-id, then re-ingest one, and record which rows survive TODAY as a permanent must-not baseline. This is the leg that decides whether whole-artifact restatement (FK-1(d)) is admissible at all.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "T0-P0"
@@ -65,7 +65,23 @@
       "ts": "2026-08-09",
       "author": "orchestrator",
       "body": "Sol (MINOR, verified): enumeration and conclusion are not linked \u2014 the clause does not require the admissibility verdict to FOLLOW from the enumerated rows, so a destructive FK-1(d) recommendation could pass."
+    },
+    {
+      "ts": "2026-08-09",
+      "author": "orchestrator",
+      "body": "ACCEPTED. Orchestrator re-read the raw capture rather than the summary: post_nodes.tsv carries 17 beta rows, and the file_path-SET kinds (code.struct_item, code.field_declaration) are among the survivors - the load-bearing fact, since those are exactly the rows that DO evict when their own file is walked.\nFEEDS T0-FORK: FK-1(d) is now eliminated on evidence, not judgement. The fork ruling has one fewer arm to weigh.\nADJACENT HAZARD, unprobed and NOT folded in: identical RELATIVE filenames under two roots mint distinct ids, so a colliding-relative-path fixture is a separate probe. Also unprobed: whether an absolute-vs-relative repo argument changes id shape, and veracity/activation side-table behaviour under partial ingest."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "hypothesis-supported \u2014 FK-1(d) INADMISSIBLE",
+    "ts": "2026-08-09",
+    "evidence": [
+      "Two disjoint subdirs (alpha, beta) ingested under ONE --artifact-id t0p2, then alpha re-ingested. 17 beta NODE rows + 6 contains EDGES + 7 node_embeddings rows survive OPEN at version_start 2000000. Enumerated, not counted: docs/evidence/T0_PARTIAL_INGEST_BASELINE.txt.",
+      "DERIVED RULING (acceptance permits ADMISSIBLE only on a zero-survivor enumeration; the enumeration is non-empty): FK-1(d) whole-artifact restatement is INADMISSIBLE. A restatement pass would drop the file_path predicate at apply.rs:1608 and close, at snapshot 3000000, exactly the rows the ingest never walked.",
+      "THE CONFOUND IS REMOVED, which is why this run supersedes T0-P0 control E3 as the authority. E3s survivors were all locator-less PDF kinds, so E3 alone is confoundable with the known inert set. Here code.function_item, code.struct_item, code.field_declaration and doc.Section all carry file_path SET and DO evict when their own file is re-walked (T0-P0 leg D closed a doc.Section 3000000->4000000) - yet they survive. The survival mechanism is PATH-SCOPING ALONE, independent of the locator-less defect.",
+      "ing3 self-reported windows_closed 14; reconciled against real rows = 10 node + 4 edge closes, alpha-only. The summary count was not trusted.",
+      "REAL EMBEDDER ARM, an upgrade over T0-P0: openrouter/openai/text-embedding-3-small dim 1536, all three ingests exited 0 with embedding completed, node_embeddings count(node_id)=19. Confirms the #46 defect is aggregate REQUEST size on large docs, not the adapter.",
+      "ENV: standing CARGO_TARGET_DIR=/private/tmp/hylla-gate reused, no dir minted; isolated HYLLA_DATA_DIR with resolved corpus printed and asserted free of io.hylla.app-dev; reads via libsql engine, external sqlite3 never used; git status empty; zero production files touched."
+    ]
+  }
 }
