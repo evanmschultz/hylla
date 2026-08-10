@@ -66,11 +66,44 @@ prevents.
 
 ### PENDING WORK, in order
 
-1. **Install the rebuilt SPEC.** R1 (`docs/evidence/SPECNEW_DRAFT_R1.md`, 700 lines, 155 `INV-` + 31
-   `DES-`) was REFUTED by BOTH lenses — Opus proof NOT-SUPPORTED, Sol falsification REFUTED
-   (`docs/evidence/SPECNEW_SOL_FALSIFICATION.jsonl`). Citation drift measured 3.7% (n=54), under the 8%
-   baseline: the citations are fine, the CONTENT was not. R2 is being revised against the fix list
-   below and **must pass twins again before install**.
+1. **Install the rebuilt SPEC — R3 first.** Current draft: `docs/evidence/SPECNEW_DRAFT_R2.md`
+   (726 lines, 154 `INV-` + 37 `DES-`, 76 GATE-OWED). **BOTH lenses ran on BOTH drafts.** R1 → proof
+   NOT-SUPPORTED, Sol REFUTED. R2 → proof NOT-SUPPORTED (4.5 of 5 prior findings fixed), Sol REFUTED.
+   Verdicts: `docs/evidence/SPECNEW_SOL_FALSIFICATION.jsonl` (R1),
+   `docs/evidence/SPECR2_SOL_FALSIFICATION.jsonl` (R2).
+
+   **Converging, not thrashing:** R1 carried 4 blocking; R2 carries 2, both narrower. Structure is
+   sound — 154/154 invariants carry a falsifier AND a gate, no duplicate ids, no renumbering across
+   revisions, drift on changed material 3.6% (n=28) with zero fabrications. `INV-040`, `INV-080`,
+   `INV-183` are REALLY-FIXED per both lenses.
+
+   **R3 FIX LIST — all byte-verified, all small:**
+   - **BLOCKING `DES-114`.** It calls BOTH edge bags the DL-222 "user-supplied" carve-out, but
+     `algo_metadata` is ALGORITHM-OWNED and algorithm-written. DL-222 permits a blob ONLY for
+     user-supplied, client-filtered metadata. Split them: `metadata` is the carve-out; `algo_metadata`
+     is algorithm-owned and must NOT be justified by that carve-out.
+   - **BLOCKING `INV-209`, with a scope note.** The replacement gate's polarity is right, but the
+     inverse test at `crates/hylla-workflow/src/def.rs:531` still asserts exactly seven variants and
+     still runs in CI, so the defect survives whatever SPEC says. **A document cannot delete a test.**
+     SPEC must state that `def.rs:531` is to be REPLACED (not merely "never cited"), and the
+     replacement is a tracked CODE unit — do not treat a prose edit as closing it.
+   - **MAJOR `INV-181`** overclaims: an untracked source is NOT refused by the GDD write path. Create
+     mutates after trust/LSP with no git-open gate (`gdd.rs:2363`); `NotAGitRepo` is checked later by
+     commit (`gdd.rs:5010`), and a test deliberately creates a git-untracked path (`gdd.rs:6186`).
+   - **MAJOR `DES-181`** still presents a SHIPPED gate as unbuilt — `BlindEval` and `ensure_eval_gate`
+     ship (`fusion/mod.rs:36`, `fusion/bage.rs:368`). Genuinely unbuilt = eval corpus, acceptance
+     threshold, arm-hiding, seed recording.
+   - **MAJOR `DES-120` overlap bullet is SHIPPED, not design** — `chunk.rs:56 overlap_chars`, default
+     100, `fn overlap_tail`. Reframe as "the token-based redesign MUST preserve the existing overlap",
+     and give it a falsifier and gate; as written zero-overlap chunking satisfies every listed arm.
+   - **MAJOR `INV-216`'s gate is vacuous** — `every_cited_gate_name_resolves` accepts an explicit
+     GATE-OWED, so it passes trivially and never tests its own falsifier.
+   - **MAJOR: residual status inventory** at `DES-143` (plus a DATE, "18 August 2009") and at
+     R2 lines ~398, ~421, ~714 ("does not exist", "not built", "no code exists").
+   - **MINOR `INV-183`** cites the right function, wrong lines: the unconditional bypass is
+     `gdd.rs:3539-3541`, not `:3517`/`:3556`. **MINOR `DES-184`** title names shipped retraction
+     ingest; retitle to "Trust propagation". **INFO `INV-021`**: `advance_working_set` is
+     `traits.rs:1998`, not `:1941`.
 
    **BLOCKING, byte-verified:** `INV-040` states the `snapshot_*` rename as PRESENT FACT when the DDL
    is still `version_*` · **`INV-209`'s gate ENFORCES THE DEFECT** — it names the shipped test
