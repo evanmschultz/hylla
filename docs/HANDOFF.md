@@ -31,9 +31,18 @@ below (`11e3bc2d`) · correction narrative stripped from SPEC, SECURITY, DEPENDE
 real workspace and is wired into `xtask ci` as step 2** (`31b2e87a`) · four clauses the move dropped
 restored after a proof lane caught them (`d2679a72`).
 
-**STILL DEFERRED, not ruled:** relocating `PLATFORM_VISION.md`'s rulings. `MVP_BUILD_PLAN.md` and
-`MVP_EXECUTION_PLAN.md` are both slated for deletion once their live unit specs fold into this file
-and the 8 Rust provenance citations are stripped (RM24).
+**STILL DEFERRED, not ruled:** relocating `PLATFORM_VISION.md`'s rulings.
+
+**APPROVED FOR DELETION, blocked on folding their live content first (dev-ruled 2026-08-10).** Each
+carries material that exists nowhere else, so the fold precedes the delete:
+- `ENRICHMENT_PARALLELISM.md` — §2.2's ready-NOW invariant IS duplicated in `SPEC.md:1800,:2417`, but
+  §4's prompt rules are cited by production code as a dev ruling (`hylla-llm/src/fence.rs:1`,
+  `prompts/mod.rs:2,:17`) and §2.3/§2.4/§2.5/§3 are unverified for duplication. Fold §4 and the
+  unverified sections into SPEC, repoint the three Rust citations, then delete.
+- `MVP_EXECUTION_PLAN.md` — carries CS1/E7b/E7c/E8 unit sequencing (`HYLLA.md:86`) and the definition
+  of MVP feature-complete (`:924` here). Fold into this file, then delete.
+- `MVP_BUILD_PLAN.md` — self-declared superseded; 8 Rust files cite it as provenance, the exact
+  comment class HYLLA.md §8 bans. Strip those (RM24), then delete.
 
 **STANDING RULE — clean statements only, ALL docs.** Strip correction narrative ("corrected
 2026-08-09", "the former wording said…") unless genuinely needed to stop an agent re-introducing the
