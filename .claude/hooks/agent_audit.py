@@ -200,31 +200,56 @@ def subagents_dir(cwd: str, session_id: str) -> Path:
             "subagents")
 
 
+def project_dirs(cwd: str):
+    """Project dirs a transcript may live under, most-specific first.
+
+    A bare-root session and its worktree resolve to different project dirs;
+    probe both so a cwd mismatch cannot silence the audit.
+    """
+    seen = []
+    for c in (cwd, str(Path(cwd).parent), str(Path(cwd) / "main")):
+        d = Path.home() / ".claude" / "projects" / c.replace("/", "-")
+        if d not in seen:
+            seen.append(d)
+    return seen
+
+
 def candidate_transcripts(cwd: str, session_id: str, agent_id: str):
     """Every layout a subagent transcript may occupy, most-specific first.
 
     Direct Agent-tool children land at `subagents/agent-<id>.jsonl`;
     Workflow-spawned children land at
-    `subagents/workflows/<runId>/agent-<id>.jsonl` (observed 2026-07-29).
-    Missing the second layout is why every Workflow agent audit failed.
+    `subagents/workflows/<runId>/agent-<id>.jsonl`.
+
+    SubagentStop reports the SUBAGENT's session id, not the parent's, so a
+    session-scoped lookup misses every stop event. The agent id is globally
+    unique, so a session-blind sweep of the project dir is the reliable key;
+    the session-scoped probe stays first because it is exact when it hits.
     """
-    roots = []
-    sd = subagents_dir(cwd, session_id)
-    roots.append(sd)
-    # A bare-root session and its worktree resolve to different project
-    # dirs; probe both so a cwd mismatch cannot silence the audit.
-    for extra in (Path(cwd).parent, Path(cwd) / "main"):
-        alt = subagents_dir(str(extra), session_id)
-        if alt != sd:
-            roots.append(alt)
-    for root in roots:
+    yielded = set()
+
+    def emit(root: Path):
         if not root.is_dir():
-            continue
+            return
         direct = root / f"agent-{agent_id}.jsonl"
-        if direct.is_file():
-            yield direct
-        for p in root.rglob(f"agent-{agent_id}.jsonl"):
-            if p.is_file() and p != direct:
+        for p in ([direct] if direct.is_file() else []) + \
+                 sorted(root.rglob(f"agent-{agent_id}.jsonl")):
+            if p.is_file() and p not in yielded:
+                yielded.add(p)
+                yield p
+
+    roots = []
+    if session_id:
+        roots = [d / session_id / "subagents" for d in project_dirs(cwd)]
+    for root in roots:
+        yield from emit(root)
+    # Session-blind fallback: any session under any candidate project dir.
+    for d in project_dirs(cwd):
+        if not d.is_dir():
+            continue
+        for p in sorted(d.glob(f"*/subagents/**/agent-{agent_id}.jsonl")):
+            if p.is_file() and p not in yielded:
+                yielded.add(p)
                 yield p
 
 
@@ -474,9 +499,27 @@ def sweep(target: Path) -> int:
     return 0
 
 
+def audit_agent(agent_id: str) -> int:
+    """Audit one agent by id — the orchestrator's pre-acceptance step.
+
+    Resolving from the id alone is what makes the audit routinely runnable:
+    the id is what the Agent tool hands back, and it is stable across the
+    session-id mismatch that SubagentStop reports. Exit 1 on no transcript,
+    so an unauditable delegate cannot read as an accepted one.
+    """
+    for p in candidate_transcripts(os.getcwd(), "", agent_id):
+        print(audit_file(p, event="pre-acceptance"))
+        return 0
+    print(f"AUDIT-FAIL no transcript for agent {agent_id} — FAILS CLOSED, "
+          f"the verdict supplies no acceptance evidence", file=sys.stderr)
+    return 1
+
+
 def main() -> int:
     if len(sys.argv) > 2 and sys.argv[1] == "--sweep":
         return sweep(Path(sys.argv[2]).expanduser())
+    if len(sys.argv) > 2 and sys.argv[1] == "--agent":
+        return audit_agent(sys.argv[2])
 
     cwd = os.getcwd()
     try:

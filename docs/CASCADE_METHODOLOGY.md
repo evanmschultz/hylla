@@ -731,6 +731,24 @@ hook-capturable (`PreToolUse`/`PostToolUse` fire inside subagents carrying `agen
 surface entirely. The latter two are convention-enforced via `--output-format stream-json` into
 durable JSONL.
 
+**The step is one command, run per delegate BEFORE its result is accepted:**
+
+```bash
+python3 -B .claude/hooks/agent_audit.py --agent <agentId>
+```
+
+It resolves the durable transcript from the id alone, renders the full chronological call stream as
+bounded TOON (tool · bucket · error · flags · input), applies the persona allowlist, and returns the
+graphify-first verdict. **Exit 1 = no transcript = FAILS CLOSED** — an unauditable delegate supplies
+no acceptance evidence, so it is re-dispatched, never accepted. Read the raw JSONL directly and it
+overflows orchestrator context; that is what the reducer exists to prevent.
+
+Hook delivery alone does NOT satisfy the invariant and never has. `SubagentStop` reports the
+SUBAGENT's session id rather than the parent's, so every session-scoped lookup missed — the hook
+logged `transcript_unresolved` and produced nothing, silently, for the whole life of the tree.
+Resolution is now session-blind on the globally-unique agent id, but the orchestrator's explicit
+per-delegate `--agent` call remains the gate, because a hook that fails open cannot be the boundary.
+
 **Retro:** the cascade-end `retro` node reads the audit rows plus the durable node records and asks
 which agents underperformed, how, and what should change. **This is why the records exist — without
 them there is nothing to compare the audit against**, and it is why they persist per-transition
