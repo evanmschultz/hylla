@@ -146,7 +146,17 @@ already minted an unauthorized 3.7 GB dir).
 **A Sol run that exits 0 with an EMPTY jsonl is a FAILED run, never a PASS** — always check
 `wc -l` on the output and read stderr before interpreting silence.
 
-Keep the raw JSONL as a durable artifact outside model context. The `cas_*_qa_falsification`
+**Extracting the verdict — the schema is NOT what you would guess.** `.item.item_type` is `null`;
+text items are identified by `.item.type`, and the findings are in the LAST `agent_message`:
+
+```
+jq -r 'select(.type=="item.completed") | .item | select(has("text")) | .text' <out>.jsonl | tail -n +5
+```
+
+Check `wc -l` first — 80+ lines means it ran; a 0-exit EMPTY file is a FAILED run, never a PASS.
+
+Keep the raw JSONL as a durable artifact outside model context; promote it into `docs/evidence/`
+when it backs an accepted verdict. The `cas_*_qa_falsification`
 personas run on opus and are the **fallback for when codex is unavailable** (exit 143 /
 `CODEX_EXHAUSTED`) — built-in Agent tool, subscription billing, never `claude -p` or
 `ANTHROPIC_API_KEY`. Opus-vs-Opus is not an independent lens; if you fall back on a RISKY unit,
