@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Resolve FK-1 - the eviction key for locator-less rows",
   "objective": "Four arms, measured cost, and the crates/hylla-test-support/src/contract.rs:5179-5216 OR-extension constraint. RECOMMEND, DO NOT DECIDE. Measured today: NodeCore literal appears at 166 sites and ChangeSet literal at 298. Rust struct literals are exhaustive, so a new field on either is a 166/298-site change - its own sub-plan, far over any droplet budget. Arm (a) new NodeCore.source_path - cleanest semantics, 166-site churn plus schema migration. Arm (b) new ChangeSet per-node attribution map - 298-site churn, still needs a persisted column. Arm (c) NodeId-range predicate ADDITIVE to the file_path equality (DL-199 ruling b) - no model field, no migration, no literal churn. Arm (d) full-restatement flag on the batch - simplest, but --artifact-id is user-supplied and independent of repo, so two subdirectory ingests under one artifact id are legal and (d) would silently retire half the graph. Probe leg E3 exists to kill it.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "T0-P1",
@@ -88,5 +88,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "RECOMMEND arm (c) NodeId-range predicate, UNION-of-arms, four arms, gated on four conditions. (d) killed on P2 evidence. (b) structurally impossible - eviction reads the DB, not the batch, so a per-batch map cannot describe rows written by a prior ingest; it is (a)+142 sites. (a) is 155 exhaustive literal sites + migration + new index + 8 producer mints + a dual-key divergence class, and is ENTIRELY UNPROBED. (c) is ~40 estimated prod LOC over 2 files, reuses idx_nodes_identity, and its selection/foreign-exclusion/cross-branch/T0-F4 compliance are all MEASURED. Conditions: four arms exactly (primary-only selects 5 of 6; loose range cross-hits src/a.rs); bounds helper single-sourced in hylla-model beside corpus_concept_namespace; TWO test locks (port-level in contract.rs forcing self_test.rs:668-681 to mirror, plus unit-level bracketing every NodeIdBuilder composition); and the working-row delta ruled explicitly before build.",
+    "evidence": [
+      "Stream audited pre-acceptance: 40 calls, zero git mutations, zero out-of-scope, read-only. Orchestrator byte-verified 3 claims: no impl Default for ChangeSet (rg exit 1); deps.Finding locator-less at join.rs:164 with cfg(test) at :290 = PRODUCTION (R1 cited :162, off by two); self_test.rs:670-678 does mirror the adapter path predicate. Falsifier 1 is the real hole: UNION wall-clock NEVER measured, plans only."
+    ],
+    "ts": "2026-08-10"
+  }
 }

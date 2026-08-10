@@ -1,0 +1,47 @@
+{
+  "id": "EB-B7",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Retire the CLI duplicate resolver and close the Ok-of-None vector-less downgrade",
+  "objective": "TWO resolvers exist. The shared DL-161-conformant one is crates/hylla-ingest/src/content_runtime.rs:239, whose own module docstring at crates/hylla-ingest/src/content_runtime.rs:3-6 states it exists BECAUSE the CLI-local copy was the DL-161 defect. The CLI-local copy is still live at crates/hylla-cli/src/cmd/common.rs:277, it is anyhow-string-based rather than typed, and at crates/hylla-cli/src/cmd/common.rs:281-283 it returns Ok of None whenever no embedding dim resolved. crates/hylla-cli/src/cmd/ingest.rs:190 calls the CLI copy and crates/hylla-cli/src/cmd/ingest.rs:192 then proceeds with a pipeline carrying no embedding runtime, which is the vector-less publish HYLLA section 1 EMBEDDINGS REQUIRED forbids for an ingest containing eligible content. Delete the duplicate, route crates/hylla-cli/src/cmd/ingest.rs:189 through the shared resolver, and let its typed rejection reach the CLI edge. RISKY: this changes ingest from succeeding to hard-failing on configurations that previously worked.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "EB-B6"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/common.rs",
+    "crates/hylla-cli/src/cmd/ingest.rs"
+  ],
+  "crates": [
+    "hylla-cli",
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "A grep for the CLI-local resolver name inside crates/hylla-cli returns only the shared re-export, not a second definition. Failing case: two resolvers still exist.",
+    "An ingest over a repo containing eligible content nodes with NO models.embed_content declaration REJECTS before any corpus mutation, with an error naming the missing declaration. Verified by asserting that the corpus HEAD snapshot is unchanged after the failed run, not by reading the error text alone.",
+    "An ingest with a COMPLETE declaration still succeeds and still writes embedding rows, enumerated by node_id and not by the star form of count (DL-192).",
+    "The CLI-edge error preserves the shared resolver TYPED source rather than flattening it to a string. Failing case: an operator sees generic context with no named key."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 40,
+    "test_loc": 110,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-cli",
+    "cargo check -p hylla-cli"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

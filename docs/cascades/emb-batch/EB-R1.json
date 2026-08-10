@@ -1,0 +1,41 @@
+{
+  "id": "EB-R1",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "research",
+  "lens": null,
+  "title": "Establish the real per-request aggregate limits of the declared embedding routes",
+  "objective": "Determine, from PRIMARY pinned provider documentation plus a live minimal request, the per-request limits that a batch planner must respect for the routes Hylla users actually declare: OpenAI-direct text-embedding-3-small, OpenRouter-hosted openai/text-embedding-3-small (HYLLA section 8 names this as our canonical evidence route), and Ollama openai-compat. For each: the aggregate INPUT-TOKEN budget per request, the maximum NUMBER of inputs per request, and whether the two are independent. This decides whether EB-B2 (a separate max_batch_items declaration) is warranted at all or is speculative.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "docs/DEPENDENCIES.md"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "Each limit is backed by a quoted primary source (provider docs at a dated retrieval) or an observed live response, per route. An inferred or remembered number is not a result.",
+    "An explicit verdict on whether an input-COUNT limit exists independently of the token budget on any declared route. A NO verdict retires EB-B2 rather than leaving it planned on speculation.",
+    "An explicit statement of whether the aggregate token budget is counted by the same tokenizer the pre-flight counter uses (crates/hylla-llm/src/token_counter.rs), since a mismatch makes any local budget an estimate that the provider still authoritatively overrides."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "record retrieval date and exact source URL or captured response for every number"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

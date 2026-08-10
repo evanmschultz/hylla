@@ -1,0 +1,46 @@
+{
+  "id": "EB-B4",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "guard_embed sends planned sub-batches instead of one unbounded request",
+  "objective": "The fix. GuardConfig at crates/hylla-llm/src/guard.rs:36 gains the BatchLimits field EB-B3 defined, making the aggregate budget a per-model threshold beside the existing per-item cap, so no call-site signature changes and crates/hylla-ingest/src/pipeline.rs:1195 and crates/hylla-concept/src/analogy/prefilter.rs:212 keep compiling unchanged. guard_embed at crates/hylla-llm/src/guard.rs:94 already computes every per-item token count at crates/hylla-llm/src/guard.rs:109 and builds the sendable vector at crates/hylla-llm/src/guard.rs:128. That single sendable vector is replaced by plan_batches ranges, and embed_bisect at crates/hylla-llm/src/guard.rs:132 is invoked once PER RANGE rather than once for the whole corpus. The bisect stays exactly as it is - it is the provider-authoritative backstop, and this node makes it the exception path rather than the mechanism. RISKY: this is the load-bearing seam for HYLLA section 1 EMBEDDINGS REQUIRED, it changes the request shape every embedding consumer sees, and adding a field to a struct-literal-constructed public type breaks four production construction sites in three other crates (EB-B6, EB-B7, EB-B8), so the workspace is RED between this node and them.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "EB-B3"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "With a recording embedder double and declared limits, a batch whose aggregate count exceeds the budget produces MORE THAN ONE provider request, each request within budget, and returns exactly one index-preserving outcome per input in the original order. Failing case: one request, or reordered or dropped slots.",
+    "The per-item cap behaviour at crates/hylla-llm/src/guard.rs:110 is UNCHANGED: an over-cap item is still a pre-flight TooLong with Some tokens, still logged at detection, and still never sent. Every existing test in crates/hylla-llm/src/guard.rs remains green with only the literal GuardConfig constructions updated.",
+    "A batch-fatal error on ONE sub-batch still propagates as Err. Crucially the detection warnings for over-cap items in EARLIER sub-batches must already have been emitted, preserving the failure-independent reporting contract documented at crates/hylla-llm/src/guard.rs:85-93. Failing case: a transport failure on sub-batch three silently discards the reported over-cap detections from sub-batch one.",
+    "No compiled batch bound. GuardConfig carries no Default impl and no fallback that would let an absent declaration become an unlimited batch. Failing case: a construction path that yields a batch budget the operator did not declare.",
+    "Sub-batches are issued under bounded concurrency or strictly serially, never unbounded fire-and-forget (HYLLA section 8). State which, and why."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 45,
+    "test_loc": 160,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm",
+    "cargo check -p hylla-llm"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

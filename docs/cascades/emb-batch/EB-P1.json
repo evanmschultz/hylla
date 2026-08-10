@@ -1,0 +1,44 @@
+{
+  "id": "EB-P1",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "Capture the real aggregate-cap 400 body and determine hard-fail vs vector-less publish",
+  "objective": "Executed probe, ZERO production LOC. Reproduce the measured failure against the real declared provider using the CLI ingest path (crates/hylla-cli/src/cmd/ingest.rs:189-202). Capture VERBATIM the HTTP status, the full response body bytes, and the terminal CLI error. Then answer two questions the tree depends on. Q1: does crates/hylla-llm/src/guard.rs:253 is_length_error classify that exact body as a length error. If YES the bisect at crates/hylla-llm/src/guard.rs:196-200 already fires and the failure mode is repeated retries plus per-item TooLong misattribution. If NO the error is batch-fatal at crates/hylla-llm/src/guard.rs:203. Q2: does the corpus end up PUBLISHED vector-less, or does the ingest hard-fail with zero mutation. Embedding runs BEFORE apply_ingest_candidate at crates/hylla-ingest/src/pipeline.rs:1259, so a hard-fail is the byte-level expectation and a measured vector-less publish means the failing run took a DIFFERENT surface.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "docs/evidence/"
+  ],
+  "crates": [
+    "hylla-cli",
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "A preserved verbatim capture of the provider 400 status line and complete response body exists on disk under a durable path. A paraphrase is not evidence.",
+    "Q1 answered with the captured body run through the real crates/hylla-llm/src/guard.rs:236 marks_input_length and the crates/hylla-llm/src/guard.rs:229 LENGTH_CODES table, stated as TRUE or FALSE with the matching or non-matching marker named.",
+    "Q2 answered by enumerating the corpus after the failed run: artifact HEAD snapshot, node row count, and node_embeddings rows read with count of node_id or by row enumeration. DL-192 BANS the star form of count on that table. If a top_k probe is used, k MUST be strictly greater than the expected row count.",
+    "If Q2 shows a vector-less PUBLISH, the probe MUST name the exact surface that published. Two candidates are already byte-verified as attaching no embedding runtime: crates/hylla-mcp/src/tools/ingest.rs:457 builds an IngestPipeline and never calls with_content_embedding, and crates/hylla-cli/src/cmd/common.rs:281-283 returns Ok of None when no embedding_dim resolved."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "run the real ingest with the declared OpenRouter route per HYLLA section 8, preserving stdout, stderr and the provider body",
+    "read the corpus rows directly through libsql, never through a success report"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

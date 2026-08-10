@@ -1,0 +1,51 @@
+{
+  "id": "EB-C1",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "confluence",
+  "kind": "closeout",
+  "lens": null,
+  "title": "Promote captures, re-run the real corpus, reconcile governance",
+  "objective": "Re-run the EB-P1 real-corpus ingest against the built tree and preserve the capture. Promote both captures into docs/evidence. Then reconcile the docs that describe this area: HYLLA section 10 hylla-llm and hylla-ingest cells, and docs/HANDOFF.md section 4b, to the MEASURED post-fix state. Also update the example config documentation so an operator learns the new required declaration from the shipped docs rather than from a rejection.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B4",
+    "EB-B6",
+    "EB-B7",
+    "EB-B8",
+    "EB-B9",
+    "EB-B5",
+    "EB-B2"
+  ],
+  "paths": [
+    "docs/evidence/",
+    "HYLLA.md",
+    "docs/HANDOFF.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A preserved capture shows the previously-400 corpus ingesting successfully with every eligible content node carrying an embedding row, rows read by node_id enumeration and NOT the star form of count (DL-192).",
+    "Every sentence added to HYLLA.md or docs/HANDOFF.md that claims a leg is fixed has a command in this node validation_plan returning the bytes proving it. Scope is bounded to the diff this node writes.",
+    "Prose carries no correction narrative. HYLLA section 8 bans was-X-now-Y and dated-correction wording in every markdown file, not only in code.",
+    "If EB-B9 was descoped by the orchestrator, the MCP vector-less surface defect is recorded as an OPEN row in docs/HANDOFF.md section 4b rather than silently dropped."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask ci",
+    "re-run the EB-P1 ingest and enumerate node_embeddings rows"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

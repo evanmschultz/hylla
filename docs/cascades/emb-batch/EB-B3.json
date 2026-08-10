@@ -1,0 +1,44 @@
+{
+  "id": "EB-B3",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Pure aggregate-budget batch planner in hylla-llm",
+  "objective": "New module crates/hylla-llm/src/batch.rs holding two production symbols and no I/O: a BatchLimits carrier for the declared aggregate token budget and optional item count, and a pure plan_batches function that partitions a slice of ALREADY-COMPUTED per-item token counts into contiguous index ranges each of whose sum is within the budget. Per-item counts already exist at the only consumer: crates/hylla-llm/src/guard.rs:109 computes count_tokens per input during pre-flight, so the planner never re-tokenizes. Contiguous ranges, never reordering, because crates/hylla-llm/src/guard.rs:104 depends on index-preserving slots. Exported from crates/hylla-llm/src/lib.rs beside the guard exports at crates/hylla-llm/src/lib.rs:27. This node WIRES NOTHING - EB-B4 consumes it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/batch.rs",
+    "crates/hylla-llm/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "Every returned range has a token sum within the declared budget, and the ranges partition the input exactly: contiguous, non-overlapping, covering every index in order. Property-style table test over hand-written count vectors.",
+    "A SINGLE item whose own count exceeds the whole aggregate budget does NOT silently vanish and does NOT produce an empty plan. It is emitted as its own singleton range, because the per-item cap at crates/hylla-llm/src/guard.rs:110 is the authority that rejects it and the batch planner must not preempt that decision. Failing case: an over-budget singleton is dropped, or the planner loops forever.",
+    "An empty input yields an empty plan with no panic. A zero budget is a typed loud error, never an infinite loop and never a silently unlimited batch. Failing case: any path where a caller-visible unlimited batch results.",
+    "NO compiled number appears in this module. Every bound arrives through BatchLimits. Failing case: a literal integer used as a batch size or budget."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 55,
+    "test_loc": 130,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm",
+    "cargo check -p hylla-llm"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

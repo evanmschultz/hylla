@@ -1,0 +1,50 @@
+{
+  "id": "EB",
+  "cascade": "emb-batch",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "Aggregate-batch embedding: one ingest must not issue one unbounded embedding request",
+  "objective": "Root. Measured defect: crates/hylla-ingest/src/pipeline.rs:1193-1194 collects EVERY prepared input into ONE Vec and hands it to hylla_llm::guard_embed at crates/hylla-ingest/src/pipeline.rs:1195, which issues ONE provider request at crates/hylla-llm/src/guard.rs:165. The shipped guard enforces a PER-ITEM cap only (crates/hylla-llm/src/guard.rs:110) and has no AGGREGATE per-request budget, so a real doc corpus posts 330808 tokens against a 300000 per-request cap. Scope: (a) declare and enforce a per-model aggregate batch budget, (b) establish and close whichever DL-161 hard-fail is missing.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs",
+    "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/src/content_runtime.rs",
+    "crates/hylla-config/src/models.rs"
+  ],
+  "crates": [
+    "hylla-llm",
+    "hylla-ingest",
+    "hylla-config",
+    "hylla-cli",
+    "hylla-concept",
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "A real-provider ingest over the doc corpus that previously returned HTTP 400 completes with every eligible content node carrying an embedding row, verified by enumerating node_embeddings with count(node_id) or row enumeration - never count(*) (DL-192).",
+    "No compiled-in batch size, token budget, or item count exists anywhere in the shipped tree: every bound traces to a user declaration under models.embed_content. Failing case: a literal integer batch bound in production Rust with no declaration path.",
+    "The DL-161 hard-fail is closed on the CLI ingest surface: no code path publishes an ingest containing eligible content nodes with zero embedding rows and no reported rejection."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask ci",
+    "re-run the EB-P1 real-corpus ingest and enumerate node_embeddings rows"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

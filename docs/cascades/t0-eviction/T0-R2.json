@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Resolve FK-2 - source of the vanished-file inventory (item 1)",
   "objective": "NodeQuery { scope, kinds, snapshot } already supports a HEAD read with a kind filter, so NO Storage trait change is needed - but deriving files known at HEAD from a kind ALLOWLIST is a compiled-policy smell against HYLLA.md section 1. Arms: (i) kind-allowlist via existing NodeQuery, (ii) new ingest_files inventory table plus migration, (iii) reverse-derive paths from file-root NodeIds. Interacts with FK-1(c). RECOMMEND, DO NOT DECIDE.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "T0-P0",
@@ -79,5 +79,11 @@
       "body": "BLOCKING (Sol, verified): this node offers a kind-allowlist arm. HYLLA.md \u00a71 forbids compiled taxonomy \u2014 'A compiled constant that a user cannot override by declaration is a violation' (DL-196/197). The arm may still be RESEARCHED, but it cannot be recommended without confronting that rule head-on, and T0-FORK's acceptance must require the ruling to address it."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "RECOMMEND arm (i) in DECLARATION-DRIVEN form (ingest.file_root_kinds via INGEST_DEFAULTS_TOML through the hylla-config cascade, mirroring PDF_GATE_DEFAULTS_TOML), as a UNION of two reads: kind-read over file roots (covers the paper corpus) + DISTINCT file_path over open rows (covers build surfaces, whose name is NOT the path). CONDITIONAL on FK-1 not being ruled (a) or persisted-(b) - either SUBSUMES FK-2 and it should then be ruled MOOT, not decided. Reject (iii): id->path is ambiguous at both the path/child and prefix boundaries, and the only disambiguator is a filesystem probe of a file that no longer exists. Hold (ii) as fallback only - its torn-inventory failure mode (inventory committed, apply rolled back) DELETES live windows, a worse class than the defect being fixed. Test lock is mandatory, not optional: every kind minted at a FileOutcome::Built root must appear in the resolved declaration, and name must equal the walked relative path.",
+    "evidence": [
+      "Stream audited pre-acceptance: 64 calls, zero git mutations, zero out-of-scope, read-only. Orchestrator independently verified the two decisive claims: all 516 pdf rows in FULL_nodes_final.tsv have file_path NULL (sole distinct value), so any file_path-derived inventory is structurally blind to the entire paper corpus; and file_segment is the relative path verbatim at code.rs:124, doc.rs:127, docload.rs:145, so the inventory needs NO id parsing. Two arm-(i) costs UNVERIFIED: no index on kind (schema.rs:91-96) makes the HEAD read O(open rows), unmeasured; arm (ii) has no probe at all. Agent self-declared two early rg -rn calls mangled output and re-derived every affected constant."
+    ],
+    "ts": "2026-08-10"
+  }
 }

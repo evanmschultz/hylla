@@ -1,0 +1,45 @@
+{
+  "id": "EB-B6",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The shared ingest resolver populates the declared batch limits",
+  "objective": "resolve_embedding_guard_deps at crates/hylla-ingest/src/content_runtime.rs:153 builds the GuardConfig at crates/hylla-ingest/src/content_runtime.rs:174 from the declared entry. It now also reads the EB-B1 batch-budget declaration through the fail-loud accessor and fills the BatchLimits field EB-B4 added. An absent declaration is a new typed ContentRuntimeError variant beside the existing MissingMaxInputTokens at crates/hylla-ingest/src/content_runtime.rs:53, following the same map_err-never-bare-question-mark discipline the surrounding code documents at crates/hylla-ingest/src/content_runtime.rs:166-169.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1",
+    "EB-B4"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/content_runtime.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "A fixture cascade declaring the batch budget resolves a GuardConfig whose BatchLimits carry exactly the declared value, asserted through a real Cascade and the real resolve_provider_model, in the style of crates/hylla-ingest/src/content_runtime.rs:499.",
+    "An absent batch-budget declaration surfaces as its OWN typed variant, distinct from ProviderRouteUnresolved and from MissingMaxInputTokens, locked by a test in the family of crates/hylla-ingest/src/content_runtime.rs:535. Failing case: the missing key collapses into the route variant.",
+    "No fallback from the batch budget to max_input_tokens and no compiled number. Failing case: an absent batch declaration yields a working runtime."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 30,
+    "test_loc": 85,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-ingest",
+    "cargo check -p hylla-ingest"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

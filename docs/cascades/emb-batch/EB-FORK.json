@@ -1,0 +1,40 @@
+{
+  "id": "EB-FORK",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "human-verify",
+  "lens": null,
+  "title": "Ruling: is the new batch-budget declaration REQUIRED, and does it break existing configs",
+  "objective": "One ruling is needed before EB-B1 is built, and the planner must not pick it silently. HYLLA section 1 HARDCODES NOTHING forbids a compiled batch bound, and DL-161 says a MISSING declaration is invalid input that every ingest surface rejects BEFORE publication. Applied literally, models.embed_content.max_batch_tokens becomes REQUIRED, and every existing user config plus every fixture that declares an embed_content entry starts rejecting until edited. The alternative readings are: ship it as a user-editable DEFINITION with a shipped default value (the pattern HYLLA section 1 allows for our own defaults), or accept the breaking change as the honest fail-loud. Note the neighbouring precedent already in the code: margin at crates/hylla-config/src/models.rs:217 is OPTIONAL and absent means zero, justified at crates/hylla-ingest/src/content_runtime.rs:139-142 as an honest no-buffer because the hard cap still enforces. That justification does NOT transfer, because an absent BATCH budget has no other enforcer behind it - absence would mean unlimited, which is exactly the silent cap section 1.1.22 forbids.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-config/src/models.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "A recorded orchestrator or developer ruling naming which option is taken and why, and naming what happens to existing declared configs and to every test fixture that declares models.embed_content.",
+    "If a shipped default is chosen, the ruling states WHERE the definition lives such that a user overrides it by declaration, since a compiled constant a user cannot override is a violation even when its value is the one we want (DL-196, DL-197)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only: no build"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

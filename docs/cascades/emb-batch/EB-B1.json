@@ -1,0 +1,45 @@
+{
+  "id": "EB-B1",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Declare models.embed_content.max_batch_tokens in the config authority",
+  "objective": "Add ONE new declared per-model threshold: the AGGREGATE input-token budget a single provider request may carry. Today crates/hylla-config/src/models.rs:199 carries max_input_tokens, which is PER ITEM only (enforced per item at crates/hylla-llm/src/guard.rs:110), and nothing anywhere declares a per-REQUEST total. The new key threads the same path every existing embedding leaf takes: the public field beside crates/hylla-config/src/models.rs:199, the raw parse struct at crates/hylla-config/src/models.rs:308, positive-value validation beside crates/hylla-config/src/models.rs:442, cascade resolution beside crates/hylla-config/src/models.rs:509, assembly at crates/hylla-config/src/models.rs:591, the known-key allowlist at crates/hylla-config/src/models.rs:610, and the module doc table at crates/hylla-config/src/models.rs:13. Plus ONE new fail-loud accessor modelled exactly on require_max_input_tokens at crates/hylla-config/src/models.rs:231, with its own ConfigError variant. NO default value: absence is invalid input, not a Hylla-chosen number (DL-161, HYLLA section 1 HARDCODES NOTHING).",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-FORK"
+  ],
+  "paths": [
+    "crates/hylla-config/src/models.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "A TOML fixture declaring models.embed_content.max_batch_tokens resolves to a Resolved u64 carrying the declaring layer provenance, asserted through a real Cascade and Layer, never a stubbed value.",
+    "A declared value of zero or negative is a typed loud error in the same family as the crates/hylla-config/src/models.rs:836 non-positive cap test. Failing case: zero silently resolves.",
+    "The accessor returns a typed ConfigError naming the algo when the key is ABSENT. It MUST NOT return an unlimited sentinel, a fallback to max_input_tokens, or any compiled number. Failing case: any expression in the new code that yields a batch budget the operator did not write.",
+    "An UNKNOWN key under models.embed_content still rejects. Failing case: the allowlist edit at crates/hylla-config/src/models.rs:610 widens acceptance beyond the one new key."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 45,
+    "test_loc": 90,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-config",
+    "cargo check -p hylla-config"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
