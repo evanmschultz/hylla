@@ -141,8 +141,47 @@ Found by the two QA lanes over the rewritten methodology; none is a design quest
    persistence makes `in_progress → failed → in_progress → complete` read as a clean first-try
    `complete`, so the retro compares the audit against a silently rewritten history.
 
-**ALL FIVE INFRASTRUCTURE ITEMS ARE NOW CLOSED.** Remaining cascade work is the two conversions
-(write the d2-5 re-cut into node format, convert `t0-eviction`, re-cut `emb2`) — not blockers.
+**ALL FIVE INFRASTRUCTURE ITEMS ARE NOW CLOSED.** `t0-eviction` is converted; `d2-5` and `emb2`
+remain in the legacy `.md` form (convert-on-touch, never in a sweep).
+
+### T0 IS PLANNED, VALIDATED, AND **NOT SEALED** — no builder may dispatch (2026-08-09)
+
+`docs/cascades/t0-eviction/` — 22 node records, `check_nodes.py` GREEN. **Both plan-QA lenses
+FAILED it**, so under DL-212 the seal does not lift and NO builder dispatches anywhere in the
+cascade. Proof lane: `not supported`. Sol HIGH (cross-family, `codex-cli 0.147.0`):
+`refuted (9: 8 VERIFIED, 1 SUSPECTED)`. Raw JSONL retained at
+`docs/evidence/T0_PLAN_SOL_FALSIFICATION.jsonl` (84 lines — a 0-exit EMPTY file would have been a
+failed run, not a pass).
+
+**THE LENSES DISAGREED, AND THE CROSS-FAMILY ONE WAS RIGHT.** T0-F3 claimed `HYLLA.md:556`'s
+citation `cmd/ingest.rs:176 next_committed_snapshot()` was stale with the "real site" at `:337`.
+Orchestrator byte-verified: `:176` is the CALL SITE (`let snapshot = next_committed_snapshot(...)`),
+`:337` is merely the definition, and §10 is documenting that the unix-timestamp default is gone —
+so the call site is the CORRECT anchor. **T0-F3 was FABRICATED DRIFT: a "correction" of something
+already right.** The proof lane asserted the finding was real; Sol refuted it with bytes. Claim
+WITHDRAWN in the record. This is the DL-200 / §11.3 class and is the concrete case for why
+same-family review is not an independent lens.
+
+**Revision owed before re-seal** (full list in `cascade.json`'s `unknowns[]`, each byte-verified):
+1. **BLOCKING** — `T0-R2` offers a **kind-allowlist** arm; `HYLLA.md` §1 forbids compiled taxonomy.
+   `T0-FORK`'s acceptance required only "a dated ruling naming BOTH arms", which a
+   constitution-violating arm would satisfy. Acceptance HARDENED in place: the ruling must now show
+   the arm is declaration-driven or explicitly supersede DL-196/197 by name.
+2. `T0-A0` declares `paths: ["docs/"]` but its objective requires editing `HYLLA.md` at the repo
+   ROOT — it cannot reach its own target.
+3. `T0-A0` and `T0-C4` both edit `HYLLA.md` with **no `blocked_by` between them**.
+4. `T0-A0` must also retire `docs/DEFERRED.md:141` (AF7 item e) and `:172` (WG1) — both still claim
+   eviction leaves incident EDGE windows open, while `apply.rs:1680` CALLS `close_incident_edges`.
+5. Branch scoping: `T0-P1`'s "foreign rows selected = 0" never says whether foreign includes another
+   **BRANCH**. An OR arm scoped by artifact but not branch evicts across branches and every
+   single-branch fixture still passes.
+6. `T0-build-qa-falsification` accepts "a named counterexample, **or an explicit PASS**" — no
+   failing case exists for that clause.
+
+**Both lenses independently agreed the OR-EXTEND constraint is SATISFIABLE** — `contract.rs`
+enforces behavioural superset semantics, not literal SQL, so a path-attributed additive selector
+keeps the locator-less `ext` row alive. **The feared design deadlock is not real**; the revision is
+about scope, acceptance rigour, and one constitutional arm.
 
 **Treat every `file:line` below as a hint to re-derive.** Two rounds of this have now shown that
 re-verification finds real defects every time, including in text written to prevent them.
