@@ -46,6 +46,12 @@ One JSON object per file. Unknown keys are a validation error, not a warning —
   "sizing": { "prod_symbols": 1, "prod_loc": 40, "test_loc": 55, "prod_files": 1 },
   "validation_plan": ["CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E 'test(evict)'"],
   "unknowns": [],
+  "seams": [
+    { "producer_ref": "crates/hylla-workflow/src/engine.rs:960",
+      "consumer_ref": "crates/hylla-harness/src/workflow.rs:257",
+      "wire_ref": "crates/hylla-runtime/src/routes.rs:52",
+      "note": "engine → spawner; routes is where they must meet" }
+  ],
   "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
@@ -70,6 +76,12 @@ One JSON object per file. Unknown keys are a validation error, not a warning —
 - **`sizing`** — planner-authored, plan-QA and build-QA re-derive. The builder never writes it
   (DL-152).
 - **`unknowns`** — empty array legal; **key absent is a validation error** (§12).
+- **`seams`** — integration points the plan wires into (§5.5). Each entry needs all three of
+  `producer_ref` (emits), `consumer_ref` (receives) and `wire_ref` (the line that must join them),
+  each `path:line` resolving against real bytes; `note` is optional. Empty array legal, key absent
+  is an error. `wire_ref` is the anchor the seam-deferral hunt reads around — without it "~30 lines
+  either side of the wire point" has no wire point, and the first planner under that wording ran
+  whole-tree `rg` scans instead.
 - **`target_id`** — QA and probe nodes only: the id of the node they verify. Null elsewhere.
 - **`qa_phase`** — QA nodes only: `"plan"` or `"build"`. **A planner node gets FOUR QA nodes over
   its lifetime** — plan-QA twins (§5.3) and build-QA twins (§5.2) — so ids are

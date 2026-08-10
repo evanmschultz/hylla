@@ -111,9 +111,14 @@ Found by the two QA lanes over the rewritten methodology; none is a design quest
    gate without §5.1's "no builder in flight" precondition.
    **Clean, no changes needed:** `cas_audit`, `cas_research`, and the seal/depth rules — zero
    persona mentioned builder release, per-subtree build, or a depth-≥3 condition.
-2. **De-duplicate `SKILL.md`.** It declares it "adds nothing normative" then restates §5.1 and §5.5
-   — and its copies are ALREADY stale (four sweep checks listed against six; the three-way red
-   triage truncated). Replace the bodies with links.
+2. ~~**De-duplicate `SKILL.md`.**~~ **DONE 2026-08-09.** ~20 duplicated blocks replaced with
+   pointers (§4.1-4.4 vocabulary, §1 decomposition, §7 ordering, §3 sizing, §4.5/FORMAT fields,
+   §5.1 role table, §8/§9 failure handling). **The duplication had already produced three live
+   defects, which is the argument for the rule:** it stated the Cargo-lock duration as fact where
+   §5.1 marks it UNVERIFIED; it still taught the prose marker `new — not in tree` after that was
+   replaced by structured `anchor_state`; and it still minted UNPHASED QA ids
+   (`<target>-qa-proof`), the exact plan/build collision `FORMAT.md` had already been corrected
+   for. The frontmatter `description` also still advertised "per-branch parallelism" after DL-212.
 3. ~~**DL-211's real fix.**~~ **DONE 2026-08-09 and PROVEN LIVE.** `subagent_gate.py` now confines
    the six planner/QA `agent_type`s to writes under `docs/cascades/` — path-checked redirections and
    mutating commands, interpreters refused outright (so no script bypass), unparseable segments fail
@@ -125,11 +130,19 @@ Found by the two QA lanes over the rewritten methodology; none is a design quest
    **Residuals, do not round up:** fail-open BY OMISSION (a new persona is unconfined until added to
    `WRITE_CONFINED_AGENTS`) · shell-text parsing, not OS-enforced — real confinement needs the
    settings sandbox `denyWrite` · builders intentionally unconfined.
-4. **`seams[]` is undefined.** §5.5 says "~30 lines either side of the wire point" and nothing
-   defines a wire point; the `pdfcaps` planner substituted whole-file and whole-tree `rg` scans.
-   Add structured `seams[] = {producer_ref, consumer_ref, wire_ref}`.
-5. **Records persist only at plan-close/cascade-close** (§12), so live failure history can vanish.
-   Persist on every status/comment/outcome transition; make the closes validation checkpoints.
+4. ~~**`seams[]` is undefined.**~~ **DONE 2026-08-09.** Defined in §5.5 and `FORMAT.md` as
+   `{producer_ref, consumer_ref, wire_ref, note?}`, all three refs mandatory and `path:line`;
+   empty array legal, absent key an error. `wire_ref` is the anchor the seam-deferral hunt reads
+   around. Checker enforces it — negative-tested 4/4 (empty legal, complete legal, missing
+   consumer+wire RED, missing `wire_ref` alone RED).
+5. ~~**Records persist only at plan-close/cascade-close.**~~ **DONE 2026-08-09.** §12 and
+   `SKILL.md` §7 now require a write-through on every status/comment/outcome transition, with the
+   two closes as validation CHECKPOINTS. The reason is recorded with the rule: close-only
+   persistence makes `in_progress → failed → in_progress → complete` read as a clean first-try
+   `complete`, so the retro compares the audit against a silently rewritten history.
+
+**ALL FIVE INFRASTRUCTURE ITEMS ARE NOW CLOSED.** Remaining cascade work is the two conversions
+(write the d2-5 re-cut into node format, convert `t0-eviction`, re-cut `emb2`) — not blockers.
 
 **Treat every `file:line` below as a hint to re-derive.** Two rounds of this have now shown that
 re-verification finds real defects every time, including in text written to prevent them.

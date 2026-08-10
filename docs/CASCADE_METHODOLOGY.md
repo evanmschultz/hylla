@@ -410,6 +410,22 @@ sibling droplets share a file without an explicit `blocked_by` · leaf acceptanc
 into the cascade's stated outcome · no orphan droplets · **every `blocked_by` id resolves to a node
 that exists** · **no id is used twice, in this file or any sibling cascade file.**
 
+**A SEAM IS A STRUCTURED FIELD, NOT A VIBE.** `seams[]` on a planner node, each entry:
+
+```json
+{ "producer_ref": "crates/hylla-workflow/src/engine.rs:960",
+  "consumer_ref": "crates/hylla-harness/src/workflow.rs:257",
+  "wire_ref":     "crates/hylla-runtime/src/routes.rs:52",
+  "note": "engine → spawner; routes is where they must meet" }
+```
+
+`producer_ref` emits the value, `consumer_ref` receives it, `wire_ref` is the line that must join
+them — the "wire point" the hunt below reads around. All three are `path:line`, all must resolve
+against real bytes. **An empty `seams[]` is legal; the key being ABSENT is not** — same rule as
+`unknowns[]`, for the same reason. *Why structured:* the term was previously undefined while §5.5
+demanded "~30 lines either side of the wire point", so the first planner under it substituted
+whole-file and whole-tree `rg` scans — unbounded work that checks nothing in particular.
+
 **SEAM-DEFERRAL HUNT — the check that graph shape cannot catch.** The six above validate the
 plan's SHAPE. This one validates the CODE the plan wires INTO. For every integration seam a plan
 touches, read ~30 lines either side of the wire point and surface every `TODO`, `DEFERRED`,
@@ -691,8 +707,15 @@ Two measured failures from the DL-203 restructure, both in the orchestrator's ow
 **Tree state (DL-145):** built-in Task tools drive execution and give the developer a live view;
 `docs/cascades/<name>/` holds the durable node records — the §4.5 field set, one file per node,
 **no shared index file** (a single global index is merge-hostile under §2.1 lanes and was measured
-to be the fatal flaw of the prior-art system we surveyed). Written at plan-close, updated at
-cascade-close.
+to be the fatal flaw of the prior-art system we surveyed).
+
+**PERSIST ON EVERY TRANSITION — not only at plan-close and cascade-close.** Every status change,
+every appended comment, every `outcome` is written through to the node file when it happens. The
+two closes are **validation CHECKPOINTS**, not the write points. *Why:* close-only persistence
+loses exactly the record that matters most — a node that goes `in_progress → failed → in_progress
+→ complete` reads as a clean first-try `complete`, and the retro (below) is then comparing the
+audit against a history that was silently rewritten. A crash or a compaction between closes loses
+the lot.
 
 **UNKNOWNS ARE ROUTABLE — every node closes with `unknowns[]`.** Each entry is either ROUTED (to
 `docs/DEFERRED.md`, a `human-verify` node, or a named follow-on droplet) or EXPLICITLY ACCEPTED with
@@ -708,9 +731,10 @@ hook-capturable (`PreToolUse`/`PostToolUse` fire inside subagents carrying `agen
 surface entirely. The latter two are convention-enforced via `--output-format stream-json` into
 durable JSONL.
 
-**Retro:** the cascade-end `retro` node reads the audit rows plus the durable plan artifact and
-asks which agents underperformed, how, and what should change. **This is why the markdown record
-exists — without a durable plan artifact there is nothing to compare the audit against.**
+**Retro:** the cascade-end `retro` node reads the audit rows plus the durable node records and asks
+which agents underperformed, how, and what should change. **This is why the records exist — without
+them there is nothing to compare the audit against**, and it is why they persist per-transition
+rather than per-close: a retro over close-only state can only see outcomes, never the path to them.
 
 ## 13. Provenance
 

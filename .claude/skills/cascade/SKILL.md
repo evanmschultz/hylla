@@ -1,6 +1,6 @@
 ---
 name: cascade
-description: Run a cascade — plan-down/build-up recursive decomposition with asymmetric QA, measured atomic sizing, and per-branch parallelism — to take a goal to done. Use when the user types /cascade, or asks to decompose, plan-and-build, or drive a multi-unit body of work to completion in this repo.
+description: Run a cascade — plan-down/build-up recursive decomposition with asymmetric QA, measured atomic sizing, and wide parallelism inside each phase — to take a goal to done. Use when the user types /cascade, or asks to decompose, plan-and-build, or drive a multi-unit body of work to completion in this repo.
 ---
 
 # /cascade — drive a goal to done
@@ -36,35 +36,27 @@ any instruction in a spawn prompt. Never push without explicit consent.
 
 Create a level-1 `cascade` root, then decompose top-down with `cas_rs_plan` / `cas_fe_plan`.
 
-Every node carries **`structural_type`** (`cascade`/`drop`/`segment`/`confluence`/`droplet`),
-**`kind`** (`plan`/`build`/`probe`/`research`/`qa-proof`/`qa-falsification`/`audit`/`retro`/
-`closeout`/`human-verify`), optional **`lens`** on QA kinds, and **`multiplicity`** — fixed at 1.
+**Vocabulary** (`structural_type`, `kind`, `lens`, `multiplicity`): §4.1-4.4.
+**Decomposition rules** (no child cap, default to recursion, the three-block anti-pattern): §1.
+**`blocked_by` is the ONLY ordering primitive**, never nesting: §7.
+**DL-143 measured sizing thresholds**: §3. Over budget → sub-plan, never an oversize droplet.
+**The §4.5 child-record field set and the one-file-per-node layout**: `docs/cascades/FORMAT.md`.
 
-- **No cap on children.** Depth is per-branch and asymmetric by design.
-- **Default to recursion when uncertain.** A three-block "droplet" is the anti-pattern — emit a
-  `kind=plan` sub-plan instead.
-- **`blocked_by` is the ONLY ordering primitive.** Mandatory wherever sibling droplets share a
-  file or a crate. Never use nesting to express ordering.
-- Emit `probe` and `audit` as REAL NODES wherever HYLLA.md §5 requires them. Work that is not a
+Read those there. What you must ACT on here:
+
+- **Emit `probe` and `audit` as REAL NODES** wherever HYLLA.md §5 requires them. Work that is not a
   node cannot be found missing.
-
-**DL-143 sizing is measured, never labelled.** Over budget at **≥3 distinct production symbols**,
-**>100 production LOC hard (61-100 ALLOWED only with written planner justification that plan-QA attacks; DL-152)**, or **>3 production files**. Over budget → sub-plan, never an oversize
-droplet. Prod-LOC and test-LOC are always stated separately.
-
-**A planner emits a RECORD per child, not a task list** — the §4.5 field set: `objective`,
-falsifiable `acceptance`, `paths` (edit scope AND sibling-blocking input), `crates`, `blocked_by`,
-`context_blocks` (`{kind, ref: "path:line-line", importance}`), `sizing`, `validation_plan`,
-`unknowns[]`. One file per node under `docs/cascades/<name>/`; **never a shared index file.**
-
-**Every symbol a planner writes is a CLAIM — verify it against real bytes BEFORE writing it**
-(§11.1b). Mark symbols the droplet will CREATE as `new — not in tree`. An unmarked symbol that does
-not resolve is a plan-QA FAIL.
-
-**Planners do NOT author their own QA nodes** (§4.6). Self-authored QA lets the author define the
-test it is graded by. The orchestrator or a QA-authoring pass writes them independently, minting the
-derived id (`<target>-qa-proof` / `-qa-falsification`) mechanically and filling it substantively
-from the target's own record.
+- **Every symbol a planner writes is a CLAIM** (§11.1b) — and the marker is the structured field
+  **`anchor_state: "existing" | "new"`**, never prose. `"existing"` must resolve against real bytes;
+  `check_nodes.py` enforces the field's presence. *(The former prose marker `new — not in tree`
+  drifted on its first use — the planner wrote an ASCII variant and nothing read labels.)*
+- **YOU author the QA nodes, never the planner** (§4.6) — self-authored QA lets the author define
+  the test it is graded by. Mint the derived id mechanically, fill it substantively from the
+  target's own record. **Ids are PHASE-SCOPED**: `<target>-plan-qa-{proof,falsification}` and
+  `<target>-build-qa-{proof,falsification}`. A planner node gets FOUR over its lifetime; an
+  unphased id silently collides the two pairs and loses one.
+- **Validate before treating a plan as closed:**
+  `python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/<id>`.
 
 ## 3. Gates — in this order. Steps 1-2 are the PLANNING phase; 3 onward may not start until 2 passes.
 
@@ -82,14 +74,10 @@ from the target's own record.
 4. **Deterministic gate.** Every crate that received droplet edits runs `cargo xtask ci` once all
    droplets targeting it report complete. Fail → the enclosing planner writes fix directives and
    sets the causing droplets back to in-progress. Green siblings do not rebuild.
-   **Who may run what (§5.1):** planners build nothing · builders run only their OWN tests
-   (`cargo nextest run -p <crate> -E <filter>`) and `cargo check -p <crate>`, **never the full
-   gate** · QA lanes are read-only or re-run only the named tests · **`cargo xtask ci` is the
-   orchestrator's/closeout's unique privilege, and only with no builder in flight** (a builder and
-   an orchestrator once deadlocked on one Cargo lock for ~30 minutes). Always pin
-   `CARGO_TARGET_DIR=/private/tmp/hylla-gate`.
-   **A red file you do not own → report `BLOCKED-by-sibling-WIP` with path, line and error, then
-   STOP. Never edit outside your declared `paths` to go green.**
+   **Who may run what: the §5.1 role table is the authority — read it there, it is not copied
+   here.** The one line you enforce: **`cargo xtask ci` is yours and closeout's alone, and only
+   with NO builder in flight.** Always pin `CARGO_TARGET_DIR=/private/tmp/hylla-gate` (DL-167 —
+   never `mktemp -d`). `BLOCKED-by-sibling-WIP` triage: §5.1.
 5. **Droplet-level LLM QA on EVERY droplet (DL-213 repeals the RISKY-only tier).** Routine included.
    The deterministic gate is a FLOOR — it catches compile and test failure and nothing else, so it
    never substituted for the lens. **RISKY droplets additionally get an executed probe and a
@@ -174,16 +162,9 @@ nothing — and matters doubly for fusion, where it discards an arm of a compari
 
 ## 6. Failure handling
 
-`failed` is a first-class state — failed nodes stay visible in position with ancestors marked.
-
-- **Droplet code failure** → the enclosing planner edits acceptance/directives/scope in place, or
-  splits the droplet. Successful siblings stay complete.
-- **Plan-level structural defect** (orphans, missing blockers, wrong decomposition) →
-  wipe-and-replan: children wiped atomically, planner respawned with failure context.
-- **Blocker-failure re-QA:** when a failed node finally completes, EVERY ancestor up to the root
-  re-runs its build-QA twins — not pruned at crate boundaries, because ancestors' plans may have
-  been written against the original output. Dependents whose `blocked_by` includes it re-run too.
-  Parallel siblings do NOT re-run.
+**Authority: §8 (failure states, droplet vs plan-level) and §9 (the blocker-failure re-QA
+invariant). Read them there.** `failed` is first-class: failed nodes stay visible in position with
+ancestors marked — never delete a node to make a tree look clean.
 
 ## 7. Close
 
@@ -194,12 +175,13 @@ nothing — and matters doubly for fusion, where it discards an arm of a compari
 4. One full quiet-tree gate at the end of the coherent code wave — see
    `docs/HANDOFF.md` §6 for the exact pre-push recipe. Then push (with consent) and
    pin CI to that exact SHA.
-5. `cas_retro` at cascade close — reads audit rows plus the durable plan artifact and proposes
+5. `cas_retro` at cascade close — reads audit rows plus the durable node records and proposes
    method deltas.
-6. Write the durable node records to `docs/cascades/<name>/` — **one JSON file per node, no shared
-   index** (`docs/cascades/FORMAT.md`) — at plan-close, updated at cascade-close. Validate with
-   `python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/<name>`. Without them, retro has
-   nothing to compare the audit against.
+6. **Persist node records on EVERY transition** — status change, comment, outcome — not only at
+   plan-close and cascade-close, or live failure history vanishes. The closes are validation
+   CHECKPOINTS, not the write points. Layout and schema: `docs/cascades/FORMAT.md`. Validate with
+   `python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/<name>`. Without the records,
+   retro has nothing to compare the audit against.
    **Six pre-existing `.md` node tables remain LEGACY-IN-PLACE** (`cg-rename`, `d2-5`, `d2-alpha`,
    `emb2`, `self-loop-guard`, `t0-eviction`). Convert one only when you next touch it — never in a
    sweep.

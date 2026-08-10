@@ -103,8 +103,18 @@ for nid, n in nodes.items():
 # FORMAT.md: unknown keys are a validation error, not a warning.
 KNOWN = set(REQUIRED) | set(PLANNER_FIELDS) | {
     "parent","lens","risky","multiplicity","require_children_complete",
-    "target_id","qa_phase","comments","outcome",
+    "target_id","qa_phase","comments","outcome","seams",
 }
+
+# seams[] entries must carry all three refs (METHODOLOGY §5.5). Empty list is
+# legal; a half-specified seam is not — it is the undefined-term failure that
+# made the first planner substitute whole-tree rg scans.
+for nid, n in nodes.items():
+    for s in n.get("seams") or []:
+        for k in ("producer_ref", "consumer_ref", "wire_ref"):
+            if not s.get(k):
+                problems.append(f"{nid}: seam missing '{k}' — all three refs "
+                                f"are required (got {sorted(s)})")
 for nid, n in nodes.items():
     for k in n:
         if k not in KNOWN:
