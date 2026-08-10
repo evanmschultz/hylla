@@ -84,11 +84,38 @@ def categorize(name: str) -> str:
 # Substantive work = the point by which graphify grounding must have happened.
 SUBSTANTIVE = frozenset({"Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"})
 
-GIT_MUTATION_RE = re.compile(
-    r"\bgit\b[^|;&]*\b(commit|push|add|merge|rebase|reset|stash|restore|"
-    r"cherry-pick|tag|rm|mv|am|apply|checkout|switch|branch\s+-[dDmM])\b")
 # Read-only git allowed to subagents; 'checkout'/'switch' flagged for review
 # (could be file restore). Flag, don't verdict.
+GIT_MUTATING_VERBS = frozenset({
+    "commit", "push", "add", "merge", "rebase", "reset", "stash", "restore",
+    "cherry-pick", "tag", "rm", "mv", "am", "apply", "checkout", "switch",
+})
+
+
+def git_mutates(cmd: str) -> bool:
+    """True when a segment invokes git with a MUTATING subcommand.
+
+    The subcommand must be the first non-flag token after `git`. A verb
+    matched anywhere in the segment flags `git diff crates/…/restore.rs` and
+    `rg -n "worktree"` as mutations — measured twice against real research
+    streams. A mutation detector that cries wolf is one the reader learns to
+    skip, so precision here IS the safety property.
+    """
+    for seg in re.split(r"[|;&]+", cmd):
+        toks = seg.split()
+        for i, tok in enumerate(toks):
+            if tok != "git" and not tok.endswith("/git"):
+                continue
+            for nxt in toks[i + 1:]:
+                if nxt.startswith("-"):
+                    continue
+                if nxt in GIT_MUTATING_VERBS:
+                    return True
+                if nxt == "branch":
+                    return any(f.startswith("-") and set(f[1:]) & set("dDmM")
+                               for f in toks[i + 1:])
+                break
+    return False
 
 SHELL_WRITE_RE = re.compile(
     r"(^|[|;&]\s*)(tee|dd)\b|>{1,2}\s*[^&\s]|\bsed\s+-i\b|\bcp\b|\bmv\b|"
@@ -390,7 +417,7 @@ def render_toon(event: str, agent_id: str, meta: dict, calls, errors,
             oos.append((idx, name))
         if name == "Bash":
             cmd = str(c["input"].get("command", ""))
-            if GIT_MUTATION_RE.search(cmd):
+            if git_mutates(cmd):
                 flags.append("git_mut")
                 git_muts.append((idx, cmd))
         rows.append((idx, name, bucket, "ERR" if is_err else "",
