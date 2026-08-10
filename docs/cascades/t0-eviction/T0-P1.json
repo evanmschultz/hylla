@@ -7,7 +7,7 @@
   "lens": null,
   "title": "FK-1(c) mechanism - does the additive NodeId-range predicate select exactly the stranded rows",
   "objective": "Scratch harness, real libsql, production DDL. Determine whether the additive NodeId-range predicate selects every IN-MECHANISM locator-less kind (the SIX enumerated in acceptance, NOT all eight - deps.Package and code.ImportTarget are excluded as unreachable) and spares corpus, working and foreign rows, and whether it plans as an index range-scan.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "T0-P0"
@@ -88,7 +88,36 @@
       "ts": "2026-08-09",
       "author": "orchestrator",
       "body": "REVISION PASS, item 5 cleared. Sol raised branch scoping as SUSPECTED; orchestrator byte-verified and it is now VERIFIED \u2014 apply.rs:1614 reads `WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3`, so branch IS part of the live key and an artifact-only OR arm evicts across branches. FOREIGN is now DEFINED in acceptance over all three columns, and the cross-branch control is its own mandatory clause with its own failing case rather than a note in unknowns."
+    },
+    {
+      "ts": "2026-08-09",
+      "author": "orchestrator",
+      "body": "ACCEPTED, orchestrator re-read the raw captures for the three claims that change the design: the `SCAN nodes` plan and the UNION contrast in RAW_T0P1_PHASE2.txt, the 5-vs-6 single-family miss and the src/a.rs cross-hit in RAW_T0P1_PHASE3.txt."
+    },
+    {
+      "ts": "2026-08-09",
+      "author": "orchestrator",
+      "body": "RULING - UNION-OF-ARMS SATISFIES THE OR-EXTEND CONSTRAINT. The probe routed this up as unresolved. The constraint is SEMANTIC, not syntactic: its purpose is that the file_path key is never REPLACED and that contract.rs:5179-5216 keeps passing, i.e. a locator-less node still survives eviction of a path it does not belong to. The UNION form preserves the live predicate verbatim as the left-most subquery and only ADDS arms, so it is strictly additive and the contract was measured to hold. FK-1(c) proceeds in UNION shape. The single-statement OR shape named in the fork proposal is WITHDRAWN on evidence - it works semantically and fails on plan."
+    },
+    {
+      "ts": "2026-08-09",
+      "author": "orchestrator",
+      "body": "TWO OF THIS NODE ACCEPTANCE CLAUSES WERE DEFECTIVE. Recorded here rather than rewritten, because the node is complete and post-hoc editing acceptance hides that the clause was wrong; the corrections are carried forward to T0-D1 where they act.\n(1) Clause 5 specified the WRONG collision. src/a vs src/ab can never collide - \"b\" (0x62) > \"0\" (0x30) so it falls outside [P, P||\"0\") under any form. The REAL collision is src/a vs src/a.rs: \".\" (0x2E) < \"0\" (0x30), and EVERY byte in 0x00-0x2F is a false-positive suffix (. - space + , ! # $ % & ' ( ) *). A module dir and its module file are an ordinary co-existing pair. The naive loose range selects src/a.rs when evicting src/a - measured, 1 cross-hit. The tight split (node_id=?exact OR range [P||\"/\", P||\"0\")) is what prevents it, and is LOAD-BEARING.\n(2) Clause 2 required \"working rows selected = 0\", which is unsatisfiable and was already false under the LIVE predicate: reject_working_clobber (apply.rs:1629) is the designed handler, not a guarantee of non-selection. EXT-TIGHT selects one additional working row, so an eviction over a path with a live GDD session on its locator-less code.File now trips that guard where it previously did not. Fail-loud and arguably correct, but it is a BEHAVIOUR DELTA and must be an explicit decision, not a side effect."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "SPLIT \u2014 selection semantics hypothesis-supported; the index range-scan clause REFUTED",
+    "ts": "2026-08-09",
+    "evidence": [
+      "CLAUSE 1 SUPPORTED: all SIX in-mechanism kinds selected across three paths. The LIVE predicate on the same path selects 2, both located - the four locator-less rows are exactly the stranded set.",
+      "CLAUSE 2 SUPPORTED for foreign (0 under all four scopings; corpus rows store scope_kind=corpus/artifact_id=\"\"/branch=\"\" per lib.rs:1347 and are filtered by the equality prefix before the OR arm). NOT satisfiable as written for WORKING rows - see the clause-defect comment.",
+      "CLAUSE 3 SUPPORTED, and the mechanism inverts the expected one: zero cross-branch selection both directions, because NodeIdBuilder::new roots the prefix at <artifact_id>@<branch> (ids.rs:51-55), so the RANGE arm is branch-scoped BY CONSTRUCTION. The failing case was reproduced at 1 leak - and the leaking arm is file_path=?4, the LIVE arm, not the new ones.",
+      "CLAUSE 4 REFUTED. Single-statement OR plans as `2|0|0|SCAN nodes` at 28 rows AND at 20,028 rows post-ANALYZE, degrading the LIVE indexed lookup. ANALYZE-state dependent, the DL-192 hazard class. A UNION-of-arms form delivers the IDENTICAL six-row set with four indexed SEARCHes, two of them genuine node_id range-scans on idx_nodes_identity (schema.rs:91-92).",
+      "CLAUSE 5 SUPPORTED as specified (src/a vs src/ab = 0 cross-hits, both forms) but the specified case is the WRONG one - see the clause-defect comment.",
+      "CLAUSE 6 SUPPORTED and it CORRECTS the plan: there are FOUR ingest-minted id shapes, not two. Two are path-keyed and BOTH arms are required - a primary-only arm selects 5 of 6, missing the content anchor #content:src/a/function:d34db33f:0. code.ImportTarget (import:<Lang>[:<dir>]:<spec>) and deps.Package (deps-packages/...) are the other two, both correctly unselected. Composers exhaustive: NodeIdBuilder ids.rs:51,63,69 plus its sole replay builder/ids.rs:74.",
+      "T0-F4 CONTRACT HOLDS: contract.rs:5179-5216 replicated, evc-ext NOT selected under OR-extension.",
+      "ENV: standing gate dir reused, no dir minted; real libsql 0.9.30, production DDL via ensure_schema, seeded through the production apply(ChangeSet) path; external sqlite3 never used; zero production files touched.",
+      "Evidence: docs/evidence/T0_P1_RANGE_PREDICATE.txt (263 lines, all three phases)."
+    ]
+  }
 }
