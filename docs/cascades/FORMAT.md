@@ -167,6 +167,12 @@ droplet and the plan root to `complete` with no QA nodes added yields four FAILs
 **Exempt from build-QA by construction:** `qa-*`, `probe`, `audit`, `human-verify`, `research`.
 Those kinds ARE verification or evidence dispatches; requiring twins on them recurses without bottom.
 
+**The checker has its own negative tests** — `.claude/skills/cascade/check_nodes_test.py`, 16 cases,
+each mutating a real cascade and asserting the verdict FLIPS. **A rule with no test that makes it go
+RED is not a rule**: this validator's first green run certified a cascade with zero QA nodes, and on
+the same day `subagent_gate_test.py` was 32/32 green while two real bypasses were live. Run it after
+any change to `check_nodes.py`.
+
 **Not a CI gate, deliberately.** Coupling the product merge gate to dev-tooling format is a
 dependency we do not want. The orchestrator runs it at plan-close; plan-QA-falsification re-runs it.
 
