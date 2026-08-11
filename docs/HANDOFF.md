@@ -105,10 +105,10 @@ prevents.
      production doc-comments in the SAME change** (`hylla-llm/src/fence.rs:1`,
      `prompts/mod.rs:2,:17`) — they cite `§4 rule 1b` and `§4.2`, which have no §-numbers to land on
      any more.
-   - `MVP_EXECUTION_PLAN.md` — **NOT SAFE TO DELETE. The fold is real work, seven items, all
-     single-sourced** (verified by ripgrep across every surviving authority): (1) the `active_units`
-     36-row table `:20-57` — which is the REFERENT of this file's own "MVP feature-complete ="
-     definition, so deleting it voids that definition; (2) the `lanes[7]` block `:178-186`; (3) the
+   - `MVP_EXECUTION_PLAN.md` — **NOT SAFE TO DELETE. Seven fold items, all single-sourced** (verified
+     by ripgrep across every surviving authority). **Item (1) is DONE:** the 19 open rows of the
+     `active_units` table are now VERBATIM in §3 of this file, and that section no longer points at
+     the plan doc for its own definition. **Six remain:** (2) the `lanes[7]` block `:178-186`; (3) the
      S1-S4 / Sk1 / Em1-Em5 / Hs1-Hs2 / V1-V7 / Q1-Q6 / GV1-GV3 track unit specs `:196-297`; (4) the
      Track S status paragraph with its landing SHAs `:203-215`; (5) checkpoint publication notes
      `:59-139`; (6) the parallel-lane graph and integration fences `:94-98,:129-130`; (7) the E2E
@@ -123,11 +123,12 @@ prevents.
      but the behaviour ships — `app/src-tauri/src/hylla.rs:264,:281,:285` resolves width BEFORE
      `ensure_schema`, and the devserver does the same; no commit greps that unit id, so the SHA is
      UNKNOWN while the behaviour is not.
-     **CONTESTED, do not treat either number as settled:** re-derivation counts **19 open units**,
-     not the 18 this file claimed, and the 18 could not be reproduced. The set difference against
-     the "MVP feature-complete =" list below is confirmed: it OMITS `MCPID`, `ICKPT-M`, `SVCHK`,
-     `E4C-1`, `Em5C`, `Em5K`, `FE3d`, `EM2B`, `Q4` — 9 units — and names nothing absent from the
-     plan. Only 2 of the 36 rows have been status-verified against real code; the other 34 have not.
+     **RESOLVED — the open count is 19, and the old "18" was simply wrong.** Direct count of the
+     36 rows: 15 carry a `LANDED*` status, 21 do not, and 2 of those 21 (`ICKPT`, `E4C-1B0F`) are
+     byte-verified landed despite their labels — leaving 19. The nine units the old
+     feature-complete list omitted were `MCPID`, `ICKPT-M`, `SVCHK`, `E4C-1`, `Em5C`, `Em5K`,
+     `FE3d`, `EM2B`, `Q4`; all nine are now carried in §3. Only those 2 rows are status-verified
+     against real code — **the other 19 carry whatever status their author last wrote.**
    - `MVP_BUILD_PLAN.md` — **SAFE TO DELETE once two things land in the same change.** Self-declared
      superseded at `:3`, and by that self-declaration 12 of its 14 headings are dead. (The former
      "24 of 29 sections" is REFUTED — the file has 14 headings, 3 `#` + 11 `##`, and 29 is not
@@ -1058,13 +1059,43 @@ prompt axes **do not exist** though G12 requires them.
 
 ## 3. MVP ACCEPTANCE — three e2e demos (DL-159)
 
-**MVP feature-complete = EVERY applicable prerequisite in the active `docs/MVP_EXECUTION_PLAN.md`
-overlay green, AND SPEC §8.1 G12 passed, AND the three DL-159 demos completed.** §2 above lists
-PRIORITY DELTAS, **not the complete prerequisite set** — E7b/E7c/E8, WFAUTH-2/3, NCA-2/3/4, GPAR-PRE,
-PR1a/b/c, and WF5C are all still live units, and `SPEC.md:2537` mandates G12 after every feature
-prerequisite. **Do not conclude "D2 + EMB2 + Community + demos = MVP."** The demos run through REAL
-Hylla workflows on REAL data, graded by the research bar. **Every pipeline is a WORKFLOW, never
-compiled in.**
+**MVP feature-complete = every unit below closed, AND G12 passed, AND the three DL-159 demos
+completed.** G12's full definition is `HYLLA.md` §3 "G12 fresh-dogfood acceptance" — the rebuilt
+`SPEC.md` does not mention G12 at all (`grep -n G12 SPEC.md` = zero), which is correct: G12 is an
+acceptance process, not a product invariant, and it belongs in the execution authority. The demos run through REAL Hylla workflows on REAL data, graded by the
+research bar. **Every pipeline is a WORKFLOW, never compiled in.** §2 above lists PRIORITY DELTAS and
+is NOT the prerequisite set — this table is.
+
+**19 OPEN UNITS**, verbatim. The source table carried 36 rows, 15 labelled landed; two more —
+`ICKPT` and `E4C-1B0F` — are byte-verified landed despite their labels and are dropped here.
+`ICKPT` shipped at `a3bb4f7a` with all four files tracked in HEAD; `E4C-1B0F`'s behaviour ships at
+`app/src-tauri/src/hylla.rs:264,:281,:285`, which resolves model width before `ensure_schema`, and in
+the devserver. **Only those two rows are status-verified against real code. The other 19 are NOT** —
+each carries the status its author last wrote, and must be re-derived before it is acted on.
+
+```toon
+open_units[19]{unit,status,dependency_or_gate}:
+  MCPID,PENDING,"DL-137: crates/hylla-mcp never overrides rmcp's default get_info/server_info (rmcp handler/server.rs:389-391 returns ServerInfo::default(), name/version from CARGO_CRATE_NAME/CARGO_PKG_VERSION), so Hylla's MCP server advertises itself to EVERY client as `rmcp` 2.1.0 instead of `hylla`. Byte-confirmed: no get_info/server_info/ServerInfo in hylla-mcp/src. Small bounded fix; affects client-visible identity and any harness/telemetry keyed on serverInfo. Not protocol-version related — 2025-11-25 is rmcp LATEST in both 2.1.0 and 2.2.0"
+  ICKPT-M,PENDING,"migration backstop for the ICKPT-CHK class. ALTER TABLE ADD COLUMN (schema.rs:451-458) can never install a table-level CHECK and SQLite cannot add one to an existing table, so a database created with the permissive CHECK keeps it forever; ingest_checkpoint.rs:121 hydrates before replacement, so ONE malformed row is persistent artifact-level ingest denial. Currently VICTIMLESS: ingest_checkpoints is absent from HEAD and from every commit, so no released/committed corpus carries the old CHECK, and G12 starts from empty current-schema DBs. Required before this table ships in any form that must tolerate pre-fix databases; needs a table-rebuild migration = own RISKY unit with crash-safety analysis"
+  SVCHK,PENDING,"schema.rs:127-136 snapshot_versions declares NULL-paired version/scheme in the module doc but carries NO CHECK enforcing it. NOT the 3VL class (no CHECK exists to evaluate NULL) — an absent constraint. Deliberately unfixed: ensure_snapshot_version_scheme_column intentionally leaves legacy rows version-with-NULL-scheme so mapping hydration fails loud (F8). Adding a naive CHECK is a POLICY change and needs a developer ruling, not builder discretion"
+  E4C-1,IN_PROGRESS,"d9a007c+dd15911 land typed provider authority + one-pass full model/provider resolution with provenance and no secret read; E4C-1B0 is published and exact-SHA CI-green at 5c0bef94/run 30312882669: one CLI cascade resolves data dirs plus models.embed_content width before shared schema creation/reopen, with wrong-width and missing-dimension probes; E4C-1B1E fixes explicit embedding/enrichment eligibility without excluding contentless doc roots; E4C-1B1R lands reject-capable production embed/events; split integration remains E4C-1B2 after EM2B"
+  Em5C,PENDING,"general settings-aware consumer cascade: define and wire the ruled defaults<TOML<settings.db<env precedence for model consumers without letting E4C-1B0 invent a private settings overlay; preserve provenance and fail-loud shadowing; separately capped because the settings consumer substrate is not landed"
+  Em5K,PENDING,"hylla-config prefix/key-enumeration or equivalent typed presence API so an empty or unknown-only models.embed_content table cannot be mistaken for true absence; fail loud on unknown model leaves; required before full model-config acceptance, separately capped from the two-file E4C-1B0 bootstrap"
+  E7b,IN_PROGRESS,"E7b-1 de8b732 lands exact ConceptMutation CAS substrate; d6d178e routes production expresses through fresh-anchor CAS and proves real two-handle submit-vs-prune exclusion; DL-120 approves a typed atomic multi-scope concept transaction; E7b-2B1 storage primitive then E7b-2B2 handler/lowering remain"
+  E7c,PENDING,"strictly after E7b; wm inventory lock + authority funnels"
+  FE3d,PENDING,"strictly after FE3c; remove Sigma because Cosmos supersedes it, then measure the actual size delta + explicitly rebaseline the goal (test seam moved to FE3b-B so FE3b can be green)"
+  EM2B,PENDING,"atomic branch-pinned split ChangeSet"
+  Q4,PENDING,"CLI feature matrix + slim-sidecar rebaseline"
+  PR1a,PENDING,"DL-114: M0 effective-prompt authority/provenance + non-concept code/document/paper production wiring; RISKY, <=4 files"
+  PR1b,PENDING,"strictly after PR1a: persisted paper/book/ebook kind + real PDF/EPUB routing and prompt selection; current EPUB incorrectly routes to the PDF-only loader and two ordinary PDF tests return early as PASS when Pdfium is absent; RISKY slices, <=4 files each"
+  PR1c,PENDING,"strictly after PR1a; CS1 prerequisite satisfied: sense-safe concept taxonomy/wiring/provenance; RISKY, <=4 files"
+  WF5C,PENDING,"generated native Codex profile/tool-inventory pin + forbidden built-in shell/file/git absence proof + deterministic canary/evidence composition; NCA exclusively owns durable server-side MCP run/call lifecycle; headless codex is forbidden; RISKY slices, <=4 files; before G12"
+  E8,PENDING,"after pending E7c; E6/CS1/R7 workflow hosting/provider authority landed; serialize behind E4C-1/Q4 on hylla-cli/src/cmd/ingest.rs; current link path remains caller-authored, slug-reconstructing, authless, without check_write, and has no standing trigger; E8 owns exact-ID/provider-authorized prefilter/verdict/link conversion plus write funnel"
+  WFAUTH,IN_PROGRESS,"WFAUTH-1 465009b3 is pushed/CI-green: serve binds exact session/shadow identity and fails partial/hollow authority before startup; WFAUTH-2 upstream argv materialization → WFAUTH-3 pair-shaped pinning → G12b projection parity remain; 94063623/run 30240558977 green"
+  NCA,IN_PROGRESS,"NCA-1 cc62e715 is pushed/CI-green: no-DDL durable Running/Pending lifecycle, BEGIN IMMEDIATE gapless sequence allocation, exact finalization, typed malformed-state rejection, orphan-promotion compatibility; NCA-2 interceptor → NCA-3 serve/stdio lifecycle → NCA-4 stale-session reporting remain; 94063623/run 30240558977 green"
+  GPAR,IN_PROGRESS,"stats/shortest-path/god-nodes/community membership/FTS cursor are landed; GPAR-PRE owns real community summaries, raw graph-nav work bound, token-budget contract, post-E4 production hybrid query/blend, and later nav shape; G12-GPAR-PROOF runs inside the mandatory G12 stop on its fresh corpus, never as a prerequisite to creating that corpus"
+```
+```
 
 - **CODE** — a real Python lib → recursive transitive dependency closure to LEVEL 0 → a REAL
   previously-unreported vulnerability, confirmed by STATIC + DYNAMIC + RUNTIME. Multi-agent consensus
