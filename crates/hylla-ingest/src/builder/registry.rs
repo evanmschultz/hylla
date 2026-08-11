@@ -1,4 +1,4 @@
-//! Store-backed stable-slug registry (SPEC §6.9).
+//! Store-backed stable-slug registry.
 //!
 //! A declaration's primary [`NodeId`] must stay the same across a re-ingest
 //! even when the source renames it — otherwise every enrichment summary
@@ -21,11 +21,9 @@
 //! [`NodeLookup`] is a deliberately narrow port (one read method, not the
 //! full `hylla_storage::Storage` surface) so this module has no dependency
 //! on any concrete storage adapter — `hylla-storage-libsql` is only a
-//! dev-dependency of this crate today (`docs/MVP_BUILD_PLAN.md`'s U2.3
-//! `blocked_by` excludes U1.9, which is what lands `impl Storage for
-//! LibsqlStorage`), so real in-process-libsql coverage comes from a
-//! test-local `impl NodeLookup for LibsqlStorage` instead of a production
-//! dependency on either `hylla-storage` or `hylla-storage-libsql`.
+//! dev-dependency of this crate, so real in-process-libsql coverage comes
+//! from a test-local `impl NodeLookup for LibsqlStorage` instead of a
+//! production dependency on either `hylla-storage` or `hylla-storage-libsql`.
 
 use hylla_model::{Node, NodeId, Scope};
 

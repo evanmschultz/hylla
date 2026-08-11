@@ -1,6 +1,5 @@
 //! Embedded (libsql) storage adapter for Hylla — the primary, no-Docker
-//! backend (SPEC "embedded backend = libsql 0.9.30 now" ruling,
-//! `docs/MVP_BUILD_PLAN.md` preamble).
+//! backend.
 //!
 //! This crate builds [`LibsqlStorage`] up incrementally across Wave 1 units:
 //! the prior unit (schema + apply + artifact bookkeeping) landed the write
@@ -320,7 +319,7 @@ pub enum LibsqlError {
     },
 
     /// `record_snapshot_version` hit an existing `(artifact_id, branch,
-    /// snapshot)` mapping key (SPEC §3.1.2.2, F4 ruling): the mapping is
+    /// snapshot)` mapping key: the mapping is
     /// write-once, so this is a LOUD zero-overwrite reject (double-ingest /
     /// double-commit at one snapshot), mirroring
     /// [`hylla_storage::StorageError::SnapshotVersionConflict`]. Detected by an
@@ -488,7 +487,7 @@ pub enum LibsqlError {
     #[error("failed to (de)serialize a stored JSON column: {0}")]
     Json(#[from] serde_json::Error),
 
-    /// `apply_cas`'s compare-and-set predicate did not hold (SPEC §6.7.6.2):
+    /// `apply_cas`'s compare-and-set predicate did not hold:
     /// the target node's open row drifted (concurrent mutation, eviction, or
     /// ABA caught by `version_start`) between the GDD file-edit resolve and
     /// the graph write. Loud, zero writes — mirrors
@@ -548,7 +547,7 @@ pub enum LibsqlError {
     /// was called a second time with a DIFFERENT width. The width is fixed once
     /// set (the `F32_BLOB(n)` index is built for exactly one `n`); honoring a
     /// second width would create/query rows the existing index cannot match.
-    /// Loud reject rather than a silent last-writer-wins (§6.3.2.5 no mixed
+    /// Loud reject rather than a silent last-writer-wins (no mixed
     /// dimensions).
     #[error(
         "vector index already configured at width {existing}, cannot reconfigure to {requested} \
@@ -565,7 +564,7 @@ pub enum LibsqlError {
     /// whose EXISTING `node_embeddings` table was built for a `F32_BLOB(n)`
     /// width that differs from the width this store is now configured for.
     /// Silently re-creating the table or writing mixed-width rows into it would
-    /// corrupt the ANN index (SPEC §6.3.2.5 — never a silent re-create / mixed
+    /// corrupt the ANN index (never a silent re-create / mixed
     /// index), so this fails LOUD naming both widths; the operator must open at
     /// the matching width or migrate the corpus deliberately.
     #[error(
@@ -626,8 +625,8 @@ pub enum LibsqlError {
     /// collapse onto the single committed backfill snapshot without losing an
     /// embedding — a DRIFTED / foreign table shape (a well-formed pre-WG6 table's
     /// PK forbids duplicate identities, so the injective backfill is guaranteed
-    /// there). Fails LOUD naming the collision count (SPEC §1.1.22 NO SILENT
-    /// CAPS), never a silent last-writer-wins backfill that drops a vector.
+    /// there). Fails LOUD naming the collision count (NO SILENT CAPS), never a
+    /// silent last-writer-wins backfill that drops a vector.
     #[error(
         "cannot migrate node_embeddings to the versioned (WG6) schema: {duplicates} duplicate \
          node identities would collide on the backfill snapshot (drifted/foreign table); \
@@ -648,7 +647,7 @@ pub enum LibsqlError {
     /// pre-WG6 table to migrate nor a fully-migrated one to reuse. Accepting it
     /// (the old `version_start`-only probe) let `top_k` / the superseding upsert
     /// reference a missing `version_end` and fail at RUNTIME. Fails LOUD naming
-    /// exactly what the full WG6 shape is missing (SPEC §1.1.22 NO SILENT CAPS),
+    /// exactly what the full WG6 shape is missing (NO SILENT CAPS),
     /// so the operator migrates deliberately rather than hitting an opaque
     /// query-time error.
     #[error(
@@ -708,8 +707,8 @@ pub enum LibsqlError {
     /// [`hylla_model::SearchQuery::language`], but this adapter's `nodes`
     /// schema (`crate::schema`) carries no `language` column to filter on
     /// yet. Rather than silently ignoring the facet and returning
-    /// every-language results (the exact silent-cap failure class SPEC
-    /// §1.1.22 forbids for a filter parameter that exists specifically to
+    /// every-language results (the exact silent-cap failure class forbidden
+    /// for a filter parameter that exists specifically to
     /// narrow results), this is rejected loudly so a caller relying on the
     /// filter cannot mistake an unfiltered result set for a filtered one.
     #[error(
@@ -979,7 +978,7 @@ impl LibsqlStorage {
     /// the SAME width is idempotent `Ok`; re-configuring a DIFFERENT width is a
     /// LOUD [`LibsqlError::VectorDimReconfigured`] (a silently-honored second
     /// width would create/query rows at a dimension the already-built index
-    /// cannot match — the exact mixed-dimension corruption §6.3.2.5 forbids).
+    /// cannot match — the exact mixed-dimension corruption).
     ///
     /// # Errors
     /// [`LibsqlError::VectorDimReconfigured`] if already configured at a
@@ -1029,7 +1028,7 @@ impl LibsqlStorage {
 /// `ensure_schema`, never the module-internal `ensure_search_schema`/
 /// `ensure_vector_schema` directly. `dep_drift` has no dedicated write path
 /// in this adapter yet (no unit through this one has built dependency-drift
-/// bookkeeping — SPEC §6.12's cross-surface JOIN is `hylla-deps`'s job, fed
+/// bookkeeping — the cross-surface JOIN is `hylla-deps`'s job, fed
 /// by a future storage extension), so it honestly reports "nothing tracked
 /// yet" via an empty `Vec` rather than a fabricated finding.
 #[async_trait]

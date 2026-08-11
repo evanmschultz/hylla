@@ -2,10 +2,9 @@
 //! and real-data fixtures, no Docker): [`hylla_ingest::builder::code`]
 //! against a REAL [`LibsqlStorage`] backing the store-backed slot registry.
 //!
-//! This is the acceptance test for U2.3 (`docs/MVP_BUILD_PLAN.md`): a
-//! renamed declaration re-ingest keeps its primary ID stable, mints a
-//! `renamed-to` alias edge, and does not orphan a summary attached to the
-//! prior version's row.
+//! Acceptance: a renamed declaration re-ingest keeps its primary ID stable,
+//! mints a `renamed-to` alias edge, and does not orphan a summary attached to
+//! the prior version's row.
 
 use camino::Utf8PathBuf;
 use futures::StreamExt;
@@ -751,7 +750,7 @@ async fn builder_code_real_multi_decl_file_mints_unique_ids_for_every_declaratio
         .expect("apply must accept the whole real-file build output");
 }
 
-/// SPEC §6.2 / DL-45 content-duplication FULL conformance at the builder
+/// Content-duplication FULL conformance at the builder
 /// seam: the `code.File` node carries the whole file source byte-for-byte,
 /// and every decl node carries the EXACT source slice of its locator byte
 /// range — asserted against the on-disk source, and the build still applies
@@ -862,7 +861,7 @@ async fn builder_code_tier2_sites_emit_nodes_with_extracted_containment_and_no_i
         .find(|n| n.core.kind.as_str() == "code.ResourceRelease")
         .expect("drop(f) -> code.ResourceRelease node");
 
-    // Content-duplication invariant (SPEC §6.2): each tier-2 node's content is
+    // Content-duplication invariant: each tier-2 node's content is
     // a byte-substring of its enclosing decl's content.
     for site in [acq, rel] {
         let c = site

@@ -1,8 +1,8 @@
-//! `IngestPipeline` — the top-level ingest entry point (`docs/MVP_BUILD_PLAN.md`
-//! U2.6): walks a repo root, routes+builds every surviving file, lands the
-//! structural batch through [`Storage::apply`], persists an optional atomic
-//! embedding-outcome batch, and advances the artifact head last — after first
-//! enforcing the forward-only re-ingest guard (SPEC §3.1.13/§3.7):
+//! `IngestPipeline` — the top-level ingest entry point: walks a repo root,
+//! routes+builds every surviving file, lands the structural batch through
+//! [`Storage::apply`], persists an optional atomic embedding-outcome batch,
+//! and advances the artifact head last — after first enforcing the
+//! forward-only re-ingest guard:
 //! a version that is not strictly forward of the artifact's currently-recorded
 //! `latest_version` is rejected with a structured [`IngestError::NotForward`]
 //! BEFORE any walking/building/writing happens, so a rejected re-ingest is a
@@ -135,7 +135,7 @@ where
     /// is handled without erroring, see [`IngestPipeline::ingest`].
     #[error("read prior artifact state: {0}")]
     ReadArtifact(#[source] StorageError),
-    /// Forward-only guard rejection (SPEC §3.1.13/§3.7): `attempted` is not
+    /// Forward-only guard rejection: `attempted` is not
     /// strictly greater than the artifact's currently-recorded `current`
     /// version. Raised BEFORE any walking/building/writing, so a rejected
     /// re-ingest never has a partial side effect to clean up.
@@ -163,7 +163,7 @@ where
     /// pre-apply raw-value forward guard coherent with the atomic band-compare
     /// head advance: on a committed value raw-compare ≡ band-compare, so a
     /// stale meta can never let a same-band re-ingest rewrite graph content in
-    /// place (SPEC §3.1.2.x).
+    /// place.
     #[error(
         "ingest rejected: snapshot {attempted} is not committed (not a NON-NEGATIVE integer multiple of {scale}; working-band or negative snapshots carry no committed identity at the ingest entry, DL-66/M-D1b)"
     )]
@@ -276,8 +276,8 @@ where
         #[source]
         source: EmbeddingExecutionError,
     },
-    /// Resolving git provenance for the snapshot↔commit mapping failed
-    /// (SPEC §3.1.2.1): shallow clone, non-git dir, or the in-process git read
+    /// Resolving git provenance for the snapshot↔commit mapping failed:
+    /// shallow clone, non-git dir, or the in-process git read
     /// (gix) failed. Surfaced as a typed cause so a git-provenance failure is
     /// never a silently-wrong ordinal; V6/V7 wire this variant when recording
     /// the mapping / enforcing the dirty-tree guard.
@@ -302,8 +302,8 @@ where
         reconcile: hylla_storage::ReconcileReport,
     },
     /// The repo's git work tree is DIRTY (uncommitted/untracked changes) and
-    /// the caller did not pass `allow_dirty` (ratified default-reject, SPEC
-    /// §1.1.30 dirty-tree ingest). A dirty tree matches no commit, so ingesting
+    /// the caller did not pass `allow_dirty` (ratified default-reject for
+    /// dirty-tree ingest). A dirty tree matches no commit, so ingesting
     /// it would record a snapshot↔version mapping carrying a HEAD hash the tree
     /// does not match — a provenance lie. Raised BEFORE any walk/build/apply, so
     /// a rejected ingest is a pure no-op (no rows, no mapping). Pass
@@ -334,7 +334,7 @@ where
         source: ResolveError,
     },
     /// The lockfile build-surface walk failed (unreadable lockfile, malformed
-    /// dependency surface). Fail-loud (SPEC §1.1.22): a swallowed lockfile
+    /// dependency surface). Fail-loud: a swallowed lockfile
     /// error would silently drop the within-corpus `deps.Package`/`depends_on`
     /// graph the cross-surface JOIN + `trace-dependencies` skill read back.
     #[error("lockfile surface for {repo}: {source}")]
@@ -1038,8 +1038,8 @@ where
         // Skipped entirely when no file produced facts (a docs-only ingest).
         // Nested-project-config report-truth is INDEPENDENT of facts: a
         // config-only / unsupported-language tree still has unconsulted nested
-        // `go.mod`/`tsconfig.json`. Scan UNCONDITIONALLY (SPEC §1.1.22 NO SILENT
-        // CAPS) — the cross-file pass below still gates on facts.
+        // `go.mod`/`tsconfig.json`. Scan UNCONDITIONALLY (NO SILENT CAPS) —
+        // the cross-file pass below still gates on facts.
         let ignored_project_configs = scan_ignored_project_configs(repo, &nodes);
         if per_file_facts.iter().any(Option::is_some) {
             let cross = build_cross_file(repo, &artifact, version, &nodes, &per_file_facts)
@@ -1682,8 +1682,8 @@ fn build_cross_file(
 
 /// Scans the assembled node set for project-config files walked but NOT consulted
 /// by the one corpus-global resolver [`Project`] (rooted at the repo root).
-/// Returns the SORTED repo-relative paths for the report (SPEC §1.1.22 NO SILENT
-/// CAPS). Runs UNCONDITIONALLY, independent of import linkage: a config-only /
+/// Returns the SORTED repo-relative paths for the report (NO SILENT CAPS).
+/// Runs UNCONDITIONALLY, independent of import linkage: a config-only /
 /// unsupported-language tree still has unconsulted configs the operator must see —
 /// gating this on linkage (the fix2 regression) left the report-truth field
 /// silently empty.
@@ -2428,8 +2428,8 @@ mod tests {
     }
 
     /// P2: a NESTED `go.mod` (monorepo sub-package) is walked but the corpus-
-    /// global XH2 resolver does NOT consult it. The report SURFACES it (SPEC
-    /// §1.1.22 NO SILENT CAPS) — the root `go.mod` is consulted, the nested one
+    /// global XH2 resolver does NOT consult it. The report SURFACES it (NO
+    /// SILENT CAPS) — the root `go.mod` is consulted, the nested one
     /// is reported ignored, never silently dropped. Locks the exact report line.
     #[tokio::test]
     async fn nested_project_config_is_surfaced_in_the_report_never_silently_ignored() {
