@@ -303,7 +303,11 @@ Multimodal grounding and page-image embeddings are deferred; page blobs are the 
 
 ## G. Enrichment
 
-**INV-090 — Levels are scheduling metadata, never an execution barrier.** A node dispatches the instant its **own** immediate children and dependencies are satisfied, regardless of any other node's level. Waiting for "all of level N" before starting level N+1 is FORBIDDEN. The ready feed returns the ready-NOW set, never a completed-level batch. Disjoint subtrees, files, and artifacts never wait on each other.
+**INV-089 — The structural phase runs at maximal parallelism and calls no model.** Parsing, AST extraction, node creation, and graph build are pure computation over bytes; no LLM participates, so nothing in this phase waits on a summary. Bounding it is a resource decision (INV-099), never a dependency one.
+*F:* a model call on a structural-phase path; a structural step serialized behind an enrichment result.
+*G:* GATE-OWED `structural_phase_calls_no_model`.
+
+**INV-090 — Levels are scheduling metadata, never an execution barrier.** A block's LEVEL is defined by its intra-corpus dependencies: level 0 has none, level 1 depends only on level-0 blocks, level N only on blocks below N. Levels build up, and that is their whole function — a node dispatches the instant its **own** immediate children and dependencies are satisfied, regardless of any other node's level. Waiting for "all of level N" before starting level N+1 is FORBIDDEN. The ready feed returns the ready-NOW set, never a completed-level batch. Disjoint subtrees, files, and artifacts never wait on each other.
 *F:* a ready-feed response withholding a node whose immediate deps are satisfied because a level is incomplete; any level or batch grouping in the feed. *G:* `crates/hylla-enrich/src/handlers/ready.rs` per-unit dep-set predicate.
 
 **INV-091 — Ineligible satisfies the dep set without blocking.** A node is dispatchable only when every dep-set member is enriched **or** ineligible; the ineligible-counts-satisfied guard is what prevents deadlock.
@@ -415,13 +419,13 @@ N roots produce N concurrent cascades with no synthetic repo-root node. The enri
 **INV-123 — A concept group is semantic and implies no topological adjacency.** Members may share no edges. The name `community` is RESERVED for genuine topological detection (DES-140); no surface may present concept-group membership as community detection.
 *F:* a `community`-named surface returning concept-group membership. *G:* MCP wire-name parity across all wire sites (`crates/hylla-mcp/src/registry.rs:189`).
 
-**INV-124 — Search-first before any mint.** Every candidate concept searches the corpus registry before minting.
+**INV-124 — Search-first before any mint.** Every candidate concept searches the corpus registry before minting. A HIT edges the node to the existing concept; only a MISS creates one. Extraction examines each node individually — the concepts it yields are the ones grounded in that node's own content.
 *F:* a mint with no preceding registry search. *G:* `crates/hylla-concept/src/handlers/submit.rs` search-first tests.
 
 **INV-125 — Three ordered phases:** (1) per-artifact extract, (2) per-artifact refine, (3) corpus-scoped cross-artifact. Phases 1 and 2 fire only after EVERY summary in that artifact is complete. Phase 3 is a standing pass triggerable by schedule, by end of ingest, or both — the graph self-improves rather than being built once; concept nodes for shared third-party dependencies are created there.
 *F:* an extract pass dispatched while any artifact summary is pending; a build in which end-of-ingest is the only trigger for phase 3. *G:* `crates/hylla-concept/tests/extract_ready_libsql.rs` + GATE-OWED `cross_artifact_schedulable`.
 
-**INV-126 — Refinement is pure self-correction.** Refine merges, splits, and repoints existing membership and creates concept-to-concept edges; it extracts NO new members. Lowering commits as one typed multi-scope transaction — **partial per-scope lowering is FORBIDDEN**.
+**INV-126 — Refinement is pure self-correction.** Refine examines each concept node TOGETHER WITH every node edged through it — the membership is the evidence, so judging a concept without it is judging a label. Refine merges, splits, and repoints existing membership and creates concept-to-concept edges; it extracts NO new members. Lowering commits as one typed multi-scope transaction — **partial per-scope lowering is FORBIDDEN**.
 *F:* a refine pass minting a new `expresses` member; an artifact-scope commit landing while the corpus-scope half fails. *G:* `crates/hylla-concept` multi-scope transaction tests.
 
 **INV-127 — Cross-artifact edges route through concept nodes.** Two artifacts relate by expressing the same concept, not by a direct artifact-to-artifact edge.
