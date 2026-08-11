@@ -75,98 +75,46 @@ prevents.
 
 ### PENDING WORK, in order
 
-1. **R5, then INSTALL. Current draft: `docs/evidence/SPECNEW_DRAFT_R4.md`** (760 lines, 154 `INV-`,
-   38 `DES-`, 88 GATE-OWED, 9 `*S:*`). Drafts R1-R4 and six QA verdicts are all in `docs/evidence/`.
+1. **DONE — the rebuilt `SPEC.md` is INSTALLED** at `58d612b4`: 760 lines, 154 `INV-`, 47 `DES-`,
+   81 `GATE-OWED`, replacing 3,220 lines of Go/Wails-era text. Drafts R1-R5 and six QA verdicts are
+   in `docs/evidence/`. **Do not run another review round.** DL-226 records why: four revisions drew
+   six verdicts, nearly every blocking finding was a GATE that cannot be executed, and R4's worst
+   finding had survived unchanged since R1. Review SAMPLES a document this size; it does not cover
+   it. The residue is enumerated, not unknown.
 
-   **DO NOT RUN ANOTHER FULL REVIEW ROUND. Read DL-226 first — it exists because of this.**
-   Four revisions drew six verdicts: R1 4 blocking, R2 2, R3 2 (both became DL-224/DL-225), R4 3.
-   **Review SAMPLES this document rather than covering it** — R4's worst finding, `INV-070`'s
-   self-contradiction, had survived unchanged since R1. And nearly every blocking finding across all
-   four rounds was about a GATE that does not exist and therefore cannot be executed. More rounds is
-   not a convergent strategy; **shrinking the arguable surface is.**
+   **OWED, and not optional: 709 dangling `SPEC §N.N` citations across 205 production Rust/TS files,
+   plus 252 in live `.md`.** The rebuilt SPEC carries stable `INV-nnn`/`DES-nnn` ids and NO section
+   numbers, so every one of those now resolves to nothing. They already pointed into Go-era text —
+   installing did not break them, it made the breakage visible. Each site either repoints to the
+   governing `INV-`/`DES-` id or is DELETED as provenance narrative, which `HYLLA.md` §8 bans from
+   comments outright. Re-derive the count with:
+   `grep -rn --include='*.rs' --include='*.ts' -e 'SPEC §' -e 'SPEC.md:' crates app xtask`
 
-   **R5 = exactly two changes, then install:**
-   - **Apply DL-226.** Reduce all 88 `GATE-OWED` entries to a NAME plus the PROPERTY it must catch,
-     one line each. Delete every fixture, comparison, and assertion mechanic. Gates that genuinely
-     EXIST keep their citation, and that citation must resolve.
-   - **Fix R4's three blocking defects.** `INV-070` is self-contradictory as written — "test nodes
-     carry outbound dep edges to the code under test; production nodes never carry inbound edges from
-     tests" describes the same edge from both ends and cannot be satisfied. `INV-028`'s gate misses
-     complementary inverse verbs (`(A,B,documents)` + `(B,A,documented_by)` yields zero same-kind
-     transpositions; `edge.rs:90` accepts every nonempty `DependsOn` verb). `INV-194`'s gate lets an
-     identical definite verdict pass on both fixtures (`Severity::Error` means "a definite problem",
-     `finding.rs:39`).
-
-   **Then install without a further gate round.** The residue is enumerated, not unknown — that is the
-   acceptance bar, and R4 is already far better than the 3,220-line original it replaces. Track
-   remaining findings; do not chase zero by review.
-
-   **Converging, not thrashing:** R1 carried 4 blocking; R2 carries 2, both narrower. Structure is
-   sound — 154/154 invariants carry a falsifier AND a gate, no duplicate ids, no renumbering across
-   revisions, drift on changed material 3.6% (n=28) with zero fabrications. `INV-040`, `INV-080`,
-   `INV-183` are REALLY-FIXED per both lenses.
-
-   **R3 FIX LIST — all byte-verified, all small:**
-   - **BLOCKING `DES-114`.** It calls BOTH edge bags the DL-222 "user-supplied" carve-out, but
-     `algo_metadata` is ALGORITHM-OWNED and algorithm-written. DL-222 permits a blob ONLY for
-     user-supplied, client-filtered metadata. Split them: `metadata` is the carve-out; `algo_metadata`
-     is algorithm-owned and must NOT be justified by that carve-out.
-   - **BLOCKING `INV-209`, with a scope note.** The replacement gate's polarity is right, but the
-     inverse test at `crates/hylla-workflow/src/def.rs:531` still asserts exactly seven variants and
-     still runs in CI, so the defect survives whatever SPEC says. **A document cannot delete a test.**
-     SPEC must state that `def.rs:531` is to be REPLACED (not merely "never cited"), and the
-     replacement is a tracked CODE unit — do not treat a prose edit as closing it.
-   - **MAJOR `INV-181`** overclaims: an untracked source is NOT refused by the GDD write path. Create
-     mutates after trust/LSP with no git-open gate (`gdd.rs:2363`); `NotAGitRepo` is checked later by
-     commit (`gdd.rs:5010`), and a test deliberately creates a git-untracked path (`gdd.rs:6186`).
-   - **MAJOR `DES-181`** still presents a SHIPPED gate as unbuilt — `BlindEval` and `ensure_eval_gate`
-     ship (`fusion/mod.rs:36`, `fusion/bage.rs:368`). Genuinely unbuilt = eval corpus, acceptance
-     threshold, arm-hiding, seed recording.
-   - **MAJOR `DES-120` overlap bullet is SHIPPED, not design** — `chunk.rs:56 overlap_chars`, default
-     100, `fn overlap_tail`. Reframe as "the token-based redesign MUST preserve the existing overlap",
-     and give it a falsifier and gate; as written zero-overlap chunking satisfies every listed arm.
-   - **MAJOR `INV-216`'s gate is vacuous** — `every_cited_gate_name_resolves` accepts an explicit
-     GATE-OWED, so it passes trivially and never tests its own falsifier.
-   - **MAJOR: residual status inventory** at `DES-143` (plus a DATE, "18 August 2009") and at
-     R2 lines ~398, ~421, ~714 ("does not exist", "not built", "no code exists").
-   - **MINOR `INV-183`** cites the right function, wrong lines: the unconditional bypass is
-     `gdd.rs:3539-3541`, not `:3517`/`:3556`. **MINOR `DES-184`** title names shipped retraction
-     ingest; retitle to "Trust propagation". **INFO `INV-021`**: `advance_working_set` is
-     `traits.rs:1998`, not `:1941`.
-
-   **BLOCKING, byte-verified:** `INV-040` states the `snapshot_*` rename as PRESENT FACT when the DDL
-   is still `version_*` · **`INV-209`'s gate ENFORCES THE DEFECT** — it names the shipped test
-   asserting SEVEN compiled variants incl. `Judge`/`Fusion` (`def.rs:535`), so it would keep CI green
-   while cementing the architecture DL-196 rejects; an inverse gate is worse than no gate ·
-   `INV-080`/`INV-181` contradict DL-221's git-only MVP and wrongly tie `locator: None` to VCS rather
-   than BYTE-ADDRESSABILITY (`node.rs:309`) · `INV-183` "never gate editing on a server" contradicts
-   production, which refuses code edits with no registered LSP (`gdd.rs:3517,:3556`).
-
-   **MAJOR:** `INV-184` asserts edge `source_file`/`source_region` — those fields DO NOT EXIST ·
-   `DES-181` (fusion) and `DES-184` (retraction) document SHIPPED code as unbuilt design, `DES-180` is
-   half-built · EIGHT invariants have no named gate · many blocks carry shipped-code STATUS INVENTORY,
-   which the self-liquidating rule forbids · forbidden narrative survived ("REPEALED", "interim") ·
-   `INV-122`/`INV-085`/`INV-026` have VACUOUS falsifiers.
-
-   **SIX KEEP-marked items were silently dropped and must return** — highest priority the edge
-   `metadata`/`algo_metadata` bags (user-supplied, CLIENT-filtered, distinct from the DB-level filters
-   DL-222 keeps indexed); plus SKOS divergences, WordNet `sense_id` inversion, `node_language`,
-   doc↔code `documents`/`cites`/`implements`, `code.*` core/extension split. The fold also lost
-   **chunk overlap with neighbours** — a real retrieval property.
+   **THIS FILE IS IN THAT SET.** Every `SPEC.md:<line>` still written below dangles — the file is
+   760 lines now. Treat any such citation as UNVERIFIED until repointed to an `INV-`/`DES-` id.
+   `docs/MVP_DECISIONS_LOG.md` is EXEMPT: it is append-only, and its citations are a record of what
+   was true when each ruling was made.
 
 2. **Fold, then delete three docs.** Each holds content that exists nowhere else, so the fold PRECEDES
    the delete. Analysis: `scratchpad/plandocs_fold.md`.
-   - `ENRICHMENT_PARALLELISM.md` — deletes when R2 lands carrying §2.3/§2.4/§2.5/§3/§4. **Repoint the
-     three production doc-comments in the SAME change** (`hylla-llm/src/fence.rs:1`,
-     `prompts/mod.rs:2,:17`).
+   - `ENRICHMENT_PARALLELISM.md` — the installed SPEC covers the phase model (`INV-090`…`INV-099`)
+     and the prompt rules (`INV-100`/`INV-101`/`INV-102` + the fence), but that is a READING, not a
+     verification: §2.3 concept nodes, §2.4 refinement, §2.5 cross-artifact, §3 papers and §4 have
+     NOT been compared clause-by-clause against the new ids. This file was ONCE DELETED on exactly
+     that kind of reading and had to be restored. Verify every section, then **repoint the three
+     production doc-comments in the SAME change** (`hylla-llm/src/fence.rs:1`,
+     `prompts/mod.rs:2,:17`) — they cite `§4 rule 1b` and `§4.2`, which have no §-numbers to land on
+     any more.
    - `MVP_EXECUTION_PLAN.md` — owns CS1/E7b/E7c/E8 sequencing (`HYLLA.md:86`) and the DEFINITION of
-     MVP feature-complete (`:934` here → `MVP_EXECUTION_PLAN.md:20-57`). Against real code that is
-     **18 OPEN UNITS**, and `:936` here names a subset OMITTING 9 of them. Two rows must NOT carry
+     MVP feature-complete (the "MVP feature-complete =" block below in this file →
+     `MVP_EXECUTION_PLAN.md:20-57`). Against real code that is **18 OPEN UNITS**, and the list
+     immediately under that block names a subset OMITTING 9 of them. Two rows must NOT carry
      forward: `E4C-1B0F` is marked PENDING but LANDED, and `ICKPT` says "uncommitted, do not commit"
      but was committed at `a3bb4f7a`.
-   - `MVP_BUILD_PLAN.md` — 24 of 29 sections dead; cited as provenance at 16 sites across 14 files
-     (12 production Rust, 1 production TS `app/src/lib/hylla/transport.ts:69`, 1 test). Three carry a
-     fact that must survive the strip.
+   - `MVP_BUILD_PLAN.md` — self-declared superseded, 24 of 29 sections dead; cited as provenance at
+     16 sites across 14 files (12 production Rust, 1 production TS
+     `app/src/lib/hylla/transport.ts:69`, 1 test) — the exact comment class `HYLLA.md` §8 bans.
+     Three carry a fact that must survive. Strip those (RM24), then delete.
 3. **Strip this file.** Measured 89% not-durable. Current state ONLY.
 4. **Then code:** `#46` embeddings batching · `#51` chunking · `#50` identity · `#47` id drift ·
    `#27` vector read leg.
@@ -197,17 +145,8 @@ prevents.
 
 **STILL DEFERRED, not ruled:** relocating `PLATFORM_VISION.md`'s rulings.
 
-**APPROVED FOR DELETION, blocked on folding their live content first (dev-ruled 2026-08-10).** Each
-carries material that exists nowhere else, so the fold precedes the delete:
-- `ENRICHMENT_PARALLELISM.md` — §2.2's ready-NOW invariant IS duplicated in `SPEC.md:1800,:2417`, but
-  §4's prompt rules are cited by production code as a dev ruling (`hylla-llm/src/fence.rs:1`,
-  `prompts/mod.rs:2,:17`) and §2.3/§2.4/§2.5/§3 are unverified for duplication. Fold §4 and the
-  unverified sections into SPEC, repoint the three Rust citations, then delete.
-- `MVP_EXECUTION_PLAN.md` — carries CS1/E7b/E7c/E8 unit sequencing (`HYLLA.md:86`) and the definition
-  of MVP feature-complete (`:924` here). Fold into this file, then delete.
-- `MVP_BUILD_PLAN.md` — self-declared superseded; cited as provenance at 16 sites across 14 files
-  (12 production Rust, 1 production TS `app/src/lib/hylla/transport.ts:69`, 1 test), the exact comment
-  class HYLLA.md §8 bans. Three carry a fact that must survive. Strip those (RM24), then delete.
+**All three deletions are dev-approved (2026-08-10) and blocked on the fold — see PENDING WORK item 2,
+which is the single home for that list.**
 
 **STANDING RULE — clean statements only, ALL docs.** Strip correction narrative ("corrected
 2026-08-09", "the former wording said…") unless genuinely needed to stop an agent re-introducing the
