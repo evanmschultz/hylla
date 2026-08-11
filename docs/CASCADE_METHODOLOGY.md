@@ -139,7 +139,15 @@ completely** — YAGNI is not licence to under-build a ratified design.
 
 ### 2.2.3 PR / MERGE HYGIENE
 
-- **Every lane is gated BEFORE it merges** — `cargo xtask ci` on that lane, plus the workspace checks a
+- **THE ORCHESTRATOR NEVER STAGES WITH `git add -A` OR `git add .` WHILE ANY DELEGATE IS LIVE. Stage
+  EXPLICIT PATHS.** The orchestrator holds the only commit authority precisely so that commits stay
+  coherent, and a wildcard stage hands that authority to whatever happens to be on disk at that
+  instant. **Measured 2026-08-11:** an orchestrator `git add -A` for a docs commit swept a builder's
+  in-progress `crates/hylla-llm/src/fence.rs` edits — production code, mid-dispatch — into a commit
+  whose subject named only documentation. The builder's own acceptance criterion ("`git diff --stat`
+  shows exactly 2 files") then became unachievable through no fault of its own, and it reported the
+  contradiction rather than adapting to it, which is how this was caught at all. `--amend` is banned,
+  so the mislabelled commit is permanent. The wildcard buys nothing: the paths are always known. — `cargo xtask ci` on that lane, plus the workspace checks a
   per-crate run does NOT cover. **`cargo xtask env-guard` is the measured example: a builder ran
   check + nextest + clippy per-crate, all green, and still shipped a `std::env::var` outside
   `hylla-config` that turned the full gate red.** Per-crate green is not lane-green.
