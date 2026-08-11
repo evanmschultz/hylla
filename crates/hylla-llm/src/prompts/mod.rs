@@ -1,20 +1,15 @@
-//! Per-node-type × action prompt registry (dev ruling 2026-07-12; SPEC §4.1b/§6.3.3,
-//! `docs/ENRICHMENT_PARALLELISM.md` §4 rule 1b,
-//! `docs/archive/REMEDIATION_AND_ENRICHMENT_PLAN.md` E1).
+//! Per-node-type × action prompt registry (SPEC `INV-101`; fence contract `INV-102`).
 //!
 //! ONE generic prompt is FORBIDDEN. Every node type gets its own registered
 //! template whose TASK body states specifically what that type needs; all bodies
 //! share the [`crate::fence`] injection contract and the concise Comms-Protocol
-//! register. The set is enumerable (mirrors §1.1.26 generated-docs spirit) so a
-//! missing type FAILS LOUD via a typed [`PromptError`] — it NEVER falls back to a
-//! generic prompt.
+//! register. The set is enumerable so a missing type FAILS LOUD via a typed
+//! [`PromptError`] — it NEVER falls back to a generic prompt.
 //!
 //! Taxonomy sources (verified 2026-07-12):
-//! - **code** — per BLOCK KIND. The exhaustive `code.*` kind enumeration is
-//!   deferred by `hylla-io/bage@main` `HYLLA_NODE_CONTRACT.md` to polyglot-foundation
-//!   SPEC §4.2 (contract only names the `code.*` family + `code.Block` semantic
-//!   container, §4.2.2). This crate registers the block-kind set fixed by the E1
-//!   dev ruling (`ENRICHMENT_PARALLELISM.md` §4 rule 1b): function, method,
+//! - **code** — per BLOCK KIND. bage's `HYLLA_NODE_CONTRACT.md` names only the
+//!   `code.*` family + the `code.Block` semantic container, never an exhaustive
+//!   kind enumeration. This crate registers the `INV-101` set: function, method,
 //!   struct/class, trait/interface, module, file, const/static, macro, test,
 //!   config-block. [`CodeBlockKind::from_bage_kind`] maps a raw bage kind string
 //!   onto this set and FAILS LOUD on anything outside it.
@@ -100,7 +95,7 @@ impl CodeBlockKind {
     }
 }
 
-/// Paper enrichment level — code-mirroring containment hierarchy (SPEC §6.6.7).
+/// Paper enrichment level — code-mirroring containment hierarchy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PaperLevel {
     /// Paragraph-aligned chunk (500–1000 chars per R4).
@@ -113,7 +108,7 @@ pub enum PaperLevel {
     Paper,
 }
 
-/// Concept lifecycle phase — the three concept-mapping stages (SPEC §4.11.1).
+/// Concept lifecycle phase — the three concept-mapping stages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConceptPhase {
     /// Initial extraction of concept candidates from a node.
@@ -143,9 +138,8 @@ pub enum PromptKind {
 }
 
 impl PromptKind {
-    /// Every registered key, in a stable order — the enumerable surface (mirrors
-    /// §1.1.26 generated-docs spirit). Used by callers that enumerate templates
-    /// and by the registry-completeness test.
+    /// Every registered key, in a stable order — the enumerable surface. Used by
+    /// callers that enumerate templates and by the registry-completeness test.
     pub const ALL: &'static [PromptKind] = &[
         PromptKind::Code(CodeBlockKind::Function),
         PromptKind::Code(CodeBlockKind::Method),
@@ -170,8 +164,8 @@ impl PromptKind {
 }
 
 /// A registered template: the type-specific TASK body plus its `prompt_version`
-/// (bundled into `algo_provenance` per SPEC §4.1 — changing a task body changes
-/// the effective algorithm even at a fixed model).
+/// (bundled into `algo_provenance` — changing a task body changes the effective
+/// algorithm even at a fixed model).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Template {
     /// The type-specific instruction body — trusted text, rendered OUTSIDE the
