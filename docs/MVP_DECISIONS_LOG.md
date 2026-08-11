@@ -7688,3 +7688,34 @@ it has no "not yet".
 *Falsifiable: a `DES-` block with two or more status lines, a status line that is not last or not
 `*S:*`-prefixed, a status line narrating current implementation behaviour, or any status line inside
 an `INV-` block.*
+
+## DL-226 · AMENDS DL-220 — an UNBUILT gate is a NAME plus the PROPERTY it must catch, never a designed assertion (dev-ruled 2026-08-11)
+
+**DL-220 required every invariant to carry a named enforcing gate. Applied to invariants whose gate
+does not exist yet, that produced 88 carefully-designed assertions for tests nobody has written,
+against code nobody has run them on.**
+
+**MEASURED, and this is why the rule changes.** Four revisions of the rebuilt specification drew six
+independent QA verdicts. Across all four rounds, nearly every blocking finding was about a GATE, and
+the falsification lens stated the reason outright: *"the GATE-OWED implementations could not be
+executed because they do not yet exist."* A specification of a hypothetical test cannot be verified —
+only argued with — because there is no execution to settle the argument. Two consecutive rounds were
+spent refining assertions for tests that have never run.
+
+**A second measured fact governs the shape of the fix.** Review of a 760-line document with 154
+invariants SAMPLES rather than COVERS: R4's most severe finding was a self-contradictory clause that
+had survived unchanged since R1, through four revisions and six verdicts. **Iterating to zero defects
+by review is not a convergent process at this size.** Reducing the arguable surface is therefore the
+correction, not more rounds.
+
+**THE RULE.** Where the enforcing gate EXISTS, the invariant names it, and the citation must resolve.
+Where it does NOT exist, the invariant carries `GATE-OWED` plus **the gate NAME and the PROPERTY it
+must catch, in one line, and nothing more.** It does NOT specify the assertion, the fixtures, the
+comparison, or the failure mode.
+
+**The assertion is designed when the gate is BUILT, by whoever builds it, against real code they can
+run it against.** That is the only point at which a gate design can be validated instead of debated.
+
+*Falsifiable: a `GATE-OWED` entry specifying fixtures, comparisons, or assertion mechanics; a named
+gate whose citation does not resolve to a real test; a review round spent refining an assertion for a
+test that has never executed.*
