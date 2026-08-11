@@ -129,7 +129,20 @@ prevents.
      feature-complete list omitted were `MCPID`, `ICKPT-M`, `SVCHK`, `E4C-1`, `Em5C`, `Em5K`,
      `FE3d`, `EM2B`, `Q4`; all nine are now carried in §3. Only those 2 rows are status-verified
      against real code — **the other 19 carry whatever status their author last wrote.**
-   - `MVP_BUILD_PLAN.md` — **SAFE TO DELETE once two things land in the same change.** Self-declared
+   - `MVP_BUILD_PLAN.md` — **12 of its 16 citations are STRIPPED and committed. FOUR REMAIN, all in
+     production files, and they are the only thing blocking the delete.** Do these first, in ONE
+     change, then `git rm` the file:
+     `crates/hylla-fe-api/src/bin/devserver.rs` (three sites — `:5` and `:8` STRIP; the bind-address
+     one REPOINTS to `SPEC.md` `DES-154`, do not delete it), `crates/hylla-fe-api/src/dto.rs`,
+     `crates/hylla-fe-api/src/api.rs` (strip both), and `app/src/lib/hylla/transport.ts`
+     (REPOINT to `DES-154`; zero runtime bytes change, so Playwright is not applicable).
+     **GREP TRAP, measured:** `SPEC §` citations line-wrap across two comment lines and a
+     `rg 'SPEC §'` acceptance check PASSES with them still present. Sweep with a bare `rg '§'`.
+     Bare `§14.4`-style refs with no `SPEC` prefix hide the same way — three survive in
+     `crates/hylla-search/src/rank.rs` for exactly that reason. Legitimate `§` that must SURVIVE:
+     `HYLLA.md §N`, and bage `HYLLA_NODE_CONTRACT.md` `§8c`/`§8d`.
+
+   - `MVP_BUILD_PLAN.md` background — **SAFE TO DELETE once the four above land.** Self-declared
      superseded at `:3`, and by that self-declaration 12 of its 14 headings are dead. (The former
      "24 of 29 sections" is REFUTED — the file has 14 headings, 3 `#` + 11 `##`, and 29 is not
      reproducible by any counting rule found.) Cited at 16 sites across 14 files — 12 production
