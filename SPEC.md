@@ -514,6 +514,12 @@ Treating `pkg.Type` as a first-class FTS token, and biasing SEARCH ranking towar
 
 A separate cloud-auth seam (validate, usage record, account usage, per-account rate limiting); a hosted HTTP+WS API exposing the same logical operations as stdio MCP with a usage-units header and account-level scope; and a composed session where a local stdio child makes HTTPS sub-calls to a hosted corpus. Account mutation stays off the MCP surface entirely (INV-145).
 
+### DES-154 — The FE devserver endpoint is a pinned cross-language contract
+
+The `hylla-fe-api` devserver default-binds `127.0.0.1:4952`, overridable by `HYLLA_FE_API_ADDR`; the TypeScript client's default URL is the same address. The two are INDEPENDENTLY COMPILED CONSTANTS in different languages with no shared source, so nothing but this pin makes them agree — a change to either alone silently breaks the FE against a live backend, and Playwright and the Tauri shell both point at it.
+*F:* a Rust default bind and a TS default URL that disagree; either changed without the other.
+*S:* both constants exist and agree; no gate compares them.
+
 ---
 
 ## K. GDD editing

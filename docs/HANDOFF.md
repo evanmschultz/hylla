@@ -105,16 +105,39 @@ prevents.
      production doc-comments in the SAME change** (`hylla-llm/src/fence.rs:1`,
      `prompts/mod.rs:2,:17`) — they cite `§4 rule 1b` and `§4.2`, which have no §-numbers to land on
      any more.
-   - `MVP_EXECUTION_PLAN.md` — owns CS1/E7b/E7c/E8 sequencing (`HYLLA.md:86`) and the DEFINITION of
-     MVP feature-complete (the "MVP feature-complete =" block below in this file →
-     `MVP_EXECUTION_PLAN.md:20-57`). Against real code that is **18 OPEN UNITS**, and the list
-     immediately under that block names a subset OMITTING 9 of them. Two rows must NOT carry
-     forward: `E4C-1B0F` is marked PENDING but LANDED, and `ICKPT` says "uncommitted, do not commit"
-     but was committed at `a3bb4f7a`.
-   - `MVP_BUILD_PLAN.md` — self-declared superseded, 24 of 29 sections dead; cited as provenance at
-     16 sites across 14 files (12 production Rust, 1 production TS
-     `app/src/lib/hylla/transport.ts:69`, 1 test) — the exact comment class `HYLLA.md` §8 bans.
-     Three carry a fact that must survive. Strip those (RM24), then delete.
+   - `MVP_EXECUTION_PLAN.md` — **NOT SAFE TO DELETE. The fold is real work, seven items, all
+     single-sourced** (verified by ripgrep across every surviving authority): (1) the `active_units`
+     36-row table `:20-57` — which is the REFERENT of this file's own "MVP feature-complete ="
+     definition, so deleting it voids that definition; (2) the `lanes[7]` block `:178-186`; (3) the
+     S1-S4 / Sk1 / Em1-Em5 / Hs1-Hs2 / V1-V7 / Q1-Q6 / GV1-GV3 track unit specs `:196-297`; (4) the
+     Track S status paragraph with its landing SHAs `:203-215`; (5) checkpoint publication notes
+     `:59-139`; (6) the parallel-lane graph and integration fences `:94-98,:129-130`; (7) the E2E
+     strategy and Not-in-MVP sections `:320-345,:347-354`. It has ZERO code citations, so deletion
+     orphans no source — but `HYLLA.md:23,:86,:590,:694`, this file at `:108,:1038,:1211`,
+     `PLATFORM_VISION.md:1,:257` and `MVP_BUILD_PLAN.md:4,:15` all point at it and must repoint in
+     the SAME change. CS1/E7b/E7c/E8 sequencing confirmed present at `:31-34,:52`.
+     **Both disputed rows VERIFIED WRONG and must not carry forward:** `ICKPT` claims
+     `UNCOMMITTED_UNREVIEWED` but landed at `a3bb4f7a` (Aug 3, `feat(storage): implement
+     two-transaction ingest checkpoints`; the four files are tracked in HEAD, and
+     `ingest_checkpoint.rs` landed at 3592 lines, not the row's 2713). `E4C-1B0F` is marked PENDING
+     but the behaviour ships — `app/src-tauri/src/hylla.rs:264,:281,:285` resolves width BEFORE
+     `ensure_schema`, and the devserver does the same; no commit greps that unit id, so the SHA is
+     UNKNOWN while the behaviour is not.
+     **CONTESTED, do not treat either number as settled:** re-derivation counts **19 open units**,
+     not the 18 this file claimed, and the 18 could not be reproduced. The set difference against
+     the "MVP feature-complete =" list below is confirmed: it OMITS `MCPID`, `ICKPT-M`, `SVCHK`,
+     `E4C-1`, `Em5C`, `Em5K`, `FE3d`, `EM2B`, `Q4` — 9 units — and names nothing absent from the
+     plan. Only 2 of the 36 rows have been status-verified against real code; the other 34 have not.
+   - `MVP_BUILD_PLAN.md` — **SAFE TO DELETE once two things land in the same change.** Self-declared
+     superseded at `:3`, and by that self-declaration 12 of its 14 headings are dead. (The former
+     "24 of 29 sections" is REFUTED — the file has 14 headings, 3 `#` + 11 `##`, and 29 is not
+     reproducible by any counting rule found.) Cited at 16 sites across 14 files — 12 production
+     Rust, 1 production TS `app/src/lib/hylla/transport.ts:69`, 1 test — VERIFIED exactly. Thirteen
+     are the provenance-narrative class `HYLLA.md` §8 bans outright: strip. **The other three carry
+     ONE live fact, now folded to `SPEC.md` `DES-154`:** the FE devserver bind `127.0.0.1:4952`,
+     which is a genuine cross-language contract — `crates/hylla-fe-api/src/bin/devserver.rs` and
+     `app/src/lib/hylla/transport.ts:69` hold independently compiled constants that nothing else
+     makes agree. It appeared in ZERO surviving authorities before the fold.
 3. **Strip this file.** Measured 89% not-durable. Current state ONLY.
 4. **Then code:** `#46` embeddings batching · `#51` chunking · `#50` identity · `#47` id drift ·
    `#27` vector read leg.
