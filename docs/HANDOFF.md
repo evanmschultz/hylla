@@ -20,7 +20,7 @@ the place the content belongs.
 
 **RATIFIED INTENT LIVES IN `docs/MVP_DECISIONS_LOG.md` AND IT IS APPEND-ONLY.** It is the only
 authority in this repo that has never rotted, because nothing edits it in place. **When SPEC and a DL
-disagree, the DL WINS and SPEC is the defect.** Read `DL-217` … `DL-225` before acting:
+disagree, the DL WINS and SPEC is the defect.** Read `DL-217` … `DL-226` before acting:
 
 - **DL-217** — TWO ids on every node AND edge: a deterministic path id (navigable, shared across
   versions) plus a per-version UUID. Built NOWHERE today. Carries the `a.b`/`y.z` worked example
@@ -35,6 +35,11 @@ disagree, the DL WINS and SPEC is the defect.** Read `DL-217` … `DL-225` befor
   Queried ⇒ indexed column. Never queried ⇒ a blob is fine, whoever owns it.
 - **DL-225** — a `DES-` block carries at most ONE status line: `*S:*`-prefixed, LAST line, stating
   only what exists and what does not, NEVER how the current code works. An `INV-` carries none.
+- **DL-226** — AMENDS DL-220: an UNBUILT gate is a NAME plus the PROPERTY it must catch, one line,
+  nothing more. No fixtures, no assertion mechanics. The assertion is designed when the gate is BUILT,
+  against real code. Measured cause: four revisions drew six QA verdicts and nearly every blocking
+  finding was a GATE — specifications for tests that have never executed cannot be verified, only
+  argued with.
 
 ### WHY THE DOCS FAILED
 
@@ -70,11 +75,31 @@ prevents.
 
 ### PENDING WORK, in order
 
-1. **Install the rebuilt SPEC — R3 first.** Current draft: `docs/evidence/SPECNEW_DRAFT_R2.md`
-   (726 lines, 154 `INV-` + 37 `DES-`, 76 GATE-OWED). **BOTH lenses ran on BOTH drafts.** R1 → proof
-   NOT-SUPPORTED, Sol REFUTED. R2 → proof NOT-SUPPORTED (4.5 of 5 prior findings fixed), Sol REFUTED.
-   Verdicts: `docs/evidence/SPECNEW_SOL_FALSIFICATION.jsonl` (R1),
-   `docs/evidence/SPECR2_SOL_FALSIFICATION.jsonl` (R2).
+1. **R5, then INSTALL. Current draft: `docs/evidence/SPECNEW_DRAFT_R4.md`** (760 lines, 154 `INV-`,
+   38 `DES-`, 88 GATE-OWED, 9 `*S:*`). Drafts R1-R4 and six QA verdicts are all in `docs/evidence/`.
+
+   **DO NOT RUN ANOTHER FULL REVIEW ROUND. Read DL-226 first — it exists because of this.**
+   Four revisions drew six verdicts: R1 4 blocking, R2 2, R3 2 (both became DL-224/DL-225), R4 3.
+   **Review SAMPLES this document rather than covering it** — R4's worst finding, `INV-070`'s
+   self-contradiction, had survived unchanged since R1. And nearly every blocking finding across all
+   four rounds was about a GATE that does not exist and therefore cannot be executed. More rounds is
+   not a convergent strategy; **shrinking the arguable surface is.**
+
+   **R5 = exactly two changes, then install:**
+   - **Apply DL-226.** Reduce all 88 `GATE-OWED` entries to a NAME plus the PROPERTY it must catch,
+     one line each. Delete every fixture, comparison, and assertion mechanic. Gates that genuinely
+     EXIST keep their citation, and that citation must resolve.
+   - **Fix R4's three blocking defects.** `INV-070` is self-contradictory as written — "test nodes
+     carry outbound dep edges to the code under test; production nodes never carry inbound edges from
+     tests" describes the same edge from both ends and cannot be satisfied. `INV-028`'s gate misses
+     complementary inverse verbs (`(A,B,documents)` + `(B,A,documented_by)` yields zero same-kind
+     transpositions; `edge.rs:90` accepts every nonempty `DependsOn` verb). `INV-194`'s gate lets an
+     identical definite verdict pass on both fixtures (`Severity::Error` means "a definite problem",
+     `finding.rs:39`).
+
+   **Then install without a further gate round.** The residue is enumerated, not unknown — that is the
+   acceptance bar, and R4 is already far better than the 3,220-line original it replaces. Track
+   remaining findings; do not chase zero by review.
 
    **Converging, not thrashing:** R1 carried 4 blocking; R2 carries 2, both narrower. Structure is
    sound — 154/154 invariants carry a falsifier AND a gate, no duplicate ids, no renumbering across
