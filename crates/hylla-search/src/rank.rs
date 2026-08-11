@@ -1,6 +1,6 @@
 //! Ranking bias + token-budget cutting for search results.
 //!
-//! Two rankings biases, both SPEC-mandated (`docs/MVP_BUILD_PLAN.md` U4.1):
+//! Two rankings biases, both SPEC-mandated:
 //!
 //! - **Qualified-identifier tokenization**: a query like `pkg.Foo` or
 //!   `pkg::Foo` names the identifier `Foo`, qualified by a package/module
@@ -15,7 +15,7 @@
 //!   struct/type/field of the same or lower relevance (a data carrier) —
 //!   [`rerank`] adds a small tie-breaking bonus for behavior-shaped `kind`s.
 //!
-//! [`apply_token_budget`] is the SPEC §1.1.22 NO SILENT CAPS discipline
+//! [`apply_token_budget`] is the NO SILENT CAPS discipline
 //! applied to result *content size* rather than row count: a caller handing
 //! ranked hits to an LLM context window needs a hard character budget, and
 //! cutting the list must report how many hits were elided rather than
@@ -105,8 +105,7 @@ pub fn rerank(mut hits: Vec<SearchHit>, query: &str) -> Vec<SearchHit> {
 }
 
 /// The resolved weighted-graph tuning parameters the [`blend`] pass consumes,
-/// mirroring `hylla-config`'s `WeightsConfig` (SPEC §14.4; §1.1.27; DL-33 OQ7)
-/// as PLAIN `f64`s.
+/// mirroring `hylla-config`'s `WeightsConfig` as PLAIN `f64`s.
 ///
 /// Deliberately a local plain struct, NOT a `hylla_config::WeightsConfig`:
 /// `hylla-search` is a leaf projection crate that does not (and should not)
@@ -133,7 +132,7 @@ pub struct BlendWeights {
     pub decay_floor: f64,
 }
 
-/// Veracity blend factor `g` for one hit (SPEC §14.4).
+/// Veracity blend factor `g` for one hit.
 ///
 /// `None` (no external fact asserted) → neutral `1.0`: the blend NEVER
 /// penalizes an unasserted node (OQ1/DL-10). Otherwise
@@ -149,7 +148,7 @@ fn veracity_factor(veracity: Option<f32>, weight: f64) -> f64 {
 }
 
 /// Activation blend factor `r` for one hit from its already-`decayed`
-/// multiplier (SPEC §14.4 layer 3).
+/// multiplier.
 ///
 /// `r = (1 - w) + w·decayed`: at `w = 0` usage is ignored (`r ≡ 1`); at
 /// `w = 1` the full `decayed` multiplier (∈ `[floor, 1]`) applies, so a hot
@@ -160,8 +159,7 @@ fn activation_factor(decayed_r: f64, weight: f64) -> f64 {
     (1.0 - weight) + weight * decayed_r
 }
 
-/// Additive UCB1 exploration bonus for one hit (SPEC §14.4, anti
-/// rich-get-richer).
+/// Additive UCB1 exploration bonus for one hit (anti rich-get-richer).
 ///
 /// `c · sqrt(ln(N) / n)` with Laplace smoothing `n = usage_count + 1`,
 /// `N = total_retrievals + 1`, so a NEVER-served node (`usage_count = 0`) gets
@@ -177,7 +175,7 @@ fn ucb_bonus(usage_count: u64, total_retrievals: u64, c: f64) -> f64 {
     c * (big_n.ln() / n).sqrt()
 }
 
-/// The SPEC §14.4 weighted-graph rerank: reweights each already-ranked hit by
+/// The weighted-graph rerank: reweights each already-ranked hit by
 /// `final = score · g(veracity) · r(activation) + UCB_bonus`, overwriting
 /// `hit.score` with the blended value and stable-sorting descending.
 ///
@@ -243,7 +241,7 @@ pub fn blend(
     hits
 }
 
-/// A list cut to fit a budget, with the SPEC §1.1.22-mandated explicit
+/// A list cut to fit a budget, with the mandated explicit
 /// elision count — never a bare shorter `Vec<T>` that looks complete either
 /// way (mirrors [`hylla_model::Page`]'s `truncated` discipline, but for a
 /// character budget rather than a row-count limit).

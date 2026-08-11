@@ -1,12 +1,7 @@
 //! Graphify-parity analytics: global degree/centrality ranking
 //! ([`god_nodes`]), [`shortest_path`] lookup, whole-scope [`graph_stats`],
 //! and concept groups ([`get_concept_group`] — a concept plus its
-//! `expresses` members, NOT topological detection; SPEC §4.20.1) — the four
-//! analytics rows `docs/archive/RUST_REWRITE_LESSONS.md` marks `none` in the v1 (Go)
-//! MVP (query_graph / shortest_path / god_nodes / concept groups /
-//! graph_stats),
-//! promoted here to standalone read-side functions (`docs/MVP_BUILD_PLAN.md`
-//! U4.2).
+//! `expresses` members, NOT topological detection).
 //!
 //! Each submodule is a thin function over
 //! [`hylla_storage::Storage`]'s already-cursor-drained `nodes`/`edges`

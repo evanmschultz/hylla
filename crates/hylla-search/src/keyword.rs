@@ -3,8 +3,7 @@
 //! qualified-identifier query-narrowing + ranking bias, and hands back the
 //! adapter's own truncation/cursor contract untouched.
 //!
-//! "Thin" is load-bearing here (`docs/MVP_BUILD_PLAN.md` U4.1: "thin
-//! projection over `Storage::search`"): this module does not reimplement
+//! "Thin" is load-bearing here: this module does not reimplement
 //! keyword ranking (bm25 stays the adapter's job) or invent its own paging —
 //! it only decides WHAT query text to send and HOW to reorder what comes
 //! back.
@@ -18,7 +17,7 @@ use crate::{SearchError, imports, rank};
 /// Runs `query` against `storage`, applying (in order):
 ///
 /// 1. **Imports facet dispatch** — if `query.imports` is set, this is a
-///    dedicated import-site lookup (SPEC §5.9), never a free-text search:
+///    dedicated import-site lookup, never a free-text search:
 ///    delegates entirely to [`imports::imports_find`], ignoring
 ///    `query.query`. [`imports::imports_find`] has no `kind` parameter of its
 ///    own (out of that unit's file scope), so `query.kind`, if set, is
@@ -85,7 +84,7 @@ pub async fn search(
     Ok(page)
 }
 
-/// [`search`] plus the SPEC §14.4 weighted-graph blend (Wt4): after the FTS +
+/// [`search`] plus the weighted-graph blend: after the FTS +
 /// keyword-bias ranking, batch-reads each returned hit's [`Activation`] and
 /// applies [`rank::blend`] (`score · g(veracity) · r(activation) + UCB`) as
 /// the final ranking stage.

@@ -1,37 +1,33 @@
-//! Search-first projections over the storage capability (SPEC §5.9,
-//! `docs/archive/RUST_REWRITE_EVALUATION.md` "mcp-surface" CHANGE item: search is
-//! promoted to the FIRST tool, not an afterthought).
+//! Search-first projections over the storage capability: search is the FIRST
+//! tool, not an afterthought.
 //!
 //! `hylla-search` is deliberately thin: `hylla-storage-libsql` already bakes
-//! FTS5 keyword ranking and a vector index into the adapter itself (per
-//! `docs/MVP_BUILD_PLAN.md`'s "Decisions I made" note — libsql bundles both
-//! unconditionally, so a separate `tantivy` index would duplicate storage).
+//! FTS5 keyword ranking and a vector index into the adapter itself — libsql
+//! bundles both unconditionally, so a separate `tantivy` index would
+//! duplicate storage.
 //! What this crate owns is the SPEC-mandated behavior the raw
 //! [`hylla_storage::Storage::search`] method does not and should not know
 //! about on its own:
 //!
-//! - [`imports`] — the dedicated import-site reverse-lookup facet (SPEC
-//!   §5.9: "find imports of glamour" must hit `imports` edges, never fall
-//!   back to arbitrary substring content matching).
+//! - [`imports`] — the dedicated import-site reverse-lookup facet: "find
+//!   imports of glamour" must hit `imports` edges, never fall back to
+//!   arbitrary substring content matching.
 //! - [`rank`] — qualified-identifier tokenization (so `pkg.Foo` searches for
 //!   the identifier `Foo`, not the literal punctuated string) plus a
 //!   behavior-over-data-carrier ranking bias, the token-budget /
-//!   reported-elision cut (SPEC §1.1.22 NO SILENT CAPS applied to a
-//!   character/token budget, not just a row count), and the SPEC §14.4
-//!   weighted-graph [`rank::blend`] (`score · g(veracity) · r(activation) +
-//!   UCB`; Wt4) that reweights an already-ranked page by the durable + usage
-//!   weight axes.
+//!   reported-elision cut (NO SILENT CAPS applied to a character/token
+//!   budget, not just a row count), and the weighted-graph [`rank::blend`]
+//!   (`score · g(veracity) · r(activation) + UCB`) that reweights an
+//!   already-ranked page by the durable + usage weight axes.
 //! - [`vector`] — a thin wrapper over the storage adapter's capability-probed
 //!   [`hylla_storage::VectorIndex`].
 //! - [`keyword`] — the top-level [`keyword::search`] entry point that wires
 //!   the above together over [`hylla_storage::Storage::search`].
 //! - [`analytics`] — graphify-parity read-side analytics (`god_nodes`,
-//!   `shortest_path`, `graph_stats`, `get_concept_group`) the Go MVP never had
-//!   (`docs/archive/RUST_REWRITE_LESSONS.md`'s parity table).
+//!   `shortest_path`, `graph_stats`, `get_concept_group`).
 //! - [`activation`] — the pure recency/usage decay curve over the NON-VERSIONED
-//!   activation side-table (SPEC §14.4 layer 3, §1.1.27); the rerank blend
-//!   (Wt4) multiplies rank scores by it, cold nodes floored (anti
-//!   rich-get-richer), NEVER through `apply()`.
+//!   activation side-table; the rerank blend multiplies rank scores by it,
+//!   cold nodes floored (anti rich-get-richer), NEVER through `apply()`.
 
 pub mod activation;
 pub mod analytics;
@@ -71,9 +67,9 @@ pub enum SearchError {
     VectorUnavailable,
 
     /// [`analytics::shortest_path_bounded`] would need to visit more than
-    /// `node_budget` distinct nodes to keep searching (SPEC §1.1.22 NO
-    /// SILENT CAPS: an unbounded frontier BFS trades an OOM for this loud,
-    /// reported truncation instead).
+    /// `node_budget` distinct nodes to keep searching (NO SILENT CAPS: an
+    /// unbounded frontier BFS trades an OOM for this loud, reported
+    /// truncation instead).
     #[error("shortest_path search exceeded its node_budget of {node_budget}")]
     NodeBudgetExceeded {
         /// The budget that was hit.
