@@ -1,21 +1,15 @@
 //! MCP tool surface for Hylla — rmcp 2.1 server over stdio, mandatory
 //! scope gate, generated tool docs.
 //!
-//! This crate is the wave-4 "skeleton": the [`HyllaServer`] struct wired
-//! through rmcp's `#[tool_router]`/`#[tool_handler]` macros (verified live
-//! against docs.rs/rmcp/2.1.0 — see `docs/MVP_BUILD_PLAN.md` risk #3), the
-//! mandatory [`scope`] gate SPEC §1.1.16 requires on every read/write/
-//! tool-list, the central [`registry`] table naming the full committed
-//! `hylla_*` tool surface, [`view`]'s scope-filtered `tools/list` +
-//! generated docs (SPEC §1.1.26), [`filter`]'s graph-nav tunneling
-//! primitive, and [`error`]'s typed `McpError`. U4.5 ("mcp-read-tools") adds
-//! the first `#[tool]`-tagged methods under [`tools`] — `hylla_search`,
-//! `hylla_node_full`, `hylla_graph_nav`, `hylla_imports_find`, and the four
-//! graphify-parity analytics tools; each wire name they implement is drawn
-//! from [`registry::REGISTRY`], which is why the registry was declared
-//! complete up front rather than grown reactively. Later build units
-//! (mcp-enrich/concept/skill-tools, mcp-ingest-tool) add further `tools::*`
-//! submodules the same way.
+//! [`HyllaServer`] wires rmcp's `#[tool_router]`/`#[tool_handler]` macros, the
+//! mandatory [`scope`] gate on every read/write/tool-list, the central
+//! [`registry`] table naming the full committed `hylla_*` tool surface,
+//! [`view`]'s scope-filtered `tools/list` + generated docs, [`filter`]'s
+//! graph-nav tunneling primitive, and [`error`]'s typed `McpError`.
+//!
+//! Every `#[tool]`-tagged method under [`tools`] draws its wire name from
+//! [`registry::REGISTRY`] — which is why the registry is declared complete up
+//! front rather than grown reactively.
 
 pub mod authority;
 pub mod authority_gate;
@@ -26,8 +20,8 @@ pub mod scope;
 pub mod skills_content;
 pub mod view;
 
-/// The `hylla_*` tool implementations (U4.5 "mcp-read-tools" and later
-/// build units). Declared inline here rather than via a `tools/mod.rs` file
+/// The `hylla_*` tool implementations. Declared inline here rather than via
+/// a `tools/mod.rs` file
 /// — Rust resolves `mod tools { mod search; }`'s children against
 /// `src/tools/<name>.rs` regardless of which file the outer `mod tools`
 /// block itself lives in, so this needs no extra file beyond the four
@@ -37,7 +31,7 @@ pub mod tools {
     /// `hylla_shortest_path`, `hylla_graph_stats`, `hylla_concept_group`.
     pub mod analytics;
     /// `hylla_audit_query_{workflow,agent,run}` — read-only projections over
-    /// the `audit.db` promoted tool-call stream (SPEC §14.5).
+    /// the `audit.db` promoted tool-call stream.
     pub mod audit;
     /// `hylla_submit_concepts` / `hylla_link_corpus` — the concept
     /// submission + cross-domain analogy pipeline.
@@ -267,8 +261,8 @@ pub struct CommitIdentity {
 }
 
 /// The Hylla MCP server: one [`ScopeBinding`] bound for the lifetime of the
-/// spawn (SPEC §1.1.6 — gating is chosen once, per consumer, not
-/// per-request), one storage backend, plus whatever `#[tool]`-tagged tool
+/// spawn (gating is chosen once, per consumer, not per-request), one
+/// storage backend, plus whatever `#[tool]`-tagged tool
 /// implementations the [`tools`] submodules attach to this same struct.
 ///
 /// Holds `scope`, `storage`, and the GDD edit-session `gdd` coordinator
@@ -280,8 +274,8 @@ pub struct CommitIdentity {
 ///
 /// `gdd` is deliberately the SAME `Arc<Coordinator>` across every clone: the
 /// coordinator owns the one long-lived `bage::session::Session` whose
-/// per-file lock map is what serializes concurrent same-file edits (SPEC
-/// §6.7.6.1). A fresh session per call (or per clone) would carry an empty
+/// per-file lock map is what serializes concurrent same-file edits.
+/// A fresh session per call (or per clone) would carry an empty
 /// lock map and let same-file writers interleave, so sharing one instance is
 /// load-bearing, not an optimization.
 #[derive(Clone)]
@@ -295,8 +289,8 @@ pub struct HyllaServer {
     /// [`TrustGate`] via [`HyllaServer::with_trust`]; read-only servers that
     /// never edit leave it `None`.
     trust: Option<TrustGate>,
-    /// The `audit.db` read handle the `hylla_audit_query_*` tools query
-    /// (SPEC §14.5). `None` = no audit store wired: those tools fail LOUD
+    /// The `audit.db` read handle the `hylla_audit_query_*` tools query.
+    /// `None` = no audit store wired: those tools fail LOUD
     /// (`AuditQueryToolError::AuditNotConfigured`), never fabricate an empty
     /// stream — absent-audit and no-runs-yet are distinct states. Cheap to
     /// clone (an `Arc` handle), so it rides the per-connection `Clone`.
@@ -309,8 +303,8 @@ pub struct HyllaServer {
     /// trust; this one is the model-tiering admin surface. Cheap to clone (a
     /// pooled libsql handle), so it rides the per-connection `Clone`.
     settings: Option<hylla_settings::SettingsDb>,
-    /// The resolved weighted-graph rerank tuning (SPEC §14.4; §1.1.27; DL-33
-    /// OQ7) the `hylla_search` leg blends with. Defaults to the built-in
+    /// The resolved weighted-graph rerank tuning the `hylla_search` leg
+    /// blends with. Defaults to the built-in
     /// `WEIGHTS_DEFAULTS_TOML` layer (so every read-only/test server ranks with
     /// the shipped constants without threading config); a production serve path
     /// overrides it with the config-cascade-resolved values via
@@ -347,7 +341,7 @@ pub struct HyllaServer {
     /// Keyed so distinct artifacts stay parallel; `Arc` so every per-connection
     /// `Clone` shares ONE lock map. INVARIANT (SCOPE: this `HyllaServer` instance
     /// and its per-connection clones — the ratified deployment is ONE stdio
-    /// `hylla serve` per spawned agent, §14.1): no edit for one (artifact, branch)
+    /// `hylla serve` per spawned agent): no edit for one (artifact, branch)
     /// executes during that pair's commit critical section. This is an IN-PROCESS
     /// guard only — it does NOT serialize an independently constructed
     /// `HyllaServer` (in this process or another) editing the same
@@ -445,7 +439,7 @@ impl HyllaServer {
     /// append and [`recover_gdd`](Self::recover_gdd) tolerates its absence.
     /// The caller owns startup recovery: call `recover_gdd` once before
     /// serving so any intent a prior crashed process left dangling is
-    /// converged first (SPEC §6.7.6 step 5).
+    /// converged first.
     pub fn with_gdd_wal(
         scope: ScopeBinding,
         storage: std::sync::Arc<dyn hylla_storage::Storage>,
@@ -469,8 +463,8 @@ impl HyllaServer {
         }
     }
 
-    /// Overrides the weighted-graph rerank tuning (SPEC §14.4) the
-    /// `hylla_search` leg blends with. Builder-style so the existing
+    /// Overrides the weighted-graph rerank tuning the `hylla_search` leg
+    /// blends with. Builder-style so the existing
     /// [`HyllaServer::new`]/[`HyllaServer::with_gdd_wal`] signatures stay
     /// untouched (every read-only/test server keeps the `WEIGHTS_DEFAULTS_TOML`
     /// defaults); a production serve path resolves the ONE config cascade and
@@ -519,8 +513,8 @@ impl HyllaServer {
         self.commit_identity.as_ref()
     }
 
-    /// Wires the `audit.db` read handle the `hylla_audit_query_*` tools query
-    /// (SPEC §14.5). Builder-style — read-only/GDD-only servers that never
+    /// Wires the `audit.db` read handle the `hylla_audit_query_*` tools query.
+    /// Builder-style — read-only/GDD-only servers that never
     /// serve audit queries leave it unset, and those tools then fail loud
     /// (`AuditNotConfigured`) rather than fabricating an empty stream.
     #[must_use]
@@ -566,14 +560,14 @@ impl HyllaServer {
     /// Replays any GDD edit-session WAL intent a prior process left dangling
     /// (crash between a prepare and its commit), converging every affected
     /// file + the graph and clearing the WAL. A no-op on a clean/empty home,
-    /// so it is always safe to call once on startup (SPEC §6.7.6 step 5).
+    /// so it is always safe to call once on startup.
     pub fn recover_gdd(&self) -> Result<(), hylla_gdd::CoordinatorError> {
         self.gdd.recover()
     }
 
     /// The shared GDD edit-session coordinator — one long-lived
     /// `bage::session::Session` whose per-file lock map serializes concurrent
-    /// same-file edits across calls (SPEC §6.7.6.1).
+    /// same-file edits across calls.
     pub(crate) fn gdd(&self) -> &hylla_gdd::Coordinator {
         &self.gdd
     }
@@ -637,8 +631,8 @@ impl HyllaServer {
     /// `list_tools`/`call_tool` trait-method round trip isn't reachable from
     /// this crate's own tests (same constraint the existing stdio-round-trip
     /// note above already documents) — this is the part of that dispatch
-    /// path that CAN be exercised directly, and is the part SPEC §1.1.7
-    /// actually cares about (does a denied tool ever appear in the list).
+    /// path that CAN be exercised directly, and is the part the tool-identity
+    /// gate actually cares about (does a denied tool ever appear in the list).
     fn visible_router_tools(&self) -> Vec<rmcp::model::Tool> {
         let scope = self.scope();
         Self::combined_tool_router()
@@ -650,8 +644,8 @@ impl HyllaServer {
 }
 
 // `call_tool`/`list_tools` are hand-written below (rather than left to
-// `#[tool_handler]`'s own default codegen) to close the SPEC §1.1.7
-// tool-identity gate: rmcp-macros' generated defaults are bare
+// `#[tool_handler]`'s own default codegen) to close the tool-identity
+// gate: rmcp-macros' generated defaults are bare
 // `#router.call(tcc).await` / `Ok(ListToolsResult { tools: #router.list_all(), .. })`
 // with no scope check at all — a client that already knows a denied wire
 // name could call it directly even though it never appears in `tools/list`.
@@ -663,7 +657,7 @@ impl HyllaServer {
 impl rmcp::ServerHandler for HyllaServer {
     /// Rejects a direct `tools/call` for a wire name [`ScopeBinding`] denies
     /// BEFORE it ever reaches a `#[tool]` method body — the per-call half of
-    /// SPEC §1.1.7's "disallowed tools never appear in `tools/list`" gate.
+    /// the "disallowed tools never appear in `tools/list`" gate.
     /// Advertising a tool nowhere near a caller (via `list_tools` below) is
     /// necessary but not sufficient: a caller that already has the wire name
     /// (from documentation, a prior session, guessing) must still be turned
@@ -679,7 +673,7 @@ impl rmcp::ServerHandler for HyllaServer {
     }
 
     /// Filters the router's full tool set down to the ones this server's
-    /// bound [`ScopeBinding`] allows, per SPEC §1.1.7 — mirrors
+    /// bound [`ScopeBinding`] allows — mirrors
     /// [`view::visible_tools`]'s registry-driven filter, but this is the
     /// path an actual MCP client's `tools/list` request goes through (the
     /// registry-driven view is generated docs + a unit-testable pure
@@ -784,12 +778,9 @@ mod tests {
     }
 
     /// Proves the actual live router (not just `registry::REGISTRY`) carries
-    /// all 8 read/analytics tools this build unit ships — closing the gap
-    /// QA found where `hylla_god_nodes`/`hylla_shortest_path`/
-    /// `hylla_graph_stats`/`hylla_concept_group` (then still under its
-    /// pre-rename wire name — SPEC §4.20.1) were live `#[tool]` methods
-    /// reachable through the summed router but absent from the registry
-    /// (and thus from `tools/list` + the generated docs).
+    /// every read/analytics tool: a `#[tool]` method reachable through the
+    /// summed router but absent from the registry is invisible to
+    /// `tools/list` and to the generated docs.
     #[tokio::test]
     async fn combined_router_lists_every_tool_this_unit_ships() {
         let server = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await);
@@ -813,8 +804,8 @@ mod tests {
                 "{wire_name} missing from the live router's tool list"
             );
         }
-        // SPEC §1.1.26 GENERATED TOOL DOCS: agents read the RENDERED string,
-        // not the source, so the rename must reach it. Old-name absence is
+        // GENERATED TOOL DOCS: agents read the RENDERED string, not the
+        // source, so a wire name must reach it. Old-name absence is
         // proved structurally by `registry_and_router_are_in_bidirectional_
         // parity` (set equality both ways), not by a literal here.
         let docs = crate::view::generate_docs();
@@ -861,7 +852,7 @@ mod tests {
         }
     }
 
-    /// The load-bearing SPEC §1.1.7 proof: `visible_router_tools` (the exact
+    /// The load-bearing tool-identity proof: `visible_router_tools` (the exact
     /// method `ServerHandler::list_tools` wraps) must never advertise a
     /// wire name `tools_deny` excludes — this is the router-facing half of
     /// the gate, distinct from `view::visible_tools`'s registry-facing one,
@@ -881,8 +872,8 @@ mod tests {
         assert!(names.contains(&String::from("hylla_search")));
     }
 
-    /// The U4.7 counterpart to the analytics/enrich-concept-skill router
-    /// tests above: proves `hylla_ingest` is BOTH live/callable through the
+    /// The `hylla_ingest` counterpart to the analytics/enrich-concept-skill
+    /// router tests above: proves `hylla_ingest` is BOTH live/callable through the
     /// summed router AND named in `crate::registry::REGISTRY` — the exact
     /// registry↔router gap this build unit was dispatched to close (the
     /// registry already named the tool; nothing backed it and
@@ -938,15 +929,15 @@ mod tests {
         }
     }
 
-    /// SPEC §1.1.26 GENERATED TOOL DOCS — the load-bearing bidirectional
-    /// registry↔router parity gate (U5). Proved in BOTH directions against
+    /// GENERATED TOOL DOCS — the load-bearing bidirectional
+    /// registry↔router parity gate. Proved in BOTH directions against
     /// the live summed router (not `registry::REGISTRY` echoing itself):
     ///   (1) every routed/callable wire name is a `!planned` registry entry —
     ///       no routed tool is absent from the registry, none is mislabeled
     ///       `planned`;
     ///   (2) every `!planned` registry entry is routed — no live entry is a
     ///       ghost;
-    ///   (3) every `planned` registry entry is NOT routed — a §1.1.3-committed
+    ///   (3) every `planned` registry entry is NOT routed — a committed
     ///       surface with no impl yet is documented but never callable.
     /// This is the single test that would have caught both the `hylla_graph_edit`
     /// routed-but-unregistered gap and any future ghost regression.
@@ -986,7 +977,7 @@ mod tests {
             }
         }
 
-        // Sanity: `shadow.delete` is the ONLY remaining §1.1.3-committed planned
+        // Sanity: `shadow.delete` is the ONLY remaining committed planned
         // surface — present-and-non-callable. (The 4 Mode-2 graph_edit legs went
         // LIVE in D3, asserted below.)
         // Single ghost today — re-loop over an array when a second planned ghost appears.
@@ -1010,7 +1001,7 @@ mod tests {
         }
     }
 
-    /// The other half of SPEC §1.1.7: even a caller that already knows a
+    /// The other half of the tool-identity gate: even a caller that knows a
     /// denied wire name (bypassing `tools/list` entirely) must be turned
     /// away. `ServerHandler::call_tool`'s `RequestContext`/`Peer<RoleServer>`
     /// can't be constructed from outside `rmcp` (`Peer::new` is

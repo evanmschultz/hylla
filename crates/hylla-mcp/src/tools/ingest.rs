@@ -1,5 +1,4 @@
-//! `hylla_ingest` — the privileged, `full`-tier-only ingest tool
-//! (`docs/MVP_BUILD_PLAN.md` U4.7).
+//! `hylla_ingest` — the privileged, `full`-tier-only ingest tool.
 //!
 //! This module is a thin wire-shape translation over
 //! [`hylla_ingest::IngestPipeline`]: it walks `repo`, structurally parses it,
@@ -330,8 +329,8 @@ impl From<SkippedFile> for SkippedFileDto {
 /// `JsonSchema`, so this DTO gives the MCP surface its schema). A non-clean
 /// value means this ingest found and cleaned crashed/abandoned GDD edit
 /// residue BEFORE writing; surfacing it here (never folding it into the write
-/// counts) keeps the destructive sweep visible to the MCP caller (SPEC
-/// §1.1.22 NO SILENT CAPS).
+/// counts) keeps the destructive sweep visible to the MCP caller — NO SILENT
+/// CAPS.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ReconcileDto {
     /// Working rows DELETED (open working edits + closed mid-session residue).
@@ -362,7 +361,7 @@ impl From<hylla_storage::ReconcileReport> for ReconcileDto {
 }
 
 /// `hylla_ingest` output — real, non-zero counts of what this ingest call
-/// actually did (SPEC §1.1.22 NO SILENT CAPS), mirroring
+/// actually did — NO SILENT CAPS — mirroring
 /// [`hylla_ingest::IngestReport`] field-for-field.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct IngestOutput {
@@ -571,9 +570,9 @@ mod tests {
         )
     }
 
-    /// F2: the MCP `IngestOutput` must mirror the reconcile sweep the
-    /// underlying `IngestReport` carries — a destructive working-band cleanup
-    /// is never invisible to the MCP caller (SPEC §1.1.22 NO SILENT CAPS).
+    /// The MCP `IngestOutput` must mirror the reconcile sweep the underlying
+    /// `IngestReport` carries — a destructive working-band cleanup is never
+    /// invisible to the MCP caller (NO SILENT CAPS).
     #[test]
     fn ingest_output_carries_the_reconcile_report() {
         let report = hylla_ingest::IngestReport {
@@ -607,7 +606,7 @@ mod tests {
         );
     }
 
-    /// The load-bearing U4.7 acceptance behavior: ingesting a real fixture
+    /// The load-bearing acceptance behavior: ingesting a real fixture
     /// repo through the tool populates the graph with real, non-zero counts.
     #[tokio::test]
     async fn tools_ingest_ingests_a_real_fixture_repo_with_non_zero_counts() {
@@ -867,7 +866,7 @@ mod tests {
         );
     }
 
-    /// SPEC §1.1.7: a denied wire name is rejected before the pipeline ever
+    /// A denied wire name is rejected before the pipeline ever
     /// runs — proven the same way `tools::gdd`'s out-of-scope test proves
     /// the write-side gate, but for the tool-identity gate `hylla_ingest`
     /// (a privileged, `full`-tier-only tool) actually uses.
