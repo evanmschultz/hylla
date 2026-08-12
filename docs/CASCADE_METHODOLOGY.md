@@ -47,8 +47,17 @@ forced serialization.**
 twin; a planner node adds itself plus two plan-QA twins; a RISKY unit adds a probe and an audit. Every
 re-dispatch pays again. **`CLAUDE_CODE_MAX_SUBAGENTS_PER_SESSION` defaults to 200, which is 20-30
 units — fewer than this repo has open.** Set it in the `env` block of BOTH `.claude/settings.json`
-files (bare root and `main/`, which stay reconciled on every key but hook paths), then FULLY RESTART
-the harness — `/clear` does not re-read settings (HYLLA.md §11).
+files (bare root and `main/`, which stay reconciled on every key but hook paths). Values are STRINGS
+per the settings schema.
+
+**Settings `env` HOT-RELOADS — measured 2026-08-11.** Writing the block put both the cap and a
+deliberate canary variable into the RUNNING session's tool environment with no restart. HYLLA.md §11's
+"`/clear` does not restart the process" is about MCP stdio servers and does NOT extend to settings env
+vars. **Still unproven: whether the subagent LIMITER re-reads the value mid-session or fixed its
+ceiling at startup** — proving it needs ~200 spawns, so restart after raising the cap if the session
+has already spawned heavily. Verify the value with
+`echo $CLAUDE_CODE_MAX_SUBAGENTS_PER_SESSION`; a canary variable alongside it distinguishes "mechanism
+broken" from "variable name wrong".
 
 **Measured 2026-08-11: the cap was hit mid-wave at 200/200.** It halts the CODE lane and the DOC lane
 alike, because §5's adversarial-QA rule applies to orchestrator doc output too — with no twins
