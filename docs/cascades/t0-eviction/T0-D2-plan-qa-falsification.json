@@ -5,8 +5,8 @@
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": null,
-  "title": "Plan-QA falsification \u2014 T0-D2",
-  "objective": "Can the plan be REFUTED? Target: item 1: vanished files enter evict_file_paths, under the FK-2 ruling. Read-only; verdict only, never an edit.",
+  "title": "Can the T0-D2 re-cut be wrong",
+  "objective": "ATTACK TO REFUTE. Named most-likely-wrong, derived independently: (1) that the declaration is genuinely WIRED and not merely declared - the cautionary case is live in-tree and DL-233 rests on it, so verify yourself that PDF_GATE_DEFAULTS_TOML has NO production Layer::defaults push (only #[cfg(test)] mod tests opened at pdf_gate.rs:118) and that d1/d2's acceptance cannot be satisfied by a test proving only that a constant exists; (2) that the file-root set and the eviction-target set are correctly DISTINGUISHED - inventory kinds are code.File/doc.File/doc.Doc where name == path verbatim, while doc.Page (page-N), doc.Chunk and registry.SlotAnchor are eviction targets but NOT file roots; a plan that conflates them is broken; (3) that arm (i)'s kind set is genuinely DECLARATION-DRIVEN and not a compiled allowlist wearing a config hat - a compiled default the user cannot override is the DL-196/197 violation the ruling exists to avoid. Also: three IngestPipeline construction sites were found, forcing the d1/d2 split at the 3-file cap - verify there is no FOURTH.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,27 +15,32 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Attack the DECOMPOSITION, not the prose: hunt orphan droplets, a blocker graph that admits a cycle, and two sibling droplets sharing a production file with no blocked_by between them.",
-    "Hunt SIZING optimism \u2014 re-derive prod_symbols/prod_loc/prod_files from real bytes against DL-143; the planner's number is a claim (DL-152).",
-    "Hunt acceptance that a green gate would satisfy without the defect being fixed \u2014 the deterministic oracle is a FLOOR (DL-213).",
-    "Seam-deferral hunt (\u00a75.5): for every seams[] entry read ~30 lines either side of wire_ref and surface every TODO/DEFERRED/unimplemented!()/todo!()/empty pub mod. A plan wiring a seam with an active deferral FAILS.",
-    "Hunt the unmapped-HEAD and partial-ingest paths: can a crashed or filtered ingest present a live file as vanished and evict it?",
-    "Verify the vanished-file inventory source chosen under FK-2 cannot silently disagree with what ingest actually walked."
+    "A verdict on whether d1/d2 acceptance can pass with the declaration unwired. Failing case: yes - that is BLOCKING and reproduces the pdf_gate defect.",
+    "An independent enumeration of production IngestPipeline construction sites. Failing case: a site the plan does not cover.",
+    "A verdict on whether the resolved kind set can be overridden by user declaration at normal precedence. Failing case: any compiled value a declaration cannot displace.",
+    "A verdict on whether file-root kinds and eviction-target kinds are conflated anywhere in the re-cut."
   ],
   "context_blocks": [
     {
       "kind": "doc",
-      "ref": "docs/CASCADE_METHODOLOGY.md:445",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7965",
       "importance": "primary",
       "anchor_state": "existing",
-      "label": "\u00a76 asymmetric verification \u2014 proof and falsification are structurally different passes"
+      "label": "DL-228 FK-1 arm (c) / FK-2 arm (i)"
     },
     {
       "kind": "doc",
-      "ref": "docs/cascades/FORMAT.md:1",
-      "importance": "supporting",
+      "ref": "docs/MVP_DECISIONS_LOG.md:8028",
+      "importance": "primary",
       "anchor_state": "existing",
-      "label": "the node-record schema this plan must satisfy"
+      "label": "DL-232 working-row delta ACCEPT THE TRIP"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:8062",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-233 required ctor param on the authoritative-walk path"
     }
   ],
   "sizing": {
@@ -52,6 +57,12 @@
   "require_children_complete": false,
   "target_id": "T0-D2",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-12",
+      "author": "orchestrator",
+      "body": "REFRESHED against the post-DL-228 re-cut. The previous content attacked the PRE-RULING droplet shape (T0-D1 as a 3-file droplet; T0-D2 as pipeline.rs-only) and would have graded a plan that no longer exists. Authored independently of the re-cut planner per METHODOLOGY 4.6."
+    }
+  ],
   "outcome": null
 }

@@ -1,12 +1,12 @@
 {
   "id": "EB-B1e",
   "cascade": "emb-batch",
-  "parent": "EB",
+  "parent": "EB-B1",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
   "title": "Shipped default definition asset plus the fail-loud batch-budget resolver",
-  "objective": "DL-227 parts 2 and 3, the load-bearing half. New module crates/hylla-config/src/batch_budget.rs mirroring crates/hylla-config/src/pdf_gate.rs, holding TWO production symbols. A pub const EMBED_BATCH_DEFAULTS_TOML, the user-editable shipped DEFINITION carrying the only number, and a resolver that turns absence into a concrete integer. KEYPATH IS ALGO-INDEPENDENT and deliberately NOT under models, re-derived hazard. resolve_optional_embedding_dim at crates/hylla-config/src/models.rs:665 decides algo presence by probing algo_probe_keys and treats ANY hit as configured at crates/hylla-config/src/models.rs:670, so a defaults layer seeding models.embed_content.max_batch_tokens would make every install look configured and convert the honest vector-less None at crates/hylla-config/src/models.rs:671 into a MissingEmbeddingDim hard failure. The resolver takes the cascade, the algo id and the already-resolved ModelEntry. it prefers the per-model leaf EB-B1a added when Some, already positive-validated there, and otherwise resolves the definition key through Cascade resolve at crates/hylla-config/src/cascade.rs:67, applying the SAME positivity guard shape resolve_cap uses at crates/hylla-config/src/pdf_gate.rs:88-101 and reusing ConfigError InvalidCap at crates/hylla-config/src/lib.rs:131. Both absent is ConfigError MissingKey at crates/hylla-config/src/lib.rs:61, loud, never unlimited. lib.rs gains a mod line beside crates/hylla-config/src/lib.rs:24 and a pub use beside crates/hylla-config/src/lib.rs:37, exactly as pdf_gate is exported.",
+  "objective": "DL-227 parts 2 and 3 as amended by DL-231 at docs/MVP_DECISIONS_LOG.md:7908, the load-bearing half. New module crates/hylla-config/src/batch_budget.rs mirroring crates/hylla-config/src/pdf_gate.rs, holding TWO production symbols. A pub const EMBED_BATCH_DEFAULTS_TOML, the user-editable shipped DEFINITION carrying the only number, and a resolver that turns absence into a concrete integer. DL-231 RULING, BINDING ON THIS NODE. The shipped default is declared at an ALGO-INDEPENDENT keypath and NO defaults layer ever seeds anything under models.star, which is what keeps models.star exclusively operator-authored and the presence probe honest. models.{algo_id}.max_batch_tokens remains a real per-model OVERRIDE leaf at normal cascade precedence, and adding the 8th leaf stays correct because a user who declares it IS declaring a model. DL-231 GENERALIZED TEST, which this node must satisfy explicitly. a defaults layer may seed a keypath ONLY where no presence-probe infers configuration from that keypath existence. PDF_GATE_DEFAULTS_TOML passes that test only because nothing probes doc.pdf_gate.star for presence, so it is not a licence to seed any namespace. The measured hazard this closes. resolve_optional_embedding_dim at crates/hylla-config/src/models.rs:665 decides algo presence by probing algo_probe_keys and treats ANY hit as configured at crates/hylla-config/src/models.rs:670, so a defaults layer seeding models.embed_content.max_batch_tokens would make every install look configured and convert the honest vector-less None at crates/hylla-config/src/models.rs:671 into a MissingEmbeddingDim hard failure. The resolver takes the cascade, the algo id and the already-resolved ModelEntry. it prefers the per-model leaf EB-B1a added when Some, already positive-validated there, and otherwise resolves the definition key through Cascade resolve at crates/hylla-config/src/cascade.rs:67, applying the SAME positivity guard shape resolve_cap uses at crates/hylla-config/src/pdf_gate.rs:88-101 and reusing ConfigError InvalidCap at crates/hylla-config/src/lib.rs:131. Both absent is ConfigError MissingKey at crates/hylla-config/src/lib.rs:61, loud, never unlimited. lib.rs gains a mod line beside crates/hylla-config/src/lib.rs:24 and a pub use beside crates/hylla-config/src/lib.rs:37, exactly as pdf_gate is exported.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -41,6 +41,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-12",
+      "author": "orchestrator",
+      "body": "REPARENTED from EB to EB-B1. These were created while EB-B1 was still a droplet, so they defaulted to the root; EB-B1 is now kind=plan/structural_type=drop and is their real parent. node.py exposes no parent setter, so the orchestrator landed it. Ordering was never affected - blocked_by already carried it - but the containment tree read flat, which would have made require_children_complete meaningless for EB-B1."
+    }
+  ],
   "outcome": null
 }

@@ -5,8 +5,8 @@
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": null,
-  "title": "Plan-QA proof \u2014 T0-D2",
-  "objective": "Is the plan SUPPORTED? Target: item 1: vanished files enter evict_file_paths, under the FK-2 ruling. Read-only; verdict only, never an edit.",
+  "title": "Is the T0-D2 seven-way re-cut supported",
+  "objective": "T0-D2 was a droplet scoped to pipeline.rs only. DL-228 ruled FK-2 = arm (i) DECLARATION-DRIVEN and DL-233 ruled the declaration is a REQUIRED constructor parameter on the authoritative-walk path. It re-measured at 12 symbols / 260 prod LOC / 11 files - roughly 6x the old scope - and split into T0-D2-K (human-verify, complete per DL-233), a, b1, b2, c, d1, d2. Confirm the re-cut is faithful and composes.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,28 +15,32 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every file:line cited by the target node re-derived against real bytes; any that moved is a finding, not a silent fix (\u00a711.1b, \u00a711.4).",
-    "Every context_block with anchor_state 'existing' actually resolves; every 'new' symbol is genuinely absent from the tree.",
-    "check_nodes.py GREEN on docs/cascades/t0-eviction, output pasted verbatim.",
-    "Each leaf acceptance clause is FALSIFIABLE \u2014 name the observation that would refute it. A clause with no failing case is not acceptance.",
-    "A FileWork::Skipped file is NOT evicted \u2014 this is the primary regression risk of item 1.",
-    "Leg C is green BECAUSE D1 landed, proven by re-running leg C against a D1-only tree with the expected verdict named in advance: that rerun MUST print CONTROL-RED (T0-D1:22, T0-D2:27). Failing case: a report recording a D1-only GREEN and still calling the causation 'proven' — a GREEN there refutes causation and is a BLOCKING over-eviction finding.",
-    "The CLI reports the eviction count truthfully \u2014 no silent cap (HYLLA.md \u00a71)."
+    "Each child is independently within DL-143 budget, prod-LOC and test-LOC stated SEPARATELY. Failing case: any child over budget.",
+    "DL-233's SCOPING is honoured: the declaration is required ONLY on the authoritative-walk path, and GDD re-ingest, concept and enrichment writes are NOT made to demand ingest config. Failing case: any child that forces the declaration onto a non-evicting write path.",
+    "The union is restricted to the WALKED SUBTREE before differencing. A naive artifact-wide inventory minus the walked set IS FK-1 arm (d), which DL-228 killed. T0-P2's evidence (docs/evidence/T0_PARTIAL_INGEST_BASELINE.txt, 17 nodes/6 edges/7 embedding rows of a non-walked subdir surviving) must be a hard acceptance clause on b2 and c. Failing case: any child that would retire non-walked rows.",
+    "The env-array clause is present: layers.rs:180-191 infer_value yields only Bool/Int/Float/String, so HYLLA_INGEST__FILE_ROOT_KINDS must fail LOUD and never silently become a 1-element list."
   ],
   "context_blocks": [
     {
       "kind": "doc",
-      "ref": "docs/CASCADE_METHODOLOGY.md:445",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7965",
       "importance": "primary",
       "anchor_state": "existing",
-      "label": "\u00a76 asymmetric verification \u2014 proof and falsification are structurally different passes"
+      "label": "DL-228 FK-1 arm (c) / FK-2 arm (i)"
     },
     {
       "kind": "doc",
-      "ref": "docs/cascades/FORMAT.md:1",
-      "importance": "supporting",
+      "ref": "docs/MVP_DECISIONS_LOG.md:8028",
+      "importance": "primary",
       "anchor_state": "existing",
-      "label": "the node-record schema this plan must satisfy"
+      "label": "DL-232 working-row delta ACCEPT THE TRIP"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:8062",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-233 required ctor param on the authoritative-walk path"
     }
   ],
   "sizing": {
@@ -53,6 +57,12 @@
   "require_children_complete": false,
   "target_id": "T0-D2",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-12",
+      "author": "orchestrator",
+      "body": "REFRESHED against the post-DL-228 re-cut. The previous content attacked the PRE-RULING droplet shape (T0-D1 as a 3-file droplet; T0-D2 as pipeline.rs-only) and would have graded a plan that no longer exists. Authored independently of the re-cut planner per METHODOLOGY 4.6."
+    }
+  ],
   "outcome": null
 }

@@ -5,8 +5,8 @@
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": null,
-  "title": "Plan-QA falsification \u2014 T0-D1",
-  "objective": "Can the plan be REFUTED? Target: item 0: eviction reaches locator-less rows, under the FK-1 ruling. Read-only; verdict only, never an edit.",
+  "title": "Can the T0-D1 re-cut be wrong",
+  "objective": "ATTACK TO REFUTE. Named most-likely-wrong, derived independently: (1) that the UNION predicate really is OR-EXTEND and never REPLACES the file_path key - crates/hylla-test-support/src/contract.rs:5179-5216 asserts a locator-less node SURVIVES eviction, so try to construct a case where the new arms make a node that should survive get evicted; (2) that FOUR arms is actually right - T0-P1 measured primary-only selects 5 of 6 and a loose range cross-hits src/a.rs, so try to find a SEVENTH case or a kind the four arms miss; (3) that DL-232's ACCEPT-THE-TRIP does not accidentally route a live GDD session into the stranded-row reconcile AUTO-CLEAN, which would destroy in-flight user work and is named BLOCKING in that ruling. Also attack the scope change: code.rs left scope on the claim that arm (c) touches no producer - verify that claim.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,27 +15,32 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Attack the DECOMPOSITION, not the prose: hunt orphan droplets, a blocker graph that admits a cycle, and two sibling droplets sharing a production file with no blocked_by between them.",
-    "Hunt SIZING optimism \u2014 re-derive prod_symbols/prod_loc/prod_files from real bytes against DL-143; the planner's number is a claim (DL-152).",
-    "Hunt acceptance that a green gate would satisfy without the defect being fixed \u2014 the deterministic oracle is a FLOOR (DL-213).",
-    "Seam-deferral hunt (\u00a75.5): for every seams[] entry read ~30 lines either side of wire_ref and surface every TODO/DEFERRED/unimplemented!()/todo!()/empty pub mod. A plan wiring a seam with an active deferral FAILS.",
-    "Hunt a fix that evicts MORE than intended: corpus rows, working-band rows, or another artifact's rows. Over-eviction is silent data loss and is worse than the bug.",
-    "Confirm the change cannot be a compiled kind ALLOWLIST \u2014 HYLLA.md \u00a71 forbids hardcoded policy a user cannot override."
+    "A verdict on whether any node that crates/hylla-test-support/src/contract.rs:5179-5216 requires to SURVIVE can be selected by the new arms. Failing case: any such node, which is BLOCKING.",
+    "An independent re-derivation of the six-kind selection. Failing case: a kind the four arms miss, or a foreign kind they capture.",
+    "A verdict on whether a live GDD session can reach the reconcile auto-clean path. Failing case: any path where live working rows are auto-cleaned.",
+    "A verdict on the claim that arm (c) touches NO producer, with the evidence. Failing case: a producer that must change and is now out of scope."
   ],
   "context_blocks": [
     {
       "kind": "doc",
-      "ref": "docs/CASCADE_METHODOLOGY.md:445",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7965",
       "importance": "primary",
       "anchor_state": "existing",
-      "label": "\u00a76 asymmetric verification \u2014 proof and falsification are structurally different passes"
+      "label": "DL-228 FK-1 arm (c) / FK-2 arm (i)"
     },
     {
       "kind": "doc",
-      "ref": "docs/cascades/FORMAT.md:1",
-      "importance": "supporting",
+      "ref": "docs/MVP_DECISIONS_LOG.md:8028",
+      "importance": "primary",
       "anchor_state": "existing",
-      "label": "the node-record schema this plan must satisfy"
+      "label": "DL-232 working-row delta ACCEPT THE TRIP"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:8062",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-233 required ctor param on the authoritative-walk path"
     }
   ],
   "sizing": {
@@ -52,6 +57,17 @@
   "require_children_complete": false,
   "target_id": "T0-D1",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-12",
+      "author": "orchestrator",
+      "body": "REFRESHED against the post-DL-228 re-cut. The previous content attacked the PRE-RULING droplet shape (T0-D1 as a 3-file droplet; T0-D2 as pipeline.rs-only) and would have graded a plan that no longer exists. Authored independently of the re-cut planner per METHODOLOGY 4.6."
+    },
+    {
+      "ts": "2026-08-12",
+      "author": "orchestrator",
+      "body": "QUALIFIED the bare `contract.rs:5179-5216` after check_nodes.py flagged it AMBIGUOUS - two files match (crates/hylla-storage-libsql/tests/contract.rs and crates/hylla-test-support/src/contract.rs). Byte-verified the correct one: crates/hylla-test-support/src/contract.rs:5179-5183 carries the comment 'ext has no locator (not under any path) and must SURVIVE the eviction'. NOTE A DEFECT IN DL-228 ITSELF: that ruling cites 'port-level in contract.rs' unqualified, and the T0 re-cut planner separately found DL-228 also cites self_test.rs unqualified when it is crates/hylla-test-support/tests/self_test.rs, an integration test rather than a src module. The DL log is append-only so the ruling text stands; builders must use the qualified paths recorded here and on the T0-D1 children."
+    }
+  ],
   "outcome": null
 }

@@ -1,0 +1,50 @@
+{
+  "id": "EB-B1g",
+  "cascade": "emb-batch",
+  "parent": "EB-B1",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Fold the batch-budget definition into the remaining production cascade that needs it",
+  "objective": "SCOPE IS ONE SITE, NOT THREE. All three anchors in the dispatch were re-derived against real bytes and TWO DO NOT QUALIFY. EXCLUDED, crates/hylla-mcp/src/lib.rs:400. that push sits inside fn default_weights at crates/hylla-mcp/src/lib.rs:397, a weights-only backstop whose own docstring at crates/hylla-mcp/src/lib.rs:393-396 states Production does NOT go through this. It resolves resolve_weights_config at crates/hylla-mcp/src/lib.rs:403 and touches no models keypath, so it can never resolve a batch budget and wiring it would be noise. EXCLUDED, crates/hylla-fe-api/src/bin/devserver.rs:1535. that is TEST code. it is fn explicit_cascade at crates/hylla-fe-api/src/bin/devserver.rs:1532, inside mod tests which opens at crates/hylla-fe-api/src/bin/devserver.rs:1157. The devserver PRODUCTION cascade is Cascade standard at crates/hylla-fe-api/src/bin/devserver.rs:462 in main, and it does NOT qualify either. it feeds resolve_addr and the WIDTH-ONLY probe resolve_optional_embedding_dim at crates/hylla-fe-api/src/bin/devserver.rs:131, and the devserver builds no embedding runtime and no GuardConfig, so nothing there resolves a batch budget. The Tauri shell is excluded for the same reason. build_cascade at app/src-tauri/src/hylla.rs:214 is env-layer-only and width-probe-only. INCLUDED, the one real site. build_embed_guard at crates/hylla-mcp/src/tools/concepts.rs:879 constructs Cascade new at crates/hylla-mcp/src/tools/concepts.rs:885 and pushes exactly ONE layer, the caller-supplied models fragment at crates/hylla-mcp/src/tools/concepts.rs:886, then resolves the embedding guard through resolve_algo_model at crates/hylla-mcp/src/tools/concepts.rs:887 and require_max_input_tokens at crates/hylla-mcp/src/tools/concepts.rs:889. That cascade carries NO defaults asset at all, so the EB-B1e resolver would return a loud MissingKey there while the identical hylla-cli path succeeds. This node pushes EMBED_BATCH_DEFAULTS_TOML as a defaults layer BEFORE the caller fragment, so the caller declaration still wins. DL-231 CHECK ON THIS SITE. the pre-existing Layer defaults at crates/hylla-mcp/src/tools/concepts.rs:886 does seed models.star, but its content is CALLER-SUPPLIED operator declaration rather than a shipped asset, so the presence probe stays honest and DL-231 rule 1 is not breached by this node, which adds only the algo-independent keypath.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1e"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/concepts.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "build_embed_guard pushes a defaults layer built from EMBED_BATCH_DEFAULTS_TOML BEFORE the caller-supplied fragment at crates/hylla-mcp/src/tools/concepts.rs:886, so a models fragment declaring max_batch_tokens still wins. Failing case: the asset is pushed after the caller fragment and the shipped definition silently overrides an operator declaration.",
+    "A test calls the REAL build_embed_guard with a models fragment that declares NO batch budget and asserts a RESOLVED positive integer carrying DEFAULTS-LAYER provenance. Asserting only that EMBED_BATCH_DEFAULTS_TOML exists, is non-empty, or parses is EXPLICITLY EXCLUDED as evidence. Failing case: the node closes on a constant-exists assertion, which is precisely the shape under which PDF_GATE_DEFAULTS_TOML shipped in NO production Layer defaults push and resolve_pdf_gate_caps ended with zero production callers while crates/hylla-doc/src/loader.rs:165 ignored every declared cap.",
+    "A models fragment that DOES declare models.{algo_id}.max_batch_tokens resolves to the declared value through that same real constructor, with the declaring layer provenance rather than Default. Failing case: the defaults layer shadows the caller fragment.",
+    "The two excluded MCP and FE sites stay excluded on the recorded evidence, not by omission. crates/hylla-mcp/src/lib.rs:400 remains weights-only and crates/hylla-fe-api/src/bin/devserver.rs:1535 remains inside mod tests. Failing case: a defaults layer is added at either site, which would add a layer no code path resolves and would make crates/hylla-fe-api/src/bin/devserver.rs test fixtures diverge from the production cascade at crates/hylla-fe-api/src/bin/devserver.rs:462."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 4,
+    "test_loc": 50,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-12",
+      "author": "orchestrator",
+      "body": "REPARENTED from EB to EB-B1. These were created while EB-B1 was still a droplet, so they defaulted to the root; EB-B1 is now kind=plan/structural_type=drop and is their real parent. node.py exposes no parent setter, so the orchestrator landed it. Ordering was never affected - blocked_by already carried it - but the containment tree read flat, which would have made require_children_complete meaningless for EB-B1."
+    }
+  ],
+  "outcome": null
+}

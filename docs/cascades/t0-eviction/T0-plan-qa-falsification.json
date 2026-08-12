@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Plan-QA falsification \u2014 T0",
   "objective": "Can the plan be REFUTED? Target: the T0 cascade root \u2014 the whole eviction-identity plan. Read-only; verdict only, never an edit.",
-  "status": "failed",
+  "status": "pending",
   "risky": false,
   "blocked_by": [
     "T0"
@@ -62,20 +62,12 @@
       "ts": "2026-08-09",
       "author": "orchestrator",
       "body": "STATUS complete -> failed (round 4). This lens REFUTED; marking it complete left T0-A0/T0-B0/T0-P0, which name it in blocked_by, structurally UNBLOCKED. The DL-212 seal existed only in cascade.json comments, and this cascade already ruled that comments do not bound execution. check_nodes.py now enforces it: a QA node may be complete only with a SEALING verdict. failed is first-class per METHODOLOGY section 8 and stays visible in position."
+    },
+    {
+      "ts": "2026-08-12",
+      "author": "orchestrator",
+      "body": "RE-OPENED. These carried `failed` verdicts from the four earlier revision rounds, which was correct then. The tree has since changed materially: T0-D1 and T0-D2 were both re-planned from DL-228 into 4 and 7 children, T0-FORK closed, and T0-D1-W / T0-D2-K closed by DL-232 and DL-233. A verdict against the old tree cannot seal the new one. Both must re-run as part of the SECTION 5.5 whole-tree seal before ANY builder dispatches."
     }
   ],
-  "outcome": {
-    "verdict": "refuted (9: 8 VERIFIED, 1 SUSPECTED)",
-    "evidence": [
-      "BLOCKING T0-R2/T0-FORK: R2 offers a kind-allowlist arm; HYLLA.md:47-56 forbids compiled taxonomy ('A compiled constant that a user cannot override by declaration is a violation'). T0-FORK's acceptance requires only 'a dated ruling naming BOTH arms' \u2014 it never requires the ruling to be declaration-driven or to supersede DL-196/197. Orchestrator-verified: 'kind-allowlist' and 'kind allowlist' both present in T0-R2.json.",
-      "MAJOR T0-A0 scope: paths=['docs/'] but the objective requires editing HYLLA.md, which is at the repo ROOT. Orchestrator-verified. The node either fails scope enforcement or performs an undeclared write.",
-      "MAJOR T0-A0 vs T0-C4: both edit HYLLA.md, no blocked_by edge joins them \u2014 concurrent governance edits, lost update.",
-      "MAJOR stale deferral rows survive the cascade: DEFERRED.md:141 (AF7 item e, 'nodes-only ... impl decision open') and :172 (WG1, 'eviction leaves incident EDGE windows open') both contradict apply.rs:1680, which CALLS close_incident_edges (defined :1836). Orchestrator-verified. T0-A0's acceptance covers neither, so the cascade could close with contradictory current-state docs.",
-      "MAJOR (SUSPECTED) branch scoping: the live predicate carries scope_kind/artifact_id/branch; an OR arm scoped by artifact but NOT branch would evict across branches and every single-branch fixture would still pass. T0-P1's 'foreign rows selected = 0' never defines whether foreign includes another BRANCH.",
-      "MAJOR T0-build-qa-falsification: acceptance accepts 'a named counterexample, OR an explicit PASS' with no required row-level outcome \u2014 a weak non-asserting run can write PASS and the over-close survives. No failing case exists for that clause.",
-      "SURVIVES, and this is the load-bearing one: the OR-EXTEND constraint is genuinely satisfiable. contract.rs seeds `under` at src/lib.rs and `ext` locator-less with segment evc-ext; a path-attributed additive selector satisfies both. The test enforces behavioral superset semantics, not literal SQL. Independently agrees with the proof lens.",
-      "SURVIVES: seam window clean \u2014 only changeset.rs:47-48's DEFERRED prose, which is stale rather than an active runtime deferral, because apply.rs already closes incident edges and T0-B0 precedes T0-D1."
-    ],
-    "ts": "2026-08-09"
-  }
+  "outcome": null
 }

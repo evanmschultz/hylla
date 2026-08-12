@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "EB-B4",
-    "EB-B1"
+    "EB-B1",
+    "EB-B1g"
   ],
   "paths": [
     "crates/hylla-concept/src/analogy/prefilter.rs",
@@ -42,6 +43,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-12",
+      "author": "planner",
+      "body": "blocked_by EB-B1g ADDED. Justification is SHARED-FILE COLLISION, not enumerated call sites. both nodes edit crates/hylla-mcp/src/tools/concepts.rs, this node at the GuardConfig construction at crates/hylla-mcp/src/tools/concepts.rs:908 and EB-B1g at the cascade construction at crates/hylla-mcp/src/tools/concepts.rs:885-886. Direction is forced by resolution order. the defaults layer must exist in that cascade before this node can populate BatchLimits from it, otherwise the EB-B1e resolver returns a loud MissingKey at this site while the identical hylla-cli path succeeds. This node acceptance clause 2, that the batch budget traces to the declared per-model entry and not to a literal, is only satisfiable once EB-B1g has folded the algo-independent definition in."
+    }
+  ],
   "outcome": null
 }

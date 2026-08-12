@@ -16,7 +16,8 @@
     "EB-B1c",
     "EB-B1d",
     "EB-B1e",
-    "EB-B1f"
+    "EB-B1f",
+    "EB-B1g"
   ],
   "paths": [
     "crates/hylla-config/src/models.rs"

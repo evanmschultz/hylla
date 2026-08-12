@@ -1,7 +1,7 @@
 {
   "id": "EB-B1c",
   "cascade": "emb-batch",
-  "parent": "EB",
+  "parent": "EB-B1",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
@@ -38,6 +38,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-12",
+      "author": "orchestrator",
+      "body": "REPARENTED from EB to EB-B1. These were created while EB-B1 was still a droplet, so they defaulted to the root; EB-B1 is now kind=plan/structural_type=drop and is their real parent. node.py exposes no parent setter, so the orchestrator landed it. Ordering was never affected - blocked_by already carried it - but the containment tree read flat, which would have made require_children_complete meaningless for EB-B1."
+    }
+  ],
   "outcome": null
 }
