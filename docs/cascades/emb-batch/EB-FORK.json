@@ -9,9 +9,7 @@
   "objective": "One ruling is needed before EB-B1 is built, and the planner must not pick it silently. HYLLA section 1 HARDCODES NOTHING forbids a compiled batch bound, and DL-161 says a MISSING declaration is invalid input that every ingest surface rejects BEFORE publication. Applied literally, models.embed_content.max_batch_tokens becomes REQUIRED, and every existing user config plus every fixture that declares an embed_content entry starts rejecting until edited. The alternative readings are: ship it as a user-editable DEFINITION with a shipped default value (the pattern HYLLA section 1 allows for our own defaults), or accept the breaking change as the honest fail-loud. Note the neighbouring precedent already in the code: margin at crates/hylla-config/src/models.rs:217 is OPTIONAL and absent means zero, justified at crates/hylla-ingest/src/content_runtime.rs:139-142 as an honest no-buffer because the hard cap still enforces. That justification does NOT transfer, because an absent BATCH budget has no other enforcer behind it - absence would mean unlimited, which is exactly the silent cap section 1.1.22 forbids.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "EB-P1"
-  ],
+  "blocked_by": [],
   "paths": [
     "crates/hylla-config/src/models.rs"
   ],
@@ -41,6 +39,10 @@
     {
       "ts": "2026-08-12",
       "body": "GATED ON EB-P1 by the orchestrator. This ruling asks whether max_batch_tokens becomes REQUIRED, but the defect it exists to fix is unmeasured: guard.rs already bisects on a length-classified 400 (embed_bisect, :196-200), so the live failure is either an UNCLASSIFIED 400 (correctness) or pure WASTE (performance). A required-declaration ruling is proportionate to the first and probably not to the second. EB-P1's captured provider response decides it. Do NOT rule this node before that capture exists."
+    },
+    {
+      "ts": "2026-08-12",
+      "body": "UNBLOCKED - EB-P1 is complete and the premise is now MEASURED. The defect is (a) CORRECTNESS: the ingest hard-fails batch-fatal at guard.rs:203 with ZERO mutation, because the provider 400 is not length-classified and embed_bisect never fires. It is NOT the waste case. That materially changes this ruling's proportionality: a REQUIRED declaration is proportionate to a hard failure that stops ingest outright, in a way it would not have been to mere retry waste. NOTE FOR THE RULING: Q2 showed DL-161 is NOT violated on the CLI path - it fails loud with nothing published - so the scope item 'close whichever DL-161 hard-fail is missing' is already satisfied HERE. The MCP surface (hylla-mcp/src/tools/ingest.rs:457) remains UNMEASURED and is where a vector-less publish could still hide."
     }
   ],
   "outcome": null

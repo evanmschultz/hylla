@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Capture the real aggregate-cap 400 body and determine hard-fail vs vector-less publish",
   "objective": "Executed probe, ZERO production LOC. Reproduce the measured failure against the real declared provider using the CLI ingest path (crates/hylla-cli/src/cmd/ingest.rs:189-202). Capture VERBATIM the HTTP status, the full response body bytes, and the terminal CLI error. Then answer two questions the tree depends on. Q1: does crates/hylla-llm/src/guard.rs:253 is_length_error classify that exact body as a length error. If YES the bisect at crates/hylla-llm/src/guard.rs:196-200 already fires and the failure mode is repeated retries plus per-item TooLong misattribution. If NO the error is batch-fatal at crates/hylla-llm/src/guard.rs:203. Q2: does the corpus end up PUBLISHED vector-less, or does the ingest hard-fail with zero mutation. Embedding runs BEFORE apply_ingest_candidate at crates/hylla-ingest/src/pipeline.rs:1259, so a hard-fail is the byte-level expectation and a measured vector-less publish means the failing run took a DIFFERENT surface.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [],
   "paths": [
@@ -34,11 +34,26 @@
     "run the real ingest with the declared OpenRouter route per HYLLA section 8, preserving stdout, stderr and the provider body",
     "read the corpus rows directly through libsql, never through a success report"
   ],
-  "unknowns": [],
+  "unknowns": [
+    "MCP surface hylla-mcp/src/tools/ingest.rs:457 NOT exercised - whether it publishes vector-less is UNMEASURED. Owed its own probe.",
+    "The common.rs:281-283 Ok(None) vector-less path NOT exercised (needs models.embed_content omitted).",
+    "HTTP request COUNT measured only indirectly (warning classes + a single ~52s gap); no packet/HTTP-level capture.",
+    "Behaviour at aggregate sizes JUST over 300000 tokens not probed - whether OpenRouter's wrapper shape changes near the boundary is unknown.",
+    "Total sendable item count not measured; highest logged index 90496, 188 items rejected pre-flight."
+  ],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "hypothesis-supported. Q1=FALSE (provider 400 NOT length-classified; embed_bisect never fires). Q2=HARD-FAIL ZERO MUTATION (no artifacts row, no HEAD snapshot, node_embeddings enumerated 0). FORK DECIDED: the defect is (a) CORRECTNESS - batch-fatal at guard.rs:203 - NOT (b) waste. Fix must make the aggregate bound DECLARABLE and enforced PRE-FLIGHT; widening LENGTH_CODES/markers alone would convert a hard fail into O(log n) bisect waste AND mis-attribute an aggregate fault to per-item TooLong. The 330808 figure DOES NOT REPRODUCE and is retired; measured 'Requested 8359489 tokens, max 300000 tokens per request' - the 300000 limit reproduces exactly, the requested figure is corpus-dependent.",
+    "evidence": [
+      "docs/evidence/EB_P1_CAPTURE.txt (71723 B verbatim: config, full stdout/stderr, isolated 400 body, terminal CLI error, guard telemetry, Q1 classification, Q2 libsql enumeration, control run). Run at 698706e5 against the real declared OpenRouter route, isolated HYLLA_DATA_DIR, CARGO_TARGET_DIR=/private/tmp/hylla-gate.",
+      "Stream audited pre-acceptance: 55 calls, ZERO git mutations, graphify first (call 1), 1 out-of-scope Write that ERRORED and targeted scratchpad not the repo. git status --porcelain = exactly one line, the untracked evidence file.",
+      "Orchestrator INDEPENDENTLY byte-verified the Q1 mechanism: guard.rs:221 ProviderErrorBody.code is Option<String> so an integer 400 fails envelope parse; guard.rs:229 LENGTH_CODES has the SOLE entry context_length_exceeded; guard.rs:238-244 MARKERS is exactly the five reported and none overlaps max_tokens_per_request.",
+      "Control leg proves the oracle non-degenerate: same config and route over crates/hylla-skill exited 0 with 494 enumerated node_embeddings rows."
+    ],
+    "ts": "2026-08-12"
+  }
 }

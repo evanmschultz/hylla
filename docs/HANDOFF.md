@@ -122,25 +122,50 @@ into ONE `Vec` and hands it to `hylla_llm::guard_embed` at `:1195`. The pre-flig
 (`hylla-llm/src/guard.rs:106-110`) is **PER-ITEM only** — there is no AGGREGATE per-request budget,
 so the first request carries the whole corpus.
 
-**⚠ `EB.json`'s ROOT CAUSE IS WRONG AS WRITTEN, AND THE CASCADE MUST NOT BE BUILT ON IT.**
-It says the guard "issues ONE provider request". **It does not.** `guard.rs:180` matches
-`Err(e) if is_length_error(&e)` and `:196-200` RECURSIVELY BISECTS the batch
-(`embed_bisect`), halving until a sub-batch succeeds or a single item is marked
-`EmbedOutcome::TooLong`. `is_length_error` (`:253-273`) classifies 400/413 by typed provider code
-or message marker and is locked against a real OpenAI 400 fixture
-(`tests/fixtures/openai_input_too_long_400.json`). So a length-classified 400 is ALREADY recovered.
-**Therefore the real defect is one of two things, and nobody has measured which:**
-(a) the declared route's 400 body is NOT classified by `is_length_error`, so it falls to
-`guard.rs:202` "non-length fault is batch-fatal" and the ingest dies; or (b) it IS classified, the
-ingest succeeds, and the true defect is WASTE — one doomed max-size request plus O(log n) round
-trips per ingest. **(a) is a correctness bug; (b) is a performance bug. They need different fixes.**
+**EB-P1 IS EXECUTED — the fork is DECIDED. Evidence: `docs/evidence/EB_P1_CAPTURE.txt` (71,723 B,
+verbatim), run at `698706e5` against the real declared OpenRouter route.**
 
-**⚠ THE 330,808 / 300,000 FIGURES ARE UNVERIFIED CLAIMS, not a measurement.** They appear only in
-`EB.json`, `T0-P0.json` and this file — **no captured provider response exists on disk**, and
-`EB-P1`, whose acceptance REQUIRES "a preserved verbatim capture of the provider 400 status line
-and complete response body", is still `pending`.
-**`EB-P1` MUST RUN FIRST and its capture must decide (a)-vs-(b) before `EB-FORK` is ruled or any
-builder is dispatched.**
+**RULED BY MEASUREMENT: the defect is (a) CORRECTNESS — batch-fatal, NOT waste.**
+
+**Q1 = FALSE. The provider 400 is NOT classified as a length error**, so `embed_bisect` never fires.
+Captured body: `{"error":{"message":"HTTP 400: {… \"message\": \"Requested 8359489 tokens, max
+300000 tokens per request\", \"type\": \"max_tokens_per_request\", … \"code\":
+\"max_tokens_per_request\"}","code":400}}`. It misses for TWO independent measured reasons:
+1. **The envelope parse FAILS** — the outer `"code":400` is a JSON *integer* while
+   `ProviderErrorBody.code` is `Option<String>` (`guard.rs:221`), giving `invalid type: integer
+   400, expected a string`. So `LENGTH_CODES` (`guard.rs:229`, sole entry
+   `"context_length_exceeded"`) is NEVER consulted — and the real code `"max_tokens_per_request"`
+   is buried inside the message string anyway.
+2. **The raw-body fallback scan misses all five markers** in `marks_input_length`
+   (`guard.rs:236-246`). No overlap with `max_tokens_per_request`.
+Corroborated by telemetry, not just replica: **188 `basis="preflight"` warnings, ZERO
+`basis="provider_isolated"`** ⇒ one request, immediate batch-fatal at `guard.rs:203`.
+
+**Q2 = HARD-FAIL, ZERO MUTATION.** Read through real libsql: `nodes`, `edges`, `artifacts`,
+`ingest_checkpoints` all 0; `count(node_id) from node_embeddings` = 0 and enumeration = 0 rows
+(`count(*)` correctly NOT used, DL-192). **No `artifacts` row exists at all**, so there is no HEAD
+snapshot and nothing published — no surface to name. **DL-161 is therefore NOT violated on the CLI
+path; it fails loud, as designed.** Control run (same config/route, `crates/hylla-skill`) exited 0
+with 1458 nodes / 525 edges / **494** enumerated embedding rows, proving route, key, dim and guard
+are all valid and the 400 is attributable to aggregate request size ALONE.
+
+**⚠ THE 330,808 FIGURE DOES NOT REPRODUCE AND IS RETIRED. Measured: `Requested 8359489 tokens, max
+300000 tokens per request`** — 28× over, not 1.1×. The `300000` provider limit reproduces exactly;
+the requested figure is CORPUS-DEPENDENT (this run ingested the whole `main/` worktree), so quote it
+only with its corpus scope.
+
+**FIX DIRECTION FORCED BY THIS:** the aggregate bound must be DECLARABLE and enforced PRE-FLIGHT.
+**Widening `LENGTH_CODES`/markers alone would be wrong** — it would convert a hard fail into
+O(log n) bisect waste AND mis-attribute an aggregate fault to per-item `TooLong`.
+
+**STILL UNMEASURED (do not infer):** the MCP surface (`hylla-mcp/src/tools/ingest.rs:457`) was NOT
+exercised, so whether IT publishes vector-less is unknown · the `common.rs:281-283` `Ok(None)` path
+was not exercised · request COUNT was measured only indirectly (warning classes + a single ~52 s
+gap), with no HTTP-level capture · behaviour just over the 300,000 boundary was not probed.
+
+**CLI DRIFT FOUND:** the surface is `hylla ingest repo <path>`, NOT `hylla ingest <path>` — the bare
+form exits 2 with `unrecognized subcommand`. `IngestArgs` sits under an `ingest repo` subcommand
+(`hylla-cli/src/cmd/ingest.rs:66`).
 
 ### MEASURED CODE DEFECTS — all byte-verified 2026-08-10, none fixed
 
