@@ -39,6 +39,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-12",
+      "author": "planner",
+      "body": "DL-227 COMPATIBILITY CHECKED, NO CHANGE NEEDED. Clause 3, a zero budget is a typed loud error and never a silently unlimited batch, is exactly DL-227 part 3. Clause 4, no compiled number in the module, is exactly the DL-227 hardcodes-nothing constraint, and it is satisfied because the concrete integer arrives through BatchLimits from the config layer where EB-B1e places the shipped definition. The DL-227 reporting requirement does NOT land here. plan_batches is pure and does no I/O by design, so the partition REPORT belongs to the caller and is owed on EB-B4. Anchors re-derived and HOLDING. crates/hylla-llm/src/guard.rs:104 is the index-preserving out vector, :109 is the per-item count_tokens call, :110 is the per-item cap comparison, and crates/hylla-llm/src/lib.rs:27 is the guard export site."
+    }
+  ],
   "outcome": null
 }

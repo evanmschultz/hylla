@@ -7904,3 +7904,53 @@ is cheapest to check and most costly to get wrong.
 
 *Falsifiable: a unit dispatched to a builder whose status was carried forward from the table without
 re-derivation; a §3 row relabelled "landed" with no cited evidence.*
+
+## DL-231 · AMENDS DL-227 — the SHIPPED DEFAULT lives at an algo-INDEPENDENT keypath; only the OVERRIDE is a `models.<algo_id>` leaf (orch-ruled 2026-08-12)
+
+**DL-227 ruled that an absent `max_batch_tokens` resolves through a shipped default definition. It
+did not say WHERE that definition's keypath sits, and the obvious reading — seed
+`models.embed_content.max_batch_tokens` in a defaults layer, exactly as `PDF_GATE_DEFAULTS_TOML`
+seeds `doc.pdf_gate.*` — IS WRONG AND WOULD BREAK EVERY VECTOR-LESS INSTALL.**
+
+**MEASURED, orchestrator byte-verified at `crates/hylla-config/src/models.rs:665-674`:**
+
+```rust
+let probes = algo_probe_keys(algo_id)?;
+if !probes.iter().any(|key| cascade.resolve_raw(key).is_ok()) {
+    return Ok(None);
+}
+let entry = resolve_algo_model(cascade, algo_id)?;
+Ok(Some(entry.require_embedding_dim(algo_id)?.clone()))
+```
+
+`resolve_optional_embedding_dim` decides whether an algo is configured AT ALL by probing
+`algo_probe_keys` and treating **ANY** hit as configured. `algo_probe_keys` is derived from
+`MODEL_ENTRY_LEAF_FIELDS` (`:607`), so an 8th leaf becomes an 8th probe. **A defaults layer seeding
+that leaf therefore makes EVERY install look configured**, converting the honest vector-less
+`Ok(None)` at `:671` into a `MissingEmbeddingDim` hard failure for every user who never declared an
+embedding model. That is a silent, total regression introduced by a defaults asset — the precise
+opposite of what DL-227 exists to achieve.
+
+**THE RULING.**
+1. **The SHIPPED DEFAULT is declared at an ALGO-INDEPENDENT keypath**, and no defaults layer ever
+   seeds anything under `models.*`. `models.*` stays exclusively operator-authored, which is what
+   keeps `resolve_optional_embedding_dim`'s presence probe honest.
+2. **`models.<algo_id>.max_batch_tokens` remains a real per-model OVERRIDE leaf**, taking normal
+   cascade precedence over the algo-independent default. DL-227's per-model declaration is
+   UNCHANGED for anyone who declares it.
+3. **Adding the 8th leaf is still correct** — a user who declares it is declaring a model, and the
+   probe treating that as "configured" is right. The hazard is exclusively about DEFAULTS seeding.
+
+**GENERALIZED, because this will recur:** a defaults layer may seed a keypath ONLY where no
+presence-probe infers configuration from that keypath's existence. Before shipping any new defaults
+asset, check whether the key participates in a probe set. **`PDF_GATE_DEFAULTS_TOML` is safe under
+this test only because nothing probes `doc.pdf_gate.*` for presence** — it is not a licence to seed
+any namespace.
+
+**NOTED, NOT FIXED HERE:** `models.rs:660-664` documents a registered follow-up in the same
+mechanism — an EMPTY `[models.<algo_id>]` table, or one carrying only unrecognized leaves, is
+indistinguishable from absence and opens vector-less on an operator typo. That is a DIFFERENT defect
+from this one and is not in scope for the emb-batch cascade.
+
+*Falsifiable: a defaults layer that seeds any `models.*` key; an install with no declared embedding
+model that hard-fails `MissingEmbeddingDim` after the defaults asset ships.*

@@ -1,0 +1,54 @@
+{
+  "id": "EB-B1-plan-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB-B1",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Can the EB-B1 split be wrong",
+  "objective": "ATTACK TO REFUTE. Named most-likely-wrong: that the split is a RELABELLING rather than a real decomposition - check whether EB-B1e (2 symbols / 50 prod LOC, the defaults asset plus resolver) is genuinely one coherent droplet or is two concerns wearing one name, since it is the largest child and carries both the asset and its reader. Second: that the 7-to-8 arity change in MODEL_ENTRY_LEAF_FIELDS is fully swept - the planner found models.rs:599, :620, app/src-tauri/src/hylla.rs:451 and a test name at :1335 go stale; re-derive that list independently and find any site it MISSED, because a fix applied at one site with its twin left standing is this repo's most repeated defect class. Third: that EB-B1 itself, now kind=plan with zeroed sizing, does not still carry a stale claim anywhere in its record.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "An independent re-derivation of every site made stale by the 7-to-8 arity change, compared against the planner's list. Failing case: a site the plan does not cover.",
+    "A verdict on whether EB-B1e should split further. State the arithmetic, do not assert.",
+    "A verdict on whether the neutered EB-B1 record contains any surviving claim that contradicts its kind=plan status."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7727",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-227 - the governing ruling"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7906",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-231 - amends DL-227 on the defaults keypath"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only; no build"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

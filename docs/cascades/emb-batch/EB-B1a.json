@@ -1,0 +1,42 @@
+{
+  "id": "EB-B1a",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Per-model max_batch_tokens leaf on the config read path",
+  "objective": "DL-227 part 1. Add ONE optional per-model leaf, models.{algo_id}.max_batch_tokens, on the exact path max_input_tokens already takes. Public field beside crates/hylla-config/src/models.rs:199 as Option Resolved u64, and the cascade resolution block beside crates/hylla-config/src/models.rs:509-525 with the same positive-value guard and the same lossless i64 to u64 conversion, assembled into the ModelEntry literal at crates/hylla-config/src/models.rs:588-596. Module doc table at crates/hylla-config/src/models.rs:13 gains the key. NO default value is introduced HERE. Absence stays a genuine None at this layer, and EB-B1e is what turns absence into a concrete integer through the shipped definition, which is what keeps DL-227 part 3 satisfied without a compiled number in this file. Reuses ConfigError InvalidCap at crates/hylla-config/src/lib.rs:131 rather than minting a variant, so the loud error names the exact keypath rather than conflating the aggregate budget with the per-item cap.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-config/src/models.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "A TOML fixture declaring models.embed_content.max_batch_tokens resolves through a REAL Cascade and Layer into ModelEntry.max_batch_tokens as Some Resolved u64 carrying the DECLARING layer provenance, in the style of the fixture at crates/hylla-config/src/models.rs:696-711. Failing case: the value resolves but reports Provenance Default when a file or env layer supplied it.",
+    "A declared zero or negative value is a typed loud ConfigError naming the exact keypath and the value, mirroring the non-positive cap arm test at crates/hylla-config/src/models.rs:836. Failing case: zero resolves to Some and reaches a caller as a batch budget.",
+    "An ABSENT key leaves the field None and is NOT an error at this layer. DL-227 part 2 rules out the required-key arm, so resolve_algo_model MUST keep resolving for every algo that declares no batch budget. Failing case: an existing fixture such as crates/hylla-config/src/models.rs:724 starts failing because the new leaf became mandatory.",
+    "No compiled number is introduced in crates/hylla-config/src/models.rs. Failing case: an integer literal appears in this file as a batch-budget default or sentinel."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 24,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

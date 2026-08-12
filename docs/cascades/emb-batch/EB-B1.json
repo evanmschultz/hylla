@@ -2,15 +2,21 @@
   "id": "EB-B1",
   "cascade": "emb-batch",
   "parent": "EB",
-  "structural_type": "droplet",
-  "kind": "build",
+  "structural_type": "drop",
+  "kind": "plan",
   "lens": null,
-  "title": "Declare models.embed_content.max_batch_tokens in the config authority",
-  "objective": "Add ONE new declared per-model threshold: the AGGREGATE input-token budget a single provider request may carry. Today crates/hylla-config/src/models.rs:199 carries max_input_tokens, which is PER ITEM only (enforced per item at crates/hylla-llm/src/guard.rs:110), and nothing anywhere declares a per-REQUEST total. The new key threads the same path every existing embedding leaf takes: the public field beside crates/hylla-config/src/models.rs:199, the raw parse struct at crates/hylla-config/src/models.rs:308, positive-value validation beside crates/hylla-config/src/models.rs:442, cascade resolution beside crates/hylla-config/src/models.rs:509, assembly at crates/hylla-config/src/models.rs:591, the known-key allowlist at crates/hylla-config/src/models.rs:610, and the module doc table at crates/hylla-config/src/models.rs:13. Plus ONE new fail-loud accessor modelled exactly on require_max_input_tokens at crates/hylla-config/src/models.rs:231, with its own ConfigError variant. NO default value: absence is invalid input, not a Hylla-chosen number (DL-161, HYLLA section 1 HARDCODES NOTHING).",
+  "title": "SUPERSEDED shell for the batch-budget declaration, now delivered by EB-B1a through EB-B1f",
+  "objective": "BUILD NOTHING FROM THIS NODE. Its work is delivered by EB-B1a through EB-B1f, on which it is now blocked, and it survives ONLY as the ordering anchor EB-B2, EB-B6 and EB-B8 already point at. WHY IT WAS RE-CUT. DL-227 at docs/MVP_DECISIONS_LOG.md:7723 ruled out the REQUIRED-KEY arm this node implemented. The bound is DECLARED per model at models.{algo_id}.max_batch_tokens, it is NOT a required key, an absent declaration resolves THROUGH a shipped user-editable default DEFINITION to a concrete integer, absence NEVER resolves to unlimited, and no compiled number a user cannot override may exist. THE acceptance ARRAY STILL ON THIS RECORD IS STALE AND CONTRADICTS DL-227, specifically its third clause requiring a typed ConfigError when the key is ABSENT and forbidding any fallback. The planner could not delete it. node.py exposes no update path for list fields and the hook refuses every other write to a node record, so removing that array plus correcting kind from build to plan, structural_type from droplet to drop, and sizing from 2 symbols and 45 prod LOC to zero is ORCHESTRATOR-OWED. SIZING ARITHMETIC that forced the split, re-derived. one droplet would have changed or added ModelEntry, resolve_algo_model, MODEL_ENTRY_LEAF_FIELDS, AlgoModelSetting, validate, to_layer_pairs, a new defaults const, a new resolver and build_cascade, which is nine symbols across four files against a DL-143 ceiling of three symbols and three files.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "EB-FORK"
+    "EB-FORK",
+    "EB-B1a",
+    "EB-B1b",
+    "EB-B1c",
+    "EB-B1d",
+    "EB-B1e",
+    "EB-B1f"
   ],
   "paths": [
     "crates/hylla-config/src/models.rs"
@@ -19,17 +25,30 @@
     "hylla-config"
   ],
   "acceptance": [
-    "A TOML fixture declaring models.embed_content.max_batch_tokens resolves to a Resolved u64 carrying the declaring layer provenance, asserted through a real Cascade and Layer, never a stubbed value.",
-    "A declared value of zero or negative is a typed loud error in the same family as the crates/hylla-config/src/models.rs:836 non-positive cap test. Failing case: zero silently resolves.",
-    "The accessor returns a typed ConfigError naming the algo when the key is ABSENT. It MUST NOT return an unlimited sentinel, a fallback to max_input_tokens, or any compiled number. Failing case: any expression in the new code that yields a batch budget the operator did not write.",
-    "An UNKNOWN key under models.embed_content still rejects. Failing case: the allowlist edit at crates/hylla-config/src/models.rs:610 widens acceptance beyond the one new key."
+    "Every child EB-B1a..EB-B1f is complete and its own acceptance holds. This node builds NOTHING and asserts NOTHING of its own; it exists so the six replacements have a parent and so EB-B2/EB-B6/EB-B8's pre-existing blocked_by edge on EB-B1 still orders correctly.",
+    "require_children_complete is honoured: this node may not close while any child is open."
   ],
-  "context_blocks": [],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7727",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-227 - the ruling that invalidated this node's original required-key shape"
+    },
+    {
+      "kind": "code",
+      "ref": "crates/hylla-config/src/models.rs:665",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "resolve_optional_embedding_dim - why the DEFAULTS asset may not live under models.<algo_id>"
+    }
+  ],
   "sizing": {
-    "prod_symbols": 2,
-    "prod_loc": 45,
-    "test_loc": 90,
-    "prod_files": 1
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
   },
   "validation_plan": [
     "cargo nextest run -p hylla-config",
@@ -37,9 +56,20 @@
   ],
   "unknowns": [],
   "seams": [],
-  "require_children_complete": false,
+  "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-12",
+      "author": "planner",
+      "body": "ORCHESTRATOR-OWED EDITS ON THIS RECORD, none of them reachable through node.py. Delete the stale acceptance array in full, in particular clause 3 which requires a typed ConfigError when the key is ABSENT and forbids any fallback, refuted by DL-227 part 2. Set kind to plan and structural_type to drop, or delete this node outright and re-point the blocked_by entries of EB-B2, EB-B6 and EB-B8 onto EB-B1f. Zero the sizing block, which still reads 2 prod symbols and 45 prod LOC for work this node no longer performs. Add context_blocks, which node.py create hardcodes empty. The anchors this planner byte-verified for the split are docs/MVP_DECISIONS_LOG.md:7723-7774, crates/hylla-config/src/pdf_gate.rs:38 and :108 and :127, crates/hylla-doc/src/loader.rs:165, crates/hylla-config/src/models.rs:199 and :509 and :607 and :625 and :665-675, crates/hylla-config/src/lib.rs:24 and :37 and :61 and :131, crates/hylla-cli/src/cmd/common.rs:69-80."
+    },
+    {
+      "ts": "2026-08-12",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR COMPLETED THE OWED EDITS the planner could not reach (node.py exposes no update path for acceptance/context_blocks/sizing/kind/structural_type; agents hold no file-write tool). Converted to kind=plan / structural_type=drop. DELETED the stale acceptance array - its clause 3 ('typed ConfigError when the key is ABSENT... MUST NOT return any fallback') was the DL-227 VIOLATION, and clause 4 rested on a framing the planner refuted: models.rs:610 is a string inside MODEL_ENTRY_LEAF_FIELDS (a fixed-arity PROBE INVENTORY at :607), not an allowlist; unknown-key rejection actually comes from #[serde(deny_unknown_fields)] at models.rs:296. Orchestrator byte-verified both. Sizing zeroed (it read 2/45/90/1 for a node that now builds nothing, and was understated even before DL-227 - as one droplet the work measured 9 symbols / 4 files against a DL-143 ceiling of 3/3)."
+    }
+  ],
   "outcome": null
 }

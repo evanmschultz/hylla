@@ -1,0 +1,46 @@
+{
+  "id": "EB-B1e",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Shipped default definition asset plus the fail-loud batch-budget resolver",
+  "objective": "DL-227 parts 2 and 3, the load-bearing half. New module crates/hylla-config/src/batch_budget.rs mirroring crates/hylla-config/src/pdf_gate.rs, holding TWO production symbols. A pub const EMBED_BATCH_DEFAULTS_TOML, the user-editable shipped DEFINITION carrying the only number, and a resolver that turns absence into a concrete integer. KEYPATH IS ALGO-INDEPENDENT and deliberately NOT under models, re-derived hazard. resolve_optional_embedding_dim at crates/hylla-config/src/models.rs:665 decides algo presence by probing algo_probe_keys and treats ANY hit as configured at crates/hylla-config/src/models.rs:670, so a defaults layer seeding models.embed_content.max_batch_tokens would make every install look configured and convert the honest vector-less None at crates/hylla-config/src/models.rs:671 into a MissingEmbeddingDim hard failure. The resolver takes the cascade, the algo id and the already-resolved ModelEntry. it prefers the per-model leaf EB-B1a added when Some, already positive-validated there, and otherwise resolves the definition key through Cascade resolve at crates/hylla-config/src/cascade.rs:67, applying the SAME positivity guard shape resolve_cap uses at crates/hylla-config/src/pdf_gate.rs:88-101 and reusing ConfigError InvalidCap at crates/hylla-config/src/lib.rs:131. Both absent is ConfigError MissingKey at crates/hylla-config/src/lib.rs:61, loud, never unlimited. lib.rs gains a mod line beside crates/hylla-config/src/lib.rs:24 and a pub use beside crates/hylla-config/src/lib.rs:37, exactly as pdf_gate is exported.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1a"
+  ],
+  "paths": [
+    "crates/hylla-config/src/batch_budget.rs",
+    "crates/hylla-config/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "A cascade carrying ONLY the shipped definition layer, pushed as Layer defaults exactly as crates/hylla-config/src/pdf_gate.rs:127 does, resolves a concrete positive integer with Provenance Default for an algo that declares no batch budget. Failing case: the resolver returns an error, returns an Option None, or returns any value meaning unlimited.",
+    "A declared models.embed_content.max_batch_tokens OVERRIDES the definition and the result reports the DECLARING layer provenance, File or Env, never Default, in the style of crates/hylla-config/src/pdf_gate.rs:168-201. Failing case: the definition wins over a user declaration, which would invert cascade precedence.",
+    "A zero or negative value from EITHER source is a typed loud ConfigError InvalidCap naming the exact key, mirroring crates/hylla-config/src/pdf_gate.rs:204-232. Failing case: zero resolves and a caller receives it as an unlimited batch.",
+    "With NEITHER the definition layer pushed NOR a declaration present, the result is a typed loud ConfigError MissingKey naming the definition key, mirroring crates/hylla-config/src/pdf_gate.rs:252-262. Failing case: a compiled fallback appears so the resolver can never fail.",
+    "The definition asset holds the ONLY number. No integer literal batch budget exists in the Rust of this module or in lib.rs. Failing case: a compiled constant a user cannot override by declaration, which DL-196 and DL-197 forbid even when its VALUE is the one we want."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 50,
+    "test_loc": 120,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

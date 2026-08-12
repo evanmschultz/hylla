@@ -1,0 +1,55 @@
+{
+  "id": "EB-plan-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Is the emb-batch decomposition supported by its own evidence",
+  "objective": "Confirm the ROOT decomposition is sound and its acceptance composes. Re-derive EVERY anchor in EB.json and in each child; do not accept any as given. The root objective was AMENDED 2026-08-12 after a falsification lens refuted its original premise, so check the AMENDED text against real bytes, not the plan's self-description. State prod-LOC and test-LOC SEPARATELY for every droplet and re-derive each DL-143 count from the droplet's own spec (>=3 prod symbols / >100 prod LOC hard, 61-100 needs written justification / >3 prod files = OVER BUDGET).",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every context_blocks entry with anchor_state 'existing' resolves against real bytes. Failing case: any anchor that does not resolve, or resolves to bytes unrelated to its label - a line-1 anchor always resolves and is the known blind spot.",
+    "The leaf acceptance of EB-B1a..f, B3, B4, B5, B6, B7, B8, B9 COMPOSES into EB.json's stated outcome. Name any root acceptance clause no leaf delivers.",
+    "Every droplet's DL-143 arithmetic is re-derived independently and holds. Failing case: any droplet over budget that was not split.",
+    "EB-P1's measured findings are correctly reflected: the defect is (a) CORRECTNESS/batch-fatal, not (b) waste; the 330808 figure is retired in favour of the measured 8359489-vs-300000. Failing case: any node still planning against the retired premise."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7727",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-227 - the governing ruling"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7906",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-231 - amends DL-227 on the defaults keypath"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only; no build"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

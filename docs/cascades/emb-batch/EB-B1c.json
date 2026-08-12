@@ -1,0 +1,43 @@
+{
+  "id": "EB-B1c",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Write-side DTO carries and validates the batch budget",
+  "objective": "AlgoModelSetting at crates/hylla-config/src/models.rs:297 is the FE and orch-MCP editable write DTO, carrying deny_unknown_fields at crates/hylla-config/src/models.rs:296. Without the new leaf here, an FE payload declaring max_batch_tokens is REJECTED as an unknown field, so the key would be reachable only by hand-edited TOML while HYLLA section 1 requires tiering keys editable FE and orch MCP. Add the Option i64 field beside crates/hylla-config/src/models.rs:308 and the non-positive guard in validate beside crates/hylla-config/src/models.rs:359-366, so a bad value is loud at the WRITE boundary rather than at the next resolve. i64 deliberately, matching the surrounding integer leaves, so a negative is a typed error and not a u64 wrap. Same file as EB-B1a and EB-B1b, hence chained.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1b"
+  ],
+  "paths": [
+    "crates/hylla-config/src/models.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "AlgoModelSetting carries max_batch_tokens as Option i64 and validate rejects a zero or negative value with a typed ConfigError naming the algo and the value, mirroring the max_input_tokens arm at crates/hylla-config/src/models.rs:359-366. Failing case: a zero batch budget round-trips through validate and is persisted.",
+    "An ABSENT max_batch_tokens still validates. DL-227 part 2 makes the key optional, so every existing settings row and fixture that declares no batch budget must keep passing. Failing case: validate begins rejecting the entry at crates/hylla-config/src/models.rs:866 style fixtures.",
+    "deny_unknown_fields at crates/hylla-config/src/models.rs:296 survives. A typo such as max_batch_token still fails loud. Failing case: the field is added in a shape that also admits arbitrary keys."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 14,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -39,6 +39,17 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-12",
+      "author": "planner",
+      "body": "CONFLICT WITH DL-227, FLAGGED NOT RESOLVED. Acceptance clause 2 requires that an absent max_batch_items key be a typed loud error naming the algo with no compiled default. DL-227 rules that arm out for the aggregate BUDGET, and the same reasoning applies to a count bound if EB-R1 proves one exists. an absent declaration should resolve through the shipped definition asset EB-B1e introduces, never become a required key and never become unlimited. If EB-R1 returns NO independent count limit this node retires and the conflict is moot, which is why the planner did not churn it. If it returns YES, the corrected clause is that an absent max_batch_items resolves through the definition to a concrete positive integer with defaults-layer provenance, and only a DECLARED non-positive value is loud."
+    },
+    {
+      "ts": "2026-08-12",
+      "author": "orchestrator",
+      "body": "CARRIES THE SAME DL-227 SHAPE DEFECT AS EB-B6 ('absent key is a typed loud error... No compiled default') and is DELIBERATELY NOT CORRECTED YET. This node is conditional on EB-R1 proving an independent input-COUNT limit exists on some declared route; EB-R1's own acceptance says a NO verdict RETIRES this node rather than leaving it planned on speculation. Correcting acceptance on a node that may be deleted is churn. DECISION RULE: if EB-R1 returns NO, delete EB-B2 and drop its edges; if YES, rewrite its acceptance to the DL-227 shape (absence resolves through the defaults definition to a concrete integer, never to an error and never to unlimited) BEFORE it is dispatched."
+    }
+  ],
   "outcome": null
 }

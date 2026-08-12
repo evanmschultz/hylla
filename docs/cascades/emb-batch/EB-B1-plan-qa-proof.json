@@ -1,0 +1,54 @@
+{
+  "id": "EB-B1-plan-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB-B1",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Is the EB-B1 six-way split supported",
+  "objective": "EB-B1 was a droplet claiming 2 symbols / 45 LOC / 1 file. It was re-measured at 9 symbols / 4 files against a DL-143 ceiling of 3/3 and split into EB-B1a..EB-B1f. Confirm the split is correct and complete: re-derive the symbol count for EACH child from its own spec, confirm the six together cover exactly what the original intended plus DL-227's defaults requirement, and confirm the a-to-b-to-c-to-d chaining is justified by the shared file crates/hylla-config/src/models.rs.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Each of EB-B1a..f is independently within DL-143 budget, with prod-LOC and test-LOC stated SEPARATELY. Failing case: any child over budget.",
+    "The six children cover the original scope plus DL-227's shipped-default and DL-231's algo-independent keypath, with nothing dropped in the split. Name any capability the original acceptance promised that no child now delivers.",
+    "Every blocked_by among the six is justified by EITHER an enumerated call-site table OR a shared-file collision, and the child SAYS WHICH (METHODOLOGY 3.1 rule 3). Failing case: an edge asserted from conceptual dependency alone."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7727",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-227 - the governing ruling"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7906",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-231 - amends DL-227 on the defaults keypath"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only; no build"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

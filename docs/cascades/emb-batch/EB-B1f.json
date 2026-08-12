@@ -1,0 +1,44 @@
+{
+  "id": "EB-B1f",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Fold the definition into the production hylla-cli cascade and prove it resolves",
+  "objective": "THE ANTI-PDF-GATE NODE. A shipped defaults asset that nothing reads reproduces the exact defect DL-227 cites the pattern to avoid, re-derived here. crates/hylla-config/src/pdf_gate.rs:38 PDF_GATE_DEFAULTS_TOML is folded into NO binary defaults layer, resolve_pdf_gate_caps at crates/hylla-config/src/pdf_gate.rs:108 has ZERO production callers, and crates/hylla-doc/src/loader.rs:165 calls gate with PdfGateCaps default, so every declared cap is silently ignored. build_cascade at crates/hylla-cli/src/cmd/common.rs:69 is the cascade EVERY hylla-cli subcommand uses. It already folds two defaults assets at crates/hylla-cli/src/cmd/common.rs:72 and :74, and the docstring at crates/hylla-cli/src/cmd/common.rs:62-68 states precisely WHY the weights defaults live there rather than in a private resolve-time cascade. so config and env override the tuning through the same precedence as every other key. The new asset joins them, BEFORE the optional file layer at crates/hylla-cli/src/cmd/common.rs:76 and the env layer at crates/hylla-cli/src/cmd/common.rs:78.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1e"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/common.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "build_cascade pushes a third defaults layer built from EMBED_BATCH_DEFAULTS_TOML BEFORE the optional config file layer at crates/hylla-cli/src/cmd/common.rs:76 and the env layer at crates/hylla-cli/src/cmd/common.rs:78. Failing case: the asset is pushed after either, so the shipped definition silently overrides what the operator declared.",
+    "A test calls the REAL build_cascade with no config file and asserts a RESOLVED positive integer whose provenance is the defaults layer. It asserts the resolved VALUE through the resolver, never merely that the const is non-empty. Failing case: the only evidence is that the constant exists, which is exactly the evidence shape under which resolve_pdf_gate_caps shipped with zero production callers.",
+    "A config TOML passed to build_cascade declaring models.embed_content.max_batch_tokens resolves to the DECLARED value with File provenance through that same real cascade. Failing case: the defaults layer shadows the file layer.",
+    "The wiring is not left dangling at cascade close. EB-B6 is the production consumer that resolves this value into the ingest guard and is ordered after this node. Failing case: emb-batch closes with the definition folded in and no production call path resolving it, which is the pdf-gate defect verbatim."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 5,
+    "test_loc": 55,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

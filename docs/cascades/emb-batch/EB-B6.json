@@ -21,8 +21,8 @@
   ],
   "acceptance": [
     "A fixture cascade declaring the batch budget resolves a GuardConfig whose BatchLimits carry exactly the declared value, asserted through a real Cascade and the real resolve_provider_model, in the style of crates/hylla-ingest/src/content_runtime.rs:499.",
-    "An absent batch-budget declaration surfaces as its OWN typed variant, distinct from ProviderRouteUnresolved and from MissingMaxInputTokens, locked by a test in the family of crates/hylla-ingest/src/content_runtime.rs:535. Failing case: the missing key collapses into the route variant.",
-    "No fallback from the batch budget to max_input_tokens and no compiled number. Failing case: an absent batch declaration yields a working runtime."
+    "An ABSENT batch-budget declaration yields a WORKING runtime whose BatchLimits carry the value resolved from the shipped defaults definition, with defaults-layer provenance. Failing case: an absent declaration produces an error, or produces a runtime whose batch budget is unbounded. (DL-227: absence resolves THROUGH the definition to a concrete integer, and NEVER to unlimited.)",
+    "The value is filled from the EB-B1e resolver. NO new ContentRuntimeError variant is minted at crates/hylla-ingest/src/content_runtime.rs:53, and no compiled number and no fallback to max_input_tokens appears on this path. Failing case: a literal integer batch bound, or a fallback that silently substitutes the per-item cap for the aggregate budget."
   ],
   "context_blocks": [],
   "sizing": {
@@ -40,6 +40,17 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-12",
+      "author": "planner",
+      "body": "CONFLICT WITH DL-227, FLAGGED NOT RESOLVED, orchestrator ruling needed. Acceptance clause 2 requires that an absent batch-budget declaration surface as its OWN typed error variant, and clause 3 requires that an absent batch declaration NOT yield a working runtime. DL-227 part 2 at docs/MVP_DECISIONS_LOG.md:7743-7747 rules the required-key arm out, and part 3 at :7749-7754 requires absence to resolve THROUGH the shipped definition to a concrete integer. Under DL-227 an absent per-model declaration MUST yield a working runtime carrying the definition value with defaults-layer provenance. The clause that survives unchanged is the no-compiled-number half of clause 3. CORRECTED SHAPE. resolve_embedding_guard_deps at crates/hylla-ingest/src/content_runtime.rs:153 fills BatchLimits from the EB-B1e resolver rather than from a new fail-loud accessor, so no new ContentRuntimeError variant is minted beside crates/hylla-ingest/src/content_runtime.rs:53, and the typed loud error remains reserved for a DECLARED non-positive value and for the case where the definition layer itself was never folded in. This node is also the production consumer EB-B1f acceptance clause 4 depends on. The planner could not edit acceptance. node.py exposes no update path for list fields."
+    },
+    {
+      "ts": "2026-08-12",
+      "author": "orchestrator",
+      "body": "DL-227 VIOLATIONS CORRECTED by the orchestrator; flagged by the re-cut planner, which could not edit acceptance. Old clause 2 required an absent declaration to surface as its OWN typed variant, and old clause 3 named 'an absent batch declaration yields a working runtime' as a FAILING case. DL-227 rules the exact opposite: absence MUST yield a working runtime carrying the defaults-layer value. Both clauses rewritten to the ruled shape; clause 1 was already correct and is untouched."
+    }
+  ],
   "outcome": null
 }

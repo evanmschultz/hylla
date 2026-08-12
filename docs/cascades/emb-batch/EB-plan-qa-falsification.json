@@ -1,0 +1,55 @@
+{
+  "id": "EB-plan-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Can the emb-batch plan be false",
+  "objective": "ATTACK TO REFUTE. Named most-likely-wrong, derived independently: (1) that the shipped-defaults design actually satisfies DL-227 part 3 - hunt any path where an absent declaration reaches an UNBOUNDED batch, which is the silent cap SPEC 1.1.22 forbids and the whole reason the ruling exists; (2) that DL-231's algo-independent keypath is genuinely safe - re-derive resolve_optional_embedding_dim (models.rs:665) yourself and try to construct a case where the defaults asset still flips a vector-less install into MissingEmbeddingDim; (3) that EB-B1f actually WIRES the definition rather than merely declaring it - resolve_pdf_gate_caps has zero production callers and loader.rs:165 passes PdfGateCaps::default(), so the pattern being mirrored ALREADY ships this exact defect. Also attack over- and under-decomposition, missing/excess blocked_by, untestable acceptance, and id collisions across ALL of docs/cascades/.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A named path where an absent declaration yields an unbounded batch, OR a stated proof that none exists. An unexamined 'looks fine' is not a result.",
+    "A verdict on whether any sibling droplets share a production FILE without an explicit blocked_by. Failing case: two droplets editing crates/hylla-config/src/models.rs with no edge between them.",
+    "A verdict on whether EB-B1f's acceptance can be satisfied by a test that only proves the constant EXISTS. If it can, that is BLOCKING - it reproduces the pdf_gate defect.",
+    "Every id in this cascade is unique across every other file in docs/cascades/. Failing case: any collision - S1-S7 were already used in two namespaces once."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7727",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-227 - the governing ruling"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7906",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-231 - amends DL-227 on the defaults keypath"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only; no build"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}
