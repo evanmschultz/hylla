@@ -26,7 +26,7 @@
   ],
   "acceptance": [
     "A real-provider ingest over the doc corpus that previously returned HTTP 400 completes with every eligible content node carrying an embedding row, verified by enumerating node_embeddings with count(node_id) or row enumeration - never count(*) (DL-192).",
-    "No compiled-in batch size, token budget, or item count exists anywhere in the shipped tree: every bound traces to a user declaration under models.embed_content. Failing case: a literal integer batch bound in production Rust with no declaration path.",
+    "No compiled-in batch size, token budget, or item count exists anywhere in the shipped tree: every bound traces EITHER to a user declaration at the per-model override leaf models.<algo_id>.max_batch_tokens, OR to the shipped default definition at the ALGO-INDEPENDENT keypath, resolved through the hylla-config cascade with defaults-layer provenance (DL-231). Failing case: a literal integer batch bound in production Rust with no declaration path; or a defaults layer that seeds any key under models.*, which would flip every vector-less install into MissingEmbeddingDim via the presence probe at crates/hylla-config/src/models.rs:669-671.",
     "The DL-161 hard-fail is closed on the CLI ingest surface: no code path publishes an ingest containing eligible content nodes with zero embedding rows and no reported rejection."
   ],
   "context_blocks": [],
@@ -49,6 +49,11 @@
     {
       "ts": "2026-08-12",
       "body": "ROOT CAUSE AMENDED BY ORCHESTRATOR after a Sol falsification lens on the 2026-08-12 HANDOFF strip returned refuted (6: 5 VERIFIED, 1 SUSPECTED). Finding 4 (MAJOR) refuted this node's 'issues ONE provider request' premise; finding 6 (SUSPECTED) established the token figures have no durable raw evidence. Orchestrator byte-verified both before amending: read guard.rs:155-205 (embed_bisect recursion confirmed) and guard.rs:253-273 (is_length_error confirmed, with a real-OpenAI-400 fixture test at :387). The pipeline.rs:1193-1195 and guard.rs:106-110 per-item-cap anchors were independently re-derived and HOLD. CONSEQUENCE: EB-FORK now blocked_by EB-P1 - ruling the fork before measuring which defect exists would rule on an unmeasured premise. Raw lens output: docs/evidence/HANDOFF_STRIP_SOL_FALSIFICATION.jsonl"
+    },
+    {
+      "ts": "2026-08-12",
+      "author": "orchestrator",
+      "body": "ROOT ACCEPTANCE CLAUSE 2 CORRECTED - it contradicted DL-231 and BOTH seal lenses caught it independently. The clause required every bound to trace 'to a user declaration under models.embed_content', which is precisely what DL-231 rules OUT for the DEFAULT: seeding models.* in a defaults layer flips every vector-less install into MissingEmbeddingDim. Several leaves deliberately delivered the opposite of this clause, so the root could not compose. The clause now covers both legal sources (per-model override OR algo-independent default) and names the presence-probe hazard as its failing case."
     }
   ],
   "outcome": null

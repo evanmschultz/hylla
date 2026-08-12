@@ -23,7 +23,8 @@
     "The per-item cap behaviour at crates/hylla-llm/src/guard.rs:110 is UNCHANGED: an over-cap item is still a pre-flight TooLong with Some tokens, still logged at detection, and still never sent. Every existing test in crates/hylla-llm/src/guard.rs remains green with only the literal GuardConfig constructions updated.",
     "A batch-fatal error on ONE sub-batch still propagates as Err. Crucially the detection warnings for over-cap items in EARLIER sub-batches must already have been emitted, preserving the failure-independent reporting contract documented at crates/hylla-llm/src/guard.rs:85-93. Failing case: a transport failure on sub-batch three silently discards the reported over-cap detections from sub-batch one.",
     "No compiled batch bound. GuardConfig carries no Default impl and no fallback that would let an absent declaration become an unlimited batch. Failing case: a construction path that yields a batch budget the operator did not declare.",
-    "Sub-batches are issued under bounded concurrency or strictly serially, never unbounded fire-and-forget (HYLLA section 8). State which, and why."
+    "Sub-batches are issued under bounded concurrency or strictly serially, never unbounded fire-and-forget (HYLLA section 8). State which, and why.",
+    "The pre-flight partition is REPORTED, never silent: batch count and per-batch token totals are emitted BEFORE the first request leaves the machine, via the failure-independent structured warn contract at crates/hylla-llm/src/guard.rs:114-121. TWO failing cases: (a) the batch is split and nothing reports the split; (b) the report is emitted only after all sub-batches succeed, so a transport failure on sub-batch 3 erases the record of the split. (DL-227: a silent split is the same NO-SILENT-CAPS violation as a silent truncation.)"
   ],
   "context_blocks": [],
   "sizing": {
@@ -46,6 +47,11 @@
       "ts": "2026-08-12",
       "author": "planner",
       "body": "ORCHESTRATOR-OWED. This acceptance clause must be APPENDED to acceptance and could not be written by the planner, because node.py exposes no update path for list fields and the hook refuses every other write to a node record. VERBATIM CLAUSE TO APPEND. The pre-flight partition is REPORTED, never silent (DL-227 at docs/MVP_DECISIONS_LOG.md:7761-7764). Before the first sub-batch request leaves the machine, a structured event records the batch COUNT and the per-batch token TOTAL for every batch, emitted at partition time in the same failure-independent style as the over-cap warning at crates/hylla-llm/src/guard.rs:114-121, so the report survives a later batch-fatal error on a sibling sub-batch exactly as the contract at crates/hylla-llm/src/guard.rs:85-93 requires. Failing case: an input set is split into four provider requests and nothing in the emitted events or the returned value tells the operator that a split happened, how many parts it had, or how large each part was. A second failing case: the report is emitted only after all sub-batches succeed, so a transport failure on part three erases the evidence that a split occurred at all. The five existing clauses are unchanged and remain correct under DL-227, including clause 4, whose no-fallback rule constrains GuardConfig and NOT the config layer, where DL-227 places the shipped default definition."
+    },
+    {
+      "ts": "2026-08-12",
+      "author": "orchestrator",
+      "body": "REPORTING CLAUSE APPENDED. The re-cut planner recorded this as orchestrator-owed and the orchestrator DID NOT DO IT while landing the sibling edits on EB-B1/B6/B2 - it stayed an unperformed comment through a full seal round. BOTH seal lenses caught it independently. DL-227 makes reporting mandatory, so without this clause the ruling's third requirement had no acceptance anywhere in the cascade."
     }
   ],
   "outcome": null
