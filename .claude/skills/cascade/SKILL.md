@@ -15,8 +15,8 @@ procedure; it adds nothing normative that those two do not already say.
 ## 0. Before anything
 
 1. Read `docs/CASCADE_METHODOLOGY.md` in full. Do not run a cascade from memory of it.
-2. Read `docs/HANDOFF.md` **§0-STOP FIRST** — it is the live-state authority and it SUSPENDS
-   §0-NOW, whose own heading says DO NOT DISPATCH FROM THIS SECTION. Read §0-NOW as PROPOSED.
+2. Read `docs/HANDOFF.md` **§0-START FIRST** — the ONLY handoff file, the live-state authority, and
+   the sole source of pending-chain sequencing.
 3. `git status` + `git log --oneline -20`. Confirm `pwd` is the intended worktree.
 4. Refresh the graph: `graphify update .` if tracked files are newer than `graphify-out/graph.json`.
 5. Confirm both lenses are live before any RISKY dispatch — the Opus planner runs, and Sol

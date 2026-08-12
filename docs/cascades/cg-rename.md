@@ -29,15 +29,15 @@ Unit (A), the RENAME ONLY. Plan-close artifact (CASCADE_METHODOLOGY §12).
 **Line numbers are HINTS — RE-DERIVE.**
 
 ## Governing rulings
-- **DL-173 (dev, 2026-08-09)** — `ConceptGroup` RATIFIED. `SPEC.md:1237-1239` recorded it as the
+- **DL-173 (dev, 2026-08-09)** — `ConceptGroup` RATIFIED. SPEC recorded it as the
   standing proposal; the §4.20.3 research completed 2026-08-05 and did not displace it, so only
   ratification remained. **Clean break, NO aliases** (DL-45 precedent).
 - **Unit (B), genuine topological detection, IS NOT IN SCOPE.** The name `community` stays RESERVED
-  for it (`SPEC.md:1241`) — which is precisely WHY this aggregate must vacate the name. **Demo C
+  for it — which is precisely WHY this aggregate must vacate the name. **Demo C
   requires (B), not this rename.**
-- `concept` is KEPT (`SPEC.md:1242`, §4.20.2).
+- `concept` is KEPT.
 
-**WHY (state it in every rewritten rustdoc, `SPEC.md:1230-1234`):** in network science a community is
+**WHY (state it in every rewritten rustdoc):** in network science a community is
 a vertex subset more densely connected internally than externally, and detection is TOPOLOGY-ONLY.
 Hylla's aggregate is the opposite — membership decided by embeddings prefilter + LLM pairwise verdict
 over grounded summaries, and members may share NO edges at all. Two objects wearing one name.

@@ -185,18 +185,27 @@ error. Keep the FACT, drop the NARRATIVE.
 **LANE 1 — Tier-0 code starts FIRST and needs no cascade artifact.** Code-plan items 0 and 1
 (DL-199 eviction, DL-198 deletion detection) are live silent corruption with a green CLI. Plan:
 `docs/cascades/t0-eviction/` (node RECORDS; the old `.md` is now only a pointer). **Four revision rounds ran and all three probes are COMPLETE — both defects confirmed where the docs said** — but the cascade is still NOT SEALED. See "T0 IS PLANNED … NOT SEALED" below. Next is R1/R2 research, then the FK ruling to the dev.
-**Scope per DL-208, which SUPERSEDES DL-199's scope correction:** eviction is inert for EVERY
-locator-less kind across BOTH the code and doc pipelines — `code.File`, `registry.SlotAnchor`,
-`code.ImportTarget`, `doc.File`, `doc.Doc`, `doc.Page`, `doc.Chunk`, `deps.Package.<ecosystem>` (DL-214). **Never write "100% of doc
-nodes" (too broad) or "PDF-only" (too narrow); `doc.Section` mints a locator and evicts correctly.**
+**Scope per DL-208, which SUPERSEDES DL-199's scope correction. TWO SETS — do not conflate them, a
+builder cannot derive the target set otherwise:**
+- **INVENTORY = EIGHT locator-less kinds** across BOTH pipelines: `code.File`, `registry.SlotAnchor`,
+  `code.ImportTarget`, `doc.File`, `doc.Doc`, `doc.Page`, `doc.Chunk`, `deps.Package.<ecosystem>`
+  (DL-214).
+- **IN-MECHANISM TARGET SET = SIX** — the inventory minus `code.ImportTarget` and
+  `deps.Package.<ecosystem>`, which are VERIFIED unreachable by any path-keyed eviction mechanism and
+  are OUT OF SCOPE for this unit. They are owed their own orphan unit (task #45).
+
+**Never write "100% of doc nodes" (too broad) or "PDF-only" (too narrow); `doc.Section` mints a
+locator and evicts correctly.**
 Any fix may only OR-EXTEND the predicate — `contract.rs:5179-5216` asserts a locator-less node
 SURVIVES eviction.
 
 **LANE 2 — the plan re-cuts, concurrent with lane 1.** `d2-5.md` and `emb2.md` are NOT DISPATCHABLE
 until re-cut: 19 dangling `blocked_by` ids, 4 RISKY-evidence cycles (two length-2 self-deadlocks),
-and 17 cross-file id collisions (`S1`–`S7` used in two namespaces). **d2-5 HAS been re-cut** — 43
-nodes, 65 edges, 0 dangling, Kahn-verified acyclic, ids prefixed `D25-`; it is owed a write into the
-new node format. `emb2` is still owed.
+and 17 cross-file id collisions (`S1`–`S7` used in two namespaces). **BOTH RE-CUTS ARE STILL OWED.**
+A 43-node/65-edge `D25-`-prefixed re-cut was DESIGNED but NEVER WRITTEN: `grep -c 'D25-'
+docs/cascades/d2-5.md` = **0**, and the file still reads "OPEN — NOT DISPATCHABLE" at `:3`. Treat the
+43/65 figures as an unverified design intent, not a delivered artifact — the only real file on disk is
+the legacy 32-node one. `emb2` is likewise owed.
 
 **RULINGS MADE 2026-08-09 — do NOT re-ask for these:**
 - **FORK-3 is CLOSED by DL-206.** Spawn credentials resolve the declared key NAME against the
@@ -315,7 +324,7 @@ Three temporal tiers real + distinct, `snapshot_versions` mapping, injective git
 **supersede-by-window-close WORKS** (`apply.rs:3186-3199`, executed 3-window proof) ·
 **enrichment parallelism works and the docs describe it correctly** — `ready.rs:83-97` gates
 per-unit on `deps_satisfied`, `level` is carried and never read, so depth-15 and depth-5 dispatch
-together with no barrier; `SPEC.md:1800,:2417` already state
+together with no barrier; `SPEC.md` `INV-090`/`INV-091` already state
 this (an earlier claim that the code was "BETTER than the docs say" was wrong — they agree) ·
 ineligible-node deadlock guard works · `PLATFORM_VISION.md:200-204` PROTECTED · ConceptGroup rename
 holds at all four wire sites · `cg-rename.md`'s full inventory arithmetic and all 8 must-not
@@ -458,10 +467,10 @@ depends on `hylla-harness`. **This is a LAYERING RULING, not a compile constrain
 - **D2-β — `argv` + `name` PK. ✅ DONE 2026-08-09, schema v11, all four transports green.**
   `hylla-settings` 115/115 · `hylla-fe-api --features devserver` **43/43** (28 without the feature —
   the count depends on the feature set, so always state which) · Tauri 360/360 (2 leaky) ·
-  TS 654 passed / **3 SKIPPED** / 657. **"Green" here means vitest + cargo ONLY — the browser e2e for
-  the harness surface is STALE AND FAILING** (`settings-harness.spec.ts` fills
-  `harness-field-prefix`/`-headless_cmd`; the shipped UI renders `harness-field-argv`).
-  Every leg locks `argv`
+  TS 654 passed / **3 SKIPPED** / 657. **The harness browser e2e IS migrated and WAS green** —
+  `app/tests/e2e/settings-harness.spec.ts:208-210` drives `harness-field-{name,config_dir,argv}`,
+  migrated at `ad5fd203`, recorded GREEN 9/9 across all three configured projects, artifacts
+  `app/.playwright-mcp/d2b-5-{1280x800,768x1024,375x667}.png`. Every leg locks `argv`
   against shell-splitting with an embedded-space element (`["claude","-p","two words"]` stays 3).
   DL-179's data-loss bug is now a PERMANENT crash-replay test that goes RED with
   `F3: harness_profiles PERMANENTLY LOST`. DL-178's divergent-`headless_cmd` refusal is executable.
@@ -767,14 +776,14 @@ prompt axes **do not exist** though G12 requires them.
   parity.** **Do NOT over-read the cross-file figure:** it proves only
   that the clusters are not file-local — it does NOT prove containment edges failed to drive the
   clustering. An edge-ablation comparison is required before making that claim in any paper.
-- **Name RATIFIED and SHIPPED** (`SPEC.md:1237`, `HYLLA.md:550`). All SEVEN identifiers moved
+- **Name RATIFIED and SHIPPED** (`HYLLA.md:550`). All SEVEN identifiers moved
   together and are verified converged: the Rust type (`analytics/concept_group.rs:41`), both `get_*`
   fns (`:70`, `:97`), the module filename, the MCP wire name (`tools/analytics.rs:248`), and BOTH
   FE-API fields (`dto.rs:257` `concept_groups`, `:170` `include_concept_groups`).
 - **ALL FOUR RULINGS ARE NOW CLOSED (DL-173, dev-ruled 2026-08-09). Unit B is blocked on BUILD
   EFFORT ONLY — no developer input is outstanding.** R1: imports-weighted, containment low/zero
-  weight (DL-149). **R2: the FLOW objective — Infomap / map equation**, per `SPEC.md:1476` and because
-  R1 made the edge set a genuine flow graph (`SPEC.md:1489-1491` directs re-weighing R2 against R1
+  weight (DL-149). **R2: the FLOW objective — Infomap / map equation**, because
+  R1 made the edge set a genuine flow graph (re-weigh R2 against R1
   rather than inheriting the earlier CPM lean). **KNOWN COST: Infomap's Rust availability is bad
   (404 repo / alpha-only), so this likely means FFI or from-scratch — size the unit accordingly.**
   **R3: statistical significance is NOT load-bearing for MVP** — ship without it and state the
@@ -922,7 +931,7 @@ key; embeddings are the only paid call. **NO BUDGET CEILING.**
    findings; do not fix silently.
 8. **PROVENANCE CORRUPTION — agent-produced `expresses` edges are stamped `human-curated`.**
    `hylla-concept/src/handlers/submit.rs:550-558` stamps them `human-curated` with confidence `1.0`,
-   on an AGENT-facing MCP tool. `SPEC.md:663` defines `algo_provenance_allowlist=[human-curated]` as
+   on an AGENT-facing MCP tool. `algo_provenance_allowlist=[human-curated]` is as
    the filter for consumers that trust only human-curated edges — **that filter is DEFEATED and
    returns every LLM-extracted edge.** Correct the provenance before any consumer may trust it.
 9. **Stale pre-DL-116 identity contracts in source docs.** `hylla-concept/src/slug.rs:1-21` still

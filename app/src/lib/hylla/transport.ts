@@ -66,7 +66,11 @@ export class HyllaClientError extends Error {
  */
 export type Transport = { kind: "tauri" } | { kind: "http"; baseUrl: string };
 
-/** Built-in devserver base URL — the pinned FE endpoint (docs/MVP_BUILD_PLAN.md). */
+/**
+ * Devserver base URL. Pinned twin of the Rust default bind (SPEC.md DES-154):
+ * two independently compiled constants, no shared source, no gate comparing
+ * them — change one alone and the FE silently misses a live backend.
+ */
 export const DEFAULT_FE_API_URL = "http://127.0.0.1:4952";
 
 /**
