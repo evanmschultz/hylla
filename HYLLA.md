@@ -277,6 +277,69 @@ NEVER (surface to orch). **NEVER assume a "latest" version** — verify the conc
 (release date, yanked flag, RUSTSEC advisory-db) + record verification + date; registry
 resolution alone ≠ verification.
 
+### 2.1 Pre-push gate recipe
+
+Run only when all builders/reviewers are idle and no other Cargo process is active. Bounded units
+accumulate into ONE coherent code wave; run this once on the final combined tree, then push and pin
+CI to that exact SHA. **Documentation-only changes ride with the next code wave.**
+
+**`GATE_TARGET` must be exported ONCE and carried by EVERY Cargo-invoking step, including `xtask`** —
+`xtask/src/size.rs:91-98` falls back to `<workspace>/target` when `CARGO_TARGET_DIR` is unset, so an
+unexported step silently measures the HK8-saturated default. Prefix `PATH` so rustc/llvm-cov/
+llvm-profdata come from ONE matched rustup toolchain (§11). **`GATE_TARGET` is ONE STANDING PATH,
+REUSED — never `mktemp -d` (DL-167, §11).** Reclaim the coverage dir explicitly with
+`cargo llvm-cov clean --workspace`; cargo-llvm-cov cleans only pre-run and never reclaims after itself.
+
+**⚠ THE GATE MUST FAIL LOUD. `GATE_RESULT: PASS` with exit 0 is the ONLY pass.** Never end a step
+`|| echo`, and never pipe the gate to `tail` — both swallow the failure and report a false green.
+
+**`cargo xtask --help` DOES NOT WORK** — `xtask/src/main.rs:36` is a hand-rolled
+`std::env::args().nth(1)` match with no clap. Valid tasks: `ci`, `fmt`, `lint`, `test`, `coverage`,
+`size`, `env-guard`, `reclaim`.
+
+```bash
+set -o pipefail
+export PATH="/Users/evanschultz/.cargo/bin:$PATH"
+export GATE_TARGET=/private/tmp/hylla-gate   # STANDING + REUSED. Never mktemp -d — DL-167.
+# CARGO_INCREMENTAL=0: a gate dir runs full-workspace suites where almost nothing is reused, so
+# incremental is pure cache cost here. Worth ~22 GB; see §11.
+export CARGO_INCREMENTAL=0
+# TEST_DEBUG only. CARGO_PROFILE_DEV_DEBUG is a NO-OP here — the manifest's
+# [profile.dev.package."*"] override outranks the env var (§11). COST: a failing gate gives a
+# symbol-only backtrace; re-run without this var, or in the workspace target/, to debug.
+export CARGO_PROFILE_TEST_DEBUG=0
+mkdir -p "$GATE_TARGET"; echo "GATE_TARGET=$GATE_TARGET CARGO_INCREMENTAL=$CARGO_INCREMENTAL CARGO_PROFILE_TEST_DEBUG=$CARGO_PROFILE_TEST_DEBUG"
+GATE_FAILURES=""
+step() { echo "=== $1 ==="; shift; "$@" || GATE_FAILURES="$GATE_FAILURES\n  FAILED: $*"; }
+
+step env-guard env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask env-guard
+step fmt       cargo fmt --all -- --check
+step clippy    env CARGO_TARGET_DIR="$GATE_TARGET" cargo clippy --all-targets --all-features --workspace -- -D warnings
+step discovery env CARGO_TARGET_DIR="$GATE_TARGET" cargo nextest run --workspace --all-features --no-run
+
+for N in 1 2 3 4 5 6; do
+  step "partition $N/6" env CARGO_TARGET_DIR="$GATE_TARGET" cargo nextest run \
+    --workspace --all-features --partition "count:$N/6" --test-threads=8 --no-fail-fast
+done
+
+step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
+step size     env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask size
+
+if [ -n "$GATE_FAILURES" ]; then
+  printf 'GATE_RESULT: FAIL%b\n' "$GATE_FAILURES"; false
+else
+  echo "GATE_RESULT: PASS"
+fi
+```
+
+**A reported SKIP is not a false pass — but it is not a pass either; name every skipped tier.** Then:
+affected non-Rust gates; orchestrator commits and runs `graphify update .` after every commit;
+refreshes `docs/HANDOFF.md`; then pushes (explicit consent) and pins CI to the exact SHA. The
+ORCHESTRATOR may `git add -N` untracked files before diff review — **subagents never stage** (§6).
+
+Sandbox note: loopback-bind tests fail under sandbox solely because local port binding is denied —
+rerun that partition outside the sandbox for the authoritative result.
+
 ## 3. Quality bar — production-grade or it does not ship
 
 Every change judged against ALL of these, not just "it works":
@@ -472,9 +535,11 @@ LSP + `rg`/Read; external semantics via primary pinned-version docs; bage node c
 `HYLLA_NODE_CONTRACT.md` in the bage repo at the PINNED TAG `v0.8.4` (`Cargo.toml:43`) — read the
 contract at the tag we build against, never at `main`. Prefer `rg` (add `--no-ignore` for ignored targets).
 
-**Freshness:** orch runs `graphify update .` (a) after EVERY commit, (b) before dispatching any
-wave when tracked files are newer than graph.json. The graph is file-backed and consumers
-re-read it after update.
+**Freshness:** orch runs `graphify update .` (a) after EVERY commit, (b) **before dispatching any
+DROP — unconditionally, not only when tracked files look newer and not only per wave.** A droplet
+that CHANGES code STALES the graph for every dependent sibling, and our cascade has NO automatic
+refresh for uncommitted drops (`docs/CASCADE_METHODOLOGY.md` §11.1). The graph is file-backed and
+consumers re-read it after update.
 Hylla = the PRODUCT — never the agents' code-understanding tool.
 
 ## 8. Rust development rules
@@ -623,7 +688,7 @@ Active sequencing = `docs/HANDOFF.md` §0-START; unit specs/tracks =
      under different hashes, `debug/deps` **2.24×**. **So `debug/deps` is NOT near-floor — roughly 30%
      is duplication.** **DO NOT delete it without measuring WALL-CLOCK first**: it exists to make the
      suite fast, and the trade is disk-vs-time.
-  2. **`CARGO_PROFILE_TEST_DEBUG=0` in the gate** (applied, `docs/HANDOFF.md` §6). On macOS
+  2. **`CARGO_PROFILE_TEST_DEBUG=0` in the gate** (applied, §2.1). On macOS
      `split-debuginfo` is unpacked, so workspace DWARF lives in `.o` files — measured 3.55 GiB across
      52,565 `.o` files, ALL workspace crates. **`CARGO_PROFILE_DEV_DEBUG=0` is a NO-OP here** and must
      not be added: `[profile.dev.package."*"] debug = false` is precedence rank 2, the env var rank 4
@@ -674,6 +739,15 @@ Active sequencing = `docs/HANDOFF.md` §0-START; unit specs/tracks =
 ## 12. Safety + bare-root discipline
 
 - Never delete files/dirs without explicit approval (bulk deletes: ask "deleting X, confirm?").
+- **The dogfood DB delete is PRE-AUTHORIZED** (dev, 2026-07-14) — do not re-ask. **This does NOT
+  waive §3's G12 deletion preflight** (exact canonical/`lstat` identity, device/inode, link count,
+  byte size, SHA-256 against `docs/fixtures/G12_LEGACY_DOGFOOD_DELETE.json`). Pre-authorized means
+  "do not ask permission", not "skip verification".
+- **Capability-ABSENCE claims are BLOCKED** from any doc until an accept-vs-control probe plus a
+  second independent lens have attempted refutation (`docs/CASCADE_METHODOLOGY.md` §11.2).
+  **`--help` is NOT a sufficient oracle** — real flags are hidden from it.
+- **Line numbers from ANY source — graph, handoff, dispatch brief — are hints to RE-DERIVE, never
+  facts.**
 - Never run commands outside the project worktree root. Never push without explicit request.
 - Secrets out of config — env overrides; key NAMES persist in settings.db, values stay in env.
 - Bare repo one level up = orchestration root; primary worktree `main/`; sibling lanes =

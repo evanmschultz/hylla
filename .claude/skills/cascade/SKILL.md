@@ -192,7 +192,7 @@ ancestors marked — never delete a node to make a tree look clean.
 2. **You** commit. Conventional `type(scope): message`, subject line only, ≤~72 chars.
 3. `graphify update .` after EVERY commit.
 4. One full quiet-tree gate at the end of the coherent code wave — see
-   `docs/HANDOFF.md` §6 for the exact pre-push recipe. Then push (with consent) and
+   `HYLLA.md` §2.1 for the exact pre-push recipe. Then push (with consent) and
    pin CI to that exact SHA.
 5. `cas_retro` at cascade close — reads audit rows plus the durable node records and proposes
    method deltas.

@@ -34,7 +34,7 @@
     },
     {
       "kind": "doc",
-      "ref": "docs/HANDOFF.md:1149-1157",
+      "ref": "docs/HANDOFF.md:967-976",
       "importance": "primary",
       "anchor_state": "existing",
       "label": "section 4b - the per-leg conformance rows this node updates"
@@ -70,6 +70,10 @@
       "ts": "2026-08-09",
       "author": "orchestrator",
       "body": "Plan-QA proof: 'no fixed marker anywhere without a grep behind it' \u2014 'anywhere' is unbounded, so there is no bounded failing case. Name the search scope."
+    },
+    {
+      "ts": "2026-08-12",
+      "body": "ANCHOR REPOINTED. context_blocks ref docs/HANDOFF.md:1149-1157 pointed past EOF (file was 1279 lines then, is ~1090 now) and was dangling BEFORE the 2026-08-12 strip, not caused by it. Re-derived against real bytes: the section 4b 'Versioning - the measured temporal carve-outs' rows are at :967-976, heading at :967, the two carve-out items at :971 and :973. Found by the Sol falsification lens on the strip; orchestrator byte-verified with grep before editing. HANDOFF line numbers shift on every edit - re-derive this ref again before acting on it."
     }
   ],
   "outcome": null
