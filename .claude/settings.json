@@ -1,4 +1,8 @@
 {
+  "env": {
+    "CLAUDE_CODE_MAX_SUBAGENTS_PER_SESSION": "20000",
+    "HYLLA_SETTINGS_CANARY": "reload-ok"
+  },
   "permissions": {
     "allow": [
       "Bash(pnpm *)",
