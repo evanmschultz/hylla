@@ -75,9 +75,11 @@ prevents.
 
 ### PENDING WORK, in order
 
-1. **DONE — the rebuilt `SPEC.md` is INSTALLED** at `58d612b4`: 760 lines, 154 `INV-`, 47 `DES-`,
-   81 `GATE-OWED`, replacing 3,220 lines of Go/Wails-era text. Drafts R1-R5 and six QA verdicts are
-   in `docs/evidence/`. **Do not run another review round.** DL-226 records why: four revisions drew
+1. **DONE — the rebuilt `SPEC.md` is INSTALLED**, replacing 3,220 lines of Go/Wails-era text.
+   Installed at `58d612b4`, then extended by two folds (`7fd04384`, `1c1e7611`). **Current, re-derived
+   2026-08-11: 770 lines, 155 `INV-` blocks, 39 `DES-` blocks, 82 `GATE-OWED`.** Re-derive rather
+   than trust these — `grep -c '^\*\*INV-' SPEC.md`, `grep -c '^### DES-' SPEC.md`. Drafts R1-R5 and
+   six QA verdicts are in `docs/evidence/`. **Do not run another review round.** DL-226 records why: four revisions drew
    six verdicts, nearly every blocking finding was a GATE that cannot be executed, and R4's worst
    finding had survived unchanged since R1. Review SAMPLES a document this size; it does not cover
    it. The residue is enumerated, not unknown.
