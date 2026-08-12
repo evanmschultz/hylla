@@ -7954,3 +7954,85 @@ from this one and is not in scope for the emb-batch cascade.
 
 *Falsifiable: a defaults layer that seeds any `models.*` key; an install with no declared embedding
 model that hard-fails `MissingEmbeddingDim` after the defaults asset ships.*
+
+## DL-232 · T0 working-row delta — ACCEPT THE TRIP; eviction over a live GDD session fails loud (orch-ruled 2026-08-12)
+
+**Closes `T0-D1-W`. DL-228 condition 4 required this ruled before build and DL-228 did not rule it —
+that omission was a defect in DL-228, and this closes it.**
+
+**THE MEASURED DELTA (`T0-P1`):** FK-1 arm (c)'s extended predicate selects ONE ADDITIONAL working
+row, so an eviction over a path carrying a live GDD session on its locator-less `code.File` now
+trips `reject_working_clobber` (`crates/hylla-storage-libsql/src/apply.rs:1629`) where it previously
+did not.
+
+**RULED: ACCEPT THE TRIP. Do NOT add a `version_start` guard.**
+
+**WHY THE GUARD ARM IS WRONG, and this is the whole reasoning.** Guarding would let the eviction
+proceed while a GDD session holds live working rows on that file — quietly evicting the committed
+base row out from under an in-flight edit. That is silent corruption of *precisely* the class this
+cascade exists to eliminate. It would be absurd to introduce a new silent-corruption path inside the
+fix for a silent-corruption bug. `reject_working_clobber` is not an obstacle here; it is the
+committed-band safety mechanism doing its job, and the extended predicate simply reaches a case it
+always should have covered.
+
+**WHAT A USER MUST OBSERVE — this is part of the ruling, not an implementation detail.** The
+acceptance clause demanding a user-visible outcome is honoured as follows:
+1. The ingest **fails loud with ZERO mutation**, consistent with the atomic-apply contract.
+2. The error is **typed and NAMES the offending path(s)** carrying live working rows. A bare generic
+   clobber error is NOT acceptable — the user cannot act on it.
+3. The message states the remedy: **commit or abandon the GDD session, then re-ingest.**
+4. **This is distinct from the stranded-working-row reconcile path.** `HYLLA.md` §1's "ingest =
+   reconcile path (stranded working rows → fail-loud report + auto-clean)" governs ORPHANED rows. A
+   LIVE session's rows are not stranded and MUST NOT be auto-cleaned — auto-cleaning them would
+   destroy a user's in-flight work. Any implementation that routes this case into the reconcile
+   auto-clean is a BLOCKING defect.
+
+**`T0-D1-b` MUST ship the test that locks the new trip**, per that node's acceptance. A behaviour
+change with no test naming it is how this silently regresses.
+
+*Falsifiable: an eviction that closes a committed row while a live working row exists on the same
+path; a clobber rejection that does not name the path; a live session's rows auto-cleaned.*
+
+## DL-233 · The `file_root_kinds` declaration is a REQUIRED constructor parameter on the AUTHORITATIVE-WALK path (orch-ruled 2026-08-12)
+
+**Closes `T0-D2-K`. Arm A, scoped — not arm B.**
+
+**THE EVIDENCE IS IN-TREE AND IT IS DECISIVE. Arm B is the pattern that has ALREADY FAILED HERE,
+twice, and both failures are live defects right now:**
+1. **`resolve_pdf_gate_caps`** (`crates/hylla-config/src/pdf_gate.rs:108`) has ZERO production
+   callers, `crates/hylla-doc/src/loader.rs:165` passes a compiled `PdfGateCaps::default()`, and —
+   **verified 2026-08-12, and worse than previously recorded** — the ONLY `Layer::defaults(
+   PDF_GATE_DEFAULTS_TOML)` push in the tree sits INSIDE `#[cfg(test)] mod tests` (opened at
+   `pdf_gate.rs:118`, pushed at `:127`). **There is no production push whatsoever.** A declared cap
+   is silently replaced by a compiled constant.
+2. **`with_content_embedding`** (`crates/hylla-ingest/src/pipeline.rs:505`) is the exact optional
+   builder arm B proposes to mirror, and `crates/hylla-mcp/src/tools/ingest.rs:457` simply never
+   calls it — which is why every MCP ingest publishes vector-less.
+
+**A declaration nobody wires is therefore the DEFAULT outcome of the optional-builder shape in this
+codebase, not the unlucky one.** Two independent instances, both shipped, both undetected until a
+targeted audit. That is sufficient to rule the shape out.
+
+**RULED: the declaration is a REQUIRED CONSTRUCTOR PARAMETER, so a host that fails to wire it does
+not compile.** This is `HYLLA.md` §1's enforcement-by-construction applied where it belongs: the
+invalid state is made unrepresentable rather than detected later.
+
+**SCOPED — and the scoping is the substance of the ruling, answering `T0-D2-K`'s third acceptance
+clause directly.** The requirement binds the **AUTHORITATIVE-WALK** construction path — the one that
+produces `evict_file_paths` — and ONLY that path. **A NON-authoritative write carries no
+`evict_file_paths` and MUST NOT be made to demand ingest configuration:** GDD re-ingest, concept
+writes and enrichment batches take a construction path that does not ask for the declaration,
+because they never evict. A rule that made every write path demand ingest config would be wrong and
+is explicitly rejected.
+
+**DETECTION, per the second acceptance clause:** a host that fails to wire it is detected AT COMPILE
+TIME. There is no runtime arm to get wrong, and no fallback to be silently taken.
+
+**COST, accepted knowingly:** roughly 30 test construction sites churn. Test LOC is excluded from
+DL-143's production budget but MUST be stated separately in the affected droplets' sizing, per
+`docs/CASCADE_METHODOLOGY.md` §3.1 rule 2 (`fixture_sites` produced by a stated `rg`). Churning 30
+test sites once is cheap against shipping a third instance of a declaration nobody reads.
+
+*Falsifiable: a production `IngestPipeline` performing an authoritative walk that compiles without
+the declaration; a compiled fallback for `file_root_kinds` in any host; a GDD, concept or enrichment
+write path made to demand an ingest declaration.*

@@ -1,0 +1,50 @@
+{
+  "id": "T0-D1-c",
+  "cascade": "t0-eviction",
+  "parent": "T0-D1",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Port-level contract lock forcing the InMemoryStorage double to mirror the adapter predicate",
+  "objective": "DL-228 condition 3, port half: a new case in the shared storage contract suite at crates/hylla-test-support/src/contract.rs makes locator-less eviction a PORT contract rather than a libsql detail, which forces the InMemoryStorage double at crates/hylla-test-support/tests/self_test.rs:668-681 - today matching on locator.file_path alone at :675-678 - to mirror the id-arm logic. Adds the ingest-side id-shape cross-check hylla-model cannot host, since hylla-model is a leaf crate that cannot depend on hylla-ingest.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "T0-D1-b"
+  ],
+  "paths": [
+    "crates/hylla-test-support/src/contract.rs",
+    "crates/hylla-test-support/tests/self_test.rs"
+  ],
+  "crates": [
+    "hylla-test-support",
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "A new contract-suite case seeds, under ONE evicted path, a locator-less file-root node AND a locator-less content anchor, plus a locator-less node OUTSIDE that path, then asserts the first two are closed at HEAD and the third survives. It runs against BOTH the libsql adapter and the InMemoryStorage double.",
+    "THE NEW CASE MUST FAIL against the UNCHANGED double before the double is updated, and that red run is recorded. The double at crates/hylla-test-support/tests/self_test.rs:675-678 matches only on locator.file_path, so a case that passes unchanged does not discriminate. Failing case: green on first run against the unmodified double.",
+    "The double is updated to mirror the adapter arm-for-arm using the same hylla-model helper, not a re-derived string rule. Failing case: the double reimplements the bounds.",
+    "An ingest-side test asserts the REAL minted ids fall inside the helper arms for every in-mechanism kind: code.File at crates/hylla-ingest/src/builder/code.rs:653, registry.SlotAnchor at crates/hylla-ingest/src/builder/code.rs:670 and crates/hylla-ingest/src/builder/doc.rs:334, doc.File at crates/hylla-ingest/src/builder/doc.rs:317, doc.Doc at crates/hylla-ingest/src/builder/docload.rs:205, doc.Page at crates/hylla-ingest/src/builder/docload.rs:230, doc.Chunk at crates/hylla-ingest/src/builder/chunk.rs:316. Failing case: a kind whose minted id falls outside every arm.",
+    "The same ingest-side test asserts code.ImportTarget at crates/hylla-ingest/src/builder/code.rs:714 falls OUTSIDE every arm, locking the out-of-scope boundary rather than leaving it a claim.",
+    "crates/hylla-test-support/src/contract.rs:5179-5216 is UNCHANGED and still green.",
+    "BYTE-VERIFY the contract fixture ids before landing. T0-P1 measured evc-ext as surviving only INCIDENTALLY - it is one segment and sits under no evict path. Any fixture whose locator-less node sat under an evicted id prefix would now break. Failing case: the suite goes green because no fixture exercises the overlap."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 70,
+    "test_loc": 90,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-test-support",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

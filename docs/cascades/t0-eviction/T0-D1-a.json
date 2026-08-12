@@ -1,0 +1,52 @@
+{
+  "id": "T0-D1-a",
+  "cascade": "t0-eviction",
+  "parent": "T0-D1",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Single-sourced eviction id-bounds helper in hylla-model",
+  "objective": "DL-228 condition 2: the FOUR-arm bounds are composed in ONE place in hylla-model, beside corpus_concept_namespace at crates/hylla-model/src/scope.rs:51, so id construction and the SQL predicate cannot drift into a stringly contract. Emits exact primary id, primary child range, exact content-anchor id, content-anchor child range for a given ArtifactRef plus evicted relative path.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "T0-FORK"
+  ],
+  "paths": [
+    "crates/hylla-model/src/scope.rs"
+  ],
+  "crates": [
+    "hylla-model"
+  ],
+  "acceptance": [
+    "The helper returns FOUR arms exactly: exact primary id P, primary child range from P plus slash to P plus the byte 0x30, exact content-anchor id P2, content-anchor child range from P2 plus slash to P2 plus 0x30. Failing case: three arms, or a range whose upper bound is applied to the bare prefix rather than to prefix-plus-slash.",
+    "TEST LOCK on the prefix split: evicting src/a MUST NOT select src/a.rs. The dot 0x2E sorts below 0x30, so a naive range from P to P plus 0x30 selects it - T0-P1 measured 1 cross-hit - and a module dir plus its module file is an ordinary pair. Failing case: the test is absent, or present and passing against the loose range.",
+    "The helper is the ONLY place the two prefix families are paired, mirroring the single-source docstring of corpus_concept_namespace at crates/hylla-model/src/scope.rs:36-49. Failing case: a second bound composed by string concatenation in hylla-storage-libsql or hylla-ingest.",
+    "Unit tests bracket EVERY NodeIdBuilder composition, per DL-228 condition 3: crates/hylla-model/src/ids.rs:51 new, :63 segment, :69 build. Each is asserted to place a composed id INSIDE the helper arms for its own path and OUTSIDE them for a sibling path. Failing case: a composition primitive with no bracketing assertion.",
+    "The four arms are returned as typed values, never as pre-formatted SQL. hylla-model is the leaf data crate and must not learn SQL. Failing case: the helper emits a WHERE fragment.",
+    "The exact content-anchor arm is EXPLICITLY justified in the droplet report: DL-228 mandates four arms, and if no file-level content-anchor row exists in practice the arm is harmless but must be stated, never silently dropped. Failing case: three arms shipped with a note that the fourth matched nothing."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 45,
+    "test_loc": 110,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-model"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-12",
+      "author": "planner",
+      "body": "UNKNOWNS, recorded here because node.py exposes no unknowns writer. 1. Whether an EXACT file-level content-anchor row exists at all is UNVERIFIED. content_anchor_id at crates/hylla-ingest/src/builder/code.rs:428-430 builds one segment of the form hash-content-colon-chain, and T0-P1 observed only child chains such as content-colon-src/a/function. DL-228 mandates four arms regardless. State the finding, do not drop to three. 2. Byte 0x30 as the exclusive upper bound is correct only because every byte below it - dot, dash, space, plus, comma, bang, hash, dollar, percent, ampersand, apostrophe, parens, star - is a legal path character that would otherwise cross-hit. The bound is LOAD-BEARING, not cosmetic. CONTEXT BLOCKS, anchor_state existing: crates/hylla-model/src/scope.rs:36-53 primary, the single-source docstring and corpus_concept_namespace. crates/hylla-model/src/ids.rs:49-77 primary, the three composition primitives. crates/hylla-ingest/src/builder/ids.rs:74-80 supporting, build_id, the sole replay of those three. crates/hylla-ingest/src/builder/code.rs:428-430 primary, content_anchor_id."
+    }
+  ],
+  "outcome": null
+}

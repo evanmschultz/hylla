@@ -1,0 +1,57 @@
+{
+  "id": "T0-D2-d2",
+  "cascade": "t0-eviction",
+  "parent": "T0-D2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "MCP and FE-API host wiring, and the zero-unwired-host lock",
+  "objective": "The two remaining PRODUCTION IngestPipeline construction sites: crates/hylla-mcp/src/tools/ingest.rs:456 inside run_ingest, and crates/hylla-ingest/src/code_only.rs:79 reached from crates/hylla-fe-api/src/api.rs:406 through code_only_pipeline at crates/hylla-ingest/src/code_only.rs:78. Whether HyllaServer has any config cascade reachable at run_ingest is UNVERIFIED and must be re-derived - if it does not, this is where Hylla FAILS LOUD rather than defaulting silently.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "T0-D2-d1"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs",
+    "crates/hylla-ingest/src/code_only.rs",
+    "crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [
+    "hylla-mcp",
+    "hylla-ingest",
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "The MCP host at crates/hylla-mcp/src/tools/ingest.rs:428-458 supplies the declaration or fails loud with a typed error before any mutation. Failing case: the MCP host silently constructing a pipeline with no declaration.",
+    "Whether HyllaServer carries a reachable cascade at run_ingest is RE-DERIVED against real bytes and stated in the droplet report. Failing case: a claim either way with no citation.",
+    "The FE-API host at crates/hylla-fe-api/src/api.rs:406 and code_only_pipeline at crates/hylla-ingest/src/code_only.rs:78 are wired on the same terms.",
+    "ZERO PRODUCTION CONSTRUCTION SITES ARE LEFT UNWIRED. A test enumerates the production sites and asserts each carries a declaration. The enumeration is derived at build time from real bytes, not copied from this record. Failing case: a fourth production site discovered after landing.",
+    "Each host proves the wiring by observing a declared NON-DEFAULT value change the inventory, exactly as T0-D2-d1 requires of the CLI. Failing case: a host wired but only proven by a cascade the test assembled.",
+    "Test-only construction sites are NOT wired and NOT counted - only production sites bind."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 40,
+    "test_loc": 110,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-12",
+      "author": "planner",
+      "body": "UNKNOWNS, recorded here because node.py exposes no unknowns writer. 1. Whether HyllaServer carries any config cascade reachable at run_ingest is UNVERIFIED. crates/hylla-mcp/src/tools/ingest.rs:439 reaches storage through self.storage_arc, and crates/hylla-mcp/src/lib.rs:400 pushes WEIGHTS_DEFAULTS_TOML somewhere in that crate - re-derive whether that cascade is reachable from run_ingest or is a separate construction. If it is not reachable, this droplet FAILS LOUD rather than defaulting, and the cost of making it reachable is routed up, not absorbed. 2. crates/hylla-fe-api/src/api.rs:406 goes through code_only_pipeline, which takes only an Arc of Storage today at crates/hylla-ingest/src/code_only.rs:78 - whether the FE-API layer has a cascade at all is likewise UNVERIFIED. 3. This droplet is at the DL-143 file cap with 3 production files. If re-derivation shows either host needs a cascade plumbed through a fourth file, STOP and report BLOCKED-OVERSIZE rather than building past budget. CONTEXT BLOCKS, anchor_state existing: crates/hylla-mcp/src/tools/ingest.rs:428-458 primary, run_ingest. crates/hylla-ingest/src/code_only.rs:78-79 primary, code_only_pipeline. crates/hylla-fe-api/src/api.rs:406 primary, the FE-API ingest call. crates/hylla-config/src/pdf_gate.rs:108-117 primary, the zero-production-caller resolver this droplet exists to avoid reproducing."
+    }
+  ],
+  "outcome": null
+}

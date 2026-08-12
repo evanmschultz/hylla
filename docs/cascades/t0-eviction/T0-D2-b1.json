@@ -1,0 +1,54 @@
+{
+  "id": "T0-D2-b1",
+  "cascade": "t0-eviction",
+  "parent": "T0-D2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Kind-read arm of the vanished-file inventory",
+  "objective": "First of the two reads DL-228 requires. A new crates/hylla-ingest/src/evict_inventory.rs drains a HEAD NodeQuery filtered to the DECLARED file-root kinds and yields each open row NAME as a relative path. This arm is what covers the paper corpus: every pdf row measured by T0-R2 carries file_path NULL, so any file_path-derived inventory is structurally blind to it. No Storage trait change - crates/hylla-model/src/query.rs:79-95 already supports a HEAD read with a kind filter.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "T0-D2-a"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/evict_inventory.rs",
+    "crates/hylla-ingest/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-ingest",
+    "hylla-model"
+  ],
+  "acceptance": [
+    "The read is a NodeQuery with scope set to the artifact scope, kinds set to the DECLARED list, and snapshot None meaning HEAD, per crates/hylla-model/src/query.rs:91-94. Failing case: a snapshot predicate other than HEAD, or a scope-less read.",
+    "The read is CURSOR-DRAINED with no explicit limit. Failing case: any limit argument - an inventory that truncates evicts a subset and leaves live windows open with no report.",
+    "A locator-less doc.Doc root with file_path NULL IS returned. Failing case: an implementation that reads file_path at all in this arm.",
+    "The path is taken from NodeCore.name, and a test locks name equality against the walked relative path for each declared kind. Failing case: any NodeId parsing - id-to-path is ambiguous at both the path-child and prefix boundaries, which is why DL-228 rejected arm iii.",
+    "A declared kind that matches zero rows yields zero paths and is REPORTED, never silently dropped. Failing case: a silent skip.",
+    "NO NEW Storage trait method. Failing case: a trait addition."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 45,
+    "test_loc": 100,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-12",
+      "author": "planner",
+      "body": "UNKNOWNS, recorded here because node.py exposes no unknowns writer. 1. THERE IS NO INDEX ON kind. crates/hylla-storage-libsql/src/schema.rs:91-96 carries idx_nodes_identity and idx_nodes_open_by_file only, so this HEAD read is O of open rows and DL-228 carries the cost forward as explicitly UNMEASURED. Capture a wall-clock figure at a realistic open-row count and report it. Adding an index is NOT in scope for this droplet - report the number and route it. 2. Whether the kinds filter in NodeQuery at crates/hylla-model/src/query.rs:82-84 is pushed into SQL or applied in Rust must be RE-DERIVED against the adapter before the cost claim is written. CONTEXT BLOCKS, anchor_state existing: crates/hylla-model/src/query.rs:70-95 primary, NodeQuery and the empty-kinds-means-unfiltered convention, which makes an empty declaration read EVERYTHING - the reason T0-D2-a rejects an empty array loudly. crates/hylla-ingest/src/builder/docload.rs:198-213 primary, doc_node, the paper-corpus file root with file_path NULL. anchor_state new: crates/hylla-ingest/src/evict_inventory.rs, this module."
+    }
+  ],
+  "outcome": null
+}
