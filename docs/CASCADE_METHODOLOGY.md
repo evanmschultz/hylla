@@ -41,6 +41,20 @@ recurse several levels further. Planners decompose to where each branch's atomic
 bottoms out. **Cross-branch ordering is ALWAYS `blocked_by` — never artificial nesting, never
 forced serialization.**
 
+### 1.1 AGENT BUDGET — cascade is agent-expensive by construction, so raise the cap FIRST
+
+**One unit costs 6-10 agents before any failure.** A droplet is builder + proof twin + falsification
+twin; a planner node adds itself plus two plan-QA twins; a RISKY unit adds a probe and an audit. Every
+re-dispatch pays again. **`CLAUDE_CODE_MAX_SUBAGENTS_PER_SESSION` defaults to 200, which is 20-30
+units — fewer than this repo has open.** Set it in the `env` block of BOTH `.claude/settings.json`
+files (bare root and `main/`, which stay reconciled on every key but hook paths), then FULLY RESTART
+the harness — `/clear` does not re-read settings (HYLLA.md §11).
+
+**Measured 2026-08-11: the cap was hit mid-wave at 200/200.** It halts the CODE lane and the DOC lane
+alike, because §5's adversarial-QA rule applies to orchestrator doc output too — with no twins
+available, the honest move is to STOP, not to ship unreviewed edits. Exhausting the budget therefore
+ends the session's useful work outright. Check it before planning, not after.
+
 ## 2. Parallel WITHIN a phase, SEALED between phases (DL-212)
 
 **A cascade has two phases and one barrier.** Planning fans out wide, then the whole tree is
