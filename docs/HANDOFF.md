@@ -47,8 +47,9 @@ disagree, the DL WINS and SPEC is the defect.** Read `DL-217` … `DL-226` befor
 `internal/ports/*.go`, `DROP_N`, mage, `FakeStorage`, Wails-as-primary-UI. An agent that correctly
 follows the documented authority hierarchy lands in a description of software that does not exist.
 **That is not a discipline failure by the agents — the map is wrong.** All 3,220 lines are classified
-(589 claims: 158 keep-invariant, 102 keep-unbuilt, 81 delete-built, 114 delete-dead, 56 contradictions,
-78 history-strips). Tables: `scratchpad/spec_extract_*.md`.
+(589 claims classified at the time: 158 keep-invariant, 102 keep-unbuilt, 81 delete-built,
+114 delete-dead, 56 contradictions, 78 history-strips). **The `scratchpad/` tables are GONE and the
+rebuild is DONE — this paragraph is history, kept only to explain WHY SPEC was rebuilt.**
 
 **THE RULE THAT DECIDES EVERY SPEC LINE (DL-220):** if a reader could learn it by reading the code, it
 does NOT belong in SPEC. Only three kinds survive — cross-crate invariants (each with a falsifier AND a
@@ -79,34 +80,41 @@ prevents.
    Installed at `58d612b4`, then extended by two folds (`7fd04384`, `1c1e7611`). **Current, re-derived
    2026-08-11: 770 lines, 155 `INV-` blocks, 39 `DES-` blocks, 82 `GATE-OWED`.** Re-derive rather
    than trust these — `grep -c '^\*\*INV-' SPEC.md`, `grep -c '^### DES-' SPEC.md`. Drafts R1-R5 and
-   six QA verdicts are in `docs/evidence/`. **Do not run another review round.** DL-226 records why: four revisions drew
+   the Sol falsification verdicts are in `docs/evidence/` (drafts R1-R5 present; they are the
+   `SPEC*_SOL_FALSIFICATION.jsonl` files — count them rather than trusting a number here).
+   **Do not run another review round.** DL-226 records why: four revisions drew
    six verdicts, nearly every blocking finding was a GATE that cannot be executed, and R4's worst
    finding had survived unchanged since R1. Review SAMPLES a document this size; it does not cover
    it. The residue is enumerated, not unknown.
 
-   **OWED, and not optional: 709 dangling `SPEC §N.N` citations across 205 production Rust/TS files,
-   plus 252 in live `.md`.** The rebuilt SPEC carries stable `INV-nnn`/`DES-nnn` ids and NO section
-   numbers, so every one of those now resolves to nothing. They already pointed into Go-era text —
-   installing did not break them, it made the breakage visible. Each site either repoints to the
-   governing `INV-`/`DES-` id or is DELETED as provenance narrative, which `HYLLA.md` §8 bans from
-   comments outright. Re-derive the count with:
-   `grep -rn --include='*.rs' --include='*.ts' -e 'SPEC §' -e 'SPEC.md:' crates app xtask`
+   **OWED, and not optional: the dangling-citation sweep, in TWO populations. RE-DERIVE BOTH — any
+   number written here rots within a commit.** The rebuilt SPEC carries stable `INV-nnn`/`DES-nnn` ids
+   and NO section numbers, so every section-number citation in the tree resolves to nothing. They
+   already pointed into Go-era text — installing did not break them, it made the breakage visible.
+   Each site either repoints to the governing `INV-`/`DES-` id or is DELETED as provenance narrative,
+   which `HYLLA.md` §8 bans from comments outright.
 
-   **THIS FILE IS IN THAT SET.** Every `SPEC.md:<line>` still written below dangles — the file is
-   760 lines now. Treat any such citation as UNVERIFIED until repointed to an `INV-`/`DES-` id.
+   **(a) SPEC-PREFIXED** — `grep -rn --include='*.rs' --include='*.ts' -e 'SPEC §' -e 'SPEC.md:' crates app xtask`
+   **(b) BARE `§N.N` WITH NO `SPEC` PREFIX — the larger population, and (a) CANNOT SEE IT:**
+   `grep -rn --include='*.rs' --include='*.ts' '§[0-9]' crates app/src xtask | grep -v SPEC | grep -vi hylla.md | grep -vi node_contract`
+   Measured 2026-08-11: (a) = 647 lines / 194 files, (b) = 412. **A sweep that runs only (a) and
+   declares victory leaves the majority live** — e.g. `crates/hylla-doc/src/split.rs` carries
+   `§1.1.22 NO SILENT CAPS` with no `SPEC` prefix. `SPEC §` also LINE-WRAPS across two comment lines,
+   so even (a) under-reports. **Legitimate `§` that must SURVIVE:** `HYLLA.md §N`, and bage
+   `HYLLA_NODE_CONTRACT.md` `§8c`/`§8d`.
+
+   **THIS FILE IS IN THAT SET, and so is `docs/cascades/`.** Every `SPEC.md:<line>` still written
+   below dangles — SPEC is 770 lines, and `docs/cascades/cg-rename.md` and `d2-5.md` carry 8 more,
+   all citing lines above 1200. Treat any such citation as UNVERIFIED until repointed to an `INV-`/`DES-` id.
    `docs/MVP_DECISIONS_LOG.md` is EXEMPT: it is append-only, and its citations are a record of what
    was true when each ruling was made.
 
-2. **Fold, then delete three docs.** Each holds content that exists nowhere else, so the fold PRECEDES
-   the delete. Analysis: `scratchpad/plandocs_fold.md`.
-   - `ENRICHMENT_PARALLELISM.md` — the installed SPEC covers the phase model (`INV-090`…`INV-099`)
-     and the prompt rules (`INV-100`/`INV-101`/`INV-102` + the fence), but that is a READING, not a
-     verification: §2.3 concept nodes, §2.4 refinement, §2.5 cross-artifact, §3 papers and §4 have
-     NOT been compared clause-by-clause against the new ids. This file was ONCE DELETED on exactly
-     that kind of reading and had to be restored. Verify every section, then **repoint the three
-     production doc-comments in the SAME change** (`hylla-llm/src/fence.rs:1`,
-     `prompts/mod.rs:2,:17`) — they cite `§4 rule 1b` and `§4.2`, which have no §-numbers to land on
-     any more.
+2. **Fold, then delete the two remaining plan docs.** Each holds content that exists nowhere else,
+   so the fold PRECEDES the delete. **The former `scratchpad/` analysis files are GONE — that
+   directory does not exist. Everything needed is inlined below; re-derive rather than hunt for them.**
+   - `ENRICHMENT_PARALLELISM.md` — **DONE.** Clause-by-clause verification found SEVEN orphaned
+     clauses, folded to `INV-089` (new), `INV-090`, `INV-124`, `INV-126` at `7fd04384`; the three
+     production doc-comments repointed at `a364ee82`; file deleted at `05a00271`.
    - `MVP_EXECUTION_PLAN.md` — **NOT SAFE TO DELETE. Seven fold items, all single-sourced** (verified
      by ripgrep across every surviving authority). **Item (1) is DONE:** the 19 open rows of the
      `active_units` table are now VERBATIM in §3 of this file, and that section no longer points at
@@ -131,8 +139,9 @@ prevents.
      feature-complete list omitted were `MCPID`, `ICKPT-M`, `SVCHK`, `E4C-1`, `Em5C`, `Em5K`,
      `FE3d`, `EM2B`, `Q4`; all nine are now carried in §3. Only those 2 rows are status-verified
      against real code — **the other 19 carry whatever status their author last wrote.**
-   - `MVP_BUILD_PLAN.md` — **12 of its 16 citations are STRIPPED and committed. FOUR REMAIN, all in
-     production files, and they are the only thing blocking the delete.** Do these first, in ONE
+   - `MVP_BUILD_PLAN.md` — **10 of its 16 citations are STRIPPED and committed. SIX REMAIN across
+     FOUR production files, and they are the only thing blocking the delete** (re-derive:
+     `grep -rn 'MVP_BUILD_PLAN' crates app xtask --include='*.rs' --include='*.ts'`). Do these first, in ONE
      change, then `git rm` the file:
      `crates/hylla-fe-api/src/bin/devserver.rs` (three sites — `:5` and `:8` STRIP; the bind-address
      one REPOINTS to `SPEC.md` `DES-154`, do not delete it), `crates/hylla-fe-api/src/dto.rs`,
@@ -148,9 +157,9 @@ prevents.
      superseded at `:3`, and by that self-declaration 12 of its 14 headings are dead. (The former
      "24 of 29 sections" is REFUTED — the file has 14 headings, 3 `#` + 11 `##`, and 29 is not
      reproducible by any counting rule found.) Cited at 16 sites across 14 files — 12 production
-     Rust, 1 production TS `app/src/lib/hylla/transport.ts:69`, 1 test — VERIFIED exactly. Thirteen
-     are the provenance-narrative class `HYLLA.md` §8 bans outright: strip. **The other three carry
-     ONE live fact, now folded to `SPEC.md` `DES-154`:** the FE devserver bind `127.0.0.1:4952`,
+     Rust, 1 production TS `app/src/lib/hylla/transport.ts:69`, 1 test — at the time. Ten have since
+     been stripped. Of the six that remain, four are the provenance-narrative class `HYLLA.md` §8 bans
+     outright: strip. **The other two carry ONE live fact, now folded to `SPEC.md` `DES-154`:** the FE devserver bind `127.0.0.1:4952`,
      which is a genuine cross-language contract — `crates/hylla-fe-api/src/bin/devserver.rs` and
      `app/src/lib/hylla/transport.ts:69` hold independently compiled constants that nothing else
      makes agree. It appeared in ZERO surviving authorities before the fold.
@@ -1109,7 +1118,6 @@ open_units[19]{unit,status,dependency_or_gate}:
   WFAUTH,IN_PROGRESS,"WFAUTH-1 465009b3 is pushed/CI-green: serve binds exact session/shadow identity and fails partial/hollow authority before startup; WFAUTH-2 upstream argv materialization → WFAUTH-3 pair-shaped pinning → G12b projection parity remain; 94063623/run 30240558977 green"
   NCA,IN_PROGRESS,"NCA-1 cc62e715 is pushed/CI-green: no-DDL durable Running/Pending lifecycle, BEGIN IMMEDIATE gapless sequence allocation, exact finalization, typed malformed-state rejection, orphan-promotion compatibility; NCA-2 interceptor → NCA-3 serve/stdio lifecycle → NCA-4 stale-session reporting remain; 94063623/run 30240558977 green"
   GPAR,IN_PROGRESS,"stats/shortest-path/god-nodes/community membership/FTS cursor are landed; GPAR-PRE owns real community summaries, raw graph-nav work bound, token-budget contract, post-E4 production hybrid query/blend, and later nav shape; G12-GPAR-PROOF runs inside the mandatory G12 stop on its fresh corpus, never as a prerequisite to creating that corpus"
-```
 ```
 
 - **CODE** — a real Python lib → recursive transitive dependency closure to LEVEL 0 → a REAL

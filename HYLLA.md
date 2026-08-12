@@ -17,9 +17,9 @@
 > `AGENTS.md` was DELETED 2026-08-04 (developer decision); do not recreate it. `CLAUDE.md` in
 > both bare root and `main/` = POINTER to this file, carries no independent rules. Any other
 > document contradicting this one on EXECUTION loses.
-> Read-first set: `docs/HANDOFF.md` **§0-STOP FIRST** (the 2026-08-09 sweep mandate — it SUSPENDS
-> §0-NOW's dispatch instructions until the claim re-verification is signed off), then §0-NOW
-> (pending-chain sequencing, read as PROPOSED not ACTIVE while §0-STOP stands) ·
+> Read-first set: `docs/HANDOFF.md` **§0-START FIRST** — the ONLY handoff file, and the sole source of
+> pending-chain sequencing. §0-STOP and §0-NOW are GONE; any block below §0-START still naming them is
+> stale and does not gate anything ·
 > `docs/MVP_EXECUTION_PLAN.md` (unit specs/tracks; wave framing superseded by handoff groups) ·
 > `docs/PLATFORM_VISION.md` (ratified rulings) · `docs/DEFERRED.md` (everything postponed +
 > why) · `docs/DEPENDENCIES.md` (verified pins).
