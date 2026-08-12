@@ -1,7 +1,6 @@
 {
   "env": {
-    "CLAUDE_CODE_MAX_SUBAGENTS_PER_SESSION": "20000",
-    "HYLLA_SETTINGS_CANARY": "reload-ok"
+    "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS": "40"
   },
   "permissions": {
     "allow": [
