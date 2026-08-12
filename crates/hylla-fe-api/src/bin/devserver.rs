@@ -1,12 +1,10 @@
 //! The axum dev server: exposes [`hylla_fe_api::FeApi`] as JSON over a
 //! REAL libsql [`LibsqlStorage`] core, so Playwright never talks to a
-//! binding-less server backed by fixture data alone (the exact v1 Wails/
-//! Astro-devserver failure `docs/archive/RUST_REWRITE_EVALUATION.md`'s fe-postmortem
-//! item calls out — `docs/MVP_BUILD_PLAN.md` U7.1).
+//! binding-less server backed by fixture data alone — that shape yields a
+//! silent false PASS.
 //!
-//! Binds `127.0.0.1:4952` by default (the pinned FE endpoint ruling in
-//! `docs/MVP_BUILD_PLAN.md`'s "Orchestrator-provisioned local assets"
-//! section), overridable via `HYLLA_FE_API_ADDR` through `hylla-config` (the
+//! Binds `127.0.0.1:4952` by default, overridable via `HYLLA_FE_API_ADDR`
+//! through `hylla-config` (the
 //! sole `std::env` reader in the workspace). `--seed-fixture` ingests a
 //! real, small, in-repo Rust source tree (`crates/hylla-model/src`) through
 //! the same code-only ingest path `FeApi::ingest_start` uses, so Playwright
@@ -49,8 +47,11 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 /// Built-in default for [`resolve_addr`] — the pinned FE devserver bind
-/// address (`docs/MVP_BUILD_PLAN.md`: "the `hylla-fe-api` axum devserver
-/// MUST default-bind 127.0.0.1:4952").
+/// address (`SPEC.md` `DES-154`), overridable by `HYLLA_FE_API_ADDR`.
+/// `app/src/lib/hylla/transport.ts` carries the same address as an
+/// INDEPENDENTLY COMPILED TS constant with no shared source: nothing but this
+/// pin makes the two agree, so changing either alone silently breaks the FE
+/// against a live backend.
 const DEFAULT_ADDR_TOML: &str = "fe_api_addr = \"127.0.0.1:4952\"\n";
 
 /// This binary's top-level error type: `anyhow` is not a dependency of this
@@ -382,7 +383,7 @@ fn event_row_to_wire(row: EventRow) -> WorkflowEvent {
 /// wire shape. Factored out of the axum handler so the co-located test can
 /// exercise it against a real in-memory `SettingsDb` without constructing a
 /// full `AppState`. `truncated` propagates the storage no-silent-cap signal
-/// LOUD (SPEC §1.1.22).
+/// LOUD.
 async fn fetch_workflow_events(
     settings: &SettingsDb,
     after: Option<&str>,
@@ -814,7 +815,7 @@ async fn trust_list(
     Ok(Json(rows))
 }
 
-/// The full harness tuple on the wire (SPEC §14.1, schema v11). Enum fields
+/// The full harness tuple on the wire (schema v11). Enum fields
 /// are lowercase string tokens; `updated_at` (Unix seconds) is OUTPUT-only —
 /// `harness_upsert` restamps it, so an inbound value is ignored.
 ///
@@ -1025,7 +1026,7 @@ async fn prompt_delete(
 /// validated [`AlgoModelSetting`] payload; `updated_at` (Unix seconds) is
 /// OUTPUT-only. Byte-identical field shape to the Tauri `ModelSettingWire`.
 /// `deny_unknown_fields`: a typo'd top-level wire key fails loud instead of
-/// silently dropping (§1.1.22, S4).
+/// silently dropping.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ModelSettingWire {

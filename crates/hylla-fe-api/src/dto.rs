@@ -1,6 +1,6 @@
 //! Typed wire shapes for [`crate::api::FeApi`].
 //!
-//! Per `docs/MVP_BUILD_PLAN.md` U7.1, the FE contract is a set of typed
+//! The FE contract is a set of typed
 //! DTOs, not a stringly JSON blob. Where `hylla-model`/`hylla-search`
 //! already carry a real domain shape with `Serialize`/`Deserialize` (`Node`,
 //! `Edge`, `SearchQuery`, `SearchHit`, `Page<T>`,
@@ -14,8 +14,8 @@
 //!
 //! **These serde field names ARE the wire** — the FE TypeScript mirrors them
 //! byte-for-byte, so a field rename is a breaking wire change by design (no
-//! `serde(alias)`/`serde(rename)` bridge is permitted; SPEC §4.20.1 clean
-//! break, DL-45 precedent). `concept_groups` deliberately does NOT reuse the
+//! `serde(alias)`/`serde(rename)` bridge is permitted — clean break).
+//! `concept_groups` deliberately does NOT reuse the
 //! network-science term this type vacated: that term denotes a TOPOLOGY-ONLY
 //! vertex subset, whereas these groups are minted by embeddings prefilter +
 //! LLM verdict and their members may share no edges at all.
@@ -113,7 +113,7 @@ pub struct ArtifactSummary {
 
 /// Structural kinds excluded from the DEFAULT decl-level [`GraphView`] when
 /// a caller passes no explicit `kinds` allow-list: `registry.SlotAnchor` is
-/// pure rename-tracking bookkeeping (SPEC §6.9) and `code.ImportTarget` is a
+/// pure rename-tracking bookkeeping and `code.ImportTarget` is a
 /// synthetic placeholder for an unresolved import target — neither is a
 /// declaration a human/agent viewing the graph wants to see by default (see
 /// `hylla-ingest/src/builder/code.rs` for where both kinds are minted).
@@ -138,7 +138,7 @@ pub fn passes_decl_level_filter(kind: &str, allow: &[String]) -> bool {
 /// A [`crate::api::FeApi::graph_view`] request.
 ///
 /// WIRE STRICTNESS (CG-3b): `deny_unknown_fields` because the ConceptGroup
-/// rename (SPEC §4.20.1) DELIBERATELY broke this wire. Without it, a stale
+/// rename DELIBERATELY broke this wire. Without it, a stale
 /// client's pre-rename key hits [`Self::include_concept_groups`]'s
 /// `#[serde(default)]` and gets HTTP 200 with concept groups silently
 /// OMITTED — measured against a live devserver, not theorised. Silent for a
@@ -161,11 +161,11 @@ pub struct GraphViewQuery {
     /// [`passes_decl_level_filter`]).
     #[serde(default)]
     pub kinds: Vec<String>,
-    /// Whether to populate [`GraphView::concept_groups`] (SPEC §1.1.18) — left
+    /// Whether to populate [`GraphView::concept_groups`] — left
     /// off by default since it drains a second full scan.
     ///
     /// Wire key is exactly this field name; no serde rename bridges the
-    /// pre-rename key (SPEC §4.20.1 clean break).
+    /// pre-rename key.
     #[serde(default)]
     pub include_concept_groups: bool,
 }
@@ -231,7 +231,7 @@ pub struct GraphViewEdge {
 /// cursor-drained to completion, never a bounded page) — `truncated` stays
 /// `false` unconditionally because this method never bounds its own read,
 /// closing the exact "`GraphForArtifact` silently truncates AND lies about
-/// totals" gap the v1 postmortem calls out (SPEC §1.1.22 NO SILENT CAPS).
+/// totals" gap the v1 postmortem calls out (NO SILENT CAPS).
 ///
 /// `nodes`/`edges` are SLIM projections ([`GraphNode`]/[`GraphViewEdge`], not
 /// `hylla_model::Node`/`Edge`): every node/edge is still present and the
@@ -394,7 +394,7 @@ pub struct WorkflowEvent {
 
 /// A page of [`WorkflowEvent`]s from the `events_after` cursor stream
 /// (event_log.rs:90). `truncated` propagates the storage-layer no-silent-cap
-/// signal LOUD (SPEC §1.1.22): `true` iff a caller-supplied `limit` clipped
+/// signal LOUD: `true` iff a caller-supplied `limit` clipped
 /// the drain, so the FE knows to page again rather than assume it saw the tail.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkflowEventPage {

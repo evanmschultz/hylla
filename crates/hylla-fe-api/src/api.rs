@@ -2,12 +2,9 @@
 //! `bin/devserver.rs`) and (later) the Tauri command shim both expose over
 //! [`hylla_storage::Storage`].
 //!
-//! Per `docs/MVP_BUILD_PLAN.md` U7.1's acceptance line, this crate's `FeApi`
-//! surface is exactly: artifacts list, `graph_view` (decl-level granularity,
-//! folding info, and concept groups), `search`, node detail,
-//! `graph_stats`, synchronous ingest, enrichment coverage. The fuller
-//! seventeen-method sketch in `docs/archive/RUST_REWRITE_EVALUATION.md` is a
-//! later-wave superset, not this unit's scope.
+//! The surface is exactly: artifacts list, `graph_view` (decl-level
+//! granularity, folding info, and concept groups), `search`, node detail,
+//! `graph_stats`, synchronous ingest, enrichment coverage.
 
 use std::sync::Arc;
 
