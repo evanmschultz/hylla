@@ -23,21 +23,21 @@
   "context_blocks": [
     {
       "kind": "doc",
-      "ref": "docs/MVP_DECISIONS_LOG.md:7965",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7776",
       "importance": "primary",
       "anchor_state": "existing",
       "label": "DL-228 FK-1 arm (c) / FK-2 arm (i)"
     },
     {
       "kind": "doc",
-      "ref": "docs/MVP_DECISIONS_LOG.md:8028",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7958",
       "importance": "primary",
       "anchor_state": "existing",
       "label": "DL-232 working-row delta ACCEPT THE TRIP"
     },
     {
       "kind": "doc",
-      "ref": "docs/MVP_DECISIONS_LOG.md:8062",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7996",
       "importance": "primary",
       "anchor_state": "existing",
       "label": "DL-233 required ctor param on the authoritative-walk path"
@@ -62,6 +62,11 @@
       "ts": "2026-08-12",
       "author": "orchestrator",
       "body": "REFRESHED against the post-DL-228 re-cut. The previous content attacked the PRE-RULING droplet shape (T0-D1 as a 3-file droplet; T0-D2 as pipeline.rs-only) and would have graded a plan that no longer exists. Authored independently of the re-cut planner per METHODOLOGY 4.6."
+    },
+    {
+      "ts": "2026-08-12",
+      "author": "orchestrator",
+      "body": "CONTEXT_BLOCK ANCHORS REPOINTED to the real DL heading lines (DL-227 :7723, DL-228 :7776, DL-231 :7908, DL-232 :7958, DL-233 :7996). Every one of these was written by the ORCHESTRATOR and every one was wrong: :8062 was PAST EOF (file is 8038 lines), :7965 landed inside DL-232's body while labelled DL-228, :8028 landed inside DL-233's body while labelled DL-232, :7727 was a blank line, :7906 was DL-230's falsifiable line. Found by the seal proof lanes, not by the author. ROOT CAUSE WAS A GATE GAP, now closed: check_nodes.py validated that anchor_state was a legal STRING and never RESOLVED context_blocks[].ref, so a past-EOF anchor returned GREEN. The checker's own comment claimed these refs got 'the same bar' as prose refs; the code never implemented it. Resolution is now enforced - whole-file refs by existence, line refs by bounds."
     }
   ],
   "outcome": null

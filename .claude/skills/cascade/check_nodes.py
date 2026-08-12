@@ -184,6 +184,48 @@ for nid, n in nodes.items():
                 problems.append(f"{nid}: {field} cites '{ref}:{line}' but that file has only "
                                 f"{info} lines — stale prose anchor")
 
+# context_blocks[].ref with anchor_state 'existing' MUST resolve. The block above always claimed
+# these got "the same bar" as prose; nothing enforced it, so a ref could point PAST EOF and the gate
+# still returned GREEN. Measured 2026-08-12: a seal lane found `MVP_DECISIONS_LOG.md:8062` cited as
+# 'existing' in four records against an 8038-line file, plus ten more whose bytes contradicted their
+# label. anchor_state 'new' is EXEMPT by definition — it names something the node will CREATE.
+# A whole-FILE or whole-DIRECTORY ref is legitimate (a fixture PDF, a dylib, a methodology doc) —
+# it is checked for EXISTENCE only. A line ref is additionally bounds-checked. Binary and
+# unknown-extension targets are never line-counted.
+CB_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
+
+for nid, n in nodes.items():
+    for cb in n.get("context_blocks") or []:
+        if cb.get("anchor_state") != "existing":
+            continue
+        ref = cb.get("ref")
+        if not isinstance(ref, str) or not ref.strip():
+            continue
+        m = CB_REF.match(ref.strip())
+        if m is None:
+            continue
+        name, start, end = m.group(1), m.group(2), m.group(3)
+        target = REPO / name
+        if start is None:
+            # whole-file / whole-directory anchor: existence is the whole bar
+            if not target.exists():
+                cands = [c for c in REPO.rglob(name) if ".git" not in c.parts] if "/" not in name else []
+                if len(cands) != 1:
+                    problems.append(f"{nid}: context_block cites '{ref}' — NO SUCH PATH")
+            continue
+        last = int(end) if end else int(start)
+        status, info = _resolve(name)
+        if status == "ambiguous":
+            cands = info if isinstance(info, list) else []
+            problems.append(f"{nid}: context_block cites bare '{ref}' — AMBIGUOUS, "
+                            f"{len(cands)}+ files match ({', '.join(cands)}). Qualify the path")
+        elif status == "missing":
+            problems.append(f"{nid}: context_block cites '{ref}' — NO SUCH FILE")
+        elif isinstance(info, int) and last > info:
+            problems.append(f"{nid}: context_block cites '{ref}' but that file has only {info} "
+                            f"lines — anchor_state='existing' that does not resolve is a FAIL, "
+                            f"never a note (METHODOLOGY §11.1b)")
+
 qa = [k for k, n in nodes.items() if n.get("kind","").startswith("qa")]
 print(f"nodes={len(nodes)}  qa_nodes={len(qa)}  problems={len(problems)}")
 for p in problems: print("  FAIL:", p)

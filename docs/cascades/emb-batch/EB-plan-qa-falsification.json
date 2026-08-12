@@ -23,14 +23,14 @@
   "context_blocks": [
     {
       "kind": "doc",
-      "ref": "docs/MVP_DECISIONS_LOG.md:7727",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7723",
       "importance": "primary",
       "anchor_state": "existing",
       "label": "DL-227 - the governing ruling"
     },
     {
       "kind": "doc",
-      "ref": "docs/MVP_DECISIONS_LOG.md:7906",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7908",
       "importance": "primary",
       "anchor_state": "existing",
       "label": "DL-231 - amends DL-227 on the defaults keypath"
@@ -50,6 +50,12 @@
   "require_children_complete": false,
   "target_id": "EB",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-12",
+      "author": "orchestrator",
+      "body": "CONTEXT_BLOCK ANCHORS REPOINTED to the real DL heading lines (DL-227 :7723, DL-228 :7776, DL-231 :7908, DL-232 :7958, DL-233 :7996). Every one of these was written by the ORCHESTRATOR and every one was wrong: :8062 was PAST EOF (file is 8038 lines), :7965 landed inside DL-232's body while labelled DL-228, :8028 landed inside DL-233's body while labelled DL-232, :7727 was a blank line, :7906 was DL-230's falsifiable line. Found by the seal proof lanes, not by the author. ROOT CAUSE WAS A GATE GAP, now closed: check_nodes.py validated that anchor_state was a legal STRING and never RESOLVED context_blocks[].ref, so a past-EOF anchor returned GREEN. The checker's own comment claimed these refs got 'the same bar' as prose refs; the code never implemented it. Resolution is now enforced - whole-file refs by existence, line refs by bounds."
+    }
+  ],
   "outcome": null
 }

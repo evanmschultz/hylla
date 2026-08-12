@@ -32,7 +32,7 @@
   "context_blocks": [
     {
       "kind": "doc",
-      "ref": "docs/MVP_DECISIONS_LOG.md:7727",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7723",
       "importance": "primary",
       "anchor_state": "existing",
       "label": "DL-227 - the ruling that invalidated this node's original required-key shape"
@@ -70,6 +70,11 @@
       "ts": "2026-08-12",
       "author": "orchestrator",
       "body": "ORCHESTRATOR COMPLETED THE OWED EDITS the planner could not reach (node.py exposes no update path for acceptance/context_blocks/sizing/kind/structural_type; agents hold no file-write tool). Converted to kind=plan / structural_type=drop. DELETED the stale acceptance array - its clause 3 ('typed ConfigError when the key is ABSENT... MUST NOT return any fallback') was the DL-227 VIOLATION, and clause 4 rested on a framing the planner refuted: models.rs:610 is a string inside MODEL_ENTRY_LEAF_FIELDS (a fixed-arity PROBE INVENTORY at :607), not an allowlist; unknown-key rejection actually comes from #[serde(deny_unknown_fields)] at models.rs:296. Orchestrator byte-verified both. Sizing zeroed (it read 2/45/90/1 for a node that now builds nothing, and was understated even before DL-227 - as one droplet the work measured 9 symbols / 4 files against a DL-143 ceiling of 3/3)."
+    },
+    {
+      "ts": "2026-08-12",
+      "author": "orchestrator",
+      "body": "CONTEXT_BLOCK ANCHORS REPOINTED to the real DL heading lines (DL-227 :7723, DL-228 :7776, DL-231 :7908, DL-232 :7958, DL-233 :7996). Every one of these was written by the ORCHESTRATOR and every one was wrong: :8062 was PAST EOF (file is 8038 lines), :7965 landed inside DL-232's body while labelled DL-228, :8028 landed inside DL-233's body while labelled DL-232, :7727 was a blank line, :7906 was DL-230's falsifiable line. Found by the seal proof lanes, not by the author. ROOT CAUSE WAS A GATE GAP, now closed: check_nodes.py validated that anchor_state was a legal STRING and never RESOLVED context_blocks[].ref, so a past-EOF anchor returned GREEN. The checker's own comment claimed these refs got 'the same bar' as prose refs; the code never implemented it. Resolution is now enforced - whole-file refs by existence, line refs by bounds."
     }
   ],
   "outcome": null
