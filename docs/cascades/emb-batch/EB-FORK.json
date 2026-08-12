@@ -9,7 +9,9 @@
   "objective": "One ruling is needed before EB-B1 is built, and the planner must not pick it silently. HYLLA section 1 HARDCODES NOTHING forbids a compiled batch bound, and DL-161 says a MISSING declaration is invalid input that every ingest surface rejects BEFORE publication. Applied literally, models.embed_content.max_batch_tokens becomes REQUIRED, and every existing user config plus every fixture that declares an embed_content entry starts rejecting until edited. The alternative readings are: ship it as a user-editable DEFINITION with a shipped default value (the pattern HYLLA section 1 allows for our own defaults), or accept the breaking change as the honest fail-loud. Note the neighbouring precedent already in the code: margin at crates/hylla-config/src/models.rs:217 is OPTIONAL and absent means zero, justified at crates/hylla-ingest/src/content_runtime.rs:139-142 as an honest no-buffer because the hard cap still enforces. That justification does NOT transfer, because an absent BATCH budget has no other enforcer behind it - absence would mean unlimited, which is exactly the silent cap section 1.1.22 forbids.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "EB-P1"
+  ],
   "paths": [
     "crates/hylla-config/src/models.rs"
   ],
@@ -35,6 +37,11 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-12",
+      "body": "GATED ON EB-P1 by the orchestrator. This ruling asks whether max_batch_tokens becomes REQUIRED, but the defect it exists to fix is unmeasured: guard.rs already bisects on a length-classified 400 (embed_bisect, :196-200), so the live failure is either an UNCLASSIFIED 400 (correctness) or pure WASTE (performance). A required-declaration ruling is proportionate to the first and probably not to the second. EB-P1's captured provider response decides it. Do NOT rule this node before that capture exists."
+    }
+  ],
   "outcome": null
 }

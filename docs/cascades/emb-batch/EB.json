@@ -6,7 +6,7 @@
   "kind": "plan",
   "lens": null,
   "title": "Aggregate-batch embedding: one ingest must not issue one unbounded embedding request",
-  "objective": "Root. Measured defect: crates/hylla-ingest/src/pipeline.rs:1193-1194 collects EVERY prepared input into ONE Vec and hands it to hylla_llm::guard_embed at crates/hylla-ingest/src/pipeline.rs:1195, which issues ONE provider request at crates/hylla-llm/src/guard.rs:165. The shipped guard enforces a PER-ITEM cap only (crates/hylla-llm/src/guard.rs:110) and has no AGGREGATE per-request budget, so a real doc corpus posts 330808 tokens against a 300000 per-request cap. Scope: (a) declare and enforce a per-model aggregate batch budget, (b) establish and close whichever DL-161 hard-fail is missing.",
+  "objective": "Root. BYTE-VERIFIED: crates/hylla-ingest/src/pipeline.rs:1193-1194 collects EVERY prepared input into ONE Vec and hands it to hylla_llm::guard_embed at :1195. The pre-flight partition at crates/hylla-llm/src/guard.rs:106-110 is PER-ITEM only - there is no AGGREGATE per-request budget, so the first request carries the whole corpus. WHAT THIS NODE PREVIOUSLY CLAIMED AND IS REFUTED: that guard_embed issues ONE provider request. It does not. guard.rs:180 matches Err(e) if is_length_error(&e) and :196-200 RECURSIVELY BISECTS via embed_bisect, halving until a sub-batch succeeds or a single item is marked EmbedOutcome::TooLong. is_length_error (:253-273) classifies 400/413 by typed provider code or message marker and is locked against a real OpenAI 400 fixture (tests/fixtures/openai_input_too_long_400.json). A length-classified 400 is therefore ALREADY recovered. THE DEFECT IS ONE OF TWO THINGS AND IS UNMEASURED: (a) the declared route's 400 body is NOT classified by is_length_error, so it falls to guard.rs:202 non-length-fault-is-batch-fatal and the ingest dies - a CORRECTNESS bug; or (b) it IS classified, the ingest succeeds, and the defect is WASTE - one doomed max-size request plus O(log n) round trips per ingest - a PERFORMANCE bug. These need different fixes. EB-P1 MUST RUN FIRST and decide (a)-vs-(b) before EB-FORK is ruled or any builder dispatches. The 330808-vs-300000 token figures are UNVERIFIED CLAIMS with no captured provider response on disk. Scope, pending that measurement: (a) declare and enforce a per-model aggregate batch budget, (b) establish and close whichever DL-161 hard-fail is missing.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
@@ -45,6 +45,11 @@
   "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-12",
+      "body": "ROOT CAUSE AMENDED BY ORCHESTRATOR after a Sol falsification lens on the 2026-08-12 HANDOFF strip returned refuted (6: 5 VERIFIED, 1 SUSPECTED). Finding 4 (MAJOR) refuted this node's 'issues ONE provider request' premise; finding 6 (SUSPECTED) established the token figures have no durable raw evidence. Orchestrator byte-verified both before amending: read guard.rs:155-205 (embed_bisect recursion confirmed) and guard.rs:253-273 (is_length_error confirmed, with a real-OpenAI-400 fixture test at :387). The pipeline.rs:1193-1195 and guard.rs:106-110 per-item-cap anchors were independently re-derived and HOLD. CONSEQUENCE: EB-FORK now blocked_by EB-P1 - ruling the fork before measuring which defect exists would rule on an unmeasured premise. Raw lens output: docs/evidence/HANDOFF_STRIP_SOL_FALSIFICATION.jsonl"
+    }
+  ],
   "outcome": null
 }
