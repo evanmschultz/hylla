@@ -45,24 +45,27 @@ forced serialization.**
 
 **One unit costs 6-10 agents before any failure.** A droplet is builder + proof twin + falsification
 twin; a planner node adds itself plus two plan-QA twins; a RISKY unit adds a probe and an audit. Every
-re-dispatch pays again. **`CLAUDE_CODE_MAX_SUBAGENTS_PER_SESSION` defaults to 200, which is 20-30
-units — fewer than this repo has open.** Set it in the `env` block of BOTH `.claude/settings.json`
-files (bare root and `main/`, which stay reconciled on every key but hook paths). Values are STRINGS
-per the settings schema.
+re-dispatch pays again.
 
-**Settings `env` HOT-RELOADS — measured 2026-08-11.** Writing the block put both the cap and a
-deliberate canary variable into the RUNNING session's tool environment with no restart. HYLLA.md §11's
-"`/clear` does not restart the process" is about MCP stdio servers and does NOT extend to settings env
-vars. **Still unproven: whether the subagent LIMITER re-reads the value mid-session or fixed its
-ceiling at startup** — proving it needs ~200 spawns, so restart after raising the cap if the session
-has already spawned heavily. Verify the value with
-`echo $CLAUDE_CODE_MAX_SUBAGENTS_PER_SESSION`; a canary variable alongside it distinguishes "mechanism
-broken" from "variable name wrong".
+**THE LIVE LIMIT IS CONCURRENCY, NOT A SESSION TOTAL.** `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`
+(default **20**) is a GAUGE — slots free as agents finish, so a long cascade is never capped on
+cumulative spawns. `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` (default **3**) bounds nesting; harmless
+here because our subagents never spawn agents. Set the concurrency value in the `env` block of BOTH
+`.claude/settings.json` files (bare root and `main/`, reconciled on every key but hook paths), as a
+digit STRING per the settings schema. This repo runs **40**. **Do NOT set it huge** — it is
+simultaneous processes, so a large value invites API-rate, memory, and file-descriptor exhaustion.
 
-**Measured 2026-08-11: the cap was hit mid-wave at 200/200.** It halts the CODE lane and the DOC lane
-alike, because §5's adversarial-QA rule applies to orchestrator doc output too — with no twins
-available, the honest move is to STOP, not to ship unreviewed edits. Exhausting the budget therefore
-ends the session's useful work outright. Check it before planning, not after.
+**`CLAUDE_CODE_MAX_SUBAGENTS_PER_SESSION` IS DEAD — removed in v2.1.224, a no-op since.** It capped
+cumulative spawns at 200 and is still named in stale advice. Verified against the running binary:
+`grep -c CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS <binary>` has real read sites, the per-session name has
+none, and `Subagent spawn limit reached` appears in no installed version.
+
+**Settings `env` HOT-RELOADS — measured 2026-08-11.** Writing the block put the value into the RUNNING
+session's tool environment with no restart. `HYLLA.md` §11's "`/clear` does not restart the process" is
+about MCP stdio servers and does NOT extend to settings env vars. Verify with
+`echo $CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`. **Add a throwaway canary variable alongside any new
+setting** — if neither appears the mechanism is broken, if only the canary appears the variable name is
+wrong. Without it those two failures are indistinguishable.
 
 ## 2. Parallel WITHIN a phase, SEALED between phases (DL-212)
 
@@ -241,6 +244,31 @@ function are SEPARATE blocks, never folded under one label.
 non-separable unit," QA estimates low and accepts the label. A 340–460-LOC batch and a
 ~150-LOC/4-symbol droplet would both have been caught by a discrete symbol count plus a stated
 prod-vs-test breakdown.
+
+### 3.1 THREE ORCHESTRATOR DEFECT SHAPES, each with a rule
+
+Measured 2026-08-09: the orchestrator's own defects clustered into three shapes, not many.
+
+1. **INFERRED OVER A CORRECT DOCUMENT.** (A harness split assumed; "the shape already matches"; a
+   false docstring shipped; a developer ruling requested on a false premise.)
+   **RULE: every brief premise carries a `file:line` OR is labelled `UNVERIFIED — verify first`.
+   No premise stated bare.**
+2. **COSTED PROSE AND FIXTURES AT ZERO.** Every over-budget droplet cited this cause.
+   **RULE — TWO separate numbers, never summed** (Sol rejected the first draft for adding
+   incompatible units): a planner declares **(a) `prod_lines = code + rustdoc`**, the figure DL-143's
+   hard 100 governs, and **(b) `fixture_sites`** = how many EXISTING test locations the change
+   invalidates, produced by a stated `rg` whose exact invocation appears in the droplet. **DL-143 is
+   unchanged** — it still caps PRODUCTION LOC and excludes tests. `fixture_sites` exists so a planner
+   stops pricing a 12-fixture migration at zero, NOT to move the cap. A droplet whose `fixture_sites`
+   dwarfs its `prod_lines` is a re-cut candidate — a judgement, not a threshold.
+3. **REASONED ABOUT CONCEPTS, NOT CALLERS.** (Two backwards cascade edges shipped.)
+   **RULE, corrected after Sol showed the first draft contradicted §7: an edge is justified by EITHER
+   an enumerated call-site table OR a shared-file collision — and the droplet SAYS WHICH.** The naive
+   form ("edges follow callers") conflicts with the rule that planners set `blocked_by` whenever
+   sibling droplets share a file or crate, and would delete legitimate edges like
+   `EMB2-A-const blocked_by J4`, which exists precisely because both edit `embedding.rs`.
+   **The defect was never "edges from files"; it was edges from NEITHER, asserted from conceptual
+   dependency.**
 
 ## 4. Vocabulary (DL-146)
 
@@ -575,7 +603,7 @@ not the same claim.
 **`--bare` CANNOT be that path for OUR development work, and the reason is billing, not
 isolation.** Measured against CLI 2.1.223: `--bare`'s own help states *"Anthropic auth is strictly
 ANTHROPIC_API_KEY or apiKeyHelper via --settings (OAuth and keychain are never read)."* HYLLA.md §5
-and the rule rescued into `docs/HANDOFF.md` §0-NEXT item 5 forbid `ANTHROPIC_API_KEY` for our
+and `HYLLA.md` §5's model policy forbid `ANTHROPIC_API_KEY` for our
 dev-time fallback — subscription billing only. So the original `--bare` design collides head-on
 with the model policy, and nobody had noticed.
 

@@ -233,6 +233,11 @@ deviation"). A 2.x change to fold semantics silently widens or narrows trust-pat
 that was untrusted becomes trusted — and there is no recorded trigger to force re-verification.
 Close this row FIRST.
 
+**THE GAP SECTION IS AN INVENTORY, NOT A VERIFICATION — no crate listed in it has been live-fetched.**
+Presence in the table records only that the pin exists and is unrecorded elsewhere; it asserts nothing
+about release date, yank status, or advisories, all of which `HYLLA.md` §2 requires before a pin counts
+as verified.
+
 **Trigger coverage, measured:** `rg -c 'trigger' docs/DEPENDENCIES.md` returned **1** before this
 edit (the `lagom-core` row) against ~45 direct pins. HYLLA.md §2 requires a dated or event-based
 trigger **per recorded pin**. Two near-misses must NOT be counted as satisfying it: the file-level

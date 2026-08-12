@@ -4,7 +4,7 @@
 
 > **⚠ THIS PLAN MUST BE RE-CUT BEFORE ANY FURTHER EMB2 DISPATCH.** Six byte-verified defects; two
 > would cause a builder to redo shipped work, and one invalidates the file's own dependency graph.
-> AMENDMENT only — the re-cut happens in the planning session after the §0-STOP sweep is signed off.
+> AMENDMENT only — the re-cut is still owed; the claim sweep it waited on is complete.
 >
 > **E1 · THE `blocked_by` GRAPH HAS 19 DANGLING IDS — the rule this file states at `:160` is
 > violated wholesale by this file.** Ids referenced in a `blocked_by` with no row in this file:

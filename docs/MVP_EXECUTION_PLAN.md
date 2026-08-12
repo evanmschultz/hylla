@@ -1,7 +1,7 @@
 # MVP EXECUTION PLAN — unit specs + tracks
 
 > Drafted 2026-07-12. Historical wave framing is SUPERSEDED by
-> `docs/HANDOFF.md` §0-NOW; this document remains authoritative for unit
+> `docs/HANDOFF.md` §0-START; this document remains authoritative for unit
 > specifications/tracks S/Sk/Em/Hs/V/Q/G.
 
 > Integrates `docs/PLATFORM_VISION.md` (items 1–8 = MVP scope; 9–13 roadmap-excluded); the
@@ -314,7 +314,7 @@ g_units[3]{id,unit,wave,detail}:
 - **Wave 4 (single lane, main):** full e2e hardening — Playwright @ real corpus scale, harness
   smoke matrix, fusion eval harness, coverage floor, milestone `/code-review ultra`.
 
-Every merge to main: active §0-GATE green + Graphify refresh + the active runtime's audit
+Every merge to main: the `HYLLA.md` §11 pre-push gate green + Graphify refresh + the active runtime's audit
 artifacts reviewed.
 
 ## 4. E2E / battle-testing strategy

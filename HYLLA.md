@@ -397,7 +397,7 @@ BANNED[1]: "NEVER haiku or luna. Fable retired 2026-08-05. No sonnet carve-out r
   output against real files/diffs/test output, transitions state, commits. Writes ONLY
   governance/docs, config, task records.
 - **Work tracking = the active runtime's native task/plan tools.**
-- For the §0-NOW pending chain, batch bounded units into coherent, materially useful product
+- For §0-START's PENDING WORK chain, batch bounded units into coherent, materially useful product
   waves. Each RISKY unit keeps its own ≤4-production-file cap, focused tests, executed probe,
   complete delegate-call audit, independent lenses, bounded commit; Graphify refreshes after
   each code commit. Run ONE full quiet-tree gate, ONE documentation refresh, ONE push, ONE
@@ -411,7 +411,7 @@ BANNED[1]: "NEVER haiku or luna. Fable retired 2026-08-05. No sonnet carve-out r
   missing required edits/tests = did not happen → re-dispatch. Zero graphify-first calls =
   process violation. Builders return plain text; do NOT give them output schemas (K5).
 - **ORCHESTRATOR DOC OUTPUT GETS THE SAME ADVERSARIAL QA AS A BUILDER DIFF (HARD, 2026-08-03).**
-  Orchestrator's own writing to `docs/HANDOFF.md` §0-NOW, `HYLLA.md`, `CLAUDE.md`,
+  Orchestrator's own writing to `docs/HANDOFF.md` §0-START, `HYLLA.md`, `CLAUDE.md`,
   `docs/MVP_DECISIONS_LOG.md` is NOT self-certifying. Before a handoff or governance edit is
   treated as done, dispatch a read-only QA pass that byte-verifies every factual claim, every
   cited path/symbol/line/SHA, every count, every status word against real bytes + real `git`
@@ -563,7 +563,7 @@ crates[27]{crate,role,invariants_gotchas}:
   hylla-storage,"Storage trait (port)","Option<VectorIndex> capability probe; opaque Cursor; adapter-blended search(); typed temporal predicates on node/edge streams (snapshot/version/ordinal comparisons; as_of = sugar). FTS search, node/edge reads and shortest_path ALL push snapshot predicates into SQL; ONLY vector `top_k` is HEAD-only — its signature (`vector.rs:750-755`) takes no snapshot argument, and it has zero production callers regardless. Version/git-hash pins resolve to a concrete snapshot BEFORE storage, via a Rust-side walk over every `snapshot_versions` row for the artifact (`mapping.rs:97-113`), never a SQL filter"
   hylla-storage-libsql,"the ONE adapter (renamed from -turso, unit N1)","FTS5 vtable + triggers; native ANN (dim from config per R3 — was hardcoded 8); bound params + fts5_phrase quote-doubling = injection-safe; contract suite must stay green"
   hylla-ingest,"structural ingest: surfaces (gh_actions/dockerfile/lockfile), pipeline/runner, tier-2 emission, cross-file import edges (resolve/ + link_imports), retraction pipeline","whole_file_locator single-sourced (U1); E2 = bounded JoinSet parallelism, single-writer apply; forward-only reject typed; run journal → wipe+redo; XH2 fixed point (DL-54): decl-index candidacy DENY-by-default allowlist, spans conservative-by-default (SpanOnly), Transparent wrappers explicit, member-suffix guard on direct AND re-export-hop paths, whole-module imports = file-edge only — false-Extracted decl binds designed out; known-gaps AF10-AF12"
-  hylla-doc,"lossless doc ingestion: BlobStore CONSUMER (trait = hylla-storage, fs impl = hylla-blob-fs — this cell formerly claimed OWNERSHIP while the hylla-blob-fs row said 'split out of hylla-doc'; corrected 2026-08-09), pdfium page render + per-page text, pure-Rust pre-parse PDF gate (gate.rs), node-split (split.rs)","pdfium = OnceCell global, separate 6.8MiB dylib; gate.rs runs on raw bytes before the document is handed to pdfium (loader.rs:160-165), so a hostile PDF is never PARSED — but the pdfium library is already bound by then (bind_at:143, Pdfium::bind_to_library:145 run at loader construction), so the gate does NOT prevent global initialisation. ⚠ PAPER CHUNKING IS NOT IN THIS CRATE — it is hylla-ingest/src/builder/chunk.rs (`rg chunk crates/hylla-doc/src/` = ZERO). ⚠ PAGED doc nodes are minted `locator: None` (docload.rs:205/:230, chunk.rs:316, SPEC §6.6) so eviction never matches them — but the inert set is EVERY locator-less kind and spans the CODE pipeline too, while doc.Section (doc.rs:357) DOES evict. Never say '100% of doc nodes' or 'PDF-only': scope per DL-208, evidence in docs/HANDOFF.md §0-STOP lane 1"
+  hylla-doc,"lossless doc ingestion: BlobStore CONSUMER (trait = hylla-storage, fs impl = hylla-blob-fs — this cell formerly claimed OWNERSHIP while the hylla-blob-fs row said 'split out of hylla-doc'; corrected 2026-08-09), pdfium page render + per-page text, pure-Rust pre-parse PDF gate (gate.rs), node-split (split.rs)","pdfium = OnceCell global, separate 6.8MiB dylib; gate.rs runs on raw bytes before the document is handed to pdfium (loader.rs:160-165), so a hostile PDF is never PARSED — but the pdfium library is already bound by then (bind_at:143, Pdfium::bind_to_library:145 run at loader construction), so the gate does NOT prevent global initialisation. ⚠ PAPER CHUNKING IS NOT IN THIS CRATE — it is hylla-ingest/src/builder/chunk.rs (`rg chunk crates/hylla-doc/src/` = ZERO). ⚠ PAGED doc nodes are minted `locator: None` (docload.rs:205/:230, chunk.rs:316, SPEC §6.6) so eviction never matches them — but the inert set is EVERY locator-less kind and spans the CODE pipeline too, while doc.Section (doc.rs:357) DOES evict. Never say '100% of doc nodes' or 'PDF-only': scope per DL-208, evidence in docs/HANDOFF.md §0-START THE ORDER OF WORK"
   hylla-enrich,"ready-NOW per-node feed, child-completeness gate, eligibility policy","ready.rs per-unit dep-set predicate — level NEVER consulted; ineligible-counts-satisfied deadlock guard; R5: frontier widens to {contains,imports}. ⚠ PER-NODE DURABLE COMPLETION IS A CONTRACT, NOT SHIPPED HERE (corrected 2026-08-09): `rg 'durable|persist' crates/hylla-enrich/src/*.rs` = ZERO and `rg -ni 'crash|restart|resume|recover' crates/hylla-enrich/` = ZERO — see §1 crash-recovery bullet. ⚠ R5 is HALF-DELIVERED: the frontier WAITS on `imports` deps (handlers/ready.rs:125) but EnrichmentContext (context.rs:332-344) then hands the agent containment children ONLY — pure cost, no benefit"
   hylla-concept,"concept extract/refine/cross-artifact, analogy prefilter+verdict","exact-sense identity + CAS lane per §1 concept mapping (CS1 · E7b-1 · E7b-2A landed; E7b-2B typed atomic multi-scope txn precedes E7c MCP; E8 owns slug-reconstructing analogy/link conversion); corpus sentinel single-sourced (U2)"
   hylla-llm,"Embedder/ChatModel/AnalogyJudge traits + openai-compat adapter; fence + prompt registry (E1)","client MUST set timeouts (Q5); auth = {auth_mode,key_env_var,base_url}; fence_untrusted() clause-before-fence ⟪HYLLA_DATA⟫; per-type templates, NO generic fallback"
@@ -586,7 +586,7 @@ crates[27]{crate,role,invariants_gotchas}:
   app/,"terax fork (Tauri v2 + React 19), excluded from workspace","hylla crates consumed as path deps from src-tauri; keep LICENSE+attribution; size-limit regression goals stay subject to DL-111"
 ```
 
-Active sequencing = `docs/HANDOFF.md` §0-NOW; unit specs/tracks =
+Active sequencing = `docs/HANDOFF.md` §0-START; unit specs/tracks =
 `docs/MVP_EXECUTION_PLAN.md`.
 
 ## 11. Known gotchas
@@ -690,6 +690,6 @@ Active sequencing = `docs/HANDOFF.md` §0-NOW; unit specs/tracks =
 ## 13. Recovery after session restart
 
 1. `git status` + `git log --oneline -20`. 2. Read the current built-in plan state.
-3. Re-read HYLLA.md + `docs/HANDOFF.md` §0-NOW +
+3. Re-read HYLLA.md + `docs/HANDOFF.md` §0-START +
 `docs/MVP_EXECUTION_PLAN.md` + `docs/DEFERRED.md` + `docs/DEPENDENCIES.md`.
 4. Refresh Graphify, then run the appropriate quiet-tree gate before pushing.

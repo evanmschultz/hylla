@@ -41,16 +41,6 @@ disagree, the DL WINS and SPEC is the defect.** Read `DL-217` … `DL-226` befor
   finding was a GATE — specifications for tests that have never executed cannot be verified, only
   argued with.
 
-### WHY THE DOCS FAILED
-
-`SPEC.md` is the designated home of normative detail and still describes the deleted Go/Wails system:
-`internal/ports/*.go`, `DROP_N`, mage, `FakeStorage`, Wails-as-primary-UI. An agent that correctly
-follows the documented authority hierarchy lands in a description of software that does not exist.
-**That is not a discipline failure by the agents — the map is wrong.** All 3,220 lines are classified
-(589 claims classified at the time: 158 keep-invariant, 102 keep-unbuilt, 81 delete-built,
-114 delete-dead, 56 contradictions, 78 history-strips). **The `scratchpad/` tables are GONE and the
-rebuild is DONE — this paragraph is history, kept only to explain WHY SPEC was rebuilt.**
-
 **THE RULE THAT DECIDES EVERY SPEC LINE (DL-220):** if a reader could learn it by reading the code, it
 does NOT belong in SPEC. Only three kinds survive — cross-crate invariants (each with a falsifier AND a
 named enforcing gate), design for what is not yet built (deleted when it ships), and research-backed
@@ -63,16 +53,6 @@ itself a rot source.
 It also held §4 prompt rules that production code cites as a dev ruling (`hylla-llm/src/fence.rs:1`,
 `prompts/mod.rs:2,:17`), and had to be restored. **Check every section AND every inbound reference
 INCLUDING FROM CODE before deleting any file.**
-
-### AUDIT EVERY DELEGATE BEFORE ACCEPTING IT
-
-```bash
-python3 -B .claude/hooks/agent_audit.py --agent <agentId>
-```
-
-Renders the full chronological call stream as bounded TOON. **Exit 1 = no transcript = FAILS CLOSED** —
-re-dispatch, never accept. Reading raw JSONL directly overflows context; that is what the reducer
-prevents.
 
 ### PENDING WORK, in order
 
@@ -233,79 +213,6 @@ new node format. `emb2` is still owed.
   `:200-202`; the fusion ruling is at `:202-204`, `:200-201` is the omp ruling).
 - **DL-209 hardened the Sol invocation** and ruled `ta`/`Tillsyn` INSPIRATION-ONLY, never authority.
 
-### ✅ BOTH CASCADE FORKS RULED 2026-08-09 — DL-212 (Fork A) and DL-213 (Fork B)
-
-Surfaced by Sol falsification over the rewritten methodology; neither was an orchestrator call.
-Both are now dev-ruled and the consequential edits are APPLIED — `docs/CASCADE_METHODOLOGY.md` §1,
-§2, §5, §5.3, §5.4, §5.5, §5.6 and `.claude/skills/cascade/SKILL.md` §3-4.
-
-**FORK A → SEAL (DL-212).** No builder dispatches anywhere in a cascade until EVERY planner node has
-passed both plan-QA twins. §5.5's whole-tree sweep IS the seal and is now **unconditional at any
-depth** — the former depth-≥3 condition is deleted, and it was a live hole (`pdfcaps` is depth 2 and
-got no shared-file, orphan, or leaf-composition check at all). §5.3's descent gate survives for
-planning DEPTH only; it no longer releases a build. Planning and building each stay fully parallel
-internally — the barrier is BETWEEN the phases, not inside either.
-
-**FORK B → twins on EVERY dispatch (DL-213).** §5.4's RISKY-only tier is REPEALED. DL-213 supersedes
-**DL-143's QA-placement half ONLY** — DL-143's measured SIZING (≥3 symbols / >100 prod LOC hard /
-61-100 by written justification / >3 prod files) is untouched and still governs §3. Rationale for
-the reversal: the deterministic oracle catches compile and test failure and nothing else, so
-"near-zero signal" was measured against defects the oracle already covered. RISKY still additionally
-buys an executed probe and a cross-family Sol lens. **The cost is accepted; `HYLLA.md` §5 is correct
-as written and must not be narrowed.**
-
-**STILL OWED, not ruled:** `DEPENDENCIES.md`'s 16-dep gap section is an INVENTORY, not a
-verification — no crate in it has been live-fetched. `focaccia`, the trust-boundary case-fold crate,
-is the one to close first.
-
-### CASCADE INFRASTRUCTURE — mechanical work owed, no ruling needed
-
-Found by the two QA lanes over the rewritten methodology; none is a design question.
-1. ~~**Persona sync.**~~ **DONE 2026-08-09.** Fixed across 11 of 13 personas, each finding
-   byte-verified before edit: both builders authored their own sizing (DL-152 violation) and now
-   report it ONLY inside a `BLOCKED — OVERSIZE` refusal · `cas_rs_build` ordered
-   `cargo build`/`clippy`/`fmt` and `cas_rs_qa_proof` ordered workspace clippy + coverage, both now
-   scoped to their §5.1 row · both planners emitted the superseded markdown node TABLE and now emit
-   JSON records per `FORMAT.md` · both planners gated the QA twins on RISKY (now DL-213) ·
-   `BLOCKED-by-sibling-WIP` added to the four QA personas and `cas_rs_build` (it had reached only
-   `cas_fe_build`) · `cas_retro` read the `.md` node table · `cas_probe`/`cas_closeout` advised a
-   fresh `CARGO_TARGET_DIR`, cutting against DL-167's two standing dirs · `cas_closeout` ran the
-   gate without §5.1's "no builder in flight" precondition.
-   **Clean, no changes needed:** `cas_audit`, `cas_research`, and the seal/depth rules — zero
-   persona mentioned builder release, per-subtree build, or a depth-≥3 condition.
-2. ~~**De-duplicate `SKILL.md`.**~~ **DONE 2026-08-09.** ~20 duplicated blocks replaced with
-   pointers (§4.1-4.4 vocabulary, §1 decomposition, §7 ordering, §3 sizing, §4.5/FORMAT fields,
-   §5.1 role table, §8/§9 failure handling). **The duplication had already produced three live
-   defects, which is the argument for the rule:** it stated the Cargo-lock duration as fact where
-   §5.1 marks it UNVERIFIED; it still taught the prose marker `new — not in tree` after that was
-   replaced by structured `anchor_state`; and it still minted UNPHASED QA ids
-   (`<target>-qa-proof`), the exact plan/build collision `FORMAT.md` had already been corrected
-   for. The frontmatter `description` also still advertised "per-branch parallelism" after DL-212.
-3. ~~**DL-211's real fix.**~~ **DONE 2026-08-09 and PROVEN LIVE.** `subagent_gate.py` now confines
-   the six planner/QA `agent_type`s to writes under `docs/cascades/` — path-checked redirections and
-   mutating commands, interpreters refused EXCEPT the ONE pinned validator path (DL-216), unparseable
-   segments and target-less redirects fail CLOSED. Not a verb denylist, per HYLLA.md §1. Evidence: `.claude/hooks/subagent_gate_test.py`
-   (40 asserted cases, all green) PLUS a live `cas_rs_plan` canary — write outside DENIED, read
-   ALLOWED, `python3` DENIED, `VERDICT: GATE-LIVE`, corroborated by the `agent_audit` stream.
-   The synthetic suite alone proved nothing: it assumed `agent_type` arrives as `"cas_rs_plan"`, and
-   the canary is what confirmed it does.
-   **Residuals, do not round up:** fail-open BY OMISSION (a new persona is unconfined until added to
-   `WRITE_CONFINED_AGENTS`) · shell-text parsing, not OS-enforced — real confinement needs the
-   settings sandbox `denyWrite` · builders intentionally unconfined.
-4. ~~**`seams[]` is undefined.**~~ **DONE 2026-08-09.** Defined in §5.5 and `FORMAT.md` as
-   `{producer_ref, consumer_ref, wire_ref, note?}`, all three refs mandatory and `path:line`;
-   empty array legal, absent key an error. `wire_ref` is the anchor the seam-deferral hunt reads
-   around. Checker enforces it — negative-tested 4/4 (empty legal, complete legal, missing
-   consumer+wire RED, missing `wire_ref` alone RED).
-5. ~~**Records persist only at plan-close/cascade-close.**~~ **DONE 2026-08-09.** §12 and
-   `SKILL.md` §7 now require a write-through on every status/comment/outcome transition, with the
-   two closes as validation CHECKPOINTS. The reason is recorded with the rule: close-only
-   persistence makes `in_progress → failed → in_progress → complete` read as a clean first-try
-   `complete`, so the retro compares the audit against a silently rewritten history.
-
-**ALL FIVE INFRASTRUCTURE ITEMS ARE NOW CLOSED.** `t0-eviction` is converted; `d2-5` and `emb2`
-remain in the legacy `.md` form (convert-on-touch, never in a sweep).
-
 ### T0 IS PLANNED, VALIDATED, AND **NOT SEALED** — no builder may dispatch (2026-08-09)
 
 `docs/cascades/t0-eviction/` — 22 node records, `check_nodes.py` GREEN. **Both plan-QA lenses
@@ -445,18 +352,6 @@ worst being `S1`–`S7` used simultaneously as emb2 shared-abstraction ids AND d
 ids · all five files now carry a `## Status` line (added this round); `self-loop-guard.md` is the one that did NOT receive a round-2 amendment block · `d2-alpha.md` opens on a FALSE present-tense
 security claim (the leak is fixed). Full evidence: this session's lane reports.
 
-### PROBED 2026-08-09 — the last unknown is now ANSWERED, and it is worse than inferred
-**Doc/paper/book temporal parity: DEFECT CONFIRMED BY EXECUTION, see DL-199 — SCOPE SUPERSEDED BY
-DL-208.** Deletion behaves like the code path (58 nodes / 57 edges stay open). **The re-chunk case is
-worse and was not predicted:** paged doc nodes are minted `locator: None` by design (SPEC §6.6) and
-`apply.rs:1615` evicts on `file_path = ?4`, so **eviction matches zero rows even when the file IS
-walked** — 171 nodes + 87 edges stranded on an ordinary content edit. Deletion needs a file to
-vanish; **re-chunk strands on every edit.** Blocks demo B; outranks the vector read leg.
-**SCOPE, per DL-208 — do NOT use the figure "100% of doc nodes", it is wrong in both directions:**
-the inert set is every LOCATOR-LESS kind and it spans the CODE pipeline too (`code.File`,
-`registry.SlotAnchor`, `code.ImportTarget`, `doc.File`, `doc.Doc`, `doc.Page`, `doc.Chunk`, `deps.Package.<ecosystem>` — EIGHT per DL-214), while
-`doc.Section` mints a locator (`builder/doc.rs:357`) and evicts correctly.
-
 ## 0-DEMOS. THE THREE MVP DEMOS — BLOCKER STATE, rows re-verified 2026-08-09
 
 **Do not plan demo work without reading this.** The demos are not merely unstarted: **ALL THREE are
@@ -478,7 +373,7 @@ one whose remaining work is purely additive and needs no other unit" — was **R
 own §2/§3/§4**: §2 states EMB2 BLOCKS THE DEMOS; §3 states the demos run through REAL Hylla workflows
 (⇒ D2.5); §4 states PR1a is BLOCKING and **re-ingest IS required** (so "the corpus already exists" is
 also false). **Finish the shared path before choosing a demo — the choice matters less than it
-appears.** D2.5 additionally gates A and B specifically. See §0-NOW.
+appears.** D2.5 additionally gates A and B specifically.
 
 ## 0. WHAT HYLLA IS FOR — read this before scoping anything
 
@@ -501,180 +396,6 @@ in git). **Every agent running an e2e demo MUST be given that file's content in 
 consequence: **the CODE does not conform yet, and that gap IS the work.** If a unit you are about to
 build would compile in a workflow, fusion, taxonomy, hook, tool, or isolation policy: STOP, it is
 wrong. Current violations are inventoried in §4b.
-
-## 0-NOW. PROPOSED sequencing — **SUSPENDED BY §0-STOP; DO NOT DISPATCH FROM THIS SECTION**
-
-> **⚠ MANDATE CONFLICT, RESOLVED 2026-08-09.** §0-STOP forbids planning until the claim sweep is
-> signed off; this section said "DO THIS NEXT" and ordered dispatches. A session reading top-down
-> hits STOP first, but **HYLLA.md:19's read-first pointer named §0-NOW**, so a session obeying the
-> constitution landed here and never saw the mandate. HYLLA.md:19 now names §0-STOP first, and this
-> banner closes the other half. **Everything below is PROPOSED, not ACTIVE.** It also predates
-> DL-199 (doc eviction), which changes the ordering it recommends — re-derive before acting.
-
-### (superseded framing retained for its reasoning) depth-first on ONE demo
-
-**READ THIS BEFORE PLANNING ANYTHING.** The 2026-08-09 session shipped ~36 commits — renames, schema
-v11, secret elimination, wire reprojections, disk tripwire — and moved **ZERO demos to green**.
-All of it was necessary; none of it converged. **Breadth-first enforcement generates more
-enforcement.** The failure mode to avoid is another wave of correct hygiene that leaves the demos
-exactly one wave away.
-
-**RECOMMENDED: drive DEMO B depth-first.** An orchestrator first recommended C and QA **REFUTED the
-reasoning**; the corrected case is recorded here because the refuted version was arithmetic-shaped and
-persuasive.
-
-- **B's remainder is FOUR NAMED units — `S5a` (verify capability), `S5b` (fail-closed `admit()`),
-  `S5c` (route resolution), `S8` (engine composition) — and as of 2026-08-09 they ARE ruled AND
-  sized.** The earlier "exists only in a planner report / nothing for D2.5 in `docs/cascades`" text is
-  **OBSOLETE: `docs/cascades/d2-5.md` now exists** as the plan of record — 22 nodes across four lanes,
-  every node carrying `prod_lines`, `fixture_sites`, and a `[F]`/`[C]`-justified `blocked_by`. The
-  three developer questions are **CLOSED** (DL-186/187/188). **Two defects in that plan are OWED and
-  must be fixed before lane R or lane A dispatches** (doc-QA, BLOCKING/MAJOR): `R2a`'s 8 columns
-  supply no source for `AgentRoute.credentials` while `R3d` asserts all 11 fields are non-defaulted;
-  and the RISKY-**evidence** graph is cyclic (`A4b` needs `PR-A`; `PR-A` is blocked_by `S8d` ← `S8c` ←
-  `A4b`) even though the `blocked_by` DAG itself is acyclic.
-  **⚠ AND DL-193 WIDENED B: there is no summary generator at all** (see the DL-193 bullet in §2), so
-  D2.5 now gates summaries and concept generation as well as fusion.
-  C's blocker still sits behind an UNSIZED RESEARCH FORK (FFI-to-C++ vs from-scratch map equation,
-  dragging in HYLLA.md §2 dependency policy). **B remains recommended — now more strongly, because
-  D2.5 amortizes across summaries, concepts, fusion, and demo A simultaneously.**
-- **B amortizes; C does not.** §0-DEMOS: D2.5 is a shared prerequisite for **A and B**. C's work
-  amortizes across zero other demos.
-- **Parity is the FLOOR, not the differentiator** (HYLLA.md §1). §0 below: Hylla *actually is* the
-  grounding-moment engine. Going depth-first on the floor while the differentiator stays unbuilt is
-  arguably the same failure mode this section exists to escape.
-- **C needs MORE than the algorithm anyway:** §2's Community block requires an **edge-ablation
-  comparison** before the cross-file figure can be claimed in any paper.
-
-**✅ ALL THREE D2.5 DEVELOPER RULINGS ARE CLOSED (dev, 2026-08-09) — DL-186 / DL-187 / DL-188.**
-S5a/S5b/route resolution are now dispatchable. What was ruled:
-1. **DL-186 — admission is T1-STRICT and `SPEC.md:3043-3048` is SUPERSEDED** (the SPEC paragraph is
-   amended in place and cites the ruling). Capability ALWAYS; **no top-level branch**, because probe
-   D2.5-P2 measured that no unforgeable child-side signal exists — the branch was forgeable by
-   construction. **⚠ T1's unforgeability rests on the TOOL ALLOWLIST, not on the `settings.db` row —
-   every implementing surface must say so in rustdoc or the design only LOOKS like security.**
-   **NOT YET IMPLEMENTED:** `crates/hylla-cli/src/cmd/workflow.rs:51` still declares
-   `pub capability: Option<String>`; making it required is in scope.
-2. **DL-187 — `S5a`'s read surface is a NARROW TYPED LOOKUP in `hylla-audit`** (capability hash →
-   lineage, **already-typed scalars, never a serde round trip of a stored blob**). `audit.db` stays
-   the single source of admission truth. Shaped around DL-169: every error path names COLUMNS, never
-   values, locked by a test that `format!("{err:?}")` on a malformed row carries no row content.
-   **OWED:** `crates/hylla-audit/src/lib.rs:784`'s *"Write-only by design"* docstring must be
-   corrected by the droplet that adds the read, not left contradicting the code.
-3. **DL-188 — `AgentRoute` binds from a PERSISTED `agent_routes` declaration in `settings.db`**,
-   keyed by `agent_type`, type-checked on load, **fail-loud on any missing field**. The rejected
-   alternative (derive each field from an existing surface) would have made every binding a
-   compiled-in convention, which HYLLA.md §1 forbids. `AgentRoute`'s own docstring
-   (`hylla-harness/src/workflow.rs:81-86`) already stated this intent; only the persistence was
-   missing (`rg … crates/hylla-settings/src` → **0**). DL-172 and DL-176 stand. `credentials` is
-   NON-serialized with a redacted `Debug` — the declaration stores the key NAME, never the value.
-   **This adds a `settings.db` migration at SCHEMA_VERSION 11+, which DL-179 makes its own hazard
-   class** (survivor probe, `TransactionBehavior::Immediate`, crash-replay test).
-
-**THE "C has exactly ONE dependency" CLAIM WAS FALSE and this file refuted it.** §2 states
-"EMB2 … BLOCKS THE DEMOS"; §3 states the demos run through REAL Hylla workflows (⇒ D2.5); §4 states
-PR1a is BLOCKING and **re-ingest IS required** (so "the corpus exists" was also wrong). **Whichever
-demo is chosen, EMB2 + D2.5 + PR1a are on the path.** That is the actual critical path — it is
-SHARED, not demo-specific, which is the strongest argument for finishing D2.5 next regardless.
-
-If C is chosen anyway, its first node is RESEARCH, not build: DL-173 ruled R2 = Infomap / map
-equation and **`SPEC.md:1497-1498`** records its Rust availability as bad (404 repo / alpha-only).
-Size it before committing — "plausibly modest" is exactly the class of estimate this session got
-wrong repeatedly.
-
-**PROCESS FIXES OWED — encode in `docs/CASCADE_METHODOLOGY.md`, they are not optional hygiene.**
-The 2026-08-09 orchestrator defects clustered into THREE shapes, each with a concrete rule:
-1. **Inferred over a correct document.** (harness split; "shape already matches"; a false docstring
-   shipped; a developer ruling requested on a false premise.) **RULE: every brief premise carries a
-   `file:line` OR is labelled `UNVERIFIED — verify first`. No premise stated bare.**
-2. **Costed prose and fixtures at ZERO.** (Repeatedly; every over-budget droplet cited this cause.)
-   **RULE — and note Sol rejected the first rewrite for summing incompatible units (production LOC
-   plus a COUNT of tests), so this states TWO separate numbers rather than one sum:**
-   a planner declares **(a) `prod_lines = code + rustdoc`**, which is the figure DL-143's hard 100
-   governs, and **(b) `fixture_sites` = the number of EXISTING test locations the change invalidates,
-   produced by a stated `rg` whose exact invocation appears in the droplet.** They are reported
-   separately and never added. **DL-143 is unchanged** — it still caps PRODUCTION LOC and excludes
-   tests. `fixture_sites` exists so a planner stops pricing a 12-fixture migration at zero, not to
-   move the cap. A droplet whose `fixture_sites` dwarfs its `prod_lines` is a re-cut candidate; that
-   is a judgement, not a threshold.
-3. **Reasoned about concepts, not callers.** (TWO backwards cascade edges: `C/D/F4 blocked_by B`, and
-   `F2/F3 blocked_by F4`.) **RULE, CORRECTED after Sol showed the first draft conflicted with the
-   methodology: an edge must be justified by EITHER an enumerated call-site table OR a shared-file
-   collision — and the droplet must SAY WHICH.** The naive form ("edges follow callers") contradicts
-   `docs/CASCADE_METHODOLOGY.md:334` — *"Planners MUST set static `blocked_by` whenever sibling
-   droplets share a file or a crate"* — and would have deleted legitimate edges like
-   `EMB2-A-const blocked_by J4`, which exists precisely because both edit `embedding.rs`.
-   **The defect was never "edges from files"; it was edges from NEITHER, asserted from conceptual
-   dependency.**
-
-**FE EVIDENCE — TWO lenses, TWO corrections, and the SECOND reversed the FIRST. Read all of it before
-"fixing" anything.** §9 requires Playwright vs a real backend, and the 2026-08-09 session reported
-`NOT EXECUTED` for the harness settings surface.
-
-**Round 1 — an orchestrator diagnosed** "Tauri APIs called UNGUARDED AT MOUNT throw and tear down the
-React root", naming `useWindowFocus.ts:12`, `useWindowTitle.ts:45`, `settings/store.ts:19`, `ai/lib/*`.
-**Round 2 — an Opus lens ran the spec, saw the root RENDER, and declared the mechanism refuted.**
-**Round 3 — Sol showed round 2 OVERSHOT (BLOCKING).** The spec **installs a Tauri mock BEFORE
-mounting** and says so itself (`settings-harness.spec.ts:22-29`: *"ThemeProvider / preferences store
-call `window.__TAURI_INTERNALS__` unconditionally on mount, so a bare Chromium tab would throw"*).
-Sol re-ran WITHOUT the mock and captured real throws:
-`TypeError: Cannot read properties of undefined (reading 'metadata')` at
-**`getCurrentWebviewWindow`, `app/src/settings/SettingsApp.tsx:149`**; an unhandled rejection from
-`LazyStore.entries` at **`app/src/modules/settings/store.ts:361`**; and `getCurrentWindow` at
-**`app/src/settings/main.tsx:22`**.
-
-**THE SETTLED TRUTH, all three rounds reconciled:**
-- **The MECHANISM is REAL** — unguarded Tauri access at mount does throw on the settings tree.
-- **The FILE LIST was WRONG in both round 1 and round 2.** The actual sites are
-  `SettingsApp.tsx:149`, `settings/main.tsx:22`, `settings/store.ts:361` — **none of which either
-  earlier round named.**
-- **Round 2's sub-claims stand where they were narrow:** `LazyStore` is async-only and yields
-  rejections, not sync throws; `useWindowFocus`/`useWindowTitle`/`useAppCloseGuard` are on the
-  `index.html` tree, not settings; `store.ts:19` is an import, not a call site. **What did not stand
-  was the CONCLUSION drawn from them** — "zero named mechanisms are on the path" was true, and
-  "therefore the diagnosis is refuted" did not follow.
-- **The spec passes because it MOCKS.** That is legitimate for the spec, but **"the settings surface
-  renders in a browser without Tauri" is FALSE.** Do not cite the green spec as evidence for it.
-
-**THE ACTUAL ROOT CAUSE — two things, both real, neither architectural:**
-1. **The orchestrator never supplied a live devserver.** §9 requires orch to pass the live-backend URL
-   into FE spawns; it did not, so `route.fetch()` to `127.0.0.1:4952` failed. **This is a dispatch
-   defect, not a product defect.**
-2. **`app/tests/e2e/settings-harness.spec.ts` IS STALE W.R.T. D2-β.** It fills
-   `harness-field-prefix` and `harness-field-headless_cmd`; the shipped UI renders
-   **`harness-field-argv`** (`app/src/settings/sections/HarnessSection.tsx`). **The prescribed
-   "guard the call sites" fix would NOT have made this spec pass.** ← fix this first.
-
-**GUARDING IS NEEDED — but only at sites proven by an executed failure, never by inference.**
-`rg -n 'getCurrentWindow\(\)|getCurrentWebview\(\)|new LazyStore' app/src --glob '!**/*.test.*'`
-returns **22 sites in 16 files** (an earlier count said 13 files — the site count was right, the file
-count was not). `isTauriRuntime()` (`app/src/lib/hylla/transport.ts:105`) and `client.ts:564` are
-confirmed real and are the right probe.
-**START WITH THE THREE SOL PROVED**, since those are the ones with a captured stack:
-`SettingsApp.tsx:149`, `settings/main.tsx:22`, `settings/store.ts:361`. **Then decide deliberately
-whether browser-mode rendering is even a GOAL** — if the settings surface is Tauri-only by design,
-the honest answer is that its Playwright evidence comes from a mocked shell and the doc should say so,
-not that 22 call sites need guarding. **That is a product question, not a QA finding.**
-
-**MAKE THE EVIDENCE MANDATORY:** FE acceptance requires three RETAINED
-`.playwright-mcp/<droplet>-<viewport>.png` artifacts + a console-error assertion, and **orch MUST
-supply the live-backend URL** (its failure to do so is root cause 1 above).
-
-**✅ A REAL PRECEDENT NOW EXISTS — use it as the template.** Droplet `D2β-5` (`ad5fd203`) repaired the
-stale spec and ran it GREEN **9/9 across all three configured projects** against a self-built
-devserver on `127.0.0.1:4952`, with **artifacts verified on disk by `ls -l`**:
-`app/.playwright-mcp/d2b-5-{1280x800,768x1024,375x667}.png` (42K / 50K / 36K). The builder OPENED one
-and confirmed it renders the real harness section with seeded rows, **not an empty state** — an empty
-render is the false-PASS this rule exists to catch. It also asserted `collectConsoleErrors`
-(`console.error` + `pageerror`) `toHaveLength(0)` per project, and locked the embedded-space argv
-round trip (3 elements, never 4) at BOTH the backend (`GET /harness`) and the UI, after a reload.
-**Earlier claims of "12/12 with retained screenshots" (CG-8) left ZERO artifacts** — HYLLA.md §9:
-*a claimed measurement with no retained artifact is not evidence.*
-**Known pre-existing, out of scope, visible in all three shots:** a `role=alert` reading *"Theme
-authority unavailable: Malformed theme authority snapshot"* (`app/src/modules/theme/ThemeProvider.tsx:322`),
-caused by the suite's stub Tauri store answering `plugin:store|get` with `[null,false]`. It is a MOCK
-artifact in the settings shell, not the harness surface — which is why FE assertions must be SCOPED to
-the component under test (`getByTestId("harness-section")`), never to an unscoped page-wide alert count.
 
 ## 1. LIVE STATE
 
@@ -739,7 +460,7 @@ depends on `hylla-harness`. **This is a LAYERING RULING, not a compile constrain
   the count depends on the feature set, so always state which) · Tauri 360/360 (2 leaky) ·
   TS 654 passed / **3 SKIPPED** / 657. **"Green" here means vitest + cargo ONLY — the browser e2e for
   the harness surface is STALE AND FAILING** (`settings-harness.spec.ts` fills
-  `harness-field-prefix`/`-headless_cmd`; the shipped UI renders `harness-field-argv`). See §0-NOW.
+  `harness-field-prefix`/`-headless_cmd`; the shipped UI renders `harness-field-argv`).
   Every leg locks `argv`
   against shell-splitting with an embedded-space element (`["claude","-p","two words"]` stays 3).
   DL-179's data-loss bug is now a PERMANENT crash-replay test that goes RED with
@@ -840,7 +561,7 @@ it. `app/src-tauri/src/hylla.rs:329-332` — `init_state()` does
 without that declaration panics at setup**, and in a bundled `.app` stderr is invisible — the user
 gets a window that never appears and zero diagnostic. Dev-ruled **BLOCKING, explicitly NOT deferred
 behind EMB2**, and it OWES A NAMED DROPLET (fallible Tauri setup + a user-facing error surface).
-**A session reading §0-NOW and dispatching F3-r without this ships a silent non-launch.**
+**A session dispatching F3-r without this ships a silent non-launch.**
 
 #### WHAT DOES NOT EXIST AT ALL
 - **NO SUMMARY GENERATOR.** `cargo tree -p hylla-enrich --edges normal --depth 1` shows **no
@@ -1321,7 +1042,7 @@ not shipped behaviour:
 1. **Vector search is HEAD-only.** `top_k` (`hylla-storage/src/traits.rs:2338`) takes no temporal
    predicate. Vector time-travel is ABSENT, so `top_k` cannot verify a historical window at all.
 2. **Deletion and re-chunk eviction are inert for every locator-less kind (DL-198, DL-208).** Full
-   scope and evidence in §0-STOP lane 1 above. **Any HEAD query over a corpus that has seen a
+   scope and evidence in §0-START's THE ORDER OF WORK block. **Any HEAD query over a corpus that has seen a
    delete or an edit is UNSOUND until both are fixed.**
 
 ### Generation path — DL-193 conformance
