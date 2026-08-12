@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Developer/orch ruling on FK-1 plus FK-2",
   "objective": "The cascade CANNOT descend past this node. FK-1 (the eviction key for locator-less rows, four arms) and FK-2 (source of the vanished-file inventory, three arms) are escalated, NOT picked. Output is a new dated DL.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "T0-R1",
@@ -60,5 +60,14 @@
       "body": "Acceptance hardened after Sol's BLOCKING finding: the previous text required only 'a dated ruling naming BOTH arms and the rejected alternatives', which a constitution-violating arm would have satisfied."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "RULED by DL-228. FK-1 = arm (c), NodeId-range predicate ADDITIVE to the file_path equality, UNION-of-arms with FOUR arms exactly, ~40 prod LOC over 2 files reusing idx_nodes_identity. Conditions: four arms exactly (primary-only selects 5 of 6; loose range cross-hits src/a.rs); bounds helper single-sourced in hylla-model beside corpus_concept_namespace; TWO test locks (port-level in contract.rs forcing self_test.rs:668-681 to mirror, plus unit-level bracketing every NodeIdBuilder composition); working-row delta ruled explicitly before build. Rejected: (d) killed on T0-P2 evidence (artifact-id is user-supplied so two subdir ingests under one id are legal and (d) would silently retire half the graph); (b) STRUCTURALLY IMPOSSIBLE since eviction reads the DB not the batch, degenerating to (a)+142 sites; (a) not ruled out on merit but on unmeasured risk - 155 exhaustive literal sites + migration + new index + 8 producer mints + a dual-key divergence class, ENTIRELY UNPROBED - against a measured alternative. FK-2 = arm (i) in DECLARATION-DRIVEN form: ingest.file_root_kinds via INGEST_DEFAULTS_TOML through the hylla-config cascade, mirroring PDF_GATE_DEFAULTS_TOML, as a UNION of two reads (kind-read over file roots covering the paper corpus + DISTINCT file_path over open rows covering build surfaces whose name is NOT the path). Rejected: (iii) id->path ambiguous at both boundaries with a deleted-file probe as the only disambiguator; (ii) fallback ONLY - torn inventory DELETES LIVE WINDOWS, worse than the defect. FK-2 is NOT moot (that needs FK-1 ruled (a) or persisted-(b); neither is).",
+    "evidence": [
+      "docs/MVP_DECISIONS_LOG.md DL-228 (dated 2026-08-12), naming both arms and every rejected alternative as this node's acceptance requires.",
+      "SECTION 1 CLAUSE SATISFIED VIA THE DECLARATION-DRIVEN BRANCH, not via supersession. FK-2 arm (i) is user-supplied and Hylla only ENFORCES it, so DL-196/DL-197 are NOT superseded and no supersession is claimed - which is the stronger of the two branches this node's acceptance offered. FK-1 arm (c) raises no taxonomy question at all: its bounds derive from the evicted PATH, not from any enumerated kind set.",
+      "OR-EXTEND constraint preserved: contract.rs:5179-5216 asserts a locator-less node SURVIVES eviction, and UNION-of-arms satisfies OR-EXTEND because the constraint is semantic (never replace the file_path key), not syntactic.",
+      "CARRIED AS UNMEASURED: UNION wall-clock never measured (plans only); no index on kind (schema.rs:91-96) so arm (i) HEAD read is O(open rows)."
+    ],
+    "ts": "2026-08-12"
+  }
 }

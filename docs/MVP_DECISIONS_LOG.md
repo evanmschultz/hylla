@@ -7719,3 +7719,188 @@ run it against.** That is the only point at which a gate design can be validated
 *Falsifiable: a `GATE-OWED` entry specifying fixtures, comparisons, or assertion mechanics; a named
 gate whose citation does not resolve to a real test; a review round spent refining an assertion for a
 test that has never executed.*
+
+## DL-227 · The aggregate embedding batch budget is a DECLARED value with a SHIPPED DEFAULT DEFINITION, never a required key and never a compiled constant (orch-ruled 2026-08-12)
+
+**Closes `EB-FORK`, whose acceptance permits an orchestrator or developer ruling. Ruled on MEASURED
+evidence, not on the premise the node was written with — see `docs/evidence/EB_P1_CAPTURE.txt`.**
+
+**WHAT EB-P1 MEASURED, because it changes the proportionality of this ruling.** The failure is NOT
+retry waste. It is a hard, batch-fatal stop with ZERO mutation: the declared OpenRouter route
+returns `Requested 8359489 tokens, max 300000 tokens per request` with `code:
+"max_tokens_per_request"`, and `is_length_error` returns FALSE for it, so `embed_bisect` never
+fires and `guard.rs:203` kills the ingest. A user whose corpus exceeds the aggregate cap cannot
+ingest at all today. **The "breaking existing configs" objection is therefore much weaker than it
+appeared when `EB-FORK` was written: those configs ALREADY fail on any corpus over the cap — they
+merely fail confusingly instead of loudly.**
+
+**THE RULING — three parts, and the third is the one that keeps it §1-compliant.**
+
+1. **The bound is DECLARED per model**, as `models.<algo_id>.max_batch_tokens`, alongside the
+   existing per-model leaves (`max_input_tokens`, `embedding_dim`, `tokenizer`, `margin`, …). It is
+   a per-MODEL value because the limit is a property of the route, not of Hylla.
+
+2. **It is NOT a required key.** A missing declaration resolves through a SHIPPED DEFAULT
+   DEFINITION — the same pattern `PDF_GATE_DEFAULTS_TOML` already establishes, and the same one
+   DL-228 adopts for `ingest.file_root_kinds`. Requiring the key would break every existing config
+   and every fixture that declares an `embed_content` entry, to force a choice the user has no
+   independent basis to make.
+
+3. **ABSENCE MUST NEVER RESOLVE TO "UNLIMITED".** This is the whole §1.1.22 hazard `EB-FORK` named,
+   and it is why the default lives in a DEFINITION rather than being omitted. Resolution goes
+   THROUGH the shipped definition to a concrete integer, always. **The `margin` precedent
+   (`hylla-config/src/models.rs:217`, optional, absent means zero) DOES NOT TRANSFER** — `margin`
+   is a buffer behind a hard cap that still enforces; an absent aggregate budget has no enforcer
+   behind it.
+
+**WHY THIS SATISFIES HARDCODES-NOTHING.** The default is a user-editable definition asset resolved
+through the hylla-config cascade, not a compiled constant. A user overrides it by declaration at
+the normal precedence (defaults < TOML < settings.db < env). DL-196/DL-197 are NOT superseded and
+need not be: nothing here is a value a user cannot override.
+
+**ENFORCEMENT IS PRE-FLIGHT AND MUST BE REPORTED.** `guard_embed` partitions the input set into
+sub-batches that each fit the declared aggregate budget, BEFORE any request leaves the machine. The
+partitioning is REPORTED (batch count and per-batch token totals), never silent — a silent split is
+the same NO-SILENT-CAPS violation as a silent truncation.
+
+**EXPLICITLY REJECTED: widening `LENGTH_CODES` or `marks_input_length` as the fix.** It would
+convert a loud hard failure into O(log n) bisect waste AND mis-attribute an AGGREGATE fault to a
+per-item `EmbedOutcome::TooLong`, corrupting the receipt. Recognising `max_tokens_per_request` as a
+distinct AGGREGATE signal is worth doing SEPARATELY, as defence in depth behind the pre-flight
+bound — never instead of it.
+
+*Falsifiable: a compiled integer batch bound with no declaration path; an absent declaration
+resolving to unbounded; a partition that is not reported; an aggregate fault recorded as per-item
+`TooLong`.*
+
+## DL-228 · T0 eviction — FK-1 is arm (c), FK-2 is arm (i) in DECLARATION-DRIVEN form (orch-ruled 2026-08-12)
+
+**Closes `T0-FORK`, whose title states "Developer/orch ruling". Both research nodes (`T0-R1`,
+`T0-R2`) are complete and returned RECOMMEND-not-decide verdicts; both were stream-audited and their
+decisive claims orchestrator-verified. This ruling names both arms and the rejected alternatives, as
+that node's acceptance requires.**
+
+**FK-1 — RULED: arm (c), the `NodeId`-range predicate ADDITIVE to the `file_path` equality, in
+UNION-of-arms form with FOUR arms exactly.** ~40 production LOC over 2 files, reusing
+`idx_nodes_identity`.
+
+*Rejected, with the reason each is dead:*
+- **(d) full-restatement flag** — killed on T0-P2 evidence. `--artifact-id` is user-supplied and
+  independent of repo, so two subdirectory ingests under one artifact id are legal and (d) would
+  silently retire half the graph.
+- **(b) per-node `ChangeSet` attribution map** — STRUCTURALLY IMPOSSIBLE, not merely expensive.
+  Eviction reads the DB, not the batch, so a per-batch map cannot describe rows written by a prior
+  ingest. It degenerates to (a) plus 142 further sites.
+- **(a) new `NodeCore.source_path`** — cleanest semantics, but 155 exhaustive literal sites plus
+  migration plus a new index plus 8 producer mints plus a dual-key divergence class, and ENTIRELY
+  UNPROBED. Not ruled out on merit; ruled out on unmeasured risk against a measured alternative.
+
+*Conditions on (c), all mandatory:*
+1. **FOUR arms exactly.** Primary-only selects 5 of 6 in-mechanism kinds; a loose range cross-hits
+   `src/a.rs`. Both bounds of both prefix families are required.
+2. **The bounds helper is SINGLE-SOURCED** in `hylla-model`, beside `corpus_concept_namespace`.
+3. **TWO test locks**: port-level in `contract.rs`, forcing `self_test.rs:668-681` to mirror the
+   adapter predicate; plus unit-level bracketing every `NodeIdBuilder` composition.
+4. **The working-row delta is ruled explicitly BEFORE build**, not discovered during it.
+
+**FK-2 — RULED: arm (i), in DECLARATION-DRIVEN form**, as `ingest.file_root_kinds` supplied via an
+`INGEST_DEFAULTS_TOML` definition resolved through the hylla-config cascade, mirroring
+`PDF_GATE_DEFAULTS_TOML`. The inventory is a UNION of two reads: a kind-read over file roots (which
+covers the paper corpus) plus `DISTINCT file_path` over open rows (which covers build surfaces,
+whose name is NOT the path).
+
+**THE DECLARATION-DRIVEN FORM IS THE RULING, NOT AN IMPLEMENTATION DETAIL.** A bare compiled kind
+allowlist is exactly the compiled taxonomy §1's first rule forbids, and the falsification lens filed
+that as BLOCKING against `T0-R2`. Because the set is USER-SUPPLIED and Hylla only ENFORCES it,
+**DL-196/DL-197 are NOT superseded and no supersession is claimed** — there is nothing here a user
+cannot override by declaration. `T0-FORK`'s §1 clause is satisfied by the first branch it offers
+(declaration-driven), not the second (reasoned supersession).
+
+*Rejected:*
+- **(iii) reverse-derive paths from file-root `NodeId`s** — id→path is ambiguous at BOTH the
+  path/child and prefix boundaries, and the only disambiguator is a filesystem probe of a file that
+  by definition no longer exists.
+- **(ii) a persisted `ingest_files` inventory table** — HELD AS FALLBACK ONLY. Its torn-inventory
+  failure mode (inventory committed, apply rolled back) DELETES LIVE WINDOWS, which is a worse class
+  than the defect being repaired.
+
+**FK-2 IS NOT MOOT.** It would be moot only if FK-1 were ruled (a) or persisted-(b); neither is.
+
+**FK-1 arm (c) raises no §1 question of its own** — its bounds derive from the evicted PATH, not
+from any enumerated kind set, so it is not a taxonomy.
+
+**CARRIED FORWARD AS UNMEASURED, and a builder may not treat either as settled:** UNION wall-clock
+was never measured (plans only), and there is no index on `kind` (`schema.rs:91-96`), so arm (i)'s
+HEAD read is O(open rows), also unmeasured.
+
+**CONSTRAINT THAT SURVIVES BOTH ARMS:** any fix may only OR-EXTEND the eviction predicate.
+`contract.rs:5179-5216` asserts that a locator-less node SURVIVES eviction, and UNION-of-arms
+satisfies OR-EXTEND because the constraint is semantic — never replace the `file_path` key — not
+syntactic.
+
+**`T0-D1` and `T0-D2` MUST NOW BE RE-PLANNED FROM THIS RULING.** Both were pre-scoped to a single
+arm and both carry mandatory re-plan triggers; `T0-D1`'s 3-file scope fits FK-1(c) only.
+
+## DL-229 · DL-206 part 1 is re-homed by moving the VALUE, not the READER (orch-ruled 2026-08-12)
+
+**DL-206 named `crates/hylla-harness/src/seed.rs` as the home for spawn-credential env resolution.
+That placement cannot be built, and the blocker is narrower than previously recorded.**
+
+*Byte-verified 2026-08-12:* `hylla-config` is NOT a dependency of `hylla-harness` — the sole mention
+in that manifest is the policy comment at `Cargo.toml:3` ("Reads NO std::env"), and the
+`[dependencies]` block carries no such entry. `xtask/src/env_guard.rs` bans `std::env::var` outside
+`hylla-config`. So a reader placed in `hylla-harness` either turns the gate red or requires a new
+dependency edge that contradicts that crate's stated layering policy.
+
+**THE RULING: do not move the reader down; move the resolved VALUE up.**
+
+1. **`hylla-config` remains the sole env reader.** `resolve_secret_from_env`
+   (`providers.rs:287`) ALREADY EXISTS and is sufficient — **no new env reader is written anywhere.**
+2. **`hylla-harness` gains NO `hylla-config` dependency** and continues to read no `std::env`. It
+   receives an already-resolved credential across its existing typed serde boundary, exactly as its
+   manifest policy describes.
+3. **`EnvVarName` gains a PUBLIC VALIDATED CONSTRUCTOR.** `providers.rs:81` declares
+   `pub struct EnvVarName(String)` with a private tuple field, and its `impl` at `:83` carries ONLY
+   `as_str()`; in-crate tests construct it directly, which no external caller can do. That missing
+   constructor — not the crate placement — is the actual build blocker.
+4. **The resolution site is the assembly layer**, `hylla-runtime`, which is where a settings row
+   already becomes a spawnable profile. This keeps env reading, policy enforcement and spawning in
+   the layer that legitimately knows about all three.
+
+**This preserves BOTH invariants that the original placement put in conflict:** hylla-config stays
+the sole env authority, and hylla-harness stays env-free. DL-206's substance — the declared key NAME
+is resolved against the live process environment at spawn time, a literal value is refused at the
+type level, `key_command`/`apiKeyHelper` stays DEFERRED as an RCE surface — is UNCHANGED. Only the
+home moves.
+
+*Falsifiable: a `std::env` read outside `hylla-config`; a `hylla-config` edge in
+`hylla-harness/Cargo.toml`; a credential VALUE persisted anywhere.*
+
+## DL-230 · The 19 open units are re-derived AT PLAN TIME, never in a sweep (orch-ruled 2026-08-12)
+
+**None of the 19 open units carried in `docs/HANDOFF.md` §3 is status-verified against real code;
+each carries whatever status its author last wrote. Two of two spot-checks were wrong (`ICKPT` and
+`E4C-1B0F` were both byte-verified LANDED despite their labels), so the base rate of error in that
+table is known to be non-trivial.**
+
+**REJECTED: a one-shot re-derivation sweep of all 19.** A sweep produces a snapshot that begins
+rotting on the next commit, spends effort on units nobody is about to plan, and — worst — creates a
+freshly-stamped table that future readers will TRUST, converting an openly-unreliable artifact into
+a deceptively-reliable one. That is the DL-200 class.
+
+**THE RULING: status is re-derived at the moment a unit is PLANNED, by that unit's planner, as a
+precondition of planning it — and the table stays explicitly marked unverified until then.** The
+re-derivation is load-bearing exactly once, at the point of use, which is also the point at which it
+is cheapest to check and most costly to get wrong.
+
+**Consequences:**
+1. `docs/HANDOFF.md` §3 keeps its standing "NONE of the 19 is status-verified" warning. That warning
+   is not a defect to be cleared; it is the honest state and it stays until each row is individually
+   retired.
+2. A planner that opens a unit re-derives its status FIRST and records the finding in the plan
+   record. A plan built on an unverified status is a plan-QA failure.
+3. A row proven LANDED is DELETED from §3 in the same change that proves it, with the proving
+   evidence cited — never merely relabelled.
+
+*Falsifiable: a unit dispatched to a builder whose status was carried forward from the table without
+re-derivation; a §3 row relabelled "landed" with no cited evidence.*

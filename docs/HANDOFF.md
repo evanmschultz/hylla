@@ -20,7 +20,17 @@ the place the content belongs.
 
 **RATIFIED INTENT LIVES IN `docs/MVP_DECISIONS_LOG.md` AND IT IS APPEND-ONLY.** It is the only
 authority in this repo that has never rotted, because nothing edits it in place. **When SPEC and a DL
-disagree, the DL WINS and SPEC is the defect.** Read `DL-217` … `DL-226` before acting:
+disagree, the DL WINS and SPEC is the defect.** Read `DL-217` … `DL-230` before acting:
+
+- **DL-227** — the aggregate embedding batch budget is a DECLARED per-model value with a SHIPPED
+  DEFAULT DEFINITION; never required, never compiled, and absence NEVER means unlimited. Closes
+  `EB-FORK`.
+- **DL-228** — T0 eviction: FK-1 = arm (c) `NodeId`-range predicate, UNION-of-arms, four arms
+  exactly; FK-2 = arm (i) DECLARATION-DRIVEN. Closes `T0-FORK`. `T0-D1`/`T0-D2` MUST be re-planned.
+- **DL-229** — DL-206 part 1 re-homes by moving the VALUE, not the READER: `hylla-config` stays sole
+  env authority, `hylla-harness` stays env-free, `EnvVarName` gains a public validated constructor.
+- **DL-230** — the 19 open units are re-derived AT PLAN TIME by the unit's own planner, never in a
+  sweep; §3's unverified warning stays until each row is individually retired.
 
 - **DL-217** — TWO ids on every node AND edge: a deterministic path id (navigable, shared across
   versions) plus a per-version UUID. Built NOWHERE today. Carries the `a.b`/`y.z` worked example
