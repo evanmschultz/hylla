@@ -245,9 +245,10 @@ non-separable unit," QA estimates low and accepts the label. A 340–460-LOC bat
 ~150-LOC/4-symbol droplet would both have been caught by a discrete symbol count plus a stated
 prod-vs-test breakdown.
 
-### 3.1 THREE ORCHESTRATOR DEFECT SHAPES, each with a rule
+### 3.1 FOUR ORCHESTRATOR DEFECT SHAPES, each with a rule
 
-Measured 2026-08-09: the orchestrator's own defects clustered into three shapes, not many.
+Measured 2026-08-09: the orchestrator's own defects clustered into three shapes, not many. A fourth
+was measured 2026-08-12 and is listed last.
 
 1. **INFERRED OVER A CORRECT DOCUMENT.** (A harness split assumed; "the shape already matches"; a
    false docstring shipped; a developer ruling requested on a false premise.)
@@ -269,6 +270,26 @@ Measured 2026-08-09: the orchestrator's own defects clustered into three shapes,
    `EMB2-A-const blocked_by J4`, which exists precisely because both edit `embedding.rs`.
    **The defect was never "edges from files"; it was edges from NEITHER, asserted from conceptual
    dependency.**
+4. **THE DISPATCH BRIEF'S OWN ANCHORS WENT UNVERIFIED.** §11.1b puts the verify-before-write burden
+   on PLANNERS. It never named the orchestrator, and the orchestrator's briefs are read by every
+   agent it dispatches — a false anchor there propagates into node records, into QA nodes built from
+   them, and into builder scope.
+   **MEASURED 2026-08-12: THREE refuted anchors in one session's briefs, all caught by delegates
+   rather than by the author.** (a) `PDF_GATE_DEFAULTS_TOML` was cited as "pushed at
+   `pdf_gate.rs:127`" in TWO separate briefs as the pattern to mirror — `:127` is inside
+   `#[cfg(test)] mod tests`, opened at `:118`, and there is NO production push anywhere, which makes
+   the cited exemplar a live instance of the defect it was cited to prevent. (b) and (c)
+   `hylla-mcp/src/lib.rs:400` and `devserver.rs:1535` were asserted as unwired PRODUCTION cascade
+   sites; the first is inside a `default_weights()` helper whose own docstring says *"Production does
+   NOT go through this"*, the second is test code. Two of three asserted sites did not exist as
+   described.
+   **RULE: §11.1b binds the ORCHESTRATOR's dispatch briefs exactly as it binds a planner's child
+   records. Every `file:line`, symbol, count or "site X does Y" claim in a brief is verified against
+   real bytes BEFORE dispatch, or is labelled `UNVERIFIED — verify first` so the delegate knows to
+   check rather than inherit.** An anchor a brief asserts bare will be copied, not questioned.
+   **Corollary, and it is the cheap half: state the CLAIM and let the delegate find the anchor.**
+   "the MCP ingest surface never attaches an embedding runtime — find it" is both safer and shorter
+   than a line number that will be wrong.
 
 ## 4. Vocabulary (DL-146)
 
