@@ -1,16 +1,16 @@
 {
-  "id": "GF-B3e-build-qa-falsification",
-  "cascade": "gate-fix",
-  "parent": "GF",
+  "id": "SE-B4-build-qa-falsification",
+  "cascade": "seal-enforce",
+  "parent": "SE",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": null,
-  "title": "build-QA falsification: GF-B3e",
+  "title": "build-QA falsification: SE-B4",
   "objective": "Verify the dotfile-path fix is real and did not widen the regex into false positives.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "GF-B3e"
+    "SE-B4"
   ],
   "paths": [],
   "crates": [],
@@ -28,7 +28,7 @@
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
-  "target_id": "GF-B3e",
+  "target_id": "SE-B4",
   "qa_phase": "build",
   "comments": [],
   "outcome": null

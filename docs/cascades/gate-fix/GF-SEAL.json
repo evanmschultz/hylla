@@ -1,0 +1,32 @@
+{
+  "id": "GF-SEAL",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "Seal: planning closed, builders may dispatch",
+  "objective": "Express DL-212's whole-tree barrier in DATA rather than prose.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-plan-qa-proof",
+    "GF-plan-qa-falsification"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Both plan-QA lenses passed. No builder dispatches before this node completes.",
+    "Conformance ahead of enforcement: the checker learns this shape in seal-enforce, but this cascade adopts it now rather than shipping the rule's first violation."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

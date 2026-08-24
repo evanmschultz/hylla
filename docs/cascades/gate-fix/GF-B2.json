@@ -10,9 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "GF-B1",
-    "GF-plan-qa-proof",
-    "GF-plan-qa-falsification"
+    "GF-B1"
   ],
   "paths": [
     ".claude/hooks/subagent_gate.py",

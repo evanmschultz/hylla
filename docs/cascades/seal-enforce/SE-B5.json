@@ -1,7 +1,7 @@
 {
-  "id": "GF-B3d",
-  "cascade": "gate-fix",
-  "parent": "GF",
+  "id": "SE-B5",
+  "cascade": "seal-enforce",
+  "parent": "SE",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
@@ -10,8 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "GF-B3e",
-    "GF-B2"
+    "SE-B4"
   ],
   "paths": [
     ".claude/skills/cascade/SKILL.md",
@@ -24,7 +23,7 @@
     "`docs/CASCADE_METHODOLOGY.md:463`'s ordering row `| ordering | blocked_by | [the target] |` and its narrative at `:466-472` are corrected to the DL-236 shape.",
     "THE SEAL NODE IS DEFINED IN `docs/CASCADE_METHODOLOGY.md`, not FORMAT.md. `FORMAT.md:4` states that file adds no rules and carries only storage shape; putting a normative definition there would violate its own charter. FORMAT.md gains only the seal's FIELD shape.",
     "`docs/cascades/FORMAT.md:161` no longer says plan-QA twins are 'correctly targeted and blocked'.",
-    "The two stale case counts are refreshed against real bytes: `FORMAT.md:125` says 40 cases while `.claude/hooks/subagent_gate_test.py` holds 67, and `FORMAT.md:174` claims 16 for `check_nodes_test.py`. Both must be re-counted AFTER GF-B1/GF-B2/GF-B3a/GF-B3b/GF-B3c have added their cases, which is why this droplet lands last.",
+    "The two stale case counts are refreshed against real bytes: `FORMAT.md:125` says 40 cases while `.claude/hooks/subagent_gate_test.py` holds 67, and `FORMAT.md:174` claims 16 for `check_nodes_test.py`. Both must be re-counted AFTER GF-B1/GF-B2/SE-B1/SE-B2/SE-B3 have added their cases, which is why this droplet lands last.",
     "NO code changes. This droplet is documents only; a checker edit here is scope creep and a FAIL.",
     "Every claim written here is byte-verified at the time of writing. Anchors captured before an edit to the same file are stale \u2014 planner trap 2, measured this session on FORMAT.md."
   ],
@@ -52,7 +51,8 @@
   },
   "validation_plan": null,
   "unknowns": [
-    "Document-only, so DL-143's symbol axis does not bind; the 3-file cap does, and this sits exactly at it. `docs/DEFERRED.md`'s AF37 correction is deliberately NOT here \u2014 the orchestrator owns governance-doc edits and already applied it."
+    "Document-only, so DL-143's symbol axis does not bind; the 3-file cap does, and this sits exactly at it. `docs/DEFERRED.md`'s AF37 correction is deliberately NOT here \u2014 the orchestrator owns governance-doc edits and already applied it.",
+    "CROSS-CASCADE: this droplet re-counts the hook suite total, which gate-fix's GF-B1/GF-B2 change. gate-fix MUST close first. The blocker cannot express it - check_nodes.py validates one directory at a time - so it is stated here and in the root, and the orchestrator enforces the order."
   ],
   "seams": [],
   "require_children_complete": false,

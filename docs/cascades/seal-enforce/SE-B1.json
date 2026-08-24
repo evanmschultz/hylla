@@ -1,7 +1,7 @@
 {
-  "id": "GF-B3a",
-  "cascade": "gate-fix",
-  "parent": "GF",
+  "id": "SE-B1",
+  "cascade": "seal-enforce",
+  "parent": "SE",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
@@ -10,8 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "GF-plan-qa-proof",
-    "GF-plan-qa-falsification"
+    "SE-SEAL"
   ],
   "paths": [
     ".claude/skills/cascade/check_nodes.py",
@@ -25,9 +24,9 @@
     "A qa-* node whose parent appears in its own blocked_by FAILS - the DL-235 invariant.",
     "A plan-QA twin carrying a NON-EMPTY `blocked_by` is RED. DL-236 part 1 is a PROHIBITION, not a permission: merely ACCEPTING an empty blocker leaves `MVP_DECISIONS_LOG.md:8236`'s falsifier shippable and undetected. A negative test covers it.",
     "Each new rule has a negative test demonstrated RED against the pre-change checker; report literal output.",
-    "NO seal rules here - GF-B3b owns those. Adding them is scope creep and a FAIL.",
+    "NO seal rules here - SE-B2 owns those. Adding them is scope creep and a FAIL.",
     "A POSITIVE CONTROL: a fully valid cascade with unblocked twins stays GREEN. Negative tests alone are satisfied by a checker that rejects everything.",
-    "NO DOCUMENT EDITS HERE. Round 3 found this droplet makes THREE documents false, not two \u2014 `CASCADE_METHODOLOGY.md:463`, `FORMAT.md:161` and `the cascade skill's plan-QA gate step` \u2014 which at four production files breaches DL-143's hard `>3` cap. `GF-B3d` owns all document corrections and lands after `GF-B3c`.",
+    "NO DOCUMENT EDITS HERE. Round 3 found this droplet makes THREE documents false, not two \u2014 `CASCADE_METHODOLOGY.md:463`, `FORMAT.md:161` and `the cascade skill's plan-QA gate step` \u2014 which at four production files breaches DL-143's hard `>3` cap. `SE-B5` owns all document corrections and lands after `SE-B3`.",
     "THE EXPECTED RED SET IS NAMED HONESTLY AND IT IS NOT 'all six go green'. `gate-fix` goes GREEN when this lands. The OTHER FIVE \u2014 doc-consol, emb-batch, pdfcaps, t0-eviction, tooling \u2014 go RED, because their plan-QA twins still carry the target in `blocked_by` and this droplet makes that a prohibition. They are GREEN today BECAUSE of that blocker. Migration of the five is the orchestrator's follow-on and is not accommodated by weakening the rule.",
     "THE CHECKER'S OWN SUITE MUST SURVIVE. `check_nodes_test.py:15-16` pins its GREEN reference fixture to the REAL `docs/cascades/pdfcaps` directory, whose twins carry blockers \u2014 so this droplet turns the reference cascade RED and every GREEN-expected case with it, and the RED-expected cases then RED for the wrong reason. The fixture is NORMALIZED IN-TEST: `case()`'s working copy synthesizes conforming twins. Test LOC only, no production change."
   ],
@@ -58,7 +57,7 @@
       "ref": ".claude/skills/cascade/SKILL.md:64-65",
       "importance": "supporting",
       "anchor_state": "existing",
-      "label": "the third document this droplet makes false - corrected by GF-B3d, not here"
+      "label": "the third document this droplet makes false - corrected by SE-B5, not here"
     }
   ],
   "sizing": {

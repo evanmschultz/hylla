@@ -1,7 +1,7 @@
 {
-  "id": "GF-B3c",
-  "cascade": "gate-fix",
-  "parent": "GF",
+  "id": "SE-B3",
+  "cascade": "seal-enforce",
+  "parent": "SE",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "GF-B3b"
+    "SE-B2"
   ],
   "paths": [
     ".claude/skills/cascade/check_nodes.py",
@@ -22,7 +22,7 @@
     "The reachability walk is NEW code. check_nodes.py:50-62's Kahn pass is DESTRUCTIVE on indegree and cannot be reused; reusing it would corrupt the acyclicity check.",
     "A POSITIVE CONTROL: a correctly sealed multi-hop cascade stays GREEN.",
     "Each rule has a negative test demonstrated RED; report literal output.",
-    "BLOCKER COMPLETENESS IS NOT THIS DROPLET'S. Both lenses found it redundant: after GF-B3b, a confluence missing one plan-QA twin simply is not a seal, so the cascade already REDs with zero seals. A completeness test here would be GREEN immediately before and after this change and would prove nothing."
+    "BLOCKER COMPLETENESS IS NOT THIS DROPLET'S. Both lenses found it redundant: after SE-B2, a confluence missing one plan-QA twin simply is not a seal, so the cascade already REDs with zero seals. A completeness test here would be GREEN immediately before and after this change and would prove nothing."
   ],
   "context_blocks": [
     {

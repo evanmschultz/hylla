@@ -1,16 +1,16 @@
 {
-  "id": "GF-B3b-build-qa-falsification",
-  "cascade": "gate-fix",
-  "parent": "GF",
+  "id": "SE-B2-build-qa-falsification",
+  "cascade": "seal-enforce",
+  "parent": "SE",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": null,
-  "title": "build-QA falsification: GF-B3b",
+  "title": "build-QA falsification: SE-B2",
   "objective": "Attack to refute: a test that cannot go red, a surviving bypass, scope creep.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "GF-B3b"
+    "SE-B2"
   ],
   "paths": [],
   "crates": [],
@@ -35,7 +35,7 @@
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
-  "target_id": "GF-B3b",
+  "target_id": "SE-B2",
   "qa_phase": "build",
   "comments": [],
   "outcome": null

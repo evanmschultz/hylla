@@ -1,16 +1,16 @@
 {
-  "id": "GF-B3a-build-qa-proof",
-  "cascade": "gate-fix",
-  "parent": "GF",
+  "id": "SE-B1-build-qa-proof",
+  "cascade": "seal-enforce",
+  "parent": "SE",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": null,
-  "title": "build-QA proof: GF-B3a",
+  "title": "build-QA proof: SE-B1",
   "objective": "Confirm the change is real, executed and bounded.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "GF-B3a"
+    "SE-B1"
   ],
   "paths": [],
   "crates": [],
@@ -25,7 +25,7 @@
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
-  "target_id": "GF-B3a",
+  "target_id": "SE-B1",
   "qa_phase": "build",
   "comments": [],
   "outcome": null

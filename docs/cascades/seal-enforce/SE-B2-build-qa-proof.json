@@ -1,16 +1,16 @@
 {
-  "id": "GF-B3b-build-qa-proof",
-  "cascade": "gate-fix",
-  "parent": "GF",
+  "id": "SE-B2-build-qa-proof",
+  "cascade": "seal-enforce",
+  "parent": "SE",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": null,
-  "title": "build-QA proof: GF-B3b",
+  "title": "build-QA proof: SE-B2",
   "objective": "Confirm the change is real, executed and bounded.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "GF-B3b"
+    "SE-B2"
   ],
   "paths": [],
   "crates": [],
@@ -20,7 +20,7 @@
     "Exactly-one is enforced in BOTH directions: zero seals RED, two seals RED.",
     "A positive control passes: one valid sealed cascade stays GREEN.",
     "Directories failing the new rule are NAMED, not accommodated.",
-    "TRANSITIVE REACHABILITY IS OUT OF SCOPE HERE. Round 3: this clause previously demanded the exact work GF-B3b.json forbids and assigns to GF-B3c, so a correctly scoped GF-B3b necessarily failed its own proof twin."
+    "TRANSITIVE REACHABILITY IS OUT OF SCOPE HERE. Round 3: this clause previously demanded the exact work SE-B2.json forbids and assigns to SE-B3, so a correctly scoped SE-B2 necessarily failed its own proof twin."
   ],
   "context_blocks": [
     {
@@ -36,7 +36,7 @@
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
-  "target_id": "GF-B3b",
+  "target_id": "SE-B2",
   "qa_phase": "build",
   "comments": [],
   "outcome": null

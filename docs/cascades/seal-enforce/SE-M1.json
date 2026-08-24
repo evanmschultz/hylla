@@ -1,0 +1,47 @@
+{
+  "id": "SE-M1",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Migrate all six cascade directories onto the DL-236 shape",
+  "objective": "Give every existing cascade a seal node and unblocked plan-QA twins so the new rules pass.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SE-B4"
+  ],
+  "paths": [
+    "docs/cascades/doc-consol",
+    "docs/cascades/emb-batch",
+    "docs/cascades/gate-fix",
+    "docs/cascades/pdfcaps",
+    "docs/cascades/t0-eviction",
+    "docs/cascades/tooling"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Every one of the six directories gains a seal confluence blocked by all its plan-QA twins, its plan-QA twins lose their blockers, and its build droplets are transitively blocked by the seal.",
+    "All six check GREEN afterwards; literal output of all six runs is reported.",
+    "NO rule is weakened to make a directory pass. A directory that cannot conform is a FINDING.",
+    "Node records are written through NODE_WRITER only, per FORMAT.md - this node is executed by the orchestrator, who is the sole actor permitted to rewrite node records."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": null,
+  "unknowns": [
+    "Owned as a NODE because round 4 found migration living only in prose as the orchestrator's follow-on, which DL-236 explicitly rejects as a mechanism."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

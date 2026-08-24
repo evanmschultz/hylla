@@ -1,16 +1,16 @@
 {
-  "id": "GF-B3c-build-qa-falsification",
-  "cascade": "gate-fix",
-  "parent": "GF",
+  "id": "SE-B3-build-qa-falsification",
+  "cascade": "seal-enforce",
+  "parent": "SE",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": null,
-  "title": "build-QA falsification: GF-B3c",
+  "title": "build-QA falsification: SE-B3",
   "objective": "Attack the transitivity rule.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "GF-B3c"
+    "SE-B3"
   ],
   "paths": [],
   "crates": [],
@@ -26,7 +26,7 @@
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
-  "target_id": "GF-B3c",
+  "target_id": "SE-B3",
   "qa_phase": "build",
   "comments": [],
   "outcome": null

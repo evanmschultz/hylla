@@ -1,0 +1,49 @@
+{
+  "id": "SE",
+  "cascade": "seal-enforce",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "Enforce the DL-236 seal in the checker",
+  "objective": "Make the DL-236 seal, the DL-235 parent invariant and the unblocked plan-QA twin real rules in check_nodes.py, correct every governing document they contradict, and migrate the existing cascades onto the new shape.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py",
+    ".claude/skills/cascade/SKILL.md",
+    "docs/CASCADE_METHODOLOGY.md",
+    "docs/cascades/FORMAT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A plan-QA twin with an EMPTY blocked_by is ACCEPTED, and one carrying a NON-EMPTY blocked_by is RED. DL-236 part 1 is a prohibition, not a permission.",
+    "The blocker requirement is RETAINED for build-phase twins; require_twins is shared between phases and an unscoped removal would leave a build-QA twin dispatchable before its target builds.",
+    "A qa-* node whose parent appears in its own blocked_by is RED - the DL-235 invariant.",
+    "The seal is identified STRUCTURALLY: a confluence with a non-qa-* kind whose blocked_by contains EVERY plan-QA twin in that cascade. Exactly one per cascade; zero-with-builders and two-or-more are both RED.",
+    "Every build droplet is TRANSITIVELY blocked by its cascade's seal, proven by a NEW reachability walk - the existing Kahn pass is destructive on indegree and cannot be reused.",
+    "A prose reference to a path under a DOT-DIRECTORY is verified rather than reported as a false NO SUCH FILE.",
+    "Every governing document the new rules contradict is corrected: CASCADE_METHODOLOGY.md (the ordering row AND the seal-node definition, since it is the method authority), FORMAT.md (storage shape and the two stale case counts) and the cascade skill's plan-QA gate step.",
+    "ALL SIX EXISTING CASCADE DIRECTORIES ARE MIGRATED onto the new shape and check GREEN. Migration is an OWNED NODE, not orchestrator discipline - round 4 found it unowned, which would have closed this work with its own shipped rule violated in every directory.",
+    "The checker's own suite survives. check_nodes_test.py pins its GREEN reference fixture to the REAL docs/cascades/pdfcaps directory, so any rule that REDs pdfcaps silently breaks seven GREEN-expected cases and makes the RED-expected cases pass for the wrong reason.",
+    "A POSITIVE CONTROL accompanies every negative one. Negative tests alone are satisfied by a checker that rejects everything.",
+    "Every acceptance clause demanding a test says whether it is RED-BEFORE or a GREEN/GREEN control. Conflating the two made two prior rounds' acceptance unsatisfiable.",
+    "No production Rust or TS is touched."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [
+    "SPLIT FROM gate-fix, dev-ruled 2026-08-24. gate-fix failed plan-QA four times; both lenses verified its security droplets CLEAN in rounds 3 and 4, while every unresolved finding landed on this methodology work. The cascade had grown from 19 to 27 nodes while the defect count stayed at three. Splitting lets the live hook defects ship without waiting on a migration.",
+    "CROSS-CASCADE DEPENDENCY, real and ordered: SE-B5 re-counts the hook suite's case total, which gate-fix's GF-B1/GF-B2 change. gate-fix MUST close before SE-B5 runs. check_nodes.py validates one directory at a time, so this is structurally invisible to it and is stated here instead.",
+    "THIS PLAN HAS NOT BEEN QA'd IN ITS SPLIT FORM. The nodes carry findings from four rounds against the COMBINED cascade; the split itself is new. Both lenses must run before any builder dispatches."
+  ],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

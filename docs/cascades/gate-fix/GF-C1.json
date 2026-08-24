@@ -14,29 +14,17 @@
     "GF-B1-build-qa-falsification",
     "GF-B2-build-qa-proof",
     "GF-B2-build-qa-falsification",
-    "GF-B3a-build-qa-proof",
-    "GF-B3a-build-qa-falsification",
-    "GF-B3b-build-qa-proof",
-    "GF-B3b-build-qa-falsification",
-    "GF-B3c-build-qa-proof",
-    "GF-B3c-build-qa-falsification",
-    "GF-B3d-build-qa-proof",
-    "GF-B3d-build-qa-falsification",
-    "GF-P1",
-    "GF-P2",
-    "GF-B3e-build-qa-proof",
-    "GF-B3e-build-qa-falsification"
+    "GF-P1"
   ],
   "paths": [],
   "crates": [],
   "acceptance": [
     "Every droplet's claimed edits byte-verified against the real diff.",
     "subagent_gate_test.py and check_nodes_test.py both re-run with literal output reported.",
-    "Every cascade directory re-checked, literal output each, and any new seal failures NAMED.",
     "Conventional commit subjects drafted - subject line only, no body, no trailers.",
     "Any residual named and routed, not silently closed.",
     "Blocks on the build-QA TWINS, not on the build droplets, per DL-236 - closeout must not race the QA it depends on.",
-    "The two stale case counts in FORMAT.md are verified refreshed, and both probes reported GATE-LIVE and a matching RED set. A probe that did not execute is a FAIL, not a skip."
+    "GF-P1 reported GATE-LIVE by EXECUTION. A probe that did not run is a FAIL, not a skip - FORMAT.md's canary requirement exists because the first one certified code that no longer exists."
   ],
   "context_blocks": [],
   "sizing": null,
