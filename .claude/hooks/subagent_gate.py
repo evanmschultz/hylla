@@ -15,9 +15,11 @@ denied via permissionDecision=deny with a reason the agent can act on
 Non-git/gh commands pass through untouched (cargo/pnpm/etc. stay usable).
 Main-session calls (no agent_id) pass through untouched.
 
-Fail-safe: unexpected exceptions log to .claude/hooks/subagent_gate_errors.log
-and exit 0 (no decision) — the gate never bricks the session. Malformed
-GIT segments (unparseable) are DENIED, not allowed.
+Fail-safe: unexpected exceptions log to .claude/hooks/subagent_gate_errors.log.
+For a write-confined persona they then DENY — a crash inside the gate is not
+evidence the command was safe. Everyone else exits 0 (no decision), so a
+malformed payload cannot brick the main session. Malformed GIT segments
+(unparseable) are DENIED, not allowed.
 
 Wired in .claude/settings.json: PreToolUse, matcher "Bash".
 """
@@ -85,6 +87,15 @@ WRITE_CONFINED_AGENTS = frozenset({
     "cas_rs_plan", "cas_fe_plan",
     "cas_rs_qa_proof", "cas_rs_qa_falsification",
     "cas_fe_qa_proof", "cas_fe_qa_falsification",
+})
+
+# The `cas_` personas that are deliberately NOT confined. Confinement is the
+# DEFAULT for the `cas_` namespace, so a persona added later is gated until it
+# is listed here rather than silently unrestricted. Scoped to the prefix: types
+# outside it belong to the harness, not to us, and keep their own behaviour.
+KNOWN_UNCONFINED_AGENTS = frozenset({
+    "cas_rs_build", "cas_fe_build", "cas_audit", "cas_closeout",
+    "cas_probe", "cas_research", "cas_retro",
 })
 WRITE_ROOT = "docs/cascades"
 # Anchor for the write root. Taken from the hook's OWN location: the payload
@@ -344,8 +355,16 @@ def git_segment_verdict(tokens) -> str | None:
 
 
 def main() -> int:
-    cwd = os.getcwd()
+    # Resolved before anything can raise: the handler below decides on it, and
+    # an unbound local there would escape main() as a traceback on exactly the
+    # malformed-payload path that must stay open.
+    write_confined = False
+    cwd = ""
     try:
+        # Inside the try because a deleted process cwd raises, and BEFORE the
+        # payload cwd is read because the payload wins — it is the authority
+        # for the validator exemption.
+        cwd = os.getcwd()
         raw = sys.stdin.read()
         if not raw.strip():
             return 0
@@ -358,11 +377,20 @@ def main() -> int:
         # Subagent detection: agent_id/agent_type present ONLY for subagents.
         if not (hook_input.get("agent_id") or hook_input.get("agent_type")):
             return 0  # main session (orchestrator) — unrestricted
+        # Resolved before the payload is dereferenced further, so a crash in
+        # the rest of the decision path still knows who it is deciding for.
+        # An unnameable subagent is confined: a missing or empty type carries
+        # no evidence of write authority.
+        agent_type = str(hook_input.get("agent_type") or "")
+        write_confined = (
+            agent_type in WRITE_CONFINED_AGENTS
+            or agent_type == ""
+            or (agent_type.startswith("cas_")
+                and agent_type not in KNOWN_UNCONFINED_AGENTS)
+        )
         command = str((hook_input.get("tool_input") or {}).get("command", ""))
         if not command:
             return 0
-        agent_type = str(hook_input.get("agent_type") or "")
-        write_confined = agent_type in WRITE_CONFINED_AGENTS
         global REPO_CWD
         REPO_CWD = cwd
         mentions_git = re.search(r"\b(git|gh)\b", command)
@@ -402,6 +430,12 @@ def main() -> int:
                 f.write(traceback.format_exc() + "\n")
         except Exception:
             pass
+        if write_confined:
+            return deny("the write gate failed internally, so this command "
+                        "cannot be shown to stay inside "
+                        f"{WRITE_ROOT}/ — denied. See "
+                        ".claude/hooks/subagent_gate_errors.log and report "
+                        "BLOCKED to the orchestrator.")
         return 0
 
 

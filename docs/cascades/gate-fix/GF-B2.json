@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Internal errors DENY for confined personas instead of allowing",
   "objective": "Make the gate's catch-all fail CLOSED for write-confined personas, so a crash in the gate stops being an open door.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "GF-B1"
@@ -72,6 +72,20 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "ACCEPTED on orchestrator-verified evidence. Reverted the PRODUCTION file to HEAD (GF-B1 only) while keeping the new tests: 76/81, with exactly the five predicted RED cases failing and all four new controls passing. Restored: 81/81. All 72 pre-existing cases unmodified.\nTWO SYMBOLS as budgeted: new `KNOWN_UNCONFINED_AGENTS`, changed `main`. All three required pieces landed - the pre-`try:` sentinel, `os.getcwd()` moved inside the try and BEFORE the payload cwd read, and the resolution moved ahead of the `tool_input` dereference with the three-way disjunction NOT conjoined with `agent_id`. Docstring corrected in the same change.\nTHE BUILDER REFUSED an injected instruction to make edits through the shell and used Edit throughout - the correct call, and the audit stream confirms no shell write vector was used.\nAF37(i) - a raise inside the handler's own `deny()` - remains open by design, routed not closed."
+    }
+  ],
+  "outcome": {
+    "verdict": "built",
+    "evidence": [
+      "orchestrator re-run: pre-change 76/81 with exactly the five RED cases FAILING; post-change 81/81",
+      "agent_audit a92eec4919ecfaefa: 0 git mutations, 0 out-of-scope, 0 errors, 3 graphify calls",
+      "git diff: KNOWN_UNCONFINED_AGENTS constant + main() body"
+    ],
+    "ts": "2026-08-24"
+  }
 }

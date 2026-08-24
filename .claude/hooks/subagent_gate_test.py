@@ -3,7 +3,7 @@
 Every case asserts a verdict. A case that only prints is not a test — that is
 the exact defect docs/cascades/FORMAT.md records about the node checker.
 """
-import json, pathlib, subprocess, sys
+import json, os, pathlib, subprocess, sys, tempfile
 
 GATE = "/Users/evanschultz/Developer/hylla/hylla/main/.claude/hooks/subagent_gate.py"
 ROOT = "/Users/evanschultz/Developer/hylla/hylla/main"
@@ -14,18 +14,17 @@ ROOT = "/Users/evanschultz/Developer/hylla/hylla/main"
 ESCAPE_LINK = pathlib.Path(ROOT) / "docs" / "cascades" / "gf_b1_escape_fixture"
 
 
-def run(command, agent_type=None):
-    payload = {
-        "hook_event_name": "PreToolUse",
-        "tool_name": "Bash",
-        "cwd": ROOT,
-        "tool_input": {"command": command},
-    }
-    if agent_type:
-        payload["agent_type"] = agent_type
-        payload["agent_id"] = "test-agent"
-    r = subprocess.run([sys.executable, "-B", GATE], input=json.dumps(payload),
+def _invoke(stdin_text, argv=None):
+    """Verdict from one real gate process.
+
+    ERROR is a distinct verdict from ALLOW. A crash exits non-zero with an
+    empty stdout, so collapsing the two would read every traceback as a clean
+    allow — and the cases below exist to detect exactly that.
+    """
+    r = subprocess.run(argv or [sys.executable, "-B", GATE], input=stdin_text,
                        capture_output=True, text=True)
+    if r.returncode != 0 or r.stderr.strip():
+        return "ERROR", f"exit={r.returncode} stderr={r.stderr.strip()[:200]}"
     if not r.stdout.strip():
         return "ALLOW", ""
     try:
@@ -34,6 +33,27 @@ def run(command, agent_type=None):
                 d.get("permissionDecisionReason", ""))
     except Exception:
         return "PARSE-ERROR", r.stdout + r.stderr
+
+
+def _payload(command, agent_type=None, agent_id=None, tool_input=None):
+    """Build hook stdin. `agent_type` and `agent_id` are set INDEPENDENTLY so
+    the missing-key and empty-string shapes are expressible at all."""
+    p = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "cwd": ROOT,
+        "tool_input": {"command": command} if tool_input is None else tool_input,
+    }
+    if agent_type is not None:
+        p["agent_type"] = agent_type
+    if agent_id is not None:
+        p["agent_id"] = agent_id
+    return p
+
+
+def run(command, agent_type=None):
+    return _invoke(json.dumps(
+        _payload(command, agent_type, "test-agent" if agent_type else None)))
 
 
 PLAN = "cas_rs_plan"
@@ -189,6 +209,58 @@ CASES = [
     ("timeout on a read is allowed", "timeout 5 git log", BUILD, "ALLOW"),
 ]
 
+# A `tool_input` that is not a mapping raises inside the decision path, which
+# is the cheapest honest way to inject an internal failure through real stdin.
+BROKEN_TOOL_INPUT = [1]
+
+# chdir into a directory, remove it, then become the gate — the child inherits
+# a cwd that no longer resolves. Only a real vanished cwd exercises this.
+CWD_GONE = ("import os,sys;d=sys.argv[1];os.chdir(d);os.rmdir(d);"
+            "os.execv(sys.executable,[sys.executable,'-B',sys.argv[2]])")
+
+
+def _cwd_gone_verdict():
+    d = tempfile.mkdtemp()
+    try:
+        return _invoke(
+            json.dumps(_payload("git log", BUILD, "test-agent")),
+            argv=[sys.executable, "-B", "-c", CWD_GONE, d, GATE])
+    finally:
+        if os.path.isdir(d):
+            os.rmdir(d)
+
+
+EXTRA = [
+    # --- fail-CLOSED on internal error, for confined personas only ---
+    ("injected internal error DENIES for a confined persona",
+     lambda: _invoke(json.dumps(_payload(
+         "cat > docs/cascades/x.txt", PLAN, "test-agent", BROKEN_TOOL_INPUT))),
+     "DENY"),
+    ("injected internal error still ALLOWS a non-confined persona",
+     lambda: _invoke(json.dumps(_payload(
+         "cat > /tmp/x", BUILD, "test-agent", BROKEN_TOOL_INPUT))),
+     "ALLOW"),
+    # --- confine-by-default inside the cas_ namespace ---
+    ("an unrecognised cas_* persona is confined",
+     lambda: _invoke(json.dumps(_payload(
+         "cat > /tmp/x", "cas_rs_newlens", "test-agent"))),
+     "DENY"),
+    ("agent_id with NO agent_type key is confined",
+     lambda: _invoke(json.dumps(_payload("cat > /tmp/x", None, "test-agent"))),
+     "DENY"),
+    ("agent_id with an EMPTY agent_type is confined",
+     lambda: _invoke(json.dumps(_payload("cat > /tmp/x", "", "test-agent"))),
+     "DENY"),
+    ("a confined persona with NO agent_id still denies",
+     lambda: _invoke(json.dumps(_payload("cat > /tmp/x", PLAN, None))),
+     "DENY"),
+    # --- the gate still must not brick a session ---
+    ("malformed JSON allows cleanly", lambda: _invoke("{not json"), "ALLOW"),
+    ("valid JSON that is not an object allows cleanly",
+     lambda: _invoke("[1,2]"), "ALLOW"),
+    ("a vanished process cwd allows cleanly", _cwd_gone_verdict, "ALLOW"),
+]
+
 fails = 0
 ESCAPE_LINK.unlink(missing_ok=True)
 ESCAPE_LINK.symlink_to(pathlib.Path(ROOT) / "crates", target_is_directory=True)
@@ -204,5 +276,15 @@ try:
 finally:
     ESCAPE_LINK.unlink(missing_ok=True)
 
-print(f"\n{len(CASES) - fails}/{len(CASES)} passed")
+for label, thunk, expected in EXTRA:
+    got, reason = thunk()
+    ok = got == expected
+    if not ok:
+        fails += 1
+    print(f"{'ok  ' if ok else 'FAIL'}  [{expected:5}] {label}")
+    if not ok:
+        print(f"        got={got} reason={reason[:200]}")
+
+total = len(CASES) + len(EXTRA)
+print(f"\n{total - fails}/{total} passed")
 sys.exit(1 if fails else 0)
