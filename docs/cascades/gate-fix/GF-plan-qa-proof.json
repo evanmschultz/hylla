@@ -16,7 +16,7 @@
     "The bypass is real and the fix addresses it - re-derive _confined and state exactly which input is allowed today and denied after.",
     "Sizing re-derived per droplet, counting CHANGED symbols as well as new ones.",
     "Every anchor with anchor_state existing resolves against real bytes AND matches its label.",
-    "check_nodes.py returns GREEN on docs/cascades/gate-fix."
+    "`check_nodes.py docs/cascades/gate-fix` reports RED with EXACTLY TWO failures \u2014 both `must be blocked_by 'GF'` on the plan-QA twins \u2014 and NO others. GREEN is the WRONG assertion here and made this node unclosable: the redness is caused by the DL-236 conformance this cascade deliberately adopted ahead of the checker, and it clears when `seal-enforce/SE-B1` lands."
   ],
   "context_blocks": [],
   "sizing": null,

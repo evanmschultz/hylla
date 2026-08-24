@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Agent policy becomes a DECLARATION the gate enforces",
   "objective": "Replace the gate's compiled WRITE_CONFINED_AGENTS constant with a per-persona declaration the gate loads, type-checks, and enforces - hard-failing when a declaration cannot be honoured.",
-  "status": "pending",
+  "status": "failed",
   "risky": true,
   "blocked_by": [],
   "paths": [
@@ -81,7 +81,19 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "ANCHOR DEFECT, byte-verified 2026-08-24: acceptance cites `FORMAT.md:138-143` for fail-open-by-omission. Real bytes: the residual spans `:143-144`; `:138-140` is the 32/32-green-suite paragraph. Re-derive at rebuild.\nMISSING FALSIFIER: no acceptance clause requires a CONTROL persona declaring a NON-`docs/cascades` root, nor one declaring MULTIPLE roots, with ZERO code edits. Without it, deleting the frozenset while a default preserves the same policy is theatre and this unit cannot demonstrate the declaration is load-bearing."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "SUPERSEDED IN PLACE. gate-fix's GF-B1 and GF-B2 rewrite `.claude/hooks/subagent_gate.py` and its suite - the same two files this droplet targets - so its acceptance describes code that will not exist. Round 5 found the cross-cascade ordering was recorded ONLY in comments[] while gate-fix's root claimed this node was already superseded: the claim was byte-false and is now true. The replacement declaration droplet is authored after gate-fix closes, against the real post-fix gate."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "superseded",
+    "evidence": [
+      "docs/cascades/gate-fix/GF-B1.json",
+      "docs/cascades/gate-fix/GF-B2.json"
+    ],
+    "ts": "2026-08-24"
+  }
 }

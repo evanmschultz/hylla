@@ -15,10 +15,10 @@
   "acceptance": [
     "Named most-likely-wrong: the containment fix uses a string prefix on canonical paths, leaving `/repo/docs/cascades-evil` allowed.",
     "Second: GF-B2 fails closed for everything, bricking the main loop on any gate bug.",
-    "Third: GF-B3 relaxes the blocker clause and the twin-existence clause together, permitting a QA-less cascade.",
     "Fourth: sizing understated - recount CHANGED symbols, the axis that admits no justification band.",
     "Fifth: an anchor that resolves in-bounds but does not match its label - the checker only bounds-checks against EOF, so GREEN is not evidence.",
-    "Sixth: any acceptance clause with no failing case."
+    "Sixth: any acceptance clause with no failing case.",
+    "Attack the SPLIT itself: is any clause still describing work that moved to `seal-enforce`, and is any outcome now owned by BOTH cascades or by NEITHER?"
   ],
   "context_blocks": [],
   "sizing": null,

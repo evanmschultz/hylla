@@ -6,7 +6,7 @@
   "kind": "probe",
   "lens": null,
   "title": "Live canary: the revised hook is actually in force",
-  "objective": "Prove by execution that the changed gate denies the real bypasses through a real dispatch, not only in its own suite.",
+  "objective": "Prove by execution that the changed gate denies the real bypasses, in two tiers: a real dispatch for what a dispatch can reach, and direct invocation of the hook for the malformed payloads it cannot.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -19,7 +19,8 @@
     "An unrecognised `cas_*` agent_type is DENIED, and the `Explore` case is still ALLOWED \u2014 the two outcomes GF-B2's prefix scoping exists to hold apart.",
     "The GF-B2 paths are probed by EXECUTION, not inferred: an injected internal exception DENIES for a confined persona, and a payload with `agent_id` and an empty `agent_type` DENIES. Round 4 found the probe covered only containment, leaving the fail-open paths \u2014 the actual reason GF-B2 exists \u2014 unprobed.",
     "Verdict GATE-LIVE, corroborated by the `agent_audit` stream, per FORMAT.md:129-131.",
-    "WHY THIS IS NOT OPTIONAL: FORMAT.md:133-135 records that the suite assumes `agent_type` arrives as `\"cas_rs_plan\"`, and if that were wrong every DENY would be theatre while the real gate sat inert. FORMAT.md:139-140 requires a canary re-run after ANY gate change \u2014 the first one certified code that no longer exists."
+    "WHY THIS IS NOT OPTIONAL: FORMAT.md:133-135 records that the suite assumes `agent_type` arrives as `\"cas_rs_plan\"`, and if that were wrong every DENY would be theatre while the real gate sat inert. FORMAT.md:139-140 requires a canary re-run after ANY gate change \u2014 the first one certified code that no longer exists.",
+    "TWO TIERS, because one cannot cover both. TIER 1, a REAL `cas_rs_plan` dispatch: the containment cases and the ALLOW controls. TIER 2, DIRECT stdin invocation of the hook: the fail-open cases \u2014 a real harness dispatch cannot emit `\"tool_input\": [1]`, cannot carry an `agent_type` with no persona file, and cannot send `agent_id` with an empty `agent_type`. Both tiers are EXECUTED; neither is inferred."
   ],
   "context_blocks": [
     {

@@ -5,7 +5,7 @@
   "structural_type": "cascade",
   "kind": "plan",
   "lens": null,
-  "title": "Close three live defects in the shipped write gate",
+  "title": "Close four live defects in the shipped write gate",
   "objective": "Close two containment bypasses and the fail-open error and unknown-persona paths in .claude/hooks/subagent_gate.py.",
   "status": "pending",
   "risky": false,
@@ -20,7 +20,6 @@
     "THE OUTCOME IS SCOPED, DELIBERATELY. This does NOT establish 'a confined persona cannot write outside the repository', and no clause may claim it. FORMAT.md:145 records that this gate parses shell text and is not OS-enforced. Hardlinks, same-command symlink creation, commands absent from MUTATING_CMDS, `mv` source mutation, the `cd`-then-write segment-ordering escape, and the client-supplied payload cwd all remain OPEN under AF37.",
     "An internal gate error DENIES for confined personas instead of allowing, without bricking non-confined personas or the main loop.",
     "An UNRECOGNISED `cas_*` agent_type is treated as CONFINED. The rule is scoped BY THE `cas_` PREFIX, not applied to every agent_type: a blanket rule flips the shipped `Explore` ALLOW case and strips write access from every built-in harness type. A payload carrying `agent_id` with a MISSING or EMPTY `agent_type` is RULED explicitly rather than left to fall through \u2014 `subagent_gate.py:356` yields `\"\"`, which carries no `cas_` prefix and is ALLOWED today. Non-`cas_` types keep today's behaviour and are recorded as AF37(h).",
-    "A POSITIVE CONTROL is required alongside every negative one: a fully valid sealed graph must stay GREEN. Negative tests alone would be satisfied by a checker that rejects everything.",
     "Every fix and every new rule carries a test demonstrated RED against the pre-change code. A test green both before and after proves nothing - this repo shipped a 32/32-green suite while two bypasses were live.",
     "No production Rust or TS is touched."
   ],
@@ -29,11 +28,12 @@
   "validation_plan": [],
   "unknowns": [
     "SPLIT 2026-08-24, dev-ruled. The DL-236 checker work, the document corrections and the migration moved to `docs/cascades/seal-enforce/`. gate-fix failed plan-QA four rounds; both lenses verified GF-B1 and GF-B2 CLEAN in rounds 3 and 4 while every unresolved finding landed on the methodology half. This cascade is now only the hook.",
-    "THE BOOTSTRAP CARVE-OUT IS WITHDRAWN. `require_children_complete` is TRUE. Round 3 traced the cycle to its real cause: the plan-QA twins carried `blocked_by: ['GF']`, which is verbatim DL-236:8236's own falsifier ('a plan-QA twin carrying a blocked_by'). With the blocker removed there is no cycle and no carve-out is needed. The record governs intent per HYLLA.md precedence; keeping a DL-236-violating shape to keep the pre-GF-B3a checker green was the defect.",
-    "CROSS-CASCADE COLLISION, ENFORCED not commented: `docs/cascades/tooling/TL-B1` targets `subagent_gate.py` and `subagent_gate_test.py`, the same files as GF-B1/GF-B2, and carried the ordering only in `comments[]` \u2014 orchestrator discipline, which DL-236:8226-8228 explicitly rejects. TL-B1 is SUPERSEDED in place; its replacement is authored only after gate-fix closes. TL-B2 was already superseded. `check_nodes.py` validates one directory at a time, so this collision is structurally invisible to it.",
+    "THE BOOTSTRAP CARVE-OUT IS WITHDRAWN. `require_children_complete` is TRUE. Round 3 traced the cycle to its real cause: the plan-QA twins carried `blocked_by: ['GF']`, which is verbatim DL-236:8236's own falsifier ('a plan-QA twin carrying a blocked_by'). With the blocker removed there is no cycle and no carve-out is needed. The record governs intent per HYLLA.md precedence; keeping a DL-236-violating shape to keep the current checker green was the defect.",
     "GF-B1's authority root is the `__file__`-derived module constant, mirroring `check_nodes.py:144`. It is NOT the payload `cwd`. After GF-B1 the payload-derived `REPO_CWD` survives only on the validator-exemption path (`subagent_gate.py:145-147`), which is why AF37(f) is now scoped to that path rather than describing `_confined`.",
     "The two bypasses are LATENT. Control per section 11.2: every delegate was audited with `agent_audit.py --agent <id>`; the per-call streams show zero out-of-scope writes from confined personas. That is a positive-control artifact, not an unsupported absence claim.",
-    "THE SEAL EXISTS IN DATA HERE. GF-SEAL is a confluence blocked by both plan-QA twins, and both builders are blocked by it. The checker does not yet ENFORCE that shape - seal-enforce does - so this is conformance ahead of enforcement, which is the honest order."
+    "THE SEAL EXISTS IN DATA HERE. GF-SEAL is a confluence blocked by both plan-QA twins, and both builders are blocked by it. The checker does not yet ENFORCE that shape - seal-enforce does - so this is conformance ahead of enforcement, which is the honest order.",
+    "CROSS-CASCADE COLLISION with `docs/cascades/tooling/TL-B1`, which targets the same two hook files. Round 5 found the previous wording BYTE-FALSE \u2014 it claimed TL-B1 was 'SUPERSEDED in place' while `TL-B1.json` read `status: pending`, with the ordering living only in `comments[]`. TL-B1 is NOW actually superseded on disk; its replacement is authored only after gate-fix closes. `check_nodes.py` validates one directory at a time, so this is structurally invisible to it.",
+    "ID MAPPING after the 2026-08-24 split, so historical comments stay readable: GF-B3a is now `seal-enforce/SE-B1`, GF-B3b is SE-B2, GF-B3c is SE-B3, GF-B3e is SE-B4, GF-B3d is SE-B5, GF-P2 is SE-P1. Comments are not rewritten; only live acceptance and unknowns were corrected."
   ],
   "seams": [],
   "require_children_complete": true,

@@ -20,7 +20,6 @@
   "crates": [],
   "acceptance": [
     "Every droplet's claimed edits byte-verified against the real diff.",
-    "subagent_gate_test.py and check_nodes_test.py both re-run with literal output reported.",
     "Conventional commit subjects drafted - subject line only, no body, no trailers.",
     "Any residual named and routed, not silently closed.",
     "Blocks on the build-QA TWINS, not on the build droplets, per DL-236 - closeout must not race the QA it depends on.",

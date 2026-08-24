@@ -25,7 +25,8 @@
     "`docs/cascades/FORMAT.md:161` no longer says plan-QA twins are 'correctly targeted and blocked'.",
     "The two stale case counts are refreshed against real bytes: `FORMAT.md:125` says 40 cases while `.claude/hooks/subagent_gate_test.py` holds 67, and `FORMAT.md:174` claims 16 for `check_nodes_test.py`. Both must be re-counted AFTER GF-B1/GF-B2/SE-B1/SE-B2/SE-B3 have added their cases, which is why this droplet lands last.",
     "NO code changes. This droplet is documents only; a checker edit here is scope creep and a FAIL.",
-    "Every claim written here is byte-verified at the time of writing. Anchors captured before an edit to the same file are stale \u2014 planner trap 2, measured this session on FORMAT.md."
+    "Every claim written here is byte-verified at the time of writing. Anchors captured before an edit to the same file are stale \u2014 planner trap 2, measured this session on FORMAT.md.",
+    "TWO MORE FORMAT.md LINES ARE CORRECTED, owned by NEITHER cascade until round 5 found them. `FORMAT.md:118` names `WRITE_CONFINED_AGENTS` as the confinement list, and `:143-144` residual 1 reads 'Only the six listed agent_types are confined. A new planner or QA persona is unconfined until its name is added to WRITE_CONFINED_AGENTS.' gate-fix's GF-B2 INVERTS both \u2014 an unrecognised `cas_*` becomes confined by default. FORMAT.md is already in this droplet's paths, so this costs no file-count change. RE-DERIVE both line numbers; gate-fix edits nothing in this file but other droplets here do."
   ],
   "context_blocks": [
     {
@@ -62,7 +63,7 @@
     {
       "ts": "2026-08-24",
       "author": "orchestrator",
-      "body": "GF-B2 added to blocked_by. Clause 5 requires re-counting FORMAT.md:125 AFTER GF-B1/GF-B2 add cases, but neither was an ancestor - the ordering lived in prose, the exact failure mode the root's unknowns condemn in tooling/TL-B1 citing DL-236:8226-8228."
+      "body": "ORDERING IS ORCHESTRATOR-ENFORCED, NOT A BLOCKER. This droplet re-counts the hook suite total, which gate-fix's GF-B1/GF-B2 change, so gate-fix must close first. `blocked_by` cannot express it - check_nodes.py validates one directory at a time. An earlier comment claimed GF-B2 had been added to blocked_by; that was false against the bytes and is withdrawn."
     }
   ],
   "outcome": null

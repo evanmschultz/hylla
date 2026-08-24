@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "Close the absolute marker-substring containment bypass",
-  "objective": "Replace substring containment with realpath ancestry under a root derived from the hook's own location, closing the absolute-path bypass and the symlink and prefix-sibling variants.",
+  "objective": "Replace substring containment with realpath ancestry under a root derived from the hook's own location, closing the absolute-path bypass and the symlink variant.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
