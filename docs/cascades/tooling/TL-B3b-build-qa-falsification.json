@@ -1,0 +1,33 @@
+{
+  "id": "TL-B3b-build-qa-falsification",
+  "cascade": "tooling",
+  "parent": "TL",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build-QA falsification: TL-B3b",
+  "objective": "Attack to refute: unexecuted evidence, a test that cannot go red, scope creep, a gate that certifies its own implementation.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TL-B3b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: a fixture whose adjudicated answer no CLAIM_SCHEMA rule actually produces - the fixture invented a rule instead of reporting a gap.",
+    "Second: a span drawn from invented prose rather than real corpus bytes.",
+    "Third: this droplet overwrote a sibling's fixtures in the shared file.",
+    "Fourth: more fixtures than the stated count, putting the prose droplet over budget."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TL-B3b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

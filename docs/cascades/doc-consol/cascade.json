@@ -1,0 +1,49 @@
+{
+  "id": "DC",
+  "cascade": "doc-consol",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "Doc consolidation - inventory and ruling cascade",
+  "objective": "Inventory every claim across the 22 claim-bearing documents, verify each against real bytes, find every fact with more than one home, and produce the list the dev rules from.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "docs/cascades/doc-consol/inventory",
+    "docs/cascades/doc-consol/MERGED_INVENTORY.json",
+    "docs/cascades/doc-consol/DEV_LIST.md",
+    "docs/cascades/doc-consol/P1_ORACLE.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "All 22 corpus files are inventoried under ONE shared schema. CORPUS_MANIFEST.md accounts for all 33 markdown candidates as IN or OUT with a rule; an unaccounted candidate is a FAIL, and the manifest's own enumeration command must reproduce its headline count.",
+    "Every fact appearing in more than one document is identified exactly once with all its homes - the DL-203 violation inventory.",
+    "Duplicate detection rests on DC-C1's within-bucket all-pairs reconciliation, NOT on dup_key collision - the controlled vocabulary buys one BUCKET, never one KEY, and any acceptance implying otherwise is a defect.",
+    "Inbound references are enumerated from docs/, CODE, and .claude/ for every corpus file before any deletion is planned; two surfaces is a FAIL.",
+    "docs/MVP_DECISIONS_LOG.md is inventoried for COMPARISON - its lanes populate compare_to/agreement - and is never edited; docs/PLATFORM_VISION.md:200-204 is never edited.",
+    "docs/cascades/ node records and .claude/ are NOT consolidation targets - working machinery for logging, audit and agent-to-agent handoff (dev-directed 2026-08-23).",
+    "EVERY merged row reaches the dev with a disposition slot; prioritization controls order only.",
+    "No file is deleted in this cascade. Deletion belongs to the fold cascade, after DC-FORK and after that cascade's own DL-212 seal."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [
+    "Target shape (one file vs two) is the dev's ruling, not a planner assumption.",
+    "SPEC.md is self-liquidating by DL-220, so its inventory doubles as the liquidation worklist.",
+    "The five SPECNEW_DRAFT files are unbannered copies of normative SPEC claims; historical-evidence-needing-a-banner vs live-duplicate-needing-deletion is a dev ruling informed by DC-R10.",
+    "LANE BALANCE, measured not labelled: source volumes run 250 lines (DC-R9) to 3895 (DC-R15), a 15.6x spread. MVP_DECISIONS_LOG is split three ways at DL-76/DL-155 to cut the worst imbalance; SPECNEW stays one lane because cross-draft comparison is the point. DL-143's LOC budget does not govern kind:research, but section 3's measured-not-labelled rule does, and this is the measurement.",
+    "OWED BUILD UNIT 1 - adjudicated positive/negative FIXTURES for the inclusion test. CLAIM_SCHEMA.md states rules for seven divergent shapes, which narrows but does not close plan-QA finding 5. Until fixtures exist, two lanes may still emit different row counts; confidence:low plus DC-C1 arbitration is the mitigation.",
+    "OWED BUILD UNIT 2 - confine cas_research, cas_probe, cas_audit, cas_closeout and cas_retro in .claude/hooks/subagent_gate.py WRITE_CONFINED_AGENTS:84-88, with unit tests AND a live canary per FORMAT.md:129-136. Until then all seventeen dispatch nodes are RISKY: write scoping is honour-based and the orchestrator audits every stream.",
+    "OWED BUILD UNIT 3 - a real plan_authored barrier. check_nodes.py requires plan-QA twins blocked_by their target plan, section 7 requires blockers to COMPLETE before a child starts, and section 8 forbids a parent completing while a child is open. emb-batch, t0-eviction, pdfcaps and doc-consol all encode this shape, so it is a pre-existing METHODOLOGY defect, NOT specific to this cascade. NO exception is implemented anywhere - the earlier claim that 'plan authored is sufficient' was asserted, not built, and is withdrawn.",
+    "check_nodes.py is BROADER than a bare cycle checker - it validates required keys, filename/id match, within-directory duplicate ids, droplet planner fields, QA target_id/qa_phase, anchor_state, plan-QA twins, build-QA twins on complete, unknown keys, seam three-ref completeness, and prose plus context_block file:line resolution with bounds checking. What it does NOT implement, and what section 5.5 still requires: sibling path sharing, leaf acceptance composition, orphan/reachability, GLOBAL id uniqueness across cascades, and the seam-deferral hunt. Global uniqueness genuinely fails today: d2-alpha.md:174-221 defines S1..S8 colliding with emb2.md:116-122 and d2-5.md:319-348. Extending the seal is a candidate unit for the fold cascade."
+  ],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

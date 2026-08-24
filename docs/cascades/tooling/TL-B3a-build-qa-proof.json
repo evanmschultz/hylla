@@ -1,0 +1,32 @@
+{
+  "id": "TL-B3a-build-qa-proof",
+  "cascade": "tooling",
+  "parent": "TL",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build-QA proof: TL-B3a",
+  "objective": "Confirm the claim is supported by real bytes and executed evidence.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TL-B3a"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Exactly 4 fixtures present, each with a real re-derived span, an adjudicated row count, and the producing CLAIM_SCHEMA rule named.",
+    "All listed shapes covered.",
+    "Authored line count re-derived and within the droplet's stated prod_loc."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TL-B3a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

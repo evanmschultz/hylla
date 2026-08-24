@@ -1,0 +1,73 @@
+{
+  "id": "DC-R4",
+  "cascade": "doc-consol",
+  "parent": "DC",
+  "structural_type": "droplet",
+  "kind": "research",
+  "lens": null,
+  "title": "Claim inventory: CASCADE_METHODOLOGY.md, FORMAT.md",
+  "objective": "Extract every claim per CLAIM_SCHEMA.md from these sources and classify each against real bytes. Read-only. Produces inventory only - decides nothing. Source volume: 863 lines.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "docs/cascades/doc-consol/inventory/DC-R4.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Every row conforms EXACTLY to CLAIM_SCHEMA.md - all ten required fields present. Different fields break the DC-C1 merge and FAIL.",
+    "Every `subject` comes from the CONTROLLED VOCABULARY, and where a fact scopes several form-5 process nouns the BROADEST is used per the stated tie-break. A free-text subject without confidence:low is a FAIL.",
+    "Every `modality` is assigned by the five-step rule, not by feel. A bare declarative with no modal verb is IS, never MUST.",
+    "Every source_span is RE-DERIVED from real bytes. A span copied from the document's own cross-reference, or from this brief, is a FAIL.",
+    "No row carries IN CODE + E2E-CONFIRMED - inventory lanes are read-only and may not execute the oracle. Emitting it is a FAIL.",
+    "A modality:WILL code claim takes PLANNED / NOT IN CODE, never UNVERIFIED and never KNOWN FALSE.",
+    "Every manifest pin, version, yank or advisory is claim_type dependency, never code - dependency is FIRST in precedence precisely so code cannot swallow it.",
+    "Every IN CODE row names a PRODUCTION symbol; a test-only site is reported as NOT production per DL-200, which bans unqualified 'zero callers'.",
+    "Every KNOWN FALSE row cites the real bytes refuting the ASSERTION. Citation drift inside a claim is recorded in evidence as 'cited X, actual Y' and is NOT by itself KNOWN FALSE.",
+    "Every absence claim is recorded UNVERIFIED and routed, never confirmed - CASCADE_METHODOLOGY.md section 11.2 requires an accept-vs-control probe this lane cannot run.",
+    "The seven hard-case rules in CLAIM_SCHEMA.md are applied as written, not re-judged. A table cell asserting several predicates yields several rows.",
+    "Output is ONE JSON array at exactly docs/cascades/doc-consol/inventory/<this-lane-id>.json. Writing any other path is a FAIL - this lane's persona is NOT write-confined by subagent_gate.py, so the restriction is honour-based and IS audited.",
+    "NOTHING is folded, deleted, rewritten, or recommended for deletion. Inventory only - the dev rules disposition at DC-FORK."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/cascades/doc-consol/CLAIM_SCHEMA.md",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the shared schema - controlled vocabulary, modality rule, seven hard-case rules"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/cascades/doc-consol/CORPUS_MANIFEST.md",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "corpus boundary - 33 candidates, why these and not others"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/CASCADE_METHODOLOGY.md:1",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "PROCESS authority. Governs how WE build, never the product."
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/cascades/FORMAT.md:1",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the cascade RECORD-FORMAT authority. Carries a KNOWN duplicate: its one-file-per-node rule also lives verbatim at docs/MVP_DECISIONS_LOG.md:7169-7178"
+    }
+  ],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [
+    "Lane is RISKY because cas_research is absent from subagent_gate.py WRITE_CONFINED_AGENTS (:84-88), so write scoping is honour-based until that gate is extended. Orchestrator audits every lane's tool-call stream before accepting it."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,45 @@
+{
+  "id": "DC-P1",
+  "cascade": "doc-consol",
+  "parent": "DC",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "Define and DEMONSTRATE the E2E oracle",
+  "objective": "Establish operationally what IN CODE + E2E-CONFIRMED means here by EXECUTING it against one real sampled claim, so the token is grounded rather than asserted. NOT an inventory lane - emits an oracle report, not claim rows.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "docs/cascades/doc-consol/P1_ORACLE.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "One real code claim is selected and the E2E oracle EXECUTED: named production entrypoint, real deps, current SHA, exit 0, zero relevant skips, retained artifact.",
+    "The retained artifact path is reported. A claimed measurement with no retained artifact is not evidence.",
+    "If the oracle CANNOT be satisfied, say so and why - that is the finding, and it means IN CODE + E2E-CONFIRMED is unreachable for that claim shape.",
+    "The executed command is reported verbatim so DC-C1 and the dev can re-run it.",
+    "Output goes to docs/cascades/doc-consol/P1_ORACLE.json, NOT to inventory/ - this node emits oracle evidence, not schema-conformant claim rows, and DC-C1 must not try to merge it as a lane.",
+    "CARGO_TARGET_DIR is pinned to /private/tmp/hylla-gate per DL-167. Minting a new target dir is a FAIL."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/cascades/doc-consol/CLAIM_SCHEMA.md",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the oracle definition this probe grounds"
+    }
+  ],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [
+    "Whether ANY current claim can satisfy the full oracle, or whether every code claim lands at IN CODE, NOT E2E-CONFIRMED."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

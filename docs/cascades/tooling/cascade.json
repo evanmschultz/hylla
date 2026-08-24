@@ -1,0 +1,42 @@
+{
+  "id": "TL",
+  "cascade": "tooling",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "Cascade tooling prerequisites",
+  "objective": "Close the three tooling defects that structurally block the doc-consolidation cascade from dispatching, and that equally block emb-batch and t0-eviction.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/skills/cascade/check_nodes.py",
+    "docs/CASCADE_METHODOLOGY.md",
+    "docs/cascades/doc-consol/INCLUSION_FIXTURES.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Every cas_* persona holding Bash is write-confined, proven by a unit suite whose new cases go RED against the pre-change gate AND by a live canary against the current code.",
+    "The QA-sibling invariant is ENFORCED by check_nodes.py and all FIVE cascade directories check GREEN. The deadlock itself was already dissolved by migrating 16 plan-QA records to sibling placement; this cascade makes that shape non-regressable.",
+    "Adjudicated inclusion fixtures cover all seven hard-case shapes and the three measured divergences. FAILING CASE: any shape with no fixture, any fixture whose adjudicated answer no CLAIM_SCHEMA.md rule yields, or any fixture span that does not resolve against real bytes.",
+    "No production Rust or TS is touched - this cascade is dev tooling and governance only."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [
+    "BOOTSTRAP HAZARD, stated because it is real: TL-B1 changes the gate that confines agents, and TL-B2 changes the checker that validates cascades - including this one. Neither builder may certify its own change. THE TWO CONTROLS ARE NOT SYMMETRIC: TL-P1 is an independent live canary for TL-B1 ONLY - it exercises the gate and touches the checker not at all. TL-B2's only controls are its own RED negative test plus its falsification twin, which names the exact self-certification defect. The orchestrator byte-verifies both.",
+    "PERSONA MISMATCH: cas_rs_build is the Rust builder persona and these are Python tooling edits. Its toolset fits and no Python builder persona exists; recorded so it is a known deviation rather than an unnoticed one.",
+    "DEADLOCK RESOLVED BY DATA, NOT BY WAIVER: 16 plan-QA records across 8 plans were migrated to the sibling topology ta measured across 840 records - parent = the TARGET S parent, blockers = [target], target_id = target. No checker change was needed to break the cycle, and the blocker edge keeps its real ordering meaning. TL-B2 now only LOCKS that shape so it cannot regress.",
+    "The bootstrap circularity is GONE: TL's own plan-QA twins are now siblings, so they can run without TL completing first. TL-B1 still changes the gate that confines agents, so TL-P1's live canary remains the independent control for that half.",
+    "This cascade does NOT fix the section 5.5 checks check_nodes.py still lacks - sibling path sharing, leaf composition, orphan reachability, global id uniqueness, seam-deferral hunt - nor the live global id collisions among the legacy .md tables. Those remain open and are candidates for the fold cascade."
+  ],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

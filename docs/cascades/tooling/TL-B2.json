@@ -1,0 +1,72 @@
+{
+  "id": "TL-B2",
+  "cascade": "tooling",
+  "parent": "TL",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Lock the QA-sibling invariant in the checker",
+  "objective": "Add the sibling invariant to check_nodes.py so the deadlock cannot regress: a qa-* node's parent must never appear in its own blocked_by. The 16 live records were already migrated; this makes the shape enforceable rather than conventional.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "check_nodes.py FAILS any qa-* node whose `parent` appears in its own `blocked_by`. That pairing is what makes section 7 and section 8 close into a cycle; it is the exact shape all 16 live plan-QA records carried before migration.",
+    "The existing plan-QA twin requirement is UNCHANGED - both twins must still exist with correct target_id and qa_phase, and must still be blocked_by their target. The blocker edge carries real ordering and is NOT removed; only the parent relation changed.",
+    "check_nodes_test.py gains a negative case that goes RED on a qa-* node with parent == a member of its blocked_by, and stays GREEN on the migrated sibling shape. Demonstrate the RED and report the literal output - a rule with no test that makes it go red is not a rule.",
+    "ALL FIVE cascade directories re-check GREEN afterwards - doc-consol, emb-batch, pdfcaps, t0-eviction, tooling - with literal output per cascade.",
+    "NOTHING else in the checker changes. Do not touch build-QA twin checking, anchor_state, seam validation, ref resolution, or the twin-existence rule.",
+    "No node record is edited by this droplet. The migration already happened; this droplet only adds enforcement."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/check_nodes.py:64-80",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "require_twins - the existence/target/phase/blocker checks the new rule sits beside. RE-DERIVE; this is a hint"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/cascades/FORMAT.md:85-88",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the parent field note stating the invariant this droplet enforces"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/CASCADE_METHODOLOGY.md:452-475",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "section 5.3 - the three-relation table and the falsifier"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "test_loc": 35,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/doc-consol",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/emb-batch",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/pdfcaps",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/t0-eviction",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/tooling"
+  ],
+  "unknowns": [
+    "require_twins is SHARED by the plan and build phases. The new invariant applies to every qa-* node regardless of phase, so no phase-conditional branch should be needed - but the builder verifies that build-QA twins do not legitimately carry parent-in-blockers before asserting it globally."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

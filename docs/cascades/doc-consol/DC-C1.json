@@ -1,0 +1,66 @@
+{
+  "id": "DC-C1",
+  "cascade": "doc-consol",
+  "parent": "DC",
+  "structural_type": "confluence",
+  "kind": "audit",
+  "lens": null,
+  "title": "Merge fifteen inventories plus the P1 oracle; reconcile duplicates; produce the dev list",
+  "objective": "Merge every inventory lane, run the within-bucket all-pairs reconciliation that IS the duplicate-detection mechanism, and emit a list where EVERY row carries a disposition slot.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "DC-R1",
+    "DC-R2",
+    "DC-R3",
+    "DC-R4",
+    "DC-R5",
+    "DC-R6",
+    "DC-R7",
+    "DC-R8",
+    "DC-R9",
+    "DC-R10",
+    "DC-R11",
+    "DC-R12",
+    "DC-R13",
+    "DC-R14",
+    "DC-R15",
+    "DC-P1"
+  ],
+  "paths": [
+    "docs/cascades/doc-consol/MERGED_INVENTORY.json",
+    "docs/cascades/doc-consol/DEV_LIST.md",
+    "docs/cascades/doc-consol/PAIR_LEDGER.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "All FIFTEEN inventory lane files are present and schema-conformant, and the DC-P1 oracle report is read separately as evidence - P1 is NOT a lane and emits no claim rows. A missing or malformed lane FAILS the merge rather than being silently skipped.",
+    "Claims merged on dup_key. Every dup_key with more than one source_span is reported ONCE with ALL its homes.",
+    "PAIR_LEDGER.json is emitted: every candidate pair gets {a,b,verdict,rationale} with verdict in same-fact|distinct|contradiction|unresolved. Row ids are <lane-id>#<index>. The candidate set is every unordered within-bucket pair PLUS every confidence:low row against every other bucket. DC-C1 asserts processed-pair-count == candidate-count and reports BOTH numbers - a ledger shorter than its candidate set is an incomplete merge and FAILS. Key collision is only a pre-pass; a non-colliding pair is UNDETERMINED until the ledger rules on it.",
+    "EVERY merged row carries a disposition slot - not only rows in the priority tiers. Priority controls PRESENTATION ORDER and chunking ONLY, never completeness.",
+    "The dev-facing list is ordered: (1) duplicated across files, (2) KNOWN FALSE or CONTRADICTED, (3) UNENFORCED or PARTIALLY-ENFORCED, (4) STALE, (5) everything else. One line per row: claim, file:line, single status token.",
+    "Inbound-reference map: for every corpus file, every reference to it from docs/, from CODE (crates/, xtask/, app/src-tauri/, packaging/), and from .claude/ (skills AND agents AND hooks) is enumerated with the exact rg invocation. All THREE surfaces or the map FAILS - a grep covering docs/ but not skills/ is the measured defect that deleted ENRICHMENT_PARALLELISM.md and left the cascade skill pointing at two dead sections.",
+    "No deletion, fold, or rewrite is recommended or performed."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/cascades/doc-consol/CLAIM_SCHEMA.md",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the schema every lane emitted, incl. the dup_key LIMITS section"
+    }
+  ],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [
+    "Total row count is unknown until the merge runs; if it exceeds item-by-item review capacity the tiers become the review unit, but every row still carries a disposition slot.",
+    "DC-C1 is RISKY for the same reason the lanes are: cas_audit is also absent from WRITE_CONFINED_AGENTS."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

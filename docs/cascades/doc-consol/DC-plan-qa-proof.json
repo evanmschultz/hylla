@@ -1,0 +1,34 @@
+{
+  "id": "DC-plan-qa-proof",
+  "cascade": "doc-consol",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Plan-QA proof: DC root",
+  "objective": "Confirm the corpus boundary is exhaustive and the schema is actually applicable read-only.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DC"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "CORPUS_MANIFEST.md accounts for every markdown candidate; RE-RUN its own enumeration command and confirm it reproduces the headline 33.",
+    "The ten CLAIM_SCHEMA.md fields are each derivable read-only - test by extracting three real claims yourself and report any field you could not fill.",
+    "The form-5 tie-break resolves the HYLLA.md:472 / CASCADE_METHODOLOGY.md:399 pair to ONE bucket (dispatch), and the schema does NOT claim their keys collide.",
+    "No lane may assert the E2E oracle; a modality:WILL code claim has a valid token; a manifest pin resolves to claim_type dependency.",
+    "check_nodes.py GREEN, and state which section 5.5 checks it does NOT implement."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "DC",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

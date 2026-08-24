@@ -1,0 +1,33 @@
+{
+  "id": "TL-plan-qa-proof",
+  "cascade": "tooling",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "plan-QA proof: TL",
+  "objective": "Confirm the claim is supported by real bytes and executed evidence.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "All three droplets are within DL-143 budget and their sizing re-derived independently.",
+    "Every context_block anchor_state:existing resolves against real bytes.",
+    "The bootstrap hazard is named and controlled, not merely mentioned.",
+    "check_nodes.py returns GREEN on docs/cascades/tooling."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TL",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

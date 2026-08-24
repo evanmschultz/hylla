@@ -1,0 +1,42 @@
+{
+  "id": "TL-B1-build-qa-falsification",
+  "cascade": "tooling",
+  "parent": "TL",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build-QA falsification: TL-B1",
+  "objective": "Attack to refute: unexecuted evidence, a test that cannot go red, scope creep, a gate that certifies its own implementation.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TL-B1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: a test that passes both before and after the change, proving nothing - the 32/32-green-with-two-live-bypasses precedent.",
+    "Second: attached-form redirects (>path, >>path, N>path, >|path) untested for the new personas, which is exactly how the original bypass survived.",
+    "Third: a persona holding Bash that is still absent from the set.",
+    "Fourth: scope creep into WRITE_ROOT, the mutating-command table, or fail-closed behaviour.",
+    "Fifth: a builder persona wrongly ADDED to the confined set, which would break production-code writes."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/cascades/FORMAT.md:138-143",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the residual AND the builder carve-out at :143 - both halves, so neither lane over-confines"
+    }
+  ],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TL-B1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

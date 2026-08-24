@@ -1,0 +1,67 @@
+{
+  "id": "TL-B1",
+  "cascade": "tooling",
+  "parent": "TL",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Confine the eleven write-unconfined non-builder personas",
+  "objective": "Add cas_research, cas_probe, cas_audit, cas_closeout and cas_retro to WRITE_CONFINED_AGENTS so their Bash writes are confined under docs/cascades, closing the fail-open-by-omission residual.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "WRITE_CONFINED_AGENTS contains all eleven cas_* personas that hold Bash AND DO NOT hold Write/Edit. THIRTEEN personas hold Bash; cas_rs_build and cas_fe_build also hold Write and are DELIBERATELY excluded - FORMAT.md:143 says builders are intentionally NOT confined because they must write production code, and subagent_gate_test.py encodes the same carve-out. Confining a builder would strip it of that ability and is a FAIL, not a win. Re-derive the list from the ^tools: line of each .claude/agents/*.md - a plain grep for Write matches prose and gives five false positives.",
+    "subagent_gate_test.py gains cases for EACH newly confined persona covering BOTH spaced (> path) and attached (>path, >>path, N>path, >|path) redirect forms. The attached form is load-bearing: the suite was 32/32 GREEN while two attached-form bypasses were live because shlex does not split >path.",
+    "Each new test FAILS against the pre-change gate and PASSES after. A test that is green both before and after proves nothing - demonstrate the red for at least one case per persona and report the output.",
+    "Existing behaviour is unchanged: the six already-confined personas, the validator-path exemption, the git rule, and non-confined personas keeping full write access all still pass.",
+    "The full suite is run and its literal output reported. Do not summarize it.",
+    "NO change to WRITE_ROOT, to the mutating-command table, or to the fail-closed behaviour on unparseable segments."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/hooks/subagent_gate.py:84-88",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "WRITE_CONFINED_AGENTS - currently six planner/QA personas only"
+    },
+    {
+      "kind": "code",
+      "ref": ".claude/hooks/subagent_gate.py:357-362",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "non-confined agents short-circuit unless the command mentions git"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/cascades/FORMAT.md:138-143",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "the residual this closes - fail-open by OMISSION, stated when the gate shipped"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 10,
+    "test_loc": 120,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py"
+  ],
+  "unknowns": [
+    "Whether every cas_* persona actually holds Bash - the builder re-derives from .claude/agents/*.md rather than assuming the five named here."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

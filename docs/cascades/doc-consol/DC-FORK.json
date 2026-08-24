@@ -1,0 +1,35 @@
+{
+  "id": "DC-FORK",
+  "cascade": "doc-consol",
+  "parent": "DC",
+  "structural_type": "droplet",
+  "kind": "human-verify",
+  "lens": null,
+  "title": "Dev rules the list; this cascade CLOSES here",
+  "objective": "The dev rules disposition per fact. This cascade terminates here; the FOLD is a separate cascade planned from these rulings.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DC-C1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "EVERY merged row has a recorded dev disposition - not only prioritized ones, and not only surviving ones.",
+    "The fold/delete work is planned as a SEPARATE cascade, and no file is deleted before that cascade passes its own DL-212 whole-tree seal.",
+    "The fold cascade's scope includes an ENFORCEABLE drift check (dev-ruled 2026-08-23), so DL-203's one-fact-one-file rule stops being UNENFORCED."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [
+    "The fold cascade cannot be authored until this resolves, which is why DC terminates here rather than carrying an unplanned stage-two subtree.",
+    "ONE file vs TWO is the dev's ruling; HANDOFF names HYLLA.md + HANDOFF.md as a pair to argue with, not obey."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

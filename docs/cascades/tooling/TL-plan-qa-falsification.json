@@ -1,0 +1,33 @@
+{
+  "id": "TL-plan-qa-falsification",
+  "cascade": "tooling",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "plan-QA falsification: TL",
+  "objective": "Attack to refute: unexecuted evidence, a test that cannot go red, scope creep, a gate that certifies its own implementation.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: a droplet that certifies its own change - TL-B1 confining the gate that governs its own writes, or TL-B2 editing the checker that validates this very cascade.",
+    "Second: TL-B2's file scope spans a checker, its test, and a methodology doc; attack whether that is one coherent droplet or needs splitting under DL-143.",
+    "Third: an acceptance clause with no failing case.",
+    "Fourth: a persona/tool mismatch that would let a builder exceed its declared scope."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TL",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

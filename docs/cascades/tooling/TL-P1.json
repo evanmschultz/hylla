@@ -1,0 +1,46 @@
+{
+  "id": "TL-P1",
+  "cascade": "tooling",
+  "parent": "TL",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "Live canary: prove the extended gate is actually in force",
+  "objective": "Dispatch a real confined-persona agent against the CURRENT gate and observe DENY/ALLOW, because a passing unit suite has already certified a gate that was not in force.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TL-B1"
+  ],
+  "paths": [
+    "docs/evidence/TL-P1-canary.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A REAL agent of a newly confined persona is dispatched and attempts, at minimum: a no-space redirect outside docs/cascades (expect DENY), a no-space append outside (expect DENY), an in-scope write (expect ALLOW), and a read (expect ALLOW).",
+    "Observed outcomes are recorded per attempt and corroborated against the agent_audit stream - the agent's own account is a claim, never the evidence.",
+    "The canary is run against the CURRENT code, after TL-B1 lands. FORMAT.md:134-136 requires re-running it after ANY gate change; the first canary certified code that no longer exists.",
+    "If agent_type does not arrive as expected, the whole confinement is theatre - report that explicitly rather than inferring success from an absent denial.",
+    "The artifact goes to docs/evidence/TL-P1-canary.json, NEVER inside docs/cascades/tooling/. check_nodes.py:12 globs every *.json in a node directory and parses it as a node record, rejecting unknown keys at :139 - a canary artifact placed there turns the whole cascade RED."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/cascades/FORMAT.md:129-136",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "why the suite alone proves nothing - both measured reasons"
+    }
+  ],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [
+    "Whether agent_type arrives as the bare persona name for the newly added personas; only the live canary settles it."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

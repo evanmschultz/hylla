@@ -1,0 +1,32 @@
+{
+  "id": "TL-B2-build-qa-proof",
+  "cascade": "tooling",
+  "parent": "TL",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build-QA proof: TL-B2",
+  "objective": "Confirm the claim is supported by real bytes and executed evidence.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TL-B2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The checker rejects parent-in-own-blockers on qa-* nodes, and the negative test was demonstrated RED with output shown.",
+    "The twin-existence rule and the blocker requirement both survive untouched - verify by reading the diff, not the summary.",
+    "All five cascade directories re-checked GREEN, literal output per cascade."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TL-B2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

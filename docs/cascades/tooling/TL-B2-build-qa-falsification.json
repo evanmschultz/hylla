@@ -1,0 +1,34 @@
+{
+  "id": "TL-B2-build-qa-falsification",
+  "cascade": "tooling",
+  "parent": "TL",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build-QA falsification: TL-B2",
+  "objective": "Attack to refute: unexecuted evidence, a test that cannot go red, scope creep, a gate that certifies its own implementation.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TL-B2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: the new rule also fires on legitimate build-QA twins, or on probe/audit nodes, turning a valid cascade RED.",
+    "Second: the builder removed or weakened the blocked_by requirement while adding the parent rule - the blocker edge carries real ordering and must survive.",
+    "Third: a negative test that is green both before and after, proving nothing.",
+    "Fourth: collateral change to anchor_state, seams, ref resolution, or build-QA checking.",
+    "Fifth: the droplet edited node records instead of only adding enforcement."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TL-B2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

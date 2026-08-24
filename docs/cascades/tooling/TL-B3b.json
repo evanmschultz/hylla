@@ -1,0 +1,51 @@
+{
+  "id": "TL-B3b",
+  "cascade": "tooling",
+  "parent": "TL",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Adjudicated inclusion fixtures: compound sentence, list items, table cells, stale-citation",
+  "objective": "Author adjudicated fixtures for compound sentence, list items, table cells, stale-citation so two independent inventory lanes produce comparable row counts.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TL-B3a"
+  ],
+  "paths": [
+    "docs/cascades/doc-consol/INCLUSION_FIXTURES.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Exactly 4 fixtures, no more - an unbounded fixture count is how a prose droplet silently goes over budget.",
+    "Each fixture drawn from REAL corpus bytes and carries: the exact source span re-derived from the file, the adjudicated ROW COUNT, the split boundaries, and the reason for every exclusion.",
+    "These shapes are covered, one fixture each: compound sentence; list items; table cells; stale-citation-inside-a-claim.",
+    "Each fixture states the adjudicated answer AND names the CLAIM_SCHEMA.md rule that produces it. A fixture whose answer no stated rule yields is a FINDING to report upward, never a licence to invent a rule.",
+    "Appends to docs/cascades/doc-consol/INCLUSION_FIXTURES.md without rewriting a sibling's fixtures - the three droplets share this file and are serialized by blocked_by for exactly that reason."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/cascades/doc-consol/CLAIM_SCHEMA.md",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the rules these fixtures adjudicate"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 90,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [],
+  "unknowns": [
+    "Whether these fixtures bring two lanes into agreement is unmeasurable until two lanes run; DC-C1 arbitration remains the backstop."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
