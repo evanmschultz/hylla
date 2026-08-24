@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Internal errors DENY for confined personas instead of allowing",
   "objective": "Make the gate's catch-all fail CLOSED for write-confined personas, so a crash in the gate stops being an open door.",
-  "status": "in-progress",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "GF-B1"
@@ -82,7 +82,20 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "REOPENED by build-QA falsification. Two acceptance failures:\n(1) A NEW FAIL-OPEN, orchestrator-reproduced: `os.getcwd()` raising inside the try reaches the handler before identity is resolved, so a CONFINED persona's out-of-scope write is ALLOWED silently. The pre-change code allowed it too, but LOUDLY (uncaught traceback, non-zero exit); this droplet made the same fail-open QUIET, which is worse for detection - and control (5) as written BAKES THE ALLOW IN.\n(2) Controls (7) `cas_probe` runs python3 and (8) `cas_closeout` writes outside docs/cascades were mandated by acceptance and are ABSENT from the suite. Both pass when run by hand, so an incomplete unconfined set would regress with the suite still green.\nNeither was catchable by the proof lens: it is confined by the hook under review and structurally cannot execute the suite."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "FIX ACCEPTED, verified by the orchestrator's OWN reproduction rather than the builder's report. `os.getcwd()` now has a local `try/except OSError` that keeps `cwd = \"\"` and CONTINUES parsing, so identity resolves and a confined persona reaches the fail-closed handler. The probe that returned exit 0 / empty stdout / ALLOW now returns a deny decision, and `/tmp/escape_probe.txt` does not exist.\nThe two mandated controls landed with persona names as LITERALS - `cas_probe` runs python3, `cas_closeout` writes outside `docs/cascades` - so an incomplete unconfined set can no longer regress silently. The pre-existing vanished-cwd ALLOW case was VALID: it sent `cas_rs_build`, which is unconfined, so it is kept alongside the new confined DENY case rather than replaced.\nSuite 81 -> 84. Comment narration reduced to why-only; the `(AF37)` scope pointer and the not-filesystem-confinement disclaimer were kept deliberately - they are load-bearing scope, not provenance."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "built",
+    "evidence": [
+      "orchestrator reproduction re-run post-fix: the exact probe that returned ALLOW now returns DENY; no escape file created",
+      "suite 84/84 (81 prior + 3 added), verified independently",
+      "agent_audit a77b0f1c3e0b7f1fe: 0 git mutations, 0 out-of-scope, 2 graphify calls"
+    ],
+    "ts": "2026-08-24"
+  }
 }

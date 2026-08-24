@@ -162,6 +162,11 @@ CASES = [
     ("builder writes code (must NOT be gated)",
      "cat > crates/hylla-model/src/lib.rs", BUILD, "ALLOW"),
     ("builder runs python", "python3 -B foo.py", BUILD, "ALLOW"),
+    # Each non-builder unconfined persona is named LITERALLY: confining one by
+    # omission disables the work it is assigned. cas_probe executes GF-P1.
+    ("cas_probe runs python3", "python3 -B probe.py", "cas_probe", "ALLOW"),
+    ("cas_closeout writes outside docs/cascades",
+     "cat > docs/HANDOFF.md", "cas_closeout", "ALLOW"),
     ("Explore agent writes tmp", "cat > /tmp/x", EXPLORE, "ALLOW"),
     # --- the pre-existing git rule must survive the change ---
     ("planner git commit still denied", "git commit -m x", PLAN, "DENY"),
@@ -219,11 +224,11 @@ CWD_GONE = ("import os,sys;d=sys.argv[1];os.chdir(d);os.rmdir(d);"
             "os.execv(sys.executable,[sys.executable,'-B',sys.argv[2]])")
 
 
-def _cwd_gone_verdict():
+def _cwd_gone_verdict(command, agent_type):
     d = tempfile.mkdtemp()
     try:
         return _invoke(
-            json.dumps(_payload("git log", BUILD, "test-agent")),
+            json.dumps(_payload(command, agent_type, "test-agent")),
             argv=[sys.executable, "-B", "-c", CWD_GONE, d, GATE])
     finally:
         if os.path.isdir(d):
@@ -258,7 +263,12 @@ EXTRA = [
     ("malformed JSON allows cleanly", lambda: _invoke("{not json"), "ALLOW"),
     ("valid JSON that is not an object allows cleanly",
      lambda: _invoke("[1,2]"), "ALLOW"),
-    ("a vanished process cwd allows cleanly", _cwd_gone_verdict, "ALLOW"),
+    ("a vanished process cwd allows cleanly for a non-confined persona",
+     lambda: _cwd_gone_verdict("git log", BUILD), "ALLOW"),
+    # A cwd failure must not reach the handler ahead of identity: the payload
+    # names the persona, so an out-of-scope write still has to fail closed.
+    ("a vanished process cwd still DENIES a confined persona's outside write",
+     lambda: _cwd_gone_verdict("cat > /tmp/escape_probe.txt", PLAN), "DENY"),
 ]
 
 fails = 0

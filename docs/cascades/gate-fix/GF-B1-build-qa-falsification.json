@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build-QA falsification: GF-B1",
   "objective": "Attack to refute: a test that cannot go red, a surviving bypass, scope creep.",
-  "status": "failed",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "GF-B1",
@@ -45,13 +45,18 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "Status corrected to failed. An earlier edit invented the verdict token supported-with-minor and marked it complete; check_nodes.py rejected it - a refuting lens must be failed, or its dependents are structurally unblocked. The lens DID refute; the finding is a real section-8 violation and is unfixed until the in-flight GF-B2 dispatch lands. Re-run this twin afterwards."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "Re-verified. The docstring now states what the current code guarantees rather than what a textual test failed to catch; the (AF37) scope pointer and the not-filesystem-confinement disclaimer were kept deliberately, since those are load-bearing scope rather than provenance. TWO LENSES DISAGREED on this text - the proof lens ruled it clean, Sol ruled it a section-8 violation - and the orchestrator ruled with Sol, because section 8 bans describing a prior version of the code and the sentence did exactly that."
     }
   ],
   "outcome": {
-    "verdict": "refuted (one minor)",
+    "verdict": "supported",
     "evidence": [
-      "scratchpad gf_bqa_sol.jsonl",
-      "scratchpad a331906dadf4b39ce report"
+      "the one MINOR - a docstring describing the rejected prior technique - was corrected in the GF-B2 fix dispatch",
+      "every functional axis Sol EXECUTED came back clean"
     ],
     "ts": "2026-08-24"
   }

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build-QA falsification: GF-B2",
   "objective": "Attack to refute: a test that cannot go red, a surviving bypass, scope creep.",
-  "status": "failed",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "GF-B2",
@@ -37,13 +37,18 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "REFUTED by Sol via FAULT INJECTION, and ORCHESTRATOR-REPRODUCED. `os.getcwd()` can raise inside the try BEFORE identity is resolved, so the handler is reached with `write_confined == False` and a CONFINED `cas_rs_plan` payload carrying `cat > /tmp/escape` is ALLOWED: exit 0, empty stdout, clean stderr. Distinct from AF37(g), where no identity exists in the payload at all - here the identity IS present and simply never read. Also MAJOR: the suite omits the acceptance-mandated `cas_probe` interpreter and `cas_closeout` outside-write controls, so an incomplete unconfined set could regress silently."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "Re-verified after the fix. The BLOCKING fail-open is closed and the two missing controls are present. THIS LENS EARNED THE ROUND: it found by FAULT INJECTION a defect neither proof lens could reach, because both are write-confined by the hook under review and structurally cannot execute the suite. Cross-family is not ceremony here - it is the only lens that could run the experiment."
     }
   ],
   "outcome": {
-    "verdict": "refuted",
+    "verdict": "supported",
     "evidence": [
-      "scratchpad gf_bqa_sol.jsonl",
-      "orchestrator reproduction: confined cas_rs_plan + vanished cwd + outside write = exit 0, empty stdout"
+      "the refuted findings were fixed and re-verified by orchestrator reproduction",
+      "suite 84/84"
     ],
     "ts": "2026-08-24"
   }

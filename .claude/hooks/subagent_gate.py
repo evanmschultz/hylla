@@ -182,9 +182,8 @@ def _confined(path: str) -> bool:
     written only through NODE_WRITER, so field authority is structural rather
     than advisory. A shell that can rewrite the whole file can set any field.
 
-    Ancestry is decided on RESOLVED path COMPONENTS. A textual test admits an
-    outside path that merely carries the root as a substring, admits a sibling
-    sharing its prefix, and cannot see a link that leaves the root.
+    Ancestry is decided on RESOLVED path COMPONENTS, so a prefix sibling and a
+    link that leaves the root both fail the test.
 
     ONE resolved target, at parse time: this is not filesystem confinement, and
     a segment that changes directory first is a different problem (AF37).
@@ -355,20 +354,23 @@ def git_segment_verdict(tokens) -> str | None:
 
 
 def main() -> int:
-    # Resolved before anything can raise: the handler below decides on it, and
-    # an unbound local there would escape main() as a traceback on exactly the
-    # malformed-payload path that must stay open.
+    # The handler below decides on these, so they must be bound whatever
+    # raises: an unbound local would escape main() as a traceback on exactly
+    # the malformed-payload path that must stay open.
     write_confined = False
     cwd = ""
     try:
-        # Inside the try because a deleted process cwd raises, and BEFORE the
-        # payload cwd is read because the payload wins — it is the authority
-        # for the validator exemption.
-        cwd = os.getcwd()
+        try:
+            cwd = os.getcwd()
+        except OSError:
+            # A vanished process cwd must not preempt identity resolution — the
+            # handler can only fail closed for a persona it can name.
+            cwd = ""
         raw = sys.stdin.read()
         if not raw.strip():
             return 0
         hook_input = json.loads(raw)
+        # The payload is the authority for the validator exemption.
         cwd = hook_input.get("cwd") or cwd
         if hook_input.get("hook_event_name") != "PreToolUse":
             return 0
@@ -377,9 +379,9 @@ def main() -> int:
         # Subagent detection: agent_id/agent_type present ONLY for subagents.
         if not (hook_input.get("agent_id") or hook_input.get("agent_type")):
             return 0  # main session (orchestrator) — unrestricted
-        # Resolved before the payload is dereferenced further, so a crash in
-        # the rest of the decision path still knows who it is deciding for.
-        # An unnameable subagent is confined: a missing or empty type carries
+        # Identity must be known before anything else in the decision path can
+        # raise: the handler can only fail closed for a persona it can name.
+        # An unnameable subagent is confined — a missing or empty type carries
         # no evidence of write authority.
         agent_type = str(hook_input.get("agent_type") or "")
         write_confined = (
