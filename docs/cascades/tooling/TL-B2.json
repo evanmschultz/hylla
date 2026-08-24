@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Lock the QA-sibling invariant in the checker",
   "objective": "Enforce DL-235 so the deadlock cannot regress: a qa-* node's parent must never appear in its own blocked_by.",
-  "status": "pending",
+  "status": "failed",
   "risky": true,
   "blocked_by": [],
   "paths": [
@@ -55,6 +55,19 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-23",
+      "author": "orchestrator",
+      "body": "SUPERSEDED by GF-B3a. This droplet's acceptance asserted the plan-QA twin blocker requirement survives untouched; DL-236 repeals that edge. Two pending droplets targeting check_nodes.py with opposite acceptance is the shared-file collision section 3.1 rule 3 exists to catch, and it was invisible because the checker validates one directory at a time."
+    }
+  ],
+  "outcome": {
+    "verdict": "superseded",
+    "evidence": [
+      "docs/MVP_DECISIONS_LOG.md:8203-8238 (DL-236 repeals the twin blocker edge)",
+      "docs/cascades/gate-fix/GF-B3a.json (owns the checker change)"
+    ],
+    "ts": "2026-08-23"
+  }
 }

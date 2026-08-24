@@ -1,0 +1,41 @@
+{
+  "id": "GF-B3b-build-qa-falsification",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build-QA falsification: GF-B3b",
+  "objective": "Attack to refute: a test that cannot go red, a surviving bypass, scope creep.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-B3b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: the seal rule matches GF-C1, which is also a confluence, so closeout is mistaken for the seal.",
+    "Second: 'transitively blocked' implemented as a direct-edge check, so a builder two hops from the seal wrongly passes.",
+    "Third: an existing cascade quietly edited to keep the suite green instead of being reported.",
+    "Fourth: the reachability walk reuses the destructive Kahn pass and corrupts the acyclicity check."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:8203-8238",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-236 - the ONLY definition of the seal node. Nothing in CASCADE_METHODOLOGY.md, FORMAT.md, SKILL.md or the checker mentions it yet"
+    }
+  ],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "GF-B3b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

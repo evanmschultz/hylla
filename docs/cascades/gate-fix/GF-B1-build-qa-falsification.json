@@ -16,6 +16,7 @@
   "crates": [],
   "acceptance": [
     "Named most-likely-wrong: the fix uses startswith on canonical strings, so `/repo/docs/cascades-evil` still passes. Attack the prefix-sibling case specifically.",
+    "Second most-likely-wrong: the RELATIVE branch still string-prefix-matches without joining to the repo root, so `cd /tmp && echo x > docs/cascades/y.txt` still escapes. Attack this specifically - it was absent from the first draft of this droplet.",
     "Second: a symlink whose name is in-scope but whose realpath escapes - does canonicalization happen on the TARGET or only the root?",
     "Third: a test green both before and after the change.",
     "Fourth: the .json node-record exclusion silently dropped while refactoring.",

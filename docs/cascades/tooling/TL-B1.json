@@ -71,6 +71,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-23",
+      "author": "orchestrator",
+      "body": "SHARED-FILE ORDERING: this droplet targets .claude/hooks/subagent_gate.py, which GF-B1 and GF-B2 rewrite first. Re-plan against the POST-gate-fix file before dispatch; the containment logic and the error handler both change underneath it."
+    }
+  ],
   "outcome": null
 }

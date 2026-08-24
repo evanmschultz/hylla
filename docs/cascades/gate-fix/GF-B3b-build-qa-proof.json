@@ -1,0 +1,40 @@
+{
+  "id": "GF-B3b-build-qa-proof",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build-QA proof: GF-B3b",
+  "objective": "Confirm the change is real, executed and bounded.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-B3b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A cascade with builders and no seal is RED, demonstrated; the seal is identified structurally, not by name.",
+    "A builder not transitively blocked by the seal is RED, demonstrated.",
+    "Directories failing the new rule are NAMED, not accommodated."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:8203-8238",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-236 - the ONLY definition of the seal node. Nothing in CASCADE_METHODOLOGY.md, FORMAT.md, SKILL.md or the checker mentions it yet"
+    }
+  ],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "GF-B3b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

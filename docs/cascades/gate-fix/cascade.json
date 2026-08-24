@@ -18,7 +18,7 @@
   "acceptance": [
     "A write-confined persona can no longer write outside this repository. The bypass is concrete: _confined tests a marker SUBSTRING on absolute paths, so `/tmp/docs/cascades/x` is allowed today.",
     "An internal gate error DENIES for confined personas instead of allowing, without bricking non-confined personas or the main loop.",
-    "The checker accepts unblocked plan-QA twins, still requires both twins to exist, enforces the DL-235 parent invariant, and validates the DL-236 seal.",
+    "The checker accepts unblocked plan-QA twins, still requires both twins to exist, enforces the DL-235 parent invariant, and validates the DL-236 seal. FAILING CASES, each of which must go RED: a plan node missing a twin; a qa-* node whose parent is in its own blocked_by; a cascade with build droplets and no confluence blocked_by every plan-QA twin; a build droplet not transitively blocked by that confluence.",
     "Every new rule and every fix carries a test demonstrated RED against the pre-change code. A test green both before and after proves nothing - this repo has shipped a 32/32-green suite while two bypasses were live.",
     "No production Rust or TS is touched."
   ],
@@ -26,9 +26,10 @@
   "sizing": null,
   "validation_plan": [],
   "unknowns": [
-    "THIS CASCADE USES THE PRE-DL-236 SHAPE: its own plan-QA twins carry blocked_by[GF] and it has NO seal node, because GF-B3 is the droplet that teaches the checker the new shape. Expressing the seal here before that lands would recreate the very cycle DL-236 removes. Builders are therefore released by orchestrator discipline after plan-QA passes, exactly as every cascade has operated so far - and that discipline is what DL-236 exists to replace.",
+    "THE SEAL IS EXPRESSED HERE, and the earlier claim that it could not be was WRONG. check_nodes.py evaluates ONLY blocked_by (its Kahn pass); require_children_complete appears solely in the KNOWN key set and is never evaluated. So builders blocked_by the plan-QA twins is acyclic and GREEN today, at zero cost. All four build droplets carry those blockers. This cascade has no seal NODE only because GF-B3b is the droplet that teaches the checker to recognize one.",
     "GF-B1 and GF-B2 both edit subagent_gate.py and are serialized by blocked_by for that reason. GF-B3 edits only the checker and is independent of both.",
-    "The gate bypass is LATENT, not exploited: every delegate this session was audited and none attempted an out-of-scope write."
+    "The gate bypass is LATENT, not exploited: every delegate this session was audited and none attempted an out-of-scope write.",
+    "CROSS-CASCADE COLLISION, recorded per section 3.1 rule 3: docs/cascades/tooling/ is entirely pending and TL-B1 targets subagent_gate.py while TL-B2 targets check_nodes.py - the same files as GF-B1/B2 and GF-B3a/b. TL-B2's acceptance is DIRECTLY CONTRADICTED by GF-B3a: it asserts the twin blocker requirement survives untouched, which DL-236 repeals. TL-B2 is SUPERSEDED by this cascade and TL-B1 must be re-planned against the post-GF gate. check_nodes.py validates one directory at a time, so this collision is structurally invisible to it."
   ],
   "seams": [],
   "require_children_complete": true,

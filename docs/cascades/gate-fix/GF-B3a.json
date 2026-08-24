@@ -1,0 +1,63 @@
+{
+  "id": "GF-B3a",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Checker: unblocked plan-QA twins and the DL-235 parent invariant",
+  "objective": "Stop requiring a plan-QA twin to be blocked_by its target, and enforce that a qa-* node's parent never appears in its own blocked_by.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "GF-plan-qa-proof",
+    "GF-plan-qa-falsification"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A plan-QA twin with an EMPTY blocked_by is ACCEPTED. Today require_twins demands the target id in the twin's blocked_by; that is the edge DL-236 removes.",
+    "BOTH twins must still EXIST with correct target_id and qa_phase. The existence rule is what makes a missing twin detectable by name construction, and this checker's first GREEN certified a cascade with ZERO QA nodes. A negative test proves it still goes RED when a twin is missing or mis-targeted.",
+    "A qa-* node whose parent appears in its own blocked_by FAILS - the DL-235 invariant.",
+    "Each new rule has a negative test demonstrated RED against the pre-change checker; report literal output.",
+    "All six cascade directories still check GREEN after this droplet.",
+    "NO seal rules here - GF-B3b owns those. Adding them is scope creep and a FAIL."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/check_nodes.py:64-80",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "require_twins - existence/target/phase checks to KEEP, and the blocked_by clause to REMOVE. RE-DERIVE; this is a hint"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/cascades/FORMAT.md:85-88",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the parent field note carrying the DL-235 invariant"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 25,
+    "test_loc": 45,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py"
+  ],
+  "unknowns": [
+    "require_twins is shared by the plan and build phases; the builder verifies build-QA twins do not legitimately rely on the blocker clause before removing it for both."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

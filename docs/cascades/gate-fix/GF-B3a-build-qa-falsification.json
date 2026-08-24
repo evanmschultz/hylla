@@ -1,0 +1,33 @@
+{
+  "id": "GF-B3a-build-qa-falsification",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build-QA falsification: GF-B3a",
+  "objective": "Attack to refute: a test that cannot go red, a surviving bypass, scope creep.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-B3a"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: relaxing the blocker clause also relaxes the EXISTENCE clause, so a cascade with zero QA nodes passes - the exact false GREEN this checker has already shipped.",
+    "Second: the DL-235 rule fires on legitimate build-QA twins or probe nodes.",
+    "Third: a negative test green both before and after.",
+    "Fourth: seal rules smuggled in from GF-B3b's scope."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "GF-B3a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

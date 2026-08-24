@@ -5,11 +5,14 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "Confine writes to THIS repo, not to any path containing the marker",
-  "objective": "Replace substring containment in _confined with canonicalization against the repository root, closing a bypass that lets a confined persona write anywhere on the filesystem.",
+  "title": "Confine writes to THIS repo - absolute AND relative",
+  "objective": "Resolve every write target against the repository root before deciding containment, closing two bypasses: substring matching on absolute paths, and relative targets that are never joined to a root at all.",
   "status": "pending",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "GF-plan-qa-proof",
+    "GF-plan-qa-falsification"
+  ],
   "paths": [
     ".claude/hooks/subagent_gate.py",
     ".claude/hooks/subagent_gate_test.py"
@@ -18,9 +21,10 @@
   "acceptance": [
     "An ABSOLUTE path outside the repository is DENIED even when it contains the marker substring. Today `/tmp/docs/cascades/x.txt` is ALLOWED: _confined tests `marker in norm + '/'`, which is satisfied by any path merely CONTAINING `/docs/cascades/`. That is the bypass being closed.",
     "Containment is decided by CANONICALIZING both the repository root and the target and testing ancestry - os.path.realpath on both sides, then a path-component comparison. A prefix string comparison is NOT sufficient: `/repo/docs/cascades-evil` shares a textual prefix with `/repo/docs/cascades` and must be DENIED.",
+    "A RELATIVE target is resolved against the REPOSITORY ROOT, not against the process cwd. Second live bypass, and it is easier to trigger than the first: SEPARATORS (:63) splits on `&&`, `cd` appears in neither INTERPRETERS nor MUTATING_CMDS, so `cd /tmp && echo x > docs/cascades/y.txt` yields segment 1 unexamined and segment 2 string-prefix-matched at :179-180 and judged confined - while the write lands in /tmp. A RED test MUST cover the cwd-outside-repo case.",
     "A SYMLINK whose name sits inside the root but whose realpath escapes it is DENIED. The current `.. not in p` guard does not catch this and is not a substitute for canonicalization.",
     "Existing ALLOW behaviour is preserved for genuine in-repo relative targets, and the `.json` node-record exclusion at _confined survives untouched - node records still route through the pinned writer.",
-    "subagent_test cases are added for: absolute-outside-with-marker, prefix-sibling directory, symlink escape, legitimate relative in-scope write, and legitimate absolute in-repo write. EACH new case is demonstrated RED against the pre-change gate and GREEN after; report the literal output of BOTH runs.",
+    "Tests are added for: absolute-outside-with-marker, prefix-sibling directory, symlink escape, RELATIVE-target-with-cwd-outside-the-repo, legitimate relative in-scope write, and legitimate absolute in-repo write. EACH new case is demonstrated RED against the pre-change gate and GREEN after; report the literal output of BOTH runs.",
     "The full existing suite still passes unmodified. Report its literal output - do not summarize.",
     "NO change to the exception handler, to INTERPRETERS, to EXEMPT_SCRIPTS, or to WRITE_CONFINED_AGENTS. Those are other units; touching them here is scope creep and a FAIL."
   ],
@@ -38,19 +42,26 @@
       "importance": "supporting",
       "anchor_state": "existing",
       "label": "the three stated residuals; :145 already concedes this is not OS-enforced, which is why the parse-side check must be exact"
+    },
+    {
+      "kind": "code",
+      "ref": ".claude/hooks/subagent_gate.py:357-359",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "REPO_CWD, set from the payload cwd - the PINNED root source, already available without touching main()"
     }
   ],
   "sizing": {
     "prod_symbols": 2,
-    "prod_loc": 30,
-    "test_loc": 90,
+    "prod_loc": 40,
+    "test_loc": 120,
     "prod_files": 1
   },
   "validation_plan": [
     "python3 -B .claude/hooks/subagent_gate_test.py"
   ],
   "unknowns": [
-    "Whether the repo root should come from CLAUDE_PROJECT_DIR, the hook's own location, or the cwd payload - the builder re-derives what main actually has available and reports the choice with its reason."
+    "The repository root comes from REPO_CWD, the module global already set from the payload cwd at subagent_gate.py:357-359. It is PINNED here rather than left to the builder: choosing CLAUDE_PROJECT_DIR or the hook's own location would add a main() edit, pushing this droplet to 3 changed symbols and overlapping GF-B2's declared symbol."
   ],
   "seams": [],
   "require_children_complete": false,
