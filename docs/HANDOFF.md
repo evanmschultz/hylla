@@ -32,6 +32,15 @@ disagree, the DL WINS and SPEC is the defect.** Read `DL-217` … `DL-230` befor
 - **DL-230** — the 19 open units are re-derived AT PLAN TIME by the unit's own planner, never in a
   sweep; §3's unverified warning stays until each row is individually retired.
 
+- **DL-234** — SUPERSEDES `DL-232`. Ingest REFUSES on GDD working rows; auto-clean REPEALED; the
+  explicit override cleans INSIDE the candidate-apply transaction; band-mutation authority is the
+  named gate `GATE-BAND-AUTHORITY`.
+- **DL-235** — a QA twin is its target's SIBLING, never its child. Three relations kept separate:
+  `parent` = tree shape · `blocked_by` = ordering · `target_id` = verification.
+- **DL-236** — AMENDS `DL-235`. A plan-QA twin carries NO `blocked_by`; each cascade carries ONE
+  `seal` confluence blocked by every plan-QA twin; every builder is blocked by the seal; closeout
+  blocks on every build-QA TWIN. **Not yet enforced — `GF-B3a/b/c` implement it.**
+
 - **DL-217** — TWO ids on every node AND edge: a deterministic path id (navigable, shared across
   versions) plus a per-version UUID. Built NOWHERE today. Carries the `a.b`/`y.z` worked example
   verbatim — that example IS the justification; never compress it away.
@@ -64,36 +73,26 @@ It also held §4 prompt rules that production code cites as a dev ruling (`hylla
 `prompts/mod.rs:2,:17`), and had to be restored. **Check every section AND every inbound reference
 INCLUDING FROM CODE before deleting any file.**
 
-### ⛔ RULING OWED BEFORE ANY T0 BUILD — ingest DELETES LIVE GDD WORKING ROWS
+### ✅ THE GDD DATA-LOSS FORK IS RULED — `DL-234` supersedes `DL-232`
 
-**This is a live product data-loss defect AND it refutes a ruling that is still standing.**
-Found by the cross-family seal lens 2026-08-12, orchestrator byte-verified.
+Ingest REFUSES on GDD working rows; auto-clean is REPEALED; the explicit override cleans INSIDE the
+candidate-apply transaction. Band-mutation authority is the named gate `GATE-BAND-AUTHORITY`, per
+DL-226 a NAME plus the PROPERTY and nothing more — five successive attempts to specify its mechanism
+were each refuted on their mechanics.
 
-`crates/hylla-ingest/src/pipeline.rs:839-845` calls `reconcile_working_band` before every apply
-(skipped ONLY when resuming the same candidate checkpoint). `crates/hylla-storage-libsql/src/reconcile.rs:367-374`
-then executes `DELETE FROM nodes WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3 AND
-version_start >= ?4 AND version_start % ?4 != 0` — the WHERE clause is **pure band arithmetic with
-NO liveness predicate**, and its own comment says it deletes *"open edits AND closed residue"*.
+**`T0-D1-b`'s scope still excludes the error type the ruling requires** (seal finding T0-1 below), and
+**five active documents still MANDATE the repealed auto-clean** — `SPEC.md:211-212` (INV-077),
+`HYLLA.md:134`, `docs/PLATFORM_VISION.md:233`, `docs/MVP_EXECUTION_PLAN.md:253`,
+`docs/DEFERRED.md:26`. Those five are the reconciliation work DL-234 creates.
+**Grepping `auto-clean` finds only four of them:** `SPEC.md:211` words it *"reported and cleaned
+before any apply"*, and its falsifier at `:212` — *"an ingest that commits while working-band rows
+remain"* — survives DL-234 intact while the *cleaning* half does not. INV-077 needs rewording, not
+deletion.
 
-**CONSEQUENCE 1 — `DL-232` IS REFUTED BY SHIPPED CODE.** It ruled ACCEPT-THE-TRIP on
-`reject_working_clobber`, but that trip is **UNREACHABLE via ingest** — the working rows are deleted
-before `apply` runs. `docs/cascades/t0-eviction/T0-P0.json:204` ALREADY RECORDED this
-("UNREACHABLE via the ingest path"), and the ruling was made without reading it — the §3.1 rule-1
-defect shape, committed by the orchestrator that maintains §3.1.
-**CONSEQUENCE 2 — DL-232 named "routing a live GDD session into reconcile auto-clean" as a BLOCKING
-defect. That IS the current shipped behaviour.** An ingest run while a GDD session is open destroys
-in-flight user work, silently.
-
-**THE FORK — dev ruling required, both arms cost a user something:**
-- **(A) REFUSE** — ingest fails loud when live working rows exist. Safe; a stale/abandoned session
-  then BLOCKS ingest until committed or abandoned. Needs a liveness signal that distinguishes a live
-  session from crash residue — `HYLLA.md` §1's reconcile contract (*"stranded working rows →
-  fail-loud report + auto-clean"*) is about STRANDED rows and does not answer this.
-- **(B) CONTINUE DELETING** — never blocks, silently loses in-flight edits. Cannot be squared with
-  §1's GDD contract as written.
-
-**The DL log is append-only: DL-232 must be SUPERSEDED by a new dated ruling naming it, not edited.**
-`T0-D1-b`'s scope also excludes the error type DL-232 requires (see seal finding T0-1 below).
+**READ `DL-234` BEFORE ANY T0 BUILD.** Its clause 2 (the conflict DTO) is currently unsatisfiable:
+`working_row_count` returns only a count and all four user-callable ingest surfaces stringify the
+error — MCP `internal_error(.., None)`, the FE devserver, Tauri, and the CLI's `anyhow`. `AF36`
+(`docs/DEFERRED.md`) holds the post-TX1 cleanup-loss residual the ruling deliberately leaves open.
 
 ### 🔴 UNFIXED SEAL FINDINGS — the 2026-08-12 seal REFUTED both cascades on all four lanes
 
@@ -145,37 +144,128 @@ RESOLVES `context_blocks[].ref` (whole-file by existence, line refs bounds-check
 - **T0-4 (MINOR)** — `T0-D2` aggregate arithmetic wrong (test_loc 700 not 640; 10 unique paths not
   11); parents' `unknowns[]` still say "may not be built until the ruling exists" though it exists.
 
-### PENDING WORK, in order
+### PENDING WORK, in order — REWRITTEN 2026-08-23
 
-**THE NEXT SESSION'S JOB IS DOC CONSOLIDATION, dev-directed 2026-08-23.** The seal round proved the
-PLAN ARTIFACTS are the bottleneck, not the code: four independent lenses refuted both cascades, and
-nearly every finding was a stale, contradictory, or unverified DOC claim. Consolidate before building.
+> **THIS REWRITE HAS NOT HAD AN INDEPENDENT LENS.** Every factual claim below was verified by the
+> orchestrator against real bytes — the five auto-clean sites, the `FORMAT.md` anchors, git state
+> post-`fetch`, the cascade node counts and statuses — but `HYLLA.md` §5 requires an adversarial pass
+> over orchestrator doc output and that pass was NOT run, because the session ended here. Treat these
+> claims as VERIFIED-BY-AUTHOR, which §11.3 says inherits none of the confidence of an independent
+> check. Re-derive before acting on any `file:line`.
 
-1. **RULE the GDD data-loss fork** (top of this section). Blocks all T0 build. Supersede DL-232.
-2. **CONSOLIDATE THE PLANNING SOURCES to ONE, or at most TWO.** Dev-directed target. Current sprawl:
-   `SPEC.md` (770) · `docs/MVP_DECISIONS_LOG.md` (8038, append-only, NEVER delete) ·
-   `docs/HANDOFF.md` (1211) · `docs/CASCADE_METHODOLOGY.md` (863) · `HYLLA.md` (769) ·
-   `docs/DEFERRED.md` (493) · `docs/ARTICLES.md` (445) · `docs/MVP_EXECUTION_PLAN.md` (354) ·
-   `docs/PLATFORM_VISION.md` (259) · `docs/DEPENDENCIES.md` (250) · plus 6 legacy `docs/cascades/*.md`.
-   **Work file-by-file under cascade methodology — this is a cascade, not a sweep.**
-   **⚠ GIT-TRACKED IS NOT A SUFFICIENT BAR FOR DELETION.** Every candidate file is already tracked
-   (verified), so tracking proves nothing. The bar is the one this file already states under VERIFY
-   BEFORE YOU DELETE: check EVERY section AND every inbound reference **including from CODE and from
-   `.claude/skills/`**. `ENRICHMENT_PARALLELISM.md` was deleted on a partial check and had to be
-   restored from git; separately the `/cascade` skill pointed at two dead sections for a day because
-   a grep covered `docs/` but not `skills/`. **Fold FIRST, delete SECOND, in that order.**
-   **PROTECTED, do not touch:** `docs/MVP_DECISIONS_LOG.md` (append-only, the only authority that has
-   never rotted) · `docs/PLATFORM_VISION.md:200-204`.
-3. **PRODUCE THE ITEMIZED TLDR LIST — this is the dev-facing deliverable.** For everything that
-   SURVIVES consolidation, and everything NOT clearly already in the code and confirmed by e2e:
-   one numbered line per item, so the dev can reply "2". Each line states the claim, its `file:line`,
-   and its status: **IN CODE + E2E-CONFIRMED** / **IN CODE, NOT E2E-CONFIRMED** / **UNVERIFIED** /
-   **KNOWN FALSE**. The dev goes through this list item by item. **Do not pre-decide anything a
-   ruling should decide.**
-4. **THEN fix the seal findings** (EB-1…EB-9, T0-1…T0-4 above), re-seal both cascades, build.
-5. **THEN code:** `emb-batch` · `t0-eviction` · chunking · identity · id drift · vector read leg.
+**Two things happened this session that reorder everything: the GDD fork was RULED, and the cascade
+TOOLING was proven unsound underneath the doc-consolidation work.** Three live defects were found in
+the shipped write gate and the DL-212 seal was discovered to be unenforceable. Doc consolidation is
+still the goal; it is now blocked on tooling that had to be fixed first.
 
-**PUSH STATE: re-derive with `git fetch origin` FIRST, then `git rev-list --count origin/main..HEAD`.** A count read WITHOUT fetching is a stale remote-tracking ref, not a fact — that exact error produced a false "133 commits unpushed" claim in this file on 2026-08-23. As of 2026-08-24 `origin/main == HEAD == 2c10091a` and nothing is unpushed. Push remains consent-gated; per §2.1 documentation-only changes ride with the next code wave, so a full gate is owed before any CODE push.
+**1. FINISH `gate-fix` — 19 nodes, GREEN, BOTH plan-QA lenses FAILED (round 2).**
+Its builders are structurally blocked behind two `status: "failed"` twins and CANNOT dispatch until
+the plan is revised and re-QA'd. That block is real, not discipline: `GF-B1.blocked_by` names both
+twins and §7 forbids starting on a failed blocker. **This is the first cascade in the repo where the
+seal exists in DATA.** Round-2 findings are applied; re-run BOTH lenses, then dispatch
+`GF-B1`, `GF-B2`, `GF-B3a`, `GF-B3b`, `GF-B3c`.
+
+**What gate-fix closes — three defects, all LATENT (every delegate this session was audited, zero
+out-of-scope writes):**
+- `subagent_gate.py` `_confined` absolute branch tests a marker SUBSTRING, so `/tmp/docs/cascades/x`
+  is ALLOWED. Fix: realpath ancestry under a `__file__`-derived root — NOT the payload `cwd`, which
+  is client-supplied and is itself `AF37(f)`.
+- The catch-all returns 0 (allow) on ANY internal error.
+- An `agent_type` in neither the confined set nor a known-unconfined set falls through as
+  UNCONFINED with full write access. The fix MUST enumerate the unconfined set: an
+  `agent_id`-presence discriminator alone would confine `cas_rs_build` and break production writes
+  (`docs/cascades/FORMAT.md:147`).
+
+**`AF37` holds six residuals a shell-parsing gate CANNOT close** — hardlinks, same-command symlink
+creation, unenumerated mutators, `mv` source, the `cd`-then-write segment-ordering escape, and the
+client-supplied `cwd`. The real fix is an OS-enforced boundary; `FORMAT.md:145` already concedes this
+gate is not one. **Do not let any doc claim gate-fix means "cannot write outside the repo".**
+
+**2. REBUILD `tooling` (29 nodes, GREEN, NOT sealed) at honest sizing.** Its thesis is sound and is
+the PoC the dev asked for: `WRITE_CONFINED_AGENTS` is a compiled frozenset no persona can override —
+exactly what `HYLLA.md` §1 forbids in the product. Personas DECLARE, the gate ENFORCES by path, and a
+declaration it cannot honour HARD-FAILS. **Its falsifier, which the first draft lacked: a control
+persona declaring a NON-`docs/cascades` root and MULTIPLE roots, changing behaviour with zero code
+edits.** Deleting a frozenset while an enum or a silent default preserves the same policy is theatre.
+`TL-B2` is SUPERSEDED in place (DL-236 repealed its premise); `TL-B1` carries a re-plan note because
+`GF-B1`/`GF-B2` rewrite `subagent_gate.py` underneath it. The execute-half constants
+(`EXEMPT_SCRIPTS`, `INTERPRETERS`, `MUTATING_CMDS`, `GIT_READONLY`) are still compiled and no droplet
+retires them — either add one or narrow the root's "write OR execute" claim.
+
+**3. THEN doc consolidation — `doc-consol`, 21 nodes, GREEN, NOT sealed.** 23 documents across 15
+inventory lanes, `CLAIM_SCHEMA.md` + `CORPUS_MANIFEST.md` (33 candidates, 23 IN / 10 OUT). The
+dev-facing deliverable is unchanged: **a numbered list, one line per claim, each with `file:line` and
+one status token, EVERY row carrying a disposition slot.** Duplicate detection does NOT rest on
+`dup_key` collision — the key appends a free-text predicate slug, so one fact in two wordings yields
+two keys. The mechanism is `DC-C1`'s all-pairs reconciliation with a stable row id, a pair ledger, and
+an asserted processed-pair count.
+
+**Drift already found byte-verified, as a preview:** the one-file-per-node rule lives verbatim in BOTH
+`docs/cascades/FORMAT.md:14-18` and `docs/MVP_DECISIONS_LOG.md:7169-7178` — same reasoning, same
+closing line — while that DL calls FORMAT.md "the single home for the field set".
+
+**4. THEN the deferred tooling work:** the audit-to-node join (neither hylla nor `ta` has it;
+`agent_record.py` already writes per-call JSONL to `.claude/agent-records/`, but NOTHING maps
+`agent_id` → node id, which is why §5's audit still depends on the orchestrator remembering to run
+`agent_audit.py --agent <id>`), the extraction fixtures, and graph-staleness handling.
+**Do NOT adopt `ta`'s "deny the graph tool on the build axis"** — Sol refuted it: §11.1 says refresh
+or mark stale, not deny, and phase does not encode freshness.
+
+**5. THEN the original code chain:** seal findings EB-1…EB-9 / T0-1…T0-4 · `emb-batch` · `t0-eviction`
+· chunking · identity · id drift · vector read leg.
+
+### FOUR PLANNER TRAPS MEASURED THIS SESSION — read before writing any node record
+
+1. **Count CHANGED symbols, not just NEW ones.** §3 says "new/changed" and the symbol axis (≥3) admits
+   NO justification band. Undercounted three times; caught by QA every time, never by the author.
+2. **Editing a file invalidates anchors captured before the edit.** Five anchors shipped that were
+   true when read and false when written, after `FORMAT.md` shifted by four lines. The checker
+   bounds-checks against EOF and never compares content to label, so GREEN proves nothing here.
+3. **Do not assert a defect mechanism you have not traced to its fix.** A "relative-path bypass" was
+   asserted and a fix prescribed that could not detect it — resolving a relative target against a
+   fixed root is a tautology; the real escape is segment ordering.
+4. **A refuting QA lens is `status: "failed"`, never `complete`.** `complete` structurally unblocks
+   its dependents. The checker catches this one; it caught it this session.
+
+### RULINGS MADE THIS SESSION
+
+`DL-234` GDD refusal, supersedes DL-232 · `DL-235` QA twins are SIBLINGS of their target · `DL-236`
+AMENDS DL-235 — twins carry NO blocker, the seal becomes a NODE. `AF36` post-TX1 cleanup-loss
+residual · `AF37` write-gate residuals.
+
+**`DL-236` IS NOT YET ENFORCED.** `check_nodes.py` still REQUIRES a twin's blocker, which is why every
+cascade still carries it; `GF-B3a` removes that and `GF-B3b`/`GF-B3c` add the seal rules. **All six
+directories will RED against the new seal rule until migrated — including `gate-fix` itself. That is
+expected and is named in `GF-B3b` acceptance, not a defect.**
+
+**16 plan-QA records across 8 plans were migrated to sibling placement** (`parent` = the target's
+parent). The invariant now matches `ta`'s corpus: zero QA nodes whose parent appears in their own
+blockers.
+
+**PUSH STATE, re-derived after `git fetch origin` on 2026-08-23: HEAD = `bb8917fb`, 7 commits
+unpushed, tree clean.** All seven are documentation and cascade records — no production Rust — so per
+`HYLLA.md` §2.1 they ride with the next code wave and no gate is owed for them alone. The last hosted
+CI run was on `84c1a34a`, which is now 7 behind; **no CI has run on HEAD.**
+
+1. ~~RULE the GDD data-loss fork~~ — DONE, `DL-234`.
+**THE DELETION BAR — unchanged, and it is the reason `doc-consol` inventories before it folds.**
+**⚠ GIT-TRACKED IS NOT A SUFFICIENT BAR FOR DELETION.** Every candidate file is already tracked, so
+tracking proves nothing. Check EVERY section AND every inbound reference **including from CODE and
+from `.claude/`** — skills AND agents AND hooks. `ENRICHMENT_PARALLELISM.md` was deleted on a partial
+check and restored from git; separately the `/cascade` skill pointed at two dead sections for a day
+because a grep covered `docs/` but not `skills/`. **Fold FIRST, delete SECOND.**
+**PROTECTED, do not touch:** `docs/MVP_DECISIONS_LOG.md` (append-only, the only authority that has
+never rotted) · `docs/PLATFORM_VISION.md:200-204`.
+**`docs/cascades/` node records and `.claude/` are NOT consolidation targets** — working machinery for
+logging, audit and agent-to-agent handoff (dev-directed 2026-08-23). `docs/cascades/FORMAT.md` IS in
+the corpus: the dev scoped out node RECORDS, and the format AUTHORITY is a different thing that
+carries a known duplicate. The five legacy `docs/cascades/*.md` node tables stay LEGACY-IN-PLACE,
+converted only when next touched, never in a sweep.
+
+**PUSH STATE: re-derive with `git fetch origin` FIRST, then `git rev-list --count origin/main..HEAD`.**
+A count read WITHOUT fetching is a stale remote-tracking ref, not a fact — that exact error produced a
+false "133 commits unpushed" claim in this file. Current value is recorded above; re-derive it rather
+than trusting the number. Push is consent-gated.
 
 ### `emb-batch` IS PLANNED AND NOT SEALED — no builder may dispatch
 
