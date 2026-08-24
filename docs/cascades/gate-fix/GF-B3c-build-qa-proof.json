@@ -1,0 +1,32 @@
+{
+  "id": "GF-B3c-build-qa-proof",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build-QA proof: GF-B3c",
+  "objective": "Verify the transitivity rule.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-B3c"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The builder-transitivity rule is enforced with a two-hop positive case passing and an unsealed builder going RED.",
+    "The reachability walk is new code, not a reuse of the destructive Kahn pass.",
+    "A correctly sealed cascade stays GREEN."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "GF-B3c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

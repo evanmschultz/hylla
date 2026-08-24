@@ -1,0 +1,61 @@
+{
+  "id": "GF-B3c",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Checker: prove every builder is transitively sealed",
+  "objective": "Walk blocked_by to prove each build droplet is reachable from its cascade's seal.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "GF-B3b"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A build droplet not TRANSITIVELY blocked by its cascade's seal is RED. A direct-edge check is insufficient: a builder two hops from the seal must PASS, and a RED test must cover the two-hop case.",
+    "The seal's blocked_by must be COMPLETE - a seal missing even one plan-QA twin is RED.",
+    "The reachability walk is NEW code. check_nodes.py:50-62's Kahn pass is DESTRUCTIVE on indegree and cannot be reused; reusing it would corrupt the acyclicity check.",
+    "A POSITIVE CONTROL: a correctly sealed multi-hop cascade stays GREEN.",
+    "Each rule has a negative test demonstrated RED; report literal output."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:8203-8238",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-236 - the seal defined as a NODE. The phrase 'seal' appears elsewhere as the PROSE phase barrier; what is absent everywhere is the node shape"
+    },
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/check_nodes.py:50-62",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the Kahn pass - DESTRUCTIVE on indegree, so the transitive-reachability walk must be new code, not a reuse"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 35,
+    "test_loc": 45,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py"
+  ],
+  "unknowns": [
+    "Every existing cascade reds until migrated; that is reported, not accommodated."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

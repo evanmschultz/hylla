@@ -20,11 +20,12 @@
   ],
   "crates": [],
   "acceptance": [
-    "An exception raised inside the gate's decision path DENIES the call for a write-confined persona. Today the catch-all returns 0 (allow) for every failure, so any internal error is a silent bypass - and ta's gate failing open on internal error is the model HYLLA.md section 1 and DL-211 exist to reject.",
-    "A payload carrying agent_id with a MISSING or UNKNOWN agent_type is treated as CONFINED. Today main derives write_confined by membership test alone, so an unrecognized agent_type falls through as NON-confined and gets full write access - a third fail-open path, distinct from the catch-all. A RED test must cover agent_id-present-with-unknown-agent_type.",
-    "Behaviour for NON-confined personas and for the main loop is UNCHANGED: they continue to pass through on error. Failing closed globally would brick every tool call in the session on any gate bug, which is why the current handler exists at all.",
-    "The error is still logged to the sidecar exactly as now - the deny must not cost the diagnostic.",
-    "A test INJECTS an exception into the decision path and asserts DENY for a confined persona and ALLOW for a non-confined one. Demonstrated RED against the pre-change gate; report literal output for both runs.",
+    "An exception raised inside the gate's decision path DENIES for a WRITE-CONFINED persona. Today the catch-all returns 0 (allow) for every failure, so any internal error is a silent bypass.",
+    "An agent_type present in NEITHER the confined set NOR an explicitly enumerated KNOWN-UNCONFINED set is treated as CONFINED. Today membership-test-only means an unrecognized agent_type falls through as NON-confined with full write access - a third fail-open.",
+    "THE KNOWN-UNCONFINED SET IS ENUMERATED IN THIS DROPLET, from the real persona files. `cas_rs_build` and `cas_fe_build` MUST be in it - FORMAT.md:147 says builders are intentionally unconfined because they must write production code. Confining a builder is a FAIL, not a win, and an agent_id-presence discriminator alone would do exactly that to all twelve personas.",
+    "Behaviour is UNCHANGED for personas in either enumerated set and for the main loop. A test asserts a builder still writes outside docs/cascades after the change.",
+    "The error is still logged to the sidecar - the deny must not cost the diagnostic.",
+    "Tests: an injected exception DENIES for a confined persona, ALLOWS for the main loop, and DENIES for an unknown agent_type; a builder still writes production paths. Each demonstrated RED against the pre-change gate; report literal output.",
     "NO change to containment logic - GF-B1 owns that and lands first."
   ],
   "context_blocks": [
@@ -34,19 +35,27 @@
       "importance": "primary",
       "anchor_state": "existing",
       "label": "the catch-all: `except Exception:` logs to a sidecar and returns 0, allowing the call"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/cascades/FORMAT.md:147",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "builders are intentionally NOT confined - the carve-out an agent_id-only discriminator would break"
     }
   ],
   "sizing": {
     "prod_symbols": 2,
-    "prod_loc": 30,
-    "test_loc": 70,
+    "prod_loc": 35,
+    "test_loc": 85,
     "prod_files": 1
   },
   "validation_plan": [
     "python3 -B .claude/hooks/subagent_gate_test.py"
   ],
   "unknowns": [
-    "If agent_type resolution ITSELF raises, the gate cannot distinguish confined from non-confined. RULED for this droplet: presence of agent_id is the discriminator - agent_id present means a subagent, so DENY; agent_id absent means the main loop, so ALLOW. That keeps the main loop unbrickable while closing the subagent path, and it must be stated in the code, not inferred."
+    "If the payload itself fails to parse, agent_id is never read and no discriminator exists, so that path must ALLOW - otherwise a malformed payload bricks the main loop. Routed to AF37 as a named residual rather than claimed closed.",
+    "Enumerating a second compiled set is a STOPGAP that adds compiled policy, which HYLLA.md section 1 forbids. It is accepted here because the alternative is a live fail-open, and it is retired by the tooling cascade's declaration work - which is the unit that removes both sets."
   ],
   "seams": [],
   "require_children_complete": false,

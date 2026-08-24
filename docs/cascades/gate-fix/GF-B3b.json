@@ -5,8 +5,8 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "Checker: validate the DL-236 seal topology",
-  "objective": "Require a seal node per cascade and prove every build droplet is transitively blocked by it, putting DL-212's phase barrier in the graph.",
+  "title": "Checker: identify the seal node structurally",
+  "objective": "Recognize exactly one seal per cascade, identified by structure rather than by name.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -14,17 +14,17 @@
   ],
   "paths": [
     ".claude/skills/cascade/check_nodes.py",
-    ".claude/skills/cascade/check_nodes_test.py"
+    ".claude/skills/cascade/check_nodes_test.py",
+    "docs/cascades/FORMAT.md"
   ],
   "crates": [],
   "acceptance": [
-    "The seal is identified STRUCTURALLY and UNAMBIGUOUSLY: a node with structural_type confluence whose blocked_by contains EVERY plan-QA twin in that cascade. Never by id, never by title. GF-C1 is also a confluence, so a naive 'the confluence' rule misfires - a RED test must include a cascade where closeout would be mistaken for the seal.",
+    "The seal is identified STRUCTURALLY: a node with structural_type confluence whose blocked_by contains EVERY plan-QA twin in that cascade. Never by id, never by title. GF-C1 is also a confluence, so a RED test must include a cascade where closeout would be mistaken for the seal.",
     "EXACTLY ONE seal per cascade. Zero seals with build droplets present is RED; two or more is RED.",
-    "The seal's blocked_by must be COMPLETE - missing even one plan-QA twin is RED.",
-    "A build droplet not TRANSITIVELY blocked by the seal is RED. This needs a reachability walk over blocked_by; the existing Kahn pass consumes indegree destructively and cannot be reused.",
-    "A POSITIVE CONTROL: one fully valid sealed graph stays GREEN. Without it a reject-everything checker passes.",
-    "The EXPECTED RED SET is named in advance: every existing cascade directory lacking a seal node is listed by name with its reason, and none is edited to keep the suite green. Migration is the orchestrator's follow-on.",
-    "Each rule has a negative test demonstrated RED; report literal output."
+    "A POSITIVE CONTROL: one fully valid sealed cascade stays GREEN. Negative tests alone are satisfied by a checker that rejects everything.",
+    "THE EXPECTED RED SET IS NAMED HERE: all six directories - doc-consol, emb-batch, gate-fix, pdfcaps, t0-eviction, tooling - because no cascade has a seal node yet. gate-fix REDS AGAINST ITS OWN RULE and that is expected, not a defect.",
+    "FORMAT.md's checking section defines the seal node in the same change; the checker must not enforce a shape the governing document never describes.",
+    "NO transitive-reachability work - GF-B3c owns that. Adding it is scope creep and a FAIL."
   ],
   "context_blocks": [
     {
@@ -32,27 +32,27 @@
       "ref": "docs/MVP_DECISIONS_LOG.md:8203-8238",
       "importance": "primary",
       "anchor_state": "existing",
-      "label": "DL-236 - the ONLY definition of the seal node. Nothing in CASCADE_METHODOLOGY.md, FORMAT.md, SKILL.md or the checker mentions it yet"
+      "label": "DL-236 - the seal defined as a NODE. The phrase 'seal' appears elsewhere as the PROSE phase barrier; what is absent everywhere is the node shape"
     },
     {
       "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:64-80",
+      "ref": ".claude/skills/cascade/check_nodes.py:50-62",
       "importance": "primary",
       "anchor_state": "existing",
-      "label": "require_twins - existence/target/phase checks to KEEP, and the blocked_by clause to REMOVE. RE-DERIVE; this is a hint"
+      "label": "the Kahn pass - DESTRUCTIVE on indegree, so the transitive-reachability walk must be new code, not a reuse"
     }
   ],
   "sizing": {
     "prod_symbols": 2,
-    "prod_loc": 45,
-    "test_loc": 60,
-    "prod_files": 1
+    "prod_loc": 30,
+    "test_loc": 40,
+    "prod_files": 2
   },
   "validation_plan": [
     "python3 -B .claude/skills/cascade/check_nodes_test.py"
   ],
   "unknowns": [
-    "Every existing cascade will red until migrated. That is expected and is reported, not accommodated."
+    "Every existing cascade reds until migrated; that is reported, not accommodated."
   ],
   "seams": [],
   "require_children_complete": false,

@@ -1,0 +1,33 @@
+{
+  "id": "GF-B3c-build-qa-falsification",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build-QA falsification: GF-B3c",
+  "objective": "Attack the transitivity rule.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-B3c"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: 'transitively blocked' implemented as a direct-edge check, so a builder two hops from the seal wrongly reds.",
+    "Second: the walk reuses the Kahn indegree map and corrupts the acyclicity result.",
+    "Third: no positive control, so a reject-everything checker passes.",
+    "Fourth: seal-identification logic duplicated here instead of reused from GF-B3b."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "GF-B3c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

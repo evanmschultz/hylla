@@ -22,10 +22,11 @@
   "crates": [],
   "acceptance": [
     "A plan-QA twin with an EMPTY blocked_by is ACCEPTED. Today require_twins demands the target id in the twin's blocked_by; that is the edge DL-236 removes.",
+    "The blocker requirement is RETAINED for `qa_phase == \"build\"`. DL-236 part 1 repeals it for PLAN-QA only, but require_twins is SHARED between phases, so an unscoped removal would leave a build-QA twin with an empty blocked_by GREEN and structurally dispatchable before its target builds. This is a design decision, not a builder call.",
     "BOTH twins must still EXIST with correct target_id and qa_phase. The existence rule is what makes a missing twin detectable by name construction, and this checker's first GREEN certified a cascade with ZERO QA nodes. A negative test proves it still goes RED when a twin is missing or mis-targeted.",
     "A qa-* node whose parent appears in its own blocked_by FAILS - the DL-235 invariant.",
     "Each new rule has a negative test demonstrated RED against the pre-change checker; report literal output.",
-    "The two documents this droplet makes FALSE are corrected in the same change: CASCADE_METHODOLOGY.md section 5.3 still says twins are 'blocked_by the plan', and FORMAT.md's checking section still says 'correctly targeted and blocked'. Leaving either standing ships a doc that contradicts the checker.",
+    "The two documents this droplet makes FALSE are corrected in the same change: CASCADE_METHODOLOGY.md:463's ordering row still reads `| ordering | blocked_by | [the target] |` with the narrative at :466-472, and FORMAT.md:161 still says 'correctly targeted and blocked'. Leaving either standing ships a doc that contradicts the checker.",
     "All six cascade directories still check GREEN after this droplet.",
     "NO seal rules here - GF-B3b owns those. Adding them is scope creep and a FAIL.",
     "A POSITIVE CONTROL: a fully valid cascade with unblocked twins stays GREEN. Negative tests alone are satisfied by a checker that rejects everything."
@@ -50,13 +51,13 @@
     "prod_symbols": 2,
     "prod_loc": 35,
     "test_loc": 55,
-    "prod_files": 2
+    "prod_files": 3
   },
   "validation_plan": [
     "python3 -B .claude/skills/cascade/check_nodes_test.py"
   ],
   "unknowns": [
-    "require_twins is shared by the plan and build phases; the builder verifies build-QA twins do not legitimately rely on the blocker clause before removing it for both."
+    "require_twins is shared by both phases; the phase-conditional split is RULED in acceptance rather than delegated."
   ],
   "seams": [],
   "require_children_complete": false,

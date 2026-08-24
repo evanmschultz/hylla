@@ -5,8 +5,8 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "Confine writes to THIS repo - absolute AND relative",
-  "objective": "Resolve every write target against the repository root before deciding containment, closing two bypasses: substring matching on absolute paths, and relative targets that are never joined to a root at all.",
+  "title": "Close the absolute marker-substring containment bypass",
+  "objective": "Replace substring containment with realpath ancestry under a root derived from the hook's own location, closing the absolute-path bypass and the symlink and prefix-sibling variants.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -19,15 +19,16 @@
   ],
   "crates": [],
   "acceptance": [
-    "An ABSOLUTE path outside the repository is DENIED even when it contains the marker substring: `/tmp/docs/cascades/x.txt` is ALLOWED today because containment tests `marker in norm + '/'`.",
-    "Containment is decided by CANONICALIZING both the repository root and the target and testing ancestry - os.path.realpath on both sides, then a path-component comparison. A prefix string comparison is NOT sufficient: `/repo/docs/cascades-evil` shares a textual prefix with `/repo/docs/cascades` and must be DENIED.",
-    "A RELATIVE target is resolved against the REPOSITORY ROOT, not against the process cwd. Second live bypass, and it is easier to trigger than the first: SEPARATORS (:63) splits on `&&`, `cd` appears in neither INTERPRETERS nor MUTATING_CMDS, so `cd /tmp && echo x > docs/cascades/y.txt` yields segment 1 unexamined and segment 2 string-prefix-matched at :179-180 and judged confined - while the write lands in /tmp. A RED test MUST cover the cwd-outside-repo case.",
-    "A SYMLINK whose name sits inside the root but whose realpath escapes it is DENIED. The current `.. not in p` guard does not catch this and is not a substitute for canonicalization.",
-    "Existing ALLOW behaviour is preserved for genuine in-repo relative targets, and the `.json` node-record exclusion at _confined survives untouched - node records still route through the pinned writer.",
-    "Tests are added for: absolute-outside-with-marker, prefix-sibling directory, symlink escape, RELATIVE-target-with-cwd-outside-the-repo, legitimate relative in-scope write, and legitimate absolute in-repo write. EACH new case is demonstrated RED against the pre-change gate and GREEN after; report the literal output of BOTH runs.",
-    "The full existing suite still passes unmodified. Report its literal output - do not summarize.",
-    "NO change to the exception handler, to INTERPRETERS, to EXEMPT_SCRIPTS, or to WRITE_CONFINED_AGENTS. Those are other units; touching them here is scope creep and a FAIL.",
-    "SCOPE, stated so the droplet is not judged against a claim it cannot meet: this closes PARSE-LEVEL containment only. Hardlinks, same-command symlink creation, unenumerated mutators and `mv` source mutation remain open under AF37 and are NOT this droplet's failure."
+    "An ABSOLUTE path outside the repository is DENIED even when it contains the marker substring. `/tmp/docs/cascades/x.txt` is ALLOWED today because containment tests `marker in norm + '/'`.",
+    "The repository root is derived from the HOOK'S OWN LOCATION - `Path(__file__).resolve().parents[2]` from `.claude/hooks/` - as a MODULE CONSTANT. Not from the payload `cwd`: that value is client-supplied, is already routed as an open residual in AF37(e), and must not be the authority root. `check_nodes.py:144` already uses exactly this `__file__` pattern, so it costs ZERO `main()` edits and adds no changed symbol.",
+    "Containment is decided by CANONICALIZING both root and target and testing ANCESTRY by path components. A string prefix is NOT sufficient: `/repo/docs/cascades-evil` shares a textual prefix with `/repo/docs/cascades` and must be DENIED.",
+    "A SYMLINK whose name sits inside the root but whose realpath escapes is DENIED. The existing `.. not in p` guard does not catch this.",
+    "A RELATIVE target continues to resolve against the derived root and keeps working for genuine in-repo writes. NO new denial class is claimed here - see the scope clause.",
+    "The `.json` node-record exclusion survives untouched; node records still route through the pinned writer.",
+    "Tests added for: absolute-outside-with-marker, prefix-sibling directory, symlink escape, legitimate relative in-scope write, legitimate absolute in-repo write. EACH demonstrated RED against the pre-change gate and GREEN after; report literal output of BOTH runs.",
+    "The full existing suite still passes unmodified; report its literal output.",
+    "SCOPE, stated so this droplet is not judged against a claim it cannot meet: this closes PARSE-LEVEL containment for a SINGLE resolved target. It does NOT and cannot close the `cd`-then-write escape, which is a SEGMENT-ORDERING problem, not a path-resolution one - resolving a relative target against a fixed root is a tautology and no honest RED test exists for it here. That escape, hardlinks, same-command symlink creation, unenumerated mutators and `mv` source are AF37.",
+    "NO change to the exception handler, INTERPRETERS, EXEMPT_SCRIPTS, or WRITE_CONFINED_AGENTS."
   ],
   "context_blocks": [
     {
@@ -46,10 +47,10 @@
     },
     {
       "kind": "code",
-      "ref": ".claude/hooks/subagent_gate.py:357-359",
+      "ref": ".claude/skills/cascade/check_nodes.py:144",
       "importance": "primary",
       "anchor_state": "existing",
-      "label": "REPO_CWD, set from the payload cwd - the PINNED root source, already available without touching main()"
+      "label": "the __file__-derived repo-root pattern to mirror - a module constant, no main() involvement"
     }
   ],
   "sizing": {
@@ -62,7 +63,7 @@
     "python3 -B .claude/hooks/subagent_gate_test.py"
   ],
   "unknowns": [
-    "The repository root comes from REPO_CWD, the module global already set from the payload cwd at subagent_gate.py:357-359. It is PINNED here rather than left to the builder: choosing CLAUDE_PROJECT_DIR or the hook's own location would add a main() edit, pushing this droplet to 3 changed symbols and overlapping GF-B2's declared symbol."
+    "The root is PINNED to the `__file__`-derived module constant. The earlier rationale for pinning REPO_CWD was byte-false: it claimed a non-payload root would force a `main()` edit and a third changed symbol, but `check_nodes.py:144` shows the `__file__` form is a module constant costing neither."
   ],
   "seams": [],
   "require_children_complete": false,

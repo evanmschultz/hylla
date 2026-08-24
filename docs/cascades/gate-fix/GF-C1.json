@@ -17,7 +17,9 @@
     "GF-B3a-build-qa-proof",
     "GF-B3a-build-qa-falsification",
     "GF-B3b-build-qa-proof",
-    "GF-B3b-build-qa-falsification"
+    "GF-B3b-build-qa-falsification",
+    "GF-B3c-build-qa-proof",
+    "GF-B3c-build-qa-falsification"
   ],
   "paths": [],
   "crates": [],
