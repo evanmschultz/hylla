@@ -144,125 +144,148 @@ RESOLVES `context_blocks[].ref` (whole-file by existence, line refs bounds-check
 - **T0-4 (MINOR)** — `T0-D2` aggregate arithmetic wrong (test_loc 700 not 640; 10 unique paths not
   11); parents' `unknowns[]` still say "may not be built until the ruling exists" though it exists.
 
-### PENDING WORK, in order — REWRITTEN 2026-08-24
+### PENDING WORK, in order — REWRITTEN 2026-08-24 (second rewrite this day)
 
-> **NOT INDEPENDENTLY LENSED.** Verified by the orchestrator against real bytes; `HYLLA.md` §5's
-> adversarial pass over orchestrator doc output was NOT run. §11.3: verified-by-author inherits none
-> of the confidence of an independent check. Re-derive every `file:line`.
+> **NOT INDEPENDENTLY LENSED.** Verified by the orchestrator against real bytes and real `git`/`gh`
+> state; `HYLLA.md` §5's adversarial pass over orchestrator doc output was NOT run. §11.3:
+> verified-by-author inherits none of the confidence of an independent check. Re-derive every `file:line`.
 
-**`gate-fix` WAS SPLIT (dev-ruled 2026-08-24).** It had failed plan-QA four times. Both lenses
-verified its security droplets CLEAN in rounds 3 and 4 while every unresolved finding landed on the
-DL-236 methodology half; the cascade had grown 19 → 27 nodes with the defect count still at three.
-The methodology half is now `docs/cascades/seal-enforce/`.
+**`gate-fix` IS CLOSED.** All 14 nodes `complete`; both cascade-level lenses SUPPORTED. It shipped the
+only production code of the session — `.claude/hooks/subagent_gate.py` and its suite. **Zero Rust,
+zero TS across all 26 unpushed commits** (measured: `git diff --name-only 84c1a34a..HEAD | grep -cE
+'\.(rs|ts|tsx)$'` = 0), so no cargo gate is owed for them.
 
-**1. `gate-fix` — 12 nodes. Four live defects in `.claude/hooks/subagent_gate.py`.**
-`GF-SEAL` → `GF-B1` (realpath ancestry under a `__file__`-derived root) → `GF-B2` (fail-closed on
-internal error; `cas_`-prefixed unknowns confined) → `GF-P1` (two-tier canary) → four build-QA twins
-→ `GF-C1`. Seven plan-QA rounds run; round 7 pending at time of writing.
+**FIVE DEFECTS CLOSED, each reproduced ALLOWED-before and DENIED-after — not asserted:**
+an absolute path carrying the `docs/cascades` marker substring · a symlink named inside the root whose
+realpath escapes · the catch-all returning 0 on any internal error for a confined persona · an
+unrecognised `cas_*` / missing-key / empty-string `agent_type` falling through unconfined · **and the
+fifth, found by build-QA falsification**: `os.getcwd()` raising before identity resolution SILENTLY
+allowed a confined persona's out-of-scope write. The pre-change code allowed it too, but LOUDLY, so the
+intermediate commit had made a fail-open quieter. Suite 67 → **84**; the current suite driven against
+the pre-cascade gate gives 76/84 with exactly the eight predicted REDs.
 
-**THE FOUR DEFECTS, each ALLOWED today, each byte-traced and lens-confirmed:**
-`/tmp/docs/cascades/x.txt` passes the marker-substring test at `:176-178` · a symlink named inside the
-root whose realpath escapes passes, since `'..' not in p` cannot see it · `"tool_input": [1]` raises at
-`:353`, is caught at `:389` and returns 0 · an unrecognised `cas_*` type falls through unconfined.
-The prefix-sibling case is **already DENIED** and is a regression control — claiming it RED made two
-rounds' acceptance unsatisfiable.
-
-**`AF37` now runs (a)–(h)** — hardlinks, same-command symlink creation, unenumerated mutators, `mv`
-source, the `cd`-then-write segment-ordering escape, the client-supplied `cwd` (now scoped to
-`_is_validator_run`), malformed payloads, and non-`cas_` agent types. **No doc may say gate-fix means
-"cannot write outside the repo."** `FORMAT.md:145` already concedes the gate parses shell text.
-
-**2. `seal-enforce` — 22 nodes, NEVER QA'd IN SPLIT FORM.** `SE-B1` (twin blocker repealed, DL-235
-parent invariant) → `SE-B2` (seal identified structurally) → `SE-B3` (transitive reachability) →
-`SE-B4` (`PROSE_REF`) → `SE-B5` (documents) → `SE-P1`; `SE-M1` migrates. Its nodes carry findings from
-four rounds against a DIFFERENT cascade shape — **nothing there inherits confidence.**
-**Its RED set is FIVE, not six: `gate-fix` already has `GF-SEAL` and is the POSITIVE CONTROL.**
+**1. `seal-enforce` — 27 nodes, round 1 of plan-QA DONE (both lenses REFUTED), findings APPLIED,
+round 2 OWED before any builder.** Chain: `SE-SEAL` → `SE-B1` (repeal the plan-QA twin blocker for the
+PLAN phase only; add the DL-235 parent invariant; make a non-empty plan-QA `blocked_by` a PROHIBITION)
+→ `SE-B2` (seal identified structurally AND by `kind: "seal"`) → `SE-B3` (transitive reachability) →
+`SE-B3a` (**NEW** — closeout blocks on build-QA twins, DL-236 part 3, which no droplet owned) →
+`SE-B4` (`PROSE_REF`) → `SE-B5` (documents) → `SE-P1` (probe) → `SE-M1` (migrate) → `SE-C1`.
+**RED SET IS FIVE, NOT SIX: `gate-fix` already carries `GF-SEAL` and is the POSITIVE CONTROL.**
 Migrating it would add a second seal and trip the exactly-one rule `SE-B2` introduces.
-**Cross-cascade, inexpressible as a blocker:** `SE-B5` re-counts the hook suite, which `GF-B1`/`GF-B2`
-change, so **gate-fix must close first**. `check_nodes.py` validates one directory at a time.
+**DEV-RULED 2026-08-24: node records are EXEMPT from DL-143's `>3 prod files` cap**, so `SE-M1` stays
+ONE node (~40 record writes across 5 directories) — records are DATA validated mechanically by
+`check_nodes.py`, not code needing review surface.
+**CROSS-CASCADE, inexpressible as a blocker:** `SE-B5` re-counts the hook suite, which `gate-fix`
+changed. That count went stale TWICE inside one session (67 → 72 → 84). Do not copy a number; re-count.
 
-**3. `tooling` — 29 nodes. `TL-B1` and `TL-B2` are both SUPERSEDED on disk.** `TL-B1` targeted the
-same two hook files as `GF-B1`/`GF-B2`; its replacement is authored only after gate-fix closes,
-against the real post-fix gate. The thesis is unchanged and is the PoC: `WRITE_CONFINED_AGENTS` is a
-compiled frozenset no persona can override — what `HYLLA.md` §1 forbids in the product. **Its
-falsifier: a control persona declaring a non-`docs/cascades` root AND multiple roots, changing
-behaviour with zero code edits.** The execute-half constants (`EXEMPT_SCRIPTS`, `INTERPRETERS`,
-`MUTATING_CMDS`, `GIT_READONLY`) are still compiled and no droplet retires them.
+**2. `tooling` — 29 nodes. `TL-B1` and `TL-B2` are both SUPERSEDED on disk.** `TL-B1`'s replacement is
+owed NOW that gate-fix has closed, and must be planned against the POST-fix gate. **The thesis got
+sharper, not weaker: `GF-B2` ADDED a second compiled constant (`KNOWN_UNCONFINED_AGENTS`), so the gate
+now hardcodes TWO policies where `HYLLA.md` §1 permits zero.** Falsifier unchanged: a control persona
+declaring a non-`docs/cascades` root AND multiple roots, changing behaviour with zero code edits.
+`TL-B6` carries measured findings about the audit records — see below.
 
-**4. `doc-consol` — 21 nodes, GREEN, NOT sealed, plan-QA never run.** 23 files, 15 lanes. Deliverable
-unchanged: **a numbered list, one line per claim, `file:line` + one status token, EVERY row carrying a
-disposition slot.** Duplicate detection rests on `DC-C1`'s all-pairs pair-ledger, never on `dup_key`
-collision.
+**3. `doc-consol` — 21 nodes, GREEN, NOT sealed, plan-QA NEVER RUN.** 23 files, 15 lanes. The dev's
+original ask. Deliverable unchanged: **a numbered list, one line per claim, `file:line` + one status
+token, EVERY row carrying a disposition slot.** Duplicate detection rests on `DC-C1`'s all-pairs
+pair-ledger, never on `dup_key` collision.
+**Owed-unit reconciliation, CORRECTED — an earlier note here was exactly INVERTED:** `GF-B2` lists
+`cas_research`, `cas_probe`, `cas_audit`, `cas_closeout`, `cas_retro` as known-**UN**confined,
+deliberately. So owed-unit-2 is **STILL OPEN**, not closed by gate-fix, and its seventeen dispatch nodes
+remain RISKY on honour-based write scoping. Owed-unit-3 belongs to `seal-enforce`. Owed-unit-1
+(adjudicated inclusion fixtures) is `tooling` `TL-B3a/b/c` and still gates the lanes.
 
-**5. THEN** the audit-to-node join, extraction fixtures, graph-staleness handling; then seal findings
-EB-1…EB-9 / T0-1…T0-4 · `emb-batch` · `t0-eviction` · chunking · identity · id drift · vector reads.
+**4. THEN** the audit-to-node join, extraction fixtures, graph-staleness handling.
+**5. THEN** seal findings EB-1…EB-9 / T0-1…T0-4 · `emb-batch` · `t0-eviction` · chunking · identity ·
+id drift · vector reads.
 
-### TWO OPEN FINDINGS THE DEV PARKED 2026-08-24
+### OWED BY `gate-fix`, routed not closed
 
-1. **An UNACCOUNTED corpus candidate.** `crates/hylla-harness/tests/fixtures/PROVENANCE.md` is
-   git-tracked and appears in NEITHER `CORPUS_MANIFEST.md`'s 23-file IN table NOR its 10-row OUT
-   table. Real enumeration is **34**, not 33 — `doc-consol` `acceptance[0]` calls that a FAIL. Root
-   cause: that clause also requires the count be reproducible from **the manifest's own enumeration
-   command, and the manifest carries no such command.** Authored, not derived.
-2. **The checker's fixture coupling.** `check_nodes_test.py:15-16` pins its GREEN reference fixture to
-   the REAL `docs/cascades/pdfcaps`. Any rule that REDs pdfcaps silently breaks seven GREEN-expected
-   cases, and the RED-expected cases then pass for the wrong reason. `SE-B1` owns normalizing it.
+1. **`AF37` now runs (a)–(k) — ELEVEN residuals, all OPEN.** Three are new this session and two were
+   found in the FINAL review. **(i)** a `deny()` inside the exception handler that itself raises escapes
+   `main()`, exits non-zero, is non-blocking, and therefore ALLOWS. **(j)** the `.json` node-record
+   exclusion is LEXICAL while containment is RESOLVED, so a pre-existing symlink aliasing a record
+   defeats it in two individually-allowed segments. **(k)** — orchestrator-reproduced — `_confined`
+   resolves a RELATIVE target against `REPO_ROOT` while the shell runs wherever it runs: `cat >
+   docs/cascades/x` from a cwd of `<repo>/crates` is ALLOWED and lands OUTSIDE the write root, **with no
+   `cd`**, so (e) does not cover it. **(k) is why (f) may NOT be described as scoped to
+   `_is_validator_run` alone** — that over-narrow wording was written by the orchestrator and is retracted.
+2. **The denial text names a class it should not.** An unrecognised `cas_*` is told "Planner and QA
+   personas may write ONLY under docs/cascades/" — a class it is not in, pointing it at the wrong rule.
+   Verified live with a `cas_unknown_new` payload.
+3. **A confined-tier canary re-run at HEAD.** `FORMAT.md:139-140` mandates a re-run after ANY gate
+   change; `GF-P1`'s 81/81 predates the final fix. Materially cosmetic per both lenses, literally owed.
+4. **`FORMAT.md:125` says "40 cases"; the real count is 84.** Owned by `seal-enforce/SE-B5`, which
+   correctly mandates a RE-COUNT rather than a copied number.
 
 ### PLANNER TRAPS MEASURED — read before writing any node record
 
-1. **Count CHANGED symbols, not just NEW ones.** §3 says "new/changed"; the ≥3 axis admits no
-   justification band. Undercounted three times; caught by QA every time, never by the author.
+1. **Count CHANGED symbols, not just NEW ones.** The ≥3 axis admits no justification band.
 2. **Editing a file invalidates anchors captured before the edit.** The checker bounds-checks against
    EOF and never compares content to label, so GREEN proves nothing here.
-3. **Never assert a defect mechanism you have not traced to its fix.** Measured twice. `GF-B3e`
-   (now `SE-B4`) prescribed widening `PROSE_REF`'s character class; **executed comparison proved that
-   a NO-OP** — the blocker is the `\b` anchor, which cannot match between a backtick and a dot.
-4. **A refuting QA lens is `status: "failed"`, never `complete`.** `complete` structurally unblocks
-   its dependents.
+3. **Never assert a defect mechanism you have not traced to its fix.** Measured: a droplet prescribed
+   widening `PROSE_REF`'s character class; **executed comparison proved that a NO-OP** — the blocker is
+   the `\b` anchor, which cannot match between a backtick and a dot.
+4. **A refuting QA lens is `status: "failed"`, never `complete`.** And **do not invent verdict tokens** —
+   `check_nodes.py` rejects any verdict outside the sealing set, which is how it caught
+   `supported-with-minor`.
 5. **A correction inherits NONE of the confidence of the finding it fixes.** A round-3 lens asserted
-   `FORMAT.md:85` was the seams-bullet tail; bytes show `:85` BEGINS the `parent` bullet. Propagated
-   unverified into five records before Sol caught it.
-6. **Re-derive a consequence you assert about ANOTHER record.** The `doc-consol` owed-unit-2 note
-   claimed `GF-B2` confines five personas; `GF-B2` enumerates those same five as **unconfined**,
-   deliberately. Exactly inverted, and it left the obligation zero-owned while reading as closed.
+   `FORMAT.md:85` was the seams-bullet tail; `:85` BEGINS the `parent` bullet. Propagated into five
+   records before the cross-family lens caught it.
+6. **Re-derive any consequence you assert about ANOTHER record.** The `doc-consol` owed-unit note
+   claimed `GF-B2` confines five personas; it enumerates those same five as UNCONFINED. Exactly
+   inverted, and it left the obligation zero-owned while reading as closed.
+7. **A node cannot be `complete` without its own build-QA twins (DL-213)** — including a CASCADE ROOT.
+   The checker caught the orchestrator closing `gate-fix` straight from its closeout node.
 
-### THE SELF-DEFEAT CLASS — three instances, all measured 2026-08-24
+### THE SELF-DEFEAT CLASS — a gate that confines the personas who must verify it
 
-A gate that confines the personas who must verify it. **(a)** A draft `GF-B2` confining every
-unrecognised type would have confined `cas_probe`, and `:203` refuses confined personas every
-interpreter — `GF-P1` is executed by `cas_probe`. **(b)** `cas_rs_qa_*` are themselves in
-`WRITE_CONFINED_AGENTS`, so the build-QA twins **cannot run the suite they must verify**; both lenses
-hit the refusal directly. Fixed by ordering all four twins behind `GF-P1` so executed output exists
-upstream. **(c)** `SE-B4` cannot state its own defect with real example paths, because `PROSE_REF`
-cannot tell an illustration from a claim.
+**This is the session's main structural result and it generalizes past this gate.**
+**(a)** A draft `GF-B2` confining every unrecognised type would have confined `cas_probe` — and the gate
+refuses confined personas every interpreter, while `GF-P1` IS EXECUTED BY `cas_probe`.
+**(b) The load-bearing one:** `cas_rs_qa_*` are themselves confined, so build-QA twins **cannot execute
+the suite they must verify**. Both proof lenses hit the refusal in their own transcripts and reported
+it. **Every "demonstrated RED" acceptance clause in this repo silently depended on that** until `GF-P1`
+was ordered UPSTREAM of the twins to produce executed evidence.
+**(c)** `SE-B4` cannot state its own defect using real example paths, because `PROSE_REF` cannot tell an
+illustration from a claim.
+**CONSEQUENCE FOR EVERY FUTURE CASCADE:** the fifth defect and the eleventh residual were BOTH found
+only by fault injection from the cross-family lens. Proof lenses that cannot execute are reading, not
+testing. Order a probe upstream of any twin whose acceptance demands executed output.
 
 ### RULINGS
 
 `DL-234` GDD refusal, supersedes DL-232 · `DL-235` QA twins are SIBLINGS · `DL-236` AMENDS DL-235 —
 twins carry NO blocker, the seal becomes a NODE. `AF36` post-TX1 cleanup-loss · `AF37` write-gate
-residuals (a)–(h).
+residuals (a)–(k). **Dev-ruled 2026-08-24, not yet a DL: node records are exempt from DL-143's prod-file
+cap; `gate-fix` was SPLIT from `seal-enforce` after four refuted rounds.**
 
-**`DL-236` IS NOT YET ENFORCED** — `check_nodes.py` still requires a twin's blocker. `gate-fix` and
-`seal-enforce` both carry the conforming shape ahead of enforcement, so each reports **exactly two**
-`must be blocked_by` failures and nothing else. That RED is deliberate and named; **do not restore the
-blocker to buy a green check.**
+**`DL-236` IS NOT YET ENFORCED** — `check_nodes.py` still requires a plan-QA twin's blocker. `gate-fix`
+and `seal-enforce` both carry the conforming shape AHEAD of enforcement, so each reports **exactly two**
+`must be blocked_by` failures and nothing else. **That RED is deliberate and named; do not restore the
+blocker to buy a green check.** `SE-B1` is what makes them green.
 
 **PUSH STATE: re-derive with `git fetch origin` FIRST, then `git rev-list --count origin/main..HEAD`.**
-A count read without fetching is a stale ref — that exact error produced a false "133 commits
-unpushed" claim in this file. Push is consent-gated. Last hosted CI ran on `84c1a34a`; everything
-since is documentation and cascade records, so per `HYLLA.md` §2.1 it rides with the next code wave.
+A count read without fetching is a stale ref — that error produced a false "133 commits unpushed" claim
+in this file. As of 2026-08-24: HEAD `d6f4adfa`, **26 unpushed**, tree clean. Last hosted CI ran on
+`84c1a34a`. Push is consent-gated and has NOT been requested.
 
 **THE DELETION BAR — unchanged, and the reason `doc-consol` inventories before it folds.**
 **⚠ GIT-TRACKED IS NOT A SUFFICIENT BAR.** Every candidate is already tracked, so tracking proves
 nothing. Check EVERY section AND every inbound reference **including from CODE and from `.claude/`** —
 skills AND agents AND hooks. `ENRICHMENT_PARALLELISM.md` was deleted on a partial check and restored
-from git; separately the `/cascade` skill pointed at two dead sections for a day because a grep
-covered `docs/` but not `skills/`. **Fold FIRST, delete SECOND.**
+from git; separately the `/cascade` skill pointed at two dead sections for a day because a grep covered
+`docs/` but not `skills/`. **Fold FIRST, delete SECOND.**
 **PROTECTED:** `docs/MVP_DECISIONS_LOG.md` (append-only) · `docs/PLATFORM_VISION.md:200-204`.
 **`docs/cascades/` node records and `.claude/` are NOT consolidation targets** — working machinery for
-logging, audit and agent-to-agent handoff (dev-directed 2026-08-23). `docs/cascades/FORMAT.md` IS in
-the corpus. The five legacy `docs/cascades/*.md` node tables stay LEGACY-IN-PLACE, converted only when
-next touched, never in a sweep.
+logging, audit and agent-to-agent handoff (dev-directed 2026-08-23). `docs/cascades/FORMAT.md` IS in the
+corpus. The five legacy `docs/cascades/*.md` node tables stay LEGACY-IN-PLACE, converted only when next
+touched, never in a sweep.
+**AN UNACCOUNTED CORPUS CANDIDATE, dev-parked:** `crates/hylla-harness/tests/fixtures/PROVENANCE.md` is
+tracked and in NEITHER `CORPUS_MANIFEST.md`'s 23-file IN table NOR its 10-row OUT table. Real
+enumeration is **34**, not 33 — which `doc-consol` `acceptance[0]` calls a FAIL. Root cause: that clause
+requires the count be reproducible from **the manifest's own enumeration command, and the manifest
+carries none.** Authored, not derived.
 
 ### `emb-batch` IS PLANNED AND NOT SEALED — no builder may dispatch
 
