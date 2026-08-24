@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build-QA falsification: GF-B1",
   "objective": "Attack to refute: a test that cannot go red, a surviving bypass, scope creep.",
-  "status": "complete",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "GF-B1",
@@ -40,10 +40,15 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "Sol REFUTED on ONE MINOR only: the `_confined` docstring at :185-187 describes the REJECTED prior technique, which HYLLA.md section 8 bans as describing a prior version of the code. The proof lens ruled the same text clean; the orchestrator ruled WITH Sol and routed the correction into the in-flight GF-B2 fix dispatch, since both touch one file. Every functional axis Sol EXECUTED came back clean: realpath ancestry with nonexistent components, trailing slash, embedded `./`, root itself, spaces, quoted paths, nested and absolute `.json`, and relative containment across process- and payload-cwd changes. No capability loss found by execution."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "Status corrected to failed. An earlier edit invented the verdict token supported-with-minor and marked it complete; check_nodes.py rejected it - a refuting lens must be failed, or its dependents are structurally unblocked. The lens DID refute; the finding is a real section-8 violation and is unfixed until the in-flight GF-B2 dispatch lands. Re-run this twin afterwards."
     }
   ],
   "outcome": {
-    "verdict": "supported-with-minor",
+    "verdict": "refuted (one minor)",
     "evidence": [
       "scratchpad gf_bqa_sol.jsonl",
       "scratchpad a331906dadf4b39ce report"
