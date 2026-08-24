@@ -18,7 +18,7 @@
     "`check_nodes.py` runs against doc-consol, emb-batch, gate-fix, pdfcaps, t0-eviction and tooling; literal output of all six is reported.",
     "The RED set matches SE-B2's named prediction exactly. A directory that REDs for an UNPREDICTED reason is a finding, not a pass \u2014 the prediction is the falsifiable part.",
     "NO directory is edited to make the run green. Migration is the orchestrator's follow-on.",
-    "`gate-fix` REDS in this run for exactly ONE named reason \u2014 it has no seal node \u2014 and for no other. Round 4 found the earlier clause demanded gate-fix be GREEN in the same run that predicts all six RED, a self-contradiction inside one record. Confirming the redness is SOLELY the missing seal is the real assertion: it proves the empty plan-QA blockers now pass."
+    "`gate-fix` is GREEN in this run \u2014 it is the POSITIVE CONTROL, not part of the RED set. It already carries `GF-SEAL`, a conforming confluence blocked by both its plan-QA twins. Without one conforming directory in the corpus, a checker that REDs everything would pass this probe."
   ],
   "context_blocks": [],
   "sizing": null,

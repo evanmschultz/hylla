@@ -521,7 +521,10 @@ itself fails to parse, `agent_id` is never read, so no confined/unconfined discr
 gate MUST allow rather than brick the main loop; (h) **non-`cas_` agent types** — `GF-B2` makes an
 unrecognised `cas_*` persona fail CLOSED, but built-in harness agent types keep today's
 unconfined-unless-listed behaviour, because confining them would break the shipped `Explore` case at
-`.claude/hooks/subagent_gate_test.py:127`.
+`.claude/hooks/subagent_gate_test.py:127`; (i) **the deny path itself can raise** — after
+`GF-B2`, a `deny()` inside the exception handler that fails (a broken stdout, for instance)
+escapes `main()`, exits non-zero, is non-blocking, and therefore ALLOWS a confined persona.
+Narrow, but the same fail-open class `GF-B2` exists to close.
 Real fix = an OS-enforced boundary (the settings sandbox `denyWrite`, per `HYLLA.md` §1's isolation
 bullet), not more shell parsing. Out of MVP scope; the parse-level gate stays a defence-in-depth layer
 and its documentation must keep saying so.
