@@ -1,0 +1,35 @@
+{
+  "id": "GF-plan-qa-falsification",
+  "cascade": "gate-fix",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Plan-QA falsification: GF root",
+  "objective": "Refute the fix design, the sizing, and the anchors.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: the containment fix uses a string prefix on canonical paths, leaving `/repo/docs/cascades-evil` allowed.",
+    "Second: GF-B2 fails closed for everything, bricking the main loop on any gate bug.",
+    "Third: GF-B3 relaxes the blocker clause and the twin-existence clause together, permitting a QA-less cascade.",
+    "Fourth: sizing understated - recount CHANGED symbols, the axis that admits no justification band.",
+    "Fifth: an anchor that resolves in-bounds but does not match its label - the checker only bounds-checks against EOF, so GREEN is not evidence.",
+    "Sixth: any acceptance clause with no failing case."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "GF",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,32 @@
+{
+  "id": "GF-B3-build-qa-proof",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build-QA proof: GF-B3",
+  "objective": "Confirm the fix is real, executed, and bounded.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-B3"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Unblocked plan-QA twins accepted; missing or mis-targeted twins still RED, demonstrated.",
+    "The DL-235 parent invariant and the DL-236 seal rules each have a negative test shown going RED.",
+    "Directories failing the new seal rule are NAMED, not accommodated."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "GF-B3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

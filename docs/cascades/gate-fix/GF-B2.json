@@ -1,0 +1,54 @@
+{
+  "id": "GF-B2",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Internal errors DENY for confined personas instead of allowing",
+  "objective": "Make the gate's catch-all fail CLOSED for write-confined personas, so a crash in the gate stops being an open door.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "GF-B1"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "An exception raised inside the gate's decision path DENIES the call for a write-confined persona. Today the catch-all returns 0 (allow) for every failure, so any internal error is a silent bypass - and ta's gate failing open on internal error is the model HYLLA.md section 1 and DL-211 exist to reject.",
+    "Behaviour for NON-confined personas and for the main loop is UNCHANGED: they continue to pass through on error. Failing closed globally would brick every tool call in the session on any gate bug, which is why the current handler exists at all.",
+    "The error is still logged to the sidecar exactly as now - the deny must not cost the diagnostic.",
+    "A test INJECTS an exception into the decision path and asserts DENY for a confined persona and ALLOW for a non-confined one. Demonstrated RED against the pre-change gate; report literal output for both runs.",
+    "NO change to containment logic - GF-B1 owns that and lands first."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/hooks/subagent_gate.py:389-397",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the catch-all: `except Exception:` logs to a sidecar and returns 0, allowing the call"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 20,
+    "test_loc": 45,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py"
+  ],
+  "unknowns": [
+    "Whether the persona is known at the point the exception fires - if agent_type resolution itself threw, the gate cannot tell confined from not. The builder determines what is knowable there and reports it; defaulting to ALLOW in that specific case may be unavoidable and must then be stated, not hidden."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,61 @@
+{
+  "id": "GF-B1",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Confine writes to THIS repo, not to any path containing the marker",
+  "objective": "Replace substring containment in _confined with canonicalization against the repository root, closing a bypass that lets a confined persona write anywhere on the filesystem.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "An ABSOLUTE path outside the repository is DENIED even when it contains the marker substring. Today `/tmp/docs/cascades/x.txt` is ALLOWED: _confined tests `marker in norm + '/'`, which is satisfied by any path merely CONTAINING `/docs/cascades/`. That is the bypass being closed.",
+    "Containment is decided by CANONICALIZING both the repository root and the target and testing ancestry - os.path.realpath on both sides, then a path-component comparison. A prefix string comparison is NOT sufficient: `/repo/docs/cascades-evil` shares a textual prefix with `/repo/docs/cascades` and must be DENIED.",
+    "A SYMLINK whose name sits inside the root but whose realpath escapes it is DENIED. The current `.. not in p` guard does not catch this and is not a substitute for canonicalization.",
+    "Existing ALLOW behaviour is preserved for genuine in-repo relative targets, and the `.json` node-record exclusion at _confined survives untouched - node records still route through the pinned writer.",
+    "subagent_test cases are added for: absolute-outside-with-marker, prefix-sibling directory, symlink escape, legitimate relative in-scope write, and legitimate absolute in-repo write. EACH new case is demonstrated RED against the pre-change gate and GREEN after; report the literal output of BOTH runs.",
+    "The full existing suite still passes unmodified. Report its literal output - do not summarize.",
+    "NO change to the exception handler, to INTERPRETERS, to EXEMPT_SCRIPTS, or to WRITE_CONFINED_AGENTS. Those are other units; touching them here is scope creep and a FAIL."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/hooks/subagent_gate.py:163-180",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "_confined - the substring containment at :176-178 is the bypass; the .json exclusion at :174-175 must survive"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/cascades/FORMAT.md:142-147",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "the three stated residuals; :145 already concedes this is not OS-enforced, which is why the parse-side check must be exact"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 30,
+    "test_loc": 90,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py"
+  ],
+  "unknowns": [
+    "Whether the repo root should come from CLAUDE_PROJECT_DIR, the hook's own location, or the cwd payload - the builder re-derives what main actually has available and reports the choice with its reason."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

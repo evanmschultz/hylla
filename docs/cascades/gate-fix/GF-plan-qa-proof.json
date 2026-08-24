@@ -1,0 +1,33 @@
+{
+  "id": "GF-plan-qa-proof",
+  "cascade": "gate-fix",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Plan-QA proof: GF root",
+  "objective": "Confirm the bypass, the fix design, and the sizing.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The bypass is real and the fix addresses it - re-derive _confined and state exactly which input is allowed today and denied after.",
+    "Sizing re-derived per droplet, counting CHANGED symbols as well as new ones.",
+    "Every anchor with anchor_state existing resolves against real bytes AND matches its label.",
+    "check_nodes.py returns GREEN on docs/cascades/gate-fix."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "GF",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

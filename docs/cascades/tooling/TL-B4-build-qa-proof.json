@@ -1,0 +1,32 @@
+{
+  "id": "TL-B4-build-qa-proof",
+  "cascade": "tooling",
+  "parent": "TL",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build-QA proof: TL-B4",
+  "objective": "Confirm the claim is supported by real bytes and EXECUTED evidence.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TL-B4"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every cas_* persona has a validating declaration, list re-derived from ^tools: lines.",
+    "Builders declare unconfined write with a stated reason; the other eleven declare docs/cascades.",
+    "Test surfaces match the dev-ruled stratification and use named paths, not blanket interpreter access."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TL-B4",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

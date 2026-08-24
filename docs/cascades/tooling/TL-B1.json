@@ -5,8 +5,8 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "Confine the eleven write-unconfined non-builder personas",
-  "objective": "Add cas_research, cas_probe, cas_audit, cas_closeout and cas_retro to WRITE_CONFINED_AGENTS so their Bash writes are confined under docs/cascades, closing the fail-open-by-omission residual.",
+  "title": "Agent policy becomes a DECLARATION the gate enforces",
+  "objective": "Replace the gate's compiled WRITE_CONFINED_AGENTS constant with a per-persona declaration the gate loads, type-checks, and enforces - hard-failing when a declaration cannot be honoured.",
   "status": "pending",
   "risky": true,
   "blocked_by": [],
@@ -16,47 +16,56 @@
   ],
   "crates": [],
   "acceptance": [
-    "WRITE_CONFINED_AGENTS contains all eleven cas_* personas that hold Bash AND DO NOT hold Write/Edit. THIRTEEN personas hold Bash; cas_rs_build and cas_fe_build also hold Write and are DELIBERATELY excluded - FORMAT.md:143 says builders are intentionally NOT confined because they must write production code, and subagent_gate_test.py encodes the same carve-out. Confining a builder would strip it of that ability and is a FAIL, not a win. Re-derive the list from the ^tools: line of each .claude/agents/*.md - a plain grep for Write matches prose and gives five false positives.",
-    "subagent_gate_test.py gains cases for EACH newly confined persona covering BOTH spaced (> path) and attached (>path, >>path, N>path, >|path) redirect forms. The attached form is load-bearing: the suite was 32/32 GREEN while two attached-form bypasses were live because shlex does not split >path.",
-    "Each new test FAILS against the pre-change gate and PASSES after. A test that is green both before and after proves nothing - demonstrate the red for at least one case per persona and report the output.",
-    "Existing behaviour is unchanged: the six already-confined personas, the validator-path exemption, the git rule, and non-confined personas keeping full write access all still pass.",
-    "The full suite is run and its literal output reported. Do not summarize it.",
-    "NO change to WRITE_ROOT, to the mutating-command table, or to the fail-closed behaviour on unparseable segments."
+    "A persona's write scope and test surface come from a DECLARATION, not from a constant compiled into the hook. WRITE_CONFINED_AGENTS as a hardcoded frozenset is GONE. This is the point of the unit: HYLLA.md section 1 forbids a compiled constant a user cannot override by declaration, and the gate is currently a violation of the rule the product enforces.",
+    "The declaration is TYPE-CHECKED before use. A malformed declaration, an unknown key, or a scope that does not resolve is a HARD FAIL that names the offending persona and key - never a silent default and never fail-open. ta's gate fails open on any internal error and was empirically bypassed; that is the model being rejected.",
+    "A persona with NO declaration FAILS CLOSED, not open. Absence of policy is not permission. This closes the fail-open-by-omission residual documented at docs/cascades/FORMAT.md:138-143, where five personas were unconfined purely because nobody added their names.",
+    "Enforcement stays PATH-BASED (realpath containment), never a verb denylist. HYLLA.md section 1 records why deny-by-name is not a capability boundary, and ta's verb denylist was bypassed by a planner writing 11 node records through the shell.",
+    "Existing behaviour is preserved for the six already-confined personas: same allow/deny outcomes, proven by the existing suite still passing unmodified except where a case now asserts the declaration path.",
+    "subagent_gate_test.py covers: a valid declaration enforced; a MISSING declaration failing closed; a MALFORMED declaration hard-failing with the persona named; both spaced and attached redirect forms (>path, >>path, N>path, >|path) - the attached form is load-bearing, the suite was 32/32 green while two attached-form bypasses were live.",
+    "Each new case is demonstrated RED against the pre-change gate and GREEN after. Report the literal output of both runs. A case green both before and after proves nothing."
   ],
   "context_blocks": [
     {
       "kind": "code",
-      "ref": ".claude/hooks/subagent_gate.py:84-88",
+      "ref": ".claude/hooks/subagent_gate.py:84-89",
       "importance": "primary",
       "anchor_state": "existing",
-      "label": "WRITE_CONFINED_AGENTS - currently six planner/QA personas only"
+      "label": "the compiled constant this unit replaces - WRITE_CONFINED_AGENTS + WRITE_ROOT"
     },
     {
       "kind": "code",
-      "ref": ".claude/hooks/subagent_gate.py:357-362",
+      "ref": ".claude/hooks/subagent_gate.py:71-83",
       "importance": "primary",
       "anchor_state": "existing",
-      "label": "non-confined agents short-circuit unless the command mentions git"
+      "label": "DL-211 rationale: the boundary is a PATH one, not a verb denylist. Preserve this property"
     },
     {
       "kind": "doc",
       "ref": "docs/cascades/FORMAT.md:138-143",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the three residuals, incl. fail-open-by-omission and the builder carve-out at :143"
+    },
+    {
+      "kind": "doc",
+      "ref": "HYLLA.md:44-56",
       "importance": "supporting",
       "anchor_state": "existing",
-      "label": "the residual this closes - fail-open by OMISSION, stated when the gate shipped"
+      "label": "HARDCODES NOTHING - the product rule this unit makes the tooling obey"
     }
   ],
   "sizing": {
-    "prod_symbols": 1,
-    "prod_loc": 10,
-    "test_loc": 120,
+    "prod_symbols": 2,
+    "prod_loc": 85,
+    "test_loc": 150,
     "prod_files": 1
   },
   "validation_plan": [
     "python3 -B .claude/hooks/subagent_gate_test.py"
   ],
   "unknowns": [
-    "Whether every cas_* persona actually holds Bash - the builder re-derives from .claude/agents/*.md rather than assuming the five named here."
+    "prod_loc 85 exceeds DL-143's 60-line justification threshold. JUSTIFICATION: this replaces a lookup with load + schema-validate + fail-loud-on-invalid, and splitting the loader from the validator would ship a gate that reads declarations it cannot check - a strictly worse intermediate state than either endpoint. Under the hard 100 cap.",
+    "Whether declarations live beside the persona (.claude/agents/<name>/) or in packaging/ is the builder's call from real ergonomics; packaging/ mirrors how the PRODUCT ships user-editable definitions, which is the analogy this unit exists to demonstrate."
   ],
   "seams": [],
   "require_children_complete": false,

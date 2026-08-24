@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": null,
   "title": "build-QA falsification: TL-B2",
-  "objective": "Attack to refute: unexecuted evidence, a test that cannot go red, scope creep, a gate that certifies its own implementation.",
+  "objective": "Attack to refute: unexecuted evidence, a test that cannot go red, scope creep, a component that certifies itself.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,11 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Named most-likely-wrong: the new rule also fires on legitimate build-QA twins, or on probe/audit nodes, turning a valid cascade RED.",
-    "Second: the builder removed or weakened the blocked_by requirement while adding the parent rule - the blocker edge carries real ordering and must survive.",
-    "Third: a negative test that is green both before and after, proving nothing.",
-    "Fourth: collateral change to anchor_state, seams, ref resolution, or build-QA checking.",
-    "Fifth: the droplet edited node records instead of only adding enforcement."
+    "Named most-likely-wrong: the rule also fires on legitimate build-QA twins or probe/audit nodes, reddening a valid cascade.",
+    "Second: the blocked_by requirement weakened while adding the parent rule.",
+    "Third: a negative test green both before and after.",
+    "Fourth: node records edited instead of only enforcement added."
   ],
   "context_blocks": [],
   "sizing": null,

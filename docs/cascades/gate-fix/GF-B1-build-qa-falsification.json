@@ -1,0 +1,34 @@
+{
+  "id": "GF-B1-build-qa-falsification",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build-QA falsification: GF-B1",
+  "objective": "Attack to refute: a test that cannot go red, a surviving bypass, scope creep.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-B1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: the fix uses startswith on canonical strings, so `/repo/docs/cascades-evil` still passes. Attack the prefix-sibling case specifically.",
+    "Second: a symlink whose name is in-scope but whose realpath escapes - does canonicalization happen on the TARGET or only the root?",
+    "Third: a test green both before and after the change.",
+    "Fourth: the .json node-record exclusion silently dropped while refactoring.",
+    "Fifth: scope creep into the exception handler or the interpreter constants."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "GF-B1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

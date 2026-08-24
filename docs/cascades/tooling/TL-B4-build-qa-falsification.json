@@ -1,0 +1,33 @@
+{
+  "id": "TL-B4-build-qa-falsification",
+  "cascade": "tooling",
+  "parent": "TL",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build-QA falsification: TL-B4",
+  "objective": "Attack to refute: unexecuted evidence, a test that cannot go red, scope creep, a component that certifies itself.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TL-B4"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: a declaration grants blanket interpreter execution, reopening the DL-216 bypass in the name of letting QA run tests.",
+    "Second: a builder declared as confined, or a QA persona declared unconfined.",
+    "Third: a declaration that widens a persona beyond its ^tools: line.",
+    "Fourth: a persona with no declaration at all, which under TL-B1 must fail closed - verify it actually does."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TL-B4",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

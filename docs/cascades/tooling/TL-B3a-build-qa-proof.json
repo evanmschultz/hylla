@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": null,
   "title": "build-QA proof: TL-B3a",
-  "objective": "Confirm the claim is supported by real bytes and executed evidence.",
+  "objective": "Confirm the claim is supported by real bytes and EXECUTED evidence.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Exactly 4 fixtures present, each with a real re-derived span, an adjudicated row count, and the producing CLAIM_SCHEMA rule named.",
+    "Exactly 4 fixtures, each with a re-derived span, an adjudicated row count, and the producing rule named.",
     "All listed shapes covered.",
-    "Authored line count re-derived and within the droplet's stated prod_loc."
+    "Authored line count within the stated prod_loc."
   ],
   "context_blocks": [],
   "sizing": null,

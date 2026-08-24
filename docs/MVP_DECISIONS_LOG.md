@@ -8199,3 +8199,40 @@ at `10:50` under an already-terminal parent. That is what releases the twins.
 
 *Falsifiable: any `qa-*` node whose `parent` appears in its own `blocked_by`; a checker that accepts
 one; a cascade where a plan cannot complete because its own verifier is its child.*
+
+## DL-236 · AMENDS DL-235 — plan-QA twins carry NO blocker; the DL-212 seal becomes a NODE (dev-ruled 2026-08-23)
+
+**AMENDS `DL-235`. Its PARENT half stands unchanged** — a QA twin is still its target's SIBLING, and a
+twin's `parent` must still never appear in its own `blocked_by`. **Its BLOCKER half is REPLACED.**
+
+**WHY DL-235 WAS INCOMPLETE.** Sibling placement removed the parent cycle but not the blocker cycle,
+and the second only appears when the DL-212 seal is expressed in DATA. A builder must wait on the
+cascade's plan-QA; the twins were `blocked_by` their plan; a cascade root carries
+`require_children_complete`; the root's children are the builders. That closes
+`builders → twins → root → builders`. The cycle is invisible while the seal lives only in prose —
+which is exactly why it went unnoticed: **this session produced a tooling tree in which four build
+droplets carried an EMPTY `blocked_by` and could therefore have dispatched before any plan-QA ran.**
+
+**RULED, three parts:**
+1. **A plan-QA twin carries NO `blocked_by`.** The plan record EXISTS on disk when its twins are
+   created, so there is nothing to wait for. `ta` ran this for its whole corpus: its auto-spawn sets
+   `target_id` ALONE — no `blockers`, no `parent_id` (`ta/main/.ta/schema.toml:46-50`, `:110-114`),
+   and 555 of 560 QA records carry `target_id` while only 38 carry `blockers` at all.
+2. **Each cascade carries ONE `seal` node** — `structural_type: confluence`, `blocked_by` every
+   plan-QA twin in that cascade.
+3. **Every build droplet is `blocked_by` the seal**, and **closeout is `blocked_by` every build-QA
+   twin**, not merely the build targets — otherwise closeout races the QA it depends on.
+
+**WHAT THIS BUYS, and it is the point: the seal stops being a promise.** DL-212 made the whole-tree
+seal unconditional, but nothing in the node graph could express "no builder before plan-QA passes",
+so the rule was enforced only by orchestrator discipline — and discipline already failed once, above.
+`blocked_by` is §7's ONLY ordering primitive; the seal is an ordering constraint; it belongs there.
+
+**`check_nodes.py` MUST STOP REQUIRING the target in a twin's `blocked_by`**, and MUST still require
+BOTH twins to exist with correct `target_id` and `qa_phase` — the existence rule is what makes a
+missing twin detectable by name construction, and relaxing the blocker must not weaken it. Its first
+GREEN certified a cascade with zero QA nodes; that must stay impossible.
+
+*Falsifiable: a plan-QA twin carrying a `blocked_by`; a cascade with build droplets and no `seal`
+node; a build droplet not transitively blocked by its cascade's seal; a closeout blocked on a build
+target but not on that target's build-QA twins; a checker that accepts a plan node missing a twin.*

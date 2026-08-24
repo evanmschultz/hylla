@@ -5,8 +5,8 @@
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": null,
-  "title": "plan-QA falsification: TL",
-  "objective": "Attack to refute: unexecuted evidence, a test that cannot go red, scope creep, a gate that certifies its own implementation.",
+  "title": "Plan-QA falsification: TL root",
+  "objective": "Refute the plan: relocated hardcoding, fail-open paths, sizing, seal violations.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,12 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Named most-likely-wrong: a droplet that certifies its own change - TL-B1 confining the gate that governs its own writes, or TL-B2 editing the checker that validates this very cascade.",
-    "Second: TL-B2's file scope spans a checker, its test, and a methodology doc; attack whether that is one coherent droplet or needs splitting under DL-143.",
-    "Third: an acceptance clause with no failing case.",
-    "Fourth: a persona/tool mismatch that would let a builder exceed its declared scope."
+    "Named most-likely-wrong: the declaration design relocates the hardcoding rather than removing it - a compiled default that applies when a declaration is silent is still a compiled policy.",
+    "Second: an error path that falls OPEN. Enumerate every failure mode of loading and validating a declaration and say what each does.",
+    "Third: TL-B1 at 85 prod LOC and TL-B6 at 95 - attack both justifications and re-derive the counts from the specs.",
+    "Fourth: TL-B4 and TL-B5 both touch packaging/agent-policy/ and are chained B1->B4->B5; TL-B6 touches hooks concurrently with TL-B1. Attack the sibling-file seal on those pairs.",
+    "Fifth: the canary at TL-P1 is blocked by B1/B4/B5 but NOT by B6, which also edits hooks - does B6 invalidate the canary?",
+    "Sixth: any acceptance clause with no failing case."
   ],
   "context_blocks": [],
   "sizing": null,

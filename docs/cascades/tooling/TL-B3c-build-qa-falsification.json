@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": null,
   "title": "build-QA falsification: TL-B3c",
-  "objective": "Attack to refute: unexecuted evidence, a test that cannot go red, scope creep, a gate that certifies its own implementation.",
+  "objective": "Attack to refute: unexecuted evidence, a test that cannot go red, scope creep, a component that certifies itself.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Named most-likely-wrong: a fixture whose adjudicated answer no CLAIM_SCHEMA rule actually produces - the fixture invented a rule instead of reporting a gap.",
-    "Second: a span drawn from invented prose rather than real corpus bytes.",
-    "Third: this droplet overwrote a sibling's fixtures in the shared file.",
-    "Fourth: more fixtures than the stated count, putting the prose droplet over budget."
+    "Named most-likely-wrong: a fixture whose answer no CLAIM_SCHEMA rule produces - a rule invented rather than a gap reported.",
+    "Second: a span from invented prose rather than real bytes.",
+    "Third: a sibling's fixtures overwritten in the shared file.",
+    "Fourth: more fixtures than stated, putting the droplet over budget."
   ],
   "context_blocks": [],
   "sizing": null,

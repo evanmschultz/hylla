@@ -1,0 +1,34 @@
+{
+  "id": "TL-B6-build-qa-falsification",
+  "cascade": "tooling",
+  "parent": "TL",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build-QA falsification: TL-B6",
+  "objective": "Attack to refute: unexecuted evidence, a test that cannot go red, scope creep, a component that certifies itself.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TL-B6"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: the summary omits denied or out-of-scope calls, so it reads clean for a dispatch that violated its allowlist - false assurance is worse than no summary.",
+    "Second: the per-call stream written inline, churning git history.",
+    "Third: an unknown key added to node records without updating the FORMAT.md schema, turning every cascade RED.",
+    "Fourth: a heuristic node guess when the marker is absent.",
+    "Fifth: the summary rewrites rather than appends."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TL-B6",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

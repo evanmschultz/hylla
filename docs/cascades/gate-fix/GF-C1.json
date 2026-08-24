@@ -1,0 +1,40 @@
+{
+  "id": "GF-C1",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "confluence",
+  "kind": "closeout",
+  "lens": null,
+  "title": "Gate-fix closeout",
+  "objective": "Intent match, clean tree, suites re-run, commit-message draft, follow-ups.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-B1-build-qa-proof",
+    "GF-B1-build-qa-falsification",
+    "GF-B2-build-qa-proof",
+    "GF-B2-build-qa-falsification",
+    "GF-B3-build-qa-proof",
+    "GF-B3-build-qa-falsification"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every droplet's claimed edits byte-verified against the real diff.",
+    "subagent_gate_test.py and check_nodes_test.py both re-run with literal output reported.",
+    "Every cascade directory re-checked, literal output each, and any new seal failures NAMED.",
+    "Conventional commit subjects drafted - subject line only, no body, no trailers.",
+    "Any residual named and routed, not silently closed.",
+    "Blocks on the build-QA TWINS, not on the build droplets, per DL-236 - closeout must not race the QA it depends on."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

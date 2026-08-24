@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": null,
   "title": "build-QA falsification: TL-B1",
-  "objective": "Attack to refute: unexecuted evidence, a test that cannot go red, scope creep, a gate that certifies its own implementation.",
+  "objective": "Attack to refute: unexecuted evidence, a test that cannot go red, scope creep, a component that certifies itself.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,21 +15,13 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Named most-likely-wrong: a test that passes both before and after the change, proving nothing - the 32/32-green-with-two-live-bypasses precedent.",
-    "Second: attached-form redirects (>path, >>path, N>path, >|path) untested for the new personas, which is exactly how the original bypass survived.",
-    "Third: a persona holding Bash that is still absent from the set.",
-    "Fourth: scope creep into WRITE_ROOT, the mutating-command table, or fail-closed behaviour.",
-    "Fifth: a builder persona wrongly ADDED to the confined set, which would break production-code writes."
+    "Named most-likely-wrong: the loader falls OPEN somewhere - a missing file, an unreadable file, a parse error, or an unknown persona silently granting full write access. That is ta's exact failure mode and it was bypassed in practice.",
+    "Second: a builder persona wrongly brought under confinement, breaking production-code writes (FORMAT.md:143 says builders are intentionally unconfined).",
+    "Third: the path boundary quietly degraded into a verb denylist.",
+    "Fourth: a test green both before and after the change.",
+    "Fifth: the declaration format admits a scope that escapes containment via .. or a symlink - attack realpath normalization directly."
   ],
-  "context_blocks": [
-    {
-      "kind": "doc",
-      "ref": "docs/cascades/FORMAT.md:138-143",
-      "importance": "primary",
-      "anchor_state": "existing",
-      "label": "the residual AND the builder carve-out at :143 - both halves, so neither lane over-confines"
-    }
-  ],
+  "context_blocks": [],
   "sizing": null,
   "validation_plan": [],
   "unknowns": [],

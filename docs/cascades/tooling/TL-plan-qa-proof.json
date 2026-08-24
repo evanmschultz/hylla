@@ -5,8 +5,8 @@
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": null,
-  "title": "plan-QA proof: TL",
-  "objective": "Confirm the claim is supported by real bytes and executed evidence.",
+  "title": "Plan-QA proof: TL root",
+  "objective": "Confirm decomposition, sizing and anchors hold.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "All three droplets are within DL-143 budget and their sizing re-derived independently.",
-    "Every context_block anchor_state:existing resolves against real bytes.",
-    "The bootstrap hazard is named and controlled, not merely mentioned.",
+    "Every droplet is within DL-143 budget, sizing re-derived independently, and the two over-60 justifications are assessed on their merits.",
+    "Every context_block with anchor_state existing resolves against real bytes.",
+    "The declaration design genuinely removes compiled policy rather than relocating it - trace one persona's write scope end to end.",
+    "The bootstrap hazard is named AND controlled per half, not merely mentioned.",
     "check_nodes.py returns GREEN on docs/cascades/tooling."
   ],
   "context_blocks": [],

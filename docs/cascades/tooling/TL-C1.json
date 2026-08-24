@@ -6,25 +6,29 @@
   "kind": "closeout",
   "lens": null,
   "title": "Tooling closeout",
-  "objective": "Intent match, clean tree, real gate re-run, commit-message draft, follow-ups.",
+  "objective": "Intent match, clean tree, real suites re-run, commit-message draft, follow-ups.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
     "TL-B1",
-    "TL-P1",
     "TL-B2",
     "TL-B3a",
     "TL-B3b",
-    "TL-B3c"
+    "TL-B3c",
+    "TL-B4",
+    "TL-B5",
+    "TL-B6",
+    "TL-P1"
   ],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every droplet's claimed edits are byte-verified against the real diff.",
+    "Every droplet's claimed edits byte-verified against the real diff.",
     "subagent_gate_test.py and check_nodes_test.py both re-run with literal output reported.",
-    "ALL FIVE cascade directories re-checked with check_nodes.py - doc-consol, emb-batch, pdfcaps, t0-eviction, tooling - literal output per cascade. All five were GREEN before this work, so this proves non-regression, not the fix.",
-    "A conventional commit subject is drafted, subject line only, <= about 72 chars.",
-    "Any residual is named and routed, not silently closed."
+    "All five cascade directories re-checked, literal output per cascade.",
+    "The ORCHESTRATOR runs the full workspace gate once before commit - never per droplet (dev-ruled 2026-08-23).",
+    "A conventional commit subject drafted, subject line only, no body, no trailers, <= about 72 chars.",
+    "Any residual named and routed, not silently closed."
   ],
   "context_blocks": [],
   "sizing": null,

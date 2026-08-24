@@ -1,0 +1,32 @@
+{
+  "id": "TL-B5-build-qa-proof",
+  "cascade": "tooling",
+  "parent": "TL",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build-QA proof: TL-B5",
+  "objective": "Confirm the claim is supported by real bytes and EXECUTED evidence.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TL-B5"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Plan-axis and build-axis QA are separate personas with inverted declarations.",
+    "Build-axis QA is denied graphify, with the section 11.1 staleness rationale recorded.",
+    "No dangling persona reference in the gate, declarations, or node records; all five cascades GREEN."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TL-B5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

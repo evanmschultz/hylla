@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": null,
   "title": "build-QA proof: TL-B1",
-  "objective": "Confirm the claim is supported by real bytes and executed evidence.",
+  "objective": "Confirm the claim is supported by real bytes and EXECUTED evidence.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,19 +15,12 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "WRITE_CONFINED_AGENTS re-derived from the ^tools: line of each .claude/agents/*.md. Every persona holding Bash AND NOT holding Write/Edit is present - eleven of the thirteen Bash holders. cas_rs_build and cas_fe_build MUST REMAIN UNCONFINED (FORMAT.md:143); demanding their confinement would strip builders of production-code writes and is itself a defect.",
-    "The new tests were demonstrated RED against the pre-change gate, with output shown.",
-    "Full suite output is present and literal, not summarized."
+    "The compiled WRITE_CONFINED_AGENTS frozenset is GONE and policy is loaded from a declaration - verify by reading the diff, not the summary.",
+    "A missing declaration FAILS CLOSED and a malformed one HARD-FAILS naming the persona; both demonstrated.",
+    "Enforcement is still realpath/path containment, not a verb denylist.",
+    "New cases demonstrated RED pre-change and GREEN post-change, literal output for both."
   ],
-  "context_blocks": [
-    {
-      "kind": "doc",
-      "ref": "docs/cascades/FORMAT.md:138-143",
-      "importance": "primary",
-      "anchor_state": "existing",
-      "label": "the residual AND the builder carve-out at :143 - both halves, so neither lane over-confines"
-    }
-  ],
+  "context_blocks": [],
   "sizing": null,
   "validation_plan": [],
   "unknowns": [],

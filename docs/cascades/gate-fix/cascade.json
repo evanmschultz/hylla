@@ -1,0 +1,39 @@
+{
+  "id": "GF",
+  "cascade": "gate-fix",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "Close the write-gate bypass and support the DL-236 seal",
+  "objective": "Fix a live containment bypass and a fail-open error path in the shipped gate, and teach the checker the seal shape DL-236 rules.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/skills/cascade/check_nodes.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A write-confined persona can no longer write outside this repository. The bypass is concrete: _confined tests a marker SUBSTRING on absolute paths, so `/tmp/docs/cascades/x` is allowed today.",
+    "An internal gate error DENIES for confined personas instead of allowing, without bricking non-confined personas or the main loop.",
+    "The checker accepts unblocked plan-QA twins, still requires both twins to exist, enforces the DL-235 parent invariant, and validates the DL-236 seal.",
+    "Every new rule and every fix carries a test demonstrated RED against the pre-change code. A test green both before and after proves nothing - this repo has shipped a 32/32-green suite while two bypasses were live.",
+    "No production Rust or TS is touched."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [
+    "THIS CASCADE USES THE PRE-DL-236 SHAPE: its own plan-QA twins carry blocked_by[GF] and it has NO seal node, because GF-B3 is the droplet that teaches the checker the new shape. Expressing the seal here before that lands would recreate the very cycle DL-236 removes. Builders are therefore released by orchestrator discipline after plan-QA passes, exactly as every cascade has operated so far - and that discipline is what DL-236 exists to replace.",
+    "GF-B1 and GF-B2 both edit subagent_gate.py and are serialized by blocked_by for that reason. GF-B3 edits only the checker and is independent of both.",
+    "The gate bypass is LATENT, not exploited: every delegate this session was audited and none attempted an out-of-scope write."
+  ],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

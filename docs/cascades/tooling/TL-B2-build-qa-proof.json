@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": null,
   "title": "build-QA proof: TL-B2",
-  "objective": "Confirm the claim is supported by real bytes and executed evidence.",
+  "objective": "Confirm the claim is supported by real bytes and EXECUTED evidence.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The checker rejects parent-in-own-blockers on qa-* nodes, and the negative test was demonstrated RED with output shown.",
-    "The twin-existence rule and the blocker requirement both survive untouched - verify by reading the diff, not the summary.",
-    "All five cascade directories re-checked GREEN, literal output per cascade."
+    "The checker rejects parent-in-own-blockers on qa-* nodes; negative test demonstrated RED.",
+    "Twin-existence and blocker requirements both survive - verify from the diff.",
+    "All five cascades GREEN, literal output each."
   ],
   "context_blocks": [],
   "sizing": null,

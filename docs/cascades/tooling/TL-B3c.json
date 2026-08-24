@@ -5,8 +5,8 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "Adjudicated inclusion fixtures: the three measured divergences",
-  "objective": "Author adjudicated fixtures for the three measured divergences so two independent inventory lanes produce comparable row counts.",
+  "title": "Adjudicated inclusion fixtures: the ARTICLES.md:39 methods-statement split, the HANDOFF.md:178 dense-paragraph row-count split...",
+  "objective": "Author adjudicated fixtures so two independent inventory lanes produce comparable row counts.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -17,11 +17,11 @@
   ],
   "crates": [],
   "acceptance": [
-    "Exactly 3 fixtures, no more - an unbounded fixture count is how a prose droplet silently goes over budget.",
-    "Each fixture drawn from REAL corpus bytes and carries: the exact source span re-derived from the file, the adjudicated ROW COUNT, the split boundaries, and the reason for every exclusion.",
-    "These shapes are covered, one fixture each: the ARTICLES.md:39 methods-statement split; the HANDOFF.md:178 seven-vs-eight split; the HYLLA.md:635 single-cell multi-predicate split.",
-    "Each fixture states the adjudicated answer AND names the CLAIM_SCHEMA.md rule that produces it. A fixture whose answer no stated rule yields is a FINDING to report upward, never a licence to invent a rule.",
-    "Appends to docs/cascades/doc-consol/INCLUSION_FIXTURES.md without rewriting a sibling's fixtures - the three droplets share this file and are serialized by blocked_by for exactly that reason."
+    "Exactly 3 fixtures, no more - an unbounded count is how a prose droplet silently goes over budget.",
+    "Each drawn from REAL corpus bytes with the span RE-DERIVED, plus the adjudicated ROW COUNT, the split boundaries, and the reason for every exclusion.",
+    "These shapes are covered, one fixture each: the ARTICLES.md:39 methods-statement split; the HANDOFF.md:178 dense-paragraph row-count split; the HYLLA.md:635 single-cell multi-predicate split.",
+    "Each fixture names the CLAIM_SCHEMA.md rule that produces its answer. A fixture whose answer no stated rule yields is a FINDING to report upward, never a licence to invent a rule.",
+    "Appends without rewriting a sibling's fixtures - the three droplets share this file and are serialized by blocked_by for that reason."
   ],
   "context_blocks": [
     {
@@ -30,20 +30,6 @@
       "importance": "primary",
       "anchor_state": "existing",
       "label": "the rules these fixtures adjudicate"
-    },
-    {
-      "kind": "doc",
-      "ref": "docs/ARTICLES.md:39",
-      "importance": "primary",
-      "anchor_state": "existing",
-      "label": "measured divergence: methods statement, 0 rows or 1"
-    },
-    {
-      "kind": "doc",
-      "ref": "HYLLA.md:635",
-      "importance": "primary",
-      "anchor_state": "existing",
-      "label": "measured divergence: one TOON cell, roughly fifteen predicates"
     }
   ],
   "sizing": {
@@ -54,7 +40,7 @@
   },
   "validation_plan": [],
   "unknowns": [
-    "Whether these fixtures bring two lanes into agreement is unmeasurable until two lanes run; DC-C1 arbitration remains the backstop."
+    "Whether these bring two lanes into agreement is unmeasurable until two lanes run; DC-C1 arbitration is the backstop."
   ],
   "seams": [],
   "require_children_complete": false,

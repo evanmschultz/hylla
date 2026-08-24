@@ -1,0 +1,32 @@
+{
+  "id": "GF-B2-build-qa-proof",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build-QA proof: GF-B2",
+  "objective": "Confirm the fix is real, executed, and bounded.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-B2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "An injected exception DENIES for a confined persona and ALLOWS for a non-confined one; both demonstrated.",
+    "The sidecar error log still receives the traceback.",
+    "Containment logic untouched - verify from the diff."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "GF-B2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

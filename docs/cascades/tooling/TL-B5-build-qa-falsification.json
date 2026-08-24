@@ -1,0 +1,32 @@
+{
+  "id": "TL-B5-build-qa-falsification",
+  "cascade": "tooling",
+  "parent": "TL",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build-QA falsification: TL-B5",
+  "objective": "Attack to refute: unexecuted evidence, a test that cannot go red, scope creep, a component that certifies itself.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TL-B5"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: a node record still names a persona that no longer exists, orphaning a QA lane.",
+    "Second: the inversion applied backwards - plan-axis denied the graph, build-axis granted it.",
+    "Third: the split recorded as duplication with no rationale, inviting a future collapse."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TL-B5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

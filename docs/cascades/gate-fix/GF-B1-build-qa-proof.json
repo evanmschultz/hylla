@@ -1,0 +1,33 @@
+{
+  "id": "GF-B1-build-qa-proof",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build-QA proof: GF-B1",
+  "objective": "Confirm the fix is real, executed, and bounded.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-B1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "An absolute out-of-repo path containing the marker is now DENIED; demonstrated RED pre-change, GREEN post-change, literal output for both.",
+    "Prefix-sibling and symlink-escape cases are covered and pass.",
+    "The .json exclusion and all pre-existing ALLOW behaviour survive - verify from the diff, not the summary.",
+    "Full suite output present and literal."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "GF-B1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

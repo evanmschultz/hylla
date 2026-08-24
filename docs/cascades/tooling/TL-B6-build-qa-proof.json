@@ -1,0 +1,33 @@
+{
+  "id": "TL-B6-build-qa-proof",
+  "cascade": "tooling",
+  "parent": "TL",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build-QA proof: TL-B6",
+  "objective": "Confirm the claim is supported by real bytes and EXECUTED evidence.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TL-B6"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A real dispatch demonstrably wrote a summary plus JSONL pointer into its node record; before and after shown.",
+    "An unmarked dispatch is reported UNJOINED without failing and without guessing a node.",
+    "check_nodes.py accepts the summary key - schema updated in FORMAT.md.",
+    "Out-of-scope and denied calls appear in the summary."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TL-B6",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
