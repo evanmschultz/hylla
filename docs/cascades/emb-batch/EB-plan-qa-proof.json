@@ -1,7 +1,7 @@
 {
   "id": "EB-plan-qa-proof",
   "cascade": "emb-batch",
-  "parent": "EB",
+  "parent": null,
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": null,

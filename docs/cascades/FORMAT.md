@@ -82,6 +82,10 @@ One JSON object per file. Unknown keys are a validation error, not a warning —
   is an error. `wire_ref` is the anchor the seam-deferral hunt reads around — without it "~30 lines
   either side of the wire point" has no wire point, and the first planner under that wording ran
   whole-tree `rg` scans instead.
+- **`parent`** — tree shape ONLY, never ordering and never verification. **On a `qa-*` node the
+  parent is the TARGET'S parent — the twin is its target's SIBLING** (`null` when the target is a
+  cascade root). **A `qa-*` node's `parent` must NEVER appear in its own `blocked_by`**: that pairing
+  makes §7 and §8 close into a cycle no twin can escape (§5.3).
 - **`target_id`** — the id of the node this one verifies. **REQUIRED and enforced on `qa-*` kinds.**
   On `probe` nodes it is OPTIONAL and unenforced: a probe that tests one node should set it, but a
   cascade-level probe answering a question no single node owns legitimately leaves it `null`

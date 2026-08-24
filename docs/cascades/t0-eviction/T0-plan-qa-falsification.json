@@ -1,7 +1,7 @@
 {
   "id": "T0-plan-qa-falsification",
   "cascade": "t0-eviction",
-  "parent": "T0",
+  "parent": null,
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": null,

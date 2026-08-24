@@ -451,10 +451,27 @@ Once all direct children are complete AND their deterministic gates are green, t
 
 ### 5.3 Plan-QA on EVERY planner node
 
-When any planner node is created at any level, two plan-QA children are created:
-`qa-proof` and `qa-falsification`, both `blocked_by` the plan. **Per §4.6 the planner does NOT
-author them** — the orchestrator or a QA-authoring pass does, independently, from the plan's own
-record.
+When any planner node is created at any level, two plan-QA twins are created: `qa-proof` and
+`qa-falsification`. **Per §4.6 the planner does NOT author them** — the orchestrator or a
+QA-authoring pass does, independently, from the plan's own record.
+
+**A QA TWIN IS A SIBLING OF ITS TARGET, NEVER ITS CHILD. THREE RELATIONS, KEPT SEPARATE:**
+
+| relation | field | value |
+|---|---|---|
+| tree shape | `parent` | the TARGET'S parent — `null` when the target is a cascade root |
+| ordering | `blocked_by` | `[the target]` |
+| verification | `target_id` | the target |
+
+**A QA node's `parent` MUST NEVER appear in its own `blocked_by`.** Collapsing verification onto the
+tree edge builds a cycle out of two otherwise-correct rules: §7 stops the twin starting until its
+blocker completes, §8 stops the parent completing while a child is open, and a twin that is BOTH
+child and blocked-by of the same plan can never run. Sibling placement dissolves it — the plan
+completes when it is AUTHORED, which releases the twins; the twins then gate what §5.3 says they
+gate, the plan's DESCENT. The plan's PARENT still cannot close until the twins do, which is the
+property worth keeping.
+
+*Falsifiable: any `qa-*` node whose `parent` appears in its own `blocked_by`.*
 
 **Descent gate — governs PLANNING DEPTH ONLY (DL-212).** A planner cannot spawn its child planners
 until both its plan-QA twins pass. **This serializes only THAT branch's decomposition depth** —

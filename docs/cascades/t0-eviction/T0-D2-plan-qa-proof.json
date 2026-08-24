@@ -1,7 +1,7 @@
 {
   "id": "T0-D2-plan-qa-proof",
   "cascade": "t0-eviction",
-  "parent": "T0-D2",
+  "parent": "T0",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": null,

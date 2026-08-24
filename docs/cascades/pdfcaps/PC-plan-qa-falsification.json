@@ -1,7 +1,7 @@
 {
   "id": "PC-plan-qa-falsification",
   "cascade": "pdfcaps",
-  "parent": "PC",
+  "parent": null,
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "security",
