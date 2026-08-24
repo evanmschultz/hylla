@@ -64,59 +64,120 @@ It also held §4 prompt rules that production code cites as a dev ruling (`hylla
 `prompts/mod.rs:2,:17`), and had to be restored. **Check every section AND every inbound reference
 INCLUDING FROM CODE before deleting any file.**
 
+### ⛔ RULING OWED BEFORE ANY T0 BUILD — ingest DELETES LIVE GDD WORKING ROWS
+
+**This is a live product data-loss defect AND it refutes a ruling that is still standing.**
+Found by the cross-family seal lens 2026-08-12, orchestrator byte-verified.
+
+`crates/hylla-ingest/src/pipeline.rs:839-845` calls `reconcile_working_band` before every apply
+(skipped ONLY when resuming the same candidate checkpoint). `crates/hylla-storage-libsql/src/reconcile.rs:367-374`
+then executes `DELETE FROM nodes WHERE scope_kind=?1 AND artifact_id=?2 AND branch=?3 AND
+version_start >= ?4 AND version_start % ?4 != 0` — the WHERE clause is **pure band arithmetic with
+NO liveness predicate**, and its own comment says it deletes *"open edits AND closed residue"*.
+
+**CONSEQUENCE 1 — `DL-232` IS REFUTED BY SHIPPED CODE.** It ruled ACCEPT-THE-TRIP on
+`reject_working_clobber`, but that trip is **UNREACHABLE via ingest** — the working rows are deleted
+before `apply` runs. `docs/cascades/t0-eviction/T0-P0.json:204` ALREADY RECORDED this
+("UNREACHABLE via the ingest path"), and the ruling was made without reading it — the §3.1 rule-1
+defect shape, committed by the orchestrator that maintains §3.1.
+**CONSEQUENCE 2 — DL-232 named "routing a live GDD session into reconcile auto-clean" as a BLOCKING
+defect. That IS the current shipped behaviour.** An ingest run while a GDD session is open destroys
+in-flight user work, silently.
+
+**THE FORK — dev ruling required, both arms cost a user something:**
+- **(A) REFUSE** — ingest fails loud when live working rows exist. Safe; a stale/abandoned session
+  then BLOCKS ingest until committed or abandoned. Needs a liveness signal that distinguishes a live
+  session from crash residue — `HYLLA.md` §1's reconcile contract (*"stranded working rows →
+  fail-loud report + auto-clean"*) is about STRANDED rows and does not answer this.
+- **(B) CONTINUE DELETING** — never blocks, silently loses in-flight edits. Cannot be squared with
+  §1's GDD contract as written.
+
+**The DL log is append-only: DL-232 must be SUPERSEDED by a new dated ruling naming it, not edited.**
+`T0-D1-b`'s scope also excludes the error type DL-232 requires (see seal finding T0-1 below).
+
+### 🔴 UNFIXED SEAL FINDINGS — the 2026-08-12 seal REFUTED both cascades on all four lanes
+
+**NO BUILDER HAS DISPATCHED. The seal held.** Verdicts: emb-batch proof `not supported` (2 BLOCKING,
+8 MAJOR) · emb-batch Sol `refuted (10 VERIFIED)` · t0 proof `not supported` (1 BLOCKING, 4 MAJOR) ·
+t0 Sol `refuted (5 VERIFIED)`. **These findings exist ONLY here — re-derive each before acting.**
+
+**FIXED already (do not redo):** `EB-B4` partition-report clause appended · `EB` root acceptance
+clause 2 corrected against DL-231 · 23 bad `context_block` anchors repointed · `check_nodes.py` now
+RESOLVES `context_blocks[].ref` (whole-file by existence, line refs bounds-checked).
+
+**STILL OPEN, emb-batch:**
+- **EB-1 (BLOCKING)** — the `EB-B4` `GuardConfig` field addition orphans ~11 required edits across 7
+  files **no node owns**. Production sites are THREE (`content_runtime.rs:174`, `concepts.rs:908`,
+  `common.rs:329`), not the four `EB-B4` claims; the rest are test literals outside every node's
+  `paths` (`hylla-ingest/tests/embedding_pipeline.rs`, `pipeline/vector_apply_retry_tests.rs`,
+  `pipeline/checkpoint_digest.rs`, `embedding.rs`, `pipeline.rs`, `hylla-concept/tests/*`). A builder
+  bounded by `paths` cannot make the workspace compile.
+- **EB-2 (BLOCKING)** — `EB-B8` asserts `prefilter.rs:312` is production. It is TEST code
+  (`#[cfg(test)]` `:299`, `mod tests` `:300`). `hylla-concept` has ZERO production `GuardConfig`
+  constructions. Acceptance clause 2 is unsatisfiable there.
+- **EB-3 (BLOCKING, Sol)** — three sibling pairs share `crates/hylla-config/src/models.rs` with NO
+  direct `blocked_by`: `B1a↔B1c`, `B1a↔B1d`, `B1b↔B1d`. Transitive chaining is not the pairwise
+  ordering §5.5 requires.
+- **EB-4 (MAJOR)** — DL-231's own falsifiable has no acceptance clause anywhere: nothing asserts
+  `resolve_optional_embedding_dim` still returns `Ok(None)` after the defaults asset ships.
+- **EB-5 (MAJOR)** — `EB-B9` will create a FOURTH cascade the definition never reaches
+  (`hylla-mcp/src/tools/ingest.rs`); no node owns its defaults layer.
+- **EB-6 (MAJOR)** — `EB-B6`'s objective still instructs minting the `ContentRuntimeError` variant its
+  own corrected acceptance forbids. A builder reads the objective.
+- **EB-7 (MAJOR)** — `EB-B1` and BOTH its plan-QA twins are scoped to SIX children; SEVEN exist
+  (`EB-B1g` would close unverified).
+- **EB-8 (MAJOR)** — sizing FAILs per Sol: `EB-B2` ≥6 symbols (claims 2), `EB-B5` ≥3 (claims 1).
+- **EB-9** — `EB-B2` still carries a DL-227-violating clause; mechanically blocked today, becomes
+  dispatchable the instant `EB-R1` returns YES. `EB-C1.blocked_by` contains it, so the retire arm
+  would dangle an id.
+
+**STILL OPEN, t0-eviction:**
+- **T0-1 (BLOCKING)** — DL-232's ruled user-visible outcome is delivered by NO child. `CasDrift`
+  (`hylla-storage-libsql/src/lib.rs:496-501`) is generic, carries no path and no remedy;
+  `T0-D1-b.paths` excludes the error type, and its sizing prices it at zero. Interacts with the
+  ruling owed above.
+- **T0-2 (MAJOR)** — `T0-D1-c`: 70 prod LOC exceeds DL-143's 60 threshold with NO written
+  justification; `sizing.prod_files=1` but `paths` lists 2; acceptance #4 needs a `hylla-ingest` file
+  absent from `paths`.
+- **T0-3 (MAJOR)** — DL-233's mandated `fixture_sites` statement appears in NO droplet. ~35 test
+  construction sites churn; `hylla-mcp/src/tools/skill.rs:1759` is in no node's `paths`, so
+  `cargo nextest run -p hylla-mcp` will not compile after `T0-D2-c`.
+- **T0-4 (MINOR)** — `T0-D2` aggregate arithmetic wrong (test_loc 700 not 640; 10 unique paths not
+  11); parents' `unknowns[]` still say "may not be built until the ruling exists" though it exists.
+
 ### PENDING WORK, in order
 
-1. **`SPEC.md` is REBUILT and INSTALLED.** Re-derive its shape rather than trusting a number here:
-   `grep -c '^\*\*INV-' SPEC.md`, `grep -c '^### DES-' SPEC.md`. A 2026-08-11 reading gave 770 lines,
-   155 `INV-`, 39 `DES-`, 82 `GATE-OWED`. Drafts and Sol verdicts are the
-   `docs/evidence/SPEC*_SOL_FALSIFICATION.jsonl` files.
-   **Do not run another review round** — DL-226 records why. Review SAMPLES a document this size; it
-   does not cover it. The residue is enumerated, not unknown.
+**THE NEXT SESSION'S JOB IS DOC CONSOLIDATION, dev-directed 2026-08-23.** The seal round proved the
+PLAN ARTIFACTS are the bottleneck, not the code: four independent lenses refuted both cascades, and
+nearly every finding was a stale, contradictory, or unverified DOC claim. Consolidate before building.
 
-   **OWED, and not optional: the dangling-citation sweep, in TWO populations. RE-DERIVE BOTH — any
-   number written here rots within a commit.** The rebuilt SPEC carries stable `INV-nnn`/`DES-nnn` ids
-   and NO section numbers, so every section-number citation in the tree resolves to nothing. They
-   already pointed into Go-era text — installing did not break them, it made the breakage visible.
-   Each site either repoints to the governing `INV-`/`DES-` id or is DELETED as provenance narrative,
-   which `HYLLA.md` §8 bans from comments outright.
+1. **RULE the GDD data-loss fork** (top of this section). Blocks all T0 build. Supersede DL-232.
+2. **CONSOLIDATE THE PLANNING SOURCES to ONE, or at most TWO.** Dev-directed target. Current sprawl:
+   `SPEC.md` (770) · `docs/MVP_DECISIONS_LOG.md` (8038, append-only, NEVER delete) ·
+   `docs/HANDOFF.md` (1211) · `docs/CASCADE_METHODOLOGY.md` (863) · `HYLLA.md` (769) ·
+   `docs/DEFERRED.md` (493) · `docs/ARTICLES.md` (445) · `docs/MVP_EXECUTION_PLAN.md` (354) ·
+   `docs/PLATFORM_VISION.md` (259) · `docs/DEPENDENCIES.md` (250) · plus 6 legacy `docs/cascades/*.md`.
+   **Work file-by-file under cascade methodology — this is a cascade, not a sweep.**
+   **⚠ GIT-TRACKED IS NOT A SUFFICIENT BAR FOR DELETION.** Every candidate file is already tracked
+   (verified), so tracking proves nothing. The bar is the one this file already states under VERIFY
+   BEFORE YOU DELETE: check EVERY section AND every inbound reference **including from CODE and from
+   `.claude/skills/`**. `ENRICHMENT_PARALLELISM.md` was deleted on a partial check and had to be
+   restored from git; separately the `/cascade` skill pointed at two dead sections for a day because
+   a grep covered `docs/` but not `skills/`. **Fold FIRST, delete SECOND, in that order.**
+   **PROTECTED, do not touch:** `docs/MVP_DECISIONS_LOG.md` (append-only, the only authority that has
+   never rotted) · `docs/PLATFORM_VISION.md:200-204`.
+3. **PRODUCE THE ITEMIZED TLDR LIST — this is the dev-facing deliverable.** For everything that
+   SURVIVES consolidation, and everything NOT clearly already in the code and confirmed by e2e:
+   one numbered line per item, so the dev can reply "2". Each line states the claim, its `file:line`,
+   and its status: **IN CODE + E2E-CONFIRMED** / **IN CODE, NOT E2E-CONFIRMED** / **UNVERIFIED** /
+   **KNOWN FALSE**. The dev goes through this list item by item. **Do not pre-decide anything a
+   ruling should decide.**
+4. **THEN fix the seal findings** (EB-1…EB-9, T0-1…T0-4 above), re-seal both cascades, build.
+5. **THEN code:** `emb-batch` · `t0-eviction` · chunking · identity · id drift · vector read leg.
 
-   **(a) SPEC-PREFIXED** — `grep -rn --include='*.rs' --include='*.ts' -e 'SPEC §' -e 'SPEC.md:' crates app xtask`
-   **(b) BARE `§N.N` WITH NO `SPEC` PREFIX — the larger population, and (a) CANNOT SEE IT:**
-   `grep -rn --include='*.rs' --include='*.ts' '§[0-9]' crates app/src xtask | grep -v SPEC | grep -vi hylla.md | grep -vi node_contract`
-   Measured 2026-08-11: (a) = 647 lines / 194 files, (b) = 412. **A sweep that runs only (a) and
-   declares victory leaves the majority live** — e.g. `crates/hylla-doc/src/split.rs` carries
-   `§1.1.22 NO SILENT CAPS` with no `SPEC` prefix. `SPEC §` also LINE-WRAPS across two comment lines,
-   so even (a) under-reports. **Legitimate `§` that must SURVIVE:** `HYLLA.md §N`, and bage
-   `HYLLA_NODE_CONTRACT.md` `§8c`/`§8d`.
-
-   **THIS FILE IS IN THAT SET, and so is `docs/cascades/`.** Every `SPEC.md:<line>` still written
-   below dangles — SPEC is 770 lines, and `docs/cascades/cg-rename.md` and `d2-5.md` carry 8 more,
-   all citing lines above 1200. Treat any such citation as UNVERIFIED until repointed to an `INV-`/`DES-` id.
-   `docs/MVP_DECISIONS_LOG.md` is EXEMPT: it is append-only, and its citations are a record of what
-   was true when each ruling was made.
-
-2. **Fold, then delete `MVP_EXECUTION_PLAN.md` — the last remaining plan doc.** It holds content that
-   exists nowhere else, so the fold PRECEDES the delete. `ENRICHMENT_PARALLELISM.md` and
-   `MVP_BUILD_PLAN.md` are folded and deleted; the former `scratchpad/` analysis files are GONE.
-   **`MVP_EXECUTION_PLAN.md` is NOT SAFE TO DELETE. Seven fold items, all single-sourced** (verified
-   by ripgrep across every surviving authority). **Item (1) is done:** the 19 open rows of the
-   `active_units` table are VERBATIM in §3 of this file. **Six remain:** (2) the `lanes[7]` block
-   `:178-186`; (3) the S1-S4 / Sk1 / Em1-Em5 / Hs1-Hs2 / V1-V7 / Q1-Q6 / GV1-GV3 track unit specs
-   `:196-297`; (4) the Track S status paragraph with its landing SHAs `:203-215`; (5) checkpoint
-   publication notes `:59-139`; (6) the parallel-lane graph and integration fences
-   `:94-98,:129-130`; (7) the E2E strategy and Not-in-MVP sections `:320-345,:347-354`. It has ZERO
-   code citations, so deletion orphans no source — but `HYLLA.md:23,:86,:653,:766`, this file, and
-   `PLATFORM_VISION.md:1,:257` all point at it and must repoint in the SAME change (re-derive with
-   `grep -n MVP_EXECUTION_PLAN HYLLA.md`; these shift on any HYLLA.md edit).
-   CS1/E7b/E7c/E8 sequencing confirmed present at `:31-34,:52`.
-
-   **GREP TRAP, measured, and it will bite the remaining sweep:** `SPEC §` citations line-wrap across
-   two comment lines, so an `rg 'SPEC §'` acceptance check PASSES with them still present. Sweep with
-   a bare `rg '§'`. Bare `§14.4`-style refs with no `SPEC` prefix hide the same way — three survive in
-   `crates/hylla-search/src/rank.rs` for exactly that reason. Legitimate `§` that must SURVIVE:
-   `HYLLA.md §N`, and bage `HYLLA_NODE_CONTRACT.md` `§8c`/`§8d`.
-3. **Then code:** embeddings batching (`docs/cascades/emb-batch/`, planned and NOT SEALED — see
-   below) · chunking · identity · id drift · vector read leg.
+**133 COMMITS ARE UNPUSHED** (`git rev-list --count origin/main..HEAD`, re-derive). Push is
+consent-gated and has NOT been requested. The last full gate run predates this doc wave; per §2.1
+documentation-only changes ride with the next code wave, so a gate is owed before any push.
 
 ### `emb-batch` IS PLANNED AND NOT SEALED — no builder may dispatch
 
