@@ -10,19 +10,23 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "GF-B2"
+    "GF-B2",
+    "GF-P1"
   ],
   "paths": [],
   "crates": [],
   "acceptance": [
     "An injected exception DENIES for a confined persona and ALLOWS for a non-confined one; both demonstrated.",
     "The sidecar error log still receives the traceback.",
-    "Containment logic untouched - verify from the diff."
+    "Containment logic untouched - verify from the diff.",
+    "ALL FOUR IDENTITY-POLICY CASES are proven executed, not merely asserted: unknown `cas_*`, missing-key `agent_type`, empty-string `agent_type`, and the named unconfined controls (`cas_probe` runs python3, `cas_closeout` writes outside `docs/cascades`)."
   ],
   "context_blocks": [],
   "sizing": null,
   "validation_plan": [],
-  "unknowns": [],
+  "unknowns": [
+    "BLOCKED ON GF-P1 BECAUSE THIS TWIN CANNOT RUN THE SUITE ITSELF. Round 6 established by EXECUTION that `cas_rs_qa_proof` and `cas_rs_qa_falsification` are both in `WRITE_CONFINED_AGENTS`, and `subagent_gate.py:203` refuses every interpreter to a confined persona - the exemption is pinned to `check_nodes.py` and `node.py` only. A QA lane therefore could satisfy 'literal output' ONLY by trusting the builder's pasted text, which is the one thing a QA lane may not do. Ordering the twins behind GF-P1 puts EXECUTED output upstream of them, at no cost in symbols. This is the same self-defeat class GF-B2's literal enumeration closed for `cas_probe`, and it is the load-bearing instance: the probe is evidence, the twins are the gate."
+  ],
   "seams": [],
   "require_children_complete": false,
   "target_id": "GF-B2",

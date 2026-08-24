@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "GF-B1"
+    "GF-B1",
+    "GF-P1"
   ],
   "paths": [],
   "crates": [],
@@ -23,7 +24,9 @@
   "context_blocks": [],
   "sizing": null,
   "validation_plan": [],
-  "unknowns": [],
+  "unknowns": [
+    "BLOCKED ON GF-P1 BECAUSE THIS TWIN CANNOT RUN THE SUITE ITSELF. Round 6 established by EXECUTION that `cas_rs_qa_proof` and `cas_rs_qa_falsification` are both in `WRITE_CONFINED_AGENTS`, and `subagent_gate.py:203` refuses every interpreter to a confined persona - the exemption is pinned to `check_nodes.py` and `node.py` only. A QA lane therefore could satisfy 'literal output' ONLY by trusting the builder's pasted text, which is the one thing a QA lane may not do. Ordering the twins behind GF-P1 puts EXECUTED output upstream of them, at no cost in symbols. This is the same self-defeat class GF-B2's literal enumeration closed for `cas_probe`, and it is the load-bearing instance: the probe is evidence, the twins are the gate."
+  ],
   "seams": [],
   "require_children_complete": false,
   "target_id": "GF-B1",

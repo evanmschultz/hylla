@@ -26,7 +26,7 @@
     "Every build droplet is TRANSITIVELY blocked by its cascade's seal, proven by a NEW reachability walk - the existing Kahn pass is destructive on indegree and cannot be reused.",
     "A prose reference to a path under a DOT-DIRECTORY is verified rather than reported as a false NO SUCH FILE.",
     "Every governing document the new rules contradict is corrected: CASCADE_METHODOLOGY.md (the ordering row AND the seal-node definition, since it is the method authority), FORMAT.md (storage shape and the two stale case counts) and the cascade skill's plan-QA gate step.",
-    "ALL SIX EXISTING CASCADE DIRECTORIES ARE MIGRATED onto the new shape and check GREEN. Migration is an OWNED NODE, not orchestrator discipline - round 4 found it unowned, which would have closed this work with its own shipped rule violated in every directory.",
+    "THE FIVE NON-CONFORMING DIRECTORIES ARE MIGRATED and all six check GREEN. `gate-fix` already conforms and is the positive control; migrating it would add a second seal and trip the exactly-one rule. Migration is an OWNED NODE, not orchestrator discipline - round 4 found it unowned, which would have closed this work with its own shipped rule violated in every directory.",
     "The checker's own suite survives. check_nodes_test.py pins its GREEN reference fixture to the REAL docs/cascades/pdfcaps directory, so any rule that REDs pdfcaps silently breaks seven GREEN-expected cases and makes the RED-expected cases pass for the wrong reason.",
     "A POSITIVE CONTROL accompanies every negative one. Negative tests alone are satisfied by a checker that rejects everything.",
     "Every acceptance clause demanding a test says whether it is RED-BEFORE or a GREEN/GREEN control. Conflating the two made two prior rounds' acceptance unsatisfiable.",
@@ -44,6 +44,12 @@
   "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "RED-set prediction corrected from six to five. The six-directory figure was authored before GF-SEAL existed and went byte-false the moment gate-fix adopted the shape. Caught by the Sol lens. A blanket six-way migration would have added a second seal to gate-fix and broken the only directory that was already correct."
+    }
+  ],
   "outcome": null
 }

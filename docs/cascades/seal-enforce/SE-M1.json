@@ -22,8 +22,9 @@
   ],
   "crates": [],
   "acceptance": [
-    "Every one of the six directories gains a seal confluence blocked by all its plan-QA twins, its plan-QA twins lose their blockers, and its build droplets are transitively blocked by the seal.",
-    "All six check GREEN afterwards; literal output of all six runs is reported.",
+    "Each of the FIVE non-conforming directories gains a seal confluence blocked by all its plan-QA twins, its plan-QA twins lose their blockers, and its build droplets are transitively blocked by the seal.",
+    "`gate-fix` IS NOT MIGRATED \u2014 it already conforms. `GF-SEAL` is preserved untouched. Adding a second seal there would trip the exactly-one rule SE-B2 introduces, so a blanket 'all six gain a seal' migration would BREAK the one directory that was already right.",
+    "All six check GREEN afterwards - the five migrated plus gate-fix unchanged; literal output of all six runs is reported.",
     "NO rule is weakened to make a directory pass. A directory that cannot conform is a FINDING.",
     "Node records are written through NODE_WRITER only, per FORMAT.md - this node is executed by the orchestrator, who is the sole actor permitted to rewrite node records."
   ],

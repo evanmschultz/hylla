@@ -21,9 +21,9 @@
     "The seal is identified STRUCTURALLY: a node with `structural_type: confluence` AND a non-`qa-*` `kind`, whose `blocked_by` contains EVERY plan-QA twin in that cascade. Never by id, never by title. TWO RED tests are required, both drawn from real shapes: `GF-C1` is a confluence, so a naive 'the confluence' rule misfires on closeout; and `t0-eviction` carries TWO build-QA twins that are themselves `structural_type: confluence`, so the `kind` exclusion is load-bearing, not decorative.",
     "EXACTLY ONE seal per cascade. Zero seals with build droplets present is RED; two or more is RED.",
     "A POSITIVE CONTROL: one fully valid sealed cascade stays GREEN. Negative tests alone are satisfied by a checker that rejects everything.",
-    "THE EXPECTED RED SET IS NAMED HERE: all six directories - doc-consol, emb-batch, gate-fix, pdfcaps, t0-eviction, tooling - because no cascade has a seal node yet. gate-fix REDS AGAINST ITS OWN RULE and that is expected, not a defect.",
     "NO transitive-reachability work - SE-B3 owns that. Adding it is scope creep and a FAIL.",
-    "The seal DEFINITION is documented by `SE-B5`, not here. `FORMAT.md:4` states that file adds no rules, so the normative definition belongs in `CASCADE_METHODOLOGY.md`, the method authority."
+    "The seal DEFINITION is documented by `SE-B5`, not here. `FORMAT.md:4` states that file adds no rules, so the normative definition belongs in `CASCADE_METHODOLOGY.md`, the method authority.",
+    "THE EXPECTED RED SET IS FIVE DIRECTORIES, NOT SIX, and `gate-fix` is the POSITIVE CONTROL. `docs/cascades/gate-fix/GF-SEAL.json` is a real confluence of `kind: seal` blocked by both its plan-QA twins, with GF-B1 blocked by it and GF-B2 transitively behind GF-B1 \u2014 it already satisfies this rule, adopted deliberately ahead of enforcement. The RED set is doc-consol, emb-batch, pdfcaps, t0-eviction and tooling. An earlier draft predicted all six; that was authored before GF-SEAL existed and is byte-false now. Having one conforming directory in the corpus is worth more than a uniform prediction: without it, a checker that REDs everything would pass this droplet."
   ],
   "context_blocks": [
     {
