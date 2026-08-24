@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Close four live defects in the shipped write gate",
   "objective": "Close two containment bypasses and the fail-open error and unknown-persona paths in .claude/hooks/subagent_gate.py.",
-  "status": "pending",
+  "status": "in-progress",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -49,6 +49,16 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "Round-4 revision. Both lenses refuted; converged on five findings. Anchor corrections applied (FORMAT.md:4 not :3; FORMAT.md:85 begins the parent bullet). NOTE: the :85 error was INHERITED from round 3's proof lens and propagated unverified - a correction inherits none of the confidence of the finding it fixes."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "CLOSED. Nine plan-QA rounds, then two builders, a two-tier canary, four build-QA twins and a closeout.\nTHE FIFTH DEFECT IS THE ONE WORTH REMEMBERING. Build-QA falsification found by FAULT INJECTION that `os.getcwd()` raising before identity resolution SILENTLY ALLOWED a confined persona's out-of-scope write - and the pre-change code allowed it too, but LOUDLY, so GF-B2 had made a fail-open quieter. NEITHER PROOF LENS COULD HAVE FOUND IT: both are `cas_rs_qa_*`, confined by the hook under review, and the gate refuses them every interpreter, so they cannot execute the suite at all. That is the measured case for cross-family review, not an argument for it.\nOWED: AF37(i) and (j), the denial text naming the wrong class, a canary re-run at HEAD, FORMAT.md:125's stale case count (owned by seal-enforce SE-B5), and TL-B1's replacement now that this cascade closes."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "Root reverted from complete to in-progress. `check_nodes.py` caught the orchestrator skipping DL-213's PLANNER-LEVEL build-QA: a node cannot be complete without its own build-QA twins, and I had gone straight from the closeout node to closing the root. The twins are authored and dispatched; the root closes when they pass. The checker caught this, not the author."
     }
   ],
   "outcome": null

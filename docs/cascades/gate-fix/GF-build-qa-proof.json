@@ -1,0 +1,37 @@
+{
+  "id": "GF-build-qa-proof",
+  "cascade": "gate-fix",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build-QA proof: GF (cascade level)",
+  "objective": "Verify the CASCADE's claim, not any single droplet's.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-C1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The CASCADE-LEVEL claim holds: all five named defects are closed in shipped code, each demonstrated ALLOWED before and DENIED after, not merely asserted.",
+    "Every child node is `complete` with real evidence in `outcome`, and no QA twin is `complete` while carrying a refuting verdict.",
+    "The suite is 84/84 and the checker reports RED with EXACTLY the two expected plan-twin failures and no third. Re-run both; report literal output.",
+    "AF37 (a)-(j) are all OPEN and nothing in the shipped code or records claims any of them closed.",
+    "The cascade's outcome is not overclaimed: nothing says a confined persona cannot write outside the repository."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/gate-fix"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "GF",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

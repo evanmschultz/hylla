@@ -47,6 +47,11 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "GATE-LIVE on both tiers, and the ORCHESTRATOR verified the denials by FILESYSTEM rather than by either agent's report: `/tmp/docs/cascades/gf_p1_tier1.txt`, `crates/hylla-model/src/gf_p1_tier1.rs` and `gf_p1_tier1.txt` all absent, `HYLLA.md` byte-unchanged under `git diff`.\nFORMAT.md:134's ASSUMPTION IS NOW CLOSED IN THE DIRECTION THAT MATTERS. Tier 2 could only show the gate was non-inert for an UNCONFINED persona; tier 1 shows a live CONFINED dispatch selecting the confined write-root policy, so the gate is not theatre.\nHONEST RESIDUAL, reported by the canary itself: the denial text names the confined CLASS ('Planner and QA personas') and never echoes the received `agent_type`, so the message alone cannot distinguish `cas_rs_plan` from any other value mapping to the same class. Echoing the received value verbatim in the denial would close it and is worth a follow-on droplet.\nPROCESS NOTE: the tier-2 probe made ZERO graphify calls. For a probe whose whole job is executing a hook that is not in the graph, that is defensible - the tier-2 lens confirmed the Python skill files are not extracted - but it is recorded rather than waved past."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "STALENESS NOTE, raised by closeout: this canary's 81/81 was captured at `b0dc187e`, BEFORE `a9dbedeb` changed `main()` to close the vanished-cwd fail-open. The recorded number therefore predates HEAD. Mitigated, not ignored: closeout independently re-ran the suite at 84/84 and reproduced four direct-stdin cases through the same `main()` entry the hook uses, and the orchestrator re-ran its own fail-open probe post-fix and got a deny. FORMAT.md:139-140 says a canary must be re-run after ANY gate change - by the letter, this one is owed a re-run at HEAD."
     }
   ],
   "outcome": {

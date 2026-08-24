@@ -1,0 +1,37 @@
+{
+  "id": "GF-build-qa-falsification",
+  "cascade": "gate-fix",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build-QA falsification: GF (cascade level)",
+  "objective": "Verify the CASCADE's claim, not any single droplet's.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-C1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: a defect recorded as closed is still reachable by a shape nobody tested - attack each of the five with a VARIANT, not the exact test case.",
+    "Second: the cascade closed with an acceptance clause unsatisfied, papered over by a node comment.",
+    "Third: a capability was lost - some legitimate in-scope write that worked before now denies. The regression controls are the thin part of this cascade.",
+    "Fourth: the canary evidence is stale against HEAD, so GATE-LIVE describes code that no longer exists - which is precisely what FORMAT.md:139-140 warns about.",
+    "Fifth: an AF37 residual is described as narrower than it really is, making the gate look stronger than it is."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/gate-fix"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "GF",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
