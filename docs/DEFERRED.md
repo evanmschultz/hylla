@@ -524,7 +524,15 @@ unconfined-unless-listed behaviour, because confining them would break the shipp
 `.claude/hooks/subagent_gate_test.py:127`; (i) **the deny path itself can raise** — after
 `GF-B2`, a `deny()` inside the exception handler that fails (a broken stdout, for instance)
 escapes `main()`, exits non-zero, is non-blocking, and therefore ALLOWS a confined persona.
-Narrow, but the same fail-open class `GF-B2` exists to close.
+Narrow, but the same fail-open class `GF-B2` exists to close; (j) **the `.json` node-record
+exclusion is LEXICAL while containment is RESOLVED** — `_confined` tests `.json` on the
+normalized text but decides ancestry on the realpath'd target, so a PRE-EXISTING symlink inside
+the root aliasing a node record defeats it in two allowed segments: `ln -s <record>.json
+docs/cascades/r` (validated on its last operand, in scope) then a write to `docs/cascades/r`
+(lexically not `.json`, resolving under the root). The record is then rewritten outside
+NODE_WRITER. IDENTICAL under the pre-`GF-B1` code, so it is pre-existing, not introduced —
+distinct from (b), which covers SAME-COMMAND symlink creation. Fix = apply the `.json` test to
+the resolved target as well as the lexical path.
 Real fix = an OS-enforced boundary (the settings sandbox `denyWrite`, per `HYLLA.md` §1's isolation
 bullet), not more shell parsing. Out of MVP scope; the parse-level gate stays a defence-in-depth layer
 and its documentation must keep saying so.

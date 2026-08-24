@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build-QA proof: GF-B2",
   "objective": "Confirm the fix is real, executed, and bounded.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "GF-B2",
@@ -31,6 +31,19 @@
   "require_children_complete": false,
   "target_id": "GF-B2",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "SUPPORTED. Acceptance walked clause by clause against the diff; sizing re-derived at two symbols; the seven-name set enumerated independently and confirmed set-equal to the complement. Three MINORs. NOTE THE STRUCTURAL LIMIT THIS LENS DECLARED: it is `cas_rs_qa_proof`, confined by the hook it was reviewing, so it could not EXECUTE the suite - and the defect Sol found is one only execution reveals."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "scratchpad gf_bqa_sol.jsonl",
+      "orchestrator reproduction: confined cas_rs_plan + vanished cwd + outside write = exit 0, empty stdout"
+    ],
+    "ts": "2026-08-24"
+  }
 }

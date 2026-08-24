@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build-QA proof: GF-B1",
   "objective": "Confirm the fix is real, executed, and bounded.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "GF-B1",
@@ -32,6 +32,19 @@
   "require_children_complete": false,
   "target_id": "GF-B1",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "SUPPORTED. Every acceptance clause mapped to bytes; sizing re-derived from the diff at two symbols with no helper extracted; `parents[2]` arithmetic verified against real directory depth and cross-checked against check_nodes.py's `parents[3]` at its own depth. Capability preserved branch by branch - and retiring the `'..' not in p` guard is a WIDENING, since realpath resolving `..` strictly dominates pattern-matching it."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "scratchpad gf_bqa_sol.jsonl",
+      "scratchpad a331906dadf4b39ce report"
+    ],
+    "ts": "2026-08-24"
+  }
 }

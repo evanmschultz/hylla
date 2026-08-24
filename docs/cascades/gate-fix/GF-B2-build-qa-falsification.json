@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build-QA falsification: GF-B2",
   "objective": "Attack to refute: a test that cannot go red, a surviving bypass, scope creep.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "GF-B2",
@@ -32,6 +32,19 @@
   "require_children_complete": false,
   "target_id": "GF-B2",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "REFUTED by Sol via FAULT INJECTION, and ORCHESTRATOR-REPRODUCED. `os.getcwd()` can raise inside the try BEFORE identity is resolved, so the handler is reached with `write_confined == False` and a CONFINED `cas_rs_plan` payload carrying `cat > /tmp/escape` is ALLOWED: exit 0, empty stdout, clean stderr. Distinct from AF37(g), where no identity exists in the payload at all - here the identity IS present and simply never read. Also MAJOR: the suite omits the acceptance-mandated `cas_probe` interpreter and `cas_closeout` outside-write controls, so an incomplete unconfined set could regress silently."
+    }
+  ],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "scratchpad gf_bqa_sol.jsonl",
+      "orchestrator reproduction: confined cas_rs_plan + vanished cwd + outside write = exit 0, empty stdout"
+    ],
+    "ts": "2026-08-24"
+  }
 }
