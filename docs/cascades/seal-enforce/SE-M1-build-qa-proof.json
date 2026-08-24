@@ -1,0 +1,33 @@
+{
+  "id": "SE-M1-build-qa-proof",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build-QA proof: SE-M1",
+  "objective": "Verify the migration is real, complete, and did not break the conforming directory.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-M1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "All five non-conforming directories were migrated and ALL SIX now check GREEN; literal output of all six runs is present.",
+    "`gate-fix` was NOT migrated and `GF-SEAL` is byte-identical to its pre-migration state.",
+    "Each migrated directory has EXACTLY ONE seal, its plan-QA twins carry empty `blocked_by`, and every build droplet is transitively blocked by that seal.",
+    "No rule was weakened and no acceptance clause was edited to make a directory pass."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-M1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

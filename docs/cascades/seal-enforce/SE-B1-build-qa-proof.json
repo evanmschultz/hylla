@@ -17,7 +17,7 @@
   "acceptance": [
     "Unblocked plan-QA twins accepted; missing or mis-targeted twins still RED, demonstrated.",
     "The DL-235 parent invariant has a negative test shown going RED.",
-    "All six cascade directories GREEN after this droplet."
+    "LITERAL OUTPUT SHOWS `gate-fix` GREEN and EXACTLY the five named non-conforming directories RED: doc-consol, emb-batch, pdfcaps, t0-eviction, tooling. An 'all six GREEN' assertion is WRONG and would make a correct SE-B1 fail its own proof twin - SE-B1 makes the twin blocker a PROHIBITION, and those five still carry it."
   ],
   "context_blocks": [],
   "sizing": null,

@@ -1,0 +1,34 @@
+{
+  "id": "SE-M1-build-qa-falsification",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build-QA falsification: SE-M1",
+  "objective": "Verify the migration is real, complete, and did not break the conforming directory.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-M1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: `gate-fix` was migrated too, giving it a second seal and tripping the exactly-one rule SE-B2 introduces - breaking the only directory that was already correct.",
+    "Second: a directory was made GREEN by relaxing a rule or deleting a node rather than by adding a seal.",
+    "Third: a seal was added but the build droplets were not rewired, so they are blocked by the plan-QA twins directly and only LOOK sealed.",
+    "Fourth: the six-directory re-run was reported without being executed.",
+    "Fifth: node records were edited outside NODE_WRITER, bypassing the field authority FORMAT.md makes structural."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-M1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

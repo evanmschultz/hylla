@@ -17,8 +17,8 @@
   "crates": [],
   "acceptance": [
     "Named most-likely-wrong: the fix uses startswith on canonical strings, so `/repo/docs/cascades-evil` still passes. Attack the prefix-sibling case specifically.",
-    "Second most-likely-wrong: the root is derived from the payload cwd after all, making the authority root client-supplied - the exact input AF37(e) routes as untrusted.",
-    "Second: a symlink whose name is in-scope but whose realpath escapes - does canonicalization happen on the TARGET or only the root?",
+    "Second most-likely-wrong: the root is derived from the payload cwd after all, making the authority root client-supplied - the exact input AF37(f) routes as untrusted.",
+    "Third: a symlink whose name is in-scope but whose realpath escapes - does canonicalization happen on the TARGET or only the root?",
     "Third: a test green both before and after the change.",
     "Fourth: the .json node-record exclusion silently dropped while refactoring.",
     "Fifth: scope creep into the exception handler or the interpreter constants.",

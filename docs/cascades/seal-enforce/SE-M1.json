@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "SE-B4"
+    "SE-P1"
   ],
   "paths": [
     "docs/cascades/doc-consol",
@@ -37,7 +37,8 @@
   },
   "validation_plan": null,
   "unknowns": [
-    "Owned as a NODE because round 4 found migration living only in prose as the orchestrator's follow-on, which DL-236 explicitly rejects as a mechanism."
+    "Owned as a NODE because round 4 found migration living only in prose as the orchestrator's follow-on, which DL-236 explicitly rejects as a mechanism.",
+    "BLOCKED ON SE-P1, not merely sequenced after it. SE-P1 must OBSERVE the five-directory RED set; if migration ran first the RED set would be empty and the probe's central assertion impossible. Calling migration an orchestrator follow-on is NOT ordering - `blocked_by` is the only ordering primitive, which is the whole point of DL-236."
   ],
   "seams": [],
   "require_children_complete": false,

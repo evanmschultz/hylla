@@ -20,8 +20,9 @@
     "SE-B4-build-qa-falsification",
     "SE-B5-build-qa-proof",
     "SE-B5-build-qa-falsification",
-    "SE-M1",
-    "SE-P1"
+    "SE-P1",
+    "SE-M1-build-qa-proof",
+    "SE-M1-build-qa-falsification"
   ],
   "paths": [],
   "crates": [],
@@ -39,6 +40,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "Closeout now blocks on SE-M1's build-QA TWINS rather than on SE-M1 itself. Blocking directly on a kind:build node is DL-236's expressly prohibited closeout shape - this cascade was violating the rule it exists to introduce."
+    }
+  ],
   "outcome": null
 }

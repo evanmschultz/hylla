@@ -50,7 +50,7 @@
     "python3 -B .claude/skills/cascade/check_nodes_test.py"
   ],
   "unknowns": [
-    "Every existing cascade reds until migrated; that is reported, not accommodated."
+    "The five non-conforming cascades red until migrated; gate-fix stays GREEN as the positive control; that is reported, not accommodated."
   ],
   "seams": [],
   "require_children_complete": false,
