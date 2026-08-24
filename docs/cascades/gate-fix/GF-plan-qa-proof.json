@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Plan-QA proof: GF root",
   "objective": "Confirm the bypass, the fix design, and the sizing.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "GF"
@@ -28,6 +28,19 @@
   "require_children_complete": false,
   "target_id": "GF",
   "qa_phase": "plan",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-23",
+      "author": "orchestrator",
+      "body": "3 BLOCKING: an unnamed second bypass (relative targets never joined to a root); GF-B3 at 4 changed symbols; a cross-cascade collision with tooling/TL-B2 carrying contradictory acceptance on check_nodes.py."
+    }
+  ],
+  "outcome": {
+    "verdict": "not supported",
+    "evidence": [
+      "scratchpad gf_pf_verdict.txt",
+      "scratchpad a575f3f30f7662b54 report"
+    ],
+    "ts": "2026-08-23"
+  }
 }

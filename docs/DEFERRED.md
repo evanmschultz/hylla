@@ -503,3 +503,18 @@ The DEFAULT refusal path is unaffected — it mutates nothing. Scope is the over
 Fix = either ONE apply+publish transaction, or durable deleted-row undo state that
 `abandon_ingest_candidate` restores. Neither is ruled; DL-234 deliberately leaves this open. Out of
 MVP scope unless the override arm ships before the single-transaction shape.
+
+## AF37 · write-gate residuals a parse-level boundary cannot close (Sol plan-QA, routed 2026-08-23)
+`GF-B1`/`GF-B2` close two containment bypasses and two fail-open paths in `.claude/hooks/subagent_gate.py`,
+but the gate parses SHELL TEXT and is not OS-enforced — `docs/cascades/FORMAT.md:145` already concedes
+this. These remain OPEN after gate-fix lands and MUST NOT be assumed closed by it:
+(a) **hardlinks** — `ln` is validated on its LAST operand only, so an in-scope link can mutate an
+out-of-repo inode and `realpath` cannot detect it; (b) **same-command symlink creation** — every
+segment is validated BEFORE execution, so `ln -s` followed by a write sees a nonexistent lexical
+target at validation and follows the new symlink at execution; (c) **unenumerated mutators** — any
+command absent from `MUTATING_CMDS` falls through ALLOW; (d) **`mv` source** — only the destination is
+checked, though moving an out-of-repo source mutates its directory; (e) **client-supplied `cwd`** —
+`REPO_CWD` derives from the hook payload, which is trusted input.
+Real fix = an OS-enforced boundary (the settings sandbox `denyWrite`, per `HYLLA.md` §1's isolation
+bullet), not more shell parsing. Out of MVP scope; the parse-level gate stays a defence-in-depth layer
+and its documentation must keep saying so.

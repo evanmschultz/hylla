@@ -18,11 +18,13 @@
   ],
   "crates": [],
   "acceptance": [
-    "A cascade containing build droplets but NO seal node FAILS. Identify the seal STRUCTURALLY - a confluence blocked_by every plan-QA twin in that cascade - never by its id or title. GF-C1 is also a confluence, so a naive 'the confluence' rule is ambiguous and would misfire.",
-    "A build droplet not TRANSITIVELY blocked by its cascade's seal FAILS. This needs a reachability walk over blocked_by; the existing Kahn pass consumes indegree destructively and is not reusable for it.",
-    "Each rule has a negative test demonstrated RED; report literal output.",
-    "Existing cascades have no seal node yet, so they WILL fail the new rule. NAME every directory that fails and do NOT weaken the rule to keep them green - migration is the orchestrator's follow-on.",
-    "NO change to twin-existence, the DL-235 invariant, anchor_state, seams, or ref resolution - GF-B3a owns the first two and the rest are out of scope."
+    "The seal is identified STRUCTURALLY and UNAMBIGUOUSLY: a node with structural_type confluence whose blocked_by contains EVERY plan-QA twin in that cascade. Never by id, never by title. GF-C1 is also a confluence, so a naive 'the confluence' rule misfires - a RED test must include a cascade where closeout would be mistaken for the seal.",
+    "EXACTLY ONE seal per cascade. Zero seals with build droplets present is RED; two or more is RED.",
+    "The seal's blocked_by must be COMPLETE - missing even one plan-QA twin is RED.",
+    "A build droplet not TRANSITIVELY blocked by the seal is RED. This needs a reachability walk over blocked_by; the existing Kahn pass consumes indegree destructively and cannot be reused.",
+    "A POSITIVE CONTROL: one fully valid sealed graph stays GREEN. Without it a reject-everything checker passes.",
+    "The EXPECTED RED SET is named in advance: every existing cascade directory lacking a seal node is listed by name with its reason, and none is edited to keep the suite green. Migration is the orchestrator's follow-on.",
+    "Each rule has a negative test demonstrated RED; report literal output."
   ],
   "context_blocks": [
     {
@@ -42,8 +44,8 @@
   ],
   "sizing": {
     "prod_symbols": 2,
-    "prod_loc": 40,
-    "test_loc": 40,
+    "prod_loc": 45,
+    "test_loc": 60,
     "prod_files": 1
   },
   "validation_plan": [

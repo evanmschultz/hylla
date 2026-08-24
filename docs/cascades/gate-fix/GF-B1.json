@@ -19,14 +19,15 @@
   ],
   "crates": [],
   "acceptance": [
-    "An ABSOLUTE path outside the repository is DENIED even when it contains the marker substring. Today `/tmp/docs/cascades/x.txt` is ALLOWED: _confined tests `marker in norm + '/'`, which is satisfied by any path merely CONTAINING `/docs/cascades/`. That is the bypass being closed.",
+    "An ABSOLUTE path outside the repository is DENIED even when it contains the marker substring: `/tmp/docs/cascades/x.txt` is ALLOWED today because containment tests `marker in norm + '/'`.",
     "Containment is decided by CANONICALIZING both the repository root and the target and testing ancestry - os.path.realpath on both sides, then a path-component comparison. A prefix string comparison is NOT sufficient: `/repo/docs/cascades-evil` shares a textual prefix with `/repo/docs/cascades` and must be DENIED.",
     "A RELATIVE target is resolved against the REPOSITORY ROOT, not against the process cwd. Second live bypass, and it is easier to trigger than the first: SEPARATORS (:63) splits on `&&`, `cd` appears in neither INTERPRETERS nor MUTATING_CMDS, so `cd /tmp && echo x > docs/cascades/y.txt` yields segment 1 unexamined and segment 2 string-prefix-matched at :179-180 and judged confined - while the write lands in /tmp. A RED test MUST cover the cwd-outside-repo case.",
     "A SYMLINK whose name sits inside the root but whose realpath escapes it is DENIED. The current `.. not in p` guard does not catch this and is not a substitute for canonicalization.",
     "Existing ALLOW behaviour is preserved for genuine in-repo relative targets, and the `.json` node-record exclusion at _confined survives untouched - node records still route through the pinned writer.",
     "Tests are added for: absolute-outside-with-marker, prefix-sibling directory, symlink escape, RELATIVE-target-with-cwd-outside-the-repo, legitimate relative in-scope write, and legitimate absolute in-repo write. EACH new case is demonstrated RED against the pre-change gate and GREEN after; report the literal output of BOTH runs.",
     "The full existing suite still passes unmodified. Report its literal output - do not summarize.",
-    "NO change to the exception handler, to INTERPRETERS, to EXEMPT_SCRIPTS, or to WRITE_CONFINED_AGENTS. Those are other units; touching them here is scope creep and a FAIL."
+    "NO change to the exception handler, to INTERPRETERS, to EXEMPT_SCRIPTS, or to WRITE_CONFINED_AGENTS. Those are other units; touching them here is scope creep and a FAIL.",
+    "SCOPE, stated so the droplet is not judged against a claim it cannot meet: this closes PARSE-LEVEL containment only. Hardlinks, same-command symlink creation, unenumerated mutators and `mv` source mutation remain open under AF37 and are NOT this droplet's failure."
   ],
   "context_blocks": [
     {

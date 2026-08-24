@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Plan-QA falsification: GF root",
   "objective": "Refute the fix design, the sizing, and the anchors.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "GF"
@@ -30,6 +30,19 @@
   "require_children_complete": false,
   "target_id": "GF",
   "qa_phase": "plan",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-23",
+      "author": "orchestrator",
+      "body": "5 BLOCKING: the outcome claim is not establishable by canonicalization alone (hardlinks, same-command symlink TOCTOU, unenumerated mutators, mv source); unknown agent_type with agent_id present is treated as unconfined; the seal spec lacks a discriminator, exactly-one, structural_type and blocker-completeness; the bootstrap cycle persists; no positive control fixture."
+    }
+  ],
+  "outcome": {
+    "verdict": "refuted (13 verified)",
+    "evidence": [
+      "scratchpad gf_pf_verdict.txt",
+      "scratchpad a575f3f30f7662b54 report"
+    ],
+    "ts": "2026-08-23"
+  }
 }

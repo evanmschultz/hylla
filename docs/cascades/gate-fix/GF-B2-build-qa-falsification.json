@@ -16,6 +16,7 @@
   "crates": [],
   "acceptance": [
     "Named most-likely-wrong: the change fails closed for EVERY persona, which would brick the main loop on any gate bug.",
+    "Second most-likely-wrong: an unknown agent_type still falls through as unconfined, so the third fail-open path survives the droplet that exists to close it.",
     "Second: the deny path swallows the traceback, trading a bypass for a blind spot.",
     "Third: the unknowable-persona case silently defaults to allow without being stated.",
     "Fourth: a test that passes both before and after."
