@@ -1,0 +1,56 @@
+{
+  "id": "SE-B3a",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Checker: closeout blocks on build-QA twins, never on a build node",
+  "objective": "Enforce DL-236 part 3's closeout half, which no droplet owned.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SE-B3"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A `kind: closeout` node whose `blocked_by` names a `kind: build` node DIRECTLY is RED. DL-236 part 3 (`MVP_DECISIONS_LOG.md:8223-8224`) requires closeout to block on every build-QA TWIN; the seal and reachability halves were owned by SE-B2 and SE-B3 and this half was owned by NOBODY, so the cascade would have shipped two thirds of the ruling it exists to implement.",
+    "A closeout MISSING one of its targets' build-QA twins is RED. Blocking on some twins is not blocking on every twin, and the partial case is the one that looks correct.",
+    "RED-BEFORE / GREEN-AFTER, each demonstrated with literal output: a closeout blocked directly on a build node; a closeout missing one twin.",
+    "GREEN/GREEN control: a correctly wired closeout stays GREEN, and `SE-C1` and `GF-C1` - both already conforming - are unaffected.",
+    "`case()`'s working copy inherits the seal and rewiring SE-B2 and SE-B3 add; this droplet adds no further fixture synthesis.",
+    "THE EXPECTED RED SET IS NAMED IN ADVANCE by inspecting every existing closeout, so a directory that REDs here is predicted rather than discovered."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:8223-8224",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-236 part 3 - closeout blocks on every build-QA twin. RE-DERIVE"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 25,
+    "test_loc": 45,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py"
+  ],
+  "unknowns": [
+    "Split from SE-B3 rather than folded in: SE-B3 already carries two symbols and a third would breach DL-143's hard cap.",
+    "Serial on check_nodes.py behind SE-B3; SE-B4 follows."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

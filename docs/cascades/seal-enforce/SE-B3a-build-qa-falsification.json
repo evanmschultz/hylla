@@ -1,0 +1,34 @@
+{
+  "id": "SE-B3a-build-qa-falsification",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build-QA falsification: SE-B3a",
+  "objective": "Verify the closeout rule is real and correctly scoped.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B3a"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: the rule fires on ANY confluence rather than on `kind: closeout`, so the seal node itself - which legitimately blocks on plan-QA twins - is caught.",
+    "Second: only the direct-build-blocker case is caught and the missing-twin case is not, so a partially wired closeout passes.",
+    "Third: a closeout blocking on a probe or human-verify node is wrongly RED.",
+    "Fourth: a test green both before and after.",
+    "Fifth: the expected RED set was discovered rather than predicted."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B3a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

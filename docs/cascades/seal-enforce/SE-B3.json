@@ -22,7 +22,9 @@
     "The reachability walk is NEW code. check_nodes.py:50-62's Kahn pass is DESTRUCTIVE on indegree and cannot be reused; reusing it would corrupt the acyclicity check.",
     "A POSITIVE CONTROL: a correctly sealed multi-hop cascade stays GREEN.",
     "Each rule has a negative test demonstrated RED; report literal output.",
-    "BLOCKER COMPLETENESS IS NOT THIS DROPLET'S. Both lenses found it redundant: after SE-B2, a confluence missing one plan-QA twin simply is not a seal, so the cascade already REDs with zero seals. A completeness test here would be GREEN immediately before and after this change and would prove nothing."
+    "BLOCKER COMPLETENESS IS NOT THIS DROPLET'S. Both lenses found it redundant: after SE-B2, a confluence missing one plan-QA twin simply is not a seal, so the cascade already REDs with zero seals. A completeness test here would be GREEN immediately before and after this change and would prove nothing.",
+    "`case()`'s WORKING COPY ADDITIONALLY REWIRES the copied build droplets' `blocked_by` to chain from the seal SE-B2 synthesizes. Without it, pdfcaps' six builders are unsealed under this droplet's own rule and every GREEN-expected case breaks.",
+    "EVERY test here is classified RED-BEFORE or GREEN/GREEN control."
   ],
   "context_blocks": [
     {
@@ -43,7 +45,7 @@
   "sizing": {
     "prod_symbols": 2,
     "prod_loc": 35,
-    "test_loc": 45,
+    "test_loc": 70,
     "prod_files": 1
   },
   "validation_plan": [

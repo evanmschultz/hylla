@@ -15,14 +15,16 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "`check_nodes.py` runs against doc-consol, emb-batch, gate-fix, pdfcaps, t0-eviction and tooling; literal output of all six is reported.",
+    "`check_nodes.py` runs against doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, t0-eviction and tooling - SEVEN, including this cascade's own directory; literal output of all six is reported.",
     "The RED set matches SE-B2's named prediction exactly. A directory that REDs for an UNPREDICTED reason is a finding, not a pass \u2014 the prediction is the falsifiable part.",
     "NO directory is edited to make the run green. Migration is the orchestrator's follow-on.",
     "`gate-fix` is GREEN in this run \u2014 it is the POSITIVE CONTROL, not part of the RED set. It already carries `GF-SEAL`, a conforming confluence blocked by both its plan-QA twins. Without one conforming directory in the corpus, a checker that REDs everything would pass this probe."
   ],
   "context_blocks": [],
   "sizing": null,
-  "validation_plan": null,
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py <each of the seven directories>"
+  ],
   "unknowns": [
     "Probe, so exempt from build-QA by construction."
   ],

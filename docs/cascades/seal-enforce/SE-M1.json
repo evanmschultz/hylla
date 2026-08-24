@@ -15,7 +15,6 @@
   "paths": [
     "docs/cascades/doc-consol",
     "docs/cascades/emb-batch",
-    "docs/cascades/gate-fix",
     "docs/cascades/pdfcaps",
     "docs/cascades/t0-eviction",
     "docs/cascades/tooling"
@@ -24,21 +23,28 @@
   "acceptance": [
     "Each of the FIVE non-conforming directories gains a seal confluence blocked by all its plan-QA twins, its plan-QA twins lose their blockers, and its build droplets are transitively blocked by the seal.",
     "`gate-fix` IS NOT MIGRATED \u2014 it already conforms. `GF-SEAL` is preserved untouched. Adding a second seal there would trip the exactly-one rule SE-B2 introduces, so a blanket 'all six gain a seal' migration would BREAK the one directory that was already right.",
-    "All six check GREEN afterwards - the five migrated plus gate-fix unchanged; literal output of all six runs is reported.",
+    "ALL SEVEN check GREEN afterwards - the five migrated, gate-fix unchanged, AND `docs/cascades/seal-enforce` itself. This cascade is a seventh directory and is RED today for the same deliberate reason gate-fix is; every earlier draft said 'all six' and silently omitted it; literal output of all six runs is reported.",
     "NO rule is weakened to make a directory pass. A directory that cannot conform is a FINDING.",
-    "Node records are written through NODE_WRITER only, per FORMAT.md - this node is executed by the orchestrator, who is the sole actor permitted to rewrite node records."
+    "Node records are written through NODE_WRITER only, per FORMAT.md - this node is executed by the orchestrator, who is the sole actor permitted to rewrite node records.",
+    "ANY NON-CONFORMING CLOSEOUT IS REWIRED to block on build-QA twins rather than on build nodes directly, in the same migration."
   ],
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 0,
     "prod_loc": 0,
     "test_loc": 0,
-    "prod_files": 0
+    "prod_files": 5,
+    "record_writes": 40
   },
-  "validation_plan": null,
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py <each of the seven directories>"
+  ],
   "unknowns": [
     "Owned as a NODE because round 4 found migration living only in prose as the orchestrator's follow-on, which DL-236 explicitly rejects as a mechanism.",
-    "BLOCKED ON SE-P1, not merely sequenced after it. SE-P1 must OBSERVE the five-directory RED set; if migration ran first the RED set would be empty and the probe's central assertion impossible. Calling migration an orchestrator follow-on is NOT ordering - `blocked_by` is the only ordering primitive, which is the whole point of DL-236."
+    "BLOCKED ON SE-P1, not merely sequenced after it. SE-P1 must OBSERVE the five-directory RED set; if migration ran first the RED set would be empty and the probe's central assertion impossible. Calling migration an orchestrator follow-on is NOT ordering - `blocked_by` is the only ordering primitive, which is the whole point of DL-236.",
+    "SIZING IS NOT ZERO, and the earlier all-zero record was false. Re-derived: ~5 new seal records, ~16 plan-QA twin records de-blockered (doc-consol 2, emb-batch 4, pdfcaps 2, t0-eviction 6, tooling 2), plus `blocked_by` rewiring across the chain-roots of ~39 build droplets - roughly 40 record writes across 5 directories.",
+    "OPEN QUESTION FOR THE DEVELOPER, routed rather than decided: DO NODE RECORDS COUNT AGAINST DL-143's `>3 prod files` cap? `MVP_DECISIONS_LOG.md:3859-3873` speaks only of production LOC and code blocks; HYLLA.md section 5 adds the file cap. Neither addresses record-only edits. It decides whether this node is merely mis-sized or a hard budget breach needing a per-directory split. The argument for exemption is that records are DATA validated mechanically by check_nodes.py rather than code needing review surface - but that is an argument, not a ruling.",
+    "SCOPE LIMIT: `doc-consol` has ZERO `kind: build` droplets - DC-R1..R15 are all research - so SE-B2's 'zero seals WITH BUILD DROPLETS PRESENT is RED' never fires there; it REDs under SE-B1 alone. Its clause about builders being transitively sealed is therefore VACUOUS for that directory. It also means research droplets stay structurally dispatchable pre-seal in every cascade, which is a real gap in DL-236 and is NOT closed here."
   ],
   "seams": [],
   "require_children_complete": false,

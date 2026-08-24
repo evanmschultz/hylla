@@ -1,0 +1,33 @@
+{
+  "id": "SE-B3a-build-qa-proof",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build-QA proof: SE-B3a",
+  "objective": "Verify the closeout rule is real and correctly scoped.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B3a"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Both RED cases demonstrated RED-before and GREEN-after with literal output.",
+    "The positive control passes: a correctly wired closeout stays GREEN.",
+    "The predicted RED set matches what actually REDs; an unpredicted RED is a finding.",
+    "No change to the seal or reachability rules - SE-B2 and SE-B3 own those."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B3a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

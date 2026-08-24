@@ -30,7 +30,8 @@
     "The checker's own suite survives. check_nodes_test.py pins its GREEN reference fixture to the REAL docs/cascades/pdfcaps directory, so any rule that REDs pdfcaps silently breaks seven GREEN-expected cases and makes the RED-expected cases pass for the wrong reason.",
     "A POSITIVE CONTROL accompanies every negative one. Negative tests alone are satisfied by a checker that rejects everything.",
     "Every acceptance clause demanding a test says whether it is RED-BEFORE or a GREEN/GREEN control. Conflating the two made two prior rounds' acceptance unsatisfiable.",
-    "No production Rust or TS is touched."
+    "No production Rust or TS is touched.",
+    "CLOSEOUT ENFORCEMENT IS OWNED. DL-236 part 3 requires closeout to block on every build-QA TWIN, never directly on a build node - and no droplet enforced it, documented it, or migrated it. `SE-B3a` adds the checker rule and its tests; `SE-B5` documents it; `SE-M1` rewires any non-conforming closeout. Without this the cascade ships two thirds of the ruling it exists to implement."
   ],
   "context_blocks": [],
   "sizing": null,
@@ -49,6 +50,11 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "RED-set prediction corrected from six to five. The six-directory figure was authored before GF-SEAL existed and went byte-false the moment gate-fix adopted the shape. Caught by the Sol lens. A blanket six-way migration would have added a second seal to gate-fix and broken the only directory that was already correct."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "Round 1 in split form: BOTH lenses refuted, converging on the fixture-normalization gap and the stale hook-suite count. Notable: SE-B5's '67 cases' went stale DURING this session as GF-B1 and GF-B2 landed - a live instance of exactly the drift doc-consol exists to find."
     }
   ],
   "outcome": null
