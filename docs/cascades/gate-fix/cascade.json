@@ -19,13 +19,14 @@
     "The ABSOLUTE marker-substring containment bypass is closed. FAILING INPUT, ALLOWED today and DENIED after: `/tmp/docs/cascades/x.txt` \u2014 `subagent_gate.py:176-178` tests `marker in norm + '/'`. The SYMLINK escape is the second: a link named inside the root whose realpath escapes is ALLOWED today because `'..' not in p` cannot see it. The PREFIX-SIBLING case (`/repo/docs/cascades-evil`) is ALREADY DENIED pre-change and is a REGRESSION CONTROL, never a RED case \u2014 asserting it as RED made the acceptance unsatisfiable.",
     "THE OUTCOME IS SCOPED, DELIBERATELY. This does NOT establish 'a confined persona cannot write outside the repository', and no clause may claim it. FORMAT.md:145 records that this gate parses shell text and is not OS-enforced. Hardlinks, same-command symlink creation, commands absent from MUTATING_CMDS, `mv` source mutation, the `cd`-then-write segment-ordering escape, and the client-supplied payload cwd all remain OPEN under AF37.",
     "An internal gate error DENIES for confined personas instead of allowing, without bricking non-confined personas or the main loop.",
-    "A payload carrying agent_id with a MISSING or UNKNOWN agent_type is treated as CONFINED, not as unconfined. Today it is treated as non-confined and receives full write access - a third fail-open path.",
+    "An UNRECOGNISED `cas_*` agent_type is treated as CONFINED. The rule is scoped BY THE `cas_` PREFIX, not applied to every agent_type: a blanket rule flips the shipped `Explore` ALLOW case and strips write access from every built-in harness type. A payload carrying `agent_id` with a MISSING or EMPTY `agent_type` is RULED explicitly rather than left to fall through \u2014 `subagent_gate.py:356` yields `\"\"`, which carries no `cas_` prefix and is ALLOWED today. Non-`cas_` types keep today's behaviour and are recorded as AF37(h).",
     "The checker accepts unblocked plan-QA twins, still requires both twins to exist, enforces the DL-235 parent invariant, and validates the DL-236 seal. FAILING CASES, each RED: a plan node missing a twin; a qa-* node whose parent is in its own blocked_by; a cascade with build droplets and no seal; a build droplet not transitively blocked by that seal.",
     "A POSITIVE CONTROL is required alongside every negative one: a fully valid sealed graph must stay GREEN. Negative tests alone would be satisfied by a checker that rejects everything.",
     "Every fix and every new rule carries a test demonstrated RED against the pre-change code. A test green both before and after proves nothing - this repo shipped a 32/32-green suite while two bypasses were live.",
     "No production Rust or TS is touched.",
     "Every RISKY droplet is covered by an EXECUTED probe node, per the cascade skill's RISKY-probe rule. `GF-P1` is the live canary on the hook after GF-B2; `GF-P2` runs the revised checker against all six real cascade directories after GF-B3d. FORMAT.md:139-140 requires a canary re-run after ANY gate change, and the first canary certified code that no longer exists.",
-    "Every governing document the checker changes contradicts is corrected: `CASCADE_METHODOLOGY.md` (the ordering row AND the seal-node definition, since it is the method AUTHORITY), `docs/cascades/FORMAT.md` (storage shape and the stale case counts) and `the cascade skill's plan-QA gate step`, which still mandates the twin blocker DL-236 repeals. `GF-B3d` owns all three; FORMAT.md:3 says that file adds no rules, so the seal DEFINITION may not land there."
+    "Every governing document the checker changes contradicts is corrected: `CASCADE_METHODOLOGY.md` (the ordering row AND the seal-node definition, since it is the method AUTHORITY), `docs/cascades/FORMAT.md` (storage shape and the stale case counts) and `the cascade skill's plan-QA gate step`, which still mandates the twin blocker DL-236 repeals. `GF-B3d` owns all three; FORMAT.md:4 says that file adds no rules, so the seal DEFINITION may not land there.",
+    "A prose reference to a path under a DOT-DIRECTORY is verified rather than reported as a false NO SUCH FILE. This clause exists because round 4 found GF-B3e closing an outcome the root never asked for \u2014 an orphan under the composition rule."
   ],
   "context_blocks": [],
   "sizing": null,
@@ -46,6 +47,11 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "Round-3 revision. Both lenses refuted; every blocking finding byte-verified by the orchestrator before application. Structural changes: twins unblocked per DL-236, carve-out withdrawn, doc corrections split into GF-B3d, probes GF-P1/GF-P2 added."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "Round-4 revision. Both lenses refuted; converged on five findings. Anchor corrections applied (FORMAT.md:4 not :3; FORMAT.md:85 begins the parent bullet). NOTE: the :85 error was INHERITED from round 3's proof lens and propagated unverified - a correction inherits none of the confidence of the finding it fixes."
     }
   ],
   "outcome": null

@@ -17,8 +17,8 @@
   "acceptance": [
     "`check_nodes.py` runs against doc-consol, emb-batch, gate-fix, pdfcaps, t0-eviction and tooling; literal output of all six is reported.",
     "The RED set matches GF-B3b's named prediction exactly. A directory that REDs for an UNPREDICTED reason is a finding, not a pass \u2014 the prediction is the falsifiable part.",
-    "`gate-fix` itself is GREEN again once GF-B3a has landed, confirming its own twins' empty `blocked_by` is now the accepted shape rather than a tolerated violation.",
-    "NO directory is edited to make the run green. Migration is the orchestrator's follow-on."
+    "NO directory is edited to make the run green. Migration is the orchestrator's follow-on.",
+    "`gate-fix` REDS in this run for exactly ONE named reason \u2014 it has no seal node \u2014 and for no other. Round 4 found the earlier clause demanded gate-fix be GREEN in the same run that predicts all six RED, a self-contradiction inside one record. Confirming the redness is SOLELY the missing seal is the real assertion: it proves the empty plan-QA blockers now pass."
   ],
   "context_blocks": [],
   "sizing": null,

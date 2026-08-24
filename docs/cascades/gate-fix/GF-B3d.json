@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "GF-B3e"
+    "GF-B3e",
+    "GF-B2"
   ],
   "paths": [
     ".claude/skills/cascade/SKILL.md",
@@ -21,7 +22,7 @@
   "acceptance": [
     "`the cascade skill's plan-QA gate step` no longer mandates that plan-QA twins be `blocked_by` the plan. Round 3 found this THIRD false document; the earlier scope named only two and would have shipped a skill contradicting its own checker. RE-DERIVE the line \u2014 this is a hint.",
     "`docs/CASCADE_METHODOLOGY.md:463`'s ordering row `| ordering | blocked_by | [the target] |` and its narrative at `:466-472` are corrected to the DL-236 shape.",
-    "THE SEAL NODE IS DEFINED IN `docs/CASCADE_METHODOLOGY.md`, not FORMAT.md. `FORMAT.md:3` states that file adds no rules and carries only storage shape; putting a normative definition there would violate its own charter. FORMAT.md gains only the seal's FIELD shape.",
+    "THE SEAL NODE IS DEFINED IN `docs/CASCADE_METHODOLOGY.md`, not FORMAT.md. `FORMAT.md:4` states that file adds no rules and carries only storage shape; putting a normative definition there would violate its own charter. FORMAT.md gains only the seal's FIELD shape.",
     "`docs/cascades/FORMAT.md:161` no longer says plan-QA twins are 'correctly targeted and blocked'.",
     "The two stale case counts are refreshed against real bytes: `FORMAT.md:125` says 40 cases while `.claude/hooks/subagent_gate_test.py` holds 67, and `FORMAT.md:174` claims 16 for `check_nodes_test.py`. Both must be re-counted AFTER GF-B1/GF-B2/GF-B3a/GF-B3b/GF-B3c have added their cases, which is why this droplet lands last.",
     "NO code changes. This droplet is documents only; a checker edit here is scope creep and a FAIL.",
@@ -37,7 +38,7 @@
     },
     {
       "kind": "doc",
-      "ref": "docs/cascades/FORMAT.md:3",
+      "ref": "docs/cascades/FORMAT.md:4",
       "importance": "primary",
       "anchor_state": "existing",
       "label": "FORMAT.md's own charter - it adds no rules, so the seal definition may not land here"
@@ -57,6 +58,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "GF-B2 added to blocked_by. Clause 5 requires re-counting FORMAT.md:125 AFTER GF-B1/GF-B2 add cases, but neither was an ancestor - the ordering lived in prose, the exact failure mode the root's unknowns condemn in tooling/TL-B1 citing DL-236:8226-8228."
+    }
+  ],
   "outcome": null
 }

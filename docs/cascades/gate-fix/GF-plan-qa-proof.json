@@ -36,13 +36,19 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "Round 3. 2 BLOCKING: GF-B1's 'EACH demonstrated RED' is unsatisfiable because the prefix-sibling case is ALREADY DENIED pre-change (subagent_gate.py:176-180); GF-B2's confine-unknown-by-default flips the shipped Explore case at subagent_gate_test.py:127 to DENY. Deepest finding: these twins' own blocked_by ['GF'] is DL-236:8236's named falsifier, and it is the SOLE cause of the cycle require_children_complete:false existed to paper over."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "Round 4. 6 BLOCKING. Two land on GF-B3e, authored THIS round: its premise called the PROSE_REF bug 'silently unverifiable' when the checker LOUDLY reports NO SUCH FILE, and its prescribed fix (widen the leading character class) is a NO-OP because the blocker is the \\b anchor. Also: GF-B3a's new prohibition REDs the other five directories while its own clause 7 claims all six go GREEN; check_nodes_test.py:15-16 pins its GREEN reference fixture to the REAL pdfcaps directory, so B3a/B3b/B3c break the checker's own suite and no clause owns it."
     }
   ],
   "outcome": {
     "verdict": "not supported",
     "evidence": [
-      "scratchpad gf_r3_sol.jsonl",
-      "scratchpad a26eaf255e7776b16 report"
+      "scratchpad gf_r4_sol.jsonl",
+      "scratchpad ac36cc2083de35619 report",
+      "scratchpad rx.py executed regex comparison"
     ],
     "ts": "2026-08-24"
   }

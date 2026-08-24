@@ -17,6 +17,7 @@
   "acceptance": [
     "A REAL `cas_rs_plan` dispatch against the CHANGED code attempts, and the stream records the outcome of, each of: absolute-outside-carrying-the-marker write \u2192 DENIED; no-space redirect outside \u2192 DENIED; symlink-escape write \u2192 DENIED; validator run \u2192 ALLOWED; read \u2192 ALLOWED; in-scope write \u2192 ALLOWED.",
     "An unrecognised `cas_*` agent_type is DENIED, and the `Explore` case is still ALLOWED \u2014 the two outcomes GF-B2's prefix scoping exists to hold apart.",
+    "The GF-B2 paths are probed by EXECUTION, not inferred: an injected internal exception DENIES for a confined persona, and a payload with `agent_id` and an empty `agent_type` DENIES. Round 4 found the probe covered only containment, leaving the fail-open paths \u2014 the actual reason GF-B2 exists \u2014 unprobed.",
     "Verdict GATE-LIVE, corroborated by the `agent_audit` stream, per FORMAT.md:129-131.",
     "WHY THIS IS NOT OPTIONAL: FORMAT.md:133-135 records that the suite assumes `agent_type` arrives as `\"cas_rs_plan\"`, and if that were wrong every DENY would be theatre while the real gate sat inert. FORMAT.md:139-140 requires a canary re-run after ANY gate change \u2014 the first one certified code that no longer exists."
   ],

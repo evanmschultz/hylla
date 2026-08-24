@@ -5,8 +5,8 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "Checker: prose refs to dotfile paths are silently unverifiable",
-  "objective": "Let PROSE_REF match a leading dot so paths under .claude/ resolve instead of reporting NO SUCH FILE.",
+  "title": "Checker: prose refs to dot-directory paths report a false NO SUCH FILE",
+  "objective": "Replace PROSE_REF's left boundary so a path under a dot-directory is captured with its leading dot, instead of matching one character late and failing to resolve.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -18,11 +18,14 @@
   ],
   "crates": [],
   "acceptance": [
-    "A prose acceptance clause citing a path under a DOT-DIRECTORY resolves and is bounds-checked like any other. FOUND BY EXECUTION during round 3: PROSE_REF's character class begins `[A-Za-z0-9_]`, so a leading `.` is excluded and the match starts one character late. The hook suite path became `claude/hooks/subagent_gate_test.py` and reported NO SUCH FILE.",
-    "THIS IS A FALSE-NEGATIVE ACROSS THE WHOLE REPO, not a nuisance: every node record in every cascade that cites a hook, skill or agent file in prose has been reporting a resolvable-looking reference that was never actually checked. The fix converts silent non-verification into real verification, so expect previously-hidden stale anchors to surface.",
-    "A RED test: a fixture node citing an EXISTING dot-directory path passes only after the change, and a fixture citing a NON-EXISTENT dot-directory path REDs only after the change. Both are green today for the same wrong reason.",
+    "A prose acceptance clause citing a path under a DOT-DIRECTORY resolves and is bounds-checked like any other. Today `PROSE_REF` matches one character late: on `` `the hook path followed by a colon and a line number` `` it captures `claude/hooks/subagent_gate.py`, which does not exist, and the checker reports `NO SUCH FILE`.",
+    "THE DEFECT IS THE LEFT BOUNDARY `\\b`, NOT THE CHARACTER CLASS. This is the round-4 correction and it was established by EXECUTION, not reasoning: adding `.` to the leading class is a NO-OP, because `\\b` requires a word/non-word transition and both the preceding backtick and the `.` are non-word, so no boundary exists at the dot and the match still begins at `c`. Measured, all three against the same input string:\n  current        -> ('claude/hooks/HOOK', 'NNN')\n  naive add-dot  -> ('claude/hooks/HOOK', 'NNN')   <- UNCHANGED\n  (?<![\\w./-])   -> ('.claude/hooks/HOOK', 'NNN')  <- correct\nThe fix is a lookbehind such as `(?<![\\w./-])` replacing `\\b`, together with admitting `.` in the leading class. A builder implementing only the class change ships a droplet that changes nothing and whose tests would still pass.",
+    "IT IS A LOUD FALSE POSITIVE, NOT A SILENT MISS \u2014 the earlier framing was wrong in the direction that matters. The checker REPORTS the failure, so nothing was ever silently accepted. The cost is the opposite: authors route AROUND the checker by replacing real `file:line` refs with unverifiable English, which is exactly what happened in this cascade's own records this session.",
+    "TEST CLASSIFICATION, corrected. RED-BEFORE / GREEN-AFTER, and this is the ONLY genuine flip: a fixture node whose prose cites an EXISTING in-range dot-directory path REDs today with NO SUCH FILE and passes after. GREEN-BEFORE / GREEN-AFTER controls, NOT claimable as RED: a fixture citing a NON-EXISTENT dot path REDs both before and after \u2014 for different reasons, which is precisely why it proves nothing about this change.",
+    "BOUNDARY FIXTURES ARE REQUIRED, because widening a left boundary is where this class of fix regresses: a sentence-final period after the line number; a markdown list bullet immediately before the path; and a repo-relative dot-slash path with a line number, which is a LEGITIMATE repo-relative reference and must resolve, not be rejected as phantom.",
+    "A PARENT-ESCAPE GUARD: a parent-escaping relative path with a line number must not resolve to a path OUTSIDE the repository root. Admitting a leading dot admits `..` with it.",
     "A regression control: ordinary paths, bare-name ambiguity detection and EOF bounds checking are unchanged, proven by the existing suite passing unmodified.",
-    "The orchestrator re-runs all six directories after this lands and reports every newly-surfaced failure. Newly-RED anchors are FINDINGS to fix, never a reason to revert the regex."
+    "The orchestrator re-runs all six directories after this lands and reports every newly-surfaced failure. Newly-RED anchors are FINDINGS to fix, never a reason to revert the boundary."
   ],
   "context_blocks": [
     {
@@ -41,8 +44,10 @@
   },
   "validation_plan": null,
   "unknowns": [
-    "Deliberately its own droplet rather than folded into GF-B3a: that droplet already carries two changed symbols, and a third would breach DL-143's hard symbol cap.",
-    "Serial on check_nodes.py behind GF-B3c; GF-B3d then refreshes the case counts last."
+    "Its own droplet rather than folded into GF-B3a: that droplet already carries two changed symbols and a third would breach DL-143's hard symbol cap.",
+    "Serial on check_nodes.py behind GF-B3c; GF-B3d then refreshes the case counts last.",
+    "ZERO prose dot-refs existed in any node record before this cascade, so the bug surfaces nothing historical. Its value is forward-looking: it lets acceptance clauses cite hook, skill and agent files by `file:line` at all.",
+    "SELF-DEMONSTRATING LIMITATION, found by running the checker on this very record: GF-B3e cannot state its own defect using real example paths, because PROSE_REF cannot distinguish an ILLUSTRATION of a malformed reference from a CLAIM about a real one. The examples here are therefore written in words rather than as paths. That is a second, narrower defect in the same regex and it is NOT in this droplet's scope \u2014 recorded so the next planner does not rediscover it as a surprise."
   ],
   "seams": [],
   "require_children_complete": false,

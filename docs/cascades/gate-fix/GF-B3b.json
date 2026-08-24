@@ -23,7 +23,7 @@
     "A POSITIVE CONTROL: one fully valid sealed cascade stays GREEN. Negative tests alone are satisfied by a checker that rejects everything.",
     "THE EXPECTED RED SET IS NAMED HERE: all six directories - doc-consol, emb-batch, gate-fix, pdfcaps, t0-eviction, tooling - because no cascade has a seal node yet. gate-fix REDS AGAINST ITS OWN RULE and that is expected, not a defect.",
     "NO transitive-reachability work - GF-B3c owns that. Adding it is scope creep and a FAIL.",
-    "The seal DEFINITION is documented by `GF-B3d`, not here. `FORMAT.md:3` states that file adds no rules, so the normative definition belongs in `CASCADE_METHODOLOGY.md`, the method authority."
+    "The seal DEFINITION is documented by `GF-B3d`, not here. `FORMAT.md:4` states that file adds no rules, so the normative definition belongs in `CASCADE_METHODOLOGY.md`, the method authority."
   ],
   "context_blocks": [
     {

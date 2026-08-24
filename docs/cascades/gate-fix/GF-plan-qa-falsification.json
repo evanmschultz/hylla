@@ -38,13 +38,19 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "Round 3, Sol gpt-5.6-sol HIGH. 3 BLOCKING: GF-B3b's build-QA proof twin demands the transitive-reachability work GF-B3b explicitly forbids and assigns to GF-B3c, so a correctly scoped GF-B3b necessarily fails its own twin; GF-B3a's doc scope omits SKILL.md:64-65, a THIRD document it makes false, raising it to four production files over DL-143's hard >3 cap; all five droplets are risky:true with ZERO probe nodes against the cascade skill's RISKY-probe rule's executed-probe rule."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "Round 4, Sol gpt-5.6-sol HIGH. 6 BLOCKING, converging with the proof lens on five. Independent catches: FORMAT.md's 'adds no rules' is line 4, not line 3, and three records cite :3; the FORMAT.md:85 parenthetical inherited from round 3's proof lens is byte-false \u2014 :85 BEGINS the parent bullet, the seams bullet ends at :84."
     }
   ],
   "outcome": {
     "verdict": "refuted",
     "evidence": [
-      "scratchpad gf_r3_sol.jsonl",
-      "scratchpad a26eaf255e7776b16 report"
+      "scratchpad gf_r4_sol.jsonl",
+      "scratchpad ac36cc2083de35619 report",
+      "scratchpad rx.py executed regex comparison"
     ],
     "ts": "2026-08-24"
   }

@@ -15,11 +15,12 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Named most-likely-wrong: the regex now also matches a trailing sentence period or a markdown list bullet, minting phantom paths that RED on every record.",
-    "Second: the bare-name ambiguity check stops firing because a leading dot makes every ref look qualified.",
-    "Third: newly-surfaced stale anchors were 'fixed' by loosening the regex further rather than by correcting the anchors.",
-    "Fourth: a test green both before and after.",
-    "Fifth: the six-directory re-run was reported as clean without being executed."
+    "Named most-likely-wrong: the builder widened only the character class, shipping a NO-OP whose tests still pass because they never asserted the captured string. Assert the CAPTURE, not just the verdict.",
+    "Second: the new boundary mints phantom matches from a sentence-final period or a markdown bullet.",
+    "Third: a repo-relative dot-slash path with a line number \u2014 a legitimate repo-relative ref \u2014 is now rejected as phantom, trading a false positive for a different false positive.",
+    "Fourth: a parent-escaping relative path with a line number resolves OUTSIDE the repository and reports ok.",
+    "Fifth: the bare-name ambiguity check stops firing because a leading dot makes every ref look qualified.",
+    "Sixth: the six-directory re-run was reported clean without being executed."
   ],
   "context_blocks": [],
   "sizing": null,

@@ -49,6 +49,11 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "COUNT CORRECTED, byte-verified against CORPUS_MANIFEST.md:11 ('IN - 23 files, 15 lanes') and its own 33 IN/OUT accounting (33 - 10 OUT = 23). The root said 22 in both objective and acceptance[0] while the manifest it governs said 23; enumerating the IN table yields 23 FILES across 15 lanes, MVP_DECISIONS_LOG.md being one file split into three lanes. Arithmetic, not judgment, so corrected rather than routed to plan-QA."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "UNACCOUNTED CANDIDATE, found by execution 2026-08-24 \u2014 acceptance[0] calls this a FAIL. `crates/hylla-harness/tests/fixtures/PROVENANCE.md` is git-tracked, is not excluded by any rule in CORPUS_MANIFEST.md, and appears in NEITHER the 23-file IN table NOR the 10-row OUT table. Real enumeration yields 34 candidates, not 33.\nROOT CAUSE: acceptance[0] also requires that 'the manifest's own enumeration command must reproduce its headline count', and THE MANIFEST CARRIES NO SUCH COMMAND. The count was authored, not derived, which is precisely how a 34th file hides \u2014 the same failure mode the manifest already records at its CORPUS_MANIFEST.md row, where the file omitted ITSELF and read 32.\nOWED BEFORE THE SEAL: (1) write the enumeration command INTO the manifest so the count is reproducible rather than asserted; (2) rule PROVENANCE.md IN or OUT with a rule. Recommendation is OUT under a new 'test fixture artifact' rule \u2014 it documents fixture provenance for hylla-harness, not planning intent \u2014 but an arguable exclusion is how a corpus boundary rots, so this is stated as a recommendation, not applied."
     }
   ],
   "outcome": null
