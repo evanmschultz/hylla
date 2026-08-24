@@ -8036,3 +8036,166 @@ test sites once is cheap against shipping a third instance of a declaration nobo
 *Falsifiable: a production `IngestPipeline` performing an authoritative walk that compiles without
 the declaration; a compiled fallback for `file_root_kinds` in any host; a GDD, concept or enrichment
 write path made to demand an ingest declaration.*
+
+## DL-234 · SUPERSEDES DL-232 — ingest REFUSES on GDD working rows; auto-clean repealed; override cleans inside the candidate-apply txn; band-mutation authority is a NAMED GATE (dev-ruled 2026-08-23)
+
+**Supersedes `DL-232` in full.** REPEALS the auto-clean half of the MVP reconcile contract; the
+fail-loud-REPORT half SURVIVES. **Five active documents MANDATE the repealed behaviour** and are now
+defects to reconcile: `SPEC.md:211-212` (INV-077), `HYLLA.md:134`, `docs/PLATFORM_VISION.md:233`,
+`docs/MVP_EXECUTION_PLAN.md:253`, `docs/DEFERRED.md:26`. **Separately stale:** `docs/HANDOFF.md:67-96`
+still presents this as an unresolved fork with the ruling owed. RM16's proactive-detection half is
+untouched.
+
+**WHY DL-232 FELL.** `crates/hylla-ingest/src/pipeline.rs:839-845` calls `reconcile_working_band`
+before every NEW CANDIDATE apply. `crates/hylla-storage-libsql/src/reconcile.rs:367-374` deletes nodes
+on `version_start >= ?4 AND version_start % ?4 != 0` — pure band arithmetic, NO liveness predicate —
+and `:380-387` is byte-equivalent for edges. DL-232 ruled ACCEPT-THE-TRIP on
+`reject_working_clobber`; that trip is unreachable via ingest, guarded TWICE — the pre-apply delete
+AND the in-transaction guard returning `IngestWorkingStateDrift`
+(`crates/hylla-storage-libsql/src/ingest_checkpoint.rs:168-174`) before `write_prevalidated_batch`
+(`:178`). Rows CAN appear between reconcile and apply; the repo tests that
+(`ingest_checkpoint.rs:2504-2547`). DL-232 clause 4 (`:7984-7988`) called routing a live session into
+reconcile auto-clean a BLOCKING defect; that IS the shipped path.
+
+**RULED 1: reconcile REFUSES. It does not delete GDD working rows.**
+
+**NO live-vs-stranded discrimination.** `gdd_sessions` carries `bound_at` and `generation`
+(`crates/hylla-settings/src/migrate.rs:260-268`, `:283`), both REFRESHED on same-identity continuation
+(`crates/hylla-settings/src/session.rs:150-167`), so `bound_at` records BIND ACTIVITY, not liveness —
+no lease, no heartbeat, no process-presence proof. Neither `hylla-storage-libsql` nor `hylla-ingest`
+reaches `hylla-settings`, directly or transitively; that establishes CURRENT LAYERING only. Ownership
+of a future discriminator is PREFERRED at `hylla-runtime`'s admission layer (`lib.rs:25-30`, empty
+braces) as a DECISION, not a consequence proved by the dependency graph.
+
+**WHY REFUSAL IS THE CORRECT DEFAULT.** `HYLLA.md` §1's product goal is that agents edit through GDD
+tools, so a working band is open whenever an agent is mid-edit. Live-session-during-ingest is a
+PROJECTED TARGET-STATE HAZARD. Reconcile emits a structured non-clean warning
+(`pipeline.rs:847-859`) carrying artifact, removed/reopened rows, bands and anomalies. **Bounded
+positive observation, NOT an absence claim:** that warning is the only reconcile-side signal found,
+and it does not carry session identity, so it cannot discriminate a live session from stranded
+residue. No claim is made about the repository as a whole — `docs/CASCADE_METHODOLOGY.md:714-725`
+requires an accept-vs-control probe and none was run.
+
+**RULED 2: the OVERRIDE is explicit, and its cleanup commits INSIDE THE CANDIDATE-APPLY TRANSACTION.**
+`reconcile.rs:396` commits its own transaction before the walk (`pipeline.rs:875-878`), the
+base-read/build/embedding-prep leg (`:879-1129`) and provider work (`:1193-1223`), so an up-front
+clean plus a later failure destroys working rows with NOTHING published. Cleanup instead commits in
+the SAME transaction as the candidate apply — port `Storage::apply_ingest_candidate`
+(`crates/hylla-storage/src/traits.rs:1462-1468`, forwarded `hylla-storage-libsql/src/lib.rs:1081-1087`)
+— mirroring `crates/hylla-storage-libsql/src/promote.rs:363-371` (residue delete inside the promote
+`tx`, committed `:481-482`). Implementation consequence: reconcile's delete SQL must be factored into
+a helper ACCEPTING the candidate `Transaction`; `reconcile_working_band` currently owns and commits
+its own (`reconcile.rs:214-231`, `:396`). **Under RULED 1 reconcile becomes read/refusal-only; the
+destructive capability moves to `apply_ingest_candidate`'s cleanup branch.**
+
+**SCOPE OF THE GUARANTEE — the broader claim is FALSE.** Candidate apply commits at
+`ingest_checkpoint.rs:193`; finalization is a SEPARATE transaction (`:235-239`, `:383-385`) per
+DL-135 (`:3627-3631`). **Any failure BEFORE or WITHIN the candidate-apply transaction leaves working
+rows intact.** A failure AFTER that commit (`pipeline.rs:1275-1295`, `:1327-1361`) leaves cleanup
+committed and the candidate unpublished. **That residual is `AF36` (`docs/DEFERRED.md:495`).**
+
+Default-reject-plus-named-opt-in follows `ingest_allow_dirty` (`pipeline.rs:550`, reject text
+`:311-313`) as an API SHAPE ONLY — `allow_dirty` bypasses a read-only admission check, so its
+non-destructive semantics do NOT transfer.
+
+**RULED 3: `GATE-BAND-AUTHORITY` — no operation may alter, resolve, or invalidate an existing GDD
+working band or ownership pin without a verified owning identity or an explicitly recorded
+destructive override.**
+
+**That one line IS the ruling. Per DL-226 an UNBUILT gate is a NAME plus the PROPERTY it must catch
+and nothing more — the assertion is designed when the gate is BUILT, against real code.** Five
+successive attempts to specify the mechanism here (an op enumeration, then a guard-bypass predicate,
+then a registry classification plus a named port list) were each refuted on their mechanics, which is
+the precise failure DL-226 exists to stop.
+
+**EVIDENCE THE CLASS IS REAL AND WIDER THAN ANY LIST SO FAR — non-exhaustive by construction:**
+`hylla_gdd_commit`, `hylla_gdd_abandon`, `hylla_gdd_resume` (`crates/hylla-mcp/src/tools/gdd.rs:1760-1813`)
+bypass the stale-band adoption gate (`:1941-1945`) because `enforce_write_session` is inert for an
+UNBOUND serve (`:1848-1863`, `crates/hylla-mcp/src/authority_gate.rs:397-403` returns `Ok(None)`).
+`hylla_shadow_merge` derives a committed `N+1` (`crates/hylla-mcp/src/tools/shadow.rs:531-551`,
+applied `:610-620`) and `hylla ingest retractions` (`crates/hylla-cli/src/cmd/mod.rs:125`) writes
+committed rows whose guard checks only whether each matched paper is itself working
+(`crates/hylla-ingest/src/retraction/apply.rs:628-647`). In both, derived HEAD advances
+(`crates/hylla-storage-libsql/src/advance.rs:277-306`) and `promote_working(N)` then REJECTS
+(`promote.rs:139-160`) — **a live session rendered unpromotable, with no rule textually violated.**
+Ownership pins are mutated OUTSIDE `Storage` and outside the MCP registry entirely, via
+`SettingsDb::gdd_session_bind_or_check` (`crates/hylla-settings/src/session.rs:111-167`) and the
+session clears (`:198-228`, `:231-263`). **`hylla_shadow_copy` is NOT shown to belong**: it writes
+fixed `committed(1)` (`shadow.rs:317-326`, `:385-395`), which cannot advance HEAD past a valid working
+band `N>=1`.
+
+**Two things the gate's BUILDER must therefore establish, not assume:** that the enforcement point
+covers non-MCP callables — CLI subcommands, FE/Tauri endpoints and direct `Storage` calls — since
+`REGISTRY` is a hand-maintained array (`crates/hylla-mcp/src/registry.rs:131`) that a new routed
+method can compile without touching; and that pin mutation in `hylla-settings` is inside the boundary.
+Until the gate exists, no band-mutating operation may be OFFERED as a remedy without verified owning
+identity. This is the `AF27` class (`docs/DEFERRED.md:376-385`); **AF27's stated fix location — "the
+same cross-process leg V7 reconcile owns" — is changed by RULED 1 and must be re-homed.**
+
+**WHAT A USER MUST OBSERVE:**
+1. **On the DEFAULT refusal path the ingest fails loud with ZERO mutation.** Under the OVERRIDE this
+   does NOT hold after the candidate-apply commit (`AF36`).
+2. A **DEDICATED, SERIALIZABLE CONFLICT DTO defined in the storage/ingest layer**, never the
+   success-side cleanup report, carrying per offending row: artifact · branch · logical identity
+   (node id, or the edge tuple `(from_id,to_id,edge_family,relation_kind)` since edges carry no
+   standalone id) · physical `version_start` — which with artifact, branch and logical identity
+   uniquely keys the row (`crates/hylla-storage-libsql/src/schema.rs:70-88`, `:98-112`) — plus
+   `working_endpoint: start|end|both` and the offending value, which identify the offending COLUMN
+   rather than row identity. `both` is REQUIRED: CLOSE semantics can close a row at another working
+   snapshot (`crates/hylla-storage/src/traits.rs:1954-1962`).
+   **A path-only error is unsatisfiable in valid state** — a mode-2-only session is graph-only with
+   `locator: None`, and `session_has_working_graph_rows` (`gdd.rs:4612-4649`) exists to recognize a
+   locator-less node or ANY edge with no file leg; paths appear only where derivable.
+   **The DTO MUST survive EVERY user-callable ingest surface**, all four of which currently destroy it:
+   MCP flattens to untyped `internal_error(text, None)` (`crates/hylla-mcp/src/tools/ingest.rs:108-111`) ·
+   the FE devserver emits `{"error":"<display>"}` (`crates/hylla-fe-api/src/api.rs:78-103`) · Tauri
+   converts `FeError` to `String` (`app/src-tauri/src/hylla.rs:67-71`, `:159-175`) · the CLI returns
+   `anyhow` (`crates/hylla-cli/src/cmd/mod.rs:109-127`).
+   (`ReconcileReport` already carries pre-mutation anomaly identities at `traits.rs:1042-1061`; it is
+   NOT "mutation-outcome-only".)
+3. Remedies follow `GATE-BAND-AUTHORITY`.
+4. The override's cleanup is **REPORTED, never silent**, carrying the removed-row counts.
+
+*Falsifiable: an ingest that deletes a GDD working row without an explicit override; an override whose
+cleanup commits outside the candidate-apply transaction; a conflict DTO lost or stringified at any of
+the four ingest surfaces; a band-mutating operation offered as a remedy without verified owning
+identity; a reconcile delete gated on the current `bound_at`/`generation` fields or on any liveness
+predicate lacking a proven lease.*
+
+## DL-235 · A QA twin is a SIBLING of its target, never its child — three relations kept separate (dev-ruled 2026-08-23)
+
+**RULED: a `qa-*` node's `parent` is its TARGET'S parent.** `null` when the target is a cascade root.
+`blocked_by` stays `[target]`; `target_id` stays `target`. **A QA node's `parent` MUST NEVER appear in
+its own `blocked_by`.**
+
+**THREE RELATIONS, INDEPENDENT:** tree shape = `parent` · ordering = `blocked_by` · verification =
+`target_id`. Collapsing verification onto the tree edge is what built the cycle.
+
+**THE DEFECT THIS CLOSES.** Every cascade in the repo carried plan-QA twins that were BOTH a child of
+their target AND `blocked_by` it. `docs/CASCADE_METHODOLOGY.md` §7 stops a child starting until its
+blockers complete; §8 stops a parent completing while a child is open. Together those two otherwise
+correct rules made every plan-QA twin unrunnable and, through the §5.5 seal, forbade every downstream
+builder. 16 records across 8 plans (`DC`, `EB`, `EB-B1`, `PC`, `T0`, `T0-D1`, `T0-D2`, `TL`) were
+migrated to the sibling shape; all five cascade directories check GREEN after it.
+
+**THE EVIDENCE IS MEASURED, from the method's origin.** The Go-era `ta` project ran this topology
+across 24 drops and 840 records: `ta/main/.ta/cascade/drops/drop_004/drop.toml:296` (plan
+`parent_id = drop_004.drop.mvp_substrate`) and `:304`/`:308`/`:312` (its plan-QA proof —
+`blockers = [the plan]`, `parent_id = mvp_substrate`, `target_id = the plan`). **ZERO of 34
+blocker-carrying QA nodes in that corpus are blocked by their own parent.** `ta` also never enforced
+parent-children-complete in code — `internal/domain/` does not exist there and
+`require_children_complete` appears in Go only under schema-validation tests — so the prose invariant
+could not deadlock a real tree. Hylla wrote that invariant into `check_nodes.py` while ALSO parenting
+the twin to its target, and inherited a live cycle from the combination.
+
+**NO CHECKER RELAXATION. NO WAIVER.** The blocker edge carries real ordering — a twin genuinely must
+wait for its plan to be authored — and it is KEPT. Only `parent` moved. §7 and §8 both remain intact
+and true. An earlier orchestrator proposal to delete the blocker edge instead is SUPERSEDED: it would
+have deleted real semantics to fix a problem the edge did not cause.
+
+**A planner node is COMPLETE when its decomposition is AUTHORED**, not when the work it describes is
+done — measured in `ta`, where plan `l2_a` completed at `10:35` and its builder children were created
+at `10:50` under an already-terminal parent. That is what releases the twins.
+
+*Falsifiable: any `qa-*` node whose `parent` appears in its own `blocked_by`; a checker that accepts
+one; a cascade where a plan cannot complete because its own verifier is its child.*

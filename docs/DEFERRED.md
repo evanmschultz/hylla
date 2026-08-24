@@ -491,3 +491,15 @@ finding with exact corpus `NodeId`, grandfathered legacy IDs, caller-stable UUID
 homonyms, and no DDL/eager rewrite. AF35 is not fully closed: current analogy
 prefilter/verdict/link still reconstructs endpoints from slugs. That residual remains OPEN
 and is routed to E8; E7b/E7c separately own storage-backed refine/concurrency and refine MCP.
+
+## AF36 · DL-234 override: cleanup-loss window after the candidate-apply commit (Sol r2/r3 re-QA MAJOR, routed 2026-08-23)
+DL-234 rules the working-row cleanup under the explicit override into the CANDIDATE-APPLY transaction,
+which commits at `crates/hylla-storage-libsql/src/ingest_checkpoint.rs:193`. Finalization is a SEPARATE
+transaction (`:235-239`, `:383-385`) per DL-135's two-transaction protocol. So a failure in pipeline
+validation, report assembly, or finalization (`crates/hylla-ingest/src/pipeline.rs:1275-1295`,
+`:1327-1361`) leaves the cleanup committed AND the candidate unpublished; explicit candidate abandonment
+can then discard the candidate too. Net: the user's GDD working rows are gone with nothing published.
+The DEFAULT refusal path is unaffected — it mutates nothing. Scope is the override arm only.
+Fix = either ONE apply+publish transaction, or durable deleted-row undo state that
+`abandon_ingest_candidate` restores. Neither is ruled; DL-234 deliberately leaves this open. Out of
+MVP scope unless the override arm ships before the single-transaction shape.
