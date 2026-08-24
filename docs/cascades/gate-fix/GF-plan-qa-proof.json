@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Plan-QA proof: GF root",
   "objective": "Confirm the bypass, the fix design, and the sizing.",
-  "status": "failed",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -41,14 +41,19 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "Round 4. 6 BLOCKING. Two land on GF-B3e, authored THIS round: its premise called the PROSE_REF bug 'silently unverifiable' when the checker LOUDLY reports NO SUCH FILE, and its prescribed fix (widen the leading character class) is a NO-OP because the blocker is the \\b anchor. Also: GF-B3a's new prohibition REDs the other five directories while its own clause 7 claims all six go GREEN; check_nodes_test.py:15-16 pins its GREEN reference fixture to the REAL pdfcaps directory, so B3a/B3b/B3c break the checker's own suite and no clause owns it."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "Round 8. SUPPORTED. One MAJOR - the `agent_id` conjunction was an unforced narrowing whose stated reason was void, and which would have resolved `cas_rs_plan` without an `agent_id` as UNCONFINED where `:357` confines it today. Fixed by a three-way disjunction that also keeps WRITE_CONFINED_AGENTS live as its first disjunct rather than dead-but-retained. Three MINORs (AF37(e) vs (f) citation, an unowned getcwd test, an unpinned getcwd position) all applied."
     }
   ],
   "outcome": {
-    "verdict": "not supported",
+    "verdict": "supported",
     "evidence": [
-      "scratchpad gf_r4_sol.jsonl",
-      "scratchpad ac36cc2083de35619 report",
-      "scratchpad rx.py executed regex comparison"
+      "scratchpad gf_r8_sol.jsonl",
+      "scratchpad gf_r9_sol.jsonl",
+      "scratchpad a306893de59940e2c report"
     ],
     "ts": "2026-08-24"
   }

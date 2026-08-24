@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Plan-QA falsification: GF root",
   "objective": "Refute the fix design, the sizing, and the anchors.",
-  "status": "failed",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -43,14 +43,19 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "Round 4, Sol gpt-5.6-sol HIGH. 6 BLOCKING, converging with the proof lens on five. Independent catches: FORMAT.md's 'adds no rules' is line 4, not line 3, and three records cite :3; the FORMAT.md:85 parenthetical inherited from round 3's proof lens is byte-false \u2014 :85 BEGINS the parent bullet, the seams bullet ends at :84."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "Round 9, Sol gpt-5.6-sol HIGH, confirmation pass. VERIFIED-CLEAN on the predicate (agreeing the simpler empty-string form is equivalent on every reachable path), identity transitions, cases 1-4 by DIRECT EXECUTION, the getcwd case by fault injection reproducing exit 1 plus traceback at :339, sizing at two changed symbols, the 67/67 baseline, all anchors, AF37(a-i), and the validator's exactly-two expected failures. One BLOCKING - RED case (5) was mislabeled and is GREEN-before; applied as prescribed, relabeled to control (14), predicate unchanged."
     }
   ],
   "outcome": {
-    "verdict": "refuted",
+    "verdict": "supported",
     "evidence": [
-      "scratchpad gf_r4_sol.jsonl",
-      "scratchpad ac36cc2083de35619 report",
-      "scratchpad rx.py executed regex comparison"
+      "scratchpad gf_r8_sol.jsonl",
+      "scratchpad gf_r9_sol.jsonl",
+      "scratchpad a306893de59940e2c report"
     ],
     "ts": "2026-08-24"
   }
