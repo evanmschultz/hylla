@@ -514,9 +514,7 @@ segment is validated BEFORE execution, so `ln -s` followed by a write sees a non
 target at validation and follows the new symlink at execution; (c) **unenumerated mutators** — any
 command absent from `MUTATING_CMDS` falls through ALLOW; (d) **`mv` source** — only the destination is
 checked, though moving an out-of-repo source mutates its directory; (e) **the `cd`-then-write escape** - SEPARATORS splits on `&&` and `cd` is in no table, so a segment can change the shell cwd and a later segment writes a relative in-scope path outside the repo. Resolving relative targets against a fixed root CANNOT see this: it is segment ordering, not path resolution. Needs cross-segment cwd tracking or a fail-closed on `cd` for confined personas; (f) **client-supplied `cwd` on the VALIDATOR-EXEMPTION path** — `REPO_CWD` derives from the hook
-payload, which is trusted input. `GF-B1` removes the payload `cwd` from the CONTAINMENT decision by
-deriving that root from the hook's own location, so after gate-fix this residual is scoped to
-`_is_validator_run` and no longer describes `_confined`; (g) **malformed payload** — when the payload
+payload, which is trusted input, and still governs `_is_validator_run`; (g) **malformed payload** — when the payload
 itself fails to parse, `agent_id` is never read, so no confined/unconfined discriminator exists and the
 gate MUST allow rather than brick the main loop; (h) **non-`cas_` agent types** — `GF-B2` makes an
 unrecognised `cas_*` persona fail CLOSED, but built-in harness agent types keep today's
@@ -532,7 +530,15 @@ docs/cascades/r` (validated on its last operand, in scope) then a write to `docs
 (lexically not `.json`, resolving under the root). The record is then rewritten outside
 NODE_WRITER. IDENTICAL under the pre-`GF-B1` code, so it is pre-existing, not introduced —
 distinct from (b), which covers SAME-COMMAND symlink creation. Fix = apply the `.json` test to
-the resolved target as well as the lexical path.
+the resolved target as well as the lexical path; (k) **the EXECUTION cwd is assumed, never
+known** — `_confined` resolves a RELATIVE target against `REPO_ROOT`, but the shell runs
+wherever it runs. Measured: with the payload cwd at `<repo>/crates`, `cat > docs/cascades/x` is
+ALLOWED while the write really lands at `<repo>/crates/docs/cascades/x`, outside the write root.
+**This needs NO preceding `cd`, so (e) does not cover it** — (e) is segment ordering, this is the
+INITIAL cwd. Pre-existing: the old lexical `startswith(WRITE_ROOT + sep)` test allowed it too.
+It is why (f) may NOT be described as scoped to `_is_validator_run` alone. Fix = resolve against a
+VALIDATED execution cwd, or refuse relative write targets when that cwd is not the repository
+root. Same root cause as (e); an OS-enforced boundary closes both.
 Real fix = an OS-enforced boundary (the settings sandbox `denyWrite`, per `HYLLA.md` §1's isolation
 bullet), not more shell parsing. Out of MVP scope; the parse-level gate stays a defence-in-depth layer
 and its documentation must keep saying so.

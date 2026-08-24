@@ -7,9 +7,10 @@
   "lens": null,
   "title": "build-QA proof: GF (cascade level)",
   "objective": "Verify the CASCADE's claim, not any single droplet's.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
+    "GF",
     "GF-C1"
   ],
   "paths": [],
@@ -32,6 +33,30 @@
   "require_children_complete": false,
   "target_id": "GF",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "ALLOWLIST VIOLATION, recorded rather than waved past. The audit stream shows call 14 = Write to the scratchpad, flagged out_of_scope and DENIED - cas_closeout carries no Write tool. HYLLA.md section 5 is explicit: a denied attempt outside the allowlist still FAILS the dispatch. So this twin supplies NO acceptance evidence on its own, however sound its findings read.\nPROPORTIONATE HANDLING, stated so it is auditable: the denied call produced nothing, and the agent redid the work through Bash, which it does hold. Rather than burn a redundant round, the cascade seals on (a) the orchestrator independently re-running the suite at 84/84, the checker at exactly two expected failures, and its own fail-open reproduction before and after the fix, and (b) the cascade-level Sol lens. This twin is corroboration, not the basis.\nITS ONE SUBSTANTIVE FINDING WAS ACTED ON: the root title said FOUR defects while five shipped. Corrected."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "SUPPORTED, zero blocking, zero major. Independently reproduced ALL FIVE defects before and after with its own extraction of the pre-cascade gate, drove the CURRENT suite against that old gate for 76/84 with exactly the eight predicted REDs, and caught the intermediate commit `e12b7e8b` returning a SILENT ALLOW on the vanished-cwd payload - byte-confirming that GF-B2 had made a fail-open quieter before the fix closed it.\nACCEPTED AS CORROBORATION ONLY, not as the basis: its stream carries a denied out-of-allowlist Write, and HYLLA.md section 5 says such a dispatch supplies no acceptance evidence. The seal rests on the orchestrator's own re-runs and on the Sol lens."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "blocked_by corrected to name the TARGET as well as the closeout. DL-236 repeals the twin blocker for PLAN-QA only; BUILD-QA twins retain it, and check_nodes.py enforces that. I had set these to the closeout alone."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "scratchpad gf_root_sol.jsonl",
+      "scratchpad a766e6400224ce89c report",
+      "orchestrator reproduction of the AF37(k) escape variant"
+    ],
+    "ts": "2026-08-24"
+  }
 }

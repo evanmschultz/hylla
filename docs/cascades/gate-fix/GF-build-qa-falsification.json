@@ -7,9 +7,10 @@
   "lens": null,
   "title": "build-QA falsification: GF (cascade level)",
   "objective": "Verify the CASCADE's claim, not any single droplet's.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
+    "GF",
     "GF-C1"
   ],
   "paths": [],
@@ -32,6 +33,25 @@
   "require_children_complete": false,
   "target_id": "GF",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "SUPPORTED by Sol at cascade level, after thirteen prior reviews. It attacked VARIANTS rather than the shipped test cases - doubled-slash markers, a two-link symlink chain, whitespace and case and unicode-lookalike identities, an injected PermissionError from getcwd - and found every named fix held. A capability-loss sweep across ten path forms, nine write-command forms and all seven unconfined personas found NO pre-ALLOW/post-DENY regression, which was the thin part of this cascade.\nITS ONE MAJOR IS REAL AND ORCHESTRATOR-REPRODUCED: AF37(f) was described too narrowly. `_confined` resolves a relative target against `REPO_ROOT` while the shell runs wherever it runs, so `cat > docs/cascades/x` from a cwd of `<repo>/crates` is ALLOWED and lands outside the write root - with NO `cd`, so (e) does not cover it. Routed as AF37(k) and the over-narrow (f) wording is retracted in DEFERRED.md and in every node that repeated it."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "blocked_by corrected to name the TARGET as well as the closeout. DL-236 repeals the twin blocker for PLAN-QA only; BUILD-QA twins retain it, and check_nodes.py enforces that. I had set these to the closeout alone."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "scratchpad gf_root_sol.jsonl",
+      "scratchpad a766e6400224ce89c report",
+      "orchestrator reproduction of the AF37(k) escape variant"
+    ],
+    "ts": "2026-08-24"
+  }
 }
