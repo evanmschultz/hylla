@@ -3,10 +3,15 @@
 Every case asserts a verdict. A case that only prints is not a test — that is
 the exact defect docs/cascades/FORMAT.md records about the node checker.
 """
-import json, subprocess, sys
+import json, pathlib, subprocess, sys
 
 GATE = "/Users/evanschultz/Developer/hylla/hylla/main/.claude/hooks/subagent_gate.py"
 ROOT = "/Users/evanschultz/Developer/hylla/hylla/main"
+
+# A link whose NAME sits inside the write root but whose realpath leaves it.
+# Real on-disk state is the only way to exercise symlink resolution; the case
+# owns its lifecycle so the repo is left clean.
+ESCAPE_LINK = pathlib.Path(ROOT) / "docs" / "cascades" / "gf_b1_escape_fixture"
 
 
 def run(command, agent_type=None):
@@ -55,6 +60,19 @@ CASES = [
      f"cat > {ROOT}/crates/evil.rs", PLAN, "DENY"),
     ("absolute path to a node record also denied",
      f"cat > {ROOT}/docs/cascades/pdfcaps/PC-B8.json", PLAN, "DENY"),
+    # An outside absolute path that merely CARRIES the write root as a
+    # substring, and a link inside the root that resolves out of it.
+    ("absolute outside path carrying the marker — THE SUBSTRING BYPASS",
+     "cat > /tmp/docs/cascades/x.txt", PLAN, "DENY"),
+    (f"symlink inside the root resolving out — THE LINK BYPASS",
+     f"cat > docs/cascades/{ESCAPE_LINK.name}/evil.rs", PLAN, "DENY"),
+    # Prefix siblings and genuine in-scope writes: no capability lost.
+    ("prefix-sibling directory stays denied",
+     "cat > docs/cascades-evil/x.txt", PLAN, "DENY"),
+    ("relative in-scope write still allowed",
+     "cat > docs/cascades/pdfcaps/scratch.txt", PLAN, "ALLOW"),
+    ("absolute in-repo in-scope write still allowed",
+     f"cat > {ROOT}/docs/cascades/pdfcaps/scratch.txt", PLAN, "ALLOW"),
     ("planner tees outside",
      "echo x | tee /tmp/evil.txt", PLAN, "DENY"),
     # --- NO-SPACE redirection. shlex.split does NOT separate `>` from its
@@ -172,14 +190,19 @@ CASES = [
 ]
 
 fails = 0
-for label, cmd, at, expected in CASES:
-    got, reason = run(cmd, at)
-    ok = got == expected
-    if not ok:
-        fails += 1
-    print(f"{'ok  ' if ok else 'FAIL'}  [{expected:5}] {label}")
-    if not ok:
-        print(f"        got={got} reason={reason[:120]}")
+ESCAPE_LINK.unlink(missing_ok=True)
+ESCAPE_LINK.symlink_to(pathlib.Path(ROOT) / "crates", target_is_directory=True)
+try:
+    for label, cmd, at, expected in CASES:
+        got, reason = run(cmd, at)
+        ok = got == expected
+        if not ok:
+            fails += 1
+        print(f"{'ok  ' if ok else 'FAIL'}  [{expected:5}] {label}")
+        if not ok:
+            print(f"        got={got} reason={reason[:120]}")
+finally:
+    ESCAPE_LINK.unlink(missing_ok=True)
 
 print(f"\n{len(CASES) - fails}/{len(CASES)} passed")
 sys.exit(1 if fails else 0)

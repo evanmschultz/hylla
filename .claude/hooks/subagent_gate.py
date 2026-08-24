@@ -87,6 +87,10 @@ WRITE_CONFINED_AGENTS = frozenset({
     "cas_fe_qa_proof", "cas_fe_qa_falsification",
 })
 WRITE_ROOT = "docs/cascades"
+# Anchor for the write root. Taken from the hook's OWN location: the payload
+# `cwd` is client-supplied, so it cannot be the authority for a boundary the
+# client is being held to.
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # Commands that mutate the filesystem, mapped to which argv positions are
 # targets. `ALL` = every non-flag token is a target.
@@ -166,18 +170,22 @@ def _confined(path: str) -> bool:
     Node records are EXCLUDED even though they live under WRITE_ROOT: they are
     written only through NODE_WRITER, so field authority is structural rather
     than advisory. A shell that can rewrite the whole file can set any field.
+
+    Ancestry is decided on RESOLVED path COMPONENTS. A textual test admits an
+    outside path that merely carries the root as a substring, admits a sibling
+    sharing its prefix, and cannot see a link that leaves the root.
+
+    ONE resolved target, at parse time: this is not filesystem confinement, and
+    a segment that changes directory first is a different problem (AF37).
     """
     p = path.strip().strip("'\"")
     if not p or p.startswith("-"):
         return True  # a flag, not a target
-    norm = os.path.normpath(p)
-    if norm.endswith(".json"):
+    if os.path.normpath(p).endswith(".json"):
         return False
-    if os.path.isabs(norm):
-        marker = "/" + WRITE_ROOT + "/"
-        return (marker in norm + "/") and ".." not in p
-    return (norm == WRITE_ROOT or norm.startswith(WRITE_ROOT + os.sep)) \
-        and ".." not in norm
+    root = Path(os.path.realpath(REPO_ROOT / WRITE_ROOT))
+    target = Path(os.path.realpath(p if os.path.isabs(p) else REPO_ROOT / p))
+    return target == root or root in target.parents
 
 
 def _deny_write(target: str) -> str:

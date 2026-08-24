@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Close the absolute marker-substring containment bypass",
   "objective": "Replace substring containment with realpath ancestry under a root derived from the hook's own location, closing the absolute-path bypass and the symlink variant.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "GF-SEAL"
@@ -69,6 +69,20 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "ACCEPTED on orchestrator-verified evidence, not the builder's report. Reverted the PRODUCTION file to HEAD while keeping the new tests: 70/72 with exactly the two bypass cases failing. Restored: 72/72. The three regression controls passed in BOTH runs, so they are genuine controls rather than disguised REDs - the misclassification that made two plan rounds unsatisfiable.\nTWO SYMBOLS as budgeted: new `REPO_ROOT` module constant, changed `_confined`. The absolute and relative branches collapsed into ONE resolved-ancestry test, which also retires the `'..' not in p` guard - realpath resolves `..` rather than pattern-matching it. Suite is now 72 cases (67 existing unmodified + 5 added); FORMAT.md:125's stale '40 cases' is owned by seal-enforce SE-B5."
+    }
+  ],
+  "outcome": {
+    "verdict": "built",
+    "evidence": [
+      "orchestrator re-run: pre-change 70/72 with both bypass cases FAILING; post-change 72/72",
+      "agent_audit ac8d71895f9e5315d: 0 git mutations, 0 out-of-scope, 4 graphify calls, 2 files",
+      "git diff .claude/hooks/subagent_gate.py: REPO_ROOT constant + _confined body"
+    ],
+    "ts": "2026-08-24"
+  }
 }
