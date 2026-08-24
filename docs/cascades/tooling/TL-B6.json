@@ -65,6 +65,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "MEASURED BY THE GF-P1 PROBE, 2026-08-24 - two facts this droplet must design against.\n1. `agent_record.py` PERSISTS `agent_id` BUT NOT `agent_type`. Measured key inventory over all 1140 records of one session: ts/event/agent_id/tool/tool_use_id/cwd/input/input_role/ok/response/outcome/acceptance_evidence/reason/audit - and TOP-LEVEL agent_type VALUES: {} (empty). No `*.meta.json` exists either, so `agent_audit.py`'s `meta.get(\"agentType\")` has no on-disk source. The PERSONA of a recorded call is therefore not recoverable from the record alone, which is a hole in exactly the join this droplet exists to build.\n2. THE RECORDS DO NOT LIVE UNDER `main/`. The live path is `$CLAUDE_PROJECT_DIR`, i.e. the BARE ROOT: `<bare>/.claude/agent-records/<session>/agent-<id>.jsonl`. A join that globs under `main/` finds nothing.\n3. A REFUTED ORACLE, recorded so it is not re-invented: 'an unpaired PreToolUse with no matching PostToolUse means the gate denied it' is INVALID. Measured: a confined `cas_rs_qa_proof` run had BashPre=24 / BashPost=24 / unpaired=0, while an UNCONFINED `cas_probe` had unpaired=2 - one of which was blocked by Claude Code's command CLASSIFIER, not by the gate. Unpaired does not mean denied."
+    }
+  ],
   "outcome": null
 }
