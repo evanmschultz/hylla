@@ -15,10 +15,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Named most-likely-wrong: the seal rule matches GF-C1, which is also a confluence, so closeout is mistaken for the seal.",
-    "Second: 'transitively blocked' implemented as a direct-edge check, so a builder two hops from the seal wrongly passes.",
-    "Third: an existing cascade quietly edited to keep the suite green instead of being reported.",
-    "Fourth: the reachability walk reuses the destructive Kahn pass and corrupts the acyclicity check."
+    "Named most-likely-wrong: the seal discriminator matches on `structural_type` alone, so `GF-C1` or one of t0-eviction's two confluence-typed build-QA twins is accepted as a seal.",
+    "Second: the exactly-one rule is enforced in one direction only \u2014 zero REDs but two silently passes, or the reverse.",
+    "Third: the positive control is absent or trivial, so a reject-everything checker passes.",
+    "Fourth: a test green both before and after.",
+    "Fifth: the expected-RED set is accommodated rather than named \u2014 a directory edited to keep the suite green."
   ],
   "context_blocks": [
     {

@@ -513,8 +513,15 @@ out-of-repo inode and `realpath` cannot detect it; (b) **same-command symlink cr
 segment is validated BEFORE execution, so `ln -s` followed by a write sees a nonexistent lexical
 target at validation and follows the new symlink at execution; (c) **unenumerated mutators** — any
 command absent from `MUTATING_CMDS` falls through ALLOW; (d) **`mv` source** — only the destination is
-checked, though moving an out-of-repo source mutates its directory; (e) **the `cd`-then-write escape** - SEPARATORS splits on `&&` and `cd` is in no table, so a segment can change the shell cwd and a later segment writes a relative in-scope path outside the repo. Resolving relative targets against a fixed root CANNOT see this: it is segment ordering, not path resolution. Needs cross-segment cwd tracking or a fail-closed on `cd` for confined personas; (f) **client-supplied `cwd`** —
-`REPO_CWD` derives from the hook payload, which is trusted input.
+checked, though moving an out-of-repo source mutates its directory; (e) **the `cd`-then-write escape** - SEPARATORS splits on `&&` and `cd` is in no table, so a segment can change the shell cwd and a later segment writes a relative in-scope path outside the repo. Resolving relative targets against a fixed root CANNOT see this: it is segment ordering, not path resolution. Needs cross-segment cwd tracking or a fail-closed on `cd` for confined personas; (f) **client-supplied `cwd` on the VALIDATOR-EXEMPTION path** — `REPO_CWD` derives from the hook
+payload, which is trusted input. `GF-B1` removes the payload `cwd` from the CONTAINMENT decision by
+deriving that root from the hook's own location, so after gate-fix this residual is scoped to
+`_is_validator_run` and no longer describes `_confined`; (g) **malformed payload** — when the payload
+itself fails to parse, `agent_id` is never read, so no confined/unconfined discriminator exists and the
+gate MUST allow rather than brick the main loop; (h) **non-`cas_` agent types** — `GF-B2` makes an
+unrecognised `cas_*` persona fail CLOSED, but built-in harness agent types keep today's
+unconfined-unless-listed behaviour, because confining them would break the shipped `Explore` case at
+`.claude/hooks/subagent_gate_test.py:127`.
 Real fix = an OS-enforced boundary (the settings sandbox `denyWrite`, per `HYLLA.md` §1's isolation
 bullet), not more shell parsing. Out of MVP scope; the parse-level gate stays a defence-in-depth layer
 and its documentation must keep saying so.

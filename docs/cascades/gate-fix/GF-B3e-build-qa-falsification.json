@@ -1,0 +1,34 @@
+{
+  "id": "GF-B3e-build-qa-falsification",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build-QA falsification: GF-B3e",
+  "objective": "Verify the dotfile-path fix is real and did not widen the regex into false positives.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-B3e"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: the regex now also matches a trailing sentence period or a markdown list bullet, minting phantom paths that RED on every record.",
+    "Second: the bare-name ambiguity check stops firing because a leading dot makes every ref look qualified.",
+    "Third: newly-surfaced stale anchors were 'fixed' by loosening the regex further rather than by correcting the anchors.",
+    "Fourth: a test green both before and after.",
+    "Fifth: the six-directory re-run was reported as clean without being executed."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "GF-B3e",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

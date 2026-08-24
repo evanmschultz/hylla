@@ -1,0 +1,35 @@
+{
+  "id": "GF-P2",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "Run the revised checker against all six real cascade directories",
+  "objective": "Prove the new rules behave on real corpora, not only on synthetic fixtures.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-B3d"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "`check_nodes.py` runs against doc-consol, emb-batch, gate-fix, pdfcaps, t0-eviction and tooling; literal output of all six is reported.",
+    "The RED set matches GF-B3b's named prediction exactly. A directory that REDs for an UNPREDICTED reason is a finding, not a pass \u2014 the prediction is the falsifiable part.",
+    "`gate-fix` itself is GREEN again once GF-B3a has landed, confirming its own twins' empty `blocked_by` is now the accepted shape rather than a tolerated violation.",
+    "NO directory is edited to make the run green. Migration is the orchestrator's follow-on."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [
+    "Probe, so exempt from build-QA by construction."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

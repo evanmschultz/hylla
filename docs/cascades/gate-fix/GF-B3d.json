@@ -1,0 +1,62 @@
+{
+  "id": "GF-B3d",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Correct every document the checker changes contradict",
+  "objective": "Bring the three governing documents into agreement with the revised checker, and put the seal-node definition in the method authority rather than the storage-format file.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "GF-B3e"
+  ],
+  "paths": [
+    ".claude/skills/cascade/SKILL.md",
+    "docs/CASCADE_METHODOLOGY.md",
+    "docs/cascades/FORMAT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "`the cascade skill's plan-QA gate step` no longer mandates that plan-QA twins be `blocked_by` the plan. Round 3 found this THIRD false document; the earlier scope named only two and would have shipped a skill contradicting its own checker. RE-DERIVE the line \u2014 this is a hint.",
+    "`docs/CASCADE_METHODOLOGY.md:463`'s ordering row `| ordering | blocked_by | [the target] |` and its narrative at `:466-472` are corrected to the DL-236 shape.",
+    "THE SEAL NODE IS DEFINED IN `docs/CASCADE_METHODOLOGY.md`, not FORMAT.md. `FORMAT.md:3` states that file adds no rules and carries only storage shape; putting a normative definition there would violate its own charter. FORMAT.md gains only the seal's FIELD shape.",
+    "`docs/cascades/FORMAT.md:161` no longer says plan-QA twins are 'correctly targeted and blocked'.",
+    "The two stale case counts are refreshed against real bytes: `FORMAT.md:125` says 40 cases while `.claude/hooks/subagent_gate_test.py` holds 67, and `FORMAT.md:174` claims 16 for `check_nodes_test.py`. Both must be re-counted AFTER GF-B1/GF-B2/GF-B3a/GF-B3b/GF-B3c have added their cases, which is why this droplet lands last.",
+    "NO code changes. This droplet is documents only; a checker edit here is scope creep and a FAIL.",
+    "Every claim written here is byte-verified at the time of writing. Anchors captured before an edit to the same file are stale \u2014 planner trap 2, measured this session on FORMAT.md."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": ".claude/skills/cascade/SKILL.md:64-65",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the third false mandate - twins blocked_by the plan"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/cascades/FORMAT.md:3",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "FORMAT.md's own charter - it adds no rules, so the seal definition may not land here"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 55,
+    "test_loc": 0,
+    "prod_files": 3
+  },
+  "validation_plan": null,
+  "unknowns": [
+    "Document-only, so DL-143's symbol axis does not bind; the 3-file cap does, and this sits exactly at it. `docs/DEFERRED.md`'s AF37 correction is deliberately NOT here \u2014 the orchestrator owns governance-doc edits and already applied it."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

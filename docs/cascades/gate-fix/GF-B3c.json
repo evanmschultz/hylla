@@ -19,10 +19,10 @@
   "crates": [],
   "acceptance": [
     "A build droplet not TRANSITIVELY blocked by its cascade's seal is RED. A direct-edge check is insufficient: a builder two hops from the seal must PASS, and a RED test must cover the two-hop case.",
-    "The seal's blocked_by must be COMPLETE - a seal missing even one plan-QA twin is RED.",
     "The reachability walk is NEW code. check_nodes.py:50-62's Kahn pass is DESTRUCTIVE on indegree and cannot be reused; reusing it would corrupt the acyclicity check.",
     "A POSITIVE CONTROL: a correctly sealed multi-hop cascade stays GREEN.",
-    "Each rule has a negative test demonstrated RED; report literal output."
+    "Each rule has a negative test demonstrated RED; report literal output.",
+    "BLOCKER COMPLETENESS IS NOT THIS DROPLET'S. Both lenses found it redundant: after GF-B3b, a confluence missing one plan-QA twin simply is not a seal, so the cascade already REDs with zero seals. A completeness test here would be GREEN immediately before and after this change and would prove nothing."
   ],
   "context_blocks": [
     {

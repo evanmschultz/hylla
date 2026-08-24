@@ -56,6 +56,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "ANCHOR DEFECT, byte-verified 2026-08-24: acceptance cites `FORMAT.md:143` for the builder carve-out. Real bytes: `:143` is 'Fail-open by OMISSION'; the builder carve-out is `:147`. Off by four - the same shift that produced planner trap 2. Re-derive at rebuild."
+    }
+  ],
   "outcome": null
 }

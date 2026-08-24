@@ -15,9 +15,7 @@
   ],
   "paths": [
     ".claude/skills/cascade/check_nodes.py",
-    ".claude/skills/cascade/check_nodes_test.py",
-    "docs/CASCADE_METHODOLOGY.md",
-    "docs/cascades/FORMAT.md"
+    ".claude/skills/cascade/check_nodes_test.py"
   ],
   "crates": [],
   "acceptance": [
@@ -25,11 +23,12 @@
     "The blocker requirement is RETAINED for `qa_phase == \"build\"`. DL-236 part 1 repeals it for PLAN-QA only, but require_twins is SHARED between phases, so an unscoped removal would leave a build-QA twin with an empty blocked_by GREEN and structurally dispatchable before its target builds. This is a design decision, not a builder call.",
     "BOTH twins must still EXIST with correct target_id and qa_phase. The existence rule is what makes a missing twin detectable by name construction, and this checker's first GREEN certified a cascade with ZERO QA nodes. A negative test proves it still goes RED when a twin is missing or mis-targeted.",
     "A qa-* node whose parent appears in its own blocked_by FAILS - the DL-235 invariant.",
+    "A plan-QA twin carrying a NON-EMPTY `blocked_by` is RED. DL-236 part 1 is a PROHIBITION, not a permission: merely ACCEPTING an empty blocker leaves `MVP_DECISIONS_LOG.md:8236`'s falsifier shippable and undetected. A negative test covers it.",
     "Each new rule has a negative test demonstrated RED against the pre-change checker; report literal output.",
-    "The two documents this droplet makes FALSE are corrected in the same change: CASCADE_METHODOLOGY.md:463's ordering row still reads `| ordering | blocked_by | [the target] |` with the narrative at :466-472, and FORMAT.md:161 still says 'correctly targeted and blocked'. Leaving either standing ships a doc that contradicts the checker.",
-    "All six cascade directories still check GREEN after this droplet.",
+    "`docs/cascades/gate-fix` REDS against the CURRENT checker from the moment its twins are unblocked until this droplet lands \u2014 expected and named in the root's unknowns. After this droplet all six directories check GREEN again, and the orchestrator re-runs all six and reports literal output.",
     "NO seal rules here - GF-B3b owns those. Adding them is scope creep and a FAIL.",
-    "A POSITIVE CONTROL: a fully valid cascade with unblocked twins stays GREEN. Negative tests alone are satisfied by a checker that rejects everything."
+    "A POSITIVE CONTROL: a fully valid cascade with unblocked twins stays GREEN. Negative tests alone are satisfied by a checker that rejects everything.",
+    "NO DOCUMENT EDITS HERE. Round 3 found this droplet makes THREE documents false, not two \u2014 `CASCADE_METHODOLOGY.md:463`, `FORMAT.md:161` and `the cascade skill's plan-QA gate step` \u2014 which at four production files breaches DL-143's hard `>3` cap. `GF-B3d` owns all document corrections and lands after `GF-B3c`."
   ],
   "context_blocks": [
     {
@@ -37,21 +36,35 @@
       "ref": ".claude/skills/cascade/check_nodes.py:64-80",
       "importance": "primary",
       "anchor_state": "existing",
-      "label": "require_twins - existence/target/phase checks to KEEP, and the blocked_by clause to REMOVE. RE-DERIVE; this is a hint"
+      "label": "require_twins - existence/target/phase checks to KEEP, blocked_by clause to REMOVE for plan phase only. RE-DERIVE"
     },
     {
       "kind": "doc",
-      "ref": "docs/cascades/FORMAT.md:85-88",
+      "ref": "docs/cascades/FORMAT.md:86-88",
       "importance": "primary",
       "anchor_state": "existing",
-      "label": "the parent field note carrying the DL-235 invariant"
+      "label": "the parent field note carrying the DL-235 invariant (:85 is the tail of the seams bullet)"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:8236",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-236's own falsifier - a plan-QA twin carrying a blocked_by. The rule must REJECT, not merely permit"
+    },
+    {
+      "kind": "doc",
+      "ref": ".claude/skills/cascade/SKILL.md:64-65",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "the third document this droplet makes false - corrected by GF-B3d, not here"
     }
   ],
   "sizing": {
     "prod_symbols": 2,
-    "prod_loc": 35,
-    "test_loc": 55,
-    "prod_files": 3
+    "prod_loc": 40,
+    "test_loc": 70,
+    "prod_files": 1
   },
   "validation_plan": [
     "python3 -B .claude/skills/cascade/check_nodes_test.py"

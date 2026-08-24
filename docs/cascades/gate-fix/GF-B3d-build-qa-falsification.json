@@ -1,0 +1,34 @@
+{
+  "id": "GF-B3d-build-qa-falsification",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "build-QA falsification: GF-B3d",
+  "objective": "Verify the document corrections are real, complete and byte-accurate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-B3d"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: the seal definition was written into FORMAT.md anyway, violating its `:3` charter, because that is where GF-B3b's earlier draft pointed.",
+    "Second: a case count was copied from the old text or estimated rather than re-counted post-change.",
+    "Third: SKILL.md was edited in the bare-root symlink copy rather than the real file under `main/`, or one of the two was missed.",
+    "Fourth: an anchor cited here was captured BEFORE this droplet's own edits shifted the same file \u2014 planner trap 2, which already produced five stale anchors this session.",
+    "Fifth: a document now says something the checker does not actually enforce."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "GF-B3d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

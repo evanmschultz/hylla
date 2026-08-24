@@ -6,7 +6,7 @@
   "kind": "plan",
   "lens": null,
   "title": "Doc consolidation - inventory and ruling cascade",
-  "objective": "Inventory every claim across the 22 claim-bearing documents, verify each against real bytes, find every fact with more than one home, and produce the list the dev rules from.",
+  "objective": "Inventory every claim across the 23 claim-bearing documents, verify each against real bytes, find every fact with more than one home, and produce the list the dev rules from.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
@@ -18,7 +18,7 @@
   ],
   "crates": [],
   "acceptance": [
-    "All 22 corpus files are inventoried under ONE shared schema. CORPUS_MANIFEST.md accounts for all 33 markdown candidates as IN or OUT with a rule; an unaccounted candidate is a FAIL, and the manifest's own enumeration command must reproduce its headline count.",
+    "All 23 corpus files are inventoried under ONE shared schema. CORPUS_MANIFEST.md accounts for all 33 markdown candidates as IN or OUT with a rule; an unaccounted candidate is a FAIL, and the manifest's own enumeration command must reproduce its headline count.",
     "Every fact appearing in more than one document is identified exactly once with all its homes - the DL-203 violation inventory.",
     "Duplicate detection rests on DC-C1's within-bucket all-pairs reconciliation, NOT on dup_key collision - the controlled vocabulary buys one BUCKET, never one KEY, and any acceptance implying otherwise is a defect.",
     "Inbound references are enumerated from docs/, CODE, and .claude/ for every corpus file before any deletion is planned; two surfaces is a FAIL.",
@@ -44,6 +44,12 @@
   "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "COUNT CORRECTED, byte-verified against CORPUS_MANIFEST.md:11 ('IN - 23 files, 15 lanes') and its own 33 IN/OUT accounting (33 - 10 OUT = 23). The root said 22 in both objective and acceptance[0] while the manifest it governs said 23; enumerating the IN table yields 23 FILES across 15 lanes, MVP_DECISIONS_LOG.md being one file split into three lanes. Arithmetic, not judgment, so corrected rather than routed to plan-QA."
+    }
+  ],
   "outcome": null
 }

@@ -20,13 +20,13 @@
   ],
   "crates": [],
   "acceptance": [
-    "An exception raised inside the gate's decision path DENIES for a WRITE-CONFINED persona. Today the catch-all returns 0 (allow) for every failure, so any internal error is a silent bypass.",
-    "An agent_type present in NEITHER the confined set NOR an explicitly enumerated KNOWN-UNCONFINED set is treated as CONFINED. Today membership-test-only means an unrecognized agent_type falls through as NON-confined with full write access - a third fail-open.",
-    "THE KNOWN-UNCONFINED SET IS ENUMERATED IN THIS DROPLET, from the real persona files. `cas_rs_build` and `cas_fe_build` MUST be in it - FORMAT.md:147 says builders are intentionally unconfined because they must write production code. Confining a builder is a FAIL, not a win, and an agent_id-presence discriminator alone would do exactly that to all twelve personas.",
-    "Behaviour is UNCHANGED for personas in either enumerated set and for the main loop. A test asserts a builder still writes outside docs/cascades after the change.",
-    "The error is still logged to the sidecar - the deny must not cost the diagnostic.",
-    "Tests: an injected exception DENIES for a confined persona, ALLOWS for the main loop, and DENIES for an unknown agent_type; a builder still writes production paths. Each demonstrated RED against the pre-change gate; report literal output.",
-    "NO change to containment logic - GF-B1 owns that and lands first."
+    "An exception raised inside the gate's decision path DENIES for a WRITE-CONFINED persona. Today the catch-all at `subagent_gate.py:389-397` returns 0 (allow) for every failure, so any internal error is a silent bypass.",
+    "AN UNRECOGNISED `cas_*` AGENT TYPE IS CONFINED. The confine-by-default rule is scoped BY THE `cas_` PREFIX, not applied to every agent_type. This is the round-3 correction: a blanket confine-the-unknown rule flips the shipped `Explore` case at `the shipped Explore case in the hook suite` (`cat > /tmp/x` \u2192 ALLOW) to DENY and strips write access from every built-in harness agent type. The prefix scoping closes fail-open-by-omission for the personas that can actually be added \u2014 a new `cas_*` planner or QA persona \u2014 and leaves built-in types at today's behaviour, which is recorded as AF37(h), not silently inherited.",
+    "The KNOWN-UNCONFINED set is enumerated from the real `.claude/agents/*.md` files, of which there are THIRTEEN, not twelve. `cas_rs_build` and `cas_fe_build` MUST be in it \u2014 `FORMAT.md:147` says builders are intentionally unconfined because they must write production code. Confining a builder is a FAIL, not a win.",
+    "An `agent_id` present with a MISSING or EMPTY `agent_type` is handled explicitly. `subagent_gate.py:351` admits such payloads and `:356` yields `\"\"`; an empty string does not carry the `cas_` prefix, so the rule must state its outcome rather than leave it to fall through.",
+    "The error is still logged to the sidecar \u2014 the deny must not cost the diagnostic.",
+    "TEST CLASSIFICATION. RED-BEFORE / GREEN-AFTER: (1) an injected internal exception DENIES for a confined persona; (2) an unrecognised `cas_*` agent_type DENIES. THE INJECTION VECTOR IS NAMED so the RED is reproducible: `subagent_gate_test.py:12-23` always builds `tool_input` as a dict, so pass `\"tool_input\": [1]` \u2014 it raises `AttributeError` at `subagent_gate.py:353`, is caught at `:389` and returns 0 (ALLOW) today. GREEN-BEFORE / GREEN-AFTER controls, NOT claimable as RED: (3) the main loop still allows; (4) `cas_rs_build` still writes a production path; (5) the `Explore` case at `subagent_gate_test.py:127` still allows.",
+    "NO change to containment logic \u2014 GF-B1 owns that and lands first."
   ],
   "context_blocks": [
     {
@@ -42,20 +42,27 @@
       "importance": "primary",
       "anchor_state": "existing",
       "label": "builders are intentionally NOT confined - the carve-out an agent_id-only discriminator would break"
+    },
+    {
+      "kind": "code",
+      "ref": ".claude/hooks/subagent_gate_test.py:127",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the shipped Explore ALLOW case a blanket confine-the-unknown rule would flip to DENY"
     }
   ],
   "sizing": {
     "prod_symbols": 2,
-    "prod_loc": 35,
-    "test_loc": 85,
+    "prod_loc": 40,
+    "test_loc": 95,
     "prod_files": 1
   },
   "validation_plan": [
     "python3 -B .claude/hooks/subagent_gate_test.py"
   ],
   "unknowns": [
-    "If the payload itself fails to parse, agent_id is never read and no discriminator exists, so that path must ALLOW - otherwise a malformed payload bricks the main loop. Routed to AF37 as a named residual rather than claimed closed.",
-    "Enumerating a second compiled set is a STOPGAP that adds compiled policy, which HYLLA.md section 1 forbids. It is accepted here because the alternative is a live fail-open, and it is retired by the tooling cascade's declaration work - which is the unit that removes both sets."
+    "If the payload itself fails to parse, `agent_id` is never read and no discriminator exists, so that path MUST allow \u2014 otherwise a malformed payload bricks the main loop. Recorded as AF37(g) in `docs/DEFERRED.md`; round 3 found the earlier 'routed to AF37' claim was not in the bytes.",
+    "Enumerating a second compiled set adds compiled policy, which HYLLA.md section 1 forbids. Accepted here because the alternative is a live fail-open; retired by the tooling cascade's declaration work, which removes BOTH sets."
   ],
   "seams": [],
   "require_children_complete": false,

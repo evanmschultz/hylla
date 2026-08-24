@@ -1,0 +1,33 @@
+{
+  "id": "GF-B3e-build-qa-proof",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build-QA proof: GF-B3e",
+  "objective": "Verify the dotfile-path fix is real and did not widen the regex into false positives.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-B3e"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A dot-directory prose ref now resolves; demonstrated RED-before and GREEN-after with literal output.",
+    "A non-existent dot-directory path now REDs; demonstrated.",
+    "The existing suite passes unmodified; ordinary-path and ambiguity behaviour unchanged.",
+    "All six directories were re-run and every newly-surfaced failure is reported, not suppressed."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "GF-B3e",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

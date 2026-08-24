@@ -19,7 +19,13 @@
     "GF-B3b-build-qa-proof",
     "GF-B3b-build-qa-falsification",
     "GF-B3c-build-qa-proof",
-    "GF-B3c-build-qa-falsification"
+    "GF-B3c-build-qa-falsification",
+    "GF-B3d-build-qa-proof",
+    "GF-B3d-build-qa-falsification",
+    "GF-P1",
+    "GF-P2",
+    "GF-B3e-build-qa-proof",
+    "GF-B3e-build-qa-falsification"
   ],
   "paths": [],
   "crates": [],
@@ -29,7 +35,8 @@
     "Every cascade directory re-checked, literal output each, and any new seal failures NAMED.",
     "Conventional commit subjects drafted - subject line only, no body, no trailers.",
     "Any residual named and routed, not silently closed.",
-    "Blocks on the build-QA TWINS, not on the build droplets, per DL-236 - closeout must not race the QA it depends on."
+    "Blocks on the build-QA TWINS, not on the build droplets, per DL-236 - closeout must not race the QA it depends on.",
+    "The two stale case counts in FORMAT.md are verified refreshed, and both probes reported GATE-LIVE and a matching RED set. A probe that did not execute is a FAIL, not a skip."
   ],
   "context_blocks": [],
   "sizing": null,

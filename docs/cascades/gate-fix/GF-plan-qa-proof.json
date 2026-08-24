@@ -9,9 +9,7 @@
   "objective": "Confirm the bypass, the fix design, and the sizing.",
   "status": "failed",
   "risky": false,
-  "blocked_by": [
-    "GF"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -33,14 +31,19 @@
       "ts": "2026-08-23",
       "author": "orchestrator",
       "body": "3 BLOCKING: an unnamed second bypass (relative targets never joined to a root); GF-B3 at 4 changed symbols; a cross-cascade collision with tooling/TL-B2 carrying contradictory acceptance on check_nodes.py."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "Round 3. 2 BLOCKING: GF-B1's 'EACH demonstrated RED' is unsatisfiable because the prefix-sibling case is ALREADY DENIED pre-change (subagent_gate.py:176-180); GF-B2's confine-unknown-by-default flips the shipped Explore case at subagent_gate_test.py:127 to DENY. Deepest finding: these twins' own blocked_by ['GF'] is DL-236:8236's named falsifier, and it is the SOLE cause of the cycle require_children_complete:false existed to paper over."
     }
   ],
   "outcome": {
     "verdict": "not supported",
     "evidence": [
-      "scratchpad gf_pf_verdict.txt",
-      "scratchpad a575f3f30f7662b54 report"
+      "scratchpad gf_r3_sol.jsonl",
+      "scratchpad a26eaf255e7776b16 report"
     ],
-    "ts": "2026-08-23"
+    "ts": "2026-08-24"
   }
 }

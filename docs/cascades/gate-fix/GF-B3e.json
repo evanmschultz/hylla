@@ -1,0 +1,53 @@
+{
+  "id": "GF-B3e",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Checker: prose refs to dotfile paths are silently unverifiable",
+  "objective": "Let PROSE_REF match a leading dot so paths under .claude/ resolve instead of reporting NO SUCH FILE.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "GF-B3c"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A prose acceptance clause citing a path under a DOT-DIRECTORY resolves and is bounds-checked like any other. FOUND BY EXECUTION during round 3: PROSE_REF's character class begins `[A-Za-z0-9_]`, so a leading `.` is excluded and the match starts one character late. The hook suite path became `claude/hooks/subagent_gate_test.py` and reported NO SUCH FILE.",
+    "THIS IS A FALSE-NEGATIVE ACROSS THE WHOLE REPO, not a nuisance: every node record in every cascade that cites a hook, skill or agent file in prose has been reporting a resolvable-looking reference that was never actually checked. The fix converts silent non-verification into real verification, so expect previously-hidden stale anchors to surface.",
+    "A RED test: a fixture node citing an EXISTING dot-directory path passes only after the change, and a fixture citing a NON-EXISTENT dot-directory path REDs only after the change. Both are green today for the same wrong reason.",
+    "A regression control: ordinary paths, bare-name ambiguity detection and EOF bounds checking are unchanged, proven by the existing suite passing unmodified.",
+    "The orchestrator re-runs all six directories after this lands and reports every newly-surfaced failure. Newly-RED anchors are FINDINGS to fix, never a reason to revert the regex."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/check_nodes.py:145",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "PROSE_REF - the character class excluding a leading dot. RE-DERIVE"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 10,
+    "test_loc": 30,
+    "prod_files": 1
+  },
+  "validation_plan": null,
+  "unknowns": [
+    "Deliberately its own droplet rather than folded into GF-B3a: that droplet already carries two changed symbols, and a third would breach DL-143's hard symbol cap.",
+    "Serial on check_nodes.py behind GF-B3c; GF-B3d then refreshes the case counts last."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

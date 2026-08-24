@@ -15,9 +15,12 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A cascade with builders and no seal is RED, demonstrated; the seal is identified structurally, not by name.",
-    "A builder not transitively blocked by the seal is RED, demonstrated.",
-    "Directories failing the new rule are NAMED, not accommodated."
+    "A cascade with build droplets and no seal is RED, demonstrated with literal output.",
+    "The seal is identified STRUCTURALLY, not by name: a closeout confluence is NOT mistaken for a seal, and a qa-* node with structural_type confluence is NOT mistaken for one either.",
+    "Exactly-one is enforced in BOTH directions: zero seals RED, two seals RED.",
+    "A positive control passes: one valid sealed cascade stays GREEN.",
+    "Directories failing the new rule are NAMED, not accommodated.",
+    "TRANSITIVE REACHABILITY IS OUT OF SCOPE HERE. Round 3: this clause previously demanded the exact work GF-B3b.json forbids and assigns to GF-B3c, so a correctly scoped GF-B3b necessarily failed its own proof twin."
   ],
   "context_blocks": [
     {

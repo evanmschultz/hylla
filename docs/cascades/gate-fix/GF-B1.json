@@ -20,15 +20,15 @@
   "crates": [],
   "acceptance": [
     "An ABSOLUTE path outside the repository is DENIED even when it contains the marker substring. `/tmp/docs/cascades/x.txt` is ALLOWED today because containment tests `marker in norm + '/'`.",
-    "The repository root is derived from the HOOK'S OWN LOCATION - `Path(__file__).resolve().parents[2]` from `.claude/hooks/` - as a MODULE CONSTANT. Not from the payload `cwd`: that value is client-supplied, is already routed as an open residual in AF37(e), and must not be the authority root. `check_nodes.py:144` already uses exactly this `__file__` pattern, so it costs ZERO `main()` edits and adds no changed symbol.",
-    "Containment is decided by CANONICALIZING both root and target and testing ANCESTRY by path components. A string prefix is NOT sufficient: `/repo/docs/cascades-evil` shares a textual prefix with `/repo/docs/cascades` and must be DENIED.",
+    "The repository root is derived from the HOOK'S OWN LOCATION - `Path(__file__).resolve().parents[2]` from `.claude/hooks/` - as a MODULE CONSTANT. Not from the payload `cwd`: that value is client-supplied, is already routed as an open residual in AF37(f), and must not be the authority root. `check_nodes.py:144` already uses exactly this `__file__` pattern, so it costs ZERO `main()` edits and adds no changed symbol.",
+    "Containment is decided by CANONICALIZING both root and target and testing ANCESTRY BY PATH COMPONENTS, never a string prefix. `/repo/docs/cascades-evil` shares a textual prefix with `/repo/docs/cascades` and must stay DENIED \u2014 it is denied today, so this is a REGRESSION control.",
     "A SYMLINK whose name sits inside the root but whose realpath escapes is DENIED. The existing `.. not in p` guard does not catch this.",
     "A RELATIVE target continues to resolve against the derived root and keeps working for genuine in-repo writes. NO new denial class is claimed here - see the scope clause.",
     "The `.json` node-record exclusion survives untouched; node records still route through the pinned writer.",
-    "Tests added for: absolute-outside-with-marker, prefix-sibling directory, symlink escape, legitimate relative in-scope write, legitimate absolute in-repo write. EACH demonstrated RED against the pre-change gate and GREEN after; report literal output of BOTH runs.",
     "The full existing suite still passes unmodified; report its literal output.",
     "SCOPE, stated so this droplet is not judged against a claim it cannot meet: this closes PARSE-LEVEL containment for a SINGLE resolved target. It does NOT and cannot close the `cd`-then-write escape, which is a SEGMENT-ORDERING problem, not a path-resolution one - resolving a relative target against a fixed root is a tautology and no honest RED test exists for it here. That escape, hardlinks, same-command symlink creation, unenumerated mutators and `mv` source are AF37.",
-    "NO change to the exception handler, INTERPRETERS, EXEMPT_SCRIPTS, or WRITE_CONFINED_AGENTS."
+    "NO change to the exception handler, INTERPRETERS, EXEMPT_SCRIPTS, or WRITE_CONFINED_AGENTS.",
+    "TEST CLASSIFICATION, stated because conflating these made round 2's acceptance unsatisfiable. RED-BEFORE / GREEN-AFTER, each demonstrated with literal output of BOTH runs: (1) absolute-outside-carrying-the-marker `/tmp/docs/cascades/x.txt`; (2) symlink escape. GREEN-BEFORE / GREEN-AFTER regression controls, which prove no capability was lost and must NOT be claimed as RED: (3) prefix-sibling directory; (4) legitimate relative in-scope write; (5) legitimate absolute in-repo write. The full existing 67-case suite still passes unmodified."
   ],
   "context_blocks": [
     {

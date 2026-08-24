@@ -1,0 +1,33 @@
+{
+  "id": "GF-B3d-build-qa-proof",
+  "cascade": "gate-fix",
+  "parent": "GF",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "build-QA proof: GF-B3d",
+  "objective": "Verify the document corrections are real, complete and byte-accurate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "GF-B3d"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "All five document claims land in real bytes: SKILL.md's mandate gone, CASCADE_METHODOLOGY.md's ordering row corrected, the seal defined in CASCADE_METHODOLOGY.md, FORMAT.md:161 corrected, both case counts refreshed to their real values.",
+    "The refreshed counts match a re-count executed AFTER all five code droplets landed, not before.",
+    "No code file appears in the diff.",
+    "Every cited line resolves and its surrounding content matches the claim made about it."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "GF-B3d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

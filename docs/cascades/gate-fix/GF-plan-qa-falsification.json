@@ -9,9 +9,7 @@
   "objective": "Refute the fix design, the sizing, and the anchors.",
   "status": "failed",
   "risky": false,
-  "blocked_by": [
-    "GF"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -35,14 +33,19 @@
       "ts": "2026-08-23",
       "author": "orchestrator",
       "body": "5 BLOCKING: the outcome claim is not establishable by canonicalization alone (hardlinks, same-command symlink TOCTOU, unenumerated mutators, mv source); unknown agent_type with agent_id present is treated as unconfined; the seal spec lacks a discriminator, exactly-one, structural_type and blocker-completeness; the bootstrap cycle persists; no positive control fixture."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "Round 3, Sol gpt-5.6-sol HIGH. 3 BLOCKING: GF-B3b's build-QA proof twin demands the transitive-reachability work GF-B3b explicitly forbids and assigns to GF-B3c, so a correctly scoped GF-B3b necessarily fails its own twin; GF-B3a's doc scope omits SKILL.md:64-65, a THIRD document it makes false, raising it to four production files over DL-143's hard >3 cap; all five droplets are risky:true with ZERO probe nodes against the cascade skill's RISKY-probe rule's executed-probe rule."
     }
   ],
   "outcome": {
-    "verdict": "refuted (13 verified)",
+    "verdict": "refuted",
     "evidence": [
-      "scratchpad gf_pf_verdict.txt",
-      "scratchpad a575f3f30f7662b54 report"
+      "scratchpad gf_r3_sol.jsonl",
+      "scratchpad a26eaf255e7776b16 report"
     ],
-    "ts": "2026-08-23"
+    "ts": "2026-08-24"
   }
 }

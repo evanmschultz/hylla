@@ -15,10 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Named most-likely-wrong: 'transitively blocked' implemented as a direct-edge check, so a builder two hops from the seal wrongly reds.",
-    "Second: the walk reuses the Kahn indegree map and corrupts the acyclicity result.",
-    "Third: no positive control, so a reject-everything checker passes.",
-    "Fourth: seal-identification logic duplicated here instead of reused from GF-B3b."
+    "Named most-likely-wrong: the walk checks a DIRECT edge rather than transitive reachability. The failure DIRECTION matters and round 3 had it backwards \u2014 a direct-edge implementation makes a VALID two-hop builder wrongly RED; it does not let an unsealed builder wrongly PASS. Test the two-hop builder.",
+    "Second: the walk reuses check_nodes.py:50-62's Kahn pass, which is DESTRUCTIVE on indegree, corrupting the acyclicity check that runs alongside it.",
+    "Third: the walk does not terminate on a cycle, or silently treats an unresolvable blocker as reached.",
+    "Fourth: a test green both before and after."
   ],
   "context_blocks": [],
   "sizing": null,

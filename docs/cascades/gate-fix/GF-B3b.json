@@ -14,17 +14,16 @@
   ],
   "paths": [
     ".claude/skills/cascade/check_nodes.py",
-    ".claude/skills/cascade/check_nodes_test.py",
-    "docs/cascades/FORMAT.md"
+    ".claude/skills/cascade/check_nodes_test.py"
   ],
   "crates": [],
   "acceptance": [
-    "The seal is identified STRUCTURALLY: a node with structural_type confluence whose blocked_by contains EVERY plan-QA twin in that cascade. Never by id, never by title. GF-C1 is also a confluence, so a RED test must include a cascade where closeout would be mistaken for the seal.",
+    "The seal is identified STRUCTURALLY: a node with `structural_type: confluence` AND a non-`qa-*` `kind`, whose `blocked_by` contains EVERY plan-QA twin in that cascade. Never by id, never by title. TWO RED tests are required, both drawn from real shapes: `GF-C1` is a confluence, so a naive 'the confluence' rule misfires on closeout; and `t0-eviction` carries TWO build-QA twins that are themselves `structural_type: confluence`, so the `kind` exclusion is load-bearing, not decorative.",
     "EXACTLY ONE seal per cascade. Zero seals with build droplets present is RED; two or more is RED.",
     "A POSITIVE CONTROL: one fully valid sealed cascade stays GREEN. Negative tests alone are satisfied by a checker that rejects everything.",
     "THE EXPECTED RED SET IS NAMED HERE: all six directories - doc-consol, emb-batch, gate-fix, pdfcaps, t0-eviction, tooling - because no cascade has a seal node yet. gate-fix REDS AGAINST ITS OWN RULE and that is expected, not a defect.",
-    "FORMAT.md's checking section defines the seal node in the same change; the checker must not enforce a shape the governing document never describes.",
-    "NO transitive-reachability work - GF-B3c owns that. Adding it is scope creep and a FAIL."
+    "NO transitive-reachability work - GF-B3c owns that. Adding it is scope creep and a FAIL.",
+    "The seal DEFINITION is documented by `GF-B3d`, not here. `FORMAT.md:3` states that file adds no rules, so the normative definition belongs in `CASCADE_METHODOLOGY.md`, the method authority."
   ],
   "context_blocks": [
     {
@@ -44,9 +43,9 @@
   ],
   "sizing": {
     "prod_symbols": 2,
-    "prod_loc": 30,
-    "test_loc": 40,
-    "prod_files": 2
+    "prod_loc": 35,
+    "test_loc": 50,
+    "prod_files": 1
   },
   "validation_plan": [
     "python3 -B .claude/skills/cascade/check_nodes_test.py"

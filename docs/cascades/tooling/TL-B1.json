@@ -76,6 +76,11 @@
       "ts": "2026-08-23",
       "author": "orchestrator",
       "body": "SHARED-FILE ORDERING: this droplet targets .claude/hooks/subagent_gate.py, which GF-B1 and GF-B2 rewrite first. Re-plan against the POST-gate-fix file before dispatch; the containment logic and the error handler both change underneath it."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "ANCHOR DEFECT, byte-verified 2026-08-24: acceptance cites `FORMAT.md:138-143` for fail-open-by-omission. Real bytes: the residual spans `:143-144`; `:138-140` is the 32/32-green-suite paragraph. Re-derive at rebuild.\nMISSING FALSIFIER: no acceptance clause requires a CONTROL persona declaring a NON-`docs/cascades` root, nor one declaring MULTIPLE roots, with ZERO code edits. Without it, deleting the frozenset while a default preserves the same policy is theatre and this unit cannot demonstrate the declaration is load-bearing."
     }
   ],
   "outcome": null
