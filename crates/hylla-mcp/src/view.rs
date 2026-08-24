@@ -156,7 +156,7 @@ mod tests {
             .expect("a `## Settings` heading exists");
         // Bound the section at the next heading so membership is section-scoped.
         let rest = &docs[settings_start + "## Settings".len()..];
-        let section_end = rest.find("\n## ").map_or(rest.len(), |i| i);
+        let section_end = rest.find("\n## ").unwrap_or(rest.len());
         let section = &rest[..section_end];
         for wire in [
             "hylla_settings_model_set",
