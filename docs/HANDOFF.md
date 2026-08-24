@@ -175,9 +175,7 @@ nearly every finding was a stale, contradictory, or unverified DOC claim. Consol
 4. **THEN fix the seal findings** (EB-1…EB-9, T0-1…T0-4 above), re-seal both cascades, build.
 5. **THEN code:** `emb-batch` · `t0-eviction` · chunking · identity · id drift · vector read leg.
 
-**133 COMMITS ARE UNPUSHED** (`git rev-list --count origin/main..HEAD`, re-derive). Push is
-consent-gated and has NOT been requested. The last full gate run predates this doc wave; per §2.1
-documentation-only changes ride with the next code wave, so a gate is owed before any push.
+**PUSH STATE: re-derive with `git fetch origin` FIRST, then `git rev-list --count origin/main..HEAD`.** A count read WITHOUT fetching is a stale remote-tracking ref, not a fact — that exact error produced a false "133 commits unpushed" claim in this file on 2026-08-23. As of 2026-08-24 `origin/main == HEAD == 2c10091a` and nothing is unpushed. Push remains consent-gated; per §2.1 documentation-only changes ride with the next code wave, so a full gate is owed before any CODE push.
 
 ### `emb-batch` IS PLANNED AND NOT SEALED — no builder may dispatch
 
