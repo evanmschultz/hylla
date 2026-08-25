@@ -11,7 +11,7 @@
   "risky": true,
   "blocked_by": [
     "SM-B1a",
-    "SM-P1"
+    "SM-P1a"
   ],
   "paths": [],
   "crates": [],
@@ -20,7 +20,8 @@
     "Second: recovery was bought by making `outcome` overwritable, destroying the audit trail node.py:21 exists to protect.",
     "Third: refutation history can now be silently lost or overwritten.",
     "Fourth: a test green both before and after.",
-    "EXECUTED EVIDENCE COMES FROM `SM-P1`."
+    "EXECUTED EVIDENCE COMES FROM `SM-P1a`.",
+    "THIS TWIN MUST BE ABLE TO REACH `complete` WHILE seal-enforce IS DEADLOCKED. Its blockers are SM-B1a and SM-P1a, neither of which is behind SM-G1. A twin routed through SM-G1 would make SM-B1a uncompletable from exactly the state it exists to recover."
   ],
   "context_blocks": [],
   "sizing": null,

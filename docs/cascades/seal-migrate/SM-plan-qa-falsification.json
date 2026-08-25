@@ -18,7 +18,8 @@
     "Third: SM-B1a's fix ships as a bare `failed -> pending` transition, which the write-once `outcome` guard defeats.",
     "Fourth: SM-B1b opens the closed kind set instead of extending it.",
     "Fifth: SM-B2's document edits shift line numbers and RED a directory nobody re-runs.",
-    "Sixth: the circular dependency survives - SM-B1a still sits behind SM-G1."
+    "Sixth: the circular dependency survives - SM-B1a still sits behind SM-G1.",
+    "BOOTSTRAP CONTRACT: before SM-B1a lands, `check_nodes.py docs/cascades/seal-migrate` reports EXACTLY TWO failures - `SM-plan-qa-proof: must be blocked_by 'SM'` and the same for `-falsification` - and NOTHING else. Those two are the DL-236 shape adopted ahead of its enforcement. Any THIRD failure is a real defect."
   ],
   "context_blocks": [],
   "sizing": null,

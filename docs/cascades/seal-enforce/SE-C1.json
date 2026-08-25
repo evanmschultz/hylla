@@ -53,6 +53,11 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "ROOT BUILD-QA REMOVED FROM THIS CLOSEOUT'S ACCEPTANCE - it was CIRCULAR. `SE-build-qa-*` are blocked_by ['SE','SE-C1'], so requiring them to have 'RAN AND PASSED' here demanded completion of nodes that structurally follow this one. The root twins gate the cascade ROOT reaching `complete`, not this closeout. ID MAP for the history above: SE-M1 -> SM-B3, SE-B5 -> SM-B2, SE-B0 -> SM-B1."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "ID MAP CORRECTION, appended rather than rewritten (comments are append-only): the earlier map said `SE-B0 -> SM-B1`, and SM-B1 no longer exists. SM-B1 was SPLIT: SE-B0 -> SM-B1a (refutation recovery) + SM-B1b (seal kind, blocker removal). SM-P1 likewise split into SM-P1a and SM-P1b."
     }
   ],
   "outcome": null

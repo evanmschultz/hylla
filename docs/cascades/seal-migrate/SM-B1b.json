@@ -46,7 +46,8 @@
     "prod_symbols": 2,
     "prod_loc": 40,
     "test_loc": 50,
-    "prod_files": 1
+    "prod_files": 1,
+    "counting_convention": "`KINDS` changed = 1; the new inverse-block command plus its parser block = 1 cohesive same-purpose cluster. Total 2. Counted per MVP_DECISIONS_LOG.md:4114 (new/changed top-level production symbol); stated because the split's DL-143 justification is otherwise not re-derivable."
   },
   "validation_plan": [
     "python3 -B .claude/skills/cascade/node_test.py"

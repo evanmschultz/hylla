@@ -58,7 +58,7 @@
     "prod_files": 3
   },
   "validation_plan": [
-    "python3 -B .claude/skills/cascade/check_nodes.py <each of the eight directories>"
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/doc-consol && ... repeat for emb-batch, gate-fix, pdfcaps, seal-enforce, seal-migrate, t0-eviction, tooling"
   ],
   "unknowns": [
     "Document-only, so DL-143's symbol axis does not bind; the 3-file cap does, and this sits exactly at it. `docs/DEFERRED.md`'s AF37 correction is deliberately NOT here \u2014 the orchestrator owns governance-doc edits and already applied it.",

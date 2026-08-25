@@ -11,15 +11,15 @@
   "risky": true,
   "blocked_by": [
     "SM-B1b",
-    "SM-P1"
+    "SM-P1b"
   ],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "`create --kind seal` and the blocker-removal subcommand each demonstrated RED-BEFORE and GREEN-AFTER with literal output from SM-P1.",
+    "`create --kind seal` and the blocker-removal subcommand each demonstrated RED-BEFORE and GREEN-AFTER with literal output from SM-P1b.",
     "`kind` is still CLOSED: a kind outside the extended set dies loudly, proven by a negative test.",
     "node_test.py passes at HEAD, case count re-derived from bytes.",
-    "EXECUTED EVIDENCE COMES FROM `SM-P1`."
+    "EXECUTED EVIDENCE COMES FROM `SM-P1b`."
   ],
   "context_blocks": [],
   "sizing": null,

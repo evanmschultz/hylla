@@ -1,0 +1,37 @@
+{
+  "id": "SM-P1b",
+  "cascade": "seal-migrate",
+  "parent": "SM",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "Run the seal-kind and blocker-removal paths and report literal output",
+  "objective": "Produce SM-B1b's executed evidence.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SM-B1b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "`python3 -B .claude/skills/cascade/node_test.py` runs in full; LITERAL output reported, case count re-derived from bytes.",
+    "`node.py create --kind seal` and the blocker-removal subcommand each exercised against a throwaway directory, with literal output.",
+    "A kind OUTSIDE the extended set still dies loudly - the closed-set guarantee survives.",
+    "WHY THIS NODE EXISTS: `cas_rs_qa_*` may execute ONLY `check_nodes.py` and `node.py` (`.claude/hooks/subagent_gate.py` EXEMPT_SCRIPTS), so no QA twin can run `node_test.py`."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py"
+  ],
+  "unknowns": [
+    "Probe, exempt from build-QA twins by construction (`check_nodes.py:93-95`)."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

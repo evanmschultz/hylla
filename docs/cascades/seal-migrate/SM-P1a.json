@@ -1,0 +1,37 @@
+{
+  "id": "SM-P1a",
+  "cascade": "seal-migrate",
+  "parent": "SM",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "Run the refutation-recovery path and report literal output",
+  "objective": "Produce SM-B1a's executed evidence WITHOUT routing through SM-G1.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SM-B1a"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "`python3 -B .claude/skills/cascade/node_test.py` runs in full; LITERAL output reported, case count re-derived from bytes and never copied.",
+    "THE RECOVERY PATH IS EXERCISED END TO END on a throwaway directory: a twin records a refuting round and stays `pending`; records a SECOND refuting round (the step a write-once `outcome` defeats); then passes, reaches `complete`, and its seal clears.",
+    "THE LEGACY SHAPE IS EXERCISED: a node starting at `status: \"failed\"` with a populated refuting `outcome` is recovered, with the original outcome archived verbatim into `comments[]` first.",
+    "WHY THIS NODE EXISTS SEPARATELY FROM SM-P1b: SM-B1a's build-QA twins must be able to reach `complete` while seal-enforce is deadlocked - that is the entire reason SM-B1a sits ahead of SM-G1. Routing its evidence through a probe that sits behind SM-G1 would break the circularity for DISPATCH only and leave COMPLETION circular."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py"
+  ],
+  "unknowns": [
+    "Probe, exempt from build-QA twins (`check_nodes.py:93-95`)."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

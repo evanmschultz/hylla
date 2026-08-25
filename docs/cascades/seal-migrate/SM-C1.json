@@ -18,7 +18,8 @@
     "SM-B2-build-qa-proof",
     "SM-B3-build-qa-falsification",
     "SM-B3-build-qa-proof",
-    "SM-P1",
+    "SM-P1a",
+    "SM-P1b",
     "SM-P2"
   ],
   "paths": [],

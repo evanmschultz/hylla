@@ -25,7 +25,7 @@
   "context_blocks": [],
   "sizing": null,
   "validation_plan": [
-    "python3 -B .claude/skills/cascade/check_nodes.py <each of the eight directories>",
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/doc-consol && ... repeat for emb-batch, gate-fix, pdfcaps, seal-enforce, seal-migrate, t0-eviction, tooling",
     "python3 -B .claude/skills/cascade/check_nodes_test.py"
   ],
   "unknowns": [

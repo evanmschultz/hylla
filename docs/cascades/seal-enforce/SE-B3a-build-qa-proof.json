@@ -16,7 +16,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Both RED cases demonstrated RED-before and GREEN-after with literal output.",
+    "All SIX RED fixtures are demonstrated RED-before and GREEN-after with literal output from SE-P1: the three COVERAGE cases (a closeout naming zero twins in a cascade with builds; naming some but not all; naming both twins of every build except one) AND the three MALFORMED-TWIN cases (a named twin whose `target_id` points at the wrong build; one whose `qa_phase` is `plan`; one whose `kind` is neither `qa-proof` nor `qa-falsification`). A droplet shipping only the coverage three passes a twin that asks for 'both RED cases'.",
     "The positive control passes: a correctly wired closeout stays GREEN.",
     "The predicted RED set matches what actually REDs; an unpredicted RED is a finding.",
     "No change to the seal or reachability rules - SE-B2 and SE-B3 own those.",

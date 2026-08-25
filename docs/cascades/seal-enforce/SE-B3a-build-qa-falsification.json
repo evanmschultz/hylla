@@ -16,6 +16,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
+    "Named most-likely-wrong: coverage is decided on ID PRESENCE ALONE. A derived id in `blocked_by` proves nothing - `check_nodes.py:95-101` skips `require_twins` unless the target is `complete`, and all 25 target builds are `pending`, so `kind`, `target_id` and `qa_phase` go unchecked. Attack with a mistargeted twin, a `qa_phase: plan` twin, and a wrong-`kind` twin.",
     "Named most-likely-wrong: the rule requires twins only for the builds a closeout NAMES, not for EVERY build in the cascade - under-enforcing `MVP_DECISIONS_LOG.md:8223-8224`'s universal and leaving closeout racing the QA of unnamed builds. Two earlier drafts made exactly this error.",
     "Second: the rule fires on any confluence rather than on `kind: \"closeout\"`, silently extending DL-236 to `audit` nodes without a dated ruling.",
     "Third: the rule REDs the direct build edge, rejecting a conforming closeout that names target AND twins.",
