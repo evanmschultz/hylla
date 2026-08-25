@@ -26,8 +26,8 @@
     "`check_nodes_test.py` passes after the migration - its GREEN reference fixture is pinned to the real `docs/cascades/pdfcaps`, which this cascade edits.",
     "No production Rust or TS is touched.",
     "Every acceptance clause demanding a test says whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control. Conflating the two made two prior rounds' acceptance unsatisfiable.",
-    "THE CROSS-CASCADE ORDERING IS A NODE, not a paragraph: `SM-G1` verifies seal-enforce closed and GREEN before any builder here runs, and `SM-B1` is blocked on it.",
-    "A REFUTING PLAN-QA VERDICT NO LONGER PERMANENTLY SEALS A CASCADE SHUT. `failed` is terminal in `node.py`, the seal depends on the plan-QA twins, and a refuted round writes `failed`; composed, one refutation kills the cascade. SM-B1 owns the fix."
+    "THE CROSS-CASCADE ORDERING IS A NODE, not a paragraph: `SM-G1` verifies seal-enforce closed and GREEN before the MIGRATION builders run, and SM-B1b, SM-B2 and SM-B3 sit behind it. `SM-B1a` is DELIBERATELY AHEAD of the gate: it is the recovery for a deadlocked seal-enforce, so gating it behind seal-enforce closing made it unreachable from the state that needs it.",
+    "A REFUTING PLAN-QA VERDICT NO LONGER PERMANENTLY SEALS A CASCADE SHUT. `failed` is terminal in `node.py`, the seal depends on the plan-QA twins, and a refuted round writes `failed`; composed, one refutation kills the cascade. SM-B1a owns the fix, ordered AHEAD of SM-G1 so the recovery is reachable from the state that needs it."
   ],
   "context_blocks": [],
   "sizing": null,
@@ -35,7 +35,7 @@
   "unknowns": [
     "SPLIT FROM seal-enforce, dev-ruled 2026-08-24, after three consecutive rounds refuted on both lenses with the node count growing 27 -> 29 -> 32. The growth was ADJACENT UNOWNED SCOPE, not churn: each round surfaced surface no droplet owned. The checker half was stable and ships first.",
     "HARD ORDERING: seal-enforce MUST close before this cascade builds. Its checker rules are what make the migration's target shape verifiable, and SM-B3's acceptance re-runs that checker. check_nodes.py validates one directory at a time so no blocker can express this.",
-    "STATED RESIDUAL while this cascade is pending: once seal-enforce lands, the three governing documents CONTRADICT the enforced checker, and SKILL.md \u00a72 still never mints a seal - so a NEW cascade authored in the interval ships seal-less and RED. The contradiction is LOUD (the checker REDs, the docs do not) rather than silent. Mint seals by direct record write until SM-B1 lands, exactly as GF-SEAL and SE-SEAL already were.",
+    "STATED RESIDUAL while this cascade is pending: once seal-enforce lands, the three governing documents CONTRADICT the enforced checker, and SKILL.md \u00a72 still never mints a seal - so a NEW cascade authored in the interval ships seal-less and RED. The contradiction is LOUD (the checker REDs, the docs do not) rather than silent. Mint seals by direct record write until SM-B1b lands, exactly as GF-SEAL and SE-SEAL already were.",
     "THIS PLAN HAS NOT BEEN QA'd IN ITS SPLIT FORM. Both lenses must run before any builder."
   ],
   "seams": [],

@@ -1,0 +1,38 @@
+{
+  "id": "SM-P2",
+  "cascade": "seal-migrate",
+  "parent": "SM",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "Run both suites and all eight directories after the migration",
+  "objective": "Produce the post-migration executed evidence SM-B3's QA twins cannot produce.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SM-B3"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "`check_nodes.py` runs against ALL EIGHT directories (doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, seal-migrate, t0-eviction and tooling); literal output of all eight reported; ALL EIGHT GREEN.",
+    "`python3 -B .claude/skills/cascade/check_nodes_test.py` runs in full; literal output reported; PASSES. Its GREEN reference fixture is pinned to the real `docs/cascades/pdfcaps`, which the migration EDITS - so this run can break in a directory the suite never names.",
+    "`python3 -B .claude/skills/cascade/node_test.py` passes; literal output reported.",
+    "WHY THIS NODE EXISTS: SM-B3's proof twin demands post-migration suite output and QA personas cannot execute the suites."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py",
+    "python3 -B .claude/skills/cascade/check_nodes.py <each of the eight directories>"
+  ],
+  "unknowns": [
+    "Probe, exempt from build-QA twins by construction (`check_nodes.py:93-95`)."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

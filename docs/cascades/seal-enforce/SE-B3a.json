@@ -24,7 +24,8 @@
     "THE DIRECT BUILD EDGE IS PERMITTED. 'not merely the build targets' is ADDITION, never replacement; a closeout naming a build AND all required twins stays GREEN. REDding the direct edge would reject a conforming closeout.",
     "RED-BEFORE / GREEN-AFTER, each with literal output: a closeout naming ZERO twins in a cascade holding build droplets; a closeout naming SOME but not all twins - the partial case is the one that looks correct; a closeout naming both twins of every build EXCEPT one.",
     "GREEN/GREEN controls: a closeout naming both twins of every build stays GREEN; a cascade with NO build droplets and a closeout naming no twins stays GREEN (vacuous, correctly); `GF-C1`, `SE-C1` and `SM-C1` all stay GREEN - each already names both twins of every build in its cascade, verified by reading them.",
-    "THE EXPECTED RED SET IS NAMED IN ADVANCE, derived by reading every `kind: closeout` against every `kind: build` in its directory: RED = `emb-batch` (EB-C1 names seven builds and ZERO twins; the directory holds FIFTEEN builds), `t0-eviction` (T0-C4 names two audit nodes and zero twins; TEN builds), `tooling` (TL-C1 names eight builds and zero twins, though all sixteen twins EXIST - a pure rewire). NOT RED = `doc-consol` and `pdfcaps` (no `kind: closeout` node exists), `gate-fix`, `seal-enforce`, `seal-migrate` (conforming)."
+    "THE EXPECTED RED SET IS NAMED IN ADVANCE, derived by reading every `kind: closeout` against every `kind: build` in its directory: RED = `emb-batch` (EB-C1 names seven builds and ZERO twins; the directory holds FIFTEEN builds), `t0-eviction` (T0-C4 names two audit nodes and zero twins; TEN builds), `tooling` (TL-C1 names eight builds and zero twins, though all sixteen twins EXIST - a pure rewire). NOT RED = `doc-consol` and `pdfcaps` (no `kind: closeout` node exists), `gate-fix`, `seal-enforce`, `seal-migrate` (conforming).",
+    "COVERAGE VALIDATES THE TWIN RECORDS, NOT JUST THEIR IDS. A derived id present in `blocked_by` is not proof a conforming twin exists: `check_nodes.py:95-101` skips `require_twins` unless the target is `complete`, and every one of the 25 target builds is `pending`, so `kind`, `target_id` and `qa_phase` go unchecked. RED fixtures required: a named twin whose `target_id` points at the WRONG build; one whose `qa_phase` is `plan`; one whose `kind` is not `qa-proof`/`qa-falsification`."
   ],
   "context_blocks": [
     {
@@ -37,8 +38,8 @@
   ],
   "sizing": {
     "prod_symbols": 2,
-    "prod_loc": 35,
-    "test_loc": 60,
+    "prod_loc": 40,
+    "test_loc": 75,
     "prod_files": 1
   },
   "validation_plan": [
@@ -47,7 +48,7 @@
   "unknowns": [
     "Split from SE-B3 rather than folded in: SE-B3 already carries two symbols and a third would breach DL-143's hard cap.",
     "Serial on check_nodes.py behind SE-B3; SE-B4 follows.",
-    "OPEN AND ROUTED, NOT CLOSED - THE AUDIT-CONFLUENCE LAUNDER: `pdfcaps/PC-C1` is a `structural_type: confluence`, `kind: \"audit\"` node blocking five `kind: build` nodes directly, and `doc-consol/DC-C1` is the same shape. Under the ratified `kind: closeout` keying this rule does not reach them, so a cascade can serve the closeout ROLE with an `audit` node and escape the rule entirely. Extending the rule to audit confluences requires its own DATED RULING per `HYLLA.md`'s precedence clause; inventing it here would repeat the over-reach this droplet withdrew."
+    "OPEN AND ROUTED, NOT CLOSED - THE AUDIT-CONFLUENCE LAUNDER: `pdfcaps/PC-C1` is a `structural_type: confluence`, `kind: \"audit\"` node blocking five `kind: build` nodes directly, `doc-consol/DC-C1` is the same KIND but cannot launder anything - doc-consol holds ZERO `kind: build` records, so the rule is vacuous there either way. `PC-C1` is the only real instance. Under the ratified `kind: closeout` keying this rule does not reach them, so a cascade can serve the closeout ROLE with an `audit` node and escape the rule entirely. Extending the rule to audit confluences requires its own DATED RULING per `HYLLA.md`'s precedence clause; inventing it here would repeat the over-reach this droplet withdrew."
   ],
   "seams": [],
   "require_children_complete": false,

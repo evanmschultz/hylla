@@ -1,0 +1,34 @@
+{
+  "id": "SM-B1b-build-qa-proof",
+  "cascade": "seal-migrate",
+  "parent": "SM",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA (proof) for SM-B1b",
+  "objective": "Verify the claim.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SM-B1b",
+    "SM-P1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "`create --kind seal` and the blocker-removal subcommand each demonstrated RED-BEFORE and GREEN-AFTER with literal output from SM-P1.",
+    "`kind` is still CLOSED: a kind outside the extended set dies loudly, proven by a negative test.",
+    "node_test.py passes at HEAD, case count re-derived from bytes.",
+    "EXECUTED EVIDENCE COMES FROM `SM-P1`."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SM-B1b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

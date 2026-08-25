@@ -1,0 +1,63 @@
+{
+  "id": "SM-B1b",
+  "cascade": "seal-migrate",
+  "parent": "SM",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Node writer: admit the seal kind and support removing a blocker",
+  "objective": "Make the writer capable of the migration SM-B3 must perform through it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SM-B1a",
+    "SM-G1"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "`node.py create --kind seal` SUCCEEDS. `KINDS` (`node.py:17-18`) omits `seal` and `:65-66` dies on any kind outside it, so the writer cannot mint the node DL-236 requires. RED-BEFORE / GREEN-AFTER with literal output.",
+    "A subcommand REMOVES an id from a node's `blocked_by`. `cmd_block` (`node.py:138-147`) only APPENDS and the parser (`:160-204`) exposes no inverse, so SM-B3 cannot de-blocker sixteen plan-QA twins through the writer it is mandated to use. RED-BEFORE / GREEN-AFTER.",
+    "Removing an id that is NOT present is a no-op that REPORTS what it did - never silent, never an error. The migration runs it in bulk across five directories.",
+    "`kind` REMAINS A CLOSED SET. This admits ONE member; a `--kind` outside the extended set must still die loudly. Opening the set would destroy the guarantee `CASCADE_METHODOLOGY.md:315` calls a CLOSED set.",
+    "node_test.py passes unmodified; report literal output. NO change to check_nodes.py.",
+    "Every test says whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/node.py:17",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "KINDS - the closed set omitting `seal`. RE-DERIVE"
+    },
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/node.py:138",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "cmd_block - append-only, no inverse. RE-DERIVE"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 40,
+    "test_loc": 50,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py"
+  ],
+  "unknowns": [
+    "Shares node.py with SM-B1a and is ordered behind it. Also behind SM-G1: these two capabilities serve the MIGRATION, which must not run before SE-P1 observes the RED set."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

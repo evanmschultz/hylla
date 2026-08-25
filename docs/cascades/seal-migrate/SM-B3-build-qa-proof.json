@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "SM-B3"
+    "SM-B3",
+    "SM-P2"
   ],
   "paths": [],
   "crates": [],
@@ -21,7 +22,8 @@
     "No rule was weakened and no acceptance clause was edited to make a directory pass.",
     "`check_nodes_test.py` literal output is reported and PASSES - the migration edits the very directory the suite pins as its GREEN reference fixture.",
     "THE REWIRING IS VERIFIED INDEPENDENTLY, by reading the confluences rather than trusting the migration's own report: `EB-C1.blocked_by` names both twins of all fifteen emb-batch builds; `T0-C4.blocked_by` names both twins of all ten t0-eviction builds; `TL-C1.blocked_by` names all sixteen existing tooling twins. A twin named in the WRONG directory would DANGLE - blocked_by resolves within one directory.",
-    "The enumerated record list authored before the run matches the records actually written, one-for-one. A count without a list is not a specification."
+    "The enumerated record list authored before the run matches the records actually written, one-for-one. A count without a list is not a specification.",
+    "EXECUTED EVIDENCE COMES FROM `SM-P2`; QA personas cannot run either suite."
   ],
   "context_blocks": [],
   "sizing": null,

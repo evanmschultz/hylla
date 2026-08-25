@@ -1,0 +1,35 @@
+{
+  "id": "SM-B1a-build-qa-proof",
+  "cascade": "seal-migrate",
+  "parent": "SM",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA (proof) for SM-B1a",
+  "objective": "Verify the claim.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SM-B1a",
+    "SM-P1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A refuted round is recorded with status STAYING `pending`, and a later passing round reaches `complete` and clears its seal - demonstrated with literal output from SM-P1.",
+    "`outcome` remains write-once and is still reserved for the sealing verdict; the fix did not buy recovery by making history overwritable.",
+    "node_test.py passes at HEAD, case count re-derived from bytes.",
+    "check_nodes.py is untouched, verified by diff.",
+    "EXECUTED EVIDENCE COMES FROM `SM-P1`; QA personas may run only check_nodes.py and node.py."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SM-B1a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

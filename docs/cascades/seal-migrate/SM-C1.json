@@ -10,13 +10,16 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "SM-B1-build-qa-falsification",
-    "SM-B1-build-qa-proof",
+    "SM-B1a-build-qa-falsification",
+    "SM-B1a-build-qa-proof",
+    "SM-B1b-build-qa-falsification",
+    "SM-B1b-build-qa-proof",
     "SM-B2-build-qa-falsification",
     "SM-B2-build-qa-proof",
     "SM-B3-build-qa-falsification",
     "SM-B3-build-qa-proof",
-    "SM-P1"
+    "SM-P1",
+    "SM-P2"
   ],
   "paths": [],
   "crates": [],

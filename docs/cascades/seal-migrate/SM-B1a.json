@@ -1,0 +1,70 @@
+{
+  "id": "SM-B1a",
+  "cascade": "seal-migrate",
+  "parent": "SM",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Node writer: a refuted QA round no longer deadlocks its cascade",
+  "objective": "Remove the composition that permanently seals a cascade shut after one refutation.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SM-SEAL"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A REFUTING QA ROUND IS RECORDED WITHOUT A TERMINAL STATUS. The writer gains a way to append a refutation - verdict, evidence, round - to `comments[]` while `status` STAYS `pending`. `outcome` is RESERVED for the final sealing verdict and stays write-once.",
+    "THE `failed -> pending` ARM IS NOT THE FIX AND MUST NOT BE SHIPPED ALONE. Even with that transition legal, `node.py:125-126` (`if n.get(\"outcome\"): die(... outcomes are written once)`) refuses the SECOND round's verdict, and `:105-109` requires a sealing outcome before `complete` - so the cascade still cannot seal. Both lenses found this independently.",
+    "MEASURED DEFECT, REPRODUCE IT AS THE RED CASE: `node.py:27` `\"failed\": set(),` makes `failed` terminal; DL-236 makes the seal `blocked_by` its plan-QA twins; a refuted round writes `failed`. Composed, ONE refutation permanently seals a cascade shut. seal-enforce was deadlocked exactly this way and THREE full QA rounds ran against a structurally dead plan.",
+    "RED-BEFORE / GREEN-AFTER with literal output: a twin carrying a refutation is shown to reach `complete` on a later passing round, and its seal is shown to clear.",
+    "THE `gate-fix` CONVENTION IS PRESERVED AND MADE EASIER, NOT HARDER: nine refuted rounds with status `pending` throughout and verdicts in `comments[]`. History must not become losable.",
+    "node_test.py passes unmodified; report literal output. NO change to check_nodes.py.",
+    "Every test says whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/node.py:22",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "LEGAL_NEXT - the transition table; `failed` and `complete` are both empty sets. RE-DERIVE"
+    },
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/node.py:123",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "cmd_outcome - the write-once guard that defeats a bare failed->pending fix. RE-DERIVE"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 45,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py"
+  ],
+  "unknowns": [
+    "BLOCKED ON `SM-SEAL` DIRECTLY, AHEAD OF `SM-G1`, AND THAT PLACEMENT IS THE POINT. Both round-6 lenses found a REAL CIRCULAR DEPENDENCY: SM-G1 requires seal-enforce COMPLETE, seal-enforce cannot complete once a plan-QA twin is `failed`, and this droplet is the only fix - so gating it behind SM-G1 made the recovery unreachable from the state that needs it. This droplet touches ONLY node.py/node_test.py, edits no record and changes no checker output, so it cannot disturb the RED set SE-P1 observes. The dev ruling that the defect belongs to seal-migrate is preserved; only its ORDER changes.",
+    "'Do not write `failed` in the interval' is a mitigation for TRIGGERING the deadlock and provides NO RECOVERY after a mistake. That distinction is why this is ordered first."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "Split from SM-B1, which carried 4-5 symbols against DL-143's hard cap of 3. SM-B1b keeps the seal kind and blocker removal."
+    }
+  ],
+  "outcome": null
+}

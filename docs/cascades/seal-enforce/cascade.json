@@ -36,7 +36,6 @@
     "SPLIT FROM gate-fix, dev-ruled 2026-08-24. gate-fix failed plan-QA four times; both lenses verified its security droplets CLEAN in rounds 3 and 4, while every unresolved finding landed on this methodology work. The cascade had grown from 19 to 27 nodes while the defect count stayed at three. Splitting lets the live hook defects ship without waiting on a migration.",
     "CROSS-CASCADE DEPENDENCY, real and ordered: `seal-migrate`'s SM-B2 re-counts the hook suite's case total, which gate-fix's GF-B1/GF-B2 change. gate-fix MUST close before `seal-migrate`'s SM-B2 runs. check_nodes.py validates one directory at a time, so this is structurally invisible to it and is stated here instead.",
     "THIS PLAN HAS NOT BEEN QA'd IN ITS SPLIT FORM. The nodes carry findings from four rounds against the COMBINED cascade; the split itself is new. Both lenses must run before any builder dispatches.",
-    "ROUND 2 IN SPLIT FORM: BOTH LENSES REFUTED, findings applied. Two lens claims were REJECTED by the orchestrator against bytes - t0-eviction.md is a converted pointer, and DL-236's own falsifier scopes the closeout rule to NAMED build targets, which cuts the migration's owed record count from 50 to 14. A correction inherits none of the confidence of the finding it fixes.",
     "ROUND 3: BOTH LENSES REFUTED AGAIN. Two BLOCKING defects were previously unowned - the node writer's missing seal kind and blocker removal, and SE-B3a's target set going EMPTY once the direct build blocker it forbids is removed. A THIRD was the ORCHESTRATOR'S OWN: the '14 records' arithmetic keyed on `kind == closeout` and missed pdfcaps/PC-C1, a `kind: audit` confluence blocking five builds. Sol's verified-claims section REPEATED that error; the same-family proof lens caught it. Cross-family is not automatically the sharper lens.",
     "SPLIT 2026-08-24, dev-ruled, after THREE consecutive rounds refuted on both lenses with the node count growing 27 -> 29 -> 32. The growth was ADJACENT UNOWNED SCOPE, not churn. SE-B1/SE-B2 took ZERO findings in round 3, so the checker half ships first; the node writer, the documents and the five-directory migration became `docs/cascades/seal-migrate`, which is HARD-ORDERED behind this cascade closing."
   ],
@@ -69,6 +68,11 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "ROUND 4, post-split: BOTH lenses refuted again. SIX of the proof lens's thirteen findings were ORCHESTRATOR SPLIT ARTIFACTS created minutes earlier - both sweep scripts ran against seal-enforce only, leaving seal-migrate with seven stale directory counts and nine dangling pre-split node ids. ONE finding was deep and predated every round: SE-B3a implemented a rule STRICTER than DL-236 by forbidding the direct build edge, which would REJECT a conforming closeout and was the true cause of the empty-target-set hole round 3 patched with a union derivation. Removing the over-reach removed the patch. Sol's verified-claims section ENDORSED the over-reach; the same-family proof lens found it, the second such round."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "SUPERSEDED, moved out of `unknowns` where a builder would read it as current: ROUND 2 IN SPLIT FORM: BOTH LENSES REFUTED, findings applied. Two lens claims were REJECTED by the orchestrator against bytes - t0-eviction.md is a converted pointer, and DL-236's own falsifier scopes the closeout rule to NAMED build targets, which cuts the migration's owed record count from 50 to 14. A correction inherits none of the confidence of the finding it fixes. -- OVERRULED 2026-08-24. DL-236's falsifier is one sufficient example, not the rule's definition; the universal at :8223-8224 governs and the owed count is 50."
     }
   ],
   "outcome": null

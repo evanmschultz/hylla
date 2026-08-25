@@ -16,8 +16,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "ALL THREE PARTS of DL-236 are enforced by `check_nodes.py`, each proven by literal output: the plan-QA blocker PROHIBITION, the seal node, and the confluence-names-both-twins rule. Two of three shipping is the failure mode this twin exists to catch.",
-    "Part 3 is enforced AS RULED and not more strictly: a confluence naming a build target AND both its twins stays GREEN. `MVP_DECISIONS_LOG.md:8223-8224` says twins are required 'not merely the build targets', which is addition, not replacement.",
+    "ALL THREE PARTS of DL-236 are enforced by `check_nodes.py`, each proven by literal output: the plan-QA blocker PROHIBITION, the seal node, and the CLOSEOUT-COVERAGE rule - a `kind: closeout` must be blocked_by both build-QA twins of EVERY `kind: build` droplet in its cascade. Two of three shipping is the failure mode this twin exists to catch.",
+    "Part 3 is enforced AS RULED: keyed on `kind: closeout` and not on any confluence, with the DIRECT BUILD EDGE PERMITTED - a closeout naming a build AND all required twins stays GREEN. `MVP_DECISIONS_LOG.md:8223-8224` is a universal whose rationale clause forbids the named-targets-only reading; the `:8237-8238` falsifier is one sufficient example, not the rule.",
     "THREE directories GREEN and the FIVE named RED for the deliberate reason, re-run at HEAD, literal output reported. All-eight-GREEN is `seal-migrate`'s outcome, NOT this cascade's, and asserting it here would make this twin unsatisfiable by construction.",
     "`check_nodes_test.py` passes at HEAD with its case count re-derived from bytes.",
     "No production Rust or TS was touched, and no governing document was edited - those are `seal-migrate`'s SM-B2."

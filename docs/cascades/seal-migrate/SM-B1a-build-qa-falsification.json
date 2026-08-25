@@ -1,0 +1,35 @@
+{
+  "id": "SM-B1a-build-qa-falsification",
+  "cascade": "seal-migrate",
+  "parent": "SM",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA (falsification) for SM-B1a",
+  "objective": "Attack the claim to refute it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SM-B1a",
+    "SM-P1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: only the `failed -> pending` transition was added, so the write-once `outcome` guard still refuses the second round's verdict and the cascade still cannot seal. Both round-6 lenses found this; verify it was actually addressed.",
+    "Second: recovery was bought by making `outcome` overwritable, destroying the audit trail node.py:21 exists to protect.",
+    "Third: refutation history can now be silently lost or overwritten.",
+    "Fourth: a test green both before and after.",
+    "EXECUTED EVIDENCE COMES FROM `SM-P1`."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SM-B1a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

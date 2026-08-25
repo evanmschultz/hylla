@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "SM-P1"
+    "SM-B1b"
   ],
   "paths": [
     ".claude/skills/cascade/SKILL.md",
@@ -31,7 +31,9 @@
     "`docs/CASCADE_METHODOLOGY.md` \u00a75.4's 'Every droplet gets its own proof \u2225 falsification pair' is corrected to 'every BUILD droplet'. DEV-RULED 2026-08-24 against `check_nodes.py`'s deliberate `probe`/`audit`/`human-verify`/`research` exemption: the checker keeps the exemption and the DOC is what was wrong. Record the exemption set explicitly so the contradiction cannot re-form. RE-DERIVE the line number.",
     "`docs/CASCADE_METHODOLOGY.md`'s \u00a74.2 CLOSED `kind` set is EXTENDED to admit `seal`. The set is declared closed and enumerated at `:320-321` WITHOUT `seal`, while `GF-SEAL` and `SE-SEAL` already ship `kind: \"seal\"` - so the corpus is out-of-set against its own method authority TODAY, and SE-B2 makes that kind load-bearing. RE-DERIVE the line.",
     "THE CASCADE-AUTHORING PATH IS CORRECTED, not only the gate step. `SKILL.md` \u00a72 'Build the tree' is the operative minting instruction and says NOTHING about a seal node, so every NEW cascade would ship seal-less and RED under SE-B2. \u00a72 gains the seal-minting step and the builders-behind-the-seal wiring; the \u00a73 gate step stops describing the seal as a prose sweep. `rg -i seal docs/cascades/FORMAT.md` returns ZERO today.",
-    "The closeout-blocks-on-twins rule gets a NORMATIVE home in `docs/CASCADE_METHODOLOGY.md`, not only an entry in FORMAT.md's `## Checking` list - the same charter argument that routes the seal definition out of FORMAT.md applies to it."
+    "The closeout-blocks-on-twins rule gets a NORMATIVE home in `docs/CASCADE_METHODOLOGY.md`, not only an entry in FORMAT.md's `## Checking` list - the same charter argument that routes the seal definition out of FORMAT.md applies to it.",
+    "EVERY DIRECTORY IS RE-VALIDATED AFTER THESE EDITS, not just seal-enforce. This droplet rewrites three documents that seal-migrate's OWN records anchor by `file:line`, and `check_nodes.py` bounds-checks every prose ref and context block against LIVE line counts - so a line shift REDs `docs/cascades/seal-migrate`, a directory an earlier validation_plan never re-ran.",
+    "Every test says whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control. Document-only work still makes claims, and an unclassified claim is unfalsifiable."
   ],
   "context_blocks": [
     {
@@ -56,12 +58,12 @@
     "prod_files": 3
   },
   "validation_plan": [
-    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/seal-enforce"
+    "python3 -B .claude/skills/cascade/check_nodes.py <each of the eight directories>"
   ],
   "unknowns": [
     "Document-only, so DL-143's symbol axis does not bind; the 3-file cap does, and this sits exactly at it. `docs/DEFERRED.md`'s AF37 correction is deliberately NOT here \u2014 the orchestrator owns governance-doc edits and already applied it.",
     "CROSS-CASCADE: this droplet re-counts the hook suite total, which gate-fix's GF-B1/GF-B2 change. gate-fix MUST close first. The blocker cannot express it - check_nodes.py validates one directory at a time - so it is stated here and in the root, and the orchestrator enforces the order.",
-    "STILL AT DL-143's 3-file cap and the round-3 additions do NOT change that: \u00a74.2, \u00a75.4, \u00a75.5 and the ordering row are all CASCADE_METHODOLOGY.md, and the authoring path is SKILL.md - both already in paths. node.py is deliberately NOT here; SM-B1 owns it.",
+    "STILL AT DL-143's 3-file cap and the round-3 additions do NOT change that: \u00a74.2, \u00a75.4, \u00a75.5 and the ordering row are all CASCADE_METHODOLOGY.md, and the authoring path is SKILL.md - both already in paths. node.py is deliberately NOT here; SM-B1a and SM-B1b own it.",
     "prod_loc 75 crosses DL-143's >60 written-justification threshold. JUSTIFIED: this is DOCUMENT prose across three files with zero symbols and zero behaviour change, and the corrections are interlocking - \u00a74.2's closed kind set, \u00a75.3's ordering row, \u00a75.4's 'every droplet', the seal definition, the closeout rule's normative home, SKILL.md's authoring path and FORMAT.md's field shape all describe ONE shape. Splitting them would ship a document set that contradicts itself between droplets."
   ],
   "seams": [],

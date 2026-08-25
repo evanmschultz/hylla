@@ -1,0 +1,35 @@
+{
+  "id": "SM-B1b-build-qa-falsification",
+  "cascade": "seal-migrate",
+  "parent": "SM",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA (falsification) for SM-B1b",
+  "objective": "Attack the claim to refute it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SM-B1b",
+    "SM-P1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: `kind` was OPENED rather than extended, so any string passes and the closed-set guarantee is gone.",
+    "Second: blocker removal silently succeeds on an id never present, hiding a typo in a bulk migration.",
+    "Third: check_nodes.py was edited to make something pass.",
+    "Fourth: a test green both before and after.",
+    "EXECUTED EVIDENCE COMES FROM `SM-P1`."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SM-B1b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
