@@ -33,7 +33,8 @@
     "THE CASCADE-AUTHORING PATH IS CORRECTED, not only the gate step. `SKILL.md` \u00a72 'Build the tree' is the operative minting instruction and says NOTHING about a seal node, so every NEW cascade would ship seal-less and RED under SE-B2. \u00a72 gains the seal-minting step and the builders-behind-the-seal wiring; the \u00a73 gate step stops describing the seal as a prose sweep. `rg -i seal docs/cascades/FORMAT.md` returns ZERO today.",
     "The closeout-blocks-on-twins rule gets a NORMATIVE home in `docs/CASCADE_METHODOLOGY.md`, not only an entry in FORMAT.md's `## Checking` list - the same charter argument that routes the seal definition out of FORMAT.md applies to it.",
     "EVERY DIRECTORY IS RE-VALIDATED AFTER THESE EDITS, not just seal-enforce. This droplet rewrites three documents that seal-migrate's OWN records anchor by `file:line`, and `check_nodes.py` bounds-checks every prose ref and context block against LIVE line counts - so a line shift REDs `docs/cascades/seal-migrate`, a directory an earlier validation_plan never re-ran.",
-    "Every test says whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control. Document-only work still makes claims, and an unclassified claim is unfalsifiable."
+    "Every test says whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control. Document-only work still makes claims, and an unclassified claim is unfalsifiable.",
+    "`docs/CASCADE_METHODOLOGY.md:813-814` is corrected. It describes a node going `in_progress -> failed -> in_progress -> complete` as the ordinary trajectory close-only persistence would lose - a trajectory `node.py`'s terminal `failed` makes IMPOSSIBLE. The METHOD AUTHORITY documents a state machine the WRITER FORBIDS, which is why SM-B1a's fix RESTORES the method's intent rather than changing it. RE-DERIVE the line."
   ],
   "context_blocks": [
     {

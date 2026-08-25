@@ -14,6 +14,8 @@
     "SM-B1a-build-qa-proof",
     "SM-B1b-build-qa-falsification",
     "SM-B1b-build-qa-proof",
+    "SM-B1c-build-qa-falsification",
+    "SM-B1c-build-qa-proof",
     "SM-B2-build-qa-falsification",
     "SM-B2-build-qa-proof",
     "SM-B3-build-qa-falsification",

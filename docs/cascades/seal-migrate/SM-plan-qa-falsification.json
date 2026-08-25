@@ -34,6 +34,16 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "REWRITTEN: these twins mandated the 24-record / any-confluence derivation, which the developer OVERRULED in favour of DL-236's universal coverage reading. Both round-6 lenses found them still demanding the superseded rule, which made them unsatisfiable against the plan they gate."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "rounds 6-8: Rewritten in round 6; bootstrap contract added round 7; round 8 added the self-deadlock exposure to SM-B1a's unknowns."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "TRAIL BACKFILLED. Round 8's proof lens found this record held THREE comment entries against SEVEN claimed rounds - the orchestrator recorded round outcomes in commits and in conversation but not in the records, while specifying SM-B1a to make exactly this convention easy. cas_retro reads THESE, not the commits."
     }
   ],
   "outcome": null

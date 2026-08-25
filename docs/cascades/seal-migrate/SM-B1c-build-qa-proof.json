@@ -1,0 +1,35 @@
+{
+  "id": "SM-B1c-build-qa-proof",
+  "cascade": "seal-migrate",
+  "parent": "SM",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA (proof) for SM-B1c",
+  "objective": "Verify the instruction no longer appears in the writer.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SM-B1c",
+    "SM-P1a"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Both writer messages are corrected, quoted verbatim before and after.",
+    "The rule survives: a refuting verdict still cannot reach `complete`, proven by a test.",
+    "node_test.py passes at HEAD; case count re-derived from bytes.",
+    "check_nodes.py is untouched, verified by diff.",
+    "EXECUTED EVIDENCE COMES FROM `SM-P1a`."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SM-B1c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,35 @@
+{
+  "id": "SE-B4a-build-qa-falsification",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA (falsification) for SE-B4a",
+  "objective": "Attack the claim that only messages changed.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SE-B4a",
+    "SE-P1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: the GUARD was relaxed rather than the message reworded, so a refuting lens can reach `complete` and structurally unblock its dependents - the exact hazard check_nodes.py:103-104 exists to prevent.",
+    "Second: only the diagnostic was changed and the comment above it still instructs `failed`.",
+    "Third: a suite case asserting the old text was deleted rather than updated.",
+    "Fourth: a test green both before and after.",
+    "EXECUTED EVIDENCE COMES FROM `SE-P1`."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B4a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

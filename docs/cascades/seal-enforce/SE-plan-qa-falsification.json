@@ -40,6 +40,36 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "STATUS RESET pending; the round-3 outcome recorded here instead of in `outcome`. IT WAS SET TO `failed`, WHICH DEADLOCKED BOTH CASCADES: `node.py:26-27` makes `failed` terminal ('Terminal states are terminal'), SE-SEAL is blocked_by both twins, so the seal could never clear and no builder in seal-enforce OR seal-migrate could ever dispatch - SM-G1 requires SE-C1 complete. Rounds 3, 4 and 5 all ran against a structurally dead plan. `gate-fix` is the correct precedent: nine refuted rounds, twins PENDING throughout, verdicts in comments[], `complete` only when they finally passed. Prior recorded outcome: {\"verdict\": \"refuted (9 verified) (round 3)\", \"evidence\": [\"scratchpad se_pf2_verdict.txt\", \"agent a85e1555974fe03a7 report\"], \"ts\": \"2026-08-24\"}"
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "round 4: REFUTED. 6 findings incl. the SE-C1/root contradiction and the unswept seal-migrate directory."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "round 5: REFUTED. Read DL-236 part 3 as COVERAGE over every build droplet; the developer RULED this correct and the orchestrator's named-targets reading wrong."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "round 6: REFUTED. Converged with the proof lens on all four BLOCKING items."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "round 7: REFUTED. 4 BLOCKING incl. the legacy-recovery gap and the stale HANDOFF chain."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "round 8: REFUTED. Independently found the multi-site instruction AND a sixth site the orchestrator missed: CASCADE_METHODOLOGY.md:813-814 documents a trajectory node.py's terminal `failed` makes impossible."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "TRAIL BACKFILLED. Round 8's proof lens found this record held THREE comment entries against SEVEN claimed rounds - the orchestrator recorded round outcomes in commits and in conversation but not in the records, while specifying SM-B1a to make exactly this convention easy. cas_retro reads THESE, not the commits."
     }
   ],
   "outcome": null

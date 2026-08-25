@@ -20,6 +20,8 @@
     "SE-B3a-build-qa-proof",
     "SE-B4-build-qa-falsification",
     "SE-B4-build-qa-proof",
+    "SE-B4a-build-qa-falsification",
+    "SE-B4a-build-qa-proof",
     "SE-P1"
   ],
   "paths": [],

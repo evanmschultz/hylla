@@ -1,0 +1,34 @@
+{
+  "id": "SE-B4a-build-qa-proof",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA (proof) for SE-B4a",
+  "objective": "Verify the messages changed and the guard did not.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SE-B4a",
+    "SE-P1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Both checker messages corrected, quoted verbatim before and after.",
+    "The guard is intact: a refuting verdict with `complete` still REDs, proven by literal output from SE-P1.",
+    "Zero symbol change, verified by diff.",
+    "EXECUTED EVIDENCE COMES FROM `SE-P1`."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B4a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

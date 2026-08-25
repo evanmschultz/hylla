@@ -18,7 +18,7 @@
   "acceptance": [
     "The left boundary is a lookbehind, not merely a widened character class. A diff that only adds `.` to the leading class is a NO-OP and must be rejected outright.",
     "The single genuine flip is demonstrated: an EXISTING in-range dot-directory prose ref REDs before and passes after, with literal output of both runs.",
-    "The non-existent-dot-path fixture is present as a RED/RED verdict control control and is NOT claimed as a flip.",
+    "The non-existent-dot-path fixture is present as a RED/RED verdict control and is NOT claimed as a flip.",
     "Boundary fixtures exist and pass: sentence-final period, markdown bullet, `./x.md` repo-relative, and `../` parent-escape rejection.",
     "The existing suite passes unmodified; ordinary-path and ambiguity behaviour unchanged.",
     "All eight directories (doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, seal-migrate, t0-eviction and tooling) were re-run and every newly-surfaced failure is reported, not suppressed.",

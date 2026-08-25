@@ -40,6 +40,36 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "STATUS RESET pending; the round-3 outcome recorded here instead of in `outcome`. IT WAS SET TO `failed`, WHICH DEADLOCKED BOTH CASCADES: `node.py:26-27` makes `failed` terminal ('Terminal states are terminal'), SE-SEAL is blocked_by both twins, so the seal could never clear and no builder in seal-enforce OR seal-migrate could ever dispatch - SM-G1 requires SE-C1 complete. Rounds 3, 4 and 5 all ran against a structurally dead plan. `gate-fix` is the correct precedent: nine refuted rounds, twins PENDING throughout, verdicts in comments[], `complete` only when they finally passed. Prior recorded outcome: {\"verdict\": \"not supported (round 3)\", \"evidence\": [\"scratchpad se_pf2_verdict.txt\", \"agent a85e1555974fe03a7 report\"], \"ts\": \"2026-08-24\"}"
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "round 4: NOT SUPPORTED. 13 findings; SIX were orchestrator split artifacts created minutes earlier (both sweep scripts run on seal-enforce only). One was deep and predated every round: SE-B3a implemented a rule STRICTER than DL-236."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "round 5: NOT SUPPORTED. Found the DEADLOCK: both plan-QA twins were `failed`, which node.py makes terminal, so SE-SEAL could never clear. Rounds 3-5 ran against a structurally dead plan."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "round 6: NOT SUPPORTED. Converged with Sol on four BLOCKING items. Reversed its own round-5 DL-236 position after re-reading the bytes."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "round 7: NOT SUPPORTED. Found the circularity broken for DISPATCH but not COMPLETION - SM-B1a's twins ran through a probe still behind SM-G1."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "round 8: NOT SUPPORTED. SM-B1a at 3 symbols; the deadlocking instruction live at four more sites; the root's three-vs-two correction never landed; and THIS trail was incomplete - three comment entries against seven claimed rounds."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "TRAIL BACKFILLED. Round 8's proof lens found this record held THREE comment entries against SEVEN claimed rounds - the orchestrator recorded round outcomes in commits and in conversation but not in the records, while specifying SM-B1a to make exactly this convention easy. cas_retro reads THESE, not the commits."
     }
   ],
   "outcome": null

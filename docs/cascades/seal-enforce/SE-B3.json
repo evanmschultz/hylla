@@ -46,7 +46,8 @@
     "prod_symbols": 2,
     "prod_loc": 35,
     "test_loc": 70,
-    "prod_files": 1
+    "prod_files": 1,
+    "counting_convention": "one new non-destructive reachability helper plus its application block = 2."
   },
   "validation_plan": [
     "python3 -B .claude/skills/cascade/check_nodes_test.py"

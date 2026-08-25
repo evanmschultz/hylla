@@ -40,7 +40,8 @@
     "prod_symbols": 2,
     "prod_loc": 40,
     "test_loc": 75,
-    "prod_files": 1
+    "prod_files": 1,
+    "counting_convention": "one new closeout-coverage rule block plus the twin-record validation it calls = 2."
   },
   "validation_plan": [
     "python3 -B .claude/skills/cascade/check_nodes_test.py"

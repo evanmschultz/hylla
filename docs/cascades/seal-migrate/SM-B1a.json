@@ -25,7 +25,7 @@
     "RED-BEFORE / GREEN-AFTER with literal output for both arms.",
     "node_test.py passes unmodified; report literal output. NO change to check_nodes.py.",
     "Every test says whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control.",
-    "THE WRITER'S OWN ERROR TEXT IS CORRECTED IN THE SAME CHANGE. `node.py:108-109` dies with \"a QA node may only be `complete` with a SEALING verdict - a refuting lens is `failed` (DL-212). Use `outcome` first\", so the tool INSTRUCTS the exact write that deadlocks the cascade. Shipping a recovery mechanism while leaving that message standing guarantees the trap recurs - the message is how the orchestrator learned the rule in the first place."
+    "THE ERROR TEXTS ARE **NOT** THIS DROPLET'S - `SM-B1c` owns them. `node.py:105-109` sits inside `cmd_set` (`node.py:93`), a THIRD changed top-level symbol, which would put this droplet at DL-143's hard `>=3`. Both round-8 lenses found that independently."
   ],
   "context_blocks": [
     {
@@ -41,13 +41,6 @@
       "importance": "primary",
       "anchor_state": "existing",
       "label": "cmd_outcome - the write-once guard that defeats a bare failed->pending fix. RE-DERIVE"
-    },
-    {
-      "kind": "code",
-      "ref": ".claude/skills/cascade/node.py:105",
-      "importance": "primary",
-      "anchor_state": "existing",
-      "label": "the sealing-verdict guard whose error text instructs the deadlocking write. RE-DERIVE"
     }
   ],
   "sizing": {
@@ -63,7 +56,8 @@
   "unknowns": [
     "BLOCKED ON `SM-SEAL` DIRECTLY, AHEAD OF `SM-G1`, AND THAT PLACEMENT IS THE POINT. Both round-6 lenses found a REAL CIRCULAR DEPENDENCY: SM-G1 requires seal-enforce COMPLETE, seal-enforce cannot complete once a plan-QA twin is `failed`, and this droplet is the only fix - so gating it behind SM-G1 made the recovery unreachable from the state that needs it. This droplet touches ONLY node.py/node_test.py, edits no record and changes no checker output, so it cannot disturb the RED set SE-P1 observes. The dev ruling that the defect belongs to seal-migrate is preserved; only its ORDER changes.",
     "'Do not write `failed` in the interval' is a mitigation for TRIGGERING the deadlock and provides NO RECOVERY after a mistake. That distinction is why this is ordered first.",
-    "THE `gate-fix` PRECEDENT IS REAL BUT SMALLER THAN EARLIER DRAFTS CLAIMED: its plan-QA twins carry FOUR comment entries, not nine, and one of them is SUPPORTED rather than refuting; `GF-SEAL` records 'SEALED after NINE plan-QA rounds'. The convention - status `pending` throughout, verdicts in `comments[]`, `complete` only on the passing round - holds. The count did not."
+    "THE `gate-fix` PRECEDENT IS REAL BUT SMALLER THAN EARLIER DRAFTS CLAIMED: its plan-QA twins carry FOUR comment entries, not nine, and one of them is SUPPORTED rather than refuting; `GF-SEAL` records 'SEALED after NINE plan-QA rounds'. The convention - status `pending` throughout, verdicts in `comments[]`, `complete` only on the passing round - holds. The count did not.",
+    "SEAL-MIGRATE'S OWN PLAN-QA CAN DEADLOCK THIS DROPLET. `SM-SEAL` is blocked_by the SM plan-QA twins and this droplet is blocked_by `SM-SEAL`, so writing `failed` to an SM twin makes the FIX unreachable in its own cascade - the seal-enforce failure mode, one directory over. It is held by discipline, not by structure, until this droplet lands. Do NOT write `failed` to any plan-QA twin anywhere."
   ],
   "seams": [],
   "require_children_complete": false,

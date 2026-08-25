@@ -170,7 +170,7 @@ emb-batch, pdfcaps, t0-eviction, tooling. That RED is the WORKLIST, not a regres
 be edited to silence it outside `seal-migrate`.
 
 **2. `seal-migrate` — 23 nodes, the writer + the documents + the five-directory migration.** Chain:
-`SM-SEAL` → {`SM-B1a`, `SM-G1`} → `SM-B1b` → {`SM-P1b`, `SM-B2`} → `SM-B3` → `SM-P2` → `SM-C1`.
+`SM-SEAL` → {`SM-B1a` → `SM-B1c` → `SM-P1a` → its twins  ‖  `SM-G1`} → `SM-B1b` → {`SM-P1b`, `SM-B2`} → `SM-B3` → `SM-P2` → `SM-C1`. **The `SM-B1a` branch is the AHEAD-OF-GATE one and it runs to COMPLETION without touching `SM-G1`** — round 7 found an earlier shape broke the cycle for dispatch only.
 **`SM-B1a` AND `SM-P1a` SIT AHEAD OF `SM-G1` DELIBERATELY — do not "tidy" them behind it.** `SM-G1`
 requires `seal-enforce` COMPLETE; `SM-B1a` is the recovery for a DEADLOCKED `seal-enforce`; gating it
 behind the gate made the recovery unreachable from the state that needs it. Round 7 found the first
@@ -248,7 +248,7 @@ closeout` → zero. **TOTAL 50 NEW RECORDS**, plus 5 seals and 16 plan-QA de-blo
    Verified live with a `cas_unknown_new` payload.
 3. **A confined-tier canary re-run at HEAD.** `FORMAT.md:139-140` mandates a re-run after ANY gate
    change; `GF-P1`'s 81/81 predates the final fix. Materially cosmetic per both lenses, literally owed.
-4. **`FORMAT.md:125` says "40 cases"; the real count is 84.** Owned by `seal-enforce/SE-B5`, which
+4. **`FORMAT.md:125` says "40 cases"; the real count is 84.** Owned by `seal-migrate/SM-B2` (`SE-B5` was renamed in the split), which
    correctly mandates a RE-COUNT rather than a copied number.
 
 ### PLANNER TRAPS MEASURED — read before writing any node record
@@ -259,7 +259,7 @@ closeout` → zero. **TOTAL 50 NEW RECORDS**, plus 5 seals and 16 plan-QA de-blo
 3. **Never assert a defect mechanism you have not traced to its fix.** Measured: a droplet prescribed
    widening `PROSE_REF`'s character class; **executed comparison proved that a NO-OP** — the blocker is
    the `\b` anchor, which cannot match between a backtick and a dot.
-4. **A refuting QA lens is `status: "failed"`, never `complete`.** And **do not invent verdict tokens** —
+4. **A refuting QA lens must never be `complete` — but do NOT write `failed` either.** `failed` is TERMINAL (`node.py:27`), and writing it to a plan-QA twin permanently seals the cascade shut. **Record the refutation in `comments[]` and leave `status: pending`**; `complete` only on the round that passes. The tools currently INSTRUCT the wrong action at six sites — `SM-B1c` and `SE-B4a` correct them. Until those land this is discipline only. And **do not invent verdict tokens** —
    `check_nodes.py` rejects any verdict outside the sealing set, which is how it caught
    `supported-with-minor`.
 5. **A correction inherits NONE of the confidence of the finding it fixes.** A round-3 lens asserted
@@ -453,14 +453,14 @@ the legacy 32-node one. `emb2` is likewise owed.
 
 ### T0 IS PLANNED, VALIDATED, AND **NOT SEALED** — no builder may dispatch (2026-08-09)
 
-`docs/cascades/t0-eviction/` — 22 node records, `check_nodes.py` GREEN. **Both plan-QA lenses
+`docs/cascades/t0-eviction/` — 33 node records, `check_nodes.py` GREEN. **Both plan-QA lenses
 FAILED it**, so under DL-212 the seal does not lift and NO builder dispatches anywhere in the
-cascade. Both plan-QA records are `failed` (a refuting verdict may not be `complete` — checker-enforced).
+cascade. Both plan-QA records are `pending` with their verdicts in `comments[]` — NOT `failed`. A refuting verdict may not be `complete` (checker-enforced, and correct), but `failed` is TERMINAL and writing it seals the cascade shut. See THE DEADLOCK above.
 Raw Sol JSONL retained at `docs/evidence/T0_PLAN_SOL_FALSIFICATION.jsonl`.
 
 **Four revision rounds ran; all findings cleared. The recurring defect across all four was ONE class:
 a fix applied at one site with its twin left standing elsewhere.** The remedy is mechanical — an `rg`
-over all 22 records per changed token — and **that procedure is required for any future revision here.**
+over all 33 records per changed token — and **that procedure is required for any future revision here.**
 
 **ALL THREE PROBES ARE COMPLETE. Both hypotheses confirmed; the cascade is NOT vacuous.**
 Evidence: `docs/evidence/T0_EVICTION_BASELINE.txt`, `T0_PARTIAL_INGEST_BASELINE.txt`,

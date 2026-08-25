@@ -1,0 +1,35 @@
+{
+  "id": "SM-B1c-build-qa-falsification",
+  "cascade": "seal-migrate",
+  "parent": "SM",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA (falsification) for SM-B1c",
+  "objective": "Attack the claim that the instruction is gone.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SM-B1c",
+    "SM-P1a"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: only `node.py:108-109` was corrected and `:132` still says 'use --status failed' - the path an orchestrator actually uses.",
+    "Second: the guard was WEAKENED rather than reworded, so a refuting lens can now reach `complete` and structurally unblock its dependents.",
+    "Third: the node_test.py case was deleted rather than updated, dropping the guarantee.",
+    "Fourth: a test green both before and after.",
+    "EXECUTED EVIDENCE COMES FROM `SM-P1a`."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SM-B1c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

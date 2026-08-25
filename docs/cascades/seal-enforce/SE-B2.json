@@ -49,13 +49,15 @@
     "prod_symbols": 2,
     "prod_loc": 35,
     "test_loc": 75,
-    "prod_files": 1
+    "prod_files": 1,
+    "counting_convention": "one new seal-identification block plus one exactly-one assertion block = 2 cohesive same-purpose clusters in a flat script."
   },
   "validation_plan": [
     "python3 -B .claude/skills/cascade/check_nodes_test.py"
   ],
   "unknowns": [
-    "The five non-conforming cascades red until migrated; gate-fix stays GREEN as the positive control; that is reported, not accommodated."
+    "The five non-conforming cascades red until migrated; gate-fix stays GREEN as the positive control; that is reported, not accommodated.",
+    "STATED ASYMMETRY, because SE-B3a refuses exactly this move one droplet later. `MVP_DECISIONS_LOG.md:8221-8222` ratifies the seal as `structural_type: confluence` `blocked_by` every plan-QA twin and says NOTHING about `kind`. Requiring `kind: \"seal\"` is therefore a STRENGTHENING of the ruled text - the same class SE-B3a declines for audit confluences. It is kept here on a NAMED ground: without it, `kind: closeout` satisfies a structural-only test and a cascade with a closeout and no seal launders the absence. That argument is not a ratification. If a dev ruling declines the strengthening, this clause is what changes."
   ],
   "seams": [],
   "require_children_complete": false,
