@@ -1,0 +1,31 @@
+{
+  "id": "SM-plan-qa-falsification",
+  "cascade": "seal-migrate",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Plan-QA (falsification) for seal-migrate",
+  "objective": "Attack the split-form migration plan to refute it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every file:line anchor re-derived; every `anchor_state` claim resolved.",
+    "The 24-record enumeration re-derived INDEPENDENTLY by walking every non-qa CONFLUENCE, not by keying on `kind == closeout` - that keying is what produced a false 14 and it was repeated by BOTH the orchestrator and the cross-family lens before a proof lens caught it.",
+    "Every document contradiction the root claims is located and QUOTED; any UNNAMED contradiction is a finding.",
+    "Sizing re-derived per droplet against real bytes; CHANGED symbols counted, not just new."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SM",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

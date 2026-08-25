@@ -1,0 +1,31 @@
+{
+  "id": "SM-plan-qa-proof",
+  "cascade": "seal-migrate",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Plan-QA (proof) for seal-migrate",
+  "objective": "Verify every claim in the split-form migration plan against real bytes.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: the 24-record figure is still wrong because some confluence shape was missed again. Enumerate every confluence in all seven directories.",
+    "Second: the migration edits a directory to make the checker green rather than migrating it.",
+    "Third: a document correction is claimed for a line that does not say what the plan says.",
+    "Fourth: SM-B1 opens the closed kind set instead of extending it."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SM",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

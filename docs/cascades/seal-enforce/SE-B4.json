@@ -25,7 +25,7 @@
     "BOUNDARY FIXTURES ARE REQUIRED, because widening a left boundary is where this class of fix regresses: a sentence-final period after the line number; a markdown list bullet immediately before the path; and a repo-relative dot-slash path with a line number, which is a LEGITIMATE repo-relative reference and must resolve, not be rejected as phantom.",
     "A PARENT-ESCAPE GUARD: a parent-escaping relative path with a line number must not resolve to a path OUTSIDE the repository root. Admitting a leading dot admits `..` with it.",
     "A regression control: ordinary paths, bare-name ambiguity detection and EOF bounds checking are unchanged, proven by the existing suite passing unmodified.",
-    "The orchestrator re-runs all seven directories (doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, t0-eviction and tooling) after this lands and reports every newly-surfaced failure. Newly-RED anchors are FINDINGS to fix, never a reason to revert the boundary.",
+    "The orchestrator re-runs all eight directories (doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, seal-migrate, t0-eviction and tooling) after this lands and reports every newly-surfaced failure. Newly-RED anchors are FINDINGS to fix, never a reason to revert the boundary.",
     "THE PARENT-ESCAPE GUARD'S LOCUS IS NAMED, because it decides the symbol count. `check_nodes.py:157` does `p = REPO / name` (`:158` is `if p.is_file():`) with NO containment test, so admitting a leading dot admits `..` with it. Folding the guard INTO THE REGEX PREFIX \u2014 single-dot-then-slash-or-word, admitting a `./`-relative path while rejecting a `../` escape \u2014 keeps this at ONE changed symbol. Putting it in `_resolve()` makes TWO and must be declared as such. The builder picks from real ergonomics and states which."
   ],
   "context_blocks": [
@@ -48,7 +48,7 @@
   ],
   "unknowns": [
     "Its own droplet rather than folded into SE-B1: that droplet already carries two changed symbols and a third would breach DL-143's hard symbol cap.",
-    "Serial on check_nodes.py behind SE-B3; SE-B5 then refreshes the case counts last.",
+    "Serial on check_nodes.py behind SE-B3; `seal-migrate`'s SM-B2 then refreshes the case counts last.",
     "ZERO prose dot-refs existed in any node record before this cascade, so the bug surfaces nothing historical. Its value is forward-looking: it lets acceptance clauses cite hook, skill and agent files by `file:line` at all.",
     "SELF-DEMONSTRATING LIMITATION, found by running the checker on this very record: SE-B4 cannot state its own defect using real example paths, because PROSE_REF cannot distinguish an ILLUSTRATION of a malformed reference from a CLAIM about a real one. The examples here are therefore written in words rather than as paths. That is a second, narrower defect in the same regex and it is NOT in this droplet's scope \u2014 recorded so the next planner does not rediscover it as a surprise.",
     "`prod_symbols` is recorded as 1 on the assumption the guard folds into the regex. If the builder puts it in `_resolve()` that is 2 - still inside DL-143 - but it must be declared, not discovered."

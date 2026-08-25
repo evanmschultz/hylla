@@ -1,7 +1,7 @@
 {
-  "id": "SE-B0-build-qa-falsification",
-  "cascade": "seal-enforce",
-  "parent": "SE",
+  "id": "SM-B1-build-qa-falsification",
+  "cascade": "seal-migrate",
+  "parent": "SM",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",
@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "SE-B0"
+    "SM-B1"
   ],
   "paths": [],
   "crates": [],
@@ -28,7 +28,7 @@
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
-  "target_id": "SE-B0",
+  "target_id": "SM-B1",
   "qa_phase": "build",
   "comments": [],
   "outcome": null

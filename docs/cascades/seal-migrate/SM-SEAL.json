@@ -1,0 +1,31 @@
+{
+  "id": "SM-SEAL",
+  "cascade": "seal-migrate",
+  "parent": "SM",
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "Seal: no builder dispatches until both plan-QA lenses pass",
+  "objective": "DL-236 part 2 - the whole-tree barrier as a NODE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SM-plan-qa-proof",
+    "SM-plan-qa-falsification"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Both plan-QA lenses PASSED. A refuting lens leaves this blocked."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

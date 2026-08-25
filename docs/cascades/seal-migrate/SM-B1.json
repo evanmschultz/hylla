@@ -1,7 +1,7 @@
 {
-  "id": "SE-B0",
-  "cascade": "seal-enforce",
-  "parent": "SE",
+  "id": "SM-B1",
+  "cascade": "seal-migrate",
+  "parent": "SM",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "SE-SEAL"
+    "SM-SEAL"
   ],
   "paths": [
     ".claude/skills/cascade/node.py",
@@ -58,6 +58,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "SPLIT OUT OF seal-enforce, dev-ruled 2026-08-24 after THREE consecutive rounds refuted on both lenses. seal-enforce's checker half (SE-B1/SE-B2) took ZERO findings in round 3 while every blocking finding landed on the writer, the docs and the migration. Splitting lets the enforcement ship without waiting on five directories, three governing documents and a node writer."
+    }
+  ],
   "outcome": null
 }

@@ -20,19 +20,15 @@
     "SE-B3a-build-qa-proof",
     "SE-B4-build-qa-falsification",
     "SE-B4-build-qa-proof",
-    "SE-B5-build-qa-falsification",
-    "SE-B5-build-qa-proof",
-    "SE-M1-build-qa-falsification",
-    "SE-M1-build-qa-proof",
     "SE-P1"
   ],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "All seven directories (doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, t0-eviction and tooling) GREEN under the new rules, verified by re-run, not by report.",
+    "All eight directories (doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, seal-migrate, t0-eviction and tooling) GREEN under the new rules, verified by re-run, not by report.",
     "This cascade's own seal node satisfies the rule SE-B2 introduced.",
     "The two stale case counts in FORMAT.md are verified refreshed against real bytes.",
-    "gate-fix closed before SE-B5 ran; otherwise the case count is stale by construction.",
+    "gate-fix closed before `seal-migrate`'s SM-B2 ran; otherwise the case count is stale by construction.",
     "THE CASCADE ROOT'S OWN BUILD-QA TWINS RAN AND PASSED. `SE` is `kind: plan`, so `check_nodes.py:95-101` refuses it `complete` without `SE-build-qa-proof` and `SE-build-qa-falsification` (DL-213 - it caught exactly this on `gate-fix`)."
   ],
   "context_blocks": [],

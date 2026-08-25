@@ -17,9 +17,9 @@
   "crates": [],
   "acceptance": [
     "ALL THREE PARTS of DL-236 are enforced by `check_nodes.py`, each proven by literal output: the plan-QA blocker PROHIBITION, the seal node, and the closeout-blocks-on-twins rule. Two of three shipping is the failure mode this twin exists to catch.",
-    "All seven real directories are GREEN, re-run at HEAD, literal output reported.",
+    "All eight real directories are GREEN, re-run at HEAD, literal output reported.",
     "`check_nodes_test.py` passes at HEAD with its case count re-derived from bytes.",
-    "Every document correction SE-B5 claims is verified against real bytes, including METHODOLOGY \u00a75.4's 'every BUILD droplet' amendment and the exemption set.",
+    "Every document correction `seal-migrate`'s SM-B2 claims is verified against real bytes, including METHODOLOGY \u00a75.4's 'every BUILD droplet' amendment and the exemption set.",
     "No production Rust or TS was touched."
   ],
   "context_blocks": [
@@ -33,7 +33,7 @@
   ],
   "sizing": null,
   "validation_plan": [
-    "python3 -B .claude/skills/cascade/check_nodes.py <each of the seven directories>",
+    "python3 -B .claude/skills/cascade/check_nodes.py <each of the eight directories>",
     "python3 -B .claude/skills/cascade/check_nodes_test.py"
   ],
   "unknowns": [

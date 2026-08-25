@@ -33,7 +33,7 @@
   ],
   "sizing": null,
   "validation_plan": [
-    "python3 -B .claude/skills/cascade/check_nodes.py <each of the seven directories>",
+    "python3 -B .claude/skills/cascade/check_nodes.py <each of the eight directories>",
     "python3 -B .claude/skills/cascade/check_nodes_test.py"
   ],
   "unknowns": [

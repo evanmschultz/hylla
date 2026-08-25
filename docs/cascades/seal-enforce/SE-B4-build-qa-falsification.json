@@ -21,7 +21,7 @@
     "Third: a repo-relative dot-slash path with a line number \u2014 a legitimate repo-relative ref \u2014 is now rejected as phantom, trading a false positive for a different false positive.",
     "Fourth: a parent-escaping relative path with a line number resolves OUTSIDE the repository and reports ok.",
     "Fifth: the bare-name ambiguity check stops firing because a leading dot makes every ref look qualified.",
-    "Sixth: the seven-directory re-run (doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, t0-eviction and tooling) was reported clean without being executed.",
+    "Sixth: the eight-directory re-run (doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, seal-migrate, t0-eviction and tooling) was reported clean without being executed.",
     "EXECUTED EVIDENCE COMES FROM `SE-P1`, which is why this twin is blocked on it. `cas_rs_qa_*` personas are refused every interpreter by `.claude/hooks/subagent_gate.py`, so this twin CANNOT run the suite itself - both round-2 and round-3 lenses hit that refusal verbatim. Citing a 'demonstrated RED' without SE-P1's literal output upstream is an unsatisfiable clause, not a verdict."
   ],
   "context_blocks": [],

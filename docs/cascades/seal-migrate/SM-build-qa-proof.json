@@ -1,0 +1,33 @@
+{
+  "id": "SM-build-qa-proof",
+  "cascade": "seal-migrate",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Cascade-level build-QA (proof) for seal-migrate",
+  "objective": "Verify the corpus and the documents actually reached the DL-236 shape.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SM",
+    "SM-C1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "All seven directories GREEN, re-run at HEAD, literal output reported.",
+    "Both suites pass; counts re-derived from bytes.",
+    "Every claimed document correction verified against real bytes."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SM",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

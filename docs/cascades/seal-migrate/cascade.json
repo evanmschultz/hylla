@@ -1,0 +1,44 @@
+{
+  "id": "SM",
+  "cascade": "seal-migrate",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "Migrate the corpus and the documents onto the DL-236 shape",
+  "objective": "Make the node writer capable of the DL-236 shape, correct every governing document the enforced rules contradict, and migrate the five non-conforming cascade directories.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py",
+    ".claude/skills/cascade/SKILL.md",
+    "docs/CASCADE_METHODOLOGY.md",
+    "docs/cascades/FORMAT.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "The node writer can mint a `seal` and REMOVE a blocker. `node.py:17` omits `seal` from its closed KINDS and `:138-147` appends only, so three of the four migration operations are impossible through the writer SM-B3 is mandated to use.",
+    "Every governing document the enforced checker contradicts is corrected: the \u00a74.2 CLOSED kind set that omits `seal`; the \u00a75.3 ordering row and its narrative; \u00a75.4's 'every droplet'; the seal's normative definition; the closeout rule's normative home; SKILL.md \u00a72's authoring path, which never mints a seal and would ship every NEW cascade RED; FORMAT.md's field shape and its two stale case counts.",
+    "The FIVE non-conforming directories are migrated - doc-consol, emb-batch, pdfcaps, t0-eviction, tooling - and ALL SEVEN check GREEN, including gate-fix untouched and seal-enforce itself.",
+    "TWENTY-FOUR new build-QA twin records are created, ENUMERATED not estimated: emb-batch 14 (EB-C1 names seven builds, zero twins) and pdfcaps 10 (PC-C1 is a `kind: audit` CONFLUENCE naming five builds, zero twins). tooling, t0-eviction and doc-consol need zero.",
+    "`check_nodes_test.py` passes after the migration - its GREEN reference fixture is pinned to the real `docs/cascades/pdfcaps`, which this cascade edits.",
+    "No production Rust or TS is touched."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [
+    "SPLIT FROM seal-enforce, dev-ruled 2026-08-24, after three consecutive rounds refuted on both lenses with the node count growing 27 -> 29 -> 32. The growth was ADJACENT UNOWNED SCOPE, not churn: each round surfaced surface no droplet owned. The checker half was stable and ships first.",
+    "HARD ORDERING: seal-enforce MUST close before this cascade builds. Its checker rules are what make the migration's target shape verifiable, and SM-B3's acceptance re-runs that checker. check_nodes.py validates one directory at a time so no blocker can express this.",
+    "STATED RESIDUAL while this cascade is pending: once seal-enforce lands, the three governing documents CONTRADICT the enforced checker, and SKILL.md \u00a72 still never mints a seal - so a NEW cascade authored in the interval ships seal-less and RED. The contradiction is LOUD (the checker REDs, the docs do not) rather than silent. Mint seals by direct record write until SM-B1 lands, exactly as GF-SEAL and SE-SEAL already were.",
+    "THIS PLAN HAS NOT BEEN QA'd IN ITS SPLIT FORM. Both lenses must run before any builder."
+  ],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

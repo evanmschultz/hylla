@@ -1,0 +1,33 @@
+{
+  "id": "SM-build-qa-falsification",
+  "cascade": "seal-migrate",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Cascade-level build-QA (falsification) for seal-migrate",
+  "objective": "Attack the claim that the migration completed.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SM",
+    "SM-C1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: a directory was edited to satisfy the checker rather than migrated to the shape.",
+    "Second: check_nodes_test.py broke because pdfcaps gained a real seal and the fixture synthesis was not idempotent.",
+    "Third: a document still contradicts the checker and nobody looked."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SM",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

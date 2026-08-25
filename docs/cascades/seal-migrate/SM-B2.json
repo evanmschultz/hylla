@@ -1,7 +1,7 @@
 {
-  "id": "SE-B5",
-  "cascade": "seal-enforce",
-  "parent": "SE",
+  "id": "SM-B2",
+  "cascade": "seal-migrate",
+  "parent": "SM",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "SE-B4"
+    "SM-B1"
   ],
   "paths": [
     ".claude/skills/cascade/SKILL.md",
@@ -72,6 +72,11 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "ORDERING IS ORCHESTRATOR-ENFORCED, NOT A BLOCKER. This droplet re-counts the hook suite total, which gate-fix's GF-B1/GF-B2 change, so gate-fix must close first. `blocked_by` cannot express it - check_nodes.py validates one directory at a time. An earlier comment claimed GF-B2 had been added to blocked_by; that was false against the bytes and is withdrawn."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "SPLIT OUT OF seal-enforce, dev-ruled 2026-08-24 after THREE consecutive rounds refuted on both lenses. seal-enforce's checker half (SE-B1/SE-B2) took ZERO findings in round 3 while every blocking finding landed on the writer, the docs and the migration. Splitting lets the enforcement ship without waiting on five directories, three governing documents and a node writer."
     }
   ],
   "outcome": null

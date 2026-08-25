@@ -1,7 +1,7 @@
 {
-  "id": "SE-B0-build-qa-proof",
-  "cascade": "seal-enforce",
-  "parent": "SE",
+  "id": "SM-B1-build-qa-proof",
+  "cascade": "seal-migrate",
+  "parent": "SM",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "SE-B0"
+    "SM-B1"
   ],
   "paths": [],
   "crates": [],
@@ -27,7 +27,7 @@
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
-  "target_id": "SE-B0",
+  "target_id": "SM-B1",
   "qa_phase": "build",
   "comments": [],
   "outcome": null
