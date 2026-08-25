@@ -5,7 +5,7 @@
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
-  "title": "Build-QA (proof) for SE-B0",
+  "title": "Build-QA (proof) for SM-B1",
   "objective": "Verify the writer can now mint a seal and remove a blocker.",
   "status": "pending",
   "risky": true,

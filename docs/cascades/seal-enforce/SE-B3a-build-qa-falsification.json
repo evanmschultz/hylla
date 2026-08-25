@@ -16,12 +16,12 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Named most-likely-wrong: the rule fires on ANY confluence rather than on `kind: closeout`, so the seal node itself - which legitimately blocks on plan-QA twins - is caught.",
-    "Second: only the direct-build-blocker case is caught and the missing-twin case is not, so a partially wired closeout passes.",
-    "Third: a closeout blocking on a probe or human-verify node is wrongly RED.",
-    "Fourth: a test green both before and after.",
-    "Fifth: the expected RED set was discovered rather than predicted.",
-    "EXECUTED EVIDENCE COMES FROM `SE-P1`, which is why this twin is blocked on it. `cas_rs_qa_*` personas are refused every interpreter by `.claude/hooks/subagent_gate.py`, so this twin CANNOT run the suite itself - both round-2 and round-3 lenses hit that refusal verbatim. Citing a 'demonstrated RED' without SE-P1's literal output upstream is an unsatisfiable clause, not a verdict."
+    "Named most-likely-wrong: the rule FORBIDS the direct build edge, so a conforming confluence naming a build target AND both its twins is REDded. That is a STRENGTHENING of `MVP_DECISIONS_LOG.md:8223-8224` ('not merely the build targets') and needs a dated ruling.",
+    "Second: the rule keys on `kind == \"closeout\"` and ships GREEN over `pdfcaps/PC-C1`, a `kind: audit` confluence blocking five builds.",
+    "Third: `qa-*` or `seal` confluences are not exempted, so the seal itself REDs.",
+    "Fourth: the partial case passes - a confluence naming one of two twins.",
+    "Fifth: a test green both before and after.",
+    "EXECUTED EVIDENCE COMES FROM `SE-P1`, which is why this twin is blocked on it. `cas_rs_qa_*` personas may execute ONLY the two pinned scripts `.claude/skills/cascade/check_nodes.py` and `node.py` - `.claude/hooks/subagent_gate.py` exempts exactly those and refuses every other interpreter invocation, so `check_nodes_test.py` is NOT runnable by a QA twin, so this twin CANNOT run the suite itself - both round-2 and round-3 lenses hit that refusal verbatim. Citing a 'demonstrated RED' without SE-P1's literal output upstream is an unsatisfiable clause, not a verdict."
   ],
   "context_blocks": [],
   "sizing": null,

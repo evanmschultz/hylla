@@ -13,7 +13,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Named most-likely-wrong: the 24-record figure is still wrong because some confluence shape was missed again. Enumerate every confluence in all seven directories.",
+    "Named most-likely-wrong: the 24-record figure is still wrong because some confluence shape was missed again. Enumerate every confluence in all eight directories.",
     "Second: the migration edits a directory to make the checker green rather than migrating it.",
     "Third: a document correction is claimed for a line that does not say what the plan says.",
     "Fourth: SM-B1 opens the closed kind set instead of extending it."

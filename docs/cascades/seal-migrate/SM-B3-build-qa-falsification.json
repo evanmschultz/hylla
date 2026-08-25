@@ -5,7 +5,7 @@
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": null,
-  "title": "build-QA falsification: SE-M1",
+  "title": "build-QA falsification: SM-B3",
   "objective": "Verify the migration is real, complete, and did not break the conforming directory.",
   "status": "pending",
   "risky": false,

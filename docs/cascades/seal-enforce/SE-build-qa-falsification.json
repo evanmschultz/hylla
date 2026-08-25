@@ -20,7 +20,8 @@
     "Second: the migration edited a directory to make the checker green rather than fixing the checker - green bought by moving the goalposts.",
     "Third: the seal rule accepts a closeout as a seal, or accepts a cascade with no builds and no seal.",
     "Fourth: `check_nodes_test.py` breaks AFTER the migration because the pdfcaps fixture gained a real seal and the synthesis was not idempotent - a failure in a directory nobody edited.",
-    "Fifth: an executed-evidence claim rests on a persona that cannot execute; verify the SE-P1 probe actually produced the output the twins cite."
+    "Fifth: an executed-evidence claim rests on a persona that cannot execute; verify the SE-P1 probe actually produced the output the twins cite.",
+    "Sixth: the cascade quietly migrated a directory to reach all-eight-GREEN instead of leaving the five-RED worklist the root calls 'the point'."
   ],
   "context_blocks": [
     {

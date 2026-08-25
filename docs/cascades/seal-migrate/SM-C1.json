@@ -20,7 +20,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "All seven directories GREEN under the enforced rules, verified by re-run, not by report.",
+    "All eight directories GREEN under the enforced rules, verified by re-run, not by report.",
     "`check_nodes_test.py` and `node_test.py` both pass at HEAD, case counts re-derived from bytes.",
     "The cascade root's own build-QA twins ran and passed."
   ],

@@ -48,7 +48,7 @@
   ],
   "unknowns": [
     "Its own droplet rather than folded into SE-B1: that droplet already carries two changed symbols and a third would breach DL-143's hard symbol cap.",
-    "Serial on check_nodes.py behind SE-B3; `seal-migrate`'s SM-B2 then refreshes the case counts last.",
+    "Serial on check_nodes.py behind SE-B3a; `seal-migrate`'s SM-B2 refreshes the case counts after this cascade closes.",
     "ZERO prose dot-refs existed in any node record before this cascade, so the bug surfaces nothing historical. Its value is forward-looking: it lets acceptance clauses cite hook, skill and agent files by `file:line` at all.",
     "SELF-DEMONSTRATING LIMITATION, found by running the checker on this very record: SE-B4 cannot state its own defect using real example paths, because PROSE_REF cannot distinguish an ILLUSTRATION of a malformed reference from a CLAIM about a real one. The examples here are therefore written in words rather than as paths. That is a second, narrower defect in the same regex and it is NOT in this droplet's scope \u2014 recorded so the next planner does not rediscover it as a surprise.",
     "`prod_symbols` is recorded as 1 on the assumption the guard folds into the regex. If the builder puts it in `_resolve()` that is 2 - still inside DL-143 - but it must be declared, not discovered."

@@ -61,7 +61,7 @@
   "unknowns": [
     "Document-only, so DL-143's symbol axis does not bind; the 3-file cap does, and this sits exactly at it. `docs/DEFERRED.md`'s AF37 correction is deliberately NOT here \u2014 the orchestrator owns governance-doc edits and already applied it.",
     "CROSS-CASCADE: this droplet re-counts the hook suite total, which gate-fix's GF-B1/GF-B2 change. gate-fix MUST close first. The blocker cannot express it - check_nodes.py validates one directory at a time - so it is stated here and in the root, and the orchestrator enforces the order.",
-    "STILL AT DL-143's 3-file cap and the round-3 additions do NOT change that: \u00a74.2, \u00a75.4, \u00a75.5 and the ordering row are all CASCADE_METHODOLOGY.md, and the authoring path is SKILL.md - both already in paths. node.py is deliberately NOT here; SE-B0 owns it."
+    "STILL AT DL-143's 3-file cap and the round-3 additions do NOT change that: \u00a74.2, \u00a75.4, \u00a75.5 and the ordering row are all CASCADE_METHODOLOGY.md, and the authoring path is SKILL.md - both already in paths. node.py is deliberately NOT here; SM-B1 owns it."
   ],
   "seams": [],
   "require_children_complete": false,

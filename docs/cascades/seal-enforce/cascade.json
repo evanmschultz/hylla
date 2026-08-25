@@ -64,6 +64,11 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "THE DIRECTORY COUNT IS NOW EIGHT, not seven - the split itself created an eighth directory, `seal-migrate`, and every 'all seven' clause went byte-false the moment it was created. This is the THIRD time this cascade's directory count went stale mid-session (six -> seven -> eight). seal-migrate CONFORMS on creation - it carries SM-SEAL and unblocked plan-QA twins - so the RED set stays FIVE."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "ROUND 4, post-split: BOTH lenses refuted again. SIX of the proof lens's thirteen findings were ORCHESTRATOR SPLIT ARTIFACTS created minutes earlier - both sweep scripts ran against seal-enforce only, leaving seal-migrate with seven stale directory counts and nine dangling pre-split node ids. ONE finding was deep and predated every round: SE-B3a implemented a rule STRICTER than DL-236 by forbidding the direct build edge, which would REJECT a conforming closeout and was the true cause of the empty-target-set hole round 3 patched with a union derivation. Removing the over-reach removed the patch. Sol's verified-claims section ENDORSED the over-reach; the same-family proof lens found it, the second such round."
     }
   ],
   "outcome": null

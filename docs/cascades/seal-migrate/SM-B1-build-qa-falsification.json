@@ -5,7 +5,7 @@
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",
-  "title": "Build-QA (falsification) for SE-B0",
+  "title": "Build-QA (falsification) for SM-B1",
   "objective": "Attack the claim that the writer supports the migration.",
   "status": "pending",
   "risky": true,

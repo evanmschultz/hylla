@@ -15,7 +15,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "`check_nodes.py` runs against ALL EIGHT real directories - doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, seal-migrate, t0-eviction and tooling - and the LITERAL OUTPUT OF ALL EIGHT is reported. Seven is the real count; every 'all six' clause omitted this cascade's own directory.",
+    "`check_nodes.py` runs against ALL EIGHT real directories - doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, seal-migrate, t0-eviction and tooling - and the LITERAL OUTPUT OF ALL EIGHT is reported.",
     "The RED set matches SE-B2's named prediction exactly. A directory that REDs for an UNPREDICTED reason is a finding, not a pass \u2014 the prediction is the falsifiable part.",
     "NO directory is edited to make the run green. Migration is the orchestrator's follow-on.",
     "`gate-fix` is GREEN in this run \u2014 it is the POSITIVE CONTROL, not part of the RED set. It already carries `GF-SEAL`, a conforming confluence blocked by both its plan-QA twins. Without one conforming directory in the corpus, a checker that REDs everything would pass this probe.",
@@ -30,7 +30,7 @@
   ],
   "unknowns": [
     "Probe nodes are EXEMPT from build-QA twins - `check_nodes.py:93-95` exempts `probe`/`audit`/`human-verify`/`research` by construction. DEV-RULED 2026-08-24 that the exemption stands and METHODOLOGY \u00a75.4's 'every droplet' is the wrong side; `seal-migrate`'s SM-B2 corrects the doc.",
-    "The `seal-migrate`'s SM-B2 observation race left with `seal-migrate`'s SM-B2 in the 2026-08-24 split. `seal-migrate`'s SM-B2 rewrote three files whose LINE COUNTS the checker bounds-checks prose refs against, which is why round 3 restored that edge; with the documents cascade split out, no node in seal-enforce mutates a file this probe observes."
+    "No node in seal-enforce mutates a file this probe observes other than `check_nodes.py` and `check_nodes_test.py`, which it observes deliberately and post-change. The three governing documents whose LINE COUNTS the checker bounds-checks prose refs against belong to `seal-migrate`'s SM-B2, in the other cascade."
   ],
   "seams": [],
   "require_children_complete": false,

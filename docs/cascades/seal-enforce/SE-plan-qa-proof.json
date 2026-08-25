@@ -14,7 +14,6 @@
   "crates": [],
   "acceptance": [
     "Re-derive every symbol count, every anchor and every RED/control classification against real bytes. The nodes carry findings from four rounds against a DIFFERENT cascade shape; nothing here inherits confidence from that.",
-    "Confirm the migration node genuinely covers all eight directories (doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, seal-migrate, t0-eviction and tooling).",
     "Confirm the checker's own test fixture survives every rule change.",
     "BOOTSTRAP CONTRACT, declared so the RED is accepted rather than rediscovered: before SE-B1 lands, `check_nodes.py docs/cascades/seal-enforce` reports EXACTLY TWO failures - `SE-plan-qa-proof: must be blocked_by 'SE'` and the same for `-falsification` - and NOTHING else. Those two are the DL-236 shape adopted ahead of its enforcement. Any THIRD failure is a real defect. After SE-B1 the directory MUST be GREEN."
   ],

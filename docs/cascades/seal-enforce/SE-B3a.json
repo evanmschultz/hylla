@@ -18,10 +18,10 @@
   ],
   "crates": [],
   "acceptance": [
-    "THE RULE IS KEYED ON `structural_type: \"confluence\"` WITH A NON-`qa-*`, NON-`seal` KIND - NOT on `kind == \"closeout\"`. Keying on the kind string is LAUNDERABLE and the live corpus already contains the launder: `docs/cascades/pdfcaps/PC-C1.json` is a `confluence` of `kind: \"audit\"` blocking directly on five `kind: build` nodes, and `doc-consol/DC-C1` is the same shape. A closeout-only rule ships GREEN over both. This is the identical hole SE-B2 guards for the seal (`a non-qa-* kind test is NOT sufficient`), and leaving it open one droplet later would be the same defect twice in one cascade.",
-    "THE TARGET SET IS THE UNION OF TWO SOURCES, and this is load-bearing: (a) every `kind: build` id the confluence names DIRECTLY, and (b) the `target_id` of every build-QA twin it names. DERIVING FROM (a) ALONE IS A LOGIC HOLE - once the direct build blocker is forbidden and removed, a CONFORMING closeout has NO direct build blockers, so the target set is EMPTY and a closeout naming ZERO twins passes the rule that exists to require them. RED fixture required: a confluence naming ONE twin and no direct build node, whose sibling twin is absent.",
-    "RED-BEFORE / GREEN-AFTER, each demonstrated with literal output: a closeout blocked directly on a build node; a closeout missing one twin.",
-    "GREEN/GREEN control: a correctly wired closeout stays GREEN, and `SE-C1` and `GF-C1` - both already conforming - are unaffected.",
+    "A non-`qa-*`, non-`seal` CONFLUENCE that names a `kind: build` node in its `blocked_by` WITHOUT also naming BOTH of that build's build-QA twins is RED. THE RULE IS KEYED ON `structural_type: \"confluence\"`, NOT on `kind == \"closeout\"` - keying on the kind string is LAUNDERABLE and the live corpus already holds the launder: `docs/cascades/pdfcaps/PC-C1.json` is a `kind: \"audit\"` confluence blocking five `kind: build` nodes directly.",
+    "THE DIRECT BUILD EDGE IS NOT FORBIDDEN, and this is a CORRECTION of a stricter rule earlier drafts carried. `MVP_DECISIONS_LOG.md:8223-8224` requires closeout to block on every build-QA twin *'not merely the build targets'* - twins IN ADDITION TO the target, never INSTEAD OF it - and the falsifier at `:8237-8238` is *'a closeout blocked on a build target but not on that target's build-QA twins'*. A rule that REDs the direct edge would REJECT a fully conforming closeout that names target AND both twins, which is a STRENGTHENING of the ruling, and `HYLLA.md`'s precedence clause requires a new dated ruling for that. The target set is therefore simply the build ids the confluence NAMES, and it cannot go empty by removing the edge that defines it.",
+    "RED-BEFORE / GREEN-AFTER, each demonstrated with literal output: a confluence naming a build and NEITHER twin; a confluence naming a build and only ONE of its two twins - the partial case is the one that looks correct.",
+    "GREEN/GREEN controls: a confluence naming a build AND both its twins stays GREEN (this is the conforming shape and REDding it would be the over-reach above); `SE-C1` and `GF-C1`, which name twins and no build, stay GREEN.",
     "`case()`'s working copy inherits the seal and rewiring SE-B2 and SE-B3 add; this droplet adds no further fixture synthesis.",
     "THE EXPECTED RED SET IS NAMED IN ADVANCE, derived by reading every non-qa confluence in the corpus: RED = `emb-batch` (EB-C1, `kind: closeout`, names seven builds), `tooling` (TL-C1, `kind: closeout`, names eight), and `pdfcaps` (PC-C1, `kind: audit`, names five). NOT RED = `doc-consol` (DC-C1 is a `kind: audit` confluence but names zero build nodes), `t0-eviction` (T0-C4 names two `kind: audit` nodes), `gate-fix` and `seal-enforce` (already conforming). A directory REDding outside this set is a finding, not a pass."
   ],
@@ -35,9 +35,9 @@
     }
   ],
   "sizing": {
-    "prod_symbols": 2,
-    "prod_loc": 40,
-    "test_loc": 60,
+    "prod_symbols": 1,
+    "prod_loc": 25,
+    "test_loc": 50,
     "prod_files": 1
   },
   "validation_plan": [
@@ -46,7 +46,8 @@
   "unknowns": [
     "Split from SE-B3 rather than folded in: SE-B3 already carries two symbols and a third would breach DL-143's hard cap.",
     "Serial on check_nodes.py behind SE-B3; SE-B4 follows.",
-    "prod_symbols raised 1 -> 2 in round 3: the two-source target derivation is its own helper, not a clause inside the rule loop. Still inside DL-143's `>=3` hard cap, declared rather than discovered."
+    "prod_symbols returns to 1: with the direct edge permitted, the target set is simply the named build ids and the two-source union helper round 3 added is unnecessary. The union existed only to patch an empty-set hole that the over-reach itself created.",
+    "OPEN COVERAGE GAP, ROUTED NOT CLOSED: a confluence naming NO build and NO twin passes this rule vacuously, so a cascade could satisfy it by naming nothing at all. DL-236 does not rule on coverage, and inventing a coverage rule here would be the same unratified strengthening this droplet just removed. Needs a dated ruling before any checker enforces it."
   ],
   "seams": [],
   "require_children_complete": false,

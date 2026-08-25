@@ -5,7 +5,7 @@
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": null,
-  "title": "build-QA falsification: SE-B5",
+  "title": "build-QA falsification: SM-B2",
   "objective": "Verify the document corrections are real, complete and byte-accurate.",
   "status": "pending",
   "risky": false,

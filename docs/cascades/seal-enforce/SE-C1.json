@@ -25,10 +25,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "All eight directories (doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, seal-migrate, t0-eviction and tooling) GREEN under the new rules, verified by re-run, not by report.",
-    "This cascade's own seal node satisfies the rule SE-B2 introduced.",
-    "The two stale case counts in FORMAT.md are verified refreshed against real bytes.",
-    "gate-fix closed before `seal-migrate`'s SM-B2 ran; otherwise the case count is stale by construction.",
+    "THREE directories GREEN - gate-fix, seal-enforce, seal-migrate - and the FIVE named non-conforming directories RED for the stated deliberate reason: doc-consol, emb-batch, pdfcaps, t0-eviction, tooling. A SIXTH RED, or a RED whose text names a rule other than the plan-twin prohibition or the seal, is a FINDING. Verified by re-run, not by report.",
+    "NO directory was edited to silence its RED. That migration is `seal-migrate`'s, and doing it here would destroy the worklist this cascade exists to produce.",
+    "`check_nodes_test.py` passes at HEAD with its case count re-derived from bytes, never copied.",
     "THE CASCADE ROOT'S OWN BUILD-QA TWINS RAN AND PASSED. `SE` is `kind: plan`, so `check_nodes.py:95-101` refuses it `complete` without `SE-build-qa-proof` and `SE-build-qa-falsification` (DL-213 - it caught exactly this on `gate-fix`)."
   ],
   "context_blocks": [],
@@ -44,6 +43,11 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "Closeout now blocks on SE-M1's build-QA TWINS rather than on SE-M1 itself. Blocking directly on a kind:build node is DL-236's expressly prohibited closeout shape - this cascade was violating the rule it exists to introduce."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "CORRECTION to the comment above: 'blocking directly on a kind:build node is DL-236's expressly prohibited shape' is REFUTED. `MVP_DECISIONS_LOG.md:8223-8224` requires twins 'not merely the build targets' - IN ADDITION TO the target, not INSTEAD OF it - and the `:8237-8238` falsifier is 'blocked on a build target but not on that target's build-QA twins'. DL-236 never forbids the direct edge. SE-B3a now REDs only a confluence naming a build WITHOUT both its twins."
     }
   ],
   "outcome": null

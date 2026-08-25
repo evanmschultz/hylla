@@ -23,14 +23,14 @@
   "acceptance": [
     "Each of the FIVE non-conforming directories gains a seal confluence blocked by all its plan-QA twins, its plan-QA twins lose their blockers, and its build droplets are transitively blocked by the seal.",
     "`gate-fix` IS NOT MIGRATED \u2014 it already conforms. `GF-SEAL` is preserved untouched. Adding a second seal there would trip the exactly-one rule SE-B2 introduces, so a blanket 'all six gain a seal' migration would BREAK the one directory that was already right.",
-    "ALL SEVEN check GREEN afterwards - the five migrated, gate-fix unchanged, AND `docs/cascades/seal-enforce` itself. This cascade is a seventh directory and is RED today for the same deliberate reason gate-fix is; every earlier draft said 'all six' and silently omitted it; literal output of all seven runs is reported.",
+    "ALL EIGHT check GREEN afterwards - the five migrated, plus gate-fix, seal-enforce and seal-migrate untouched (doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, seal-migrate, t0-eviction and tooling). seal-migrate is the EIGHTH directory and is RED today for the same deliberate reason gate-fix is; every earlier draft said 'all six' and silently omitted it; literal output of all eight runs is reported.",
     "NO rule is weakened to make a directory pass. A directory that cannot conform is a FINDING.",
     "Node records are written through NODE_WRITER only, per FORMAT.md - this node is executed by the orchestrator, who is the sole actor permitted to rewrite node records.",
     "ANY NON-CONFORMING CLOSEOUT IS REWIRED to block on build-QA twins rather than on build nodes directly, in the same migration.",
     "`python3 -B .claude/skills/cascade/check_nodes_test.py` PASSES AFTER THE MIGRATION, not only `check_nodes.py`. The suite's GREEN reference fixture is pinned to the real `docs/cascades/pdfcaps` (`check_nodes_test.py:15-16`), which this node edits - so the migration can break the checker's own suite in a directory the suite never names.",
     "THE MISSING BUILD-QA TWINS ARE CREATED: TWENTY-FOUR new records, and the count is ENUMERATED rather than estimated. `emb-batch/EB-C1` names seven `kind: build` nodes with zero twins in the directory -> 14. `pdfcaps/PC-C1` is a `kind: audit` CONFLUENCE naming five builds with zero twins -> 10. `tooling` needs ZERO (TL-C1 names eight builds and sixteen twins already exist). `t0-eviction` and `doc-consol` need ZERO (their confluences name no build node). THE EARLIER '14, emb-batch only' FIGURE WAS DERIVED BY KEYING ON `kind == closeout` AND MISSED PC-C1 - the same defect that made SE-B3a launderable.",
     "EVERY CHANGED AND NEW RECORD IS NAMED IN A LIST before the migration runs, and the count is read OFF that list. A bare total is not derivable from a strategy description - two reasonable migration strategies give different totals, so the enumeration IS the specification.",
-    "The migration runs through `node.py`, which SE-B0 makes capable of it. Minting a seal and removing a blocker are both impossible through the writer as it ships today."
+    "The migration runs through `node.py`, which SM-B1 makes capable of it. Minting a seal and removing a blocker are both impossible through the writer as it ships today."
   ],
   "context_blocks": [],
   "sizing": {
@@ -43,15 +43,15 @@
     "note": "24 NEW twin records (emb-batch 14, pdfcaps 10) plus 5 seals, 16 plan-QA de-blockerings and the confluence rewiring. The TOTAL is deliberately null: round 3 refuted a stated 54 as underivable, and the droplet now requires an enumerated list instead of a count. Node records are dev-ruled exempt from DL-143's prod-file cap."
   },
   "validation_plan": [
-    "python3 -B .claude/skills/cascade/check_nodes.py <each of the seven directories>",
+    "python3 -B .claude/skills/cascade/check_nodes.py <each of the eight directories>",
     "python3 -B .claude/skills/cascade/check_nodes_test.py"
   ],
   "unknowns": [
     "Owned as a NODE because round 4 found migration living only in prose as the orchestrator's follow-on, which DL-236 explicitly rejects as a mechanism.",
-    "BLOCKED ON SE-P1, not merely sequenced after it. SE-P1 must OBSERVE the five-directory RED set; if migration ran first the RED set would be empty and the probe's central assertion impossible. Calling migration an orchestrator follow-on is NOT ordering - `blocked_by` is the only ordering primitive, which is the whole point of DL-236.",
     "SIZING IS NOT ZERO, and the earlier all-zero record was false. Re-derived: ~5 new seal records, ~16 plan-QA twin records de-blockered (doc-consol 2, emb-batch 4, pdfcaps 2, t0-eviction 6, tooling 2), plus `blocked_by` rewiring across the chain-roots of ~39 build droplets - roughly 40 record writes across 5 directories.",
     "SCOPE LIMIT: `doc-consol` has ZERO `kind: build` droplets - DC-R1..R15 are all research - so SE-B2's 'zero seals WITH BUILD DROPLETS PRESENT is RED' never fires there; it REDs under SE-B1 alone. Its clause about builders being transitively sealed is therefore VACUOUS for that directory. It also means research droplets stay structurally dispatchable pre-seal in every cascade, which is a real gap in DL-236 and is NOT closed here.",
-    "DEV-RULED 2026-08-24: NODE RECORDS ARE EXEMPT from DL-143's `>3 prod files` cap, so this stays ONE migration node. The reasoning ratified: records are DATA validated mechanically by check_nodes.py on every directory, not code needing human review surface; the cap exists to bound review burden and blast radius, and a record edit that REDs the checker is caught instantly and reversibly. The node still states its real counts - roughly 40 record writes across 5 directories - and its build-QA twins verify all seven directories GREEN."
+    "DEV-RULED 2026-08-24: NODE RECORDS ARE EXEMPT from DL-143's `>3 prod files` cap, so this stays ONE migration node. The reasoning ratified: records are DATA validated mechanically by check_nodes.py on every directory, not code needing human review surface; the cap exists to bound review burden and blast radius, and a record edit that REDs the checker is caught instantly and reversibly. The node still states its real counts - roughly 40 record writes across 5 directories - and its build-QA twins verify all eight directories GREEN.",
+    "THE SE-P1 ORDERING IS ORCHESTRATOR-ENFORCED, NOT A BLOCKER, and saying otherwise in a record whose whole subject is that prose ordering is not ordering would be self-refuting. `blocked_by` resolves within ONE directory (`check_nodes.py` validates a single dir), so no edge can reach SE-P1 from here. The constraint is real: SE-P1 must OBSERVE the five-directory RED set, and a migration running first would empty it. It is carried by SM-G1 and by the root's HARD ORDERING."
   ],
   "seams": [],
   "require_children_complete": false,
