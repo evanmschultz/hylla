@@ -144,61 +144,94 @@ RESOLVES `context_blocks[].ref` (whole-file by existence, line refs bounds-check
 - **T0-4 (MINOR)** — `T0-D2` aggregate arithmetic wrong (test_loc 700 not 640; 10 unique paths not
   11); parents' `unknowns[]` still say "may not be built until the ruling exists" though it exists.
 
-### PENDING WORK, in order — REWRITTEN 2026-08-24 (second rewrite this day)
+### PENDING WORK, in order — REWRITTEN 2026-08-24 (third rewrite this day)
 
 > **NOT INDEPENDENTLY LENSED.** Verified by the orchestrator against real bytes and real `git`/`gh`
 > state; `HYLLA.md` §5's adversarial pass over orchestrator doc output was NOT run. §11.3:
 > verified-by-author inherits none of the confidence of an independent check. Re-derive every `file:line`.
 
 **`gate-fix` IS CLOSED.** All 14 nodes `complete`; both cascade-level lenses SUPPORTED. It shipped the
-only production code of the session — `.claude/hooks/subagent_gate.py` and its suite. **Zero Rust,
-zero TS across all 26 unpushed commits** (measured: `git diff --name-only 84c1a34a..HEAD | grep -cE
-'\.(rs|ts|tsx)$'` = 0), so no cargo gate is owed for them.
+only production code of these sessions — `.claude/hooks/subagent_gate.py` and its suite. **Zero Rust,
+zero TS across all unpushed commits** (measured, re-runnable: `git diff --name-only 84c1a34a..HEAD |
+grep -cE '\.(rs|ts|tsx)$'` = 0), so no cargo gate is owed for them.
 
-**FIVE DEFECTS CLOSED, each reproduced ALLOWED-before and DENIED-after — not asserted:**
-an absolute path carrying the `docs/cascades` marker substring · a symlink named inside the root whose
-realpath escapes · the catch-all returning 0 on any internal error for a confined persona · an
-unrecognised `cas_*` / missing-key / empty-string `agent_type` falling through unconfined · **and the
-fifth, found by build-QA falsification**: `os.getcwd()` raising before identity resolution SILENTLY
-allowed a confined persona's out-of-scope write. The pre-change code allowed it too, but LOUDLY, so the
-intermediate commit had made a fail-open quieter. Suite 67 → **84**; the current suite driven against
-the pre-cascade gate gives 76/84 with exactly the eight predicted REDs.
+**`seal-enforce` WAS SPLIT IN TWO on 2026-08-24, dev-ruled, after THREE consecutive refuted rounds
+grew it 27 → 29 → 32 nodes.** The growth was ADJACENT UNOWNED SCOPE, not churn. `SE-B1`/`SE-B2` took
+zero findings in round 3, so the checker half ships first.
 
-**1. `seal-enforce` — 27 nodes, round 1 of plan-QA DONE (both lenses REFUTED), findings APPLIED,
-round 2 OWED before any builder.** Chain: `SE-SEAL` → `SE-B1` (repeal the plan-QA twin blocker for the
-PLAN phase only; add the DL-235 parent invariant; make a non-empty plan-QA `blocked_by` a PROHIBITION)
-→ `SE-B2` (seal identified structurally AND by `kind: "seal"`) → `SE-B3` (transitive reachability) →
-`SE-B3a` (**NEW** — closeout blocks on build-QA twins, DL-236 part 3, which no droplet owned) →
-`SE-B4` (`PROSE_REF`) → `SE-B5` (documents) → `SE-P1` (probe) → `SE-M1` (migrate) → `SE-C1`.
-**RED SET IS FIVE, NOT SIX: `gate-fix` already carries `GF-SEAL` and is the POSITIVE CONTROL.**
-Migrating it would add a second seal and trip the exactly-one rule `SE-B2` introduces.
-**DEV-RULED 2026-08-24: node records are EXEMPT from DL-143's `>3 prod files` cap**, so `SE-M1` stays
-ONE node (~40 record writes across 5 directories) — records are DATA validated mechanically by
-`check_nodes.py`, not code needing review surface.
-**CROSS-CASCADE, inexpressible as a blocker:** `SE-B5` re-counts the hook suite, which `gate-fix`
-changed. That count went stale TWICE inside one session (67 → 72 → 84). Do not copy a number; re-count.
+**1. `seal-enforce` — 23 nodes, CHECKER RULES ONLY (`check_nodes.py`). SEVEN plan-QA rounds, all
+refuted on both lenses; round 8 owed.** Chain: `SE-SEAL` → `SE-B1` (plan-QA blocker becomes a
+PROHIBITION; DL-235 parent invariant; blocker RETAINED for the build phase) → `SE-B2` (seal by
+`structural_type: confluence` AND `kind: seal`, exactly one per root incl. build-less, idempotent
+fixture synthesis) → `SE-B3` (transitive reachability; the Kahn pass is destructive and cannot be
+reused) → `SE-B3a` (closeout coverage) → `SE-B4` (`PROSE_REF`) → `SE-P1` (probe) → `SE-C1`.
+**PREDICTION: THREE directories GREEN (gate-fix, seal-enforce, seal-migrate), FIVE RED** — doc-consol,
+emb-batch, pdfcaps, t0-eviction, tooling. That RED is the WORKLIST, not a regression; no directory may
+be edited to silence it outside `seal-migrate`.
 
-**2. `tooling` — 29 nodes. `TL-B1` and `TL-B2` are both SUPERSEDED on disk.** `TL-B1`'s replacement is
-owed NOW that gate-fix has closed, and must be planned against the POST-fix gate. **The thesis got
-sharper, not weaker: `GF-B2` ADDED a second compiled constant (`KNOWN_UNCONFINED_AGENTS`), so the gate
-now hardcodes TWO policies where `HYLLA.md` §1 permits zero.** Falsifier unchanged: a control persona
-declaring a non-`docs/cascades` root AND multiple roots, changing behaviour with zero code edits.
-`TL-B6` carries measured findings about the audit records — see below.
+**2. `seal-migrate` — 23 nodes, the writer + the documents + the five-directory migration.** Chain:
+`SM-SEAL` → {`SM-B1a`, `SM-G1`} → `SM-B1b` → {`SM-P1b`, `SM-B2`} → `SM-B3` → `SM-P2` → `SM-C1`.
+**`SM-B1a` AND `SM-P1a` SIT AHEAD OF `SM-G1` DELIBERATELY — do not "tidy" them behind it.** `SM-G1`
+requires `seal-enforce` COMPLETE; `SM-B1a` is the recovery for a DEADLOCKED `seal-enforce`; gating it
+behind the gate made the recovery unreachable from the state that needs it. Round 7 found the first
+fix broke the cycle for DISPATCH but not COMPLETION, because `SM-B1a`'s twins ran through a probe that
+was still behind the gate — hence the `SM-P1a`/`SM-P1b` split.
+**HARD ORDERING, SCOPED:** `seal-enforce` must close before the MIGRATION builders (`SM-B1b`, `SM-B2`,
+`SM-B3`) run. `blocked_by` resolves within ONE directory, so `SM-G1` carries this as a node rather
+than as a paragraph.
 
-**3. `doc-consol` — 21 nodes, GREEN, NOT sealed, plan-QA NEVER RUN.** 23 files, 15 lanes. The dev's
+**3. `tooling` — 29 nodes. `TL-B1` and `TL-B2` are both SUPERSEDED on disk.** `TL-B1`'s replacement is
+owed and must be planned against the POST-fix gate. **The thesis got SHARPER: `GF-B2` ADDED a second
+compiled constant (`KNOWN_UNCONFINED_AGENTS`), so the gate now hardcodes TWO policies where
+`HYLLA.md` §1 permits zero.** Falsifier unchanged: a control persona declaring a non-`docs/cascades`
+root AND multiple roots, changing behaviour with zero code edits.
+
+**4. `doc-consol` — 21 nodes, GREEN, NOT sealed, plan-QA NEVER RUN.** 23 files, 15 lanes. The dev's
 original ask. Deliverable unchanged: **a numbered list, one line per claim, `file:line` + one status
 token, EVERY row carrying a disposition slot.** Duplicate detection rests on `DC-C1`'s all-pairs
-pair-ledger, never on `dup_key` collision.
-**Owed-unit reconciliation, CORRECTED — an earlier note here was exactly INVERTED:** `GF-B2` lists
-`cas_research`, `cas_probe`, `cas_audit`, `cas_closeout`, `cas_retro` as known-**UN**confined,
-deliberately. So owed-unit-2 is **STILL OPEN**, not closed by gate-fix, and its seventeen dispatch nodes
-remain RISKY on honour-based write scoping. Owed-unit-3 belongs to `seal-enforce`. Owed-unit-1
-(adjudicated inclusion fixtures) is `tooling` `TL-B3a/b/c` and still gates the lanes.
+pair-ledger, never on `dup_key` collision. Owed-unit-2 is STILL OPEN — `GF-B2` lists `cas_research`,
+`cas_probe`, `cas_audit`, `cas_closeout`, `cas_retro` as known-**UN**confined, deliberately.
 
-**4. THEN** the audit-to-node join, extraction fixtures, graph-staleness handling.
-**5. THEN** seal findings EB-1…EB-9 / T0-1…T0-4 · `emb-batch` · `t0-eviction` · chunking · identity ·
+**5. THEN** the audit-to-node join, extraction fixtures, graph-staleness handling.
+**6. THEN** seal findings EB-1…EB-9 / T0-1…T0-4 · `emb-batch` · `t0-eviction` · chunking · identity ·
 id drift · vector reads.
 
+### THE DEADLOCK — a composed defect latent in EVERY cascade, and it FIRED
+
+**`node.py:27` makes `failed` TERMINAL · `:125-126` makes `outcome` WRITE-ONCE · `:105-109` requires a
+sealing outcome before `complete` · DL-236 makes the seal `blocked_by` its plan-QA twins.** Compose
+those four and **ONE refuting plan-QA round permanently seals a cascade shut.**
+**THE WRITER ITSELF INSTRUCTS THE DEADLOCKING ACTION.** `node.py:108-109` dies with *"a QA node may only be `complete` with a SEALING verdict — a refuting lens is `failed` (DL-212). Use `outcome` first"*. So the tool TELLS the orchestrator to write `failed`, and `failed` is terminal. Planner trap 4 did not invent that rule — it transcribed the error message. Any fix MUST change this text too, or the next orchestrator is instructed into the same trap.
+**IT FIRED on 2026-08-24:** `seal-enforce`'s twins were written `failed` in round 2 and **rounds 3, 4
+and 5 all ran against a structurally dead plan** before round 5's proof lens noticed. Recovered by
+DIRECT RECORD WRITE in `f352612c`, which is why `grep '"status": "failed"'` finds no QA node today —
+**verify this against git history, never against current bytes.**
+**THE OBVIOUS FIX IS INSUFFICIENT** — both round-6 lenses found it independently: a bare
+`failed → pending` transition still hits the write-once `outcome` guard on the second round.
+`SM-B1a` now requires BOTH arms plus an executed legacy-recovery case that archives the old outcome
+into `comments[]` before clearing it.
+**CONVENTION, from `gate-fix`:** intermediate refutations live in `comments[]` with status staying
+`pending`; `complete` only on the passing round. Until `SM-B1a` lands this is orchestrator discipline
+alone — **do NOT write `failed` to a plan-QA twin.**
+
+### DL-236 PART 3 — RULED, after the orchestrator got it wrong TWICE
+
+**`MVP_DECISIONS_LOG.md:8223-8224` is a UNIVERSAL:** *"closeout is `blocked_by` every build-QA twin,
+not merely the build targets — otherwise closeout races the QA it depends on."* **The rationale clause
+is dispositive** — a closeout waiting only on twins of builds it NAMES still races the QA of every
+build it does not name. **The `:8237-8238` falsifier is ONE of five sufficient examples, NOT the
+rule's definition.** Treating it as the definition produced a false owed-count of 14, then 24; the
+ratified reading gives **50**.
+**KEYED ON `kind: "closeout"`**, not on any confluence — `CASCADE_METHODOLOGY.md:320-321` lists
+`audit` and `closeout` as DISTINCT kinds, so widening is an unratified strengthening.
+**THE DIRECT BUILD EDGE IS PERMITTED** — twins are required IN ADDITION, never INSTEAD OF.
+**OWED, ROUTED, NOT CLOSED:** `pdfcaps/PC-C1` is a `kind: audit` CONFLUENCE blocking five builds, so a
+cascade can serve the closeout role with an `audit` node and escape the rule. Extending to audit
+confluences needs its OWN dated ruling. (`doc-consol/DC-C1` is the same kind but holds zero builds, so
+it launders nothing.)
+**MIGRATION ARITHMETIC, re-derived:** emb-batch 15 builds → 30 twins; t0-eviction 10 → 20; tooling 8
+builds with all 16 twins already present → REWIRE ONLY; pdfcaps and doc-consol hold no `kind:
+closeout` → zero. **TOTAL 50 NEW RECORDS**, plus 5 seals and 16 plan-QA de-blockerings.
 ### OWED BY `gate-fix`, routed not closed
 
 1. **`AF37` now runs (a)–(k) — ELEVEN residuals, all OPEN.** Three are new this session and two were

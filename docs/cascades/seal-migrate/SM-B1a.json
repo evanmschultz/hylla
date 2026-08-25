@@ -24,7 +24,8 @@
     "THE COMPOSED DEFECT, stated as a composition rather than as a claim about current bytes: `node.py:27` makes `failed` terminal, `:125-126` makes `outcome` write-once, `:105-109` requires a sealing outcome before `complete`, and DL-236 makes the seal `blocked_by` its plan-QA twins. Composed, ONE refutation permanently seals a cascade shut. IT OCCURRED IN THIS REPO on 2026-08-24 - seal-enforce's twins were written `failed` and three QA rounds ran against a structurally dead plan - and was recovered by DIRECT RECORD WRITE in commit `f352612c`, which is why `grep '\"status\": \"failed\"'` finds no QA node today. Verify against git history, not against current bytes.",
     "RED-BEFORE / GREEN-AFTER with literal output for both arms.",
     "node_test.py passes unmodified; report literal output. NO change to check_nodes.py.",
-    "Every test says whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control."
+    "Every test says whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control.",
+    "THE WRITER'S OWN ERROR TEXT IS CORRECTED IN THE SAME CHANGE. `node.py:108-109` dies with \"a QA node may only be `complete` with a SEALING verdict - a refuting lens is `failed` (DL-212). Use `outcome` first\", so the tool INSTRUCTS the exact write that deadlocks the cascade. Shipping a recovery mechanism while leaving that message standing guarantees the trap recurs - the message is how the orchestrator learned the rule in the first place."
   ],
   "context_blocks": [
     {
@@ -40,6 +41,13 @@
       "importance": "primary",
       "anchor_state": "existing",
       "label": "cmd_outcome - the write-once guard that defeats a bare failed->pending fix. RE-DERIVE"
+    },
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/node.py:105",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the sealing-verdict guard whose error text instructs the deadlocking write. RE-DERIVE"
     }
   ],
   "sizing": {
