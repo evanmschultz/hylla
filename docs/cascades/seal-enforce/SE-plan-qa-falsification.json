@@ -7,7 +7,7 @@
   "lens": null,
   "title": "plan-QA falsification: SE",
   "objective": "Verify the split plan before any builder dispatches.",
-  "status": "failed",
+  "status": "pending",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -35,14 +35,12 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "7 findings, 2 BLOCKING. (1) SE-B3a's target set goes EMPTY in every conforming closeout: if direct build blockers are forbidden AND targets are derived from direct build blockers, a closeout with zero twins passes. Targets must derive from direct build blockers OR from named twins' target_id. (2) SE-P1 is NOT upstream of the twins whose executed evidence it claims to produce - SE-B1-build-qa-proof blocks only on SE-B1, which runs before SE-P1. NOTE: Sol's verified-claim 4 REPEATED the orchestrator's kind==closeout error, asserting 14 is correct and pdfcaps has no closeout. The same-family proof lens caught what the cross-family lens missed."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "STATUS RESET pending; the round-3 outcome recorded here instead of in `outcome`. IT WAS SET TO `failed`, WHICH DEADLOCKED BOTH CASCADES: `node.py:26-27` makes `failed` terminal ('Terminal states are terminal'), SE-SEAL is blocked_by both twins, so the seal could never clear and no builder in seal-enforce OR seal-migrate could ever dispatch - SM-G1 requires SE-C1 complete. Rounds 3, 4 and 5 all ran against a structurally dead plan. `gate-fix` is the correct precedent: nine refuted rounds, twins PENDING throughout, verdicts in comments[], `complete` only when they finally passed. Prior recorded outcome: {\"verdict\": \"refuted (9 verified) (round 3)\", \"evidence\": [\"scratchpad se_pf2_verdict.txt\", \"agent a85e1555974fe03a7 report\"], \"ts\": \"2026-08-24\"}"
     }
   ],
-  "outcome": {
-    "verdict": "refuted (9 verified) (round 3)",
-    "evidence": [
-      "scratchpad se_pf2_verdict.txt",
-      "agent a85e1555974fe03a7 report"
-    ],
-    "ts": "2026-08-24"
-  }
+  "outcome": null
 }
