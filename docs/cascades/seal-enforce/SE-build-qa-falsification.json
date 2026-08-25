@@ -1,0 +1,48 @@
+{
+  "id": "SE-build-qa-falsification",
+  "cascade": "seal-enforce",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Cascade-level build-QA (falsification) for seal-enforce",
+  "objective": "Attack the claim that seal-enforce delivered DL-236.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SE",
+    "SE-C1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: a rule ships that PASSES the fixtures and MISSES the real corpus, because the fixtures were synthesized to match the rule.",
+    "Second: the migration edited a directory to make the checker green rather than fixing the checker - green bought by moving the goalposts.",
+    "Third: the seal rule accepts a closeout as a seal, or accepts a cascade with no builds and no seal.",
+    "Fourth: `check_nodes_test.py` breaks AFTER the migration because the pdfcaps fixture gained a real seal and the synthesis was not idempotent - a failure in a directory nobody edited.",
+    "Fifth: an executed-evidence claim rests on a persona that cannot execute; verify the SE-P1 probe actually produced the output the twins cite."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:8216-8238",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-236's three ruled parts and its falsifier list. RE-DERIVE"
+    }
+  ],
+  "sizing": null,
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py <each of the seven directories>",
+    "python3 -B .claude/skills/cascade/check_nodes_test.py"
+  ],
+  "unknowns": [
+    "A cascade ROOT cannot be `complete` without its own build-QA twins (DL-213). The checker caught this on `gate-fix` after the orchestrator closed it straight from its closeout."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

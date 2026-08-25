@@ -19,11 +19,11 @@
   "crates": [],
   "acceptance": [
     "A `kind: closeout` node whose `blocked_by` names a `kind: build` node DIRECTLY is RED. DL-236 part 3 (`MVP_DECISIONS_LOG.md:8223-8224`) requires closeout to block on every build-QA TWIN; the seal and reachability halves were owned by SE-B2 and SE-B3 and this half was owned by NOBODY, so the cascade would have shipped two thirds of the ruling it exists to implement.",
-    "A closeout MISSING one of its targets' build-QA twins is RED. Blocking on some twins is not blocking on every twin, and the partial case is the one that looks correct.",
+    "THE TARGET SET IS DEFINED, not left to the builder: for each `kind: build` id that a closeout NAMES in its own blocked_by, that build's two build-QA twins must ALSO be named. It is NOT every build droplet in the cascade. `MVP_DECISIONS_LOG.md:8237-8238` settles it - the falsifier reads 'a closeout blocked on a build target but not on THAT TARGET's build-QA twins'. A closeout blocking on some named targets' twins but not all is RED; the partial case is the one that looks correct.",
     "RED-BEFORE / GREEN-AFTER, each demonstrated with literal output: a closeout blocked directly on a build node; a closeout missing one twin.",
     "GREEN/GREEN control: a correctly wired closeout stays GREEN, and `SE-C1` and `GF-C1` - both already conforming - are unaffected.",
     "`case()`'s working copy inherits the seal and rewiring SE-B2 and SE-B3 add; this droplet adds no further fixture synthesis.",
-    "THE EXPECTED RED SET IS NAMED IN ADVANCE by inspecting every existing closeout, so a directory that REDs here is predicted rather than discovered."
+    "THE EXPECTED RED SET IS NAMED IN ADVANCE, derived by reading every existing closeout: RED = `emb-batch` (EB-C1 names seven build nodes directly) and `tooling` (TL-C1 names eight). NOT RED = `t0-eviction` (T0-C4 names T0-C3 and T0-A0, both `kind: audit`, so the rule never fires), `doc-consol` and `pdfcaps` (no closeout node exists), `gate-fix` and `seal-enforce` (already conforming). A directory that REDs outside this set is a finding, not a pass."
   ],
   "context_blocks": [
     {

@@ -22,11 +22,11 @@
     "A plan-QA twin with an EMPTY blocked_by is ACCEPTED, and one carrying a NON-EMPTY blocked_by is RED. DL-236 part 1 is a prohibition, not a permission.",
     "The blocker requirement is RETAINED for build-phase twins; require_twins is shared between phases and an unscoped removal would leave a build-QA twin dispatchable before its target builds.",
     "A qa-* node whose parent appears in its own blocked_by is RED - the DL-235 invariant.",
-    "The seal is identified STRUCTURALLY: a confluence with a non-qa-* kind whose blocked_by contains EVERY plan-QA twin in that cascade. Exactly one per cascade; zero-with-builders and two-or-more are both RED.",
+    "The seal is identified STRUCTURALLY AND BY KIND: `structural_type: \"confluence\"` AND `kind: \"seal\"`, whose blocked_by contains EVERY plan-QA twin in that cascade. BOTH fields are required. A `non-qa-* kind` test is NOT sufficient - `kind: \"closeout\"` satisfies it, so a cascade with a closeout and no seal would launder the absence and pass. Exactly one per cascade; zero and two-or-more are both RED.",
     "Every build droplet is TRANSITIVELY blocked by its cascade's seal, proven by a NEW reachability walk - the existing Kahn pass is destructive on indegree and cannot be reused.",
     "A prose reference to a path under a DOT-DIRECTORY is verified rather than reported as a false NO SUCH FILE.",
-    "Every governing document the new rules contradict is corrected: CASCADE_METHODOLOGY.md (the ordering row AND the seal-node definition, since it is the method authority), FORMAT.md (storage shape and the two stale case counts) and the cascade skill's plan-QA gate step.",
-    "THE FIVE NON-CONFORMING DIRECTORIES ARE MIGRATED and all six check GREEN. `gate-fix` already conforms and is the positive control; migrating it would add a second seal and trip the exactly-one rule. Migration is an OWNED NODE, not orchestrator discipline - round 4 found it unowned, which would have closed this work with its own shipped rule violated in every directory.",
+    "Every governing document the new rules contradict is corrected: CASCADE_METHODOLOGY.md (the ordering row, the seal-node definition, AND \u00a75.4's 'Every droplet gets its own proof \u2225 falsification pair', which contradicts the checker's deliberate probe/audit/human-verify/research exemption), FORMAT.md (storage shape and the stale case counts) and the cascade skill's plan-QA gate step.",
+    "THE FIVE NON-CONFORMING DIRECTORIES ARE MIGRATED - doc-consol, emb-batch, pdfcaps, t0-eviction, tooling - and ALL SEVEN check GREEN: those five plus `gate-fix` (untouched) plus `docs/cascades/seal-enforce` itself. SEVEN is the real directory count; every 'all six' clause silently omitted this cascade's own directory. `gate-fix` already conforms and is the positive control; migrating it would add a second seal and trip the exactly-one rule. Migration is an OWNED NODE, not orchestrator discipline.",
     "The checker's own suite survives. check_nodes_test.py pins its GREEN reference fixture to the REAL docs/cascades/pdfcaps directory, so any rule that REDs pdfcaps silently breaks seven GREEN-expected cases and makes the RED-expected cases pass for the wrong reason.",
     "A POSITIVE CONTROL accompanies every negative one. Negative tests alone are satisfied by a checker that rejects everything.",
     "Every acceptance clause demanding a test says whether it is RED-BEFORE or a GREEN/GREEN control. Conflating the two made two prior rounds' acceptance unsatisfiable.",
@@ -39,7 +39,8 @@
   "unknowns": [
     "SPLIT FROM gate-fix, dev-ruled 2026-08-24. gate-fix failed plan-QA four times; both lenses verified its security droplets CLEAN in rounds 3 and 4, while every unresolved finding landed on this methodology work. The cascade had grown from 19 to 27 nodes while the defect count stayed at three. Splitting lets the live hook defects ship without waiting on a migration.",
     "CROSS-CASCADE DEPENDENCY, real and ordered: SE-B5 re-counts the hook suite's case total, which gate-fix's GF-B1/GF-B2 change. gate-fix MUST close before SE-B5 runs. check_nodes.py validates one directory at a time, so this is structurally invisible to it and is stated here instead.",
-    "THIS PLAN HAS NOT BEEN QA'd IN ITS SPLIT FORM. The nodes carry findings from four rounds against the COMBINED cascade; the split itself is new. Both lenses must run before any builder dispatches."
+    "THIS PLAN HAS NOT BEEN QA'd IN ITS SPLIT FORM. The nodes carry findings from four rounds against the COMBINED cascade; the split itself is new. Both lenses must run before any builder dispatches.",
+    "ROUND 2 IN SPLIT FORM: BOTH LENSES REFUTED, findings applied. Two lens claims were REJECTED by the orchestrator against bytes - t0-eviction.md is a converted pointer, and DL-236's own falsifier scopes the closeout rule to NAMED build targets, which cuts the migration's owed record count from 50 to 14. A correction inherits none of the confidence of the finding it fixes."
   ],
   "seams": [],
   "require_children_complete": true,
@@ -55,6 +56,11 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "Round 1 in split form: BOTH lenses refuted, converging on the fixture-normalization gap and the stale hook-suite count. Notable: SE-B5's '67 cases' went stale DURING this session as GF-B1 and GF-B2 landed - a live instance of exactly the drift doc-consol exists to find."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "DEV-RULED 2026-08-24: METHODOLOGY \u00a75.4's 'every droplet' loses to check_nodes.py's probe/audit/human-verify/research exemption; the DOC is corrected, the checker is not, and SE-B5 owns the clause. The checker's stated rationale ('recurses without bottom') is faulty - twins on a probe are qa-* and exempt, so it bottoms out in one hop - but the exemption is kept on cost grounds: dropping it would force twins onto every probe and audit node in all seven directories."
     }
   ],
   "outcome": null

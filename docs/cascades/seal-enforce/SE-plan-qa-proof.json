@@ -7,15 +7,16 @@
   "lens": null,
   "title": "plan-QA proof: SE",
   "objective": "Verify the split plan before any builder dispatches.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
     "Re-derive every symbol count, every anchor and every RED/control classification against real bytes. The nodes carry findings from four rounds against a DIFFERENT cascade shape; nothing here inherits confidence from that.",
-    "Confirm the migration node genuinely covers all six directories.",
-    "Confirm the checker's own test fixture survives every rule change."
+    "Confirm the migration node genuinely covers all seven directories (doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, t0-eviction and tooling).",
+    "Confirm the checker's own test fixture survives every rule change.",
+    "BOOTSTRAP CONTRACT, declared so the RED is accepted rather than rediscovered: before SE-B1 lands, `check_nodes.py docs/cascades/seal-enforce` reports EXACTLY TWO failures - `SE-plan-qa-proof: must be blocked_by 'SE'` and the same for `-falsification` - and NOTHING else. Those two are the DL-236 shape adopted ahead of its enforcement. Any THIRD failure is a real defect. After SE-B1 the directory MUST be GREEN."
   ],
   "context_blocks": [],
   "sizing": null,
@@ -25,6 +26,19 @@
   "require_children_complete": false,
   "target_id": "SE",
   "qa_phase": "plan",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "8 findings. BLOCKING: SE-M1's closeout rewire is unsatisfiable for emb-batch - EB-C1 blocks seven build nodes and emb-batch holds ZERO build-QA twins, so the rewire dangles unless the migration CREATES them. MAJOR: six-vs-seven contradictory across 8 sites; SE-B3a's target set undefined. Orchestrator REJECTED its finding 8 - t0-eviction.md is a CONVERTED POINTER, not a stale duplicate. Its regex and case-count findings are DERIVED, not measured: the write gate refused it python3, which it declared rather than fabricating."
+    }
+  ],
+  "outcome": {
+    "verdict": "not supported",
+    "evidence": [
+      "scratchpad se_pf2_verdict.txt",
+      "agent a85e1555974fe03a7 report"
+    ],
+    "ts": "2026-08-24"
+  }
 }

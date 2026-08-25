@@ -1,0 +1,48 @@
+{
+  "id": "SE-build-qa-proof",
+  "cascade": "seal-enforce",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Cascade-level build-QA (proof) for seal-enforce",
+  "objective": "Verify the cascade as a WHOLE delivered DL-236, not that each droplet individually reported done.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SE",
+    "SE-C1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ALL THREE PARTS of DL-236 are enforced by `check_nodes.py`, each proven by literal output: the plan-QA blocker PROHIBITION, the seal node, and the closeout-blocks-on-twins rule. Two of three shipping is the failure mode this twin exists to catch.",
+    "All seven real directories are GREEN, re-run at HEAD, literal output reported.",
+    "`check_nodes_test.py` passes at HEAD with its case count re-derived from bytes.",
+    "Every document correction SE-B5 claims is verified against real bytes, including METHODOLOGY \u00a75.4's 'every BUILD droplet' amendment and the exemption set.",
+    "No production Rust or TS was touched."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:8216-8238",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-236's three ruled parts and its falsifier list. RE-DERIVE"
+    }
+  ],
+  "sizing": null,
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py <each of the seven directories>",
+    "python3 -B .claude/skills/cascade/check_nodes_test.py"
+  ],
+  "unknowns": [
+    "A cascade ROOT cannot be `complete` without its own build-QA twins (DL-213). The checker caught this on `gate-fix` after the orchestrator closed it straight from its closeout."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
