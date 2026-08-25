@@ -31,7 +31,8 @@
     "A POSITIVE CONTROL accompanies every negative one. Negative tests alone are satisfied by a checker that rejects everything.",
     "Every acceptance clause demanding a test says whether it is RED-BEFORE or a GREEN/GREEN control. Conflating the two made two prior rounds' acceptance unsatisfiable.",
     "No production Rust or TS is touched.",
-    "CLOSEOUT ENFORCEMENT IS OWNED. DL-236 part 3 requires closeout to block on every build-QA TWIN, never directly on a build node - and no droplet enforced it, documented it, or migrated it. `SE-B3a` adds the checker rule and its tests; `SE-B5` documents it; `SE-M1` rewires any non-conforming closeout. Without this the cascade ships two thirds of the ruling it exists to implement."
+    "CLOSEOUT ENFORCEMENT IS OWNED. DL-236 part 3 requires closeout to block on every build-QA TWIN, never directly on a build node - and no droplet enforced it, documented it, or migrated it. `SE-B3a` adds the checker rule and its tests; `SE-B5` documents it; `SE-M1` rewires any non-conforming closeout. Without this the cascade ships two thirds of the ruling it exists to implement.",
+    "THE NODE WRITER CAN PERFORM THE MIGRATION. `node.py` cannot create a `seal` kind and cannot remove a blocker, so the migration SE-M1 mandates through it is impossible as the writer ships. SE-B0 owns that and lands before SE-M1."
   ],
   "context_blocks": [],
   "sizing": null,
@@ -40,7 +41,8 @@
     "SPLIT FROM gate-fix, dev-ruled 2026-08-24. gate-fix failed plan-QA four times; both lenses verified its security droplets CLEAN in rounds 3 and 4, while every unresolved finding landed on this methodology work. The cascade had grown from 19 to 27 nodes while the defect count stayed at three. Splitting lets the live hook defects ship without waiting on a migration.",
     "CROSS-CASCADE DEPENDENCY, real and ordered: SE-B5 re-counts the hook suite's case total, which gate-fix's GF-B1/GF-B2 change. gate-fix MUST close before SE-B5 runs. check_nodes.py validates one directory at a time, so this is structurally invisible to it and is stated here instead.",
     "THIS PLAN HAS NOT BEEN QA'd IN ITS SPLIT FORM. The nodes carry findings from four rounds against the COMBINED cascade; the split itself is new. Both lenses must run before any builder dispatches.",
-    "ROUND 2 IN SPLIT FORM: BOTH LENSES REFUTED, findings applied. Two lens claims were REJECTED by the orchestrator against bytes - t0-eviction.md is a converted pointer, and DL-236's own falsifier scopes the closeout rule to NAMED build targets, which cuts the migration's owed record count from 50 to 14. A correction inherits none of the confidence of the finding it fixes."
+    "ROUND 2 IN SPLIT FORM: BOTH LENSES REFUTED, findings applied. Two lens claims were REJECTED by the orchestrator against bytes - t0-eviction.md is a converted pointer, and DL-236's own falsifier scopes the closeout rule to NAMED build targets, which cuts the migration's owed record count from 50 to 14. A correction inherits none of the confidence of the finding it fixes.",
+    "ROUND 3: BOTH LENSES REFUTED AGAIN. Two BLOCKING defects were previously unowned - the node writer's missing seal kind and blocker removal, and SE-B3a's target set going EMPTY once the direct build blocker it forbids is removed. A THIRD was the ORCHESTRATOR'S OWN: the '14 records' arithmetic keyed on `kind == closeout` and missed pdfcaps/PC-C1, a `kind: audit` confluence blocking five builds. Sol's verified-claims section REPEATED that error; the same-family proof lens caught it. Cross-family is not automatically the sharper lens."
   ],
   "seams": [],
   "require_children_complete": true,

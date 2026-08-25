@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "SE-B4"
+    "SE-B5"
   ],
   "paths": [],
   "crates": [],
@@ -19,7 +19,8 @@
     "The RED set matches SE-B2's named prediction exactly. A directory that REDs for an UNPREDICTED reason is a finding, not a pass \u2014 the prediction is the falsifiable part.",
     "NO directory is edited to make the run green. Migration is the orchestrator's follow-on.",
     "`gate-fix` is GREEN in this run \u2014 it is the POSITIVE CONTROL, not part of the RED set. It already carries `GF-SEAL`, a conforming confluence blocked by both its plan-QA twins. Without one conforming directory in the corpus, a checker that REDs everything would pass this probe.",
-    "THIS PROBE IS THE EXECUTABLE PRODUCER FOR EVERY 'demonstrated RED' CLAUSE IN THIS CASCADE. It runs `python3 -B .claude/skills/cascade/check_nodes_test.py` in full and reports literal output, including the seven GREEN-expected fixture cases. WHY IT IS LOAD-BEARING: `cas_rs_qa_*` personas are confined by `.claude/hooks/subagent_gate.py` and are REFUSED every interpreter, so a build-QA proof twin CANNOT execute the suite it must verify. Both round-2 lenses hit that refusal in their own transcripts. Without this probe upstream, every executed-evidence acceptance clause here is unsatisfiable by the persona meant to satisfy it."
+    "THIS PROBE IS THE EXECUTABLE PRODUCER FOR EVERY 'demonstrated RED' CLAUSE IN THIS CASCADE. It runs `python3 -B .claude/skills/cascade/check_nodes_test.py` in full and reports literal output, including the seven GREEN-expected fixture cases. WHY IT IS LOAD-BEARING: `cas_rs_qa_*` personas are confined by `.claude/hooks/subagent_gate.py` and are REFUSED every interpreter, so a build-QA proof twin CANNOT execute the suite it must verify. Both round-2 lenses hit that refusal in their own transcripts. Without this probe upstream, every executed-evidence acceptance clause here is unsatisfiable by the persona meant to satisfy it.",
+    "THE CLOSEOUT-RULE DIAGNOSTICS ARE CHECKED INDEPENDENTLY of the overall directory verdict. SE-B2's seal rule already REDs all five non-conforming directories, so a completely absent closeout rule would still produce the predicted five-directory RED set and PASS this probe. Literal closeout-rule diagnostic lines must be present for EXACTLY `emb-batch`, `tooling` and `pdfcaps` and absent elsewhere."
   ],
   "context_blocks": [],
   "sizing": null,
@@ -28,8 +29,8 @@
     "python3 -B .claude/skills/cascade/check_nodes_test.py"
   ],
   "unknowns": [
-    "Probe nodes are EXEMPT from build-QA twins - `check_nodes.py:93-95` exempts `probe`/`audit`/`human-verify`/`research` by construction. DEV-RULED 2026-08-24 that the exemption stands and METHODOLOGY \u00a75.4's 'every droplet' is the side that is wrong; SE-B5 corrects the doc. The orchestrator audits this probe's transcript directly, which is the `cas_audit` role.",
-    "Runs in PARALLEL with SE-B5, not behind it. SE-B5 is documents-only and states 'NO code changes', so it cannot affect checker behaviour; the earlier SE-B5 -> SE-P1 edge was invented serialization and cost the cascade a parallel lane for nothing."
+    "Probe nodes are EXEMPT from build-QA twins - `check_nodes.py:93-95` exempts `probe`/`audit`/`human-verify`/`research` by construction. DEV-RULED 2026-08-24 that the exemption stands and METHODOLOGY \u00a75.4's 'every droplet' is the wrong side; SE-B5 corrects the doc.",
+    "BLOCKED ON SE-B5 AFTER ALL - the round-2 removal of this edge was wrong and both round-3 lenses caught it. SE-B5 is documents-only, but `check_nodes.py` bounds-checks every prose `file:line` against LIVE line counts, and SE-B5 rewrites three files this cascade's own records cite. The probe asserts literal checker output while SE-B5 mutates an input to that computation. 'Documents-only' is not 'observationally inert'."
   ],
   "seams": [],
   "require_children_complete": false,

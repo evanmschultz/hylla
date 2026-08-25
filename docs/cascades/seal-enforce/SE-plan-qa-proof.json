@@ -31,10 +31,15 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "8 findings. BLOCKING: SE-M1's closeout rewire is unsatisfiable for emb-batch - EB-C1 blocks seven build nodes and emb-batch holds ZERO build-QA twins, so the rewire dangles unless the migration CREATES them. MAJOR: six-vs-seven contradictory across 8 sites; SE-B3a's target set undefined. Orchestrator REJECTED its finding 8 - t0-eviction.md is a CONVERTED POINTER, not a stale duplicate. Its regex and case-count findings are DERIVED, not measured: the write gate refused it python3, which it declared rather than fabricating."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "9 findings, 2 BLOCKING, and it corrected the ORCHESTRATOR. (1) node.py - the mandated NODE_WRITER - cannot create a seal (KINDS :17 lacks it), cannot patch kind (SETTABLE :32), and has no unblock subcommand, so three of SE-M1's four migration operations are impossible through it; no droplet owned node.py. (2) METHODOLOGY:315-321 declares `kind` a CLOSED set that does not contain `seal`, so GF-SEAL and SE-SEAL are out-of-set today. (3) THE 14-RECORD FIGURE WAS THE ORCHESTRATOR'S OWN ERROR: pdfcaps/PC-C1 is `structural_type: confluence, kind: audit` blocking five build nodes with zero twins. Keying the rule on `kind == closeout` misses it and makes SE-B3a launderable. Re-derived on confluence: 24 records, not 14."
     }
   ],
   "outcome": {
-    "verdict": "not supported",
+    "verdict": "not supported (round 3)",
     "evidence": [
       "scratchpad se_pf2_verdict.txt",
       "agent a85e1555974fe03a7 report"

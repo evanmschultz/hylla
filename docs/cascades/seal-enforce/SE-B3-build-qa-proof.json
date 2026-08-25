@@ -10,14 +10,16 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "SE-B3"
+    "SE-B3",
+    "SE-P1"
   ],
   "paths": [],
   "crates": [],
   "acceptance": [
     "The builder-transitivity rule is enforced with a two-hop positive case passing and an unsealed builder going RED.",
     "The reachability walk is new code, not a reuse of the destructive Kahn pass.",
-    "A correctly sealed cascade stays GREEN."
+    "A correctly sealed cascade stays GREEN.",
+    "EXECUTED EVIDENCE COMES FROM `SE-P1`, which is why this twin is blocked on it. `cas_rs_qa_*` personas are refused every interpreter by `.claude/hooks/subagent_gate.py`, so this twin CANNOT run the suite itself - both round-2 and round-3 lenses hit that refusal verbatim. Citing a 'demonstrated RED' without SE-P1's literal output upstream is an unsatisfiable clause, not a verdict."
   ],
   "context_blocks": [],
   "sizing": null,

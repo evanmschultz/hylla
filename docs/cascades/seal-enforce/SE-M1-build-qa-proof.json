@@ -19,7 +19,7 @@
     "`gate-fix` was NOT migrated and `GF-SEAL` is byte-identical to its pre-migration state.",
     "Each migrated directory has EXACTLY ONE seal, its plan-QA twins carry empty `blocked_by`, and every build droplet is transitively blocked by that seal.",
     "No rule was weakened and no acceptance clause was edited to make a directory pass.",
-    "The fourteen new `emb-batch` build-QA twin records EXIST on disk, carry correct `target_id` and `qa_phase: \"build\"`, and are named in EB-C1's blocked_by. Counted, not asserted.",
+    "All TWENTY-FOUR new build-QA twin records EXIST - fourteen in `emb-batch`, ten in `pdfcaps` on disk, carry correct `target_id` and `qa_phase: \"build\"`, and are named in EB-C1's blocked_by. Counted, not asserted.",
     "`check_nodes_test.py` literal output is reported and PASSES - the migration edits the very directory the suite pins as its GREEN reference fixture."
   ],
   "context_blocks": [],

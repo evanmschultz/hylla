@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "SE-B2"
+    "SE-B2",
+    "SE-P1"
   ],
   "paths": [],
   "crates": [],
@@ -19,7 +20,8 @@
     "Second: the exactly-one rule is enforced in one direction only \u2014 zero REDs but two silently passes, or the reverse.",
     "Third: the positive control is absent or trivial, so a reject-everything checker passes.",
     "Fourth: a test green both before and after.",
-    "Fifth: the expected-RED set is accommodated rather than named \u2014 a directory edited to keep the suite green."
+    "Fifth: the expected-RED set is accommodated rather than named \u2014 a directory edited to keep the suite green.",
+    "EXECUTED EVIDENCE COMES FROM `SE-P1`, which is why this twin is blocked on it. `cas_rs_qa_*` personas are refused every interpreter by `.claude/hooks/subagent_gate.py`, so this twin CANNOT run the suite itself - both round-2 and round-3 lenses hit that refusal verbatim. Citing a 'demonstrated RED' without SE-P1's literal output upstream is an unsatisfiable clause, not a verdict."
   ],
   "context_blocks": [
     {

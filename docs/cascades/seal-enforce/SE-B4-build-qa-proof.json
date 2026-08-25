@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "SE-B4"
+    "SE-B4",
+    "SE-P1"
   ],
   "paths": [],
   "crates": [],
@@ -20,7 +21,8 @@
     "The non-existent-dot-path fixture is present as a RED/RED verdict control control and is NOT claimed as a flip.",
     "Boundary fixtures exist and pass: sentence-final period, markdown bullet, `./x.md` repo-relative, and `../` parent-escape rejection.",
     "The existing suite passes unmodified; ordinary-path and ambiguity behaviour unchanged.",
-    "All seven directories (doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, t0-eviction and tooling) were re-run and every newly-surfaced failure is reported, not suppressed."
+    "All seven directories (doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, t0-eviction and tooling) were re-run and every newly-surfaced failure is reported, not suppressed.",
+    "EXECUTED EVIDENCE COMES FROM `SE-P1`, which is why this twin is blocked on it. `cas_rs_qa_*` personas are refused every interpreter by `.claude/hooks/subagent_gate.py`, so this twin CANNOT run the suite itself - both round-2 and round-3 lenses hit that refusal verbatim. Citing a 'demonstrated RED' without SE-P1's literal output upstream is an unsatisfiable clause, not a verdict."
   ],
   "context_blocks": [],
   "sizing": null,

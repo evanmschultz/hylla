@@ -1,0 +1,63 @@
+{
+  "id": "SE-B0",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Node writer: admit the seal kind and support removing a blocker",
+  "objective": "Make the mandated NODE_WRITER capable of the migration SE-M1 is required to perform through it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SE-SEAL"
+  ],
+  "paths": [
+    ".claude/skills/cascade/node.py",
+    ".claude/skills/cascade/node_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "`node.py create --kind seal` SUCCEEDS. `KINDS` (`node.py:17-18`) omits `seal`, and `:65-66` dies on any kind outside it, so the writer cannot mint the node this whole cascade exists to require. RED-BEFORE / GREEN-AFTER with literal output.",
+    "A subcommand REMOVES an id from a node's `blocked_by`. `cmd_block` (`node.py:138-147`) only APPENDS, and the parser (`:160-204`) exposes create|set|comment|outcome|block with no inverse. SE-M1 must de-blocker SIXTEEN plan-QA twins and cannot do it through the writer it is required to use. RED-BEFORE / GREEN-AFTER.",
+    "Removing an id that is NOT present is a no-op that reports what it did, never a silent pass and never an error - the migration runs it across directories in bulk.",
+    "The existing node_test.py suite passes unmodified; report literal output.",
+    "NO change to check_nodes.py - that is SE-B1..SE-B4's file. This droplet owns the WRITER, they own the CHECKER, and the two must not be conflated.",
+    "`kind` REMAINS a closed set - this admits one member, it does not open the set. A `--kind` outside the extended set must still die loudly."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/node.py:17",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "KINDS - the closed set that omits `seal`. RE-DERIVE"
+    },
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/node.py:138",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "cmd_block - append-only, no inverse. RE-DERIVE"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 40,
+    "test_loc": 50,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py"
+  ],
+  "unknowns": [
+    "FOUND IN ROUND 3 AND PREVIOUSLY UNOWNED. SE-M1 mandates 'node records written through NODE_WRITER only' while requiring five seal creations, sixteen de-blockerings and closeout rewiring - three of four impossible through node.py as it ships. SE-B5 sits exactly at DL-143's 3-file cap and cannot absorb this.",
+    "Ordered FIRST among the builders: it shares no file with SE-B1..SE-B4, so it could run parallel, but SE-M1 depends on it and it is the cheapest to land."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

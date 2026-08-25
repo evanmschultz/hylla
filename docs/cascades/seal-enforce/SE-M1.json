@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "SE-P1"
+    "SE-P1",
+    "SE-B0"
   ],
   "paths": [
     "docs/cascades/doc-consol",
@@ -27,8 +28,10 @@
     "NO rule is weakened to make a directory pass. A directory that cannot conform is a FINDING.",
     "Node records are written through NODE_WRITER only, per FORMAT.md - this node is executed by the orchestrator, who is the sole actor permitted to rewrite node records.",
     "ANY NON-CONFORMING CLOSEOUT IS REWIRED to block on build-QA twins rather than on build nodes directly, in the same migration.",
-    "THE MISSING BUILD-QA TWINS ARE CREATED, and this is real record work the earlier sizing omitted entirely. `emb-batch/EB-C1` blocks on SEVEN `kind: build` nodes and `docs/cascades/emb-batch` holds ZERO build-QA twins, so rewiring its closeout to twins produces DANGLING `blocked_by` unless those FOURTEEN twin records are authored first. SCOPE IS BOUNDED BY DL-236's OWN FALSIFIER (`MVP_DECISIONS_LOG.md:8237-8238`): only the build targets a closeout NAMES need twins. `tooling` needs ZERO new records - TL-C1 names eight builds and sixteen twins already exist, so it is a pure rewire. `t0-eviction` needs ZERO - T0-C4 names two `kind: audit` nodes and the rule never fires. `doc-consol` and `pdfcaps` have no closeout at all. FOURTEEN NEW RECORDS, emb-batch only.",
-    "`python3 -B .claude/skills/cascade/check_nodes_test.py` PASSES AFTER THE MIGRATION, not only `check_nodes.py`. The suite's GREEN reference fixture is pinned to the real `docs/cascades/pdfcaps` (`check_nodes_test.py:15-16`), which this node edits - so the migration can break the checker's own suite in a directory the suite never names."
+    "`python3 -B .claude/skills/cascade/check_nodes_test.py` PASSES AFTER THE MIGRATION, not only `check_nodes.py`. The suite's GREEN reference fixture is pinned to the real `docs/cascades/pdfcaps` (`check_nodes_test.py:15-16`), which this node edits - so the migration can break the checker's own suite in a directory the suite never names.",
+    "THE MISSING BUILD-QA TWINS ARE CREATED: TWENTY-FOUR new records, and the count is ENUMERATED rather than estimated. `emb-batch/EB-C1` names seven `kind: build` nodes with zero twins in the directory -> 14. `pdfcaps/PC-C1` is a `kind: audit` CONFLUENCE naming five builds with zero twins -> 10. `tooling` needs ZERO (TL-C1 names eight builds and sixteen twins already exist). `t0-eviction` and `doc-consol` need ZERO (their confluences name no build node). THE EARLIER '14, emb-batch only' FIGURE WAS DERIVED BY KEYING ON `kind == closeout` AND MISSED PC-C1 - the same defect that made SE-B3a launderable.",
+    "EVERY CHANGED AND NEW RECORD IS NAMED IN A LIST before the migration runs, and the count is read OFF that list. A bare total is not derivable from a strategy description - two reasonable migration strategies give different totals, so the enumeration IS the specification.",
+    "The migration runs through `node.py`, which SE-B0 makes capable of it. Minting a seal and removing a blocker are both impossible through the writer as it ships today."
   ],
   "context_blocks": [],
   "sizing": {
@@ -36,9 +39,9 @@
     "prod_loc": 0,
     "test_loc": 0,
     "prod_files": 0,
-    "record_writes": 54,
+    "record_writes": null,
     "record_dirs": 5,
-    "note": "~40 rewrites (5 seals, 16 twin de-blockers, closeout rewiring) PLUS 14 NEW build-QA twin records for emb-batch. Node records are dev-ruled exempt from DL-143's prod-file cap."
+    "note": "24 NEW twin records (emb-batch 14, pdfcaps 10) plus 5 seals, 16 plan-QA de-blockerings and the confluence rewiring. The TOTAL is deliberately null: round 3 refuted a stated 54 as underivable, and the droplet now requires an enumerated list instead of a count. Node records are dev-ruled exempt from DL-143's prod-file cap."
   },
   "validation_plan": [
     "python3 -B .claude/skills/cascade/check_nodes.py <each of the seven directories>",

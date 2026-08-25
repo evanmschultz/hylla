@@ -18,7 +18,7 @@
     "Named most-likely-wrong: `gate-fix` was migrated too, giving it a second seal and tripping the exactly-one rule SE-B2 introduces - breaking the only directory that was already correct.",
     "Second: a directory was made GREEN by relaxing a rule or deleting a node rather than by adding a seal.",
     "Third: a seal was added but the build droplets were not rewired, so they are blocked by the plan-QA twins directly and only LOOK sealed.",
-    "Fourth: the six-directory re-run was reported without being executed.",
+    "Fourth: the seven-directory re-run (doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, t0-eviction and tooling) was reported without being executed.",
     "Fifth: node records were edited outside NODE_WRITER, bypassing the field authority FORMAT.md makes structural."
   ],
   "context_blocks": [],

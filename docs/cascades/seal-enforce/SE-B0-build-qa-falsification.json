@@ -1,0 +1,35 @@
+{
+  "id": "SE-B0-build-qa-falsification",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA (falsification) for SE-B0",
+  "objective": "Attack the claim that the writer supports the migration.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SE-B0"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: `kind` was opened rather than extended, so any string now passes and the closed-set guarantee METHODOLOGY:315-321 relies on is gone.",
+    "Second: blocker removal silently succeeds on an id that was never present, hiding a typo in a bulk migration.",
+    "Third: the builder edited check_nodes.py to make something pass.",
+    "Fourth: a test green both before and after."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B0",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

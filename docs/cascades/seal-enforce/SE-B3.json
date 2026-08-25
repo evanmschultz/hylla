@@ -18,7 +18,7 @@
   ],
   "crates": [],
   "acceptance": [
-    "A build droplet not TRANSITIVELY blocked by its cascade's seal is RED. A direct-edge check is insufficient: a builder two hops from the seal must PASS, and a RED test must cover the two-hop case.",
+    "A build droplet not TRANSITIVELY blocked by its cascade's seal is RED. A direct-edge check is insufficient: a builder two hops from the seal must PASS, and the two-hop case is a GREEN/GREEN CONTROL, not a RED test - it must PASS both before and after, and classifying it RED would license an implementation that wrongly rejects valid transitive sealing. The RED-BEFORE/GREEN-AFTER case is a separate fixture: a builder NOT reachable from the seal at all.",
     "The reachability walk is NEW code. check_nodes.py:50-62's Kahn pass is DESTRUCTIVE on indegree and cannot be reused; reusing it would corrupt the acyclicity check.",
     "A POSITIVE CONTROL: a correctly sealed multi-hop cascade stays GREEN.",
     "Each rule has a negative test demonstrated RED; report literal output.",

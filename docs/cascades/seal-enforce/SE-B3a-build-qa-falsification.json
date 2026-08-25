@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "SE-B3a"
+    "SE-B3a",
+    "SE-P1"
   ],
   "paths": [],
   "crates": [],
@@ -19,7 +20,8 @@
     "Second: only the direct-build-blocker case is caught and the missing-twin case is not, so a partially wired closeout passes.",
     "Third: a closeout blocking on a probe or human-verify node is wrongly RED.",
     "Fourth: a test green both before and after.",
-    "Fifth: the expected RED set was discovered rather than predicted."
+    "Fifth: the expected RED set was discovered rather than predicted.",
+    "EXECUTED EVIDENCE COMES FROM `SE-P1`, which is why this twin is blocked on it. `cas_rs_qa_*` personas are refused every interpreter by `.claude/hooks/subagent_gate.py`, so this twin CANNOT run the suite itself - both round-2 and round-3 lenses hit that refusal verbatim. Citing a 'demonstrated RED' without SE-P1's literal output upstream is an unsatisfiable clause, not a verdict."
   ],
   "context_blocks": [],
   "sizing": null,

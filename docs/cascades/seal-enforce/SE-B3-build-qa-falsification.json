@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "SE-B3"
+    "SE-B3",
+    "SE-P1"
   ],
   "paths": [],
   "crates": [],
@@ -18,7 +19,8 @@
     "Named most-likely-wrong: the walk checks a DIRECT edge rather than transitive reachability. The failure DIRECTION matters and round 3 had it backwards \u2014 a direct-edge implementation makes a VALID two-hop builder wrongly RED; it does not let an unsealed builder wrongly PASS. Test the two-hop builder.",
     "Second: the walk reuses check_nodes.py:50-62's Kahn pass, which is DESTRUCTIVE on indegree, corrupting the acyclicity check that runs alongside it.",
     "Third: the walk does not terminate on a cycle, or silently treats an unresolvable blocker as reached.",
-    "Fourth: a test green both before and after."
+    "Fourth: a test green both before and after.",
+    "EXECUTED EVIDENCE COMES FROM `SE-P1`, which is why this twin is blocked on it. `cas_rs_qa_*` personas are refused every interpreter by `.claude/hooks/subagent_gate.py`, so this twin CANNOT run the suite itself - both round-2 and round-3 lenses hit that refusal verbatim. Citing a 'demonstrated RED' without SE-P1's literal output upstream is an unsatisfiable clause, not a verdict."
   ],
   "context_blocks": [],
   "sizing": null,

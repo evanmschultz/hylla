@@ -28,7 +28,10 @@
     "Every claim written here is byte-verified at the time of writing. Anchors captured before an edit to the same file are stale \u2014 planner trap 2, measured this session on FORMAT.md.",
     "TWO MORE FORMAT.md LINES ARE CORRECTED, owned by NEITHER cascade until round 5 found them. `FORMAT.md:118` names `WRITE_CONFINED_AGENTS` as the confinement list, and `:143-144` residual 1 reads 'Only the six listed agent_types are confined. A new planner or QA persona is unconfined until its name is added to WRITE_CONFINED_AGENTS.' gate-fix's GF-B2 INVERTS both \u2014 an unrecognised `cas_*` becomes confined by default. FORMAT.md is already in this droplet's paths, so this costs no file-count change. RE-DERIVE both line numbers; gate-fix edits nothing in this file but other droplets here do.",
     "The closeout rule SE-B3a introduces is documented alongside the other three, in the same `## Checking` enumeration pass.",
-    "`docs/CASCADE_METHODOLOGY.md` \u00a75.4's 'Every droplet gets its own proof \u2225 falsification pair' is corrected to 'every BUILD droplet'. DEV-RULED 2026-08-24 against `check_nodes.py`'s deliberate `probe`/`audit`/`human-verify`/`research` exemption: the checker keeps the exemption and the DOC is what was wrong. Record the exemption set explicitly so the contradiction cannot re-form. RE-DERIVE the line number."
+    "`docs/CASCADE_METHODOLOGY.md` \u00a75.4's 'Every droplet gets its own proof \u2225 falsification pair' is corrected to 'every BUILD droplet'. DEV-RULED 2026-08-24 against `check_nodes.py`'s deliberate `probe`/`audit`/`human-verify`/`research` exemption: the checker keeps the exemption and the DOC is what was wrong. Record the exemption set explicitly so the contradiction cannot re-form. RE-DERIVE the line number.",
+    "`docs/CASCADE_METHODOLOGY.md`'s \u00a74.2 CLOSED `kind` set is EXTENDED to admit `seal`. The set is declared closed and enumerated at `:320-321` WITHOUT `seal`, while `GF-SEAL` and `SE-SEAL` already ship `kind: \"seal\"` - so the corpus is out-of-set against its own method authority TODAY, and SE-B2 makes that kind load-bearing. RE-DERIVE the line.",
+    "THE CASCADE-AUTHORING PATH IS CORRECTED, not only the gate step. `SKILL.md` \u00a72 'Build the tree' is the operative minting instruction and says NOTHING about a seal node, so every NEW cascade would ship seal-less and RED under SE-B2. \u00a72 gains the seal-minting step and the builders-behind-the-seal wiring; the \u00a73 gate step stops describing the seal as a prose sweep. `rg -i seal docs/cascades/FORMAT.md` returns ZERO today.",
+    "The closeout-blocks-on-twins rule gets a NORMATIVE home in `docs/CASCADE_METHODOLOGY.md`, not only an entry in FORMAT.md's `## Checking` list - the same charter argument that routes the seal definition out of FORMAT.md applies to it."
   ],
   "context_blocks": [
     {
@@ -57,7 +60,8 @@
   ],
   "unknowns": [
     "Document-only, so DL-143's symbol axis does not bind; the 3-file cap does, and this sits exactly at it. `docs/DEFERRED.md`'s AF37 correction is deliberately NOT here \u2014 the orchestrator owns governance-doc edits and already applied it.",
-    "CROSS-CASCADE: this droplet re-counts the hook suite total, which gate-fix's GF-B1/GF-B2 change. gate-fix MUST close first. The blocker cannot express it - check_nodes.py validates one directory at a time - so it is stated here and in the root, and the orchestrator enforces the order."
+    "CROSS-CASCADE: this droplet re-counts the hook suite total, which gate-fix's GF-B1/GF-B2 change. gate-fix MUST close first. The blocker cannot express it - check_nodes.py validates one directory at a time - so it is stated here and in the root, and the orchestrator enforces the order.",
+    "STILL AT DL-143's 3-file cap and the round-3 additions do NOT change that: \u00a74.2, \u00a75.4, \u00a75.5 and the ordering row are all CASCADE_METHODOLOGY.md, and the authoring path is SKILL.md - both already in paths. node.py is deliberately NOT here; SE-B0 owns it."
   ],
   "seams": [],
   "require_children_complete": false,

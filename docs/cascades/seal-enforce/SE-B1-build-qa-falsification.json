@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "SE-B1"
+    "SE-B1",
+    "SE-P1"
   ],
   "paths": [],
   "crates": [],
@@ -18,7 +19,8 @@
     "Named most-likely-wrong: relaxing the blocker clause also relaxes the EXISTENCE clause, so a cascade with zero QA nodes passes - the exact false GREEN this checker has already shipped.",
     "Second: the DL-235 rule fires on legitimate build-QA twins or probe nodes.",
     "Third: a negative test green both before and after.",
-    "Fourth: seal rules smuggled in from SE-B2's scope."
+    "Fourth: seal rules smuggled in from SE-B2's scope.",
+    "EXECUTED EVIDENCE COMES FROM `SE-P1`, which is why this twin is blocked on it. `cas_rs_qa_*` personas are refused every interpreter by `.claude/hooks/subagent_gate.py`, so this twin CANNOT run the suite itself - both round-2 and round-3 lenses hit that refusal verbatim. Citing a 'demonstrated RED' without SE-P1's literal output upstream is an unsatisfiable clause, not a verdict."
   ],
   "context_blocks": [],
   "sizing": null,
