@@ -43,6 +43,12 @@
   "require_children_complete": false,
   "target_id": "SE",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "These twins gate the cascade ROOT reaching `complete` (DL-213). SE-C1 no longer asserts they passed - that was circular, since they are blocked_by SE-C1."
+    }
+  ],
   "outcome": null
 }

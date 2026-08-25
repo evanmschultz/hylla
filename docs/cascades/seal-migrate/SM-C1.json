@@ -10,19 +10,19 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "SM-B1-build-qa-proof",
     "SM-B1-build-qa-falsification",
-    "SM-B2-build-qa-proof",
+    "SM-B1-build-qa-proof",
     "SM-B2-build-qa-falsification",
+    "SM-B2-build-qa-proof",
+    "SM-B3-build-qa-falsification",
     "SM-B3-build-qa-proof",
-    "SM-B3-build-qa-falsification"
+    "SM-P1"
   ],
   "paths": [],
   "crates": [],
   "acceptance": [
     "All eight directories GREEN under the enforced rules, verified by re-run, not by report.",
-    "`check_nodes_test.py` and `node_test.py` both pass at HEAD, case counts re-derived from bytes.",
-    "The cascade root's own build-QA twins ran and passed."
+    "`check_nodes_test.py` and `node_test.py` both pass at HEAD, case counts re-derived from bytes."
   ],
   "context_blocks": [],
   "sizing": null,

@@ -1,0 +1,37 @@
+{
+  "id": "SM-P1",
+  "cascade": "seal-migrate",
+  "parent": "SM",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "Run the node-writer suite and report literal output",
+  "objective": "Produce the executed evidence SM-B1's QA twins cannot produce themselves.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SM-B1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "`python3 -B .claude/skills/cascade/node_test.py` runs in full and its LITERAL output is reported, case count re-derived from bytes and never copied.",
+    "`node.py create --kind seal` and the blocker-removal subcommand are each exercised against a throwaway directory, with literal output, RED-BEFORE evidence taken from the pre-change binary by the orchestrator.",
+    "The refutation-transition change is exercised: a plan-QA twin carrying a refuting verdict is shown NOT to be permanently terminal.",
+    "WHY THIS NODE EXISTS: `cas_rs_qa_*` personas may execute ONLY `check_nodes.py` and `node.py`. `cas_probe` is in `KNOWN_UNCONFINED_AGENTS` and can run the suite."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/node_test.py"
+  ],
+  "unknowns": [
+    "Probe, exempt from build-QA twins by construction (`check_nodes.py:93-95`)."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

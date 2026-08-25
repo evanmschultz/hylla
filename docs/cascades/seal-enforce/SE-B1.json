@@ -64,7 +64,8 @@
     "prod_symbols": 2,
     "prod_loc": 40,
     "test_loc": 70,
-    "prod_files": 1
+    "prod_files": 1,
+    "counting_convention": "one CHANGED function (`require_twins`) plus one NEW module-level rule block = 2. check_nodes.py is a flat script whose rules are bare module-level loops, so 'symbol' is stated here rather than left to the builder to infer."
   },
   "validation_plan": [
     "python3 -B .claude/skills/cascade/check_nodes_test.py"

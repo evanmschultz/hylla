@@ -27,7 +27,7 @@
     "A POSITIVE CONTROL accompanies every negative one. Negative tests alone are satisfied by a checker that rejects everything.",
     "Every acceptance clause demanding a test says whether it is RED-BEFORE or a GREEN/GREEN control. Conflating the two made two prior rounds' acceptance unsatisfiable.",
     "No production Rust or TS is touched.",
-    "CLOSEOUT ENFORCEMENT IS OWNED. DL-236 part 3 requires closeout to block on every build-QA TWIN, never directly on a build node - and no droplet enforced it, documented it, or migrated it. `SE-B3a` adds the checker rule and its tests; `seal-migrate`'s SM-B2 documents it; `seal-migrate`'s SM-B3 rewires any non-conforming closeout. Without this the cascade ships two thirds of the ruling it exists to implement."
+    "CLOSEOUT ENFORCEMENT IS OWNED. DL-236 part 3 requires closeout to block on every build-QA twin in its cascade, the direct build edge being permitted - and no droplet enforced it, documented it, or migrated it. `SE-B3a` adds the checker rule and its tests; `seal-migrate`'s SM-B2 documents it; `seal-migrate`'s SM-B3 rewires any non-conforming closeout. Without this the cascade ships two thirds of the ruling it exists to implement."
   ],
   "context_blocks": [],
   "sizing": null,

@@ -16,11 +16,12 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Named most-likely-wrong: the rule FORBIDS the direct build edge, so a conforming confluence naming a build target AND both its twins is REDded. That is a STRENGTHENING of `MVP_DECISIONS_LOG.md:8223-8224` ('not merely the build targets') and needs a dated ruling.",
-    "Second: the rule keys on `kind == \"closeout\"` and ships GREEN over `pdfcaps/PC-C1`, a `kind: audit` confluence blocking five builds.",
-    "Third: `qa-*` or `seal` confluences are not exempted, so the seal itself REDs.",
-    "Fourth: the partial case passes - a confluence naming one of two twins.",
-    "Fifth: a test green both before and after.",
+    "Named most-likely-wrong: the rule requires twins only for the builds a closeout NAMES, not for EVERY build in the cascade - under-enforcing `MVP_DECISIONS_LOG.md:8223-8224`'s universal and leaving closeout racing the QA of unnamed builds. Two earlier drafts made exactly this error.",
+    "Second: the rule fires on any confluence rather than on `kind: \"closeout\"`, silently extending DL-236 to `audit` nodes without a dated ruling.",
+    "Third: the rule REDs the direct build edge, rejecting a conforming closeout that names target AND twins.",
+    "Fourth: the vacuous case is REDded - a cascade with no build droplets and a closeout naming no twins must stay GREEN.",
+    "Fifth: the partial case passes - a closeout naming both twins of every build but one.",
+    "Sixth: a test green both before and after.",
     "EXECUTED EVIDENCE COMES FROM `SE-P1`, which is why this twin is blocked on it. `cas_rs_qa_*` personas may execute ONLY the two pinned scripts `.claude/skills/cascade/check_nodes.py` and `node.py` - `.claude/hooks/subagent_gate.py` exempts exactly those and refuses every other interpreter invocation, so `check_nodes_test.py` is NOT runnable by a QA twin, so this twin CANNOT run the suite itself - both round-2 and round-3 lenses hit that refusal verbatim. Citing a 'demonstrated RED' without SE-P1's literal output upstream is an unsatisfiable clause, not a verdict."
   ],
   "context_blocks": [],

@@ -23,7 +23,9 @@
     "Removing an id that is NOT present is a no-op that reports what it did, never a silent pass and never an error - the migration runs it across directories in bulk.",
     "The existing node_test.py suite passes unmodified; report literal output.",
     "NO change to check_nodes.py - that is SE-B1..SE-B4's file. This droplet owns the WRITER, they own the CHECKER, and the two must not be conflated.",
-    "`kind` REMAINS a closed set - this admits one member, it does not open the set. A `--kind` outside the extended set must still die loudly."
+    "`kind` REMAINS a closed set - this admits one member, it does not open the set. A `--kind` outside the extended set must still die loudly.",
+    "A REFUTING PLAN-QA VERDICT NO LONGER DEADLOCKS ITS CASCADE. `node.py:26-27` makes `failed` TERMINAL (`\"failed\": set()`), DL-236 makes the seal `blocked_by` its plan-QA twins, and a refuted round writes `failed` - compose the three and ANY cascade whose plan-QA refutes ONCE is permanently sealed shut, with no legal transition back. MEASURED: seal-enforce was deadlocked this way and three full QA rounds ran against a structurally dead plan before it was noticed. Either `failed` gains a legal transition back to `pending`, or a refuting round is recorded without a terminal status - the droplet picks one and states which. RED-BEFORE / GREEN-AFTER.",
+    "THE `gate-fix` CONVENTION IS PRESERVED: intermediate refutations belong in `comments[]` with status staying `pending`, and `complete` is reached only when a lens finally passes. Whatever mechanism this droplet adds must not make it EASIER to lose that history."
   ],
   "context_blocks": [
     {
@@ -42,9 +44,9 @@
     }
   ],
   "sizing": {
-    "prod_symbols": 2,
-    "prod_loc": 40,
-    "test_loc": 50,
+    "prod_symbols": 3,
+    "prod_loc": 55,
+    "test_loc": 70,
     "prod_files": 1
   },
   "validation_plan": [
@@ -52,7 +54,9 @@
   ],
   "unknowns": [
     "FOUND IN ROUND 3 AND PREVIOUSLY UNOWNED. SM-B3 mandates 'node records written through NODE_WRITER only' while requiring five seal creations, sixteen de-blockerings and closeout rewiring - three of four impossible through node.py as it ships. SM-B2 sits exactly at DL-143's 3-file cap and cannot absorb this.",
-    "Ordered FIRST among the builders: it shares no file with SE-B1..SE-B4, so it could run parallel, but SM-B3 depends on it and it is the cheapest to land."
+    "Ordered FIRST among the builders: it shares no file with SE-B1..SE-B4, so it could run parallel, but SM-B3 depends on it and it is the cheapest to land.",
+    "DEV-RULED 2026-08-24: the terminal-state defect is THIS droplet's, because SM-B1 already owns `node.py` where the transition table lives. NOTE THE ORDERING RESIDUAL: seal-migrate is gated behind seal-enforce closing (SM-G1), so until this lands the convention is enforced by ORCHESTRATOR DISCIPLINE ALONE - exactly what DL-236 exists to replace. seal-enforce must not write `failed` to a plan-QA twin in the interval.",
+    "prod_symbols is 3 and therefore AT DL-143's hard threshold: the `seal` kind, the blocker-removal subcommand, and the refutation transition. THIS DROPLET MUST BE SPLIT BY ITS PLANNER before dispatch - recorded rather than disguised: an oversize droplet reaching a builder is a planner defect and the flag is the point."
   ],
   "seams": [],
   "require_children_complete": false,

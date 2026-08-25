@@ -10,20 +10,20 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "SM-B1"
+    "SM-B1",
+    "SM-P1"
   ],
   "paths": [],
   "crates": [],
   "acceptance": [
     "`create --kind seal` and the blocker-removal subcommand both demonstrated RED-BEFORE and GREEN-AFTER with literal output.",
     "node_test.py passes at HEAD; case count re-derived from bytes, never copied.",
-    "check_nodes.py is untouched - verified by diff, not by claim."
+    "check_nodes.py is untouched - verified by diff, not by claim.",
+    "EXECUTED EVIDENCE COMES FROM `SM-P1`. `.claude/hooks/subagent_gate.py` exempts only `check_nodes.py` and `node.py`, so a QA twin CANNOT run `node_test.py` itself; an acceptance clause demanding that output without a probe upstream is unsatisfiable by the persona meant to satisfy it."
   ],
   "context_blocks": [],
   "sizing": null,
-  "validation_plan": [
-    "python3 -B .claude/skills/cascade/node_test.py"
-  ],
+  "validation_plan": [],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,

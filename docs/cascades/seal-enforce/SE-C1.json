@@ -25,10 +25,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "THREE directories GREEN - gate-fix, seal-enforce, seal-migrate - and the FIVE named non-conforming directories RED for the stated deliberate reason: doc-consol, emb-batch, pdfcaps, t0-eviction, tooling. A SIXTH RED, or a RED whose text names a rule other than the plan-twin prohibition or the seal, is a FINDING. Verified by re-run, not by report.",
+    "THREE directories GREEN - gate-fix, seal-enforce, seal-migrate - and the FIVE named non-conforming directories RED: doc-consol, emb-batch, pdfcaps, t0-eviction, tooling. Verified by re-run, not by report.",
+    "THE ALLOWED RED REASONS ARE ENUMERATED: the plan-QA blocker prohibition (SE-B1), the missing seal (SE-B2), and the closeout-coverage rule (SE-B3a) for `emb-batch`, `t0-eviction` and `tooling`. A RED naming any OTHER rule, or a SIXTH RED directory, is a FINDING. An earlier draft omitted the closeout diagnostic from this list, which would have made SE-B3a's own expected output a failure.",
     "NO directory was edited to silence its RED. That migration is `seal-migrate`'s, and doing it here would destroy the worklist this cascade exists to produce.",
-    "`check_nodes_test.py` passes at HEAD with its case count re-derived from bytes, never copied.",
-    "THE CASCADE ROOT'S OWN BUILD-QA TWINS RAN AND PASSED. `SE` is `kind: plan`, so `check_nodes.py:95-101` refuses it `complete` without `SE-build-qa-proof` and `SE-build-qa-falsification` (DL-213 - it caught exactly this on `gate-fix`)."
+    "`check_nodes_test.py` passes at HEAD with its case count re-derived from bytes, never copied."
   ],
   "context_blocks": [],
   "sizing": null,
@@ -48,6 +48,11 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "CORRECTION to the comment above: 'blocking directly on a kind:build node is DL-236's expressly prohibited shape' is REFUTED. `MVP_DECISIONS_LOG.md:8223-8224` requires twins 'not merely the build targets' - IN ADDITION TO the target, not INSTEAD OF it - and the `:8237-8238` falsifier is 'blocked on a build target but not on that target's build-QA twins'. DL-236 never forbids the direct edge. SE-B3a now REDs only a confluence naming a build WITHOUT both its twins."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "ROOT BUILD-QA REMOVED FROM THIS CLOSEOUT'S ACCEPTANCE - it was CIRCULAR. `SE-build-qa-*` are blocked_by ['SE','SE-C1'], so requiring them to have 'RAN AND PASSED' here demanded completion of nodes that structurally follow this one. The root twins gate the cascade ROOT reaching `complete`, not this closeout. ID MAP for the history above: SE-M1 -> SM-B3, SE-B5 -> SM-B2, SE-B0 -> SM-B1."
     }
   ],
   "outcome": null
