@@ -27,14 +27,19 @@ vector-search it and get hits.** That probe fails today; it must pass at close.
 2. **Give `hylla_search::vector_search` a production caller** — an MCP tool. Today it is referenced
    only inside its own crate.
 
-Both land in `hylla-mcp`, so their narrowest test command is `-p hylla-mcp` and METHODOLOGY §2.3
-**forbids running them concurrently**. Unit 2 is `blocked_by` unit 1. Do not fan them out.
+Both touch `hylla-mcp`, so their narrowest test command overlaps at `-p hylla-mcp` and METHODOLOGY
+§2.3 **forbids running them concurrently**. Unit 2 is `blocked_by` unit 1. Do not fan them out.
+
+**Unit 1 is NOT a one-crate droplet** — the hard-fail half lives in `hylla-ingest` (`pipeline.rs`
+`EmbeddingRequest::Vectorless`, `embedding.rs`, `report.rs`), and
+`resolve_content_embedding_runtime` exists only in `hylla-cli` with no `hylla-mcp` equivalent.
+Size it across all three before splitting; re-derive every line.
 
 **WHY THIS FIRST:** `HYLLA.md` §1 states the invariant plainly — an ingest containing eligible content
 MUST HARD-FAIL rather than publish a wholly vector-less result — and MCP ingest violates it today.
 
 **RUN THESE IN PARALLEL — none blocks the above, and an idle cascade is wasted wall clock:**
-- **`seal-enforce` — CLOSEOUT ONLY.** All droplets shipped, 44 nodes GREEN, suite 76/76. Needs the
+- **`seal-enforce` — CLOSEOUT ONLY.** All droplets shipped, 44 nodes GREEN, suite 78/78. Needs the
   parked falsification twins re-run (their findings became SE-B10/SE-B11, both shipped), the
   SE-B10/B11 twins, SE-C1, and the two cascade-root twins.
 - **`toolgate` — RESTRUCTURE then build.** Live defect: `2>&1`, `>/dev/null` and `>&2` are DENIED for
@@ -139,7 +144,9 @@ disagree, the DL WINS and SPEC is the defect.** Read `DL-217` … `DL-230` befor
   `parent` = tree shape · `blocked_by` = ordering · `target_id` = verification.
 - **DL-236** — AMENDS `DL-235`. A plan-QA twin carries NO `blocked_by`; each cascade carries ONE
   `seal` confluence blocked by every plan-QA twin; every builder is blocked by the seal; closeout
-  blocks on every build-QA TWIN. **Not yet enforced — `GF-B3a/b/c` implement it.**
+  blocks on every build-QA TWIN. **ENFORCED** — every checker failure cites DL-236 by name. The
+  droplets that implemented it are `SE-B1`/`SE-B2`/`SE-B3`; the earlier `GF-B3a/b/c` ids no longer
+  exist (renamed, `06-2026-08-24-gate-fix/cascade.json`).
 
 - **DL-217** — TWO ids on every node AND edge: a deterministic path id (navigable, shared across
   versions) plus a per-version UUID. Built NOWHERE today. Carries the `a.b`/`y.z` worked example

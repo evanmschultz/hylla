@@ -28,7 +28,7 @@
   "context_blocks": [
     {
       "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:400",
+      "ref": ".claude/skills/cascade/check_nodes.py:409",
       "importance": "primary",
       "anchor_state": "existing",
       "anchor_text": "CB_REF = re.compile",
@@ -78,6 +78,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "SIZING CORRECTED TO MEASURED. My estimate was 12 prod / 25 test; actual is 28 / 45. Sixth low estimate in six droplets, always in the same direction. Far inside DL-143 so no gate consequence, but planner estimates are the INPUT to the budget check - a consistently low estimator would eventually wave through a droplet that should have been split, which is the failure DL-152 took builder self-measurement away to prevent. The estimator now needs the same correction the builders got."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "Anchors re-derived after the empty-directory guard shifted check_nodes.py by nine lines. CAUGHT BY `anchor_text`, one commit after these records were written - the field flagged the drift instead of letting the refs resolve to unrelated comment prose, which is exactly what it was built for."
     }
   ],
   "outcome": {

@@ -23,7 +23,7 @@
   "context_blocks": [
     {
       "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:403",
+      "ref": ".claude/skills/cascade/check_nodes.py:412",
       "importance": "primary",
       "anchor_state": "existing",
       "anchor_text": "def _anchor_miss",
@@ -37,6 +37,12 @@
   "require_children_complete": false,
   "target_id": "SE-B11",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "Anchors re-derived after the empty-directory guard shifted check_nodes.py by nine lines. CAUGHT BY `anchor_text`, one commit after these records were written - the field flagged the drift instead of letting the refs resolve to unrelated comment prose, which is exactly what it was built for."
+    }
+  ],
   "outcome": null
 }

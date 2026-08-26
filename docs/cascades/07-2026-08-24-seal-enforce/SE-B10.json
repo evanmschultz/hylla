@@ -28,7 +28,7 @@
   "context_blocks": [
     {
       "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:290",
+      "ref": ".claude/skills/cascade/check_nodes.py:299",
       "importance": "primary",
       "anchor_state": "existing",
       "label": "PROSE_REF - READ IT, DO NOT WIDEN IT. The head-boundary test is the fix; the pattern is byte-identical.",
@@ -36,7 +36,7 @@
     },
     {
       "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:400",
+      "ref": ".claude/skills/cascade/check_nodes.py:409",
       "importance": "supporting",
       "anchor_state": "existing",
       "label": "CB_REF - anchored, consumes the WHOLE token, which is why the structured surface has none of the prose surface's bugs.",
@@ -81,6 +81,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "BOTH ANCHORS WERE DRIFTED AND NEITHER CARRIED `anchor_text` - on the record SE-B11 was blocked_by, whose entire purpose is catching exactly this. :286 was comment prose with PROSE_REF four lines below at :290; :378 was a line inside the prose loop with CB_REF twenty-two lines below at :400. Both in-bounds, so the checker stayed GREEN and could not see it. Re-derived AND given `anchor_text`, so the next shift REDs instead of drifting silently. Found by the build-QA proof lens, not by the checker."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "Anchors re-derived after the empty-directory guard shifted check_nodes.py by nine lines. CAUGHT BY `anchor_text`, one commit after these records were written - the field flagged the drift instead of letting the refs resolve to unrelated comment prose, which is exactly what it was built for."
     }
   ],
   "outcome": {
