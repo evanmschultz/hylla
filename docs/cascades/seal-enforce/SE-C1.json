@@ -30,7 +30,9 @@
     "SE-B7-build-qa-proof",
     "SE-B7-build-qa-falsification",
     "SE-B8-build-qa-proof",
-    "SE-B8-build-qa-falsification"
+    "SE-B8-build-qa-falsification",
+    "SE-B9-build-qa-proof",
+    "SE-B9-build-qa-falsification"
   ],
   "paths": [],
   "crates": [],

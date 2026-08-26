@@ -1,0 +1,59 @@
+{
+  "id": "SE-B9",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "require_twins and seal coverage must validate twin KIND",
+  "objective": "A plan-QA twin mis-kinded `research` keeps its id, target and phase, passes require_twins, drops out of plan_twins, and lets an empty seal pass.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SE-B8"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "EXECUTED RED-BEFORE / GREEN-AFTER on the orchestrator-reproduced bypass: both GF plan-QA twins set to `kind: research` returns `qa_nodes=6 problems=0 GREEN` today. It MUST report, and the message MUST name the offending KIND.",
+    "SEAL COVERAGE STOPS DERIVING FROM THE RECORDS PRESENT. Today `plan_twins` is built from records whose kind startswith `qa`, so DELETING a twin from the set also deletes the seal's obligation to block it - the coverage shrinks to fit. Coverage MUST derive from every `kind: plan` target's EXPECTED twin ids. Sol reached `nodes=4 qa_nodes=0 problems=0` GREEN this way.",
+    "`.startswith(\"qa\")` (:156-160) is replaced by exact-kind membership. It currently admits any future kind beginning `qa`, which is a silent-widening hazard, not a stylistic point.",
+    "DL-236 part 1 is PRESERVED: plan-QA twins still carry NO blocker and the PROHIBITION still fires. This droplet must not re-introduce the deadlock DL-236 repealed.",
+    "All nine directories re-run and the problem tuple reported; any change is NAMED and justified."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/check_nodes.py:45",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "blocker collection - RE-DERIVE, six droplets have shifted this file"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 30,
+    "prod_files": 1,
+    "test_loc": 40,
+    "note": "require_twins kind check + seal-coverage derivation. TWO symbols is at the DL-143 soft edge; split if the builder measures a third."
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "Minted from SE-B1 and SE-B2's converging BLOCKING findings, both reproduced by the orchestrator. The coverage-shrinks-to-fit shape is the serious half: a rule whose obligation is derived from the records that happen to exist cannot detect a missing record, which is the entire failure mode the seal exists to prevent."
+    }
+  ],
+  "outcome": null
+}

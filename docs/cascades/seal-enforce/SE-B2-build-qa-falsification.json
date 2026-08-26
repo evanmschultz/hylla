@@ -39,6 +39,12 @@
   "require_children_complete": false,
   "target_id": "SE-B2",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "ROUND 1 VERDICT: REFUTED (Sol). FINDINGS: BLOCKING - seal coverage goes VACUOUS: derived twin ids with correct target_id and qa_phase but kind `research` pass require_twins, are excluded from plan_twins, and let an EMPTY seal return GREEN at nodes=4 qa_nodes=0 problems=0. Orchestrator reproduced the qa_nodes drop. || MINOR - the record says SE-B1's normalization 'creates twins'; it only CLEARS BLOCKERS on records that already exist. ensure_seal alone synthesizes. || MINOR - the five-directory RED set has drifted: doc-consol is listed RED and is now GREEN."
+    }
+  ],
   "outcome": null
 }
