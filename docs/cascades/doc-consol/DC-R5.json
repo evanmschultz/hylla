@@ -6,7 +6,7 @@
   "kind": "research",
   "lens": null,
   "title": "Claim inventory: DEFERRED.md",
-  "objective": "Extract every claim per CLAIM_SCHEMA.md from these sources and classify each against real bytes. Read-only. Produces inventory only - decides nothing. Source volume: 505 lines.",
+  "objective": "Extract every claim per CLAIM_SCHEMA.md from these sources and classify each against real bytes. Read-only. Produces inventory only - decides nothing. Source volume: 544 lines.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -17,8 +17,8 @@
   ],
   "crates": [],
   "acceptance": [
-    "EVERY INVENTORIED CLAIM CARRIES A CODE-GROUNDED STATUS, and this is the axis the dev rules from: `SHIPPED` | `PLANNED` | `CONTRADICTED` | `UNVERIFIABLE`. `SHIPPED` REQUIRES EVIDENCE FROM PRODUCTION CODE - a `file:line` in `crates/`, `app/`, `xtask/` or `.claude/hooks|skills/` that the reader can open - NEVER another document saying so. A doc citing a doc is how every stale claim in this repo survived. `PLANNED` means the claim is normative intent with no implementation found. `CONTRADICTED` means code was found that DISAGREES with the claim - the highest-value row type and it is reported first. `UNVERIFIABLE` means the claim is not the kind of thing code can settle (a ruling, a preference, a research note); it is a legitimate terminal state, not a failure.",
-    "THIS LANE READS CODE, NOT ONLY THE DOCUMENT. For every claim that asserts behaviour, LOCATE the implementing symbol (graphify-first, then real bytes) and record its `file:line`, or record that a search was run and found nothing and name the search. `HYLLA.md` \u00a71 is NORMATIVE ARCHITECTURE and explicitly says it is NOT a status report - so a claim appearing there is `PLANNED` until code says otherwise, never `SHIPPED` because the constitution describes it.",
+    "STATUS TOKENS COME FROM `CLAIM_SCHEMA.md`, WHICH ALREADY DEFINES THEM - a lane MUST NOT invent a vocabulary. For `claim_type: code` the tokens are `IN CODE + E2E-CONFIRMED` \u00b7 `IN CODE, NOT E2E-CONFIRMED` \u00b7 `PLANNED / NOT IN CODE` \u00b7 `UNVERIFIED` \u00b7 `KNOWN FALSE`; every other claim_type uses `CURRENT` \u00b7 `STALE` \u00b7 `CONTRADICTED` \u00b7 `UNENFORCED` \u00b7 `PARTIALLY-ENFORCED` \u00b7 `UNVERIFIED`. THE RULE THE SCHEMA LACKS, AND IT IS THE ONE THAT MATTERS HERE: **a production symbol with ZERO PRODUCTION CALLERS IS NOT `IN CODE`** - it is `PLANNED / NOT IN CODE`, and the lane NAMES the search that proved the absence. `IN CODE` requires a named PRODUCTION CALL PATH, not a definition site. MEASURED examples of the exact shape this guards against: `crates/hylla-runtime/src/routes.rs:52` `to_harness_profile` is a non-test symbol whose only references are its own tests, and `hylla-runtime` has ZERO reverse dependencies in any Cargo.toml; `hylla-workflow`'s `Engine` is referenced outside its crate only from tests and one example. Marking either `IN CODE` would put it on the deletable list for wiring that does not run.",
+    "THIS LANE READS CODE, NOT ONLY THE DOCUMENT. For every claim asserting behaviour, LOCATE the implementing symbol (graphify-first, then real bytes), record its `file:line`, AND establish whether a PRODUCTION path reaches it - or record that a search was run, found nothing, and name the search. `HYLLA.md` \u00a71 is NORMATIVE ARCHITECTURE and says so outright, so a claim appearing there is not `IN CODE` because the constitution describes it. `SPEC.md` is normative detail and carries the same hazard.",
     "Every row conforms EXACTLY to CLAIM_SCHEMA.md - all ten required fields present. Different fields break the DC-C1 merge and FAIL.",
     "Every `subject` comes from the CONTROLLED VOCABULARY, and where a fact scopes several form-5 process nouns the BROADEST is used per the stated tie-break. A free-text subject without confidence:low is a FAIL.",
     "Every `modality` is assigned by the five-step rule, not by feel. A bare declarative with no modal verb is IS, never MUST.",
@@ -59,7 +59,7 @@
   "sizing": null,
   "validation_plan": [],
   "unknowns": [
-    "Lane is RISKY because cas_research is absent from subagent_gate.py WRITE_CONFINED_AGENTS (:84-88), so write scoping is honour-based until that gate is extended. Orchestrator audits every lane's tool-call stream before accepting it."
+    "Lane is RISKY because cas_research is absent from subagent_gate.py WRITE_CONFINED_AGENTS (:86-90), so write scoping is honour-based until that gate is extended. Orchestrator audits every lane's tool-call stream before accepting it."
   ],
   "seams": [],
   "require_children_complete": false,

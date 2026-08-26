@@ -34,6 +34,7 @@
   ],
   "crates": [],
   "acceptance": [
+    "ROW FORMAT CARRIES `modality` AND `claim_type`, not just the status token. Without them a NORMATIVE `MUST` row is indistinguishable from a finished status report on the deletable list, and the dev authorizes deleting an invariant.",
     "THE OUTPUT IS THE TWO NUMBERED LISTS the root specifies, preceded by the CONTRADICTED rows. One line per item. A row that cannot fit one line is two rows, never a paragraph.",
     "EVERY `SHIPPED` ROW CARRIES A CODE `file:line` THAT RESOLVES. Spot-verify a sample against real bytes and report the sample size; a row whose evidence does not resolve is downgraded to `UNVERIFIABLE` and said so.",
     "EVERY FINISHED ROW NAMES EVERY DOCUMENT STILL CARRYING THE CLAIM, so deletion can proceed doc-by-doc without a second sweep.",

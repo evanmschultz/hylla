@@ -18,7 +18,7 @@
   ],
   "crates": [],
   "acceptance": [
-    "EVERY INVENTORIED CLAIM CARRIES A CODE-GROUNDED STATUS, and this is the axis the dev rules from: `SHIPPED` | `PLANNED` | `CONTRADICTED` | `UNVERIFIABLE`. `SHIPPED` REQUIRES EVIDENCE FROM PRODUCTION CODE - a `file:line` in `crates/`, `app/`, `xtask/` or `.claude/hooks|skills/` that the reader can open - NEVER another document saying so. A doc citing a doc is how every stale claim in this repo survived. `PLANNED` means the claim is normative intent with no implementation found. `CONTRADICTED` means code was found that DISAGREES with the claim - the highest-value row type and it is reported first. `UNVERIFIABLE` means the claim is not the kind of thing code can settle (a ruling, a preference, a research note); it is a legitimate terminal state, not a failure.",
+    "STATUS TOKENS COME FROM `CLAIM_SCHEMA.md`, WHICH ALREADY DEFINES THEM - a lane MUST NOT invent a vocabulary. For `claim_type: code` the tokens are `IN CODE + E2E-CONFIRMED` \u00b7 `IN CODE, NOT E2E-CONFIRMED` \u00b7 `PLANNED / NOT IN CODE` \u00b7 `UNVERIFIED` \u00b7 `KNOWN FALSE`; every other claim_type uses `CURRENT` \u00b7 `STALE` \u00b7 `CONTRADICTED` \u00b7 `UNENFORCED` \u00b7 `PARTIALLY-ENFORCED` \u00b7 `UNVERIFIED`. THE RULE THE SCHEMA LACKS, AND IT IS THE ONE THAT MATTERS HERE: **a production symbol with ZERO PRODUCTION CALLERS IS NOT `IN CODE`** - it is `PLANNED / NOT IN CODE`, and the lane NAMES the search that proved the absence. `IN CODE` requires a named PRODUCTION CALL PATH, not a definition site. MEASURED examples of the exact shape this guards against: `crates/hylla-runtime/src/routes.rs:52` `to_harness_profile` is a non-test symbol whose only references are its own tests, and `hylla-runtime` has ZERO reverse dependencies in any Cargo.toml; `hylla-workflow`'s `Engine` is referenced outside its crate only from tests and one example. Marking either `IN CODE` would put it on the deletable list for wiring that does not run.",
     "All 23 corpus files are inventoried under ONE shared schema. CORPUS_MANIFEST.md accounts for all 33 markdown candidates as IN or OUT with a rule; an unaccounted candidate is a FAIL, and the manifest's own enumeration command must reproduce its headline count.",
     "Every fact appearing in more than one document is identified exactly once with all its homes - the DL-203 violation inventory.",
     "Duplicate detection rests on DC-C1's within-bucket all-pairs reconciliation, NOT on dup_key collision - the controlled vocabulary buys one BUCKET, never one KEY, and any acceptance implying otherwise is a defect.",
@@ -27,8 +27,8 @@
     "docs/cascades/ node records and .claude/ are NOT consolidation targets - working machinery for logging, audit and agent-to-agent handoff (dev-directed 2026-08-23).",
     "EVERY merged row reaches the dev with a disposition slot; prioritization controls order only.",
     "No file is deleted in this cascade. Deletion belongs to the fold cascade, after DC-FORK and after that cascade's own DL-212 seal.",
-    "THE DELIVERABLE IS TWO NUMBERED LISTS, one line per item, and nothing else is the deliverable. LIST A - FINISHED: each row is the claim, the CODE `file:line` proving it, and every document that still carries it, so the dev can authorize deletion doc-by-doc. LIST B - PLANNED: each row is the claim and where it is specified, so the dev can confirm the plan is still what he wants. Both numbered so a reply of a bare number identifies a row.",
-    "CONTRADICTED ROWS LEAD. A document asserting behaviour the code disagrees with is worse than a duplicate and worse than a stale plan, because it is acted on without re-derivation. Those rows are reported FIRST, before either list.",
+    "THE DELIVERABLE IS TWO NUMBERED LISTS, one line per item, and nothing else is the deliverable. LIST A - FINISHED: rows whose status is `IN CODE + E2E-CONFIRMED` or `IN CODE, NOT E2E-CONFIRMED` WITH a named production call path. Each row is the claim, the CODE `file:line`, the call path, and every document still carrying it. **A row whose `modality` is MUST or whose `claim_type` is `normative` is flagged NOT-DELETABLE-WITHOUT-RELOCATION, never presented as finished** - deleting a MUST because the code currently matches it destroys the invariant, and `HYLLA.md` \u00a71 is exactly that shape. LIST B - PLANNED: rows whose status is `PLANNED / NOT IN CODE`, INCLUDING those demoted there by the zero-production-callers rule. Each row is the claim and where it is specified, so the dev can confirm the plan is still what he wants. Both numbered so a reply of a bare number identifies a row.",
+    "ROWS WHOSE STATUS IS `KNOWN FALSE` OR `CONTRADICTED` LEAD. A document asserting behaviour the code disagrees with is worse than a duplicate and worse than a stale plan, because it is acted on without re-derivation. Those rows are reported FIRST, before either list.",
     "EVERY PLANNING DOCUMENT IS IN SCOPE. The corpus must cover the full planning surface - `SPEC.md`, `HYLLA.md`, `docs/HANDOFF.md`, `docs/MVP_EXECUTION_PLAN.md`, `docs/PLATFORM_VISION.md`, `docs/DEFERRED.md`, `docs/DEPENDENCIES.md`, `docs/CASCADE_METHODOLOGY.md`, `docs/cascades/FORMAT.md`, the SPECNEW drafts, and `docs/MVP_DECISIONS_LOG.md` for COMPARISON ONLY. A planning document outside the manifest is a FAIL, and the manifest's own enumeration command must produce the count it claims.",
     "NO DOCUMENT IS EDITED OR DELETED IN THIS CASCADE. It produces the lists; the dev rules; a later cascade folds and deletes. `docs/MVP_DECISIONS_LOG.md` is append-only and is never edited; `docs/PLATFORM_VISION.md:200-204` is PROTECTED."
   ],
@@ -58,17 +58,17 @@
     {
       "ts": "2026-08-24",
       "author": "orchestrator",
-      "body": "UNACCOUNTED CANDIDATE, found by execution 2026-08-24 \u2014 acceptance[0] calls this a FAIL. `crates/hylla-harness/tests/fixtures/PROVENANCE.md` is git-tracked, is not excluded by any rule in CORPUS_MANIFEST.md, and appears in NEITHER the 23-file IN table NOR the 10-row OUT table. Real enumeration yields 34 candidates, not 33.\nROOT CAUSE: acceptance[0] also requires that 'the manifest's own enumeration command must reproduce its headline count', and THE MANIFEST CARRIES NO SUCH COMMAND. The count was authored, not derived, which is precisely how a 34th file hides \u2014 the same failure mode the manifest already records at its CORPUS_MANIFEST.md row, where the file omitted ITSELF and read 32.\nOWED BEFORE THE SEAL: (1) write the enumeration command INTO the manifest so the count is reproducible rather than asserted; (2) rule PROVENANCE.md IN or OUT with a rule. Recommendation is OUT under a new 'test fixture artifact' rule \u2014 it documents fixture provenance for hylla-harness, not planning intent \u2014 but an arguable exclusion is how a corpus boundary rots, so this is stated as a recommendation, not applied."
-    },
-    {
-      "ts": "2026-08-24",
-      "author": "orchestrator",
       "body": "Owed build units 2 and 3 reconciled to their real owners after the gate-fix/seal-enforce split. Unit 1 (adjudicated inclusion FIXTURES) is still owned by `tooling` TL-B3a/b/c and remains the only one blocking this cascade's own lanes."
     },
     {
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "Owed-unit-2 reconciliation CORRECTED. The prior entry inverted the direction of GF-B2's enumeration and thereby left the obligation zero-owned while claiming it was closed. Caught by the Sol lens, not by the author. Same class as the other errors this session: a consequence asserted without re-deriving it from the changed record."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "WITHDRAWN: an earlier comment here asserted the manifest carries no enumeration command. It does - `CORPUS_MANIFEST.md:6-7` - and running it verbatim yields exactly 33, matching the headline. The claim came from `docs/HANDOFF.md` and was propagated without being run. A false claim in a resume doc is acted on without re-derivation, which is precisely the hazard HYLLA.md \u00a75 names."
     }
   ],
   "outcome": null
