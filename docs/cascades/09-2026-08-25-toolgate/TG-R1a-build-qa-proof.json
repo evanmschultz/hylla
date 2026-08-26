@@ -1,0 +1,38 @@
+{
+  "id": "TG-R1a-build-qa-proof",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: the forms close without breaking ordinary commands",
+  "objective": "Confirm (proof) or refute (falsification) that each named form is now classified correctly AND that no ordinary command newly denies. FALSIFICATION's named most-likely-wrong, derived independently: widening the matcher to catch the glued-to-word form is the obvious fix and is exactly what produces the NEXT false denial - any argument containing `>` becomes a suspected redirect. Sweep real commands from this repo's own recipes for a new refusal. Compare verdicts against the PRE-CHANGE gate rather than reasoning about them: extract it with git show and feed both identical payloads.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-R1a"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A REFUTING finding names a concrete real-world command whose verdict changed for the worse.",
+    "A SUPPORTING finding reports the executed old-vs-new comparison table for every named form."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py plus verdict-only probes against both gate versions. Execute NOTHING - a verdict is the evidence."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-R1a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
