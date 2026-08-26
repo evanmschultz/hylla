@@ -1,0 +1,48 @@
+{
+  "id": "MV-D-d",
+  "cascade": "mcp-vector",
+  "parent": "MV-D",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "run_ingest attaches the resolved runtime to the ingest pipeline",
+  "objective": "BYTE-VERIFIED PRE-STATE. crates/hylla-mcp/src/tools/ingest.rs:428 async fn run_ingest sits in impl HyllaServer at crates/hylla-mcp/src/tools/ingest.rs:427. It builds the pipeline at crates/hylla-mcp/src/tools/ingest.rs:456 as IngestPipeline turbofished over adapter, doc_loader, blobs and calls .ingest at crates/hylla-mcp/src/tools/ingest.rs:458, and it NEVER calls with_content_embedding. A literal grep for IngestPipeline::new MISSES that site because the form is turbofished. THE CHANGE, ONE BLOCK. Chain .with_content_embedding, defined at crates/hylla-ingest/src/pipeline.rs:505 taking a ContentEmbeddingRuntime by value, onto the pipeline between crates/hylla-mcp/src/tools/ingest.rs:456 and :458, passing a clone of the private field MV-D-c added - ContentEmbeddingRuntime derives Clone at crates/hylla-ingest/src/embedding.rs:513 and the field is reachable directly because this impl block is in the SAME crate as the struct. NO accessor is added. This is the droplet that actually closes DL-161 for the MCP ingest surface: MV-D-c makes a vector-less server unbuildable, and this makes the runtime reach the pipeline that writes embeddings.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "MV-D-c"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-mcp",
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "run_ingest at crates/hylla-mcp/src/tools/ingest.rs:428 calls .with_content_embedding on the pipeline it builds at crates/hylla-mcp/src/tools/ingest.rs:456 BEFORE the .ingest call at crates/hylla-mcp/src/tools/ingest.rs:458.",
+    "rg -n with_content_embedding crates/hylla-mcp/src returns exactly ONE production hit, in crates/hylla-mcp/src/tools/ingest.rs. More than one means a second attachment path was introduced.",
+    "A test asserts the attachment is REAL and not merely present in source - the pipeline run_ingest builds carries the runtime, so an MCP ingest of eligible content cannot publish a wholly vector-less result. Absence of an embedding with no reported rejection is the DL-161 falsifier.",
+    "NO accessor method is added to HyllaServer. The field is read directly, since crates/hylla-mcp/src/tools/ingest.rs:427 is an impl block in the same crate as crates/hylla-mcp/src/lib.rs:282.",
+    "Hylla selects NO provider, model, dimension or timeout: no numeric dimension, model string, provider name or timeout literal is introduced into PRODUCTION code by this droplet.",
+    "app/src-tauri is EXCLUDED from the cargo workspace, so a workspace check cannot see a break there. BYTE-VERIFIED SAFE FOR THIS DROPLET: app/src-tauri/Cargo.toml:65-71 does not depend on hylla-mcp. No public signature changes here in any case."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 20,
+    "test_loc": 90,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp -E 'test(ingest)'",
+    "NARROWEST COMMAND. Overlaps MV-D-a and MV-D-c at -p hylla-mcp. blocked_by reaches MV-D-c, which is itself blocked_by MV-D-a, so no -p hylla-mcp sibling runs concurrently with it. Disjoint from every -p hylla-cli sibling."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

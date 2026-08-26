@@ -1,0 +1,37 @@
+{
+  "id": "MV-V-a1",
+  "cascade": "mcp-vector",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "hylla_search wire params gain the vector MODE payload",
+  "objective": "DL-239 shape, first half: THE WIRE ONLY. SearchParams at crates/hylla-mcp/src/tools/search.rs:205 gains one optional mode field carrying a new VectorMode payload type. NO dispatcher change, NO new wire name, NO new tool, NO registry edit, NO description edit. BYTE-VERIFIED PRE-STATE. SearchParams derives Debug, Deserialize and JsonSchema at crates/hylla-mcp/src/tools/search.rs:203 and carries serde deny_unknown_fields at crates/hylla-mcp/src/tools/search.rs:204, so a field added here is schema-visible and a misspelling is a loud deserialization error. SearchParams has NO k field today and a top-level REQUIRED k would break every existing keyword call, so k lands INSIDE VectorMode and is REQUIRED THERE, with NO serde default on it. WHERE THE REPO PUTS A POSITIVE BOUND, byte-verified at two sites: the wire type is a plain u32 and the NonZeroU32 conversion happens in the tool body against the EXISTING ToolError ZeroBound variant at crates/hylla-mcp/src/tools/search.rs:55-59 - see crates/hylla-mcp/src/tools/analytics.rs:297 and crates/hylla-mcp/src/tools/link.rs:167. That convention also avoids resting on an unverified schemars JsonSchema impl for NonZeroU32, schemars being pinned at Cargo.toml:27. NO optional-k-with-a-default is introduced anywhere, which is the silent cap that vector_search's NonZeroU32 parameter at crates/hylla-search/src/vector.rs:30 and its no-default-k rustdoc at crates/hylla-search/src/vector.rs:21-22 exist to prevent. mode ABSENT means keyword, the behaviour every existing caller already has. VectorMode carries serde deny_unknown_fields so a misspelled inner key is loud too. NOTHING OUTSIDE THIS CRATE CONSTRUCTS SearchParams: rg -n SearchParams over crates and app/src-tauri/src returns crates/hylla-mcp/src/tools/search.rs ONLY, so struct-literal churn is the helper at crates/hylla-mcp/src/tools/search.rs:425 plus sites at :426, :587, :619, :663, :804, :924, :992. SUPERSEDES the void stub MV-V-a.",
+  "status": "failed",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "planner",
+      "body": "VOID STUB, NOT WORK. Emitted during a bisect of the shell classifier that rejects a semicolon inside a quoted node.py argument, and so carries no acceptance and no validation_plan. acceptance, validation_plan, paths, crates and sizing are CREATE-ONLY in node.py and the write gate refuses rm on a node record, so an incomplete record cannot be repaired and must be voided. Superseded by MV-V-a2. Nothing is blocked_by this id."
+    }
+  ],
+  "outcome": null
+}

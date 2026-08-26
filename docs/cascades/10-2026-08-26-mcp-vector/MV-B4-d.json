@@ -1,0 +1,51 @@
+{
+  "id": "MV-B4-d",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Classify the missing-embedding-declaration FeError as 400 rather than falling through to 500",
+  "objective": "BYTE-VERIFIED PRE-STATE, RE-DERIVED 2026-08-26. crates/hylla-fe-api/src/api.rs:89-104 impl IntoResponse for FeError. Its status match runs :91-97 and the FINAL arm at :96 is a bare underscore to StatusCode INTERNAL_SERVER_ERROR. SECOND CATCH-ALL IN THE SAME FILE - the MV-B4-c variant lands there silently and the devserver returns 500. DL-161 says a MISSING declaration is INVALID INPUT, and the file already routes FeError InvalidInput to BAD_REQUEST at :95, so 400 is the correct class and 500 is a misreport of a user configuration error as a server fault. Split out of MV-B4-c rather than folded in - crates/hylla-fe-api/src/dto.rs FeError plus crates/hylla-fe-api/src/api.rs map_code_ingest_error plus this impl is THREE production symbols, which is OVER the DL-143 line. Kept separate and ordered rather than shipped oversize.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4-c"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "crates/hylla-fe-api/src/api.rs impl IntoResponse for FeError gains an explicit arm mapping the MV-B4-c variant to StatusCode BAD_REQUEST, placed above the underscore arm at :96.",
+    "The underscore arm at :96 is NOT removed and NOT widened. Only one named arm is added.",
+    "A test asserts the HTTP status is 400 and the JSON body error string names the missing embedding declaration. Per HYLLA.md section 9 the FE error surface assertion targets the response body, not a console line."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 8,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-fe-api -E test(missing_embedding_declaration)",
+    "No pub signature change and no new pub variant in this droplet, so no workspace check is required here. MV-B4-c already carries it.",
+    "NOT concurrent with any sibling. Overlaps MV-B4-c on crates/hylla-fe-api/src/api.rs and on the hylla-fe-api suite."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "planner",
+      "body": "UNKNOWNS - none open. DL-143 ARITHMETIC - 1 production symbol, the IntoResponse impl for FeError at crates/hylla-fe-api/src/api.rs:89, 1 production file, prod_loc 8 estimated HIGH. fixture_sites 0. SPLIT RATIONALE - folding this into MV-B4-c would make that droplet 3 production symbols, which is OVER the DL-143 line, so it is ordered rather than shipped oversize."
+    }
+  ],
+  "outcome": null
+}

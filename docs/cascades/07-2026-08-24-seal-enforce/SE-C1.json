@@ -36,7 +36,9 @@
     "SE-B11-build-qa-proof",
     "SE-B11-build-qa-falsification",
     "SE-B12-build-qa-proof",
-    "SE-B12-build-qa-falsification"
+    "SE-B12-build-qa-falsification",
+    "SE-B13-build-qa-proof",
+    "SE-B13-build-qa-falsification"
   ],
   "paths": [],
   "crates": [],

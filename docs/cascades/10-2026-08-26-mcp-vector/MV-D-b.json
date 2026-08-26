@@ -1,0 +1,53 @@
+{
+  "id": "MV-D-b",
+  "cascade": "mcp-vector",
+  "parent": "MV-D",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "common.rs corpus opener yields the SAME Cascade and resolved width",
+  "objective": "build_server reaches storage ONLY through common::open_storage at crates/hylla-cli/src/cmd/serve.rs:132, and that fn DISCARDS both the Cascade and the resolved width - the exact two arguments hylla_ingest::resolve_content_embedding_runtime at crates/hylla-ingest/src/content_runtime.rs:239 requires. BYTE-VERIFIED PRE-STATE. crates/hylla-cli/src/cmd/common.rs:431 open_storage calls resolve_dirs_and_embedding_dim at crates/hylla-cli/src/cmd/common.rs:241 and then open_corpus_storage_at_dim at crates/hylla-cli/src/cmd/common.rs:433, returning a bare LibsqlStorage. resolve_dirs_and_embedding_dim builds the cascade at crates/hylla-cli/src/cmd/common.rs:244 and drops it on return. THE CHANGE. Add pub async fn open_corpus_with_cascade in crates/hylla-cli/src/cmd/common.rs returning anyhow Result of a three-tuple LibsqlStorage, Cascade, Option Resolved NonZeroU32, built from ONE build_cascade at crates/hylla-cli/src/cmd/common.rs:69 plus resolve_data_dirs plus resolve_embed_content_dim at crates/hylla-cli/src/cmd/common.rs:218 - never a second cascade. Rewrite open_storage to delegate to it and return only the storage, so its PUBLIC SIGNATURE IS UNCHANGED and its three production callers at crates/hylla-cli/src/cmd/serve.rs:132, crates/hylla-cli/src/cmd/skill.rs:196 and crates/hylla-cli/src/cmd/retraction.rs:298 plus roughly eleven test callers need ZERO edits. LOCK TEST IS NOT TRIPPED, and this is WHY the new fn owns the call site rather than adding one. replacement_opener_has_exactly_two_non_test_callers at crates/hylla-cli/src/cmd/common.rs:864 asserts exactly THREE production occurrences of the open_corpus_storage_at_dim token - the definition at crates/hylla-cli/src/cmd/common.rs:364, one more in common.rs, one in cmd/ingest.rs - and asserts the common.rs count is exactly 2. The single production call MOVES from open_storage into open_corpus_with_cascade, so both counts are byte-identical afterwards. That scan also asserts at most ONE cfg-test split point per file, so no second cfg-test module may be added to crates/hylla-cli/src/cmd/common.rs. THE DUPLICATE IS OUT OF SCOPE. crates/hylla-cli/src/cmd/common.rs:277 is a SECOND anyhow-based resolve_content_embedding_runtime returning an Option, still called from cmd/ingest.rs. Deduping it is EMB2-C. Do NOT touch it, do NOT call it, and add NO fifth definition of EMBED_CONTENT_ALGO - it already exists at crates/hylla-ingest/src/content_runtime.rs:31, crates/hylla-cli/src/cmd/common.rs:178, crates/hylla-fe-api/src/bin/devserver.rs:113 and app/src-tauri/src/hylla.rs:243.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-cli/src/cmd/common.rs"
+  ],
+  "crates": [
+    "hylla-cli",
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "crates/hylla-cli/src/cmd/common.rs exposes pub async fn open_corpus_with_cascade returning the opened LibsqlStorage together with the Cascade it was resolved from and the Option Resolved NonZeroU32 width, all derived from exactly ONE build_cascade call.",
+    "open_storage at crates/hylla-cli/src/cmd/common.rs:431 keeps a byte-identical public signature and delegates. rg -n open_storage over crates/hylla-cli/src shows the same three production call sites at crates/hylla-cli/src/cmd/serve.rs, crates/hylla-cli/src/cmd/skill.rs and crates/hylla-cli/src/cmd/retraction.rs, all UNEDITED.",
+    "replacement_opener_has_exactly_two_non_test_callers at crates/hylla-cli/src/cmd/common.rs:864 PASSES UNMODIFIED. Editing that test to accommodate this change is a FAILURE of this droplet, not a fix.",
+    "A new test proves single-cascade agreement: the Cascade returned alongside the storage resolves the SAME width the storage was opened at. Falsifier - two independently built cascades could disagree after a mid-run env edit, which is the exact hazard crates/hylla-ingest/src/content_runtime.rs:206-209 documents.",
+    "Hylla selects NO provider, model, dimension or timeout: no numeric dimension, model string, provider name or timeout literal is introduced into PRODUCTION code by this droplet.",
+    "cargo check --workspace --all-targets --all-features is clean. app/src-tauri is EXCLUDED from the workspace so that check cannot see a break there - BYTE-VERIFIED SAFE HERE because app/src-tauri/Cargo.toml:65-71 does not depend on hylla-cli."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 60,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-cli -E 'test(common)'",
+    "cargo check -p hylla-cli --all-targets --all-features",
+    "NARROWEST COMMANDS. Both are scoped to -p hylla-cli and are DISJOINT from MV-D-a, which runs only -p hylla-mcp, so MV-D-a and this node may run concurrently. MV-D-b2 also runs -p hylla-cli and carries blocked_by on this node."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "planner",
+      "body": "DL-143 ARITHMETIC. 2 blocks, 1 production file, 1 crate. Block 1 = new pub async fn open_corpus_with_cascade in crates/hylla-cli/src/cmd/common.rs, roughly 14 lines of code plus roughly 20 lines of doc. Block 2 = open_storage at crates/hylla-cli/src/cmd/common.rs:431 rewritten to delegate, roughly 4 lines of code plus roughly 8 lines of reworded doc, SIGNATURE UNCHANGED. Sum roughly 46, declared 60, estimated HIGH per the standing presumption of under-count and kept under the 61 line justification threshold. WHY NOT A RETURN STRUCT: a named OpenedCorpus type would be a THIRD symbol and push this over budget for no behavioural gain - crates/hylla-cli/src/cmd/common.rs:241 already returns a tuple of DataDirs and Option Resolved NonZeroU32, so a three-tuple matches existing local convention. WHY open_storage KEEPS ITS SIGNATURE: changing it would force edits at crates/hylla-cli/src/cmd/serve.rs:132, crates/hylla-cli/src/cmd/skill.rs:196 and crates/hylla-cli/src/cmd/retraction.rs:298, taking this droplet to 4 production files, over the hard 3-file cap. UNKNOWN U5, not closed: I did not enumerate whether any hylla-cli test asserts on open_storage's exact return TYPE rather than just binding it. Roughly eleven test call sites exist in crates/hylla-cli/src/cmd/common.rs and crates/hylla-cli/src/cmd/ingest.rs and all bind the value, so none should need editing, but the builder must re-derive that before claiming zero churn."
+    }
+  ],
+  "outcome": null
+}

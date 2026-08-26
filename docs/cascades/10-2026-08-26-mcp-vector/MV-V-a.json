@@ -1,0 +1,44 @@
+{
+  "id": "MV-V-a",
+  "cascade": "mcp-vector",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "hylla_search wire params gain the vector MODE payload",
+  "objective": "DL-239 shape, first half: THE WIRE ONLY. SearchParams at crates/hylla-mcp/src/tools/search.rs:205 gains one optional mode field carrying a new VectorMode payload type. NO dispatcher change, NO new wire name, NO new tool, NO registry edit. BYTE-VERIFIED PRE-STATE. SearchParams derives Debug, Deserialize and JsonSchema at crates/hylla-mcp/src/tools/search.rs:203 and carries serde deny_unknown_fields at crates/hylla-mcp/src/tools/search.rs:204, so a field added here is schema-visible and a misspelling is a loud deserialization error. SearchParams has NO k field today and a top-level REQUIRED k would break every existing keyword call, so k lands INSIDE VectorMode and is REQUIRED THERE, with NO serde default on it. WHERE THE REPO PUTS A POSITIVE BOUND, byte-verified at two sites: the wire type is a plain u32 and the NonZeroU32 conversion happens in the tool body against the EXISTING ToolError ZeroBound variant at crates/hylla-mcp/src/tools/search.rs:55-59 - see crates/hylla-mcp/src/tools/analytics.rs:297 and crates/hylla-mcp/src/tools/link.rs:167. This droplet therefore introduces NO optional-k-with-a-default anywhere, which is exactly the silent cap that hylla_search vector_search's NonZeroU32 parameter at crates/hylla-search/src/vector.rs:30 and its no-default-k rustdoc at crates/hylla-search/src/vector.rs:21-22 exist to prevent. mode ABSENT means keyword, which is the behaviour every existing caller already has - not a default k and not a silently chosen mode. VectorMode itself carries serde deny_unknown_fields so a misspelled inner key is loud too. NOTHING OUTSIDE THIS CRATE CONSTRUCTS SearchParams: rg -n SearchParams over crates and app/src-tauri/src returns crates/hylla-mcp/src/tools/search.rs ONLY, so the struct-literal churn is the helper params_at at crates/hylla-mcp/src/tools/search.rs:425 plus the seven inline sites at crates/hylla-mcp/src/tools/search.rs:426, :587, :619, :663, :804, :924 and :992.",
+  "status": "failed",
+  "risky": true,
+  "blocked_by": [
+    "MV-B4",
+    "MV-B5b"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/search.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 30,
+    "test_loc": 95,
+    "prod_files": 1
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "planner",
+      "body": "VOID STUB, NOT WORK. Created without --acceptance and --validation-plan by planner error. Those fields are CREATE-ONLY - node.py SETTABLE is status, title, objective, risky, require_children_complete - and the write gate refuses rm on a node record, so the record cannot be repaired in place by anyone. Superseded by MV-V-a1, which carries the identical scope with full acceptance and validation_plan. Nothing is blocked_by this id. TOOL DEFECT WORTH RECORDING: create is the only writer of acceptance, validation_plan, paths, crates and sizing, so one omitted flag is unrecoverable and costs an id."
+    }
+  ],
+  "outcome": null
+}

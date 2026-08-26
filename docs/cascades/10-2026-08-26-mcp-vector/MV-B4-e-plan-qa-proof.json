@@ -1,0 +1,36 @@
+{
+  "id": "MV-B4-e-plan-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: the fixture migration is sized from an enumerated count",
+  "objective": "MV-B4-e migrates the test sites a hard-fail guard invalidates. Confirm its sizing rests on an ENUMERATED integer from MV-B4-P0, not on the inherited 44 upper bound, and that the shared test helper is its own unit of work rather than assumed. Costing fixtures at zero is the most repeated sizing defect in this repo.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The site count is re-derived by a STATED rg invocation that appears in the record and reproduces when run.",
+    "Arm A is implemented and NO production declared-vectorless builder appears anywhere in the decomposition. A production escape hatch from the embeddings invariant is a BLOCKING finding whatever its ergonomic justification."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read-only. rg plus the record. No cargo (METHODOLOGY 5.1)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B4-e",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

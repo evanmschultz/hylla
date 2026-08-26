@@ -1,0 +1,36 @@
+{
+  "id": "MV-B4-e-plan-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Falsify: the migration reintroduces the vector-less escape by another name",
+  "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: arm B was refused, so the pressure of ~44 sites will push the same capability back in under a different name - a test-support constructor that is reachable from production, a default that makes the runtime optional again, a builder marked test-only but not cfg-gated, or a fixture helper exported from a non-test module. Find it. Also attack the count: does the enumerated figure cover sites that ingest ELIGIBLE content, or merely sites that call ingest?",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A REFUTING finding names the symbol and shows a production path reaching it.",
+    "A SUPPORTING finding enumerates the helper's visibility, its cfg gating, and every module that can reach it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read-only. rg plus the record. No cargo."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B4-e",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

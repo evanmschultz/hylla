@@ -1,0 +1,43 @@
+{
+  "id": "SE-B13",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Stop reporting a real seal as zero seals",
+  "objective": "A seal whose blocker set is incomplete is skipped before it is counted, so the checker emits BOTH a precise 'missing blockers' problem AND a second one asserting the cascade has ZERO seal nodes - which is FALSE when a correctly-shaped seal is sitting in the directory. A live sub-planner reported it as a suspected checker defect after reading the record and seeing confluence/seal present. One cause must not produce two problems, and no problem may state something untrue: fail-loud means the message names the real fault.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-SEAL",
+    "SE-B12"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A cascade holding exactly one SHAPE-VALID seal (structural_type confluence, kind seal) whose blocker set is incomplete reports the missing-blockers problem ONLY. The zero-seals message does NOT also fire. RE-DERIVE the skip site; it was a continue immediately before the append.",
+    "A cascade with genuinely NO seal node still reports the zero-seals problem, and a cascade with TWO shape-valid seals still reports the count problem. Both are RED-BEFORE/GREEN-AFTER or GREEN/GREEN controls, labelled as such.",
+    "The count is taken over SHAPE-VALID seals; blocker completeness is a SEPARATE assertion. The two questions are not folded back together.",
+    "Every cascade directory keeps its exact current problem count except for the double-report being removed. Counts re-derived by running the checker, never copied."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "test_loc": 45,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py then check_nodes.py over every cascade dir. SHARES A TEST SCOPE with every other check_nodes.py droplet - METHODOLOGY 2.3 forbids concurrent execution with one."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

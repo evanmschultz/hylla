@@ -1,0 +1,37 @@
+{
+  "id": "SE-B13-build-qa-proof",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: one cause reports one problem",
+  "objective": "Confirm (proof) or refute (falsification) that separating shape-validity from blocker completeness removed the false zero-seals message without weakening either check. FALSIFICATION's named most-likely-wrong, derived independently: the split lets a shape-valid-but-unblocked seal now COUNT as the cascade's one seal, so a cascade could pass the count check while its barrier is open. Verify the missing-blockers problem still fires and still keeps the directory RED.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B13"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The barrier is not weakened: an incomplete seal still leaves the directory RED."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py plus check_nodes.py over every cascade dir. Runs after its target, never beside a sibling."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B13",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

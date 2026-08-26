@@ -1,0 +1,31 @@
+{
+  "id": "MV-B4-P1",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "VOID RECORD - superseded by MV-B4-P0, orchestrator delete",
+  "objective": "VOID. Created by an incomplete node.py create invocation while the planner was bisecting a shell-classifier refusal. node.py exposes paths, crates, acceptance and validation_plan ONLY on create, refuses a re-create of an existing id, and offers no delete subcommand, so this stub cannot be repaired in place or removed by the planner. The real probe is MV-B4-P0. ORCHESTRATOR ACTION - delete this file. It carries no work.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

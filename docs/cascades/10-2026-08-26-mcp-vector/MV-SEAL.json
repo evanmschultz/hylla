@@ -17,7 +17,9 @@
     "MV-B4-plan-qa-proof",
     "MV-B4-plan-qa-falsification",
     "MV-V-plan-qa-proof",
-    "MV-V-plan-qa-falsification"
+    "MV-V-plan-qa-falsification",
+    "MV-B4-e-plan-qa-proof",
+    "MV-B4-e-plan-qa-falsification"
   ],
   "paths": [],
   "crates": [],

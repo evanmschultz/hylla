@@ -50,6 +50,36 @@
       "ts": "2026-08-26",
       "author": "planner",
       "body": "SIZING, DL-143 ARITHMETIC. 4 distinct production symbols. 1. pub enum IngestError, crates/hylla-ingest/src/pipeline.rs:121, gains a variant. 2. the ingest_inner body that builds the ChangeSet and reaches :1105, gains the pre-write reject guard. 3. an eligible-count helper in crates/hylla-ingest/src/embedding.rs reusing node.core.embedding_eligibility. 4. map_code_ingest_error, crates/hylla-fe-api/src/api.rs:199, gains the typed arm. 4 symbols is OVER the 3-symbol line, across 3 production files and 2 crates, so this is a kind=plan sub-plan and NEVER an oversize droplet. prod_loc ~80 is an ESTIMATE HIGH per the standing under-estimation record. ENUM BLAST RADIUS, METHODOLOGY 2.2.3, ENUMERATED. The enums the dispatch brief named are BOTH crate-private and take ZERO out-of-crate matches. rg -n EmbeddingRunReportState:: crates app/src-tauri --glob NOT hylla-ingest exits 1, zero matches, because report.rs:37 declares it with no pub. rg -n EmbeddingRequest:: crates app/src-tauri --glob NOT hylla-ingest exits 1, zero matches, because pipeline/checkpoint_digest.rs:40 declares it pub-crate. THE ENUM THAT ACTUALLY HAS BLAST RADIUS IS IngestError, WHICH THE BRIEF DID NOT NAME. rg -n IngestError:: crates app/src-tauri --glob NOT hylla-ingest returns crates/hylla-fe-api/src/api.rs:201,204,207,208,209,210,211,212,213,214 plus doc-comment-only hits at crates/hylla-checks/src/sarif_ingest.rs:77,80, a DIFFERENT IngestError, and crates/hylla-cli/src/cmd/ingest.rs:650. api.rs is SCOPED IN above rather than deferred, because its catch-all at :215 means a new variant would compile silently."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "FORK RULED BY THE ORCHESTRATOR FROM THE RECORD, NOT ESCALATED - DL-161 ALREADY DECIDES IT. TAKE ARM A. Attach a runtime at the affected test sites; do NOT add arm B's production declared-vectorless builder. WHY, and the distinction is the one DL-161 exists to keep explicit: EMBEDDINGS REQUIRED is a GRAPH-VALIDITY invariant, NOT a workflow policy. Users DECLARE the provider, model, dimension, guards and fallback - Hylla chooses none of them - but users do NOT get to declare that a graph containing eligible content may be published without vectors. A production builder whose meaning is 'publish this vector-less on purpose' is exactly the escape hatch the unconditional hard-fail forbids, and shipping it to make ~44 test sites cheaper would trade the invariant for fixture convenience. The arm-B ordering reversal (landing before the guard so the guard never meets a red tree) is a second reason to refuse it: it would delete the RED-BEFORE evidence the droplet exists to produce."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ON THE ~44-SITE CHURN, WHICH IS THE REAL COST AND MUST NOT BE PRICED AT ZERO: use a SHARED TEST-SUPPORT HELPER that mints a fake runtime, so each site changes by roughly one line instead of by a hand-rolled construction. A #[cfg(test)] or hylla-test-support helper is legitimate - HYLLA.md section 8 forbids product PRIMITIVES living only behind cfg(test); it does not forbid test helpers. The helper is the child's first unit of work, and the per-site migration follows it. RE-DERIVE the site count rather than inheriting 44: it is an upper bound from call-site counting, and MV-B4-P0 exists to turn it into an enumerated integer."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ON THE RED-TREE WINDOW, unknown 3: the guard droplet and the fixture migration land in ONE COMMIT. The orchestrator holds sole commit authority precisely so a tree is never pushed red, and a commit is an ACCEPTANCE. Build them as separate droplets with separate QA - that is the attribution the cascade depends on - and stage them together. This is a sequencing answer, not a licence to merge the droplets."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ON UNKNOWN 2, EMB2 ADOPT-VS-SUPERSEDE: it IS ruled and recorded - DL-239, docs/MVP_DECISIONS_LOG.md. This cascade SUPERSEDES the EMB2-B and EMB2-D drops, which are now struck in docs/cascades/emb2.md with a pointer here. DL-162's four forks carry across VERBATIM and are NOT re-asked. The sub-planner reported it as unreadable, which is fair: it was ruled after MV-B4 was written."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR BRIEF ERROR, CORRECTED HERE BECAUSE THE DELEGATE CAUGHT IT. The dispatch told the sub-planner that 'two rounds of plan-QA findings are recorded' in this record's comments. They were NOT: MV-B4 carried exactly ONE planner comment, because round 1 returned SUPPORTED on this node and the round-2 verdicts were pasted onto the TWIN records, not onto the target. The findings reached the sub-planner only as dispatch prose, which is exactly the unverifiable channel METHODOLOGY section 3.1 defect 4 warns about. Findings that bind a child belong in the child's record."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "TWO SILENT SWALLOWS ON THE FE PATH, NOT ONE - the sub-planner found the second and it matters. Beyond map_code_ingest_error's catch-all arm, `impl IntoResponse for FeError` maps an unmatched variant to 500. A MISSING EMBEDDING DECLARATION IS INVALID INPUT AND MUST NOT SURFACE AS A SERVER FAULT - a 500 tells the user Hylla broke when in fact their declaration is absent, which is the opposite of failing loud with the real error. RE-DERIVE both sites."
     }
   ],
   "outcome": null
