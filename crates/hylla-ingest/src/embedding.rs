@@ -1056,6 +1056,28 @@ pub fn plan_content_embeddings<'a>(
     }))
 }
 
+/// Count of nodes structurally eligible for content embedding.
+///
+/// [`plan_content_embeddings`] answers this only on the `Configured` arm — its
+/// `Vectorless` arm returns before inspecting any payload — yet the
+/// publication guard must decide with no runtime, dimension, or I/O in hand.
+/// Delegates to [`hylla_model::NodeCore::embedding_eligibility`], the sole
+/// eligibility oracle; a second content/locator rule here would drift from it.
+///
+/// Zero is a legitimate answer, never an error: an empty or wholly contentless
+/// slice carries nothing embeddable. Rejecting is the caller's decision.
+pub(crate) fn eligible_content_count<'a>(nodes: impl IntoIterator<Item = &'a Node>) -> usize {
+    nodes
+        .into_iter()
+        .filter(|node| {
+            matches!(
+                node.core.embedding_eligibility(),
+                EmbeddingEligibility::Eligible
+            )
+        })
+        .count()
+}
+
 /// Resolves a configured plan through one deterministic read per source path.
 ///
 /// All file/raw/range/region faults are batch-fatal. Invalid UTF-8 is the one
@@ -1257,7 +1279,7 @@ mod tests {
     };
 
     use super::*;
-    use hylla_model::{ArtifactRef, NodeCore, NodeIdBuilder, SnapshotWindow};
+    use hylla_model::{ArtifactRef, NodeCore, NodeIdBuilder, SLOT_ANCHOR_KIND, SnapshotWindow};
     use smol_str::SmolStr;
 
     struct FakeEmbedder {
@@ -1607,6 +1629,83 @@ mod tests {
             EmbeddingPlan::Ready(plan) => plan,
             EmbeddingPlan::Vectorless { .. } => panic!("expected configured plan"),
         }
+    }
+
+    fn kinded(kind: &str, name: &str, content: Option<&str>, locator: Option<Locator>) -> Node {
+        let mut node = node(name, content, locator, Snapshot::new(1));
+        node.core.kind = SmolStr::new(kind);
+        node
+    }
+
+    /// Anchors the helper to every arm of the model oracle's precedence table.
+    #[test]
+    fn eligible_count_locks_the_four_precedence_arms() {
+        let bytes = b"abcdefghij";
+        let span = locator("a.rs", bytes, 0, 10);
+        let degenerate = locator("a.rs", bytes, 3, 3);
+        let cases: [(Node, bool, &str); 8] = [
+            (
+                kinded(SLOT_ANCHOR_KIND, "anchor", Some("text"), Some(span.clone())),
+                false,
+                "exact anchor kind wins over content and locator",
+            ),
+            (
+                kinded("registry.SlotAnchorish", "prefixed", Some("text"), None),
+                true,
+                "anchor arm is exact equality, never a prefix",
+            ),
+            (
+                node("direct", Some("text"), None, Snapshot::new(1)),
+                true,
+                "non-whitespace content",
+            ),
+            (
+                node("empty", Some(""), Some(span.clone()), Snapshot::new(1)),
+                false,
+                "empty content asserts no text, shadowing the locator",
+            ),
+            (
+                node("blank", Some(" \n\t"), Some(span.clone()), Snapshot::new(1)),
+                false,
+                "whitespace-only content shadows the locator",
+            ),
+            (
+                node("located", None, Some(span), Snapshot::new(1)),
+                true,
+                "content None with start_byte < end_byte",
+            ),
+            (
+                node("degenerate", None, Some(degenerate), Snapshot::new(1)),
+                false,
+                "empty byte range",
+            ),
+            (
+                node("bare", None, None, Snapshot::new(1)),
+                false,
+                "no content, no locator",
+            ),
+        ];
+
+        for (node, expected, why) in &cases {
+            assert_eq!(eligible_content_count([node]), usize::from(*expected), "{why}");
+        }
+        assert_eq!(
+            eligible_content_count(cases.iter().map(|(node, _, _)| node)),
+            cases.iter().filter(|(_, expected, _)| *expected).count(),
+        );
+    }
+
+    #[test]
+    fn eligible_count_is_zero_for_ineligible_and_empty_slices() {
+        let ineligible = [
+            kinded(SLOT_ANCHOR_KIND, "anchor", Some("text"), None),
+            node("blank", Some("   "), None, Snapshot::new(1)),
+            node("bare", None, None, Snapshot::new(1)),
+        ];
+        assert_eq!(eligible_content_count(&ineligible), 0);
+
+        let empty: [Node; 0] = [];
+        assert_eq!(eligible_content_count(&empty), 0);
     }
 
     #[test]

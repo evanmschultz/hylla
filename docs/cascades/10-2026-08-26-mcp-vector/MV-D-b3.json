@@ -7,7 +7,7 @@
   "lens": null,
   "title": "hylla-test-support fixture emitting a complete models.embed_content declaration",
   "objective": "MV-D-c makes build_server REQUIRE a resolved runtime, and NOTHING on the serve path declares models.embed_content today - rg -n embed_content over crates/hylla-cli/src/cmd/serve.rs returns ZERO. ELEVEN call paths break: seven in-src build_server sites at crates/hylla-cli/src/cmd/serve.rs:297, :328, :348, :364, :392, :409, :424, plus FOUR integration files that spawn the hylla binary as a subprocess - crates/hylla-cli/tests/serve_settings_wired.rs, crates/hylla-cli/tests/serve_stdout_purity.rs, crates/hylla-cli/tests/lagom_compat.rs, crates/hylla-cli/tests/search_after_cli_ingest.rs. THE HOME IS ALREADY RULED IN-TREE, byte-verified: crates/hylla-cli/Cargo.toml:44-47 states that a cfg-test mod inside src is INVISIBLE to integration targets and that duplicating it is copy-paste divergence, and it dev-depends on hylla-test-support for exactly that reason. So the fixture goes in hylla-test-support, reachable from src cfg-test modules AND from tests targets AND from crates/hylla-mcp, which dev-depends on it at crates/hylla-mcp/Cargo.toml:46. THE CHANGE. One pub fn in crates/hylla-test-support/src/fixtures.rs taking a base_url and returning the complete embed_content TOML text - provider route with base_url, auth_mode none so NO secret is involved, timeout_ms and connect_timeout_ms, plus model, embedding_dim, tokenizer, max_input_tokens, margin, fallback_policy. It PAIRS with spawn_fixture_server at crates/hylla-test-support/src/fixture_server.rs:28, which already returns a local base_url, so a caller gets a route that resolves without a network. NO NEW DEPENDENCY: the fixture is a String, so hylla-test-support needs neither hylla-llm nor hylla-ingest nor hylla-config - its dependency list at crates/hylla-test-support/Cargo.toml:11-21 stands unchanged. WHY EVERY LEAF: crates/hylla-cli/src/cmd/common.rs:448 records the eight probed leaves verbatim and crates/hylla-ingest/src/content_runtime.rs:229-238 enumerates a distinct typed error per missing piece, so a partial table fails loud rather than degrading. The existing partial fixtures at crates/hylla-cli/src/cmd/common.rs:564 and :579 declare model and embedding_dim ONLY and are NOT sufficient.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-SEAL"
@@ -48,7 +48,31 @@
       "ts": "2026-08-26",
       "author": "planner",
       "body": "DL-143 ARITHMETIC. 1 production block - one pub fn in crates/hylla-test-support/src/fixtures.rs - plus a one-line re-export in crates/hylla-test-support/src/lib.rs, which is the same cohesive cluster and not a second symbol. 2 production files, under the hard 3-file cap. prod_loc 45 = roughly 25 lines of TOML text emission plus roughly 20 lines of doc, estimated HIGH per the standing presumption of under-count. test_loc 40 = a parse-and-leaf-presence assertion. WHY THIS IS A SEPARATE NODE AND NOT ZERO: costing fixtures at zero is the standing sizing defect in this repo, and without this node MV-D-c would carry both the wiring AND the authoring of a complete eight-leaf declaration consumed by eleven call paths, landing it well over budget. UNKNOWN U8, NOT CLOSED: I did not read crates/hylla-test-support/src/fixtures.rs, only confirmed it exists and that crates/hylla-test-support/src/lib.rs mentions embed. The builder RE-DERIVES whether fixtures.rs is the right module in that crate or whether a sibling module is the better home, and re-derives the exact export shape at crates/hylla-test-support/src/lib.rs before writing. UNKNOWN U9: I did not verify that spawn_fixture_server at crates/hylla-test-support/src/fixture_server.rs:28 returns a base_url in the exact shape an openai-compat provider route expects. If it does not, the four integration tests may need a different route strategy and MV-D-c grows."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED. The fixture declares every leaf whose ABSENCE the production resolver rejects with a distinct typed error, so a partial table fails at resolution rather than silently half-working - and the builder derived that set from the resolver's own real-cascade tests rather than from the brief's line hints. auth_mode is none, so no env var and no secret: verified by tracing that the secret-resolution path is never reached. Both timeouts are declared explicitly per DL-162 F2, which requires them and forbids Hylla choosing a default. Cargo.toml untouched. No fifth EMBED_CONTENT_ALGO - the fixture spells the table in TOML text and adds no Rust const."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT REFUSED TO FAKE THE ONE CLAUSE IT COULD NOT SATISFY, which is the behaviour worth recording. Acceptance asked the test to assert the emitted text PARSES as TOML. hylla-test-support declares no TOML parser and adding one would edit the Cargo.toml the same droplet forbids touching, so it asserted leaf presence and interpolation and stated plainly that parse-validity is NOT covered here - it is proven where the fixture is consumed by a crate that owns hylla-config, i.e. MV-D-c. A hand-rolled parser would have satisfied the clause and proven nothing. FLAGGED so the gap is not mistaken for coverage."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "WAVE-GATE EVIDENCE, RUN BY THIS DROPLET: cargo check --workspace --all-targets --all-features exits 0 with exactly ONE warning - the dead_code on the MV-B4-a helper that has no caller until MV-B4-b lands. So the workspace type-checks clean today; it is the clippy -D warnings row that will be red until that chain closes. Stated as a measurement rather than an expectation."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "cargo nextest run -p hylla-test-support: 12/12 passed",
+      "cargo check --workspace --all-targets --all-features: exit 0, one dead_code warning",
+      "Eleven affected call paths re-derived and confirmed",
+      "GAP STATED: TOML parse-validity not asserted here; proven at MV-D-c"
+    ],
+    "ts": "2026-08-26"
+  }
 }

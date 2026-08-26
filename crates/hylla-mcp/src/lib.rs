@@ -18,6 +18,8 @@ pub mod filter;
 pub mod registry;
 pub mod scope;
 pub mod skills_content;
+#[cfg(test)]
+mod testing;
 pub mod view;
 
 /// The `hylla_*` tool implementations. Declared inline here rather than via

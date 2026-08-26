@@ -13,7 +13,9 @@
     "MV-B4-a"
   ],
   "paths": [
-    "crates/hylla-ingest/Cargo.toml"
+    "crates/hylla-ingest/Cargo.toml",
+    "crates/hylla-ingest/src/testing.rs",
+    "crates/hylla-ingest/src/lib.rs"
   ],
   "crates": [
     "hylla-ingest"
@@ -38,6 +40,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "PATHS CORRECTED, AND THE OMISSION WAS THE ORCHESTRATOR'S. This node was created during the MV-B4-e split with paths holding ONLY the manifest - but a feature-gated helper needs a SOURCE file and a module declaration, so a builder scoped to the manifest alone could not have written it at all. Added the helper module and the lib declaration. Same class as the MV-B5 paths defect earlier today: a node split under time pressure inherits the parent's shape and loses a file. The acceptance clause about the enumerated site inventory belongs to MV-B4-e2, not here - it is harmless on this node but it is noise, and a reader should treat e1 as the HELPER only."
+    }
+  ],
   "outcome": null
 }

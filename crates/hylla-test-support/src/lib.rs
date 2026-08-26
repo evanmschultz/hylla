@@ -20,3 +20,4 @@ pub mod fixture_server;
 pub mod fixtures;
 
 pub use contract::storage_contract_suite;
+pub use fixtures::embed_content_declaration;

@@ -94,6 +94,46 @@ pub fn make_many_nodes(artifact: &ArtifactRef, count: usize, version: i64) -> Ve
         .collect()
 }
 
+/// The COMPLETE `models.embed_content` declaration plus the provider route it
+/// names, routed at `base_url`.
+///
+/// Every ingest/serve surface rejects a PARTIAL entry — each absent leaf is its
+/// own typed reject, never a Hylla-chosen value — so a test cascade that
+/// declares less than the whole entry fails at resolution, not at use. Pair with
+/// [`crate::fixture_server::spawn_fixture_server`] for a route reachable without
+/// a network.
+///
+/// `auth_mode = "none"`: no key variable is named, so no fixture ever depends on
+/// a secret or on ambient env.
+///
+/// Both outbound bounds are DECLARED: Hylla mints no timeout, and an omitted
+/// bound is a reject rather than an unbounded client.
+///
+/// # Panics
+/// When `base_url` carries a `"` or `\`, which a TOML basic string cannot hold
+/// verbatim — emitting malformed TOML would surface far from its cause.
+pub fn embed_content_declaration(base_url: &str) -> String {
+    assert!(
+        !base_url.contains(['"', '\\']),
+        "base_url is emitted as a TOML basic string: {base_url}"
+    );
+    format!(
+        "[models.embed_content]\n\
+         model = \"fixture/text-embedding-fixture\"\n\
+         embedding_dim = 8\n\
+         max_input_tokens = 8192\n\
+         margin = 0\n\
+         tokenizer = \"cl100k_base\"\n\
+         fallback_policy = \"split\"\n\
+         \n\
+         [providers.fixture]\n\
+         base_url = \"{base_url}\"\n\
+         auth_mode = \"none\"\n\
+         timeout_ms = 30000\n\
+         connect_timeout_ms = 5000\n"
+    )
+}
+
 /// Wraps `nodes` into the sole atomic write batch `Storage::apply` accepts,
 /// with no evictions and no edges — the contract suite only needs node
 /// semantics; edge coverage lives in each adapter's own tests.
@@ -103,5 +143,50 @@ pub fn make_changeset(scope: Scope, nodes: Vec<Node>) -> ChangeSet {
         evict_file_paths: Vec::new(),
         nodes,
         edges: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Leaf presence is the assertable half here. RESOLUTION is NOT asserted:
+    /// this crate depends on neither `hylla-config` nor `hylla-ingest`, and a
+    /// hand-rolled parser would prove a fixture against itself rather than
+    /// against the production resolver — the consuming crates own that.
+    #[test]
+    fn declaration_carries_every_leaf_the_resolver_rejects_the_absence_of() {
+        let toml = embed_content_declaration("http://127.0.0.1:1/v1");
+        for leaf in [
+            "[models.embed_content]",
+            "model = ",
+            "embedding_dim = ",
+            "max_input_tokens = ",
+            "margin = ",
+            "tokenizer = ",
+            "fallback_policy = ",
+            "[providers.fixture]",
+            "base_url = \"http://127.0.0.1:1/v1\"",
+            "timeout_ms = ",
+            "connect_timeout_ms = ",
+        ] {
+            assert!(toml.contains(leaf), "missing {leaf} in:\n{toml}");
+        }
+    }
+
+    /// A fixture that named a key variable would make every consumer depend on
+    /// ambient env and put a secret one edit away.
+    #[test]
+    fn declaration_names_no_secret() {
+        let toml = embed_content_declaration("http://127.0.0.1:1/v1");
+        assert!(toml.contains("auth_mode = \"none\""), "{toml}");
+        assert!(!toml.contains("key_env_var"), "{toml}");
+        assert!(!toml.contains("api_key"), "{toml}");
+    }
+
+    #[test]
+    #[should_panic(expected = "TOML basic string")]
+    fn a_base_url_unrepresentable_in_a_basic_string_fails_loud() {
+        let _ = embed_content_declaration("http://127.0.0.1:1/\"v1");
     }
 }

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "hylla-mcp shared test constructor for ContentEmbeddingRuntime",
   "objective": "Land a crate-internal test-only constructor so the 114 HyllaServer::new sites never each mint a runtime. NEW FILE crates/hylla-mcp/src/testing.rs holding pub(crate) fn content_embedding_runtime returning ContentEmbeddingRuntime, declared from crates/hylla-mcp/src/lib.rs by a single cfg-test mod testing line. BYTE-VERIFIED CONSTRUCTIBILITY, NO new dependency needed. crates/hylla-mcp/Cargo.toml:26 already depends on hylla-llm as a NORMAL dependency and crates/hylla-mcp/Cargo.toml:21 on hylla-ingest, so OpenAiCompat::bounded at crates/hylla-llm/src/openai_compat.rs:88 is reachable, is pub, sits behind NO feature gate, and performs NO network I/O - it only builds a reqwest Client and wraps it in the unforgeable BoundedEmbedder. ContentEmbeddingRuntime::new at crates/hylla-ingest/src/embedding.rs:559 takes embedder, GuardConfig, TokenCounter, model, NonZeroU32 dimension, FallbackPolicy, and rejects a model string that is not byte-identical to Embedder::model_id, per crates/hylla-ingest/src/embedding.rs:571-577. The helper declares every one of those values itself, as TEST data. CONTEXT: crates/hylla-mcp has NO tests directory - src and Cargo.toml only - so every one of the 114 HyllaServer::new sites is inside a cfg-test module in this crate and a cfg-test pub-crate module reaches all of them.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-SEAL"
@@ -47,7 +47,26 @@
       "ts": "2026-08-26",
       "author": "planner",
       "body": "DL-143 ARITHMETIC. 0 production blocks. The only production-file touch is a single cfg-test mod line in crates/hylla-mcp/src/lib.rs, declared as 2 prod LOC and 1 prod file so the shared-file collision check against MV-D-c still sees the overlap - MV-D-c carries blocked_by on this node for exactly that reason. TEST LOC 80 = the helper body plus its own construction test. THE DEV-DEP QUESTION IS CLOSED, byte-verified, NOT escalated: crates/hylla-mcp/Cargo.toml:26 lists hylla-llm under [dependencies] at line 11, NOT under [dev-dependencies] at line 44, and OpenAiCompat::bounded at crates/hylla-llm/src/openai_compat.rs:88 is pub with no feature gate. NO test-doubles feature and NO new dependency is required, so nothing here needs an orch dep decision. UNKNOWN U6, not closed: TokenCounter::resolve takes a tokenizer NAME string and I did not enumerate which names it accepts, so the builder must read crates/hylla-llm/src/token_counter.rs before choosing one rather than guessing a literal."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED. Orchestrator-checkable evidence: rg over the crate returns content_embedding hits ONLY inside the new testing module, and lib.rs gained exactly two lines - the cfg-test attribute and the mod declaration. HyllaServer is untouched, which is the attribution property this droplet exists to preserve. Test asserts on the RETURNED VALUE across five accessors rather than merely calling the helper, so it is not dead code under the workspace lint set. No network reached, no HYLLA_ env var set."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT CLOSED A PLANNER UNKNOWN BY READING RATHER THAN GUESSING. U6 asked which tokenizer names TokenCounter::resolve accepts; the builder read the resolver and found it accepts EXACTLY ONE and returns a typed UnknownTokenizer for anything else. It also avoided a fallback policy that the content arm's own validator rejects - both are the kind of detail that produces a green unit test and a runtime failure later. And it re-derived the import path: ContentEmbeddingRuntime is reached through the module, NOT the crate's re-export list, which does not include it."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "cargo nextest run -p hylla-mcp -E test(content_embedding_runtime): 1/1 passed",
+      "rg proves zero production symbols moved; lib.rs +2 lines only",
+      "No dependency added; hylla-llm was already a normal dependency",
+      "Planner unknown U6 closed by reading the resolver, not assuming"
+    ],
+    "ts": "2026-08-26"
+  }
 }
