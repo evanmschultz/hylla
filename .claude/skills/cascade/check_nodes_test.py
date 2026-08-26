@@ -231,6 +231,26 @@ RESULTS = [
          lambda d: edit(d, "SEAL.json",
                         lambda n: n.__setitem__("blocked_by", ["PC-plan-qa-proof"])),
          needle="missing ['PC-plan-qa-falsification']"),
+    # A twin keeping its id, target and phase but not its KIND passes as a twin while
+    # dropping out of every set keyed on kind — the plan arm of the check `twin_defect`
+    # already applies to the build arm.
+    case("[RB/GA] plan-QA twin whose kind is not a QA lens", "RED",
+         lambda d: edit(d, "PC-plan-qa-proof.json",
+                        lambda n: n.__setitem__("kind", "research")),
+         needle="PC-plan-qa-proof: kind is 'research', not a QA lens"),
+    # Coverage read off the records present cannot detect a missing record: deleting the
+    # twins deletes the seal's duty to block them, and the empty seal passes.
+    case("[RB/GA] seal coverage survives its plan-QA twins being deleted", "RED",
+         lambda d: ([(d / f"PC-plan-qa-{l}.json").unlink()
+                     for l in ("proof", "falsification")],
+                    edit(d, "SEAL.json", lambda n: n.__setitem__("blocked_by", []))),
+         needle="missing ['PC-plan-qa-falsification', 'PC-plan-qa-proof']"),
+    case("[RB/GA] seal coverage survives its plan-QA twins being re-kinded", "RED",
+         lambda d: ([edit(d, f"PC-plan-qa-{l}.json",
+                          lambda n: n.__setitem__("kind", "research"))
+                     for l in ("proof", "falsification")],
+                    edit(d, "SEAL.json", lambda n: n.__setitem__("blocked_by", []))),
+         needle="missing ['PC-plan-qa-falsification', 'PC-plan-qa-proof']"),
     case("[RB/GA] no build droplets and no seal is still RED", "RED",
          lambda d: ((d / "SEAL.json").unlink(),
                     [edit(d, f"PC-B{i}.json",

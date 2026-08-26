@@ -604,3 +604,28 @@ produces.
 **Re-open trigger, both:** the same as AF38 - cascade records becoming multi-author or
 machine-generated from an untrusted source. (b) additionally re-opens if any automated pipeline ever
 runs the checker unattended, where a crash is a silent skip rather than a visible failure.
+
+## AF40 - a cascade directory with ZERO `kind: plan` nodes has a vacuous seal (SE-B9 build, dev-ruled deferred 2026-08-25)
+
+SE-B9 made seal coverage derive from every `kind: plan` node's EXPECTED twin ids instead of from the
+twin records present, so deleting or re-kinding a twin no longer deletes the seal's obligation to
+block it. One shape survives: if a directory contains NO `kind: plan` node at all, the derived set is
+empty and a seal with no blockers passes.
+
+Executed by the SE-B9 builder against a throwaway copy of `docs/cascades/gate-fix`: twins deleted,
+seal emptied, AND `cascade.json` plus `GF-P1` demoted off `kind: plan` -> `nodes=12 qa_nodes=6
+problems=0 RESULT: GREEN`.
+
+**Deferred because it is ADVERSARY mode.** Reaching it requires re-kinding the cascade ROOT, which no
+honest author does - the root is `kind: plan` by construction, and demoting it is the same
+mis-kinding move already inventoried as AF38(c). It is listed separately because the FIX is different:
+AF38(c) wants a kind check, this wants an existence rule.
+
+**Closing it needs a rule of a different shape**, either "a cascade directory must contain at least
+one `kind: plan` node" or "a seal's blocker set may not be empty". Either is a third
+symbol on top of SE-B9's two and would have pushed the droplet over the DL-143 bar, which is why the
+builder reported it rather than building it - the correct call.
+
+**Re-open trigger:** the same as AF38 - cascade records becoming multi-author or machine-generated.
+Also re-open if a cascade is ever legitimately created with no planner node, because then the empty
+derived set stops being a tell and the rule has to distinguish the two cases.

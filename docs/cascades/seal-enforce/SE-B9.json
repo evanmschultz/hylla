@@ -7,7 +7,7 @@
   "lens": null,
   "title": "require_twins and seal coverage must validate twin KIND",
   "objective": "A plan-QA twin mis-kinded `research` keeps its id, target and phase, passes require_twins, drops out of plan_twins, and lets an empty seal pass.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "SE-B5b"
@@ -43,7 +43,9 @@
   "validation_plan": [
     "python3 -B .claude/skills/cascade/check_nodes_test.py"
   ],
-  "unknowns": [],
+  "unknowns": [
+    "REPORTED BUT NOT COUNTED: a mis-kinded twin now FAILS but is still excluded from the `qa_nodes` report line at :422, which keeps `startswith`. Deliberate - the count is a report, the FAIL is the signal - but a reader comparing qa_nodes across runs will not see it."
+  ],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
@@ -58,7 +60,22 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "Re-pointed from SE-B8 (deferred) to SE-B5. Both edit check_nodes.py, so the serialization is real and not bookkeeping."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "SCOPE CALL ACCEPTED, AND MY BRIEF WAS WRONG. I told it `.startswith(\"qa\")` was the same silent-widening class everywhere. It narrowed ONLY the coverage site and left :33, :162, :175 and :422 broad, arguing those are FAIL-SAFE - broad means MORE validation applies, so narrowing them would let a hypothetical `qa-foo` skip the sealing-verdict and parent-in-blockers checks entirely. Verified and correct. The distinction: silent widening is a hazard where the kind set decides an OBLIGATION, not where it decides WHETHER TO VALIDATE. A builder that had followed my brief literally would have opened three fail-open holes."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "ts": "2026-08-25",
+    "evidence": [
+      "DEFECT 1 CLOSED: two plan-QA twins re-kinded `research` went `qa_nodes=6 problems=0 GREEN` -> `problems=2 RED`, each naming the offending kind. `twin_defect`'s build-arm message is byte-identical - the half that already worked was not rebuilt.",
+      "DEFECT 2 CLOSED, AND THE PROOF IS THE RIGHT ONE: the seal's obligation now OUTLIVES THE RECORDS. With both twin records DELETED and the seal emptied, HEAD reported 2 problems and the working checker reports 4 - the added one being `seal must be blocked_by EVERY plan-QA twin ... missing [...]`. Coverage derives from every `kind: plan` node's EXPECTED twin ids, not from the twins found, so deleting a twin no longer deletes the duty to block it.",
+      "DL-236 PRESERVED: the plan-arm branch is untouched, plan twins still carry NO blocker, and the PROHIBITION still fires. Orchestrator diffed for it specifically - zero lines touching that branch - because re-creating that deadlock was the main risk in this droplet.",
+      "Sizing 18/2 prod against a 30-LOC budget, TWO symbols. No `QA_KINDS` constant was minted: it would have been a third symbol and crossed the DL-143 bar for a stylistic gain, so the existing inline lens tuple was reused.",
+      "Suite 65 -> 68, zero deletions. Nine-directory tuple IDENTICAL at 0,35,0,3,0,0,27,0,19 - and the builder did not stop at counts: it diffed the full problem TEXT of all nine directories, HEAD vs working, and every line is byte-identical. The real trees already conform, so derivation and record-scan return the same set."
+    ]
+  }
 }

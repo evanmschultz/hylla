@@ -70,6 +70,9 @@ def require_twins(nid, phase, why):
     record is already on disk when the twin is written, and blocking it there closes
     the builders->twins->root->builders cycle. Build-QA runs against work that does not
     exist yet, so its blocker is what stops the lens dispatching before its target builds.
+
+    `kind` is checked alongside id, target and phase: a record that keeps all three and
+    is not a lens still occupies the twin's name, so nothing else can ever be that twin.
     """
     for lens in ("proof", "falsification"):
         want = f"{nid}-{phase}-qa-{lens}"
@@ -77,6 +80,8 @@ def require_twins(nid, phase, why):
         if q is None:
             problems.append(f"{nid}: MISSING {phase}-QA twin '{want}' ({why})")
             continue
+        if q.get("kind") not in ("qa-proof", "qa-falsification"):
+            problems.append(f"{want}: kind is {q.get('kind')!r}, not a QA lens")
         if q.get("target_id") != nid:
             problems.append(f"{want}: target_id must be '{nid}', got {q.get('target_id')!r}")
         if q.get("qa_phase") != phase:
@@ -187,8 +192,19 @@ for nid, n in nodes.items():
 # Recognized by SHAPE, never by id — a name constrains nothing. `kind` is load-bearing alongside
 # the blockers: a closeout or audit confluence can carry the same plan-QA blockers while being a
 # different barrier, and accepting it launders a cascade that has no seal at all.
-plan_twins = {k for k, n in nodes.items()
-              if n.get("kind", "").startswith("qa") and n.get("qa_phase") == "plan"}
+#
+# Coverage is derived from every `kind: plan` target's EXPECTED twin ids, never from the twin
+# records found: an obligation read off the records present shrinks to fit them, so deleting or
+# re-kinding a twin also deletes the seal's duty to block it — the missing record the seal exists
+# to catch is exactly the one that cannot be caught that way. Records still ADD to the set, so a
+# plan-phase lens aimed at a non-plan target keeps its edge; exact lens kinds only, because a kind
+# merely SPELLED `qa*` is not a lens and must not be able to satisfy or widen the barrier.
+plan_twins = {f"{nid}-plan-qa-{lens}"
+              for nid, n in nodes.items() if n.get("kind") == "plan"
+              for lens in ("proof", "falsification")}
+plan_twins |= {k for k, n in nodes.items()
+               if n.get("kind") in ("qa-proof", "qa-falsification")
+               and n.get("qa_phase") == "plan"}
 seals = []
 for nid, n in nodes.items():
     if n.get("structural_type") != "confluence" or n.get("kind") != "seal":
