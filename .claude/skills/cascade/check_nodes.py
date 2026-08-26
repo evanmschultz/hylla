@@ -139,6 +139,29 @@ for nid, n in nodes.items():
                         f"otherwise its dependents are structurally unblocked (DL-212). "
                         f"Sealing verdicts: {sorted(SEALING_VERDICTS)}")
 
+# The seal is DL-212's planning->building barrier expressed as an ordering edge instead of prose.
+# Recognized by SHAPE, never by id — a name constrains nothing. `kind` is load-bearing alongside
+# the blockers: a closeout or audit confluence can carry the same plan-QA blockers while being a
+# different barrier, and accepting it launders a cascade that has no seal at all.
+plan_twins = {k for k, n in nodes.items()
+              if n.get("kind", "").startswith("qa") and n.get("qa_phase") == "plan"}
+seals = []
+for nid, n in nodes.items():
+    if n.get("structural_type") != "confluence" or n.get("kind") != "seal":
+        continue
+    missing = plan_twins - set(n.get("blocked_by") or [])
+    if missing:
+        problems.append(f"{nid}: seal must be blocked_by EVERY plan-QA twin in its cascade — "
+                        f"missing {sorted(missing)}. A partial seal opens while a lens is still "
+                        f"running")
+        continue
+    seals.append(nid)
+if len(seals) != 1:
+    problems.append(f"cascade has {len(seals)} seal nodes, exactly one required: a "
+                    f"structural_type 'confluence' of kind 'seal' blocked_by every plan-QA twin. "
+                    f"Required of EVERY cascade, not only ones already holding build droplets — "
+                    f"the barrier is what a builder is ordered behind (DL-236)")
+
 # FORMAT.md: unknown keys are a validation error, not a warning.
 KNOWN = set(REQUIRED) | set(PLANNER_FIELDS) | {
     "parent","lens","risky","multiplicity","require_children_complete",

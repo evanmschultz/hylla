@@ -35,6 +35,25 @@ def normalize(dst):
             f.write_text(json.dumps(n, indent=2))
 
 
+def ensure_seal(dst):
+    """Give the working copy the planning->building barrier the seal rule requires.
+
+    Synthesized only when ABSENT: SRC gains a real seal under its own migration, and a
+    second one would trip the exactly-one rule these cases exist to measure.
+    """
+    parsed = {f: json.loads(f.read_text()) for f in sorted(dst.glob("*.json"))}
+    if any(n.get("kind") == "seal" for n in parsed.values()):
+        return
+    twins = [n["id"] for n in parsed.values() if n.get("qa_phase") == "plan"]
+    (dst / "SEAL.json").write_text(json.dumps({
+        "id": "SEAL", "cascade": "pdfcaps", "structural_type": "confluence",
+        "kind": "seal", "title": "Seal: planning closed", "status": "pending",
+        "objective": "No builder dispatches before every plan-QA lens closes.",
+        "blocked_by": twins, "acceptance": ["Both plan-QA lenses passed."],
+        "unknowns": [],
+    }, indent=2))
+
+
 def case(label, expect, mutate, needle=None):
     """Copy the reference cascade, mutate it, assert the verdict.
 
@@ -45,6 +64,7 @@ def case(label, expect, mutate, needle=None):
         dst = pathlib.Path(tmp) / "c"
         shutil.copytree(SRC, dst)
         normalize(dst)
+        ensure_seal(dst)
         mutate(dst)
         got, out = run(dst)
         ok = got == expect and (needle is None or needle in out)
@@ -121,6 +141,30 @@ RESULTS = [
     case("plan-QA twin mistargeted", "RED",
          lambda d: edit(d, "PC-plan-qa-proof.json",
                         lambda n: n.__setitem__("target_id", "PC-B1"))),
+
+    # --- the seal: exactly ONE confluence of kind `seal`, blocked by every plan-QA twin ---
+    case("[GG] a cascade that already holds a seal gains no second one", "GREEN",
+         ensure_seal),
+    case("[RB/GA] cascade with no seal node", "RED",
+         lambda d: (d / "SEAL.json").unlink(),
+         needle="has 0 seal"),
+    case("[RB/GA] two seal nodes", "RED",
+         lambda d: (d / "SEAL2.json").write_text(json.dumps(
+             {**json.loads((d / "SEAL.json").read_text()), "id": "SEAL2"}, indent=2)),
+         needle="has 2 seal"),
+    case("[RB/GA] a closeout carrying the seal's blockers is not a seal", "RED",
+         lambda d: edit(d, "SEAL.json", lambda n: n.__setitem__("kind", "closeout")),
+         needle="has 0 seal"),
+    case("[RB/GA] seal missing one plan-QA twin", "RED",
+         lambda d: edit(d, "SEAL.json",
+                        lambda n: n.__setitem__("blocked_by", ["PC-plan-qa-proof"])),
+         needle="missing ['PC-plan-qa-falsification']"),
+    case("[RB/GA] no build droplets and no seal is still RED", "RED",
+         lambda d: ((d / "SEAL.json").unlink(),
+                    [edit(d, f"PC-B{i}.json",
+                          lambda n: n.__setitem__("kind", "research"))
+                     for i in range(1, 7)]),
+         needle="has 0 seal"),
 
     # --- §5.5 seams: all three refs required; empty list legal ---
     case("empty seams[] is legal", "GREEN", seams("PC-B1.json", [])),
