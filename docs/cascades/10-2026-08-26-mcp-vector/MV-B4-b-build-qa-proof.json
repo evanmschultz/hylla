@@ -1,0 +1,40 @@
+{
+  "id": "MV-B4-b-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: the hard-fail guard rejecting a vectorless ingest that carries eligible content does what its acceptance claims",
+  "objective": "Confirm each acceptance clause of MV-B4-b against PRODUCTION bytes and a re-run of its named tests. Re-derive every line number; this tree moved repeatedly today. THE HOUSE DEFECT, and it has now shipped FOUR times in this repo including once today: a test that asserts DECLARED VALUES rather than EXECUTED BEHAVIOUR, and therefore cannot fail for the reason the code exists. MV-B4-e1's helper test read back a model name, a dimension and a cap, passed, and hid an embedder that could not embed. For every assertion in scope, ask what would have to break for it to go red - and if the answer is 'nothing the droplet is about', say so.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4-b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The guard keys on ELIGIBILITY, never on an embedding row count. Contentless and zero-eligible ingests must still SUCCEED with zero rows - that exemption is DL-161 and over-rejection breaks it.",
+    "The guarantee asserted is ZERO NODES WRITTEN, not zero mutation. The reconcile write executes before eligibility is knowable and the test must say so rather than claim more.",
+    "No wildcard match arm was added anywhere, and the production error mapping in fe-api is untouched.",
+    "Sizing re-derived independently from git numstat. The planner sets it and the builder never authors it (DL-152); a builder-declared discrepancy is re-derived, not inherited."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-ingest -E 'test(vectorless_eligible)' with CARGO_TARGET_DIR pinned to the standing gate dir. The FULL hylla-ingest suite is RED until MV-B4-e2 lands and is NOT a gate for these twins - do not chase it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B4-b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

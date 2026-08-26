@@ -12,15 +12,23 @@
   "blocked_by": [
     "MV-B4-e1",
     "MV-B4-b",
-    "MV-B4-P0"
+    "MV-B4-P0",
+    "MV-B4-e1a"
   ],
   "paths": [
     "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/src/pipeline/vector_apply_retry_tests.rs",
+    "crates/hylla-ingest/tests/pipeline.rs",
+    "crates/hylla-ingest/tests/xfile_ingest.rs",
+    "crates/hylla-ingest/tests/xfile_references.rs",
     "crates/hylla-ingest/tests/embedding_pipeline.rs",
+    "crates/hylla-mcp/src/tools/skill.rs",
     "crates/hylla-fe-api/src/api.rs"
   ],
   "crates": [
-    "hylla-ingest"
+    "hylla-ingest",
+    "hylla-mcp",
+    "hylla-fe-api"
   ],
   "acceptance": [
     "ARM A ONLY. NO production declared-vectorless builder appears anywhere. EMBEDDINGS REQUIRED is a GRAPH-VALIDITY invariant (DL-161): users declare provider, model and dimension, but NOT that a graph containing eligible content may publish without vectors. A production escape hatch is BLOCKING whatever its ergonomic justification, and the helper must be unreachable from production code.",
@@ -48,6 +56,41 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "SIZING SET FROM MV-B4-P0's ENUMERATED TABLE, not from an estimate: 51 sites, of which 42 produce a red assertion and 9 reject on earlier arms and are prophylactic. fixture_sites is stated SEPARATELY from prod_loc per METHODOLOGY 3.1 defect 2 - they are different units and summing them is what that rule exists to prevent. test_loc raised 300 -> 420 on the enumerated count. The full inventory, its reproducible commands, and the COMPLETENESS ORACLE that must be run first are in docs/evidence/MV_B4_P0_INGEST_SITE_INVENTORY.md. Two of the 51 rest on a routing assertion rather than an executed eligibility read; if this droplet needs them exact, run the ingest and read the report's ineligible count."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "BLOCKED, AND THE REPORT IS THE VALUABLE OUTPUT. The builder probed, found the droplet unexecutable as specified, REVERTED cleanly - git diff --stat empty, orchestrator-verified - and reported rather than improvising. Two independent blockers, both measured."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "BLOCKER 1, ORCHESTRATOR-VERIFIED: THE SHARED HELPER DOES NOT WORK FOR ITS PURPOSE. crates/hylla-ingest/src/testing.rs wraps OpenAiCompat::bounded at an unroutable URL. CONSTRUCTION is network-free - which is exactly and only what the helper's docstring claims - but the INGEST THEN EXECUTES IT, so every migrated site turns MissingEmbeddingDeclaration into a transport failure. Executed probe: with a non-vector store the first ingest returns EmbeddingCapabilityUnavailable; with a dimension-matched vector store it returns EmbeddingAfterReconcile carrying Transport(error sending request). It cannot close a single red test. The repair is BoundedEmbedder::from_untimed_for_tests, which is ALREADY enabled for this crate and is what the existing green fixtures use."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "WHY MV-B4-e1'S OWN TEST DID NOT CATCH IT, AND THIS IS THE LESSON: that test asserts only DECLARED VALUES - model, dimension, cap, tokenizer, fallback - and NEVER EXECUTES AN EMBED. It would pass whether or not the embedder works. That is the vacuous-control class this repo has now hit four times: a test that cannot fail for the reason the code exists. THE DEFECT WAS CAUGHT BY THE CONSUMER DROPLET, NOT BY QA - and e1's build-QA twins had not been dispatched when it was accepted, so nothing had yet attacked it. Accepting a droplet on its own green test before its twins run is a gap in the orchestrator's sequencing, not in the builder's work."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "BLOCKER 2, AND IT IS THE ORCHESTRATOR'S DEFECT FOR THE THIRD TIME TODAY: the declared paths cover 3 files while the site set spans 8. Missing: this crate's tests/pipeline.rs, tests/xfile_ingest.rs, tests/xfile_references.rs, src/pipeline/vector_apply_retry_tests.rs, and a cfg(test) site in hylla-mcp/src/tools/skill.rs. Same class as MV-B5 and MV-B4-e1 earlier today: a node split under time pressure inherits the parent's shape and loses files. Three instances is a pattern, not bad luck - a split must re-derive paths from the work, never inherit them."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "COUNT DISCREPANCY, HONESTLY UNRESOLVED. The builder re-derived 57 no-runtime test sites against the probe inventory's 51, and measured 57 FAILING tests - against the brief's stated 42 reaching the guard. It flagged the six-site delta rather than adopting either number, noting the inventory does not print per-file rows so it cannot be reconciled line by line. The inventory must gain those rows or the next builder inherits the same ambiguity. AND NOT ALL 57 ARE FIXTURE SWAPS: publication_intent_is_exact_across_candidate_finalize_and_retained_replay fails because the guard now PREEMPTS an arming path - a genuine ordering interaction, not a one-line change."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "TWO BRIEF ITEMS WERE ALREADY DONE AND THE BUILDER SAID SO INSTEAD OF DUPLICATING THEM: the DL-161 zero-eligible exemption and the reconcile-ordering lock both landed with MV-B4-b. The orchestrator's brief asked for both again. The head-case inversion IS still genuinely owed and was correctly left alone - inverting it while 56 sites stay red would have shipped a partial droplet."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "PATHS RE-DERIVED FROM THE MEASURED SITE SET - eight files, not three. The previous list was inherited from the parent at split time and could not cover the work. Only the cfg(test) sites in hylla-mcp and hylla-fe-api are in scope; the PRODUCTION error mapping in that fe-api file belongs to MV-B4-d and must not be touched here. Two things the next builder must NOT redo: the DL-161 zero-eligible exemption and the reconcile-ordering lock both already landed with MV-B4-b. One thing that is NOT a fixture swap: the publication-intent test fails because the guard preempts an arming path, which needs a decision rather than a one-line change."
     }
   ],
   "outcome": null

@@ -1,0 +1,44 @@
+{
+  "id": "MV-B4-e1a",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Make the shared test runtime actually embed",
+  "objective": "The shared helper wraps a real HTTP embedder at an unroutable address, so any ingest that reaches the embed stage fails with a transport error instead of succeeding. Re-point it at a deterministic in-process fake through BoundedEmbedder::from_untimed_for_tests - already enabled for this crate and already used by the existing green fixtures. Also export a dimension-matched vector-store helper, because a migrated site otherwise trips EmbeddingCapabilityUnavailable before it reaches the embedder at all.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4-e1"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/testing.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "THE HELPER'S OWN TEST EXECUTES AN EMBED AND ASSERTS ON THE VECTOR IT PRODUCES. The current test reads back declared values only and would pass with a broken embedder - that is exactly why this defect shipped. A test that cannot fail for the reason the code exists is not a test.",
+    "An ingest through the helper against a dimension-matched vector store SUCCEEDS end to end and produces embedding rows. Read them with count(node_id) or enumeration, never the external sqlite3 count(*) on node_embeddings (DL-192); any top_k probe passes k strictly greater than the expected count.",
+    "NO NETWORK IS REACHED - assert by construction, not by hoping the address is unroutable.",
+    "Still ZERO production symbols and still unreachable from a production build. Re-verify with cargo rustc --lib --print cfg and cargo tree -e features -i, as MV-B4-e1 did."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 60,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-ingest -E 'test(content_embedding_runtime)'. The FULL crate suite is expected RED until MV-B4-e2 lands and is NOT this droplet's gate."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
