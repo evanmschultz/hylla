@@ -486,6 +486,18 @@ RESULTS = [
                          lambda n: n.__setitem__("blocked_by", ["PC-B1"])))),
     case("invalid JSON rejected", "RED",
          lambda d: (d / "PC-B1.json").write_text("{not json")),
+
+    # --- a path with no records at all. Two live directories hold their records under
+    # superseded/, which the non-recursive glob deliberately skips; the seal rule fired on
+    # them as '0 seal nodes'. EMPTY is reported rather than GREEN so a typo'd path is
+    # distinguishable from a healthy cascade. ---
+    case("[RB/GA] directory with no node records is EMPTY, not a missing seal", "GREEN",
+         lambda d: [f.unlink() for f in d.glob("*.json")],
+         needle="EMPTY — no node records in"),
+    case("[GG] a lone invalid JSON file is still RED, not EMPTY", "RED",
+         lambda d: ([f.unlink() for f in d.glob("*.json")],
+                    (d / "PC-B1.json").write_text("{not json")),
+         needle="INVALID JSON"),
 ]
 
 print(f"\n{sum(RESULTS)}/{len(RESULTS)} passed")

@@ -44,6 +44,15 @@ for f in sorted(d.glob("*.json")):
         if st not in ("existing","new"):
             problems.append(f"{nid}: context_block ref={cb.get('ref')!r} anchor_state must be 'existing' or 'new', got {st!r}")
 
+# A path holding no records is not a cascade missing a seal — it is not a cascade. Every rule below
+# relates records to each other, so with none present there is nothing for any of them to be about.
+# Reported as EMPTY, never bare GREEN: a typo'd path must not read as a healthy cascade.
+if not nodes:
+    print(f"nodes=0  qa_nodes=0  problems={len(problems)}")
+    for p in problems: print("  FAIL:", p)
+    print("RESULT:", "RED" if problems else f"EMPTY — no node records in {d}")
+    sys.exit(1 if problems else 0)
+
 # blocked_by resolution
 for nid, n in nodes.items():
     for b in n.get("blocked_by") or []:
