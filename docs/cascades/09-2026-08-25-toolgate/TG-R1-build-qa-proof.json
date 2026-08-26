@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: the redirect classifier is correct and its flips are attributable",
   "objective": "Confirm the classifier returns the five stated classes and that every RED/GREEN flip is observable by a CONFINED persona alone - that is what makes this droplet's evidence its own rather than a downstream droplet's.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "TG-R1"
@@ -35,6 +35,27 @@
   "require_children_complete": false,
   "target_id": "TG-R1",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SUPPORTED. The load-bearing attribution claim is VERIFIED BY DIFF, not asserted: the commit touches five hunks all inside one contiguous band, main() sits outside every one of them, and SEPARATORS is byte-identical on both sides. So only confined personas can observe this droplet's flips, which is what makes its RED/GREEN evidence its own. Suite 107/107, zero FAIL lines, re-run by the lens and separately by the orchestrator. Case count re-derived: CASES 82 -> 97, EXTRA untouched at 10, total 92 -> 107."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "TWO HONEST LIMITS THE LENS STATED RATHER THAN PAPERED OVER. (1) The pre-change RED is DERIVED FROM OLD BYTES, not executed - it could not run the pre-commit copy because python3 on a non-pinned path is correctly refused for its persona. The BUILDER's executed 97/107 capture is the executed half; the lens's is a reading. (2) Two definitions were REWRITTEN but a third symbol's call site was adapted, so TOUCHED is 3 while AUTHORED is 2. The lens flagged it as an observation rather than inflating it to a breach, specifically so the count is not silently carried forward."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "main() and SEPARATORS unchanged, verified by diff hunk ranges not by assertion",
+      "subagent_gate_test.py 107/107, zero FAIL lines",
+      "Case count re-derived CASES 82->97, EXTRA 10, total 92->107; record baseline 84 confirmed stale",
+      "prod +48/-18 net +30 vs planned 45; under DL-143 with no justification owed",
+      "GAP: pre-change RED derived from old bytes, not executed by this lens"
+    ],
+    "ts": "2026-08-26"
+  }
 }

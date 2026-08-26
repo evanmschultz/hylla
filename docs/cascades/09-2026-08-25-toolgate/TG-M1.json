@@ -30,7 +30,8 @@
     "THE CLAIM IS SCOPED TO PARSE TIME. The mechanism arm decides on ONE realpath taken when the command is parsed. It claims nothing about paths that resolve inside the repo only later, and nothing about an out-of-repo name that already aliases a repo inode. Both are routed to the root residual.",
     "Full suite passes. Case count RE-DERIVED from bytes by enumerating the CASES, EXTRA and the new direct-import literals in subagent_gate_test.py, never copied. Plan-time baseline enumerated from real bytes: CASES=74, EXTRA=10, total=84.",
     "RESIDUAL - NOT CLOSED HERE: the MUTATING_CMDS table at .claude/hooks/subagent_gate.py:108 is REUSED UNCHANGED. Its LAST and ALL extraction mis-parses a cp with a target-directory flag, a dd with if and of assignments, and a patch reading its diff from stdin. Absent from the table entirely: rsync, tar, unzip, curl with an output flag, wget with an output flag, sort with an output flag, find with a delete action, ed, ex, and install with an explicit-target flag. Widening the table is a separate unit.",
-    "Every test states whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control."
+    "Every test states whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control.",
+    "CARRIED FROM TG-R1 BUILD-QA: LOCK THE DEVICE SET AS NARROW, with a NEGATIVE control. The classifier treats exactly three standard-stream sinks as devices, and that is correct in bytes - but the suite contains only POSITIVE device cases and NO case that fails if the set widens. A later edit to a startswith('/dev/') prefix test would still pass the whole suite, and a redirect to a real device node would then be waved through instead of confined. Add a case asserting a redirect to a non-standard /dev/ entry is DENIED. A control that cannot fail is not evidence - this cascade has already fixed that exact shape twice."
   ],
   "context_blocks": [],
   "sizing": {
@@ -47,6 +48,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "Acceptance clause ADDED from TG-R1's build-QA rather than opened as a separate droplet: this node already edits the same file and the same suite, and a one-case lock does not warrant its own node with its own twins. Routed here because TG-R1 is complete and reopening a closed droplet to add a test would rewrite settled history."
+    }
+  ],
   "outcome": null
 }
