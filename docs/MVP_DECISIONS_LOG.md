@@ -8236,3 +8236,40 @@ GREEN certified a cascade with zero QA nodes; that must stay impossible.
 *Falsifiable: a plan-QA twin carrying a `blocked_by`; a cascade with build droplets and no `seal`
 node; a build droplet not transitively blocked by its cascade's seal; a closeout blocked on a build
 target but not on that target's build-QA twins; a checker that accepts a plan node missing a twin.*
+
+## DL-237 · AMENDS DL-212/DL-213 — plan-QA is severity-gated and round-capped (dev-ruled 2026-08-25)
+
+**AMENDS `DL-212` (the unconditional whole-tree seal) and `DL-213` (QA on every droplet). Neither is
+repealed: the seal is still unconditional, every droplet still gets twins. What changes is WHEN a
+plan-QA round is ALLOWED TO END.**
+
+**WHY. MEASURED, TWICE.** `gate-fix` ran NINE plan-QA rounds; `seal-enforce` ran EIGHT. Between them
+they deliver **338 production LOC of Python dev-tooling** — measured from the droplet `sizing` fields,
+`seal-enforce` 168 and `seal-migrate` 170. Sixteen lens dispatches, roughly 2.5-3M subagent tokens,
+against 338 lines. **The termination criterion was the defect: "both lenses pass" is unreachable by
+construction, because a prose plan always yields another finding.** Neither cascade was converging on
+a fixed point; each round found NEW adjacent surface, which is a decomposition failure being caught by
+the wrong gate, late.
+
+**A SECOND MEASURED CAUSE: the lenses cannot verify what matters.** In every one of the eight rounds
+both lenses recorded their load-bearing claims as **DERIVED, not measured, because the implementation
+does not exist**. Reviewing a specification is a strictly worse oracle than building it and testing
+the bytes.
+
+**RULED, three parts:**
+1. **ONLY `BLOCKING` FINDINGS BLOCK A SEAL.** `MAJOR` and `MINOR` findings are ROUTED — into node
+   records, or `docs/DEFERRED.md` — and fixed during BUILD, against real code. A finding that cannot
+   name a concrete failure the plan would cause is not BLOCKING, whatever its prose severity.
+2. **PLAN-QA CAPS AT TWO ROUNDS.** A third round is not authorized. If round 2 still returns BLOCKING
+   findings, the decomposition is wrong: SPLIT the cascade or BUILD the stable half. Both nine-round
+   and eight-round cascades were eventually resolved by SPLITTING, never by another round.
+3. **PLAN-QA'S SCOPE IS BOUNDED to five questions**, and a lens may not block a seal on anything else:
+   anchors resolve · sizing is honest against real bytes · acceptance is falsifiable · ordering is
+   sound and acyclic · composition covers the root's acceptance. "Find anything wrong" is not a scope.
+
+**WHAT THIS DOES NOT CHANGE.** Build-QA is untouched — DL-213's twins on every droplet stay, and that
+is where severity gating does NOT apply, because there the code exists and a finding is testable. The
+seal stays unconditional at any depth. Sol still owns falsification.
+
+*Falsifiable: a plan-QA round 3 dispatched without a split or a build; a seal blocked on a MINOR
+finding; a plan-QA lens blocking a seal on a question outside the five.*

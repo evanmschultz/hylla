@@ -7,7 +7,7 @@
   "lens": null,
   "title": "plan-QA falsification: SE",
   "objective": "Verify the split plan before any builder dispatches.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -70,7 +70,20 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "TRAIL BACKFILLED. Round 8's proof lens found this record held THREE comment entries against SEVEN claimed rounds - the orchestrator recorded round outcomes in commits and in conversation but not in the records, while specifying SM-B1a to make exactly this convention easy. cas_retro reads THESE, not the commits."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "SEALED UNDER DL-237. Round 8's BLOCKING findings are ALL FIXED: SM-B1a's 3-symbol breach (split to SM-B1c), the deadlocking instruction live at four unowned sites (SM-B1c + SE-B4a now own all six), and the root's three-vs-two writer-operations claim (landed, assertion-verified). NON-BLOCKING findings are ROUTED, not fixed, per DL-237 part 1: (a) SE-B2 requires `kind: \"seal\"` which DL-236:8221-8222 does not ratify - the asymmetry is STATED in SE-B2 unknowns with its named ground, and needs a dev ruling, not another round; (b) seal-migrate's own plan-QA can deadlock SM-B1a the same way - stated in SM-B1a unknowns, held by discipline until SM-B1c lands; (c) stale prose in doc-consol/cascade.json and tooling/TL-C1.json - owned by SM-B3's sweep clause; (d) gate-fix/cascade.json's dangling `GF-B3d is SE-B5` - gate-fix is CLOSED and untouchable; routed to doc-consol. The remaining plan-level questions are UNANSWERABLE without code: both lenses recorded their load-bearing claims as DERIVED, not measured, in all eight rounds. SE-P1 is the producer."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "sealed",
+    "evidence": [
+      "scratchpad se_pf8_verdict.txt",
+      "round-8 proof-lens report",
+      "docs/MVP_DECISIONS_LOG.md DL-237"
+    ],
+    "ts": "2026-08-25"
+  }
 }

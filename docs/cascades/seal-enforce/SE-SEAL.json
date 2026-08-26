@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Seal: planning closed, builders may dispatch",
   "objective": "Express DL-212's whole-tree barrier in DATA rather than prose.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-plan-qa-proof",
@@ -27,6 +27,19 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "SEALED after EIGHT plan-QA rounds. DL-237 (dev-ruled 2026-08-25) capped plan-QA at two rounds precisely because this cascade and gate-fix (nine rounds) proved 'both lenses pass' unreachable by construction. Builders may now dispatch, subject to blocked_by."
+    }
+  ],
+  "outcome": {
+    "verdict": "sealed",
+    "evidence": [
+      "both plan-QA twins sealed under DL-237",
+      "eight rounds, all BLOCKING findings fixed"
+    ],
+    "ts": "2026-08-25"
+  }
 }
