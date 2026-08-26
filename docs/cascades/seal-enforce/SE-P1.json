@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Run the revised checker and both suites against the real corpus",
   "objective": "Prove the new rules behave on real corpora, not only on synthetic fixtures.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B4a"
@@ -36,6 +36,23 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "SCOPE OF THE EVIDENCE: SE-B3's transitive-reachability rule fired on ZERO real directories and its only evidence is three synthetic suite cases. That is CORRECT - it is seal-guarded and all four RED directories hold zero seals - but it means the rule has no real-corpus exercise until seal-migrate lands seals in them. The first genuine test is the post-migration re-run. Recorded so no twin cites this probe as real-corpus proof of reachability."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "ts": "2026-08-25",
+    "evidence": [
+      "suite 52/52 exit 0, case count RE-DERIVED from bytes (53 `case(` hits minus the def = 52) and AGREEING with the tally - not copied from any record",
+      "nine directories: 5 GREEN (doc-consol, gate-fix, seal-enforce, seal-migrate, toolgate) / 4 RED (emb-batch, pdfcaps, t0-eviction, tooling) - set-for-set as predicted",
+      "84 total problems, ZERO unattributed: 14 plan-twin prohibition, 4 seal, 66 closeout coverage, 0 parent-invariant, 0 reachability, 0 prose anchor",
+      "orchestrator independently re-derived TOTAL=84 and closeout-diagnostic count=66",
+      "66 closeout diagnostics = emb-batch 30 (15 builds) + t0-eviction 20 (10) + tooling 16 (8), which is EXACTLY the 50 owed twin records plus tooling's 16 rewires - the DL-236 arithmetic reproducing itself in the tool's output",
+      "the closeout rule is demonstrated INDEPENDENTLY of the seal rule: pdfcaps REDs on the seal but gets ZERO closeout diagnostics, because PC-C1 is `kind: audit` - orchestrator byte-verified that kind, which the probe had correctly inferred but explicitly declined to claim as read"
+    ]
+  }
 }
