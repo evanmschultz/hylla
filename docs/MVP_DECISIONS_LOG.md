@@ -8274,7 +8274,7 @@ seal stays unconditional at any depth. Sol still owns falsification.
 *Falsifiable: a plan-QA round 3 dispatched without a split or a build; a seal blocked on a MINOR
 finding; a plan-QA lens blocking a seal on a question outside the five.*
 
-## DL-238 · QA lenses get an OS boundary instead of an interpreter ban; sandbox is SESSION-wide, never per-agent (dev-ruled 2026-08-26)
+## DL-238 · AMENDS DL-216 — QA lenses get an OS boundary instead of an interpreter ban; sandbox is SESSION-wide, never per-agent (dev-ruled 2026-08-26)
 
 **The problem this rules on.** `.claude/hooks/subagent_gate.py` refuses every interpreter for
 planner/QA personas, reasoning in its own message that "an interpreter can write anywhere, so no path
@@ -8285,6 +8285,19 @@ the external Sol lens reports them EXECUTED, because Sol runs under its OWN OS s
 fixtures. **Part of the measured Sol-vs-Opus gap is our gate, not the models.** A build-QA proof lane
 was denied `cp -R docs/cascades/gate-fix /tmp/...` and marked SE-B9's headline claim
 "VERIFIED-structurally, SUSPECTED-behaviourally" as a direct result.
+
+**WHAT THIS AMENDS, NAMED EXPLICITLY.** DL-216 (`:7382`) established the write gate's ONE
+interpreter exemption and refuses interpreters to planner/QA personas. This ruling INVERTS that
+half and supersedes it. **DL-216's OTHER half SURVIVES INTACT AND IS NOT REPEALED:** the
+realpath-equality check that stops a persona executing a copy of the validator it wrote itself,
+and the no-space-redirect normalisation. Those are hardening this ruling does not address and
+must outlive it. **Nothing else in DL-216 is superseded.**
+
+*This clause was ADDED after the fact.* As first written, DL-238 named no superseded ruling
+anywhere in its 64 lines, leaving DL-216 and DL-238 both LIVE and mutually unfollowable — the
+exact silent-repeal failure DL-215 (`:7378`) exists to punish. Found by the consolidation lens
+reading the log, not by any checker. The RULING is unchanged; only its supersession clause was
+missing, and a ruling that does not name what it replaces is not a complete ruling.
 
 **RULING: invert the design.** Let QA personas run interpreters, and enforce write confinement at the
 OS level. An interpreter that cannot write outside an allowlist is not the unbounded hazard the gate
