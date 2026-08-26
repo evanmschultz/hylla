@@ -1,0 +1,35 @@
+{
+  "id": "TG-B1b-build-qa-proof",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA (proof) for TG-B1b",
+  "objective": "Verify the claim against literal output.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TG-B1b",
+    "TG-P1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every named vector demonstrated RED-BEFORE and GREEN-AFTER with literal output from TG-P1, `perl -i` included by name.",
+    "`2>&1`, `>&2`, `/dev/null` and `/dev/stderr` are ALLOWED for every persona - literal output. A regression here breaks `cargo test 2>&1` repo-wide.",
+    "Confined-persona behaviour byte-identical: in-scope ALLOW, out-of-scope DENY.",
+    "The suite passes at HEAD; case count re-derived from bytes.",
+    "EXECUTED EVIDENCE COMES FROM `TG-P1`; QA personas cannot run this suite."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-B1b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

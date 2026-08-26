@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Cascade-level build-QA (proof) for toolgate",
-  "objective": "Verify the shell is genuinely no longer a repo-file interface for agents.",
+  "objective": "Verify the statically-visible vectors are closed and nothing else broke.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -16,9 +16,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Named most-likely-wrong: a fifth vector exists that nobody enumerated - try `dd`, `install`, `cp` into the repo, `patch`, and a redirect built by variable expansion.",
-    "Second: the fix is defeated by quoting, an absolute path, or a `./` prefix.",
-    "Third: the droplet claims the interpreter path is closed. It is not."
+    "Every statically-visible shell write vector into the repo is denied for unconfined personas, proven by literal output. The claim is SCOPED to statically-visible argv targets and must not be stated more broadly.",
+    "An agent cannot mutate a repo file through the shell by ANY of the four vectors, proven by literal output.",
+    "Nothing that previously worked stopped working: confined writes, scratchpad helpers, and `git` reads all still pass.",
+    "The interpreter residual is stated accurately and not overclaimed."
   ],
   "context_blocks": [],
   "sizing": null,

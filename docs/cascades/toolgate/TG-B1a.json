@@ -1,0 +1,67 @@
+{
+  "id": "TG-B1a",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Gate: key the write-vector check on mechanism, not on confinement",
+  "objective": "Make the existing write-vector verdict answer 'is this a shell write into the repo' instead of 'is this target under docs/cascades'.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TG-SEAL"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A repo-containment helper is added, and `write_segment_verdict` gains a MECHANISM-keyed arm alongside the existing confinement arm. The confinement arm's behaviour is BYTE-IDENTICAL for write-confined personas.",
+    "FILE-DESCRIPTOR DUPLICATION IS EXCLUDED AT THE SOURCE: `_redirect_target` must return None for `&N` forms, or the containment helper must reject them, so `2>&1`, `1>&2` and `>&2` are never treated as paths. RED-BEFORE evidence exists TODAY - `wc -l a.py b.py 2>&1` is denied for a confined persona right now with `write outside docs/cascades/ denied: '&1'`.",
+    "Device paths `/dev/null`, `/dev/stderr`, `/dev/stdout` are excluded likewise.",
+    "`sed -i` AND `perl -i` are both covered - the root names both and an earlier draft named only `sed`.",
+    "RED-BEFORE / GREEN-AFTER with literal output, for a confined persona only (this droplet does not yet change WHO reaches the check): the `&1` case flips from DENY to ALLOW.",
+    "GREEN/GREEN controls: a confined persona's in-scope `docs/cascades/` write stays ALLOW; a confined persona's out-of-scope write stays DENY; `git diff` stays ALLOW.",
+    "The full suite passes; case count RE-DERIVED from bytes and reported.",
+    "NO change to `main()` - TG-B1b owns reachability. Adding it here is scope creep and a FAIL.",
+    "Every test says whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/hooks/subagent_gate.py:230",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the redirection-target loop - existing detection. RE-DERIVE"
+    },
+    {
+      "kind": "code",
+      "ref": ".claude/hooks/subagent_gate.py:249",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the in-place-edit check. RE-DERIVE"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 40,
+    "test_loc": 55,
+    "prod_files": 1,
+    "counting_convention": "one NEW repo-containment helper plus one CHANGED `write_segment_verdict` = 2. `main()` is deliberately NOT touched here; it is TG-B1b's single changed symbol."
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py"
+  ],
+  "unknowns": [
+    "SPLIT FROM A SINGLE TG-B1 IN ROUND 1: both lenses independently derived that droplet at THREE changed symbols - the helper, `write_segment_verdict`, and `main()` - which is DL-143's hard `>=3` stop. The split is 2 + 1.",
+    "ROUTED, NOT OWNED HERE (DL-237 part 1): the `MUTATING_CMDS` table's `LAST`/`ALL` extraction mis-parses `cp -t docs /tmp/a`, `dd if=.. of=..` and `patch -p1 < diff`; and `rsync`, `tar`, `unzip`, `curl -o`, `sort -o`, `find -delete` are absent from the table entirely. Those are pre-existing gaps in a table this droplet only re-keys; widening it is a separate unit."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

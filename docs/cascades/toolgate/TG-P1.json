@@ -10,14 +10,16 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "TG-B1"
+    "TG-B1b"
   ],
   "paths": [],
   "crates": [],
   "acceptance": [
     "`python3 -B .claude/hooks/subagent_gate_test.py` runs in full; LITERAL output reported, case count re-derived from bytes and never copied.",
-    "Each of the four vectors is exercised against the gate for an UNCONFINED persona and its literal denial reported.",
-    "The out-of-repo control and the confined-in-scope control are exercised and their literal ALLOW reported.",
+    "Each vector is exercised for an UNCONFINED persona and its literal denial reported: `>` spaced and attached, `>>`, heredoc, `tee`, `sed -i`, `perl -i`.",
+    "THE FD-DUPLICATION CONTROLS ARE EXERCISED AND REPORTED ALLOWED for both a confined and an unconfined persona: `2>&1`, `1>&2`, `>&2`, `> /dev/null`. These are the regression that would break `cargo test 2>&1` for the whole repo.",
+    "The out-of-repo control and the confined-in-scope control are exercised and their literal ALLOW reported; the confined-out-of-scope control its literal DENY.",
+    "THE RESIDUAL IS DEMONSTRATED, NOT ASSUMED: `sh -c 'echo x > /tmp/tg_probe.txt'` and a helper script run via `python3` are shown to pass the gate, proving the boundary is limited to statically visible argv targets.",
     "WHY THIS NODE EXISTS: `cas_rs_qa_*` may execute only the two pinned cascade scripts, so no QA twin can run the gate suite. `cas_probe` is unconfined."
   ],
   "context_blocks": [],

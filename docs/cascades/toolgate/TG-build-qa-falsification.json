@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Cascade-level build-QA (falsification) for toolgate",
-  "objective": "Attack the claim that the hole is closed.",
+  "objective": "Attack the claim that the visible vectors are closed.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -16,9 +16,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "An agent cannot mutate a repo file through the shell by ANY of the four vectors, proven by literal output.",
-    "Nothing that previously worked stopped working: confined writes, scratchpad helpers, and `git` reads all still pass.",
-    "The interpreter residual is stated accurately and not overclaimed."
+    "Named most-likely-wrong: a fifth vector exists that nobody enumerated - try `dd`, `install`, `cp` into the repo, `patch`, and a redirect built by variable expansion.",
+    "Second: the fix is defeated by quoting, an absolute path, or a `./` prefix.",
+    "Third: the droplet claims the interpreter path is closed. It is not.",
+    "Fourth: the cascade's own title or acceptance implies the shell is an impossible file-editing interface. It is not - `sh -c`, `make`, `cargo fmt` and `patch < diff` all write without a visible argv target."
   ],
   "context_blocks": [],
   "sizing": null,

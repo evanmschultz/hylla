@@ -10,17 +10,21 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "TG-B1-build-qa-proof",
-    "TG-B1-build-qa-falsification",
+    "TG-B1a-build-qa-proof",
+    "TG-B1a-build-qa-falsification",
+    "TG-B1b-build-qa-proof",
+    "TG-B1b-build-qa-falsification",
     "TG-P1"
   ],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The four vectors are denied and the two controls still allowed, verified by re-run.",
+    "Every named vector is denied for unconfined personas and the fd-duplication and out-of-repo controls still allowed, verified by re-run.",
+    "Confined-persona behaviour is byte-identical to pre-change, verified by the suite.",
     "The gate suite passes at HEAD, case count re-derived from bytes.",
     "`check_nodes.py docs/cascades/toolgate` is GREEN.",
-    "The interpreter residual is recorded in the handoff, not silently dropped."
+    "THE RESIDUAL IS RECORDED IN THE HANDOFF and stated at its true breadth - every process-internal or dynamically-resolved write, not interpreters alone.",
+    "No production Rust or TS was touched."
   ],
   "context_blocks": [],
   "sizing": null,

@@ -1,0 +1,66 @@
+{
+  "id": "TG-B1b",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Gate: unconfined personas reach the write-vector check",
+  "objective": "Stop unconfined personas returning before the write verdict runs.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TG-B1a"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "An UNCONFINED persona running `cat > crates/hylla-model/src/lib.rs` is DENIED. Today it is ALLOWED: `main()` returns early for a non-git command from an unconfined persona, and `write_segment_verdict` has exactly ONE call site, guarded by `if write_confined`.",
+    "THE DENIAL NAMES Edit/Write and does NOT say 'simplify the command' - the caller is not meant to retry in shell at all.",
+    "AN EXISTING TEST DELIBERATELY FLIPS and must be updated, not deleted: the case asserting a builder writing production code is NOT gated becomes a DENY. Name it in the report.",
+    "UNCONFINED OUT-OF-REPO WRITES STAY ALLOWED: a builder or probe writing to the session scratchpad or /tmp keeps working. So does `git diff > /tmp/x.diff` and `cargo build > /tmp/x.log`.",
+    "CONFINED PERSONAS ARE BYTE-IDENTICAL. Node-record authorship through the pinned `node.py` writer keeps working - it is an interpreter run, and interpreters are exempted for the two pinned scripts.",
+    "`2>&1` and `>&2` are ALLOWED for unconfined personas - TG-B1a excluded fd-duplication at the source, and this droplet is where a regression there would break every `cargo test 2>&1`.",
+    "RED-BEFORE / GREEN-AFTER with literal output for each vector: redirect, heredoc (covered transitively via its redirect), `tee`, `sed -i`, `perl -i`.",
+    "The full suite passes; case count RE-DERIVED from bytes and reported.",
+    "Every test says whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/hooks/subagent_gate.py:356",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "main() - the early return that makes unconfined personas skip the write verdict. RE-DERIVE"
+    },
+    {
+      "kind": "code",
+      "ref": ".claude/hooks/subagent_gate.py:96",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "KNOWN_UNCONFINED_AGENTS. RE-DERIVE"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 20,
+    "test_loc": 60,
+    "prod_files": 1,
+    "counting_convention": "one CHANGED symbol, `main()`. The verdict function itself was re-keyed by TG-B1a and is not touched again."
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py"
+  ],
+  "unknowns": [
+    "Serial on subagent_gate.py behind TG-B1a."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
