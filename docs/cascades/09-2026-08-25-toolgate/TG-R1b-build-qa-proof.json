@@ -1,0 +1,38 @@
+{
+  "id": "TG-R1b-build-qa-proof",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: no input crashes the scanner",
+  "objective": "Confirm (proof) or refute (falsification) that no input reaches the failure handler. FALSIFICATION's named most-likely-wrong, derived independently: the fix will target the trailing-operator case and leave another input that still raises. Enumerate the scanner's index arithmetic BY CONSTRUCTION - every place it reads at an offset from the cursor - and find one that can exceed the bounds: a trailing backslash, an unterminated quote, an operator inside an unclosed quote, a segment that is only whitespace, a lone fd digit at end of segment. Feed each to the real gate and check whether the error log grows. THE ERROR LOG IS THE ORACLE: if it gains a traceback, the input crashed, whatever the verdict was.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-R1b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A REFUTING finding names an input that appends a traceback to the gate error log.",
+    "A SUPPORTING finding enumerates every offset read in the scanner and shows each is bounded."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py plus verdict probes and inspection of .claude/hooks/subagent_gate_errors.log. Read-only."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-R1b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

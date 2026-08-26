@@ -152,6 +152,38 @@ CASES = [
     # positive on out-of-repo scratch. Locked as intended, not repaired here.
     ("clobber bar to out-of-repo scratch denies — GREEN/GREEN control",
      "echo x >|/tmp/scratch.txt", PLAN, "DENY"),
+    # --- an operator is an operator only in a TOKEN position. shlex erases
+    # quoting and glues an operator to the word before it, so both directions
+    # were wrong: a quoted argument was refused, and a real write was invisible.
+    ("quoted &> is an argument, not an operator — RED-BEFORE/GREEN-AFTER",
+     'printf "%s" "&>"', PLAN, "ALLOW"),
+    ("quoted > is an argument, not an operator — RED-BEFORE/GREEN-AFTER",
+     "printf '%s' '>'", PLAN, "ALLOW"),
+    ("operator glued to a word — THE PLAINEST WRITE VECTOR — RED-BEFORE/GREEN-AFTER",
+     "printf x>crates/a.rs", PLAN, "DENY"),
+    ("glued operator in scope stays allowed — GREEN/GREEN control",
+     "printf x>docs/cascades/00-2026-08-09-pdfcaps/notes.txt", PLAN, "ALLOW"),
+    ("quoted target still resolves — GREEN/GREEN control",
+     'cat > "crates/a.rs"', PLAN, "DENY"),
+    # bash opens `<>` for reading AND writing; `<`, `<<<`, `<&` only read.
+    ("read-write redirection is a write — RED-BEFORE/GREEN-AFTER",
+     "printf x <>crates/a.rs", PLAN, "DENY"),
+    ("read-write redirection in scope allowed — GREEN/GREEN control",
+     "printf x <>docs/cascades/00-2026-08-09-pdfcaps/notes.txt", PLAN, "ALLOW"),
+    ("input redirection is not a write — GREEN/GREEN control",
+     "cat <crates/hylla-model/src/lib.rs", PLAN, "ALLOW"),
+    ("here-string is not a write — GREEN/GREEN control",
+     "cat <<<crates/a.rs", PLAN, "ALLOW"),
+    # A repo-root file named `-` is still a repo file.
+    ("a bare - target is a repo file — RED-BEFORE/GREEN-AFTER",
+     "printf x > -", PLAN, "DENY"),
+    ("a real flag is still not a write target — GREEN/GREEN control",
+     "rm -rf docs/cascades/00-2026-08-09-pdfcaps/tmpdir", PLAN, "ALLOW"),
+    # fd duplication spaced, and the fd-move form: both valid bash, neither
+    # names a path.
+    ("spaced fd duplication — RED-BEFORE/GREEN-AFTER",
+     "echo x 2>& 1", PLAN, "ALLOW"),
+    ("fd move — RED-BEFORE/GREEN-AFTER", "echo x 3>&1-", PLAN, "ALLOW"),
     # --- nested-copy validator widening. The old suffix match let a planner
     # write its own check_nodes.py under docs/cascades/ (legal!) and then run
     # python3 on it — arbitrary code. Found by doc-QA, 2026-08-09.

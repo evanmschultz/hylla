@@ -13,7 +13,8 @@
     "TG-R1",
     "TG-R1-build-qa-proof",
     "TG-R1-build-qa-falsification",
-    "TG-R1a"
+    "TG-R1a",
+    "TG-R1b"
   ],
   "paths": [
     ".claude/hooks/subagent_gate.py (production)",

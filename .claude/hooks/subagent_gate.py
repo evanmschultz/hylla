@@ -175,46 +175,78 @@ def _is_validator_run(cmd: str, args) -> bool:
                for s in EXEMPT_SCRIPTS)
 
 
-# shlex.split does NOT separate a redirection operator from its target, so a
-# spaced-only check misses `>path`, `>>path`, `2>path` entirely. A leading `&`
-# is part of the OPERATOR (`&>`, `&>>`), never of the path.
-REDIRECT = re.compile(r"^(?:\d+|&)?>{1,2}")
+# Narrow by construction: every other /dev entry stays a FILE and faces the
+# confinement check, so a device write is refused rather than waved through.
+DEVICES = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr"})
+# A redirection target word ends at whitespace or the next operator.
+WORD_END = " \t\n<>|;&"
 
 
-def _redirect_target(tok: str, nxt: str | None = None):
-    """Classify a redirection token as (kind, target), or None if not one.
+def _redirections(segment: str):
+    """Yield (kind, target) for every write-capable redirection in a RAW segment.
 
     Kinds: FILE — a path the caller must confine; DEVICE — a standard-stream
     sink, so no repo file is written; FD-DUP / FD-CLOSE — fd-table only, no
     write target exists; DANGLING — the target is not visible in this segment,
     so confinement cannot be proven.
 
-    `nxt` supplies the spaced form's target (`> path`), which the operator
-    token alone cannot carry.
+    WHY the raw segment rather than shlex tokens: an operator is an operator
+    only in a TOKEN position. shlex erases quoting, so a quoted `&>` ARGUMENT
+    reads as an operator; and shlex glues an operator to the word before it, so
+    `x>path` reads as one opaque token while bash writes the file.
 
-    WHY classify rather than return a bare string: `2>&1` and `2>&-` name an fd,
-    not a path, and resolving `&1` against the repo root denies a command that
-    writes nothing.
+    Of bash's redirection families only `>`-forms and `<>` can write — `<`,
+    `<<`, `<<<` and `<&` are reads.
     """
-    m = REDIRECT.match(tok)
-    if not m:
-        return None
-    rest = tok[m.end():]
-    if rest.startswith("&"):
-        fd = rest[1:]
-        if fd == "-":
-            return ("FD-CLOSE", "")
-        if fd.isdigit():
-            return ("FD-DUP", "")
-        rest = fd  # `>&path` — both streams to a file
-    target = rest or nxt
-    if target is None:
-        return ("DANGLING", "")
-    # Narrow by construction: every other /dev entry stays a FILE and faces the
-    # confinement check, so a device write is refused rather than waved through.
-    if target in ("/dev/null", "/dev/stdout", "/dev/stderr"):
-        return ("DEVICE", target)
-    return ("FILE", target)
+    i, n, quote = 0, len(segment), ""
+    while i < n:
+        c = segment[i]
+        if quote:
+            quote = "" if c == quote else quote
+            i += 1
+            continue
+        if c in "'\"":
+            quote = c
+            i += 1
+            continue
+        if c == "\\":
+            i += 2
+            continue
+        if c == "<":
+            if segment[i + 1:i + 2] != ">":
+                i += 2 if segment[i + 1:i + 2] in "<&" else 1
+                continue
+            i += 2
+        elif c == ">":
+            i += 2 if segment[i + 1:i + 2] in ">&" else 1
+        else:
+            i += 1
+            continue
+        fd_form = segment[i - 1] == "&"
+        while i < n and segment[i] in " \t":
+            i += 1
+        target = ""
+        while i < n and segment[i] not in WORD_END:
+            if segment[i] in "'\"":
+                q, i = segment[i], i + 1
+                while i < n and segment[i] != q:
+                    target += segment[i]
+                    i += 1
+            elif segment[i] == "\\":
+                target += segment[i + 1:i + 2]
+                i += 1
+            else:
+                target += segment[i]
+            i += 1
+        if not target:
+            yield ("DANGLING", "")
+        elif fd_form and target == "-":
+            yield ("FD-CLOSE", "")
+        elif fd_form and target.rstrip("-").isdigit():
+            # `n>&m` duplicates and `n>&m-` moves; neither names a path.
+            yield ("FD-DUP", "")
+        else:
+            yield ("DEVICE" if target in DEVICES else "FILE", target)
 
 
 def _confined(path: str) -> bool:
@@ -231,8 +263,9 @@ def _confined(path: str) -> bool:
     a segment that changes directory first is a different problem (AF37).
     """
     p = path.strip().strip("'\"")
-    if not p or p.startswith("-"):
-        return True  # a flag, not a target
+    # A LONE `-` names a repo-root file; only a longer dash-word is a flag.
+    if not p or (p.startswith("-") and p != "-"):
+        return True
     if os.path.normpath(p).endswith(".json"):
         return False
     root = Path(os.path.realpath(REPO_ROOT / WRITE_ROOT))
@@ -252,7 +285,7 @@ def _deny_write(target: str) -> str:
             f"personas may write ONLY under {WRITE_ROOT}/ (DL-211).")
 
 
-def write_segment_verdict(tokens) -> str | None:
+def write_segment_verdict(tokens, segment: str) -> str | None:
     """Deny reason for a write outside docs/cascades/, or None if allowed."""
     i = _effective_cmd_index(tokens)
     if i >= len(tokens):
@@ -271,13 +304,7 @@ def write_segment_verdict(tokens) -> str | None:
                 "Run `node.py --help` for the subcommands. Report BLOCKED to "
                 "the orchestrator if none of these covers what you need.")
 
-    # Redirection targets — BOTH spaced (`> path`) and attached (`>path`).
-    for k, tok in enumerate(tokens):
-        classified = _redirect_target(
-            tok, tokens[k + 1] if k + 1 < len(tokens) else None)
-        if classified is None:
-            continue
-        kind, target = classified
+    for kind, target in _redirections(segment):
         if kind in ("FD-DUP", "FD-CLOSE", "DEVICE"):
             continue  # no repo file is written
         if kind == "DANGLING":
@@ -298,7 +325,7 @@ def write_segment_verdict(tokens) -> str | None:
 
     spec = MUTATING_CMDS.get(cmd)
     if spec:
-        targets = [a for a in args if not a.startswith("-")]
+        targets = [a for a in args if a == "-" or not a.startswith("-")]
         if spec == "LAST":
             targets = targets[-1:]
         for t in targets:
@@ -466,7 +493,7 @@ def main() -> int:
             if reason:
                 return deny(reason)
             if write_confined:
-                reason = write_segment_verdict(tokens)
+                reason = write_segment_verdict(tokens, segment)
                 if reason:
                     return deny(reason)
         return 0
