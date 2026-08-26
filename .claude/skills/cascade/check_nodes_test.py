@@ -312,6 +312,25 @@ RESULTS = [
     case("prose cites a qualified, in-range line", "GREEN",
          prose("PC-B1.json",
                "the predicate at crates/hylla-storage-libsql/src/apply.rs:1613")),
+    # A left boundary wide enough for a dot-directory is also wide enough for `..`,
+    # so the escape case is measured beside the cases that motivate the widening.
+    case("[RB/GA] prose cites an in-range path under a dot-directory", "GREEN",
+         prose("PC-B1.json", "the checker at .claude/skills/cascade/check_nodes.py:1")),
+    case("[RR] prose cites a nonexistent dot-directory path", "RED",
+         prose("PC-B1.json", "the hook at .claude/hooks/ghost_gate.py:12"),
+         needle="'.claude/hooks/ghost_gate.py:12' — NO SUCH FILE"),
+    case("[RB/GA] dot-directory path ending a sentence", "GREEN",
+         prose("PC-B1.json", "See .claude/skills/cascade/check_nodes.py:1."),),
+    case("[RB/GA] dot-directory path behind a markdown bullet", "GREEN",
+         prose("PC-B1.json", "- .claude/skills/cascade/check_nodes.py:1")),
+    case("[GG] repo-relative './' path stays bounds-checked", "RED",
+         prose("PC-B1.json", "see ./docs/CASCADE_METHODOLOGY.md:999999"),
+         needle="stale prose anchor"),
+    case("[RB/GA] repo-relative './' path in range is legitimate", "GREEN",
+         prose("PC-B1.json", "see ./docs/CASCADE_METHODOLOGY.md:880")),
+    case("[RB/GA] parent-escaping path resolves nowhere", "GREEN",
+         prose("PC-B1.json", f"see ../{REPO.name}/SPEC.md:999999")),
+
     case("comments are EXEMPT — the append-only audit trail is not rewritten "
          "to satisfy a checker", "GREEN",
          lambda d: edit(d, "PC-B1.json", lambda n: n["comments"].append(

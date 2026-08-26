@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Checker: prose refs to dot-directory paths report a false NO SUCH FILE",
   "objective": "Replace PROSE_REF's left boundary so a path under a dot-directory is captured with its leading dot, instead of matching one character late and failing to resolve.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "SE-B3a"
@@ -57,6 +57,22 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "GUARD LOCUS: the regex prefix, chosen for ergonomics rather than budget. `_resolve()` is lru_cached and SHARED with the context_blocks path, so a containment test there would silently change CB_REF behaviour this droplet neither tested nor scoped. RESIDUAL RECORDED, not fixed: `_resolve()` still has no containment test and CB_REF feeds it unfiltered, so a `context_blocks[].ref` of `../x` with anchor_state existing still resolves OUTSIDE the repo root. Routed - it is a different surface from the prose path this droplet owns."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "ts": "2026-08-25",
+    "evidence": [
+      "orchestrator re-ran check_nodes_test.py: 52/52 passed, exit 0; all 45 pre-existing cases unmodified",
+      "orchestrator re-ran all nine directories: 4 GREEN / 5 RED with problem counts IDENTICAL to pre-change, and a grep for NO SUCH FILE / AMBIGUOUS / stale prose across all nine returns ZERO - no prose anchor anywhere changed verdict",
+      "the builder INDEPENDENTLY re-ran the three-way regex comparison and CONFIRMED the class-only change is a no-op: current and naive-add-dot both yield ('claude/hooks/HOOK.py','123'), only the lookbehind yields the leading dot",
+      "git diff --numstat: check_nodes.py 7/1, check_nodes_test.py 19/0 - ONE changed symbol (PROSE_REF), inside the declared budget",
+      "agent_audit a8231a0f071ad9b7f: zero errors, zero git mutations, zero out-of-scope, two files"
+    ]
+  }
 }

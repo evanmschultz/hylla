@@ -256,7 +256,13 @@ for nid, n in nodes.items():
 # context_blocks[].ref. comments[] EXEMPT: append-only audit trail, records withdrawn claims —
 # rewriting it to satisfy a checker is what FORMAT.md forbids.
 REPO = pathlib.Path(__file__).resolve().parents[3]
-PROSE_REF = re.compile(r"\b([A-Za-z0-9_][A-Za-z0-9_./-]*\.(?:rs|md|json|py|toml|ya?ml)):(\d+)")
+# `\b` cannot open on a dot: backtick and `.` are both non-word, so no boundary exists there and
+# a hook or skill path under a dot-directory captures one character late and resolves nowhere.
+# The leading dot is admitted only before a slash or a word char, so `..` never reaches
+# `_resolve`, whose `REPO / name` would happily walk outside the repository root.
+PROSE_REF = re.compile(
+    r"(?<![\w./-])((?:\.(?:/|(?=\w)))?[A-Za-z0-9_][A-Za-z0-9_./-]*"
+    r"\.(?:rs|md|json|py|toml|ya?ml)):(\d+)")
 
 def _nlines(p: pathlib.Path) -> int:
     return len(p.read_text(errors="replace").splitlines())
