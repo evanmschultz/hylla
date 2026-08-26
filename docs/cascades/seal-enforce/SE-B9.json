@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "SE-B8"
+    "SE-B5"
   ],
   "paths": [
     ".claude/skills/cascade/check_nodes.py",
@@ -53,6 +53,11 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "Minted from SE-B1 and SE-B2's converging BLOCKING findings, both reproduced by the orchestrator. The coverage-shrinks-to-fit shape is the serious half: a rule whose obligation is derived from the records that happen to exist cannot detect a missing record, which is the entire failure mode the seal exists to prevent."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "Re-pointed from SE-B8 (deferred) to SE-B5. Both edit check_nodes.py, so the serialization is real and not bookkeeping."
     }
   ],
   "outcome": null

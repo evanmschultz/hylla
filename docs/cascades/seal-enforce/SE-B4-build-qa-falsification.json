@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "SE-B4",
-    "SE-P1"
+    "SE-P1",
+    "SE-B5"
   ],
   "paths": [],
   "crates": [],
@@ -42,6 +43,11 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "THIS IS THE CROSS-FAMILY BLIND SPOT, MEASURED AGAIN. The Opus proof twin returned SUPPORTED and specifically praised the escape guard as 'executed-proven, not read' - and it WAS executed, but only against the leading-`../` fixture, which is the one shape the suite happens to contain. Sol attacked the shape the suite does NOT contain. DL-140's rule that Opus-vs-Opus is not an independent lens earned its keep here. Routed to SE-B5; SE-B4 stays `complete` because its NARROW claim held - the widening is new work, not a rebuild."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "Re-runs after SE-B5 lands. Its round-1 BLOCKING is what SE-B5 exists to close, so sealing it before the fix would assert the defect is gone while it is still there."
     }
   ],
   "outcome": null

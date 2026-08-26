@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "SE-B1",
-    "SE-P1"
+    "SE-P1",
+    "SE-B9"
   ],
   "paths": [],
   "crates": [],
@@ -35,6 +36,11 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "ROUND 1 VERDICT: REFUTED (Sol). FINDINGS: BLOCKING - require_twins (:74-88) retrieves by ID and validates target and phase but NEVER kind; a `P-plan-qa-proof` with kind `research` returns GREEN. || BLOCKING - the plan-QA prohibition fires only for targets whose kind == 'plan' (:95-97), so canonical plan-phase twins on a `research` target return GREEN. || BLOCKING - the missing-twin test is VACUOUS: case() synthesizes a seal naming every twin before mutation, so the deletion case goes RED on DANGLING blocked_by, not on MISSING. It has no needle. || MAJOR - the parent invariant uses `.startswith('qa')` (:156-160), wider than the exact qa-* set."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "Re-runs after SE-B9 lands. Its round-1 BLOCKING is what SE-B9 exists to close, so sealing it before the fix would assert the defect is gone while it is still there."
     }
   ],
   "outcome": null

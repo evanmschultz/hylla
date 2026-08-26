@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "SE-B4-build-qa-falsification"
+    "SE-B4"
   ],
   "paths": [
     ".claude/skills/cascade/check_nodes.py",
@@ -69,6 +69,11 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "Minted from Sol's BLOCKING on SE-B4, orchestrator-confirmed by executed probe before minting. Kept as a SEPARATE droplet rather than reopening SE-B4 because SE-B4's own acceptance claimed the leading-`../` guard and delivered it; this widens the claim."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "Blocker corrected from SE-B4-build-qa-falsification to SE-B4. Blocking a FIX on the twin that refuted it is circular - the twin cannot seal until the fix lands, and the fix could not start until the twin sealed. Same deadlock shape as the plan-QA one, one level down."
     }
   ],
   "outcome": null

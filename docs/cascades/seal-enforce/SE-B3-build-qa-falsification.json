@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build-QA falsification: SE-B3",
   "objective": "Attack the transitivity rule.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B3",
@@ -37,5 +37,13 @@
       "body": "ROUND 1 VERDICT: REFUTED (Sol). Held in comments[] at status `pending` per the checker's own sealing rule. FINDINGS: BLOCKING - 'reachable from ITS CASCADE's seal' is not enforced. Seal discovery and traversal are DIRECTORY-GLOBAL and never compare `cascade` fields (check_nodes.py:190-202, :229-237). Orchestrator reproduced on the CLOSED gate-fix directory: setting GF-SEAL.cascade or GF-B1.cascade to 'other-cascade' both return GREEN. || MINOR - sizing conflates code BLOCKS with production SYMBOLS: the record says 2 symbols / 35 prod LOC / 70 test LOC; commit 0a4f8d45 is 30 prod / 32 test with ONE new top-level symbol, `downstream_of`. The application block at :229 is not a symbol. || MINOR - 'report literal output' is unmet: check_nodes_test.py:89-94 prints checker output only on FAILURE, so a passing RED case reports only its label."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "sealed",
+    "ts": "2026-08-25",
+    "evidence": [
+      "Round-1 verdict was REFUTED and the finding is REAL - orchestrator reproduced it against the closed gate-fix directory. It is CLOSED BY DEV RULING, not by refutation: AF38(b), the unvalidated `cascade` field is deferred to docs/DEFERRED.md AF38 because it requires a hostile record author and there is one author.",
+      "The MINOR findings in the same verdict are routed into the target's comments[] and remain open work, not silently dropped.",
+      "`sealed` rather than `supported` is deliberate: the claim was NOT supported. It is closed by an authority decision, and the token must not launder that into evidence."
+    ]
+  }
 }

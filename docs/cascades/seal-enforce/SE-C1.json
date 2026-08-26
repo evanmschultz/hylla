@@ -25,12 +25,6 @@
     "SE-P1",
     "SE-B5-build-qa-proof",
     "SE-B5-build-qa-falsification",
-    "SE-B6-build-qa-proof",
-    "SE-B6-build-qa-falsification",
-    "SE-B7-build-qa-proof",
-    "SE-B7-build-qa-falsification",
-    "SE-B8-build-qa-proof",
-    "SE-B8-build-qa-falsification",
     "SE-B9-build-qa-proof",
     "SE-B9-build-qa-falsification"
   ],
@@ -75,6 +69,11 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "Wired to SE-B5's twins. The closeout-coverage rule SE-B3a itself shipped is what forces this: closeout blocks on EVERY build droplet's twins, so minting a droplet without rewiring closeout is now a RED, not a silent race."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "SE-B6/B7/B8 and their six twins MOVED to deferred/ by dev ruling, not deleted - the validator globs *.json non-recursively, so a subdirectory removes them from scope while the records survive intact. Findings live in docs/DEFERRED.md AF38 with executed reproductions. Changing their `kind` to dodge the coverage rule was the obvious alternative and is EXACTLY the mis-kinding bypass AF38(c) documents, so it was refused."
     }
   ],
   "outcome": null

@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "SE-B2",
-    "SE-P1"
+    "SE-P1",
+    "SE-B9"
   ],
   "paths": [],
   "crates": [],
@@ -44,6 +45,11 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "ROUND 1 VERDICT: REFUTED (Sol). FINDINGS: BLOCKING - seal coverage goes VACUOUS: derived twin ids with correct target_id and qa_phase but kind `research` pass require_twins, are excluded from plan_twins, and let an EMPTY seal return GREEN at nodes=4 qa_nodes=0 problems=0. Orchestrator reproduced the qa_nodes drop. || MINOR - the record says SE-B1's normalization 'creates twins'; it only CLEARS BLOCKERS on records that already exist. ensure_seal alone synthesizes. || MINOR - the five-directory RED set has drifted: doc-consol is listed RED and is now GREEN."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "Re-runs after SE-B9 lands. Its round-1 BLOCKING is what SE-B9 exists to close, so sealing it before the fix would assert the defect is gone while it is still there."
     }
   ],
   "outcome": null

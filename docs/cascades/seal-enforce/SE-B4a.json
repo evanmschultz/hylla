@@ -18,9 +18,9 @@
   ],
   "crates": [],
   "acceptance": [
-    "`check_nodes.py:117`'s diagnostic no longer says *\"A refuting lens must be status 'failed', not 'complete'\"*. It says the refutation belongs in `comments[]` with status `pending`, and names `failed` only for a genuinely dead node.",
-    "`check_nodes.py:103-104`'s comment is corrected in the same pass - it carries the same instruction (*\"Refuting verdict belongs in `failed` (DL-212)\"*) and a comment that contradicts the diagnostic beside it is worse than either alone.",
-    "THE GUARD IS UNCHANGED. `:103-104` also states the REAL hazard - *\"A refuting lens marked `complete` unblocks every dependent naming it in blocked_by \u2014 seal gone, checker green\"* - and that is correct. This droplet changes MESSAGES, never the rule. A test proves a refuting-verdict-plus-`complete` node still REDs.",
+    "`check_nodes.py:179-184`'s diagnostic no longer says *\"A refuting lens must be status 'failed', not 'complete'\"*. It says the refutation belongs in `comments[]` with status `pending`, and names `failed` only for a genuinely dead node.",
+    "`check_nodes.py:164-167`'s comment is corrected in the same pass - it carries the same instruction (*\"Refuting verdict belongs in `failed` (DL-212)\"*) and a comment that contradicts the diagnostic beside it is worse than either alone.",
+    "THE GUARD IS UNCHANGED. `:164-167` also states the REAL hazard - *\"A refuting lens marked `complete` unblocks every dependent naming it in blocked_by \u2014 seal gone, checker green\"* - and that is correct. This droplet changes MESSAGES, never the rule. A test proves a refuting-verdict-plus-`complete` node still REDs.",
     "MESSAGE-ONLY: zero new symbols, zero control-flow change. Verified by diff.",
     "GREEN/GREEN control: the existing suite passes unmodified apart from any case asserting the old message text.",
     "Every test says whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control."
@@ -36,10 +36,10 @@
   ],
   "sizing": {
     "prod_symbols": 0,
-    "prod_loc": 8,
-    "test_loc": 10,
+    "prod_loc": 7,
+    "test_loc": 8,
     "prod_files": 1,
-    "counting_convention": "message strings inside an existing module-level block; no new or changed top-level symbol."
+    "counting_convention": "message strings inside an existing module-level block; no new or changed top-level symbol. Re-derived from commit 1368840f."
   },
   "validation_plan": [
     "python3 -B .claude/skills/cascade/check_nodes_test.py"
@@ -57,6 +57,11 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "THE BUILDER CORRECTED THE ORCHESTRATOR'S BRIEF: it stated 4 GREEN / 5 RED; the real count is 5 GREEN / 4 RED, because doc-consol was migrated to the DL-236 shape earlier the same day and the brief was written without accounting for it. Verified independently: 5 GREEN, 4 RED. The record stands corrected here rather than in the brief, which is gone."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "ANCHORS REPOINTED :117 -> :179-184 and :103-104 -> :164-167, and sizing corrected 8/10 -> 7/8 against commit 1368840f. The cited lines RESOLVED and were IN RANGE - they simply described BUILD_QA_KINDS and twin_defect, code this droplet never touched. SE-B3, SE-B3a and SE-B4 inserted above them afterwards. The context block already carried the word RE-DERIVE and drifted anyway, which is the point: an instruction to re-derive is not a mechanism. Only SE-B5's resolved-containment work makes any of this machine-checkable, and even that checks EXISTENCE, never that a line means what its label says."
     }
   ],
   "outcome": {

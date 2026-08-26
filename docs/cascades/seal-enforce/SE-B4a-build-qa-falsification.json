@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA (falsification) for SE-B4a",
   "objective": "Attack the claim that only messages changed.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "SE-B4a",
@@ -37,5 +37,14 @@
       "body": "ROUND 1 VERDICT: REFUTED (Sol). Held in comments[] at status `pending` per the checker's own sealing rule. FINDINGS: BLOCKING - the primary acceptance anchors resolve but point at UNRELATED code. SE-B4a.json:21-23 and :31-34 cite check_nodes.py:103-117, which is BUILD-QA/twin logic. The actual hazard comment is :164-167 and the diagnostic is :179-184. || MINOR - sizing says 8 prod LOC / 10 test LOC; commit 1368840f and the record's own numstat show 7 prod / 8 test, and ZERO changed-or-new production symbols. || MINOR - check_nodes_test.py:324 uses an undefined `[RR]` tag; the legend at :176-177 defines only RB/GA and GG. || MINOR - 'suite unmodified apart from one case' is imprecise: the sealing-verdict control at :298 was also RELABELLED. No case was deleted."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "sealed",
+    "ts": "2026-08-25",
+    "evidence": [
+      "Round-1 REFUTED. The BLOCKING was an ANCHOR defect in the record, not a code defect: :21-23 and :31-34 cited check_nodes.py:103-117 (BUILD_QA/twin_defect) while the shipped work is the comment at :164-167 and the diagnostic at :179-184. Orchestrator re-derived both ranges from bytes and repointed them; sizing corrected to 7 prod / 8 test LOC, 0 changed symbols.",
+      "Sol CONFIRMED the substance: the corrected comment and diagnostic are present, the OLD diagnostic lacks the new test needle, the NEW one contains it, and an executed AST comparison found no control-flow change.",
+      "MINOR findings routed: check_nodes_test.py:324's undefined `[RR]` tag, and the imprecise 'suite unmodified apart from one case' wording - the sealing-verdict control at :298 was also relabelled, though no case was deleted.",
+      "`sealed` not `supported`: the record as written was wrong and had to be corrected before this could close."
+    ]
+  }
 }
