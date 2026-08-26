@@ -95,7 +95,8 @@ time-travel, GDD in slice one, xxHash64 region-anchor contract vs bage. Ground e
 `/Users/evanschultz/Developer/hylla/{bage,lagom}/main`.
 
 ## Output — one JSON node RECORD per child, NEVER a markdown table (DL-210)
-Write `docs/cascades/<cascade-id>/<node-id>.json` per `docs/cascades/FORMAT.md`, §4.5 field set:
+Emit `docs/cascades/<cascade-id>/<node-id>.json` THROUGH `node.py` — you cannot write it
+directly, and the gate will refuse you. Per `docs/cascades/FORMAT.md`, §4.5 field set:
 `id · parent · structural_type · kind · lens · title · objective · status · risky · blocked_by[] ·
 paths[] · crates[] · acceptance[] · context_blocks[]{kind,ref,importance,anchor_state,label} ·
 sizing{prod_symbols,prod_loc,test_loc,prod_files} · validation_plan[] · unknowns[] ·
@@ -117,7 +118,17 @@ which gives you exact line numbers you can cite. `grep`/`rg` for LOCATING is fin
 is Read's job.
 
 **NEVER mutate a file through the shell**: no `cat >`, no `>`/`>>` redirect, no heredoc, no
-`sed -i`, no `tee`, no `python3 -c` that writes. Use Edit or Write.
+`sed -i`, no `tee`, no `python3 -c` that writes.
+
+**AND YOU HOLD NEITHER `Write` NOR `Edit`.** Check your own frontmatter before planning any
+output. The ONE write path available to you is the node writer:
+
+    python3 -B .claude/skills/cascade/node.py <subcommand> <dir> ...
+
+Run `node.py --help` for its subcommands. A direct `.json` write is refused by the gate even
+under `docs/cascades/`, because a shell that can rewrite a whole record can set any field in
+it — field authority is structural, not advisory. If `node.py` does not cover what you need,
+report BLOCKED to the orchestrator rather than reaching for a workaround.
 
 **WHY THIS IS A HARD RULE, not a style preference.** `sed`, `awk`, `tee` and `python -c` are DENIED
 at the permission layer in this environment, so a shell-mediated edit either fails loudly and wastes
