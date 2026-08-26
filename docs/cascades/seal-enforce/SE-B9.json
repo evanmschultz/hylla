@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "SE-B5"
+    "SE-B5a"
   ],
   "paths": [
     ".claude/skills/cascade/check_nodes.py",

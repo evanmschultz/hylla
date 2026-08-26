@@ -331,10 +331,17 @@ RESULTS = [
     case("[GG] repo-relative './' path stays bounds-checked", "RED",
          prose("PC-B1.json", "see ./docs/CASCADE_METHODOLOGY.md:999999"),
          needle="stale prose anchor"),
-    case("[RB/GA] repo-relative './' path in range is legitimate", "GREEN",
+    case("[GG] repo-relative './' path in range is legitimate", "GREEN",
          prose("PC-B1.json", "see ./docs/CASCADE_METHODOLOGY.md:880")),
     case("[RB/GA] parent-escaping path resolves nowhere", "GREEN",
          prose("PC-B1.json", f"see ../{REPO.name}/SPEC.md:999999")),
+    # A leading `../` is guarded by the regex, but the body class admits `.` and `/`
+    # throughout, so an INTERIOR `..` reaches _resolve and read a file outside the repo.
+    case("[RB/GA] interior '..' escaping the repo is named as an escape", "RED",
+         prose("PC-B1.json", "see .claude/../../GROUNDING_MOMENTS.md:5"),
+         needle="'.claude/../../GROUNDING_MOMENTS.md:5' — ESCAPES THE REPOSITORY"),
+    case("[GG] interior '..' that stays inside the repo is still an anchor", "GREEN",
+         prose("PC-B1.json", "see docs/../SPEC.md:5")),
 
     case("comments are EXEMPT — the append-only audit trail is not rewritten "
          "to satisfy a checker", "GREEN",

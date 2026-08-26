@@ -1,0 +1,41 @@
+{
+  "id": "SE-B5a-build-qa-falsification",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA (falsification): SE-B5a",
+  "objective": "Verify the whole-file branch is containment-checked without breaking whole-directory anchors.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B5a"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Re-run the EXACT bypass SE-B8 closes and paste LITERAL checker output for before and after.",
+    "Re-derive sizing from --numstat against DL-143.",
+    "Confirm zero pre-existing cases deleted or modified.",
+    "Hunt a REMAINING shape of the same class that still returns GREEN."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/check_nodes.py:275",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "_resolve - where containment must now be decided"
+    }
+  ],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B5a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

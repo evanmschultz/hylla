@@ -1,0 +1,61 @@
+{
+  "id": "SE-B5a",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Whole-file context_block anchors are not containment-checked",
+  "objective": "SE-B5 guards refs that carry a line number. A context_block ref with NO line number takes a different branch that only tests existence.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B5"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "EXECUTED RED-BEFORE / GREEN-AFTER: a context_block whose `ref` is `.claude/../../GROUNDING_MOMENTS.md` with NO line number and `anchor_state: existing` is ACCEPTED today (check_nodes.py:342-345 does `target = REPO / name` then `target.exists()`), and MUST report the same ESCAPES THE REPOSITORY problem SE-B5 introduced.",
+    "The rglob fallback at :346 is covered too: a bare basename that resolves outside must not be rescued into an 'ok' by the unique-candidate path.",
+    "Legitimate whole-file and whole-DIRECTORY anchors keep working, including a ref containing `..` that stays inside. Whole-directory anchors are the reason this branch exists - breaking them is a FAIL.",
+    "Reuses SE-B5's message and status rather than minting a second vocabulary for the same defect.",
+    "Suite stays green with zero deletions; nine-directory tuple reported."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/check_nodes.py:342",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "whole-file branch - existence is the whole bar, no containment. RE-DERIVE, this file moves under every droplet"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 8,
+    "prod_files": 1,
+    "test_loc": 20,
+    "note": "the whole-file branch only; _resolve already carries the guard"
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py"
+  ],
+  "unknowns": [
+    "Symlink escape is untested on BOTH branches. Path.resolve() follows symlinks so it SHOULD be caught, but no fixture proves it and an unproven guard is a claim."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "Raised by SE-B5's builder as a residual it declined to fix rather than silently widen past its budget - the correct call, and the reason it becomes a node instead of a comment. Fixed rather than deferred because it is an ACCIDENT mode: an anchor drifts outside the repo without anyone trying, exactly as SE-B4a's anchors drifted."
+    }
+  ],
+  "outcome": null
+}

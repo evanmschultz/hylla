@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Reject every `..` component in a prose ref, not only a leading one",
   "objective": "SE-B4's guard stops `../x.md` and misses `.claude/../../x.md`. Enforce canonical containment so a prose ref can never resolve outside REPO.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "SE-B4"
@@ -18,7 +18,7 @@
   ],
   "crates": [],
   "acceptance": [
-    "EXECUTED RED-BEFORE / GREEN-AFTER on the exact escape the orchestrator confirmed: a node record citing `.claude/../../GROUNDING_MOMENTS.md:5` currently resolves ('ok', 103) and MUST become a reported problem. The fixture asserts the PROBLEM TEXT, not merely non-GREEN.",
+    "EXECUTED RED-BEFORE / GREEN-AFTER on the exact escape the orchestrator confirmed: a node record citing `.claude/../../GROUNDING_MOMENTS.md at line 5` currently resolves ('ok', 103) and MUST become a reported problem. The fixture asserts the PROBLEM TEXT, not merely non-GREEN.",
     "Containment is decided on the RESOLVED path, not by string-matching `..` - a ref whose resolved target is REPO or below stays OK. `docs/../SPEC.md:5` MUST remain OK; it contains `..` and is legitimately inside. A pure `'..' in name` reject would break it and is a FAIL.",
     "The leading-`../` case at check_nodes_test.py:336-337 stays RED - this WIDENS the guard and MUST NOT narrow it. All 52 existing cases stay green; zero deletions, zero modifications.",
     "check_nodes_test.py:334-335's vacuous `[RB/GA]` label is fixed in the SAME droplet: either assert the captured ref retains its `./` prefix, or relabel it `[GG]`. Sol proved it passes both ways, so the label is currently asserting a capability the case does not test.",
@@ -74,7 +74,28 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "Blocker corrected from SE-B4-build-qa-falsification to SE-B4. Blocking a FIX on the twin that refuted it is circular - the twin cannot seal until the fix lands, and the fix could not start until the twin sealed. Same deadlock shape as the plan-QA one, one level down."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "The escape example is now written WITHOUT its `:N` suffix, because SE-B5's own guard correctly flagged this record: an acceptance clause quoting a live escape IS a prose ref, and backticks do not exempt it - PROSE_REF's lookbehind matches after a backtick. The alternative was a quoted-example exemption, REFUSED: an exemption keyed on backticks lets any escape hide behind backticks, which is the AF38 bypass shape. PROSE_REF requires `:(\\d+)`, so dropping the line number is sufficient and keeps the rule absolute."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "Orchestrator audited before accepting: re-read the diff (17/3 prod, 8/1 test, ONE symbol `_resolve`, ONE prod file), re-ran the suite to 54/54, re-derived the nine-directory tuple, and independently checked that REPO is resolved. The builder also REPORTED receiving the auto-mode directive preferring shell tools over built-ins and refused it - the reporting clause added to the agent definitions fired as designed on its first real dispatch."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "ts": "2026-08-25",
+    "evidence": [
+      "_resolve gains a resolved-containment gate BEFORE p.is_file(): `if not p.resolve().is_relative_to(REPO): return 'escapes', None`. REPO is itself .resolve()d at check_nodes.py:262, which the orchestrator verified - an unresolved REPO would false-positive through any symlinked parent.",
+      "Containment is decided on the RESOLVED target. `docs/../SPEC.md` carries `..` and still returns ('ok', 770); the escape returns ('escapes', None). A string-level `..` ban would have broken the first, and a GG control now locks that.",
+      "The new status is REPORTED at BOTH call sites (prose loop and context_block loop). Without that it would have fallen through every elif and been a silent no-op - a real hazard, since the function would have looked fixed.",
+      "PROSE_REF untouched. Its preceding comment asserted '`..` never reaches _resolve', which was the refuted premise; rewritten to state where containment actually lives.",
+      "Suite 54/54, up from 52/52. Zero deletions, zero modifications beyond the one vacuous label.",
+      "Nine-directory tuple: 0,35,0,3,2,0,27,0,19 against a 0,35,0,3,0,0,27,0,19 baseline. The single change is seal-enforce 0->2 and both are NEW ESCAPE CATCHES, self-referential: the guard caught the acceptance clauses that DESCRIBE the escape."
+    ]
+  }
 }

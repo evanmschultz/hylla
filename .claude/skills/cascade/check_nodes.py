@@ -262,8 +262,8 @@ for nid, n in nodes.items():
 REPO = pathlib.Path(__file__).resolve().parents[3]
 # `\b` cannot open on a dot: backtick and `.` are both non-word, so no boundary exists there and
 # a hook or skill path under a dot-directory captures one character late and resolves nowhere.
-# The leading dot is admitted only before a slash or a word char, so `..` never reaches
-# `_resolve`, whose `REPO / name` would happily walk outside the repository root.
+# The body class admits `.` and `/` throughout, so an interior `..` matches; containment is
+# `_resolve`'s job, because only the RESOLVED target distinguishes an escape from `docs/../x`.
 PROSE_REF = re.compile(
     r"(?<![\w./-])((?:\.(?:/|(?=\w)))?[A-Za-z0-9_][A-Za-z0-9_./-]*"
     r"\.(?:rs|md|json|py|toml|ya?ml)):(\d+)")
@@ -273,12 +273,18 @@ def _nlines(p: pathlib.Path) -> int:
 
 @functools.lru_cache(maxsize=None)
 def _resolve(name: str) -> tuple[str, object]:
-    """-> ('ok', nlines) | ('ambiguous', [candidates]) | ('missing', None).
+    """-> ('ok', nlines) | ('ambiguous', [cands]) | ('escapes', None) | ('missing', None).
 
     A bare basename resolves only by UNIQUE repo match. Ambiguity is a FINDING, not a pass:
     this repo has two `apply.rs` and two `contract.rs`, and t0-eviction is *about* one of them.
+
+    Containment is decided on the RESOLVED target, never by string-matching `..`:
+    `docs/../SPEC.md` carries `..` and is legitimately inside, so a textual ban rejects a
+    real anchor while `.claude/../../x.md` still reads a file the repo does not own.
     """
     p = REPO / name
+    if not p.resolve().is_relative_to(REPO):
+        return "escapes", None
     if p.is_file():
         return "ok", _nlines(p)
     if "/" in name:
@@ -302,6 +308,10 @@ for nid, n in nodes.items():
                 problems.append(f"{nid}: {field} cites bare '{ref}:{line}' — AMBIGUOUS, "
                                 f"{len(cands)}+ files match ({', '.join(cands)}). Qualify the "
                                 f"path; a name that resolves nowhere in particular is unverifiable")
+            elif status == "escapes":
+                problems.append(f"{nid}: {field} cites '{ref}:{line}' — ESCAPES THE REPOSITORY: "
+                                f"its '..' segments resolve outside {REPO.name}/, so whatever it "
+                                f"reads is not a repo anchor. Not a missing file — a wrong root")
             elif status == "missing":
                 problems.append(f"{nid}: {field} cites '{ref}:{line}' — NO SUCH FILE")
             elif isinstance(info, int) and int(line) > info:
@@ -343,6 +353,10 @@ for nid, n in nodes.items():
             cands = info if isinstance(info, list) else []
             problems.append(f"{nid}: context_block cites bare '{ref}' — AMBIGUOUS, "
                             f"{len(cands)}+ files match ({', '.join(cands)}). Qualify the path")
+        elif status == "escapes":
+            problems.append(f"{nid}: context_block cites '{ref}' — ESCAPES THE REPOSITORY: its "
+                            f"'..' segments resolve outside {REPO.name}/, so whatever it reads "
+                            f"is not a repo anchor. Not a missing file — a wrong root")
         elif status == "missing":
             problems.append(f"{nid}: context_block cites '{ref}' — NO SUCH FILE")
         elif isinstance(info, int) and last > info:
