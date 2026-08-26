@@ -186,3 +186,22 @@ planner-written cold, returned **GREEN at 11 nodes**, and that GREEN was WRONG: 
 the absence of the review §5.3 mandates. Two independent QA lanes caught it. With the twin check
 added it goes RED on that same input, and GREEN at 13 once the QA nodes exist.
 **A checker that reports a number without asserting on it is not a check.**
+
+## Quoting a BAD ref inside a record
+
+Every `<path>:<line>` in `objective`, `acceptance`, `unknowns` and `context_blocks[].ref` is
+validated: the path must resolve inside the repository and the line must be in range. Prose carries
+no escaping convention, so **a ref quoted as an EXAMPLE is indistinguishable from a ref cited as an
+anchor**, and backticks do not exempt it — the pattern's left boundary matches after one.
+
+So a record describing a broken ref reports itself. Write the example without a `:N` suffix:
+
+    NOT:  cites `../GROUNDING_MOMENTS.md:5`, which escapes the repo
+    USE:  cites `../GROUNDING_MOMENTS.md` at line 5, which escapes the repo
+
+`comments[]` is EXEMPT and is where a full literal belongs — it is the append-only audit trail and
+is never rewritten to satisfy a checker.
+
+**Why the rule is not an exemption instead.** A carve-out for backticked refs would let any bad
+anchor hide behind backticks, which is the same shape as the bypasses inventoried in
+`docs/DEFERRED.md` AF38. The convention costs one word; the exemption costs the rule.

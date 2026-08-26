@@ -7,7 +7,7 @@
   "lens": null,
   "title": "PROSE_REF never CAPTURES a leading `..` or an absolute path, so neither is checked at all",
   "objective": "SE-B5 guards refs that get captured. A ref PROSE_REF never matches is not guarded - it is invisible, and skips existence, bounds AND containment.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "SE-B5a"
@@ -18,11 +18,11 @@
   ],
   "crates": [],
   "acceptance": [
-    "EXECUTED RED-BEFORE / GREEN-AFTER on both invisible shapes: a prose ref `../GROUNDING_MOMENTS.md` with a line number, and an absolute `/etc/hosts.md` with one. Both produce NO OUTPUT today and both MUST report. Orchestrator confirmed both are uncaptured and both resolve outside REPO.",
-    "CLOSE THE PROSE/CONTEXT_BLOCK ASYMMETRY, and lock it with a test: CB_REF ALREADY captures `../GROUNDING_MOMENTS.md:5` while PROSE_REF does not, so the SAME ref is caught in a context_block and missed in prose. After this droplet both paths agree.",
+    "EXECUTED RED-BEFORE / GREEN-AFTER on both invisible shapes: a prose ref `../GROUNDING_MOMENTS.md` at line 5, and an absolute `/etc/hosts.md` at line 5. Both produce NO OUTPUT today and both MUST report. Orchestrator confirmed both are uncaptured and both resolve outside REPO.",
+    "CLOSE THE PROSE/CONTEXT_BLOCK ASYMMETRY, and lock it with a test: CB_REF ALREADY captures `../GROUNDING_MOMENTS.md` at line 5 while PROSE_REF does not, so the SAME ref is caught in a context_block and missed in prose. After this droplet both paths agree.",
     "WIDEN THE HEAD, NEVER THE LOOKBEHIND. `(?<![\\w./-])` is what stops mid-path false starts; relaxing it re-opens the class SE-B4 closed. The change belongs in the optional head group.",
     "WIDENING CAPTURE MAKES A LATENT FALSE POSITIVE LIVE, AND THIS DROPLET OWNS IT. Containment at check_nodes.py:286 is a LEXICAL `is_relative_to`, so on this case-insensitive filesystem `/users/...` (lowercased root) has samefile() TRUE against the real in-repo file and is_relative_to() FALSE. It is unreachable today ONLY because absolute paths are never captured. The moment they are, a legitimate in-repo ref reports as an escape. Decide containment by filesystem IDENTITY, not string prefix. DO NOT casefold - that opens the direction that currently fails safe, where an outside path is judged inside.",
-    "ONE EXISTING CASE DELIBERATELY FLIPS AND MUST BE UPDATED IN THIS DROPLET: check_nodes_test.py:336-337 asserts GREEN for `../main/SPEC.md:999999`. That path resolves BACK INSIDE the repo (out-and-back, 770 lines), so once captured it correctly becomes a RED stale anchor. Update it deliberately and say so - do NOT weaken the regex to preserve a GREEN that was only green because nothing looked.",
+    "ONE EXISTING CASE DELIBERATELY FLIPS AND MUST BE UPDATED IN THIS DROPLET: the leading-`../` case asserts GREEN for `../main/SPEC.md` at line 999999. That path resolves BACK INSIDE the repo (out-and-back, 770 lines), so once captured it correctly becomes a RED stale anchor. Update it deliberately and say so - do NOT weaken the regex to preserve a GREEN that was only green because nothing looked.",
     "Every other existing case stays green, zero deletions. Nine-directory tuple reported; a new problem in a live directory is a real find to NAME, not a regression."
   ],
   "context_blocks": [
@@ -75,7 +75,29 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "BOTH LENSES MISSED THE INTERACTION. Sol rated the case-sensitivity BLOCKING and proposed casefolding; Opus rated it MINOR, correctly identified that the DANGEROUS direction is unreachable, and explicitly warned against casefolding. Opus had the better judgement and Sol had the better severity instinct for the wrong reason - it is latent now and this droplet is what makes it live. Orchestrator verified: samefile TRUE, is_relative_to FALSE."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "AUDIT: 22/2 prod, 23/2 test, TWO symbols, ONE prod file - inside DL-143, though again over MY estimate of 14. The builder reported 'was 58 cases'; HEAD says 60 and the tree now says 65. Third self-measurement slip in three builds - immaterial each time, and exactly why DL-152 took authoritative sizing away from builders. It also re-derived the flip case at :343-344 rather than trusting my briefed :336-337, which had drifted."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "THE SELF-REFERENTIAL TRAP FIRED A SECOND TIME, and the builder handled it correctly: it reported seal-enforce 0->2, NAMED both as its own acceptance text rather than a regression, refused to edit the authority record because it sat outside its declared paths, and asked for a ruling. Both clauses reworded to drop the `:N` suffix. A droplet whose SUBJECT is the ref grammar will always quote bad refs; the convention is now written into docs/cascades/FORMAT.md so the next one does not rediscover it."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "ts": "2026-08-25",
+    "evidence": [
+      "PROSE_REF head widened `(?:\\.(?:/|(?=\\w)))?` -> `(?:/|(?:\\.\\.?/)+|\\.(?=\\w))?`. The LOOKBEHIND `(?<![\\w./-])` is byte-identical - orchestrator diffed it specifically, because relaxing it would re-open the class SE-B4 closed.",
+      "Both invisible shapes are now captured and reported: `../GROUNDING_MOMENTS.md` and an absolute `/etc/hosts.md` were NO CAPTURE, now ESCAPE. The PROSE/CB asymmetry is closed - every shape CB_REF captures, PROSE_REF now captures.",
+      "_contained decides by (st_dev, st_ino) ANCESTRY, not string prefix. The proof is in the probe: a lowercased in-repo root reads lexical_contained=False, identity_contained=True - a real in-repo file that a prefix test would have called an escape.",
+      "NO CASEFOLDING. Orchestrator grepped: the only `.lower()` in the file is the pre-existing verdict-token check at :177. The docstring records WHY casefolding is the wrong repair - it would judge an OUTSIDE path inside, the direction a prefix test at least fails safe on.",
+      "A nonexistent path resolves through its nearest existing ancestor, so a missing REPO file still reports MISSING while a missing OUTSIDE file still ESCAPES. That distinction is the reason this is not simply `is_relative_to` with extra steps.",
+      "THE DELIBERATE FLIP WAS MADE KNOWINGLY: the leading-`../` case moved GREEN -> RED with needle 'stale prose anchor', because `../main/SPEC.md` is out-and-back INTO the repo and SPEC.md has 770 lines. It was GREEN only because nothing captured a leading `..`.",
+      "Suite 60 -> 65, zero deletions, one case rewritten in place. Orchestrator verified the counts against HEAD."
+    ]
+  }
 }

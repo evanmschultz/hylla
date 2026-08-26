@@ -340,8 +340,29 @@ RESULTS = [
          needle="stale prose anchor"),
     case("[GG] repo-relative './' path in range is legitimate", "GREEN",
          prose("PC-B1.json", "see ./docs/CASCADE_METHODOLOGY.md:880")),
-    case("[RB/GA] parent-escaping path resolves nowhere", "GREEN",
-         prose("PC-B1.json", f"see ../{REPO.name}/SPEC.md:999999")),
+    # Out-and-back: `../main/SPEC.md` leaves the repo and returns to it, so it is an
+    # ANCHOR, and 999999 is past EOF. It was GREEN only while nothing captured a leading `..`.
+    case("[RB/GA] leading '../' resolving back inside is bounds-checked, not exempt", "RED",
+         prose("PC-B1.json", f"see ../{REPO.name}/SPEC.md:999999"),
+         needle="stale prose anchor"),
+    # A shape PROSE_REF never captures skips existence, bounds AND containment. CB_REF
+    # captures both of these, so an uncaptured prose head is also a PROSE/CB asymmetry.
+    case("[RB/GA] leading '../' escaping the repo is named as an escape", "RED",
+         prose("PC-B1.json", "see ../GROUNDING_MOMENTS.md:5"),
+         needle="'../GROUNDING_MOMENTS.md:5' — ESCAPES THE REPOSITORY"),
+    case("[RB/GA] absolute path outside the repo is named as an escape", "RED",
+         prose("PC-B1.json", "see /etc/hosts.md:5"),
+         needle="'/etc/hosts.md:5' — ESCAPES THE REPOSITORY"),
+    # Containment by string prefix calls this an escape on a case-insensitive filesystem
+    # while the bytes it reads are the real in-repo file. Identity decides; casefolding
+    # would open the opposite direction, where an OUTSIDE path is judged inside.
+    case("[RB/GA] lowercased absolute in-repo root is an anchor, not an escape", "RED",
+         prose("PC-B1.json", f"see {str(REPO).lower()}/SPEC.md:999999"),
+         needle="stale prose anchor"),
+    case("[RB/GA] lowercased absolute in-repo root in range is GREEN", "GREEN",
+         prose("PC-B1.json", f"see {str(REPO).lower()}/SPEC.md:5")),
+    case("[GG] absolute in-repo path in range is GREEN", "GREEN",
+         prose("PC-B1.json", f"see {REPO}/SPEC.md:5")),
     # A leading `../` is guarded by the regex, but the body class admits `.` and `/`
     # throughout, so an INTERIOR `..` reaches _resolve and read a file outside the repo.
     case("[RB/GA] interior '..' escaping the repo is named as an escape", "RED",

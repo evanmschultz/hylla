@@ -262,10 +262,13 @@ for nid, n in nodes.items():
 REPO = pathlib.Path(__file__).resolve().parents[3]
 # `\b` cannot open on a dot: backtick and `.` are both non-word, so no boundary exists there and
 # a hook or skill path under a dot-directory captures one character late and resolves nowhere.
+# The HEAD admits leading `../` and a leading `/` because a ref the pattern never CAPTURES is not
+# guarded at all — it skips existence, bounds and containment, and CB_REF already catches both
+# shapes. The lookbehind is what stops mid-path false starts and must stay exactly this narrow.
 # The body class admits `.` and `/` throughout, so an interior `..` matches; containment is
 # `_resolve`'s job, because only the RESOLVED target distinguishes an escape from `docs/../x`.
 PROSE_REF = re.compile(
-    r"(?<![\w./-])((?:\.(?:/|(?=\w)))?[A-Za-z0-9_][A-Za-z0-9_./-]*"
+    r"(?<![\w./-])((?:/|(?:\.\.?/)+|\.(?=\w))?[A-Za-z0-9_][A-Za-z0-9_./-]*"
     r"\.(?:rs|md|json|py|toml|ya?ml)):(\d+)")
 
 def _nlines(p: pathlib.Path) -> int:
@@ -278,8 +281,25 @@ def _contained(p: pathlib.Path) -> bool:
     A path found UNDER the repo still escapes it: a symlink in the tree can point at a
     binary outside it, and `_nlines` will happily count it. Only resolution separates that
     from `docs/../SPEC.md`, which carries `..` and is legitimately inside.
+
+    Decided by filesystem IDENTITY, never by string prefix: this filesystem is
+    case-insensitive, so a lowercased absolute root opens the real in-repo file while a
+    prefix test calls it an escape. Casefolding is the wrong repair — it would judge an
+    OUTSIDE path inside, the direction a prefix test at least fails safe on.
+
+    A path that does not exist is answered by its nearest existing ancestor, so a missing
+    repo file reports MISSING while a missing outside file still escapes.
     """
-    return p.resolve().is_relative_to(REPO)
+    repo = REPO.stat()
+    q = p.resolve()
+    for anc in (q, *q.parents):
+        try:
+            st = anc.stat()
+        except OSError:
+            continue
+        if (st.st_dev, st.st_ino) == (repo.st_dev, repo.st_ino):
+            return True
+    return False
 
 @functools.lru_cache(maxsize=None)
 def _resolve(name: str) -> tuple[str, object]:
