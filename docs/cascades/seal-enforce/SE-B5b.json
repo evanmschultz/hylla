@@ -28,24 +28,24 @@
   "context_blocks": [
     {
       "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:267",
+      "ref": ".claude/skills/cascade/check_nodes.py:286",
       "importance": "primary",
       "anchor_state": "existing",
-      "label": "PROSE_REF. The head `(?:\\.(?:/|(?=\\w)))?` requires / or a word char after the first dot, so `..` can never START a match. RE-DERIVE."
+      "label": "PROSE_REF. The HEAD group is what this droplet widened; the lookbehind is untouched. RE-DERIVE."
     },
     {
       "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:329",
+      "ref": ".claude/skills/cascade/check_nodes.py:378",
       "importance": "primary",
       "anchor_state": "existing",
-      "label": "CB_REF - no head restriction, which is why it already catches what PROSE_REF drops"
+      "label": "CB_REF - no head restriction, which is why it caught what PROSE_REF dropped. RE-DERIVE."
     },
     {
       "kind": "test",
-      "ref": ".claude/skills/cascade/check_nodes_test.py:336",
+      "ref": ".claude/skills/cascade/check_nodes_test.py:365",
       "importance": "supporting",
       "anchor_state": "existing",
-      "label": "the case that deliberately flips GREEN->RED"
+      "label": "the case that deliberately flips GREEN->RED, `[RB/GA] leading '../' resolving back inside is bounds-checked`. RE-DERIVE."
     }
   ],
   "sizing": {
@@ -85,6 +85,11 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "THE SELF-REFERENTIAL TRAP FIRED A SECOND TIME, and the builder handled it correctly: it reported seal-enforce 0->2, NAMED both as its own acceptance text rather than a regression, refused to edit the authority record because it sat outside its declared paths, and asked for a ruling. Both clauses reworded to drop the `:N` suffix. A droplet whose SUBJECT is the ref grammar will always quote bad refs; the convention is now written into docs/cascades/FORMAT.md so the next one does not rediscover it."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "ANCHORS RE-DERIVED. Every context_block in this record pointed at code it does not describe, because the droplets after it edited the same file. That is the FOURTH time today. The cause is structural, not carelessness: six droplets edited check_nodes.py serially, and a record is written once and read later. The checker cannot catch it - it verifies a ref RESOLVES and is IN RANGE, never that the line means what the label claims - so the mitigation is the label naming a SYMBOL, which a reader can re-find after any shift."
     }
   ],
   "outcome": {

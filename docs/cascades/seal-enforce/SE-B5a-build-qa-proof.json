@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA (proof): SE-B5a",
   "objective": "Verify the whole-file branch is containment-checked without breaking whole-directory anchors.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B5a"
@@ -41,7 +41,21 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "Clause 1 named SE-B8, a DEFERRED droplet that no longer sits in this directory. These twins were cloned from SE-B9's, themselves cloned from SE-B8's, and the target name was never rewritten. Same clone-without-rewriting class as sweeping one directory of a two-directory split. A QA lens following it would have verified nothing."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "THE LANE DECLARED TWO EVIDENCE GAPS RATHER THAN SUBSTITUTING REASONING, and both are the self-defeat class, now worse than recorded: (1) its gate refuses bare `python3`, so 68/68 is UNVERIFIED in this lane - it verified the case COUNT and zero-deletion from git instead; (2) `cp -R docs/cascades/gate-fix /tmp/...` was DENIED with 'write outside docs/cascades/ denied (DL-211)', so it could not build the twin-deletion fixture at all. It marked that claim VERIFIED-structurally, SUSPECTED-behaviourally. A confined QA persona can build a fixture NOWHERE - not /tmp, not scratch. That is why Sol keeps finding more, and it is a toolgate scope item, not a lens failure."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "ts": "2026-08-25",
+    "evidence": [
+      "_contained is genuinely the SINGLE resolution site: `grep -n \"resolve()\"` returns exactly two hits, the REPO root and `q = p.resolve()` inside _contained. No other resolution anywhere in the file.",
+      "Partitioning verified against the PRE-IMAGE: the old code was `if len(cands) == 1: return 'ok'` with no partition; the new code returns `escapes` when candidates exist but none are contained.",
+      "Whole-DIRECTORY anchors proven on LIVE DATA, not a fixture: pdfcaps carries a real `\"ref\": \"docs/cascades/pdfcaps\"` directory anchor and its 3 problems include nothing about it.",
+      "Cross-cutting, verified once for all three: case count 54 -> 60 -> 65 -> 68 at the exact revisions, ZERO deletions; sizing 29/22/18 prod LOC, 1 file, <=2 symbols each, all under DL-143's 60 soft bar; nine-directory tuple executed and identical to baseline."
+    ]
+  }
 }

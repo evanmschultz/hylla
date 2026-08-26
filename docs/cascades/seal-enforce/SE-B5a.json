@@ -28,10 +28,10 @@
   "context_blocks": [
     {
       "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:342",
+      "ref": ".claude/skills/cascade/check_nodes.py:393",
       "importance": "primary",
       "anchor_state": "existing",
-      "label": "whole-file branch - existence is the whole bar, no containment. RE-DERIVE, this file moves under every droplet"
+      "label": "whole-file / whole-directory anchor branch - `_contained` now gates it BEFORE existence. RE-DERIVE: six droplets edited this file."
     }
   ],
   "sizing": {
@@ -72,6 +72,11 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "BUILDER'S OWN HONEST FLAGS, all accepted: (1) the escape message is now DUPLICATED at three sites because hoisting it to a module constant would have added a third named symbol and crossed the DL-143 bar - a deliberate trade that becomes wrong if a fourth site appears, so it is called out here rather than discovered later; (2) the RED-BEFORE for the three new suite cases comes from the executed probe pair, NOT from running the suite against the pre-fix checker, because the harness hardcodes its own REPO root - the same trap I then fell into; (3) measured 29 prod LOC against my estimate of 16, which is inside DL-143's 60/100 bars but means MY sizing was low, not that the builder overran."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "ANCHORS RE-DERIVED. Every context_block in this record pointed at code it does not describe, because the droplets after it edited the same file. That is the FOURTH time today. The cause is structural, not carelessness: six droplets edited check_nodes.py serially, and a record is written once and read later. The checker cannot catch it - it verifies a ref RESOLVES and is IN RANGE, never that the line means what the label claims - so the mitigation is the label naming a SYMBOL, which a reader can re-find after any shift."
     }
   ],
   "outcome": {
