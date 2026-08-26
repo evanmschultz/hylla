@@ -293,10 +293,9 @@ twins carry NO blocker, the seal becomes a NODE. `AF36` post-TX1 cleanup-loss ·
 residuals (a)–(k). **Dev-ruled 2026-08-24, not yet a DL: node records are exempt from DL-143's prod-file
 cap; `gate-fix` was SPLIT from `seal-enforce` after four refuted rounds.**
 
-**`DL-236` IS NOT YET ENFORCED** — `check_nodes.py` still requires a plan-QA twin's blocker. `gate-fix`
-and `seal-enforce` both carry the conforming shape AHEAD of enforcement, so each reports **exactly two**
-`must be blocked_by` failures and nothing else. **That RED is deliberate and named; do not restore the
-blocker to buy a green check.** `SE-B1` is what makes them green.
+**`DL-236` IS ENFORCED.** `check_nodes.py` requires that a plan-QA twin carry NO blocker, and that each
+cascade hold exactly one seal node. `gate-fix` and `seal-enforce` both report **zero** problems.
+Re-derive before acting on any count here: `python3 -B .claude/skills/cascade/check_nodes.py <dir>`.
 
 **PUSH STATE: re-derive with `git fetch origin` FIRST, then `git rev-list --count origin/main..HEAD`.**
 A count read without fetching is a stale ref — that error produced a false "133 commits unpushed" claim

@@ -1,4 +1,15 @@
-# bage v0.7.0 — API consumption digest (current, verified 2026-07-07)
+# bage — DIGEST IS STALE, PINNED TAG IS `v0.8.4`
+
+> **This digest documents `v0.7.0`. `Cargo.toml:43` pins `tag = "v0.8.4"`.** HYLLA.md §7 requires
+> reading `HYLLA_NODE_CONTRACT.md` in the bage repo AT THE PINNED TAG, never at `main` and never from
+> a digest that has fallen behind. Three places send readers here — `Cargo.toml:42`,
+> `crates/hylla-model/src/locator.rs:169`, `crates/hylla-ingest/src/builder/ids.rs:5` — so treat
+> everything below as v0.7.0-era until it is re-derived against v0.8.4.
+>
+> The normalization order and xxh64 parity vectors below are version-independent constants and are
+> still correct; the API surface is what may have moved.
+
+# bage v0.7.0 (as captured) — API consumption digest (current, verified 2026-07-07)
 
 `bage` is a **from-scratch pure-Rust** tree-sitter parsing + region-anchored editing crate.
 Library-first with a thin CLI. Synchronous (Hylla wraps async). No CGO, no Go.
