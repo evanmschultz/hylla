@@ -61,8 +61,12 @@ interface.
 which gives you exact line numbers you can cite. `grep`/`rg` for LOCATING is fine; reading the hit
 is Read's job.
 
-**NEVER mutate a file through the shell**: no `cat >`, no `>`/`>>` redirect, no heredoc, no
-`sed -i`, no `tee`, no `python3 -c` that writes. Use Edit or Write.
+**YOU HOLD NO `Write` OR `Edit` TOOL, AND THAT IS DELIBERATE — you observe and report, you do
+not change the tree.** So the shell is not your escape hatch either: no `cat >`, no `>`/`>>`
+redirect, no heredoc, no `sed -i`, no `tee`, no `python3 -c` that writes, anywhere in the repository.
+If your task appears to require a repo write, that is a MISROUTED DISPATCH — report BLOCKED naming
+what needed writing, and let the orchestrator route it to a builder. Scratch files under the session
+scratchpad are fine.
 
 **WHY THIS IS A HARD RULE, not a style preference.** `sed`, `awk`, `tee` and `python -c` are DENIED
 at the permission layer in this environment, so a shell-mediated edit either fails loudly and wastes
