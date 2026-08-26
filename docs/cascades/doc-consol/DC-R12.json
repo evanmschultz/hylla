@@ -46,7 +46,7 @@
       "ref": "docs/cascades/doc-consol/CORPUS_MANIFEST.md",
       "importance": "supporting",
       "anchor_state": "existing",
-      "label": "corpus boundary - 33 candidates, why these and not others"
+      "label": "corpus boundary - 42 candidates, why these and not others"
     },
     {
       "kind": "doc",
@@ -70,7 +70,11 @@
       "label": "Commissioned research w/ a concrete recommendation; a digest self-described 'current, verified'; a dated vendor-terms capture carrying dependency/auth/legal claims."
     }
   ],
-  "sizing": null,
+  "sizing": {
+    "source_files": 3,
+    "source_lines": 671,
+    "note": "PAPER_PARSING_RESEARCH.md 507, dep-digests/bage.md 107, VENDOR_TERMS 57"
+  },
   "validation_plan": [],
   "unknowns": [
     "Lane is RISKY because cas_research is absent from subagent_gate.py WRITE_CONFINED_AGENTS (:86-90), so write scoping is honour-based until that gate is extended. Orchestrator audits every lane's tool-call stream before accepting it."

@@ -47,7 +47,7 @@
       "ref": "docs/cascades/doc-consol/CORPUS_MANIFEST.md",
       "importance": "supporting",
       "anchor_state": "existing",
-      "label": "corpus boundary - 33 candidates, why these and not others"
+      "label": "corpus boundary - 42 candidates, why these and not others"
     },
     {
       "kind": "doc",
@@ -85,7 +85,11 @@
       "label": "3691 lines of UNBANNERED normative SPEC claims across five drafts. Largest single drift mass in the repo."
     }
   ],
-  "sizing": null,
+  "sizing": {
+    "source_files": 5,
+    "source_lines": 3691,
+    "note": "docs/evidence/SPECNEW_DRAFT_R1..R5.md: 700/726/745/760/760"
+  },
   "validation_plan": [],
   "unknowns": [
     "Lane is RISKY because cas_research is absent from subagent_gate.py WRITE_CONFINED_AGENTS (:86-90), so write scoping is honour-based until that gate is extended. Orchestrator audits every lane's tool-call stream before accepting it."

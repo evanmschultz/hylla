@@ -46,7 +46,7 @@
       "ref": "docs/cascades/doc-consol/CORPUS_MANIFEST.md",
       "importance": "supporting",
       "anchor_state": "existing",
-      "label": "corpus boundary - 33 candidates, why these and not others"
+      "label": "corpus boundary - 42 candidates, why these and not others"
     },
     {
       "kind": "doc",
@@ -63,7 +63,11 @@
       "label": "the cascade RECORD-FORMAT authority. Carries a KNOWN duplicate: its one-file-per-node rule also lives verbatim at docs/MVP_DECISIONS_LOG.md:7169-7178"
     }
   ],
-  "sizing": null,
+  "sizing": {
+    "source_files": 2,
+    "source_lines": 1068,
+    "note": "docs/CASCADE_METHODOLOGY.md 880, docs/cascades/FORMAT.md 188"
+  },
   "validation_plan": [],
   "unknowns": [
     "Lane is RISKY because cas_research is absent from subagent_gate.py WRITE_CONFINED_AGENTS (:86-90), so write scoping is honour-based until that gate is extended. Orchestrator audits every lane's tool-call stream before accepting it."

@@ -46,7 +46,7 @@
       "ref": "docs/cascades/doc-consol/CORPUS_MANIFEST.md",
       "importance": "supporting",
       "anchor_state": "existing",
-      "label": "corpus boundary - 33 candidates, why these and not others"
+      "label": "corpus boundary - 42 candidates, why these and not others"
     },
     {
       "kind": "doc",
@@ -77,7 +77,11 @@
       "label": "OUTWARD-FACING - drift here is PUBLISHED. SECURITY.md is cited at CASCADE_METHODOLOGY.md:775-779 as a command-backed claim whose command did not reproduce."
     }
   ],
-  "sizing": null,
+  "sizing": {
+    "source_files": 4,
+    "source_lines": 351,
+    "note": "README.md 167, SECURITY.md 101, CONTRIBUTING.md 55, CODE_OF_CONDUCT.md 28"
+  },
   "validation_plan": [],
   "unknowns": [
     "Lane is RISKY because cas_research is absent from subagent_gate.py WRITE_CONFINED_AGENTS (:86-90), so write scoping is honour-based until that gate is extended. Orchestrator audits every lane's tool-call stream before accepting it."
