@@ -70,10 +70,36 @@ wrong on five of nine cascade directories, and one block actively misdirected th
 an enforcement state. **Re-derive every count before acting on it**; the checker is the oracle:
 `python3 -B .claude/skills/cascade/check_nodes.py <dir>`.
 
-**Cascade state, re-derived 2026-08-26** — GREEN: `gate-fix` (closed), `seal-enforce` (all droplets
-shipped, closeout owed), `seal-migrate`, `toolgate` (planned, unbuilt). Carrying problems:
-`tooling`, `t0-eviction`, `emb-batch`, `pdfcaps`. `doc-consol` is RETIRED — superseded by
-`docs/consolidation/`, records under `superseded/`, see its README.
+**CASCADE DIRECTORIES ARE NOW `NN-YYYY-MM-DD-<name>`**, index from `00` in creation order — see
+`docs/cascades/FORMAT.md`. The `cascade` FIELD inside a record keeps the SHORT name. Old paths in
+`docs/MVP_DECISIONS_LOG.md` are deliberately NOT rewritten: it is append-only, and some citations
+quote commands that were actually executed.
+
+**NODE RECORDS ARE NEVER DELETED.** Sixteen had been, across five cascades, including an entire
+`demo-flag`. All are restored under `<cascade>/superseded/`, which the checker does not scan. A
+superseded or split record MOVES there; it does not disappear, and it is never re-kinded to dodge a
+rule.
+
+**Cascade state, re-derived 2026-08-26** by `python3 -B .claude/skills/cascade/check_nodes.py <dir>`:
+
+| directory | problems | state |
+|---|---|---|
+| `06-2026-08-24-gate-fix` | 0 | CLOSED |
+| `07-2026-08-24-seal-enforce` | 0 | all droplets shipped, **closeout owed** |
+| `08-2026-08-24-seal-migrate` | 0 | planned, unbuilt |
+| `09-2026-08-25-toolgate` | 0 | planned, **restructure owed** before build |
+| `04-2026-08-24-doc-consol` | EMPTY | RETIRED — superseded by `docs/consolidation/`, see its README |
+| `02-2026-08-09-demo-flag` | EMPTY | historical, records under `superseded/` |
+| `00-2026-08-09-pdfcaps` | 3 | **unmigrated to DL-236** |
+| `05-2026-08-24-tooling` | 22 | unmigrated to DL-236, plus 2 `failed` build nodes |
+| `01-2026-08-09-t0-eviction` | 27 | unmigrated to DL-236 |
+| `03-2026-08-10-emb-batch` | 35 | unmigrated to DL-236 |
+
+**The four RED directories are RED for the SAME reason and it is not rot:** they predate DL-236, so
+they carry plan-QA twins with blockers and no seal node. **Each must be migrated before it resumes,
+not before it is read.** Do not migrate them speculatively — that is real work on cascades nobody is
+running, and retrofitting a later rule onto a finished plan is how a record stops matching what
+actually happened.
 
 **Three rulings landed 2026-08-25/26 that change how work is planned:** DL-237 (plan-QA is
 severity-gated and capped at two rounds) · DL-238 (QA lenses get an OS boundary instead of an
