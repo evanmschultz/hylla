@@ -29,6 +29,9 @@ pub mod surfaces {
     mod locator;
     pub mod lockfile;
 }
+/// Shared fixture construction. Gated so a production build never compiles it.
+#[cfg(feature = "test-doubles")]
+pub mod testing;
 pub mod walker;
 
 pub use cancel::CancelToken;

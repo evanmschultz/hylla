@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Shared fake content-embedding runtime for the test sites",
   "objective": "Mint the shared test helper the per-site migration depends on, so each migrated site changes by about one line instead of by a hand-rolled construction. This is the FIRST unit of work and it is budgeted rather than assumed - costing fixtures at zero is the most repeated sizing defect in this repo. HELPER PLACEMENT RULED: a feature-gated helper in hylla-ingest, NOT hylla-test-support. Verified: hylla-test-support depends only on hylla-model and hylla-storage, so adding hylla-ingest there would create a dev-dependency cycle against hylla-ingest's own manifest. hylla-ingest ALREADY consumes hylla-llm with a test-doubles FEATURE in its dev-dependencies - that is the in-repo precedent and this mirrors it exactly. A #[cfg(test)] module under hylla-ingest/src is NOT sufficient: roughly thirty-five of the sites live in tests/, which cannot see it.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B4-a"
@@ -45,7 +45,32 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "PATHS CORRECTED, AND THE OMISSION WAS THE ORCHESTRATOR'S. This node was created during the MV-B4-e split with paths holding ONLY the manifest - but a feature-gated helper needs a SOURCE file and a module declaration, so a builder scoped to the manifest alone could not have written it at all. Added the helper module and the lib declaration. Same class as the MV-B5 paths defect earlier today: a node split under time pressure inherits the parent's shape and loses a file. The acceptance clause about the enumerated site inventory belongs to MV-B4-e2, not here - it is harmless on this node but it is noise, and a reader should treat e1 as the HELPER only."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED. Suite 335/335 on the whole crate, and the helper's own test asserts across six accessors rather than merely calling it. UNREACHABLE FROM PRODUCTION, VERIFIED INDEPENDENTLY BY THE ORCHESTRATOR ON BOTH LENSES THE BUILDER OFFERED: `cargo rustc --lib -- --print cfg` shows NO test-doubles feature in a library build, and `cargo tree -e features -i` shows only the default feature reaching hylla-ingest from hylla-cli, hylla-gdd and hylla-mcp - no test-doubles edge into any binary. So the ruled constraint holds: the helper cannot become the production escape hatch arm B was refused for."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE MANIFEST TECHNIQUE IS UNUSUAL AND THE ORCHESTRATOR RATIFIES IT EXPLICITLY, because HYLLA.md section 2 makes dependency decisions the orchestrator's. The builder added `[features] test-doubles = []` plus a SELF dev-dependency on hylla-ingest with that feature enabled. That is a known Rust idiom for switching a feature on for a crate's own test targets, and its effect here is the one that matters: a bare `cargo nextest run -p hylla-ingest` works with no extra flag, so MV-B4-e2's migrated tests/ sites do not silently need one. It introduces NO new crate into the graph - confirmed by cargo tree. The builder named the alternative it rejected and why, rather than presenting one option: gating on cfg(any(test, feature=...)) would have required --features on every invocation and quietly broken the bare command."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ONE CAVEAT STATED HONESTLY AND WORTH CARRYING: a --all-features build DOES enable test-doubles and compile the module, and the HYLLA.md section 2.1 gate's clippy and nextest steps both pass --all-features. So the module IS compiled during the gate. That is identical to the existing hylla-llm test-doubles precedent and the structural guarantee is about SHIPPED ARTIFACTS - cargo build - not about --all-features. The distinction matters and the builder drew it rather than claiming a stronger property than it had."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "cargo nextest run -p hylla-ingest: 335/335 passed",
+      "cargo rustc --lib --print cfg: no test-doubles feature in a lib build",
+      "cargo tree -e features -i: only default reaches hylla-ingest from every binary",
+      "Zero production symbols; no new crate in the dependency graph",
+      "CAVEAT: --all-features does compile the module, matching the hylla-llm precedent"
+    ],
+    "ts": "2026-08-26"
+  }
 }
