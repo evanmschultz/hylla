@@ -56,6 +56,11 @@
       "ts": "2026-08-26",
       "author": "planner",
       "body": "UNKNOWNS. ONE, THE ARM RULING IS NOT MINE. Arm A attaches a fake runtime at every site. Arm B adds an explicit declared-vectorless builder call. Arm B changes ORDERING - the builder and migration would land BEFORE MV-B4-b so the guard never meets a red tree, reversing this node blocked_by. The sub-planner MUST NOT choose. NOT CLOSED. TWO, EXACT fixture_sites. 44 is an UPPER BOUND, not a measurement of eligible-content ingests. MV-B4-P0 closes it. NOT CLOSED. THREE, RED-TREE WINDOW. Under arm A the tree is red between MV-B4-b and this node completing, so both MUST land in one commit. Whether the orchestrator accepts a red intermediate state at all is a process ruling I cannot make. NOT CLOSED. FOUR, app/src-tauri. The ripgrep covered app/src-tauri/src and returned zero ingest call sites there, but the Tauri crate consumes hylla-fe-api as a path dep and is workspace-EXCLUDED, so its own gate is separate and was NOT run. NOT CLOSED."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "RETIRED, replaced by MV-B4-e1 and MV-B4-e2. Both plan-QA lenses returned REFUTED and DL-237 part 2 forbids a third round, so the ruled remedy is the SPLIT both lenses independently recommended. It was kind=plan with ZERO children and require_children_complete true, so it could never have completed. It also still described a fork the parent had already ruled, carried none of the six binding rulings, omitted two files holding fourteen affected sites, and rested on an incomplete measurement oracle. Its prod_symbols were 0, so DL-143's production budget never bound it and kind=plan bought nothing. Re-kinding here reflects reality; it is NOT the mis-kinding bypass, which is changing a kind so a checker stops seeing a node."
     }
   ],
   "outcome": null

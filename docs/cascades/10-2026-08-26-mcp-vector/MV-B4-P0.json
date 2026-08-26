@@ -9,9 +9,7 @@
   "objective": "MEASURE, do not fix. Output one, THE EXACT fixture_sites NUMBER. Planner upper bound is 44, derived from two invocations run 2026-08-26 from the worktree root. Invocation A was ripgrep -c with two -e patterns, one matching a dot followed by ingest and an open paren, one matching a dot followed by ingest_with_cancel and an open paren, over crates and app/src-tauri/src. It returned 52 call sites - crates/hylla-ingest/src/pipeline.rs 10, crates/hylla-ingest/src/pipeline/vector_apply_retry_tests.rs 4, crates/hylla-ingest/tests/pipeline.rs 14, crates/hylla-ingest/tests/xfile_ingest.rs 9, crates/hylla-ingest/tests/xfile_references.rs 7, crates/hylla-ingest/tests/embedding_pipeline.rs 5, crates/hylla-mcp/src/tools/skill.rs 1, crates/hylla-mcp/src/tools/ingest.rs 1, crates/hylla-fe-api/src/api.rs 1. Invocation B was ripgrep -c with_content_embedding over crates. It returned 8 - crates/hylla-ingest/src/pipeline.rs 2 of which one is the builder DEFINITION at line 505, crates/hylla-ingest/src/pipeline/vector_apply_retry_tests.rs 1, crates/hylla-ingest/tests/embedding_pipeline.rs 4, crates/hylla-cli/src/cmd/ingest.rs 1. 52 minus 2 production callers minus about 6 runtime-carrying test sites is about 44. This probe replaces about with an ENUMERATED per-site list. Output two, THE FORK EVIDENCE. crates/hylla-ingest/tests/embedding_pipeline.rs lines 97 to 124, test vectorless_pipeline_reports_nonzero_nodes_without_embedding, asserts a vectorless ingest of a real fixture repo SUCCEEDS with nodes_seen above zero. MV-B4 REFUTES that test directly, so MV-B4 cannot land without migrating every no-runtime test ingest, and the migration SHAPE is an unresolved design fork the ORCHESTRATOR must rule on, never the planner. ARM A - every affected test attaches a real fake ContentEmbeddingRuntime, leaving the reject with no production escape hatch. ARM B - the pipeline gains an EXPLICIT declared-vectorless builder call so a test DECLARES vectorless and a MISSING declaration stays the only rejected shape. Arm B reads closer to HYLLA.md section 1 first rule that users DECLARE and Hylla enforces the declaration, and cuts migration to one line per site, but it opens a production hole against that same section unconditional sentence that an ingest containing eligible content MUST HARD-FAIL rather than publish a wholly vector-less result. The probe reports which arm the measured numbers favour and MUST NOT choose.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "MV-SEAL"
-  ],
+  "blocked_by": [],
   "paths": [
     "crates/hylla-ingest/tests/embedding_pipeline.rs",
     "crates/hylla-ingest/tests/pipeline.rs",
@@ -47,6 +45,11 @@
       "ts": "2026-08-26",
       "author": "planner",
       "body": "UNKNOWNS. ONE, whether every enumerated call site actually ingests ELIGIBLE content. The planner counted call sites, not eligibility - a fixture repo of empty files would produce zero Eligible nodes and need no migration. THAT IS THE PROBE JOB. NOT CLOSED. DL-143 - probe, zero production bytes. fixture_sites 0."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "blocked_by MV-SEAL REMOVED, AND THE ORCHESTRATOR PUT IT THERE. A phase DEADLOCK: this probe produces the enumerated site count that MV-B4-e's sizing consumes, but it sat behind the seal, and the seal waits on MV-B4-e's plan-QA twins - so plan-QA needed evidence that could not exist until after plan-QA sealed. The blocker DAG is SYNTACTICALLY ACYCLIC and the checker reported problems=0 throughout; the impossibility is in EXECUTION ORDER, which no shape check sees. Cause: DL-236 requires every BUILD DROPLET behind the barrier and the orchestrator applied it to a PROBE as well. A probe that only COUNTS is planning evidence and belongs BEFORE the barrier; a probe that exercises built code belongs after. The kind alone does not decide it - what the probe consumes does."
     }
   ],
   "outcome": null

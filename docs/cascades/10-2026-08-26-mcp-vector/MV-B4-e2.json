@@ -1,0 +1,47 @@
+{
+  "id": "MV-B4-e2",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Migrate the test sites the hard-fail guard invalidates",
+  "objective": "Attach a runtime at every existing test site that ingests ELIGIBLE content without one, and INVERT the standing test that asserts a vector-less ingest of a real fixture repo SUCCEEDS - that assertion is what the guard directly refutes, and it must flip rather than be deleted. Add the DL-161 sibling proving a ZERO-ELIGIBLE ingest still succeeds with zero rows. THE SITE SET IS MV-B4-P0'S ENUMERATED TABLE, not the inherited estimate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4-e1",
+    "MV-B4-b",
+    "MV-B4-P0"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/tests/embedding_pipeline.rs",
+    "crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ARM A ONLY. NO production declared-vectorless builder appears anywhere. EMBEDDINGS REQUIRED is a GRAPH-VALIDITY invariant (DL-161): users declare provider, model and dimension, but NOT that a graph containing eligible content may publish without vectors. A production escape hatch is BLOCKING whatever its ergonomic justification, and the helper must be unreachable from production code.",
+    "THE SITE INVENTORY COMES FROM MV-B4-P0's ENUMERATED TABLE. The inherited estimate is an UPPER BOUND from counting ingest call sites, and the invocation that produced it was INCOMPLETE: IngestPipeline has FIVE public entrypoints and the pattern matched only two, hiding eight sites. Any re-derivation covers all five.",
+    "ZERO PRODUCTION SYMBOLS. If this droplet finds itself changing production code, STOP and report - it means the migration is being used to smuggle a behaviour change."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 300,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-ingest, plus -p hylla-fe-api where that crate's sites are touched. SHARES A TEST SCOPE with MV-B4-b and MV-B4-c at -p hylla-ingest, so it is ordered behind them and MUST NOT run concurrently (METHODOLOGY 2.3)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

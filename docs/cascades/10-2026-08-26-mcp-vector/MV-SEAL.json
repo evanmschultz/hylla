@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Seal: no builder dispatches until the whole tree is verified as a tree",
   "objective": "The DL-212 phase barrier. Whole-tree sweep with full visibility: blocker graph acyclic; no two sibling droplets share a file without an explicit blocked_by; NO TWO DROPLETS THAT MAY RUN CONCURRENTLY SHARE A TEST SCOPE; leaf acceptance composes into the cascade outcome; no orphan droplets; every blocked_by resolves; no duplicate id. Plus the SEAM-DEFERRAL HUNT: for every integration seam the plan wires, read about thirty lines either side of the wire point and surface every TODO, DEFERRED, unimplemented, todo, empty pub mod, or blocked-on comment. A plan wiring a seam with an ACTIVE DEFERRAL FAILS - hylla-runtime ships empty pub mod braces today, so this is a live class here, not a hypothetical.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "MV-plan-qa-proof",
@@ -17,9 +17,7 @@
     "MV-B4-plan-qa-proof",
     "MV-B4-plan-qa-falsification",
     "MV-V-plan-qa-proof",
-    "MV-V-plan-qa-falsification",
-    "MV-B4-e-plan-qa-proof",
-    "MV-B4-e-plan-qa-falsification"
+    "MV-V-plan-qa-falsification"
   ],
   "paths": [],
   "crates": [],
@@ -41,7 +39,31 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "WRITTEN DIRECTLY, NOT THROUGH node.py, AND THAT IS A TOOL DEFECT NOT A SHORTCUT. node.py REFUSES kind 'seal' - its KINDS set does not contain it - while check_nodes.py REQUIRES exactly one confluence of kind 'seal' per cascade (DL-236). The writer cannot create the node the checker demands. CASCADE_METHODOLOGY.md's normative closed kind set omits 'seal' as well, so three sources disagree. Routed to seal-migrate, which owns the writer and the documents."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "MV-B4-e's plan-QA twins dropped from the barrier: that planner node is retired and its twins moved to superseded/. The barrier now waits only on lenses that exist. A seal blocked on a node that no longer exists is the dangling-blocker error the checker rejects, and node.py's block subcommand only appends."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SEAL CLOSED. Whole-tree sweep executed, not asserted. SHAPE: check_nodes.py reports problems=0 - blocker graph acyclic, every blocked_by resolves, no duplicate id, no orphan droplet, every build droplet transitively behind this barrier. TEST SCOPE (METHODOLOGY 2.3): the tree is fully serial by construction, so there is no concurrent pair to collide - every -p hylla-mcp overlap (MV-D-*, MV-B1, MV-V-*) and every -p hylla-ingest overlap (MV-B4-*, MV-B5a) is covered by a transitive blocked_by, and MV-B5a's workspace --all-features check overlaps everything and sits alone in the chain. SEAM-DEFERRAL HUNT: executed across TWELVE wire points - the MCP ingest and search tools, the server, the CLI serve and common paths, the vector search, the fe-api surface, the devserver, the code-only pipeline, the ingest pipeline, the shared resolver, and the Tauri entry. ZERO active deferrals: no TODO, FIXME, DEFERRED, unimplemented, todo, or blocked-on comment at any of them. The two empty `pub mod` braces in hylla-runtime are real and remain, but this cascade wires NONE of them - that is the separate D2.5 gap, and saying so is the point of the hunt rather than a way around it."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "WHAT THE PLANNING PHASE COST AND WHAT IT BOUGHT, recorded for the retro. Two plan-QA rounds, the maximum DL-237 allows, across four planner nodes with both lenses each, plus three sub-planners and a further round on the last one. It found: a false-green gate trap where a droplet's own acceptance named a workspace check that CANNOT SEE the excluded Tauri crate; a HEAD-only vector path that would have silently answered a historical pin from HEAD; a measurement oracle covering two of five entrypoints; a phase deadlock that was syntactically acyclic and executionally impossible; and a production escape hatch from the embeddings invariant, proposed for ergonomics. NONE of those is a compile error and NONE would have been caught by a green gate. The majority were defects in ORCHESTRATOR-authored records, not planner ones."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "sealed",
+    "evidence": [
+      "check_nodes.py nodes=33 qa_nodes=8 problems=0 RESULT: GREEN",
+      "Seam-deferral hunt executed across 12 wire points: zero active deferrals",
+      "Fully serial chain; no concurrent pair shares a test scope",
+      "All 8 plan-QA twins complete after two rounds; no third round run (DL-237)"
+    ],
+    "ts": "2026-08-26"
+  }
 }
