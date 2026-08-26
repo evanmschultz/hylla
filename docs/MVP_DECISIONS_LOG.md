@@ -8273,3 +8273,68 @@ seal stays unconditional at any depth. Sol still owns falsification.
 
 *Falsifiable: a plan-QA round 3 dispatched without a split or a build; a seal blocked on a MINOR
 finding; a plan-QA lens blocking a seal on a question outside the five.*
+
+## DL-238 · QA lenses get an OS boundary instead of an interpreter ban; sandbox is SESSION-wide, never per-agent (dev-ruled 2026-08-26)
+
+**The problem this rules on.** `.claude/hooks/subagent_gate.py` refuses every interpreter for
+planner/QA personas, reasoning in its own message that "an interpreter can write anywhere, so no path
+check on it is meaningful." That reasoning is CORRECT for a shell-parse gate, and the conclusion is
+what cripples our QA: those personas cannot run the test suite, copy a fixture, or execute a probe.
+Measured consequence, repeatedly, on 2026-08-25/26: our own lenses report findings as SUSPECTED where
+the external Sol lens reports them EXECUTED, because Sol runs under its OWN OS sandbox and can build
+fixtures. **Part of the measured Sol-vs-Opus gap is our gate, not the models.** A build-QA proof lane
+was denied `cp -R docs/cascades/gate-fix /tmp/...` and marked SE-B9's headline claim
+"VERIFIED-structurally, SUSPECTED-behaviourally" as a direct result.
+
+**RULING: invert the design.** Let QA personas run interpreters, and enforce write confinement at the
+OS level. An interpreter that cannot write outside an allowlist is not the unbounded hazard the gate
+message describes. This is the same conclusion AF37 reached for the write gate and that HYLLA.md §1
+already states: real filesystem confinement requires the settings sandbox, not shell parsing.
+
+**VERIFIED CAPABILITIES, Claude Code 2.1.241** — checked against code.claude.com docs, not inferred:
+
+- A top-level `sandbox` key exists and is REAL OS enforcement: macOS Seatbelt, Linux/WSL2
+  bubblewrap+seccomp. It covers Bash **and its child processes**.
+- **It CANNOT be scoped per subagent.** Docs, verbatim: "subagents run in the same process as the
+  parent session and use the same sandbox configuration." ONE policy per session, inherited by every
+  agent. Divergent OS policy per persona requires separate processes with different `--settings`.
+- It applies **only to Bash**, never to the in-process Read/Edit/Write tools, which stay governed by
+  `permissions`.
+- It HARD-PROTECTS `.claude/settings*.json`, `.claude/skills`, `.claude/agents`, `.claude/commands`,
+  `.claude/hooks` and `.mcp.json`. No `allowWrite` entry or `Edit` allow rule lifts it; only
+  `filesystem.disabled: true` removes it, which removes everything.
+- `tools` / `disallowedTools` in agent frontmatter accept **bare tool names only**, so
+  `Bash(python3 *)` for one agent and not another is NOT expressible. Parameterised rules live only in
+  session-global `permissions`.
+- Path-scoped permission rules are consulted for `Read` and `Edit` **only**. A `Write(...)` path rule
+  is accepted, never consulted, and warns at startup.
+- Agent frontmatter DOES accept `hooks`, `disallowedTools`, `permissionMode`, `maxTurns`, `skills`,
+  `mcpServers`, `memory`, `background`, `effort`, `isolation`, `color`, `initialPrompt`. There is no
+  `env` and no `cwd` key.
+
+**THE PROPERTY THAT MAKES THIS WORTH DOING.** Because the sandbox hard-protects `.claude/` for Bash
+while leaving Edit/Write untouched, enabling it makes shell edits to skills, agents and hooks
+STRUCTURALLY IMPOSSIBLE while built-in editing keeps working. That is exactly what the `toolgate`
+cascade is trying to achieve by parsing shell strings — a surface on which four separate agents have
+already found parser bugs. The OS does it for free and cannot be out-argued by a redirect operator.
+
+**ROLLOUT IS PROBE-FIRST, dev-ruled.** The config is written and PROVEN by an executed probe BEFORE
+it is enabled. The probe must establish, with literal output: `cargo` still writes to
+`/private/tmp/hylla-gate` (`$TMPDIR` is REPOINTED for sandboxed commands, so gate dirs must appear in
+`allowWrite` explicitly or the gate silently measures the wrong tree); `gh` still works (Go CLIs fail
+TLS under Seatbelt and may need `excludedCommands`); a QA persona can copy a fixture and run the
+suite; a SHELL edit to `.claude/skills` is actually refused; and an Edit/Write to the same path still
+succeeds. Enable only on green.
+
+**POSTURE IS STRICT: `allowUnsandboxedCommands: false`.** The default is `true`, which lets a blocked
+command be retried with `dangerouslyDisableSandbox` — a silent bypass of the boundary, invisible in
+the tool-call stream unless specifically audited. Fail-loud per HYLLA.md §1 wins over convenience.
+
+**THE GATE MOVES INTO AGENT-SCOPED FRONTMATTER HOOKS**, folded into `toolgate` scope. A hook declared
+in an agent's own frontmatter removes the persona-name dispatch that GF-B2 had to make fail-closed.
+**The gate is NOT deleted**: it also enforces orchestrator-only git and node-record authorship through
+NODE_WRITER, neither of which the sandbox covers.
+
+*Falsifiable: a per-subagent sandbox or permissions block turning out to exist; the sandbox failing to
+refuse a shell write to `.claude/skills`; the gate recipe silently measuring a target directory other
+than the one `CARGO_TARGET_DIR` names once sandboxing is on.*
