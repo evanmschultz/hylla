@@ -123,6 +123,51 @@ def build_twins(target, blocked):
     return mutate
 
 
+def mint_build_twins(dst, target, **overrides):
+    """Clone a real twin record into <target>'s build-QA pair; -> the two ids.
+
+    `overrides` deforms the minted record so a case can assert the RECORD is validated,
+    not merely that its derived id appears in a blocker list.
+    """
+    ids = []
+    for lens in ("proof", "falsification"):
+        n = json.loads((dst / f"PC-plan-qa-{lens}.json").read_text())
+        n.update({"id": f"{target}-build-qa-{lens}", "target_id": target,
+                  "qa_phase": "build", "blocked_by": [target]})
+        n.update(overrides)
+        (dst / f"{n['id']}.json").write_text(json.dumps(n, indent=2))
+        ids.append(f"{target}-build-qa-{lens}")
+    return ids
+
+
+def closeout(cover=None, skip=(), **overrides):
+    """Mint build-QA twins for every builder, then a closeout naming <cover>.
+
+    `cover=None` names every minted twin; `skip` drops one builder's pair from the
+    closeout's blockers while leaving the records on disk, which is the partial shape
+    that looks correct.
+    """
+    def mutate(d):
+        builds = sorted(n["id"] for n in map(lambda f: json.loads(f.read_text()),
+                                             d.glob("*.json"))
+                        if n.get("kind") == "build"
+                        and n.get("structural_type") == "droplet")
+        minted = []
+        for b in builds:
+            minted += mint_build_twins(d, b, **(overrides if b == builds[0] else {}))
+        named = [t for t in minted if not any(t.startswith(f"{s}-") for s in skip)] \
+            if cover is None else list(cover)
+        (d / "PC-C9.json").write_text(json.dumps({
+            "id": "PC-C9", "cascade": "pdfcaps", "structural_type": "confluence",
+            "kind": "closeout", "title": "Closeout: the cascade's QA has all returned",
+            "status": "pending",
+            "objective": "Close the cascade once every build-QA lens has reported.",
+            "blocked_by": named, "acceptance": ["Every build-QA lens reported."],
+            "unknowns": [],
+        }, indent=2))
+    return mutate
+
+
 def prose(name, text):
     """Append a sentence to acceptance — the field that binds execution."""
     return lambda d: edit(d, name, lambda n: n["acceptance"].append(text))
@@ -197,6 +242,33 @@ RESULTS = [
          lambda d: edit(d, "PC-B1.json",
                         lambda n: n.__setitem__("blocked_by", ["PC-P0"])),
          needle="PC-B1: build droplet is not transitively blocked_by the seal"),
+
+    # --- a closeout waits on the build-QA twins of EVERY build droplet in its cascade ---
+    case("[RB/GA] closeout naming zero build-QA twins", "RED",
+         closeout(cover=[]),
+         needle="closeout must be blocked_by build-QA twin 'PC-B1-build-qa-proof'"),
+    case("[RB/GA] closeout naming some but not all build-QA twins", "RED",
+         closeout(cover=["PC-B1-build-qa-proof", "PC-B1-build-qa-falsification"]),
+         needle="closeout must be blocked_by build-QA twin 'PC-B2-build-qa-proof'"),
+    case("[RB/GA] closeout naming every build's twins except one", "RED",
+         closeout(skip=["PC-B6"]),
+         needle="closeout must be blocked_by build-QA twin 'PC-B6-build-qa-proof'"),
+    case("[GG] closeout naming both twins of every build", "GREEN", closeout()),
+    case("[GG] closeout naming no twins in a cascade with no build droplets", "GREEN",
+         lambda d: ([edit(d, f"PC-B{i}.json",
+                          lambda n: n.__setitem__("kind", "research"))
+                     for i in range(1, 7)], closeout(cover=[])(d))),
+
+    # --- a named twin is a CLAIM: pending targets never reach require_twins ---
+    case("[RB/GA] named twin whose target_id points at the wrong build", "RED",
+         closeout(target_id="PC-B2"),
+         needle="is not conforming — target_id is 'PC-B2', not 'PC-B1'"),
+    case("[RB/GA] named twin whose qa_phase is 'plan'", "RED",
+         closeout(qa_phase="plan"),
+         needle="is not conforming — qa_phase is 'plan', not 'build'"),
+    case("[RB/GA] named twin whose kind is not a QA lens", "RED",
+         closeout(kind="research"),
+         needle="is not conforming — kind is 'research', not a QA lens"),
 
     # --- §5.5 seams: all three refs required; empty list legal ---
     case("empty seams[] is legal", "GREEN", seams("PC-B1.json", [])),

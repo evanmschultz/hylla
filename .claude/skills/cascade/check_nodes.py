@@ -111,6 +111,46 @@ for nid, n in nodes.items():
         continue
     require_twins(nid, "build", "DL-213 — a node cannot be complete without build-QA")
 
+def twin_defect(want, target):
+    """-> why <want> is not a conforming build-QA twin of <target> | None.
+
+    A derived id in a blocker list is a CLAIM, not a record: `require_twins` runs only on
+    `complete` targets, so a pending build's twins are otherwise never read at all.
+    """
+    q = nodes.get(want)
+    if q is None:
+        return "no such record"
+    if q.get("kind") not in ("qa-proof", "qa-falsification"):
+        return f"kind is {q.get('kind')!r}, not a QA lens"
+    if q.get("target_id") != target:
+        return f"target_id is {q.get('target_id')!r}, not {target!r}"
+    if q.get("qa_phase") != "build":
+        return f"qa_phase is {q.get('qa_phase')!r}, not 'build'"
+    return None
+
+# Coverage is UNIVERSAL over the cascade's build droplets: a closeout waiting only on the twins of
+# the builds it happens to NAME still races the QA of every build it does not name. Naming the build
+# itself as well stays legal — this ADDS to the direct edge, never replaces it. Keyed on kind
+# 'closeout' alone; `audit` is a distinct kind and reaching it needs its own ruling.
+for nid, n in sorted(nodes.items()):
+    if n.get("kind") != "closeout":
+        continue
+    blockers = set(n.get("blocked_by") or [])
+    for bid, b in sorted(nodes.items()):
+        if b.get("kind") != "build" or b.get("structural_type") != "droplet":
+            continue
+        for lens in ("proof", "falsification"):
+            want = f"{bid}-build-qa-{lens}"
+            if want not in blockers:
+                problems.append(f"{nid}: closeout must be blocked_by build-QA twin {want!r} — "
+                                f"EVERY build droplet in the cascade, not merely the build "
+                                f"targets it names, else closeout races the QA it depends on "
+                                f"(DL-236)")
+                continue
+            why = twin_defect(want, bid)
+            if why:
+                problems.append(f"{nid}: build-QA twin {want!r} is not conforming — {why}")
+
 # A qa-* node's parent is its target's SIBLING, so a parent that is also a blocker collapses
 # the tree edge and the ordering edge into one — a cycle no twin can escape.
 for nid, n in nodes.items():

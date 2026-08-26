@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Checker: a closeout blocks on every build-QA twin in its cascade",
   "objective": "Enforce DL-236 part 3 as ratified: closeout waits on ALL build QA, so it cannot race the QA it depends on.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "SE-B3"
@@ -55,6 +55,23 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "MEASURED CONSTRAINT worth carrying: check_nodes.py derives REPO from `__file__.parents[3]`, so a copy run from outside the repo resolves every prose and context_block ref to NO SUCH FILE. The checker CANNOT BE RELOCATED - a baseline taken by copying it elsewhere produces garbage (pdfcaps problems=70). Take baselines with `git show HEAD:<path>` applied in place, never by relocating the script."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "ts": "2026-08-25",
+    "evidence": [
+      "orchestrator re-ran check_nodes_test.py: 45/45 passed",
+      "all six RED-BEFORE fixtures were GREEN pre-change and RED after; both clause-5 GREEN/GREEN controls were GREEN in BOTH runs",
+      "eight-directory re-run: new closeout diagnostics are emb-batch 30, t0-eviction 20, tooling 16 = 66 total, which is EXACTLY the migration owed - 50 new twin records (15+10 builds x2) plus tooling's 16 existing twins to be named. The rule's output independently reproduces the arithmetic the plan derived from DL-236",
+      "doc-consol and pdfcaps gained ZERO closeout diagnostics - neither holds a kind: closeout node, confirming the rule keys on closeout and not on any confluence",
+      "gate-fix, seal-enforce, seal-migrate stay GREEN: each closeout already names both twins of every build and each named record passes twin_defect",
+      "agent_audit ab8c9aee25bb81bcd: zero git mutations, zero out-of-scope, two repo files"
+    ]
+  }
 }
