@@ -28,10 +28,10 @@
   "context_blocks": [
     {
       "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:103",
+      "ref": ".claude/skills/cascade/check_nodes.py:164",
       "importance": "primary",
       "anchor_state": "existing",
-      "label": "the comment carrying both the real hazard and the deadlocking instruction. RE-DERIVE"
+      "label": "the comment carrying both the real hazard and the deadlocking instruction"
     }
   ],
   "sizing": {
