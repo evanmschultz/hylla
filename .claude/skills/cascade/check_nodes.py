@@ -271,6 +271,16 @@ PROSE_REF = re.compile(
 def _nlines(p: pathlib.Path) -> int:
     return len(p.read_text(errors="replace").splitlines())
 
+
+def _contained(p: pathlib.Path) -> bool:
+    """Is <p>'s RESOLVED target inside REPO?
+
+    A path found UNDER the repo still escapes it: a symlink in the tree can point at a
+    binary outside it, and `_nlines` will happily count it. Only resolution separates that
+    from `docs/../SPEC.md`, which carries `..` and is legitimately inside.
+    """
+    return p.resolve().is_relative_to(REPO)
+
 @functools.lru_cache(maxsize=None)
 def _resolve(name: str) -> tuple[str, object]:
     """-> ('ok', nlines) | ('ambiguous', [cands]) | ('escapes', None) | ('missing', None).
@@ -283,7 +293,7 @@ def _resolve(name: str) -> tuple[str, object]:
     real anchor while `.claude/../../x.md` still reads a file the repo does not own.
     """
     p = REPO / name
-    if not p.resolve().is_relative_to(REPO):
+    if not _contained(p):
         return "escapes", None
     if p.is_file():
         return "ok", _nlines(p)
@@ -291,10 +301,13 @@ def _resolve(name: str) -> tuple[str, object]:
         return "missing", None
     cands = [c for c in REPO.rglob(name)
              if c.is_file() and ".git" not in c.parts and "target" not in c.parts]
-    if len(cands) == 1:
-        return "ok", _nlines(cands[0])
-    if len(cands) > 1:
-        return "ambiguous", sorted(str(c.relative_to(REPO)) for c in cands)[:4]
+    inside = [c for c in cands if _contained(c)]
+    if cands and not inside:
+        return "escapes", None
+    if len(inside) == 1:
+        return "ok", _nlines(inside[0])
+    if len(inside) > 1:
+        return "ambiguous", sorted(str(c.relative_to(REPO)) for c in inside)[:4]
     return "missing", None
 
 for nid, n in nodes.items():
@@ -341,11 +354,17 @@ for nid, n in nodes.items():
         name, start, end = m.group(1), m.group(2), m.group(3)
         target = REPO / name
         if start is None:
-            # whole-file / whole-directory anchor: existence is the whole bar
-            if not target.exists():
-                cands = [c for c in REPO.rglob(name) if ".git" not in c.parts] if "/" not in name else []
-                if len(cands) != 1:
-                    problems.append(f"{nid}: context_block cites '{ref}' — NO SUCH PATH")
+            # whole-file / whole-directory anchor: existence, on a CONTAINED target
+            cands = [target] if target.exists() else (
+                [c for c in REPO.rglob(name) if ".git" not in c.parts]
+                if "/" not in name else [])
+            inside = [c for c in cands if _contained(c)]
+            if not _contained(target) or (cands and not inside):
+                problems.append(f"{nid}: context_block cites '{ref}' — ESCAPES THE REPOSITORY: "
+                                f"its '..' segments resolve outside {REPO.name}/, so whatever it "
+                                f"reads is not a repo anchor. Not a missing file — a wrong root")
+            elif len(inside) != 1:
+                problems.append(f"{nid}: context_block cites '{ref}' — NO SUCH PATH")
             continue
         last = int(end) if end else int(start)
         status, info = _resolve(name)

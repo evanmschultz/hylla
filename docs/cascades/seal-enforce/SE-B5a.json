@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Whole-file context_block anchors are not containment-checked",
   "objective": "SE-B5 guards `REPO / name`. TWO other paths reach the filesystem without it: the whole-file context_block branch, and the bare-basename rglob branch that already reads a file outside the repo.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B5"
@@ -45,7 +45,8 @@
     "python3 -B .claude/skills/cascade/check_nodes_test.py"
   ],
   "unknowns": [
-    "Symlink escape is untested on BOTH branches. Path.resolve() follows symlinks so it SHOULD be caught, but no fixture proves it and an unproven guard is a claim."
+    "Symlink escape is untested on BOTH branches. Path.resolve() follows symlinks so it SHOULD be caught, but no fixture proves it and an unproven guard is a claim.",
+    "PRE-EXISTING, NOT INTRODUCED HERE: a bare-basename ref costs one full-repo rglob. gate-fix has seven, measured at 102,641 scandir calls and ~3.7s. The whole suite and a nine-directory sweep are minutes. A memoised rglob index would fix it in a few lines, but it is a SEPARATE concern from containment and belongs in its own droplet."
   ],
   "seams": [],
   "require_children_complete": false,
@@ -61,7 +62,29 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "ABSORBED Sol's BLOCKING #2, orchestrator-reproduced. It is the SAME defect class this droplet already owns - a path to the filesystem that skips containment - and it is the live instance of the symlink escape BOTH lenses listed as unproven. Folded rather than given its own droplet: splitting containment across two droplets is what let this one survive SE-B5."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "AUDIT + ONE ORCHESTRATOR FALSE ALARM. Verified: 29/10 prod, 27/0 test, TWO symbols (_contained new, _resolve changed), suite 60/60, both probes reproduced. I first measured a 42x slowdown and it was WRONG: I ran the pre-change file from a scratch directory, where REPO = parents[3] lands on the wrong root, so its rglob walked a tiny tree and it reported problems=15 instead of 0. The builder had flagged that exact harness trap in its own report and I walked into it anyway. Re-measured via git stash: 3.71 vs 3.73. THE PRE-EXISTING COST IS REAL THOUGH - cProfile shows 102,641 posix.scandir calls for ONE directory, from seven bare-basename refs each triggering a full-repo rglob. Recorded as a residual, not charged to this droplet."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "BUILDER'S OWN HONEST FLAGS, all accepted: (1) the escape message is now DUPLICATED at three sites because hoisting it to a module constant would have added a third named symbol and crossed the DL-143 bar - a deliberate trade that becomes wrong if a fourth site appears, so it is called out here rather than discovered later; (2) the RED-BEFORE for the three new suite cases comes from the executed probe pair, NOT from running the suite against the pre-fix checker, because the harness hardcodes its own REPO root - the same trap I then fell into; (3) measured 29 prod LOC against my estimate of 16, which is inside DL-143's 60/100 bars but means MY sizing was low, not that the builder overran."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "ts": "2026-08-25",
+    "evidence": [
+      "NEW `_contained(p)` is the ONE place resolution happens; `_resolve` and the whole-file context_block branch both route through it, so the two paths cannot drift apart.",
+      "THE LIVE ESCAPE IS CLOSED: `_resolve('apply_patch')` was ('ok', 5986064) - the codex binary at /opt/homebrew reached through a symlink under .codex/tmp - and is now ('escapes', None). Orchestrator reproduced both states.",
+      "rglob candidates are PARTITIONED, not merely filtered: an all-escaping candidate set returns `escapes`, never a silent downgrade to `missing`. A downgrade would have reported the honest shape as a typo and sent an author looking for a file that is really there.",
+      "Containment runs BEFORE existence on the whole-file branch, so an escaping ref is named even when the escaped-to file does not exist.",
+      "Suite 54 -> 60, zero deletions. Six new cases, every one asserting PROBLEM TEXT via needle, including two GG controls (whole-DIRECTORY anchor, in-repo interior `..`) and a control proving a missing in-repo path still reports NO SUCH PATH rather than being swallowed by the new branch.",
+      "Nine-directory tuple UNCHANGED at 0,35,0,3,0,0,27,0,19.",
+      "PERFORMANCE RE-DERIVED, NO REGRESSION: 3.71s before vs 3.73s after on gate-fix, measured by stashing the change rather than by copying the old file elsewhere."
+    ]
+  }
 }

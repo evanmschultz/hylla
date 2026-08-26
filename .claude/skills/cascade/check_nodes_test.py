@@ -173,6 +173,13 @@ def prose(name, text):
     return lambda d: edit(d, name, lambda n: n["acceptance"].append(text))
 
 
+def anchor(name, ref):
+    """Append an anchor_state 'existing' context_block citing <ref>."""
+    return lambda d: edit(d, name, lambda n: n["context_blocks"].append(
+        {"kind": "code", "ref": ref, "importance": "supporting",
+         "anchor_state": "existing", "label": "fixture"}))
+
+
 # Class tags: RB/GA = RED before this rule set, GREEN after. GG = GREEN/GREEN
 # control, unaffected by it. Untagged cases below are GG controls.
 RESULTS = [
@@ -342,6 +349,26 @@ RESULTS = [
          needle="'.claude/../../GROUNDING_MOMENTS.md:5' — ESCAPES THE REPOSITORY"),
     case("[GG] interior '..' that stays inside the repo is still an anchor", "GREEN",
          prose("PC-B1.json", "see docs/../SPEC.md:5")),
+
+    # --- context_block anchors reach the filesystem by two more routes than _resolve's
+    # `REPO / name`: the whole-file branch, and the bare-basename rglob every branch shares.
+    # An rglob candidate lives under REPO by NAME and may still be a symlink pointing out. ---
+    case("[RB/GA] whole-file context_block escaping the repo is named as an escape", "RED",
+         anchor("PC-B1.json", ".claude/../../GROUNDING_MOMENTS.md"),
+         needle="'.claude/../../GROUNDING_MOMENTS.md' — ESCAPES THE REPOSITORY"),
+    case("[RB/GA] bare basename whose only rglob candidate symlinks outside the repo",
+         "RED", anchor("PC-B1.json", "apply_patch:5"),
+         needle="'apply_patch:5' — ESCAPES THE REPOSITORY"),
+    case("[RB/GA] whole-file bare basename is not rescued by the escaping candidate",
+         "RED", anchor("PC-B1.json", "apply_patch"),
+         needle="'apply_patch' — ESCAPES THE REPOSITORY"),
+    case("[GG] whole-DIRECTORY anchor still resolves", "GREEN",
+         anchor("PC-B1.json", "docs/cascades")),
+    case("[GG] whole-file anchor with interior '..' staying inside still resolves",
+         "GREEN", anchor("PC-B1.json", "docs/../SPEC.md")),
+    case("[GG] whole-file anchor naming nothing is still NO SUCH PATH", "RED",
+         anchor("PC-B1.json", "docs/ghost_dir_that_is_not_here"),
+         needle="'docs/ghost_dir_that_is_not_here' — NO SUCH PATH"),
 
     case("comments are EXEMPT — the append-only audit trail is not rewritten "
          "to satisfy a checker", "GREEN",
