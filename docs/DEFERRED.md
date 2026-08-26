@@ -542,3 +542,40 @@ root. Same root cause as (e); an OS-enforced boundary closes both.
 Real fix = an OS-enforced boundary (the settings sandbox `denyWrite`, per `HYLLA.md` §1's isolation
 bullet), not more shell parsing. Out of MVP scope; the parse-level gate stays a defence-in-depth layer
 and its documentation must keep saying so.
+
+## AF38 · check_nodes.py bypasses that require a HOSTILE record author (Sol build-QA, dev-ruled deferred 2026-08-25)
+
+Three executed bypasses of the cascade node validator. All reproduced by the orchestrator against
+the CLOSED, GREEN `docs/cascades/gate-fix` directory — copied to a temp dir, one field mutated, the
+shipped checker re-run. **Deferred by dev ruling because every one requires an author to write a
+record that is wrong in a way no honest mistake produces.** The two ACCIDENT-mode findings from the
+same lens were NOT deferred: they became `SE-B5` (interior-`..` escape) and `SE-B9` (seal coverage
+shrinks to fit).
+
+**(a) `blocked_by` as a JSON object bypasses every ordering rule.** `check_nodes.py:45-47` and `:138`
+iterate the value and receive dict KEYS, which happen to be the blocker ids, so the graph resolves
+and validates. Nothing type-checks a node record before the rules read it. Reproduction:
+`GF-B2.blocked_by = {"GF-B1": true}` → `RESULT: GREEN`. Fix = validate the shape of the fields the
+rules read (`blocked_by` `list[str]`; `id`/`kind`/`structural_type`/`cascade` `str`) before the rule
+loop. **Add TYPE checking only — making an optional field required would RED live directories.**
+
+**(b) The `cascade` field is never compared to the directory.** Seal discovery and the reachability
+walk (`:190-202`, `:229-237`) are directory-global. A record claiming membership in another cascade
+still satisfies — and can satisfy — this one's rules. Reproductions, both GREEN:
+`GF-SEAL.cascade = "other-cascade"`; `GF-B1.cascade = "other-cascade"`. Fix = derive the expected
+value from the directory basename and say so in the message, so an author reading it does not have
+to guess which of the two strings is authoritative. The cascade ROOT carries `cascade` too and is
+not exempt.
+
+**(c) `twin_defect` checks that a kind IS a QA lens but never WHICH lens.** Two
+`qa-falsification` twins therefore satisfy the pair. Reproduction: both `GF-B1` build-QA twins set to
+`lens: falsification` + `kind: qa-falsification` → `RESULT: GREEN`. Fix = key on
+`kind == f"qa-{lens}"`. **Scope precisely: the build arm ALREADY rejects a non-QA kind** — a build
+twin mis-kinded `research` correctly reports `kind is 'research', not a QA lens`. Only lens IDENTITY
+is missing here. The PLAN arm is the one with no kind check at all, and that is `SE-B9`, a different
+call site; an executed probe separated them after Sol reported them as one class.
+
+**Threat model, stated so this can be re-opened honestly:** the validator's job is to catch honest
+mistakes by cooperating authors. There is one author. If cascade records ever become multi-author,
+or machine-generated from an untrusted source, (a)-(c) are re-opened as a set — (a) first, because it
+is the one that voids every other rule at once.
