@@ -1,0 +1,38 @@
+{
+  "id": "SE-B12-build-qa-falsification",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Falsify: find an anchor_text that is still silently ignored",
+  "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently of SE-B12's own account: the fix closes the two paths it was TOLD about and leaves a third. Enumerate every route by which a context_block reaches the end of validation without its anchor_text being compared - a ref that fails to resolve at all, a ref resolving to a directory, a range ref, a ref whose file exists but is empty, a duplicate key, a str subclass. This defect shape has recurred three times in this file, and twice the second instance was created by the commit that fixed the first.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B12"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A REFUTING finding names a concrete record shape whose anchor_text is still ignored, with executed checker output showing GREEN over it.",
+    "A SUPPORTING finding enumerates the routes checked and states which it could not reach and why."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read-only. python3 -B .claude/skills/cascade/check_nodes.py against purpose-built records under a scratch dir; the suite itself if the persona can execute it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B12",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

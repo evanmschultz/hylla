@@ -1,0 +1,39 @@
+{
+  "id": "SE-B12-build-qa-proof",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: the two silent anchor_text discards now report",
+  "objective": "Confirm each acceptance clause of SE-B12 against PRODUCTION bytes. A clause satisfied only by a test asserting itself is NOT satisfied. Re-derive the continue site and the isinstance guard - this file has shifted three times and every stale anchor so far was caught by anchor_text rather than by a reader.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B12"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Both discard paths REPORT, and the message names the id, the ref and the field. Verified by reading production code, not by the presence of a passing test.",
+    "Zero migration holds: every cascade dir carrying no anchor_text keeps its exact prior problem count. Counts re-derived by running the checker, never copied from a record.",
+    "Sizing re-derived independently from git numstat. The planner set 1 symbol / 18 prod LOC / 1 file; builders do not author their own size (DL-152)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py plus check_nodes.py over every cascade dir. Shares a test scope with SE-B12 - runs after it, never beside it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B12",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -41,6 +41,31 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "Re-runs after SE-B9 lands. Its round-1 BLOCKING is what SE-B9 exists to close, so sealing it before the fix would assert the defect is gone while it is still there."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "sol-falsification",
+      "body": "VERDICT REFUTED. BLOCKING - check_nodes.py:113 'if n.get(\"kind\") == \"plan\":' scopes the plan-blocker PROHIBITION by TARGET KIND. Exact-source probe: plan-phase QA twins targeting a 'research' node, each blocked_by [R], returned problems=0 GREEN; changing ONLY R.kind to 'plan' returned two DL-236 failures. Clause 5 is FALSE - DL-236 says a plan-QA twin carries NO blocked_by, with no exemption for the target's kind."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "sol-falsification",
+      "body": "MAJOR - check_nodes.py:96 validates twin kind MEMBERSHIP, not LENS CORRESPONDENCE. A record id'd '<t>-plan-qa-proof' carrying kind 'qa-falsification' returned GREEN, so a cascade can hold TWO falsification lenses and ZERO proof lenses while passing. A kind 'research' control returned RED, so the check is live - it just checks the wrong property. This defeats the asymmetric-verification invariant (METHODOLOGY section 6) by name construction alone."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "sol-falsification",
+      "body": "MAJOR - check_nodes_test.py:217 the missing-twin test is VACUOUS. It deletes the record without a needle, but ensure_seal() already stored every twin id at :47, so the deletion independently trips DANGLING blocked_by at check_nodes.py:59. Deleting the existence check at :93-94 would NOT fail this test. Same shape as the vacuous pair SE-B11 fixed."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "sol-falsification",
+      "body": "MINOR - SE-B1.json:91 outcome evidence has DRIFTED from HEAD: it cites 28 literal cases, current bytes hold 78. :92 names doc-consol RED; the checker now reports EMPTY. Evidence captured at build time is not re-derived by later readers - this is why anchor_text exists."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "sol-falsification",
+      "body": "SUITE NOT EXECUTED, and the cause is NOT the interpreter split. Sol reports check_nodes_test.py:82 TemporaryDirectory() raising 'No usable temporary directory' under the codex read-only sandbox, IDENTICALLY on 3.9.6 and 3.14.7 - so no PEP-604 parse failure occurred and 0 of 78 cases ran. The Claude-side proof lens was blocked from the same suite by a different mechanism (subagent_gate.py:139 refuses python3 for QA personas). BOTH LENSES ARE STRUCTURALLY UNABLE TO RUN THE SUITE THEY ARE ORDERED TO RUN, for two unrelated reasons. Static case inventory is 78 by AST count on both sides."
     }
   ],
   "outcome": null

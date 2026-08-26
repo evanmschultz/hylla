@@ -24,7 +24,7 @@
   "context_blocks": [
     {
       "kind": "doc",
-      "ref": "docs/cascades/04-2026-08-24-doc-consol/CLAIM_SCHEMA.md",
+      "ref": "docs/cascades/04-2026-08-24-doc-consol/superseded/CLAIM_SCHEMA.md",
       "importance": "primary",
       "anchor_state": "existing",
       "label": "the rules these fixtures adjudicate"
@@ -44,6 +44,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "Ref repointed: CLAIM_SCHEMA.md now lives under the retired doc-consol's superseded/ directory. The orchestrator's own record-restoration move broke this ref and raised this cascade's problem count by three; it is a repair of that breakage, not migration work on a dormant cascade."
+    }
+  ],
   "outcome": null
 }

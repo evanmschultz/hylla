@@ -50,6 +50,21 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "Re-runs after SE-B9 lands. Its round-1 BLOCKING is what SE-B9 exists to close, so sealing it before the fix would assert the defect is gone while it is still there."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "sol-falsification",
+      "body": "VERDICT REFUTED. BLOCKING - check_nodes.py:50-54 the empty-directory guard is a BYPASS of the DL-236 seal requirement. A directory with zero TOP-LEVEL json records exits 0 with RESULT: EMPTY rather than RED, and check_nodes_test.py:494-496 self-ratifies the bypass as GREEN. Falsifies SE-B2 clauses 6 and 9 (exactly one seal required of EVERY cascade). ORCHESTRATOR NOTE: this guard is MINE, shipped in b9b3eb42 to stop empty dirs reading as a missing seal. It is the SHRINKS-TO-FIT shape SE-B9 fixed for seal coverage, reintroduced one layer up - and it is now load-bearing, because the convention of moving retired records into superseded/ EMPTIES a directory, which is exactly how 04-doc-consol and 02-demo-flag now read. A cascade can be silently removed from validation by moving its records."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "sol-falsification",
+      "body": "MAJOR - CASCADE_METHODOLOGY.md:340-346 the normative per-domain CLOSED kind set OMITS 'seal', and section 5.5 at :521-525 defines only the prose barrier, not the required confluence/seal NODE. Enforcement is live while the document that defines the vocabulary does not contain the kind being enforced. MINOR - check_nodes_test.py:189-190 declares classifications RB/GA and GG while :357 uses [RR] and :387,390 use [CTRL-prefix], so 'EVERY test' is false for the 78-case suite. MINOR - normalize() at :31-35 rewrites existing plan-QA records and creates no twins, contradicting clause 7's literal 'normalization creates twins ONLY'."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "sol-falsification",
+      "body": "SUITE NOT EXECUTED, and the cause is NOT the interpreter split. Sol reports check_nodes_test.py:82 TemporaryDirectory() raising 'No usable temporary directory' under the codex read-only sandbox, IDENTICALLY on 3.9.6 and 3.14.7 - so no PEP-604 parse failure occurred and 0 of 78 cases ran. The Claude-side proof lens was blocked from the same suite by a different mechanism (subagent_gate.py:139 refuses python3 for QA personas). BOTH LENSES ARE STRUCTURALLY UNABLE TO RUN THE SUITE THEY ARE ORDERED TO RUN, for two unrelated reasons. Static case inventory is 78 by AST count on both sides."
     }
   ],
   "outcome": null

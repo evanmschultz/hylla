@@ -30,10 +30,25 @@ vector-search it and get hits.** That probe fails today; it must pass at close.
 Both touch `hylla-mcp`, so their narrowest test command overlaps at `-p hylla-mcp` and METHODOLOGY
 §2.3 **forbids running them concurrently**. Unit 2 is `blocked_by` unit 1. Do not fan them out.
 
-**Unit 1 is NOT a one-crate droplet** — the hard-fail half lives in `hylla-ingest` (`pipeline.rs`
-`EmbeddingRequest::Vectorless`, `embedding.rs`, `report.rs`), and
-`resolve_content_embedding_runtime` exists only in `hylla-cli` with no `hylla-mcp` equivalent.
-Size it across all three before splitting; re-derive every line.
+**Unit 1 is NOT a one-crate droplet**, but the reason is NOT the one previously stated here.
+`resolve_content_embedding_runtime` does NOT exist only in `hylla-cli`: the SHARED resolver already
+landed at `crates/hylla-ingest/src/content_runtime.rs:239`, exported `hylla-ingest/src/lib.rs:40`
+and re-exported `hylla-fe-api/src/lib.rs:31`. `hylla-mcp` already depends on `hylla-ingest`, so
+**no lift is needed**. `crates/hylla-cli/src/cmd/common.rs:277` is a DUPLICATE `anyhow` copy still
+called from `cmd/ingest.rs:190` — one of four definitions of `EMBED_CONTENT_ALGO`
+(`content_runtime.rs:31`, `common.rs:178`, `hylla-fe-api/src/bin/devserver.rs:113`,
+`app/src-tauri/src/hylla.rs:243`). Deduping is EMB2-C and is OUT of this unit's scope.
+
+**THE ENUM WITH BLAST RADIUS IS `IngestError`, and it was not the one to watch.**
+`EmbeddingRunReportState` (`hylla-ingest/src/report.rs:37`, no `pub`) and `EmbeddingRequest`
+(`pipeline/checkpoint_digest.rs:40`, `pub(crate)`) are BOTH crate-private — `rg` for either outside
+`hylla-ingest` returns zero. But `crates/hylla-fe-api/src/api.rs:201-214` matches ten `IngestError`
+variants and `:215` is a CATCH-ALL `other => FeError::Storage(StorageError::Backend(...))`, so a new
+variant compiles clean and is SILENTLY RECLASSIFIED. Scope `api.rs` in; do not rely on an exhaustive
+match to catch it, because there isn't one.
+
+**THIS WORK IS ALREADY PLANNED AS `EMB2-B` / `EMB2-D`** in `docs/cascades/emb2.md:199,201,290-320,
+387-395`, unlanded. A new cascade MUST adopt or supersede those, never duplicate them.
 
 **WHY THIS FIRST:** `HYLLA.md` §1 states the invariant plainly — an ingest containing eligible content
 MUST HARD-FAIL rather than publish a wholly vector-less result — and MCP ingest violates it today.
