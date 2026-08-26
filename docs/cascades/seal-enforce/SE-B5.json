@@ -27,10 +27,10 @@
   "context_blocks": [
     {
       "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:281",
+      "ref": ".claude/skills/cascade/check_nodes.py:285",
       "importance": "primary",
       "anchor_state": "existing",
-      "label": "`p = REPO / name` then `if p.is_file()` - no containment check. THE defect site."
+      "label": "`p = REPO / name`, immediately followed by the :286-287 containment gate this droplet added. Was the defect site; is now the fix site."
     },
     {
       "kind": "code",
@@ -89,6 +89,11 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "TWO ORCHESTRATOR DEFECTS in this record, both found by its own proof twin. (1) Acceptance clause 3 said the leading-`../` case 'stays RED'; it declares GREEN, and is GREEN because PROSE_REF never captures it. I read the `[RB/GA]` TAG as the current expectation - the tag is relative to SE-B4. A builder taking that clause literally would have chased a RED that must not exist. (2) The outcome tuple was honest at build time and stale as read, because I reworded the two self-referential strings AFTER recording it. Outcome evidence is a SNAPSHOT and needs its moment stated when later work moves the number."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "Anchor :281 -> :285. It drifted under THIS DROPLET'S OWN FIX - the inserted lines pushed it down four, and :281 now lands on a docstring line. I edited status, outcome and comments in this record after the build and did not re-derive the anchor, which is exactly what SE-B5a's own context_block warns about."
     }
   ],
   "outcome": {

@@ -15,7 +15,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Re-run the EXACT bypass SE-B8 closes and paste LITERAL checker output for before and after.",
+    "Re-run the EXACT bypass SE-B5a closes - a `context_blocks[].ref` with NO line number pointing outside the repo, which takes the whole-file branch at check_nodes.py:342-349 (`target = REPO / name` then `target.exists()`, no containment) instead of `_resolve` - and paste LITERAL checker output before and after.",
     "Re-derive sizing from --numstat against DL-143.",
     "Confirm zero pre-existing cases deleted or modified.",
     "Hunt a REMAINING shape of the same class that still returns GREEN."
@@ -36,6 +36,12 @@
   "require_children_complete": false,
   "target_id": "SE-B5a",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "Clause 1 named SE-B8, a DEFERRED droplet that no longer sits in this directory. These twins were cloned from SE-B9's, themselves cloned from SE-B8's, and the target name was never rewritten. Same clone-without-rewriting class as sweeping one directory of a two-directory split. A QA lens following it would have verified nothing."
+    }
+  ],
   "outcome": null
 }

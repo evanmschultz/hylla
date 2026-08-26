@@ -1,0 +1,41 @@
+{
+  "id": "SE-B5b-build-qa-proof",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA (proof): SE-B5b",
+  "objective": "Verify leading-`..` and absolute prose refs are now VISIBLE and checked.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B5b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Re-run both invisible shapes and paste LITERAL before/after output.",
+    "Confirm the lookbehind was NOT relaxed - only the head group.",
+    "Confirm the :336-337 flip was made DELIBERATELY with a stated reason, not by weakening the regex to preserve a false GREEN.",
+    "Hunt another shape PROSE_REF still fails to capture."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/check_nodes.py:275",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "_resolve - where containment must now be decided"
+    }
+  ],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B5b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
