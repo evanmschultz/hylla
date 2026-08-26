@@ -1,0 +1,38 @@
+{
+  "id": "MV-B4-plan-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: the hard-fail reject is scoped to ELIGIBLE content only",
+  "objective": "Confirm the reject fires on the right condition. HYLLA.md section 1 is precise and easy to over-read: the invariant is about ELIGIBLE CONTENT, never a raw row count. Contentless nodes and zero-eligible ingests may LEGITIMATELY produce zero embedding rows and must NOT be rejected.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The reject happens BEFORE any mutation, and the rejection is PERSISTED and REPORTED per SPEC 6.3.2 rather than silently dropped.",
+    "crates/hylla-fe-api/src/api.rs is IN SCOPE. Its IngestError match has a CATCH-ALL final arm, so a new variant compiles clean and is silently reclassified - there is no exhaustive match to catch the omission. Verify the plan does not rely on one.",
+    "PLAN-QA SCOPE IS BOUNDED TO FIVE QUESTIONS (DL-237 part 3) and you may not block the seal on anything else: anchors resolve against real bytes; sizing is honest against real bytes; acceptance is falsifiable; ordering is sound and acyclic; composition covers the root's acceptance. 'Find anything wrong' is NOT a scope. Only BLOCKING findings block the seal - a finding that cannot name a concrete failure the plan would cause is not BLOCKING, whatever its prose severity. MAJOR and MINOR are ROUTED and fixed during build.",
+    "THIS CASCADE GETS AT MOST TWO PLAN-QA ROUNDS (DL-237 part 2). If round 2 still returns BLOCKING, the decomposition is wrong and the answer is to SPLIT or BUILD THE STABLE HALF - a third round is not authorized. Weigh that when deciding whether a finding is truly BLOCKING."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read-only. No build, no cargo (METHODOLOGY 5.1: plan-QA is read-only). rg, Read, LSP, graphify."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B4",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

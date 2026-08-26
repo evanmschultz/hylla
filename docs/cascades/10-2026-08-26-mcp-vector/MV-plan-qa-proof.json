@@ -1,0 +1,37 @@
+{
+  "id": "MV-plan-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: the tree composes into an ingest-then-vector-search probe that passes",
+  "objective": "Confirm the five children compose into the ROOT's acceptance - specifically that some node owns EACH root clause. Trace each root clause to the child that discharges it and name the child. A root clause no child owns is the composition failure this lens exists to catch.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every root acceptance clause maps to a named child. The hard-fail-on-eligible-content clause and the reject-missing-declaration clause are DIFFERENT clauses - verify both are owned, not one standing in for the other.",
+    "PLAN-QA SCOPE IS BOUNDED TO FIVE QUESTIONS (DL-237 part 3) and you may not block the seal on anything else: anchors resolve against real bytes; sizing is honest against real bytes; acceptance is falsifiable; ordering is sound and acyclic; composition covers the root's acceptance. 'Find anything wrong' is NOT a scope. Only BLOCKING findings block the seal - a finding that cannot name a concrete failure the plan would cause is not BLOCKING, whatever its prose severity. MAJOR and MINOR are ROUTED and fixed during build.",
+    "THIS CASCADE GETS AT MOST TWO PLAN-QA ROUNDS (DL-237 part 2). If round 2 still returns BLOCKING, the decomposition is wrong and the answer is to SPLIT or BUILD THE STABLE HALF - a third round is not authorized. Weigh that when deciding whether a finding is truly BLOCKING."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read-only. No build, no cargo (METHODOLOGY 5.1: plan-QA is read-only). rg, Read, LSP, graphify."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

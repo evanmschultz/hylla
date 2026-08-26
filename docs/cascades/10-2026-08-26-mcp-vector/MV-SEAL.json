@@ -1,0 +1,45 @@
+{
+  "id": "MV-SEAL",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "Seal: no builder dispatches until the whole tree is verified as a tree",
+  "objective": "The DL-212 phase barrier. Whole-tree sweep with full visibility: blocker graph acyclic; no two sibling droplets share a file without an explicit blocked_by; NO TWO DROPLETS THAT MAY RUN CONCURRENTLY SHARE A TEST SCOPE; leaf acceptance composes into the cascade outcome; no orphan droplets; every blocked_by resolves; no duplicate id. Plus the SEAM-DEFERRAL HUNT: for every integration seam the plan wires, read about thirty lines either side of the wire point and surface every TODO, DEFERRED, unimplemented, todo, empty pub mod, or blocked-on comment. A plan wiring a seam with an ACTIVE DEFERRAL FAILS - hylla-runtime ships empty pub mod braces today, so this is a live class here, not a hypothetical.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "MV-plan-qa-proof",
+    "MV-plan-qa-falsification",
+    "MV-D-plan-qa-proof",
+    "MV-D-plan-qa-falsification",
+    "MV-B4-plan-qa-proof",
+    "MV-B4-plan-qa-falsification",
+    "MV-V-plan-qa-proof",
+    "MV-V-plan-qa-falsification"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "check_nodes.py against this directory reports problems=0, with literal output.",
+    "The test-scope check is EXPLICIT: the chain is fully serial and every pair overlapping at -p hylla-mcp carries a blocked_by. Name the pairs checked.",
+    "The seam-deferral hunt is EXECUTED and its findings listed, or it states no seams exist."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/10-2026-08-26-mcp-vector plus rg over the wire points. Read-only.",
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "WRITTEN DIRECTLY, NOT THROUGH node.py, AND THAT IS A TOOL DEFECT NOT A SHORTCUT. node.py REFUSES kind 'seal' - its KINDS set does not contain it - while check_nodes.py REQUIRES exactly one confluence of kind 'seal' per cascade (DL-236). The writer cannot create the node the checker demands. CASCADE_METHODOLOGY.md's normative closed kind set omits 'seal' as well, so three sources disagree. Routed to seal-migrate, which owns the writer and the documents."
+    }
+  ],
+  "outcome": null
+}

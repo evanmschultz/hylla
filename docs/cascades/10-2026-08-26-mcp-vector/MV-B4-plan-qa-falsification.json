@@ -1,0 +1,37 @@
+{
+  "id": "MV-B4-plan-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Falsify: the reject breaks devserver and Tauri ingest",
+  "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: code_only_pipeline in hylla-fe-api never attaches an embedding runtime, so a pre-write reject makes devserver and Tauri ingest fail loud. RE-DERIVE both anchors. That outcome is CORRECT under DL-161 - the question is whether any node OWNS it or whether it lands as an unplanned regression. EMB2's own F-ORDER deliberately sequenced this last for exactly this reason.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A REFUTING finding names the surface that breaks and the absence of a node owning it.",
+    "PLAN-QA SCOPE IS BOUNDED TO FIVE QUESTIONS (DL-237 part 3) and you may not block the seal on anything else: anchors resolve against real bytes; sizing is honest against real bytes; acceptance is falsifiable; ordering is sound and acyclic; composition covers the root's acceptance. 'Find anything wrong' is NOT a scope. Only BLOCKING findings block the seal - a finding that cannot name a concrete failure the plan would cause is not BLOCKING, whatever its prose severity. MAJOR and MINOR are ROUTED and fixed during build.",
+    "THIS CASCADE GETS AT MOST TWO PLAN-QA ROUNDS (DL-237 part 2). If round 2 still returns BLOCKING, the decomposition is wrong and the answer is to SPLIT or BUILD THE STABLE HALF - a third round is not authorized. Weigh that when deciding whether a finding is truly BLOCKING."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read-only. No build, no cargo (METHODOLOGY 5.1: plan-QA is read-only). rg, Read, LSP, graphify."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B4",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

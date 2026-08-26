@@ -1,0 +1,37 @@
+{
+  "id": "MV-V-plan-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Falsify: a text query cannot reach vector_search as planned",
+  "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: vector_search takes a &[f32], so a text query needs an embedder at call time. Establish where that embedder comes from on the hylla_search path and whether MV-D actually puts it within reach of THAT call site, as opposed to within reach of the ingest call site. If it does not, MV-V's blocked_by on MV-D is satisfied while the seam it depends on is still absent.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A REFUTING finding names the call site and shows the embedder is not reachable from it.",
+    "PLAN-QA SCOPE IS BOUNDED TO FIVE QUESTIONS (DL-237 part 3) and you may not block the seal on anything else: anchors resolve against real bytes; sizing is honest against real bytes; acceptance is falsifiable; ordering is sound and acyclic; composition covers the root's acceptance. 'Find anything wrong' is NOT a scope. Only BLOCKING findings block the seal - a finding that cannot name a concrete failure the plan would cause is not BLOCKING, whatever its prose severity. MAJOR and MINOR are ROUTED and fixed during build.",
+    "THIS CASCADE GETS AT MOST TWO PLAN-QA ROUNDS (DL-237 part 2). If round 2 still returns BLOCKING, the decomposition is wrong and the answer is to SPLIT or BUILD THE STABLE HALF - a third round is not authorized. Weigh that when deciding whether a finding is truly BLOCKING."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read-only. No build, no cargo (METHODOLOGY 5.1: plan-QA is read-only). rg, Read, LSP, graphify."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

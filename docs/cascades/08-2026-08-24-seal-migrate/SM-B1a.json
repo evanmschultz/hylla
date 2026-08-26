@@ -68,6 +68,11 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "Split from SM-B1, which carried 4-5 symbols against DL-143's hard cap of 3. SM-B1b keeps the seal kind and blocker removal."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "TWO NODE.PY DEFECTS MEASURED TODAY, both hit by live planners, both belonging to this cascade's writer scope. (1) node.py REFUSES kind 'seal' - its KINDS set omits it - while check_nodes.py REQUIRES exactly one confluence of kind 'seal' per cascade (DL-236). THE WRITER CANNOT CREATE THE NODE THE CHECKER DEMANDS; MV-SEAL had to be written as raw JSON by the orchestrator. CASCADE_METHODOLOGY.md's normative closed kind set ALSO omits 'seal', so three sources disagree and Sol raised the documentation half independently. (2) node.py creates context_blocks, seams and unknowns as EMPTY LISTS and exposes no way to set them - SETTABLE is {status, title, objective, risky, require_children_complete}. So METHODOLOGY 11.1b's REQUIRED structured field context_blocks[].anchor_state is UNREACHABLE for a planner, and two separate planners today reported it as BLOCKED and carried the content in prose instead. A schema requirement no writer can satisfy is enforced only against whoever hand-edits JSON."
     }
   ],
   "outcome": null

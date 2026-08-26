@@ -38,6 +38,17 @@
   "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "DL-239 RULED (dev, 2026-08-26): this cascade SUPERSEDES the EMB2-B and EMB2-D drops in docs/cascades/emb2.md, which are now struck in that file with a pointer here. DL-162 is NOT repealed - its four forks were ruled for this work and carry across VERBATIM: F1 HyllaServer carries a RESOLVED runtime, not an Option, resolved at build_server so a missing or broken embedding declaration fails at STARTUP rather than on the first ingest call; F2 outbound timeout_ms and connect_timeout_ms are REQUIRED and DECLARED, fail-loud when absent, Hylla picking no default; F3 the approved hylla-ingest -> hylla-config dep; F4 the authless concept-path embedder stays with E8. NO MV droplet re-asks these."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "PLANNER CORRECTIONS TO THE ORCHESTRATOR'S OWN BRIEF, byte-verified and adopted. (1) The brief's 'resolve_content_embedding_runtime exists only in hylla-cli' is FALSE - the shared resolver already landed at crates/hylla-ingest/src/content_runtime.rs:239, exported lib.rs:40, re-exported hylla-fe-api/src/lib.rs:31, and hylla-mcp already depends on hylla-ingest. NO LIFT IS NEEDED. crates/hylla-cli/src/cmd/common.rs:277 is a duplicate anyhow copy; EMBED_CONTENT_ALGO has FOUR definitions. Deduping is EMB2-C, OUT of scope here. (2) The two enums the brief named for blast-radius analysis are BOTH crate-private with zero out-of-crate matches. THE ENUM THAT MATTERS IS IngestError, which the brief did not name: crates/hylla-fe-api/src/api.rs:201-214 matches ten variants and :215 is a CATCH-ALL, so a new variant COMPILES CLEAN and is silently reclassified as StorageError::Backend. There is no exhaustive match to catch it, so api.rs is scoped IN, not deferred."
+    }
+  ],
   "outcome": null
 }

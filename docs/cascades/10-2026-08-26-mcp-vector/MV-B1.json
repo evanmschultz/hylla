@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "MV-D"
+    "MV-D",
+    "MV-SEAL"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/ingest.rs"

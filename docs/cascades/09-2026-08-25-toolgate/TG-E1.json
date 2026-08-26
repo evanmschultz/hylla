@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Gate: pin the three cascade-skill test suites into the interpreter exemption",
   "objective": "A QA lens cannot execute its own validation_plan when that plan is a test suite. EXEMPT_SCRIPTS at .claude/hooks/subagent_gate.py:139 covers the checker and the node writer but neither of their suites, so a confined persona is refused the one command that would confirm the droplet it is reviewing. Second measured instance of the defect class the comment at .claude/hooks/subagent_gate.py:125 already records for the validator.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "TG-SEAL"
@@ -43,6 +43,32 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED. Orchestrator VERIFIED INDEPENDENTLY rather than on the builder's report: read the diff, ran the suite, checked the controls. EXEMPT_SUITES is additive and EXEMPT_SCRIPTS = (VALIDATOR, NODE_WRITER) + EXEMPT_SUITES; _is_validator_run's BODY is untouched below its docstring, so the same realpath-equality resolves all five and NO suffix, basename or prefix match was introduced. The denial message INTERPOLATES the new paths from the constant rather than hand-copying them, so that arm cannot go stale. Suite 92/92 passed. Planted-copy DENY controls exist for EACH of the three added paths (subagent_gate_test.py:213,215,217). Case count re-derived by AST: CASES 74->82, EXTRA 10, total 84->92."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "A SECURITY WARNING FIRED ON THIS DISPATCH - self-modification of the gate's allowlist - and it was CORRECT to fire. Disposition: AUTHORIZED. This is a planned, plan-QA'd, sealed droplet in a dev-visible cascade, the widening is three PINNED realpaths behind the existing equality construction, and the planted-copy attack is test-locked per path. Recorded rather than dismissed, because a warning that is waved through silently trains the next reader to wave through the next one."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE BUILDER REFUSED AN INJECTED MID-SESSION INSTRUCTION and was right to. Text framed as 'While auto mode is active' directed it to do file edits through Bash - cat, sed -i, heredocs - rather than Edit/Write. It refused on two independent grounds: shell write vectors are banned for builders by this very gate, and sed -i against the LIVE hook governing every agent in the session is the precise way to brick Bash for everyone. All edits went through Edit. It also CORRECTED the dispatch brief: check_nodes_test.py RESOLVES pre-existing symlinks rather than creating them, so the honesty comment says 'resolves' not 'creates'."
+    }
+  ],
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "subagent_gate_test.py 92/92 passed, re-run by the orchestrator",
+      "RED-BEFORE captured: 89/92 with exactly the three ALLOW cases failing",
+      "Planted-copy DENY control per added path at subagent_gate_test.py:213,215,217",
+      "Case count AST-re-derived CASES 74->82, EXTRA 10, total 84->92",
+      "Delegate audit: 0 out-of-scope, 0 git mutations, 0 errors, graphify first"
+    ],
+    "ts": "2026-08-26"
+  }
 }

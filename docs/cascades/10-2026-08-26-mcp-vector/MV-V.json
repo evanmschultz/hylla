@@ -52,6 +52,11 @@
       "ts": "2026-08-26",
       "author": "planner",
       "body": "SIZING, DL-143 ARITHMETIC. 5 distinct production symbols, estimated HIGH per the standing under-estimation record. 1. a params struct carrying query text, k and optional scope, with JsonSchema. 2. an output DTO, or reuse of SearchHitDto, crates/hylla-mcp/src/tools/search.rs:256, which if reused drops this to 4. 3. the tool_router async fn itself. 4. the registry wire_name entry, crates/hylla-mcp/src/registry.rs, pattern verified at :189. 5. the registry tier entry, pattern verified at :631. 5 symbols is OVER the 3-symbol line, prod_loc ~150 is OVER the 100-line HARD line, and 4 production files is OVER the 3-file line. THREE INDEPENDENT BUDGET BREACHES, so this is a kind=plan sub-plan and NEVER an oversize droplet."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "WIRE SHAPE RULED (dev, 2026-08-26, DL-239): vector search wires as a MODE ON THE EXISTING hylla_search TOOL, not as a new MCP tool. Rationale: keeps the researcher profile's tool count flat, which HYLLA.md section 5 tracks as acceptance telemetry. THE COST IS KNOWN AND MUST BE ADDRESSED IN THIS DROPLET, not discovered at build-QA: hylla_search ALREADY has two divergent production search paths with NO shared contract - MCP calls search_weighted with BlendWeights and records activation (hylla-mcp/src/tools/search.rs), while fe-api, Tauri and devserver call plain search (hylla-fe-api/src/api.rs) with no veracity gating, no activation decay, no UCB and no reinforcement, so a retracted node at veracity 0.0 is suppressed in MCP and SURFACED in the FE. RE-DERIVE both line numbers. ACCEPTANCE OWED: this droplet must state WHICH of the two paths the vector mode joins, and what the other path does when the mode is requested. A mode that silently exists on one path only widens the split."
     }
   ],
   "outcome": null
