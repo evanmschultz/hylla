@@ -173,11 +173,17 @@ def prose(name, text):
     return lambda d: edit(d, name, lambda n: n["acceptance"].append(text))
 
 
-def anchor(name, ref):
-    """Append an anchor_state 'existing' context_block citing <ref>."""
-    return lambda d: edit(d, name, lambda n: n["context_blocks"].append(
-        {"kind": "code", "ref": ref, "importance": "supporting",
-         "anchor_state": "existing", "label": "fixture"}))
+def anchor(name, ref, text=None):
+    """Append an anchor_state 'existing' context_block citing <ref>.
+
+    `text` sets the OPTIONAL anchor_text; omitting it is the pre-existing shape every
+    live record still carries.
+    """
+    cb = {"kind": "code", "ref": ref, "importance": "supporting",
+          "anchor_state": "existing", "label": "fixture"}
+    if text is not None:
+        cb["anchor_text"] = text
+    return lambda d: edit(d, name, lambda n: n["context_blocks"].append(cb))
 
 
 # Class tags: RB/GA = RED before this rule set, GREEN after. GG = GREEN/GREEN
@@ -373,18 +379,23 @@ RESULTS = [
     case("[RB/GA] absolute path outside the repo is named as an escape", "RED",
          prose("PC-B1.json", "see /etc/hosts.md:5"),
          needle="'/etc/hosts.md:5' — ESCAPES THE REPOSITORY"),
-    # Containment by string prefix calls this an escape on a case-insensitive filesystem
-    # while the bytes it reads are the real in-repo file. Identity decides; casefolding
-    # would open the opposite direction, where an OUTSIDE path is judged inside.
-    case("[RB/GA] lowercased absolute in-repo root is an anchor, not an escape", "RED",
-         prose("PC-B1.json", f"see {str(REPO).lower()}/SPEC.md:999999"),
+    # Both lowercase-root cases are CONTROLS against the string-prefix repair ONLY, which
+    # calls a real in-repo file an escape on a case-insensitive filesystem. NEITHER can
+    # witness containment existing: `REPO / <absolute path>` discards the left operand, so
+    # with no containment check at all the path is a plain in-range file and both verdicts
+    # are unchanged. The case below them is the one that fails when containment is deleted.
+    case("[CTRL-prefix] lowercased absolute in-repo root is an anchor, not an escape",
+         "RED", prose("PC-B1.json", f"see {str(REPO).lower()}/SPEC.md:999999"),
          needle="stale prose anchor"),
-    # Control against the string-prefix repair, which calls this an escape while identity
-    # opens the real file. It cannot witness containment EXISTING: with no containment check
-    # at all the path is a plain in-range file and GREEN either way. The escape cases above
-    # carry that.
-    case("[GG] lowercased absolute in-repo root in range is GREEN", "GREEN",
+    case("[CTRL-prefix] lowercased absolute in-repo root in range is GREEN", "GREEN",
          prose("PC-B1.json", f"see {str(REPO).lower()}/SPEC.md:5")),
+    # Identity is the only oracle that can name this: the path opens normally through
+    # `REPO / <absolute path>`, in range, on the same case-insensitive route the two
+    # controls ride. Delete containment and it certifies an OUTSIDE file GREEN.
+    case("[RB/GA] lowercased absolute path OUTSIDE the repo is still an escape", "RED",
+         prose("PC-B1.json",
+               f"see {str(REPO.parent).lower()}/GROUNDING_MOMENTS.md:5"),
+         needle="GROUNDING_MOMENTS.md:5' — ESCAPES THE REPOSITORY"),
     case("[GG] absolute in-repo path in range is GREEN", "GREEN",
          prose("PC-B1.json", f"see {REPO}/SPEC.md:5")),
     # A leading `../` is guarded by the regex, but the body class admits `.` and `/`
@@ -426,6 +437,25 @@ RESULTS = [
     case("[GG] whole-file anchor naming nothing is still NO SUCH PATH", "RED",
          anchor("PC-B1.json", "docs/ghost_dir_that_is_not_here"),
          needle="'docs/ghost_dir_that_is_not_here' — NO SUCH PATH"),
+
+    # --- anchor_text: existence and bounds certify a ref that RESOLVES while describing
+    # something else. OPTIONAL by construction — every case above appends a block without
+    # it and stays on the old verdict, which is the zero-migration property. ---
+    case("[RB/GA] anchor_text absent from the cited line", "RED",
+         anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1",
+                "def _anchor_miss"),
+         needle="pointing at code it does not describe"),
+    case("[RB/GA] anchor_text present on the cited line", "GREEN",
+         anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1",
+                "#!/usr/bin/env python3")),
+    # Line 2 by language rule: the module docstring is the first statement, under the shebang.
+    case("[GG] anchor_text found anywhere in the cited RANGE", "GREEN",
+         anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1-2",
+                "Validate a cascade node directory")),
+    case("[GG] anchor_text absent from the whole cited RANGE", "RED",
+         anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1-10",
+                "def _anchor_miss"),
+         needle="pointing at code it does not describe"),
 
     case("comments are EXEMPT — the append-only audit trail is not rewritten "
          "to satisfy a checker", "GREEN",

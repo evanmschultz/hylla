@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
 """Validate a cascade node directory against docs/cascades/FORMAT.md. Fail loud."""
+# Annotations lazy, so a PEP 604 union cannot make the module unimportable under the older
+# `python3` a bare shebang may pick off PATH — a checker that dies at import validates nothing.
+from __future__ import annotations
+
 import json, sys, pathlib, re, functools
 
 REQUIRED = ["id","cascade","structural_type","kind","title","objective","status",
@@ -395,6 +399,23 @@ for nid, n in nodes.items():
 # unknown-extension targets are never line-counted.
 CB_REF = re.compile(r"^(.+?)(?::(\d+)(?:-(\d+))?)?$")
 
+
+def _anchor_miss(name: str, start: int, last: int, want: str) -> str | None:
+    """-> what lines <start>-<last> of <name> ACTUALLY say | None when <want> is in them.
+
+    Existence and bounds cannot see MEANING. A ref that resolves and sits in range still
+    points at whatever a sibling edit moved under it, which is how four records in one day
+    cited code they never touched. `anchor_text` is OPTIONAL: a record that carries none
+    keeps exactly the existence+bounds bar, so the field costs no migration.
+    """
+    p = REPO / name
+    if not p.is_file():
+        p = next(c for c in REPO.rglob(name)
+                 if c.is_file() and ".git" not in c.parts and "target" not in c.parts
+                 and _contained(c))
+    seg = p.read_text(errors="replace").splitlines()[start - 1:last]
+    return None if want in "\n".join(seg) else " | ".join(s.strip() for s in seg)[:160]
+
 for nid, n in nodes.items():
     for cb in n.get("context_blocks") or []:
         if cb.get("anchor_state") != "existing":
@@ -436,6 +457,13 @@ for nid, n in nodes.items():
             problems.append(f"{nid}: context_block cites '{ref}' but that file has only {info} "
                             f"lines — anchor_state='existing' that does not resolve is a FAIL, "
                             f"never a note (METHODOLOGY §11.1b)")
+        elif isinstance(cb.get("anchor_text"), str) and cb["anchor_text"]:
+            got = _anchor_miss(name, int(start), last, cb["anchor_text"])
+            if got is not None:
+                problems.append(f"{nid}: context_block cites '{ref}' expecting "
+                                f"{cb['anchor_text']!r}, but those lines say {got!r} — the ref "
+                                f"resolves and is in range while pointing at code it does not "
+                                f"describe. RE-DERIVE the line, or correct the anchor_text")
 
 qa = [k for k, n in nodes.items() if n.get("kind","").startswith("qa")]
 print(f"nodes={len(nodes)}  qa_nodes={len(qa)}  problems={len(problems)}")

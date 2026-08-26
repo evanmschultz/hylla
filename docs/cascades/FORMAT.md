@@ -205,3 +205,36 @@ is never rewritten to satisfy a checker.
 **Why the rule is not an exemption instead.** A carve-out for backticked refs would let any bad
 anchor hide behind backticks, which is the same shape as the bypasses inventoried in
 `docs/DEFERRED.md` AF38. The convention costs one word; the exemption costs the rule.
+
+## `anchor_text` — proving an anchor points at what it claims
+
+A `context_blocks[].ref` can RESOLVE and be IN RANGE while pointing at code it does not describe.
+The checker cannot see that on its own: it verifies existence and bounds, never MEANING. Line numbers
+drift under any edit above them, and a label reading "RE-DERIVE" does not stop it — records carrying
+exactly that label have drifted anyway.
+
+Add an OPTIONAL `anchor_text` and the checker asserts the cited line, or anywhere in the cited RANGE,
+contains it:
+
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/check_nodes.py:400",
+      "anchor_state": "existing",
+      "anchor_text": "CB_REF = re.compile",
+      "label": "the structured-ref pattern"
+    }
+
+Omit it and nothing changes — every record without the field behaves exactly as before.
+
+**Choose an anchor the language pins.** A module docstring must be the first statement, so
+`file.py:1-2` with the docstring's opening words cannot drift the way a hand-picked line can. Prefer a
+declaration (`def name`, `CONST = `) over a line of body, and a short distinctive substring over a
+whole line — the assertion is `in`, not equality, so trailing edits do not break it.
+
+**Two constraints.**
+A `ref` with NO line number takes the whole-file branch, which has no cited line to assert against, so
+an `anchor_text` there is currently IGNORED rather than rejected. Do not rely on it. Fail-loud
+rejection for that shape is owed.
+The value is matched literally against the file's own bytes, so it is subject to the same quoting rule
+as any other example: keep a `<path>:<line>` out of it, or the checker validates your example as a
+reference.

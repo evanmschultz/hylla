@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Optional `anchor_text`, and kill the two vacuous containment tests",
   "objective": "A context_block ref that resolves and is in range can still point at unrelated code. That drift hit four records today and the checker cannot see it.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B10"
@@ -28,10 +28,11 @@
   "context_blocks": [
     {
       "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:378",
+      "ref": ".claude/skills/cascade/check_nodes.py:400",
       "importance": "primary",
       "anchor_state": "existing",
-      "label": "CB_REF and the context_block validation loop below it. RE-DERIVE."
+      "anchor_text": "CB_REF = re.compile",
+      "label": "CB_REF and the context_block validation loop below it"
     }
   ],
   "sizing": {
@@ -45,7 +46,8 @@
     "python3 -B .claude/skills/cascade/check_nodes_test.py"
   ],
   "unknowns": [
-    "Whether `anchor_text` should also be allowed on prose refs. NO for now - prose is best-effort after SE-B10, and putting a verified field on an unverified surface would imply a guarantee that does not exist."
+    "Whether `anchor_text` should also be allowed on prose refs. NO for now - prose is best-effort after SE-B10, and putting a verified field on an unverified surface would imply a guarantee that does not exist.",
+    "OWED, FAIL-LOUD GAP: an `anchor_text` on a whole-file or whole-directory ref (no `:N`) is SILENTLY IGNORED - that branch `continue`s before the anchor check. There is no cited line to assert against, so ignoring is defensible, but a silent no-op on a field the author believed was enforced is exactly the shape HYLLA.md section 1 forbids. It should REJECT. Documented in FORMAT.md as a constraint; the fail-loud rejection is owed."
   ],
   "seams": [],
   "require_children_complete": false,
@@ -61,7 +63,27 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "Scope widened by one clause. SE-B10's builder relabelled the case named in ITS acceptance and then reported - correctly, as UNVERIFIED-by-execution rather than as fact - that the sibling is vacuous by the identical argument. Orchestrator confirmed by reading pathlib semantics: an absolute right operand discards the left, so containment is never exercised. A test that cannot fail when the feature is removed is not evidence, and two of them sitting next to each other is how a whole feature ends up unlocked."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE FEATURE VALIDATED ITSELF WITHIN MINUTES OF EXISTING. The portability fix added four lines at the top of check_nodes.py, shifting every line below by four - and the new check immediately REDded three live records the same builder had anchored an hour earlier, naming exactly what each line said instead: comment prose about extensions and anchor_state. A fourth drift hit its own test fixture. Without `anchor_text` all four would have stayed GREEN pointing at the wrong bytes, which is precisely the failure that hit SE-B4a, SE-B5, SE-B5a and SE-B5b. Red-before/green-after on REAL records, caused by an unrelated edit - the strongest possible acceptance evidence, and not one I designed."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "The builder re-anchored its own test case to `check_nodes.py:1-2` on the module docstring rather than to an arbitrary line, reasoning that the docstring's position is fixed BY LANGUAGE RULE - it must be the first statement - so it cannot drift the way a chosen line can. That is a better anchor-selection heuristic than anything in the droplet brief, and it belongs in FORMAT.md."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "ts": "2026-08-26",
+    "evidence": [
+      "`anchor_text` is OPTIONAL and ships as a TAIL branch after ambiguous/escapes/missing/bounds, guarded on `isinstance(...) and ...`, so a record without the field takes no branch at all. Zero migration, confirmed by the tuple staying at baseline.",
+      "NO SCHEMA CHANGE WAS NEEDED and none was made - the builder verified that `KNOWN` governs top-level RECORD keys only and `context_blocks[]` entries were never key-validated. The `unknown key rejected` case stays green, so adding a legal key did not open the schema.",
+      "PART B PROVEN BY EXECUTION, not argument: `_contained` was stubbed to `return True`, the suite re-run, and the NEW containment case FAILED while the two relabelled controls still PASSED - which is the vacuity claim demonstrated rather than asserted. Stub then removed.",
+      "PORTABILITY: `from __future__ import annotations` immunises the whole file. Orchestrator verified BOTH interpreters at 76/76 exit 0 - /usr/bin/python3 3.9.6 and /opt/homebrew/bin/python3 3.14.7.",
+      "Suite 71 -> 76, zero deletions. Nine-directory tuple unchanged at 0,35,0,3,0,0,27,0,19 WITH three live `anchor_text` fields active, so all three anchors are byte-correct."
+    ]
+  }
 }

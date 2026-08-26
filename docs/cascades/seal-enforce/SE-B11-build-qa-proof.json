@@ -23,10 +23,11 @@
   "context_blocks": [
     {
       "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:275",
+      "ref": ".claude/skills/cascade/check_nodes.py:403",
       "importance": "primary",
       "anchor_state": "existing",
-      "label": "_resolve - where containment must now be decided"
+      "anchor_text": "def _anchor_miss",
+      "label": "the anchor_text check under verification"
     }
   ],
   "sizing": null,
