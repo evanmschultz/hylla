@@ -62,9 +62,14 @@ if seen != len(nodes):
     problems.append(f"CYCLE: only {seen} of {len(nodes)} nodes topologically ordered")
 
 def require_twins(nid, phase, why):
-    """Assert both QA lenses exist for <nid> at <phase>, targeted and blocked correctly.
+    """Assert both QA lenses exist for <nid> at <phase>, targeted and ordered correctly.
 
     Derived ids exist precisely so a MISSING QA node is detectable by name construction.
+
+    Ordering splits by phase. A plan-QA twin has nothing to wait for — its target's
+    record is already on disk when the twin is written, and blocking it there closes
+    the builders->twins->root->builders cycle. Build-QA runs against work that does not
+    exist yet, so its blocker is what stops the lens dispatching before its target builds.
     """
     for lens in ("proof", "falsification"):
         want = f"{nid}-{phase}-qa-{lens}"
@@ -76,8 +81,14 @@ def require_twins(nid, phase, why):
             problems.append(f"{want}: target_id must be '{nid}', got {q.get('target_id')!r}")
         if q.get("qa_phase") != phase:
             problems.append(f"{want}: qa_phase must be {phase!r}, got {q.get('qa_phase')!r}")
-        if nid not in (q.get("blocked_by") or []):
-            problems.append(f"{want}: must be blocked_by '{nid}'")
+        blockers = q.get("blocked_by") or []
+        if phase == "build":
+            if nid not in blockers:
+                problems.append(f"{want}: must be blocked_by '{nid}'")
+        elif blockers:
+            problems.append(f"{want}: plan-QA twin must carry NO blocked_by, got "
+                            f"{blockers!r} — its target already exists on disk, and the "
+                            f"blocker is what closes the seal cycle (DL-236)")
 
 # PLAN-QA: required on every planner node the moment it exists (§5.3). It gates descent, so it
 # cannot be deferred — a plan with no plan-QA may not spawn children at all.
@@ -99,6 +110,16 @@ for nid, n in nodes.items():
     if n.get("status") != "complete":
         continue
     require_twins(nid, "build", "DL-213 — a node cannot be complete without build-QA")
+
+# A qa-* node's parent is its target's SIBLING, so a parent that is also a blocker collapses
+# the tree edge and the ordering edge into one — a cycle no twin can escape.
+for nid, n in nodes.items():
+    if not n.get("kind", "").startswith("qa"):
+        continue
+    p = n.get("parent")
+    if p and p in (n.get("blocked_by") or []):
+        problems.append(f"{nid}: parent {p!r} also appears in its own blocked_by — "
+                        f"`parent` is tree shape ONLY, never ordering (FORMAT.md)")
 
 # A refuting lens marked `complete` unblocks every dependent naming it in blocked_by — seal gone,
 # checker green. Refuting verdict belongs in `failed` (DL-212).

@@ -22,14 +22,32 @@ def run(dst) -> tuple[str, str]:
     return ("RED" if r.returncode else "GREEN"), r.stdout
 
 
-def case(label, expect, mutate):
-    """Copy the reference cascade, mutate it, assert the verdict."""
+def normalize(dst):
+    """Unblock the working copy's plan-QA twins.
+
+    SRC is a live directory that drifts under its own migration. Conforming the
+    copy keeps each case measuring the rule it names rather than fixture drift.
+    """
+    for f in dst.glob("*.json"):
+        n = json.loads(f.read_text())
+        if str(n.get("kind", "")).startswith("qa") and n.get("qa_phase") == "plan":
+            n["blocked_by"] = []
+            f.write_text(json.dumps(n, indent=2))
+
+
+def case(label, expect, mutate, needle=None):
+    """Copy the reference cascade, mutate it, assert the verdict.
+
+    `needle` pins WHICH rule fired: a RED that any rule can produce proves
+    nothing about the rule the case is named for.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         dst = pathlib.Path(tmp) / "c"
         shutil.copytree(SRC, dst)
+        normalize(dst)
         mutate(dst)
         got, out = run(dst)
-        ok = got == expect
+        ok = got == expect and (needle is None or needle in out)
         print(f"{'ok  ' if ok else 'FAIL'}  [{expect:5}] {label}")
         if not ok:
             print("        " + out.strip().replace("\n", "\n        "))
@@ -51,14 +69,47 @@ def seams(name, value):
     return lambda d: edit(d, name, lambda n: n.__setitem__("seams", value))
 
 
+def build_twins(target, blocked):
+    """Mint both build-QA twins for <target> by cloning a real twin record."""
+    def mutate(d):
+        for lens in ("proof", "falsification"):
+            n = json.loads((d / f"PC-plan-qa-{lens}.json").read_text())
+            n["id"] = f"{target}-build-qa-{lens}"
+            n["target_id"] = target
+            n["qa_phase"] = "build"
+            n["blocked_by"] = [target] if blocked else []
+            (d / f"{n['id']}.json").write_text(json.dumps(n, indent=2))
+        edit(d, f"{target}.json", lambda n: n.__setitem__("status", "complete"))
+    return mutate
+
+
 def prose(name, text):
     """Append a sentence to acceptance — the field that binds execution."""
     return lambda d: edit(d, name, lambda n: n["acceptance"].append(text))
 
 
+# Class tags: RB/GA = RED before this rule set, GREEN after. GG = GREEN/GREEN
+# control, unaffected by it. Untagged cases below are GG controls.
 RESULTS = [
     # --- the reference must be GREEN, or every RED below is meaningless ---
-    case("reference cascade is GREEN", "GREEN", lambda _d: None),
+    case("[RB/GA] reference cascade with unblocked plan-QA twins is GREEN",
+         "GREEN", lambda _d: None),
+
+    # --- plan-QA twins carry NO blocker; build-QA twins still must ---
+    case("[RB/GA] plan-QA twin carrying a blocked_by", "RED",
+         lambda d: edit(d, "PC-plan-qa-proof.json",
+                        lambda n: n.__setitem__("blocked_by", ["PC"])),
+         needle="plan-QA twin must carry NO blocked_by"),
+    case("[RB/GA] qa node whose parent is also its blocker", "RED",
+         lambda d: edit(d, "PC-plan-qa-falsification.json",
+                        lambda n: (n.__setitem__("parent", "PC-P0"),
+                                   n.__setitem__("blocked_by", ["PC-P0"]))),
+         needle="parent 'PC-P0' also appears in its own blocked_by"),
+    case("[GG] build-QA twin with no blocker", "RED",
+         build_twins("PC-B1", blocked=False),
+         needle="must be blocked_by 'PC-B1'"),
+    case("[GG] build-QA twin blocked by its target is legal", "GREEN",
+         build_twins("PC-B1", blocked=True)),
 
     # --- DL-213: `complete` is unclaimable without build-QA twins ---
     case("build droplet complete with no build-QA", "RED", complete("PC-B1.json")),

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Checker: unblocked plan-QA twins and the DL-235 parent invariant",
   "objective": "Stop requiring a plan-QA twin to be blocked_by its target, and enforce that a qa-* node's parent never appears in its own blocked_by.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "SE-SEAL"
@@ -78,6 +78,22 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "`complete` here means BUILT and orchestrator-verified with its build-QA twins EXISTING, which is what `check_nodes.py` enforces. The twins are blocked on SE-P1 at the end of the chain and gate SE-C1, not this droplet - the same shape gate-fix used (GF-B1's twins blocked on GF-P1, which blocked on GF-B2, and GF-B1 completed first). Reading `complete` as 'twins have passed' would make the chain unbuildable."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "orchestrator re-ran check_nodes_test.py independently: 28/28 passed, exit 0",
+      "orchestrator re-ran all eight directories: GREEN = gate-fix, seal-enforce, seal-migrate; RED = doc-consol, emb-batch, pdfcaps, t0-eviction, tooling - exactly the set named in acceptance clause 10",
+      "every RED is the single named cause (plan-QA blocker prohibition), zero collateral failures",
+      "git diff --numstat: check_nodes.py 24/3, check_nodes_test.py 55/4 - matches declared sizing 2 symbols / ~40 prod LOC / 1 prod file",
+      "agent_audit a8cb237159db8d3a2: 24 calls, graphify-first, zero git mutations, zero out-of-scope, exactly the two declared files"
+    ],
+    "ts": "2026-08-25"
+  }
 }
