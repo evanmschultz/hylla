@@ -1,0 +1,38 @@
+{
+  "id": "TG-E1-build-qa-falsification",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Falsify: reach arbitrary code execution through the widened exemption",
+  "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently of TG-E1's own account: the exemption widened from two paths to five and the planted-copy control was written once per path, so find the path where it was NOT written, or a resolution route that reaches an exempt name without passing realpath equality. Try: a symlink whose realpath equals an exempt suite; a relative path with interior '..' that normalises onto one; the suite invoked with an argument that is itself a .py; an exempt suite plus a second script; a bare 'python3' whose sys.path lets the suite import an attacker-controlled module; and argv[0] tricks. This gate ALREADY had a suffix-match exploit, so the class is proven live.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-E1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A REFUTING finding names a concrete argv that reaches execution of non-exempt code, with the gate's literal ALLOW verdict.",
+    "A SUPPORTING finding enumerates the routes attacked and names which it could not reach and why."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read-only reasoning plus gate verdict probes. Do NOT execute a planted copy - a verdict is the evidence, execution is not required and would be a real write."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-E1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

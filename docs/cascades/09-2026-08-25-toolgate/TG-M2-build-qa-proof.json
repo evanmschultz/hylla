@@ -1,0 +1,41 @@
+{
+  "id": "TG-M2-build-qa-proof",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: unconfined reachability lands without disabling the builders",
+  "objective": "Confirm the reachability change AND its blast radius. This droplet can break every builder in the repo, so the negative controls are the load-bearing half.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-M2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE INTERPRETER REFUSAL DID NOT LEAK TO UNCONFINED PERSONAS. A builder running cargo, python3, node or a scratchpad helper still works - verify each with literal output.",
+    "The two deliberately flipped suite cases are UPDATED, never deleted, and both are named in the report with the capability change each represents.",
+    "The full unconfined operator matrix carries BOTH controls per operator: repo target DENIES, out-of-repo scratch target ALLOWS.",
+    "Non-target forms stay ALLOWED for unconfined personas too. A regression here breaks every command in the repo that redirects stderr.",
+    "Case count RE-DERIVED from bytes by enumerating the CASES, EXTRA and direct-import literals - never copied. Plan-time baseline was CASES=74 EXTRA=10 total=84; if it differs, say so and say why."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py. SHARES A TEST SCOPE with every other toolgate droplet (METHODOLOGY 2.3) - runs after its target, never beside a sibling."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-M2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

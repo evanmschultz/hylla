@@ -1,0 +1,50 @@
+{
+  "id": "TG-R1",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Gate: classify redirection tokens across the full bash output-operator set",
+  "objective": "Make the redirect parser answer WHICH redirection a token is - file target, fd-duplication, fd-close, device, or a target the segment splitter destroyed - so every later rule keys on a correct classification instead of a regex that only matches tokens starting with a digit or a greater-than sign.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TG-E1",
+    "TG-E1-build-qa-proof",
+    "TG-E1-build-qa-falsification"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py (production)",
+    ".claude/hooks/subagent_gate_test.py (suite)"
+  ],
+  "crates": [],
+  "acceptance": [
+    "_redirect_target at .claude/hooks/subagent_gate.py:170 becomes a CLASSIFIER returning one of FILE-with-target, FD-DUP, FD-CLOSE, DEVICE, DANGLING. Its regex at .claude/hooks/subagent_gate.py:167 is replaced. The redirect loop in write_segment_verdict at .claude/hooks/subagent_gate.py:230 consumes the new shape. Recognized operators: > and >> and 2> and 2>> and 3> and &> and &>> and >& and 2>&1 and 1>&2 and >&2 and 2>&- plus the clobber-bar form.",
+    "RED-BEFORE / GREEN-AFTER, CONFINED PERSONA ONLY, literal output. These flip DENY to ALLOW because they are not write targets at all: 2>&1 and 1>&2 and >&2 and 2>&- and a redirect to /dev/null and to /dev/stderr and to /dev/stdout. TODAY each is DENIED because the regex at .claude/hooks/subagent_gate.py:167 hands _confined a target of &1 or &- or /dev/null, which _confined at .claude/hooks/subagent_gate.py:178 resolves against the repo root and rejects.",
+    "RED-BEFORE / GREEN-AFTER, CONFINED PERSONA ONLY, literal output. These flip ALLOW to DENY because the operator is invisible to the current regex: &>crates/a.rs and &>>crates/a.rs. And >&crates/a.rs is TODAY mis-parsed as target &crates/a.rs, which resolves nowhere near the file it actually writes - it must resolve to crates/a.rs and DENY for the right reason.",
+    "GREEN/GREEN controls, confined persona, literal output: 2>>crates/a.rs stays DENY, 3>crates/a.rs stays DENY, a redirect to docs/cascades/00-2026-08-09-pdfcaps/notes.txt stays ALLOW, a redirect to a node record under docs/cascades stays DENY, and git diff stays ALLOW.",
+    "THE CLOBBER-BAR FORM IS NOT REPAIRED AND THAT IS DELIBERATE. SEPARATORS at .claude/hooks/subagent_gate.py:65 splits the raw command on the bar BEFORE shlex runs, so the target is destroyed and the DANGLING arm denies the segment whatever the target was. That fail-closed DENY is PRESERVED and test-locked, INCLUDING the acknowledged false positive where the target is out-of-repo scratch. Repairing SEPARATORS is out of scope and is routed to the root residual.",
+    "NO change to main() and NO change to WHO reaches the check. Confined personas are the ONLY observers of this droplet by construction - that is precisely what makes its RED/GREEN evidence attributable to this droplet and not to a downstream one. Touching main() here is scope creep and a FAIL.",
+    "Full suite passes. Case count RE-DERIVED from bytes by enumerating the CASES and EXTRA literals in subagent_gate_test.py, never copied. Plan-time baseline enumerated from real bytes: CASES=74, EXTRA=10, total=84.",
+    "Every test states whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control.",
+    "RESIDUAL - NOT CLOSED HERE: heredocs are never parsed. A heredoc is covered only transitively, when the same segment also carries a redirection operator or a tee."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 45,
+    "test_loc": 34,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py - exact narrowest command, no other suite covers this file"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

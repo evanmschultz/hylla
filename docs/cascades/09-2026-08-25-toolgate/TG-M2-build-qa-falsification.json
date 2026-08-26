@@ -1,0 +1,38 @@
+{
+  "id": "TG-M2-build-qa-falsification",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Falsify: find the ordinary command this now breaks",
+  "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the risk is not a missed write vector, it is a FALSE DENY that halts real work. Sweep this session's own history and the repo's documented recipes - HYLLA.md section 2.1's pre-push gate, the coverage and size steps, cargo invocations that redirect logs, git commands writing to scratch, graphify - and find one an unconfined persona must run that now DENIES. Also attack the reverse: with main() no longer returning early, find a command whose segment now fails CLOSED as unparseable that previously ran, including the measured quoted-separator case where an rg pattern containing a bar was denied.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-M2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A REFUTING finding names a concrete real-world command and its new DENY verdict.",
+    "A SUPPORTING finding enumerates the command families swept and names which it could not cover."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read-only. Gate verdict probes over a swept corpus of real commands."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-M2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

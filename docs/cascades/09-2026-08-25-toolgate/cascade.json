@@ -5,8 +5,8 @@
   "structural_type": "cascade",
   "kind": "plan",
   "lens": null,
-  "title": "Deny statically-visible shell write vectors for every persona",
-  "objective": "Apply the gate's existing write-vector detection to unconfined personas, keyed on MECHANISM, so an agent cannot shell-edit a repo file through a vector the gate can actually see in argv.",
+  "title": "Deny an ENUMERATED, test-locked set of shell write mechanisms into the repo, for every persona",
+  "objective": "For personas that are NOT write-confined, deny an ENUMERATED, test-locked set of shell write mechanisms - the redirection operators >, >>, N>, N>>, &>, &>>, >& and the clobber-bar form, plus tee, an in-place sed, an in-place perl, and the MUTATING_CMDS table exactly as it already stands - when the write target is a statically-visible argv path whose realpath resolves inside the repository AT PARSE TIME, while fd-duplication, fd-close, device paths and out-of-repo targets stay ALLOWED. Everything outside that enumeration is an explicitly enumerated RESIDUAL this cascade does not close, and no clause anywhere may say every statically-visible vector.",
   "status": "pending",
   "risky": true,
   "blocked_by": [],
@@ -36,6 +36,22 @@
   "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "cas_rs_plan",
+      "body": "ROOT ACCEPTANCE MUST BE REWRITTEN BY THE ORCHESTRATOR - node.py SETTABLE is status, title, objective, risky, require_children_complete only, so a planner cannot touch acceptance, unknowns, context_blocks or seams after create. Report this as a tool gap. REQUIRED EDITS. (1) DELETE the clause claiming a STATICALLY VISIBLE shell write vector generally - replace with the enumerated operator and command list now carried in objective. (2) The clause saying WRITE-CONFINED PERSONAS ARE UNTOUCHED and the clause requiring fd and device forms to become ALLOW are NOT simultaneously satisfiable and are the finding-2 contradiction. Replace with: confined-persona behaviour is byte-identical to the POST-TG-R1 REPAIRED BASELINE, with the explicit exceptions that fd-duplication, fd-close and device targets flip DENY to ALLOW in TG-R1, and that an out-of-repo redirect stays DENIED for confined personas by design. (3) Add a clause naming the two suite cases that deliberately flip in TG-M2. (4) Keep the RE-DERIVE-the-case-count clause verbatim."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "cas_rs_plan",
+      "body": "ROOT unknowns[] TRANSCRIPTION - node.py cannot write unknowns, orchestrator must transcribe verbatim. R1 PROCESS-INTERNAL WRITES: the gate parses argv and cannot see a write inside a child process. sh with an inline command, a python or node helper script, make, a formatter, a patch reading its diff from stdin. R2 DYNAMIC TARGETS: variable expansion, command substitution, a preceding directory change (AF37). R3 PATHNAME ALIASING AND TOCTOU: _confined at .claude/hooks/subagent_gate.py:178 takes ONE realpath at parse time. A hard link from a repo file to an out-of-repo name lets a redirect into that name mutate a repo inode through a path the gate reads as outside. Nothing rechecks between verdict and write. The claim is therefore scoped to paths resolving inside the repo AT PARSE TIME. R4 MUTATING_CMDS PARSE GAPS: the table at .claude/hooks/subagent_gate.py:108 mis-parses cp with a target-directory flag, dd with if and of assignments, and patch reading stdin. Absent entirely: rsync, tar, unzip, curl and wget output flags, sort output flag, find delete action, ed, ex, install with an explicit-target flag. R5 CLOBBER-BAR FAIL-CLOSED FALSE POSITIVE: SEPARATORS at .claude/hooks/subagent_gate.py:65 splits on the bar before shlex, so a clobber-bar redirect is DENIED even to out-of-repo scratch. R6 HEREDOCS ARE NEVER PARSED - covered only transitively through a redirect or a tee in the same segment. R7 QUOTED SEPARATORS BREAK SEGMENT PARSING: a bar, semicolon or ampersand-pair inside a quoted argument splits the raw command and leaves an unbalanced quote, so shlex fails and a confined persona is DENIED a read-only command. MEASURED 2026-08-26 against unmodified bytes - a plain rg whose pattern contained a bar was refused. R8 SINGLE-CALL VISIBILITY: the gate sees one Bash tool call and nothing about other tools, MCP servers, or an already-running background process. R9 EXEMPTION TOOL GAP: the exactly-one-dot-py-token rule at .claude/hooks/subagent_gate.py:157 means a planner cannot pass any node.py argument that ENDS in .py, so paths[] and validation_plan entries in this cascade carry a trailing annotation to stay writable. That is a live defect of the same class as TG-E1."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "cas_rs_plan",
+      "body": "RESTRUCTURE MANIFEST. NEW CHAIN, strictly serial because every droplet shares .claude/hooks/subagent_gate.py AND the single suite command: TG-SEAL then TG-E1 then TG-R1 then TG-M1 then TG-M2 then TG-P2 then TG-C2, with each build additionally blocked on the previous build QA twins. MOVE TO superseded/ - orchestrator action, planner holds no file-move tool: TG-B1a.json, TG-B1b.json, TG-P1.json, TG-C1.json, TG-B1a-build-qa-proof.json, TG-B1a-build-qa-falsification.json, TG-B1b-build-qa-proof.json, TG-B1b-build-qa-falsification.json, TG-build-qa-proof.json, TG-build-qa-falsification.json, and TG-B3.json which is a planner mis-create carrying an empty acceptance and is fully replaced by TG-E1. MINT, orchestrator only per METHODOLOGY 4.6: build-QA twins for TG-E1, TG-R1, TG-M1, TG-M2 and a fresh cascade-level build-QA pair for TG whose acceptance is scoped to the enumerated set and never says every statically-visible vector or four vectors."
+    }
+  ],
   "outcome": null
 }

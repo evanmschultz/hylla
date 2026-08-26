@@ -1,0 +1,40 @@
+{
+  "id": "TG-M1-build-qa-proof",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: the mechanism arm answers correctly and reaches nobody yet",
+  "objective": "Confirm the new arm is provable in isolation. Its whole design rests on being UNREACHABLE from main() so its unit evidence is unambiguous - verify that, do not assume it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-M1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "_confined's resolved-path-COMPONENTS ancestry test is preserved VERBATIM. A prefix sibling and a link leaving the repo must still behave as before - re-run those cases.",
+    "Every existing persona verdict in CASES is unchanged, because nothing reaches the new arm. Any changed case refutes the attribution claim.",
+    "The denial names Edit and Write and does NOT advise simplifying the command.",
+    "Case count RE-DERIVED from bytes by enumerating the CASES, EXTRA and direct-import literals - never copied. Plan-time baseline was CASES=74 EXTRA=10 total=84; if it differs, say so and say why."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py. SHARES A TEST SCOPE with every other toolgate droplet (METHODOLOGY 2.3) - runs after its target, never beside a sibling."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-M1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

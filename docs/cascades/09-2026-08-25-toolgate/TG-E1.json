@@ -1,0 +1,48 @@
+{
+  "id": "TG-E1",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Gate: pin the three cascade-skill test suites into the interpreter exemption",
+  "objective": "A QA lens cannot execute its own validation_plan when that plan is a test suite. EXEMPT_SCRIPTS at .claude/hooks/subagent_gate.py:139 covers the checker and the node writer but neither of their suites, so a confined persona is refused the one command that would confirm the droplet it is reviewing. Second measured instance of the defect class the comment at .claude/hooks/subagent_gate.py:125 already records for the validator.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TG-SEAL"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py (production)",
+    ".claude/hooks/subagent_gate_test.py (suite)"
+  ],
+  "crates": [],
+  "acceptance": [
+    "EXEMPT_SCRIPTS at .claude/hooks/subagent_gate.py:139 gains exactly three PINNED repo-relative paths: the cascade checker suite, the node-writer suite, and this gate suite. Resolved by the SAME realpath-equality construction already at .claude/hooks/subagent_gate.py:160 - NEVER a suffix match.",
+    "THE PLANTED-COPY ATTACK STAYS CLOSED, test-locked once per added path. A confined persona may legally write under docs/cascades/, so a copy planted at docs/cascades/z/.claude/skills/cascade/check_nodes_test.py MUST still be DENIED. This is the exact exploit the docstring at .claude/hooks/subagent_gate.py:146 exists to record.",
+    "The exactly-one-dot-py-token rule at .claude/hooks/subagent_gate.py:157 survives, and code-not-a-path stays refused: an exempt suite plus a second script is DENIED, and the inline-code form of python3 is DENIED.",
+    "THE DENIAL MESSAGE at .claude/hooks/subagent_gate.py:222 enumerates the exemptions verbatim. It is updated in THIS droplet or it lies to the next agent. A stale enumeration is a FAIL, not a nit.",
+    "HONEST SCOPE, stated in the record and not implied away: this grants strictly MORE than the validator exemption did. check_nodes_test.py builds temp fixtures and exercises symlinks (check_nodes_test.py:427), node_test.py allocates a TemporaryDirectory (node_test.py:22), and subagent_gate_test.py creates and deletes a symlink fixture under docs/cascades (subagent_gate_test.py:275). None of the three is read-only.",
+    "RED-BEFORE / GREEN-AFTER with literal output, CONFINED persona: running each of the three suites flips DENY to ALLOW. Measured RED today - a cas_rs_qa_proof lens was refused both the bare and the absolute-interpreter form of the checker suite and reported BLOCKED.",
+    "GREEN/GREEN controls: the checker and the node writer still ALLOW, a different script still DENIES, a look-alike absolute path still DENIES, and a wrapped exempt run still ALLOWS.",
+    "Full suite passes. Case count RE-DERIVED from bytes by enumerating the CASES and EXTRA literals in subagent_gate_test.py, never copied. Plan-time baseline enumerated from real bytes: CASES=74, EXTRA=10, total=84.",
+    "Every test states whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 16,
+    "test_loc": 20,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py - exact narrowest command, no other suite covers this file"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

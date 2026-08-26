@@ -1,0 +1,40 @@
+{
+  "id": "TG-E1-build-qa-proof",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: the three suites are exempt and the planted-copy attack is still closed",
+  "objective": "Confirm each TG-E1 clause against PRODUCTION bytes. The exemption is a SECURITY boundary, so the controls matter as much as the capability: verify the planted-copy DENY and the one-dot-py-token rule by reading the code that enforces them, not by the presence of a passing test.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-E1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "EXEMPT_SCRIPTS holds exactly the three added pinned paths and resolves them through the SAME realpath-equality construction as before - not a suffix or basename match.",
+    "The denial message enumerating exemptions was updated IN THIS DROPLET. A stale enumeration is a FAIL, not a nit - re-read the literal string.",
+    "RED-BEFORE evidence is real: the pre-change gate refused each of the three suites for a confined persona, with literal output.",
+    "Case count RE-DERIVED from bytes by enumerating the CASES, EXTRA and direct-import literals - never copied. Plan-time baseline was CASES=74 EXTRA=10 total=84; if it differs, say so and say why."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py. SHARES A TEST SCOPE with every other toolgate droplet (METHODOLOGY 2.3) - runs after its target, never beside a sibling."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-E1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

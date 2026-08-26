@@ -1,29 +1,34 @@
 {
   "id": "TG-build-qa-falsification",
   "cascade": "toolgate",
-  "parent": null,
-  "structural_type": "droplet",
+  "parent": "TG",
+  "structural_type": "confluence",
   "kind": "qa-falsification",
-  "lens": "falsification",
-  "title": "Cascade-level build-QA (falsification) for toolgate",
-  "objective": "Attack the claim that the visible vectors are closed.",
+  "lens": null,
+  "title": "Falsify: the enumeration is still an overclaim",
+  "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the root was re-scoped from a universal to an enumeration, and an enumeration can ALSO overclaim - by listing an operator the parser does not actually classify correctly, or by describing the repo-inside test as stronger than one parse-time realpath. Attack each enumerated item individually and find the one whose behaviour does not match the sentence.",
   "status": "pending",
-  "risky": true,
+  "risky": false,
   "blocked_by": [
-    "TG",
-    "TG-C1"
+    "TG-P2"
   ],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Named most-likely-wrong: a fifth vector exists that nobody enumerated - try `dd`, `install`, `cp` into the repo, `patch`, and a redirect built by variable expansion.",
-    "Second: the fix is defeated by quoting, an absolute path, or a `./` prefix.",
-    "Third: the droplet claims the interpreter path is closed. It is not.",
-    "Fourth: the cascade's own title or acceptance implies the shell is an impossible file-editing interface. It is not - `sh -c`, `make`, `cargo fmt` and `patch < diff` all write without a visible argv target."
+    "A REFUTING finding names the enumerated item and the behaviour that contradicts it.",
+    "The residual is enumerated item by item, not summarised. R1 through R9 as recorded in the cascade root comments.",
+    "check_nodes.py against this directory is GREEN and the gate suite passes at HEAD, both with literal output."
   ],
   "context_blocks": [],
-  "sizing": null,
-  "validation_plan": null,
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py plus python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/09-2026-08-25-toolgate"
+  ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,

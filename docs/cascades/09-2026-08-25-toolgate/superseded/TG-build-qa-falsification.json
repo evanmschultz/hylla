@@ -1,0 +1,34 @@
+{
+  "id": "TG-build-qa-falsification",
+  "cascade": "toolgate",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Cascade-level build-QA (falsification) for toolgate",
+  "objective": "Attack the claim that the visible vectors are closed.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TG",
+    "TG-C1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: a fifth vector exists that nobody enumerated - try `dd`, `install`, `cp` into the repo, `patch`, and a redirect built by variable expansion.",
+    "Second: the fix is defeated by quoting, an absolute path, or a `./` prefix.",
+    "Third: the droplet claims the interpreter path is closed. It is not.",
+    "Fourth: the cascade's own title or acceptance implies the shell is an impossible file-editing interface. It is not - `sh -c`, `make`, `cargo fmt` and `patch < diff` all write without a visible argv target."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

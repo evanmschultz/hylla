@@ -1,0 +1,38 @@
+{
+  "id": "TG-R1-build-qa-falsification",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Falsify: find a redirect the new classifier still mis-reads",
+  "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the classifier was written against the operator list in the FINDING, and bash's real grammar is larger. Enumerate forms nobody listed - '>&-', '<>file', '&>|file', '3>&4', a fd number above 9, '>' with no target at end of segment, a quoted operator, an operator glued to a preceding word, a target that is a bare '-'. For each, decide whether the new arm ALLOWS a real repo write or DENIES a legitimate command. A wrong DENY that breaks builders is as much a defect as a wrong ALLOW.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-R1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A REFUTING finding names a concrete token, its classification, and the wrong verdict.",
+    "A SUPPORTING finding enumerates the grammar surveyed and cites the bash manual section it was checked against."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read-only. Direct-import calls into the classifier plus gate verdict probes."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-R1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

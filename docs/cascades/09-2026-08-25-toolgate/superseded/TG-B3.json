@@ -1,0 +1,38 @@
+{
+  "id": "TG-B3",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Gate: pin the three cascade-skill test suites into the interpreter exemption",
+  "objective": "A QA lens cannot execute its own validation_plan when that plan is a test suite. EXEMPT_SCRIPTS covers the checker and the node writer but not their suites, so a confined persona is refused the one command that would confirm the droplet it is reviewing. This is the second measured instance of the defect class the comment at .claude/hooks/subagent_gate.py:125 already documents for the validator.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TG-SEAL"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py (production)",
+    ".claude/hooks/subagent_gate_test.py (suite)"
+  ],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 16,
+    "test_loc": 20,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py - exact narrowest command, no other suite covers this file"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

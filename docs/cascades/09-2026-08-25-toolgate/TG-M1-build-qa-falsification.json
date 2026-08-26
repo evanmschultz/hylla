@@ -1,0 +1,38 @@
+{
+  "id": "TG-M1-build-qa-falsification",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Falsify: the default root silently changes an existing call site",
+  "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the droplet claims a defaulted parameter preserves every existing call site, and that claim is the ONLY reason it counts as two symbols instead of three. Find a call site where the default differs from the value previously in force, or where the new root parameter changes _confined's answer for a path that used to resolve differently. Also attack the parse-time scoping: construct a path that is outside at parse time and inside at write time, and show whether the record honestly disclaims it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-M1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A REFUTING finding names the call site and the divergent verdict.",
+    "A SUPPORTING finding enumerates every call site of both changed functions and shows the default matches the prior behaviour at each."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read-only. Direct-import unit calls plus an enumeration of call sites by rg."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-M1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

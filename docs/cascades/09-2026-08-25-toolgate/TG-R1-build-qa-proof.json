@@ -1,0 +1,40 @@
+{
+  "id": "TG-R1-build-qa-proof",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: the redirect classifier is correct and its flips are attributable",
+  "objective": "Confirm the classifier returns the five stated classes and that every RED/GREEN flip is observable by a CONFINED persona alone - that is what makes this droplet's evidence its own rather than a downstream droplet's.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-R1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "main() is genuinely UNCHANGED. Verify by diff, not by assertion - the attribution argument collapses if reachability moved.",
+    "The fd/device flips DENY->ALLOW and the &> family flips ALLOW->DENY are each demonstrated with literal before and after output.",
+    "The clobber-bar form is still DENIED and that denial is test-locked as DELIBERATE, with the SEPARATORS cause named.",
+    "Case count RE-DERIVED from bytes by enumerating the CASES, EXTRA and direct-import literals - never copied. Plan-time baseline was CASES=74 EXTRA=10 total=84; if it differs, say so and say why."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py. SHARES A TEST SCOPE with every other toolgate droplet (METHODOLOGY 2.3) - runs after its target, never beside a sibling."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-R1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

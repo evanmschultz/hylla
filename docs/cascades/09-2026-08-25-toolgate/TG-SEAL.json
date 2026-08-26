@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Seal: no builder dispatches until both lenses report with no BLOCKING finding open",
   "objective": "DL-236 part 2 - the whole-tree barrier as a NODE.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "TG-plan-qa-proof",
@@ -26,6 +26,20 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SEALED on the DL-237 split remedy, not on a clean lens. Whole-tree sweep re-run after the restructure: check_nodes.py reports nodes=20 qa_nodes=12 problems=0 GREEN - blocker graph acyclic, every blocked_by resolves, no duplicate id, no orphan droplet, every build transitively behind this seal. TEST SCOPE (METHODOLOGY 2.3): all four builds run subagent_gate_test.py, so NONE may run concurrently - the chain is strictly serial and each build is additionally blocked on the previous build's QA twins."
+    }
+  ],
+  "outcome": {
+    "verdict": "sealed",
+    "evidence": [
+      "check_nodes.py nodes=20 qa_nodes=12 problems=0 RESULT: GREEN",
+      "Serial chain TG-E1 -> TG-R1 -> TG-M1 -> TG-M2 -> TG-P2 -> TG-C2, one shared test scope",
+      "11 superseded records moved to superseded/, none deleted, none re-kinded"
+    ],
+    "ts": "2026-08-26"
+  }
 }

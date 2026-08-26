@@ -1,0 +1,52 @@
+{
+  "id": "TG-M1",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Gate: parameterize containment and add a mechanism-keyed verdict arm",
+  "objective": "Give the write verdict a second question it can answer - is this a shell write into the repo - without yet changing WHO asks it, so the new arm is provable on its own before reachability moves.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TG-R1",
+    "TG-R1-build-qa-proof",
+    "TG-R1-build-qa-falsification"
+  ],
+  "paths": [
+    ".claude/hooks/subagent_gate.py (production)",
+    ".claude/hooks/subagent_gate_test.py (suite)"
+  ],
+  "crates": [],
+  "acceptance": [
+    "_confined at .claude/hooks/subagent_gate.py:178 gains a root parameter defaulting to the existing docs/cascades write root. The resolved-path-COMPONENTS ancestry test at .claude/hooks/subagent_gate.py:196 is preserved verbatim - a prefix sibling and a link leaving the root must both still fail.",
+    "write_segment_verdict at .claude/hooks/subagent_gate.py:213 gains a root parameter and a MECHANISM-mode denial message carried in one new module constant. The default root preserves every existing call site, so main() is untouched.",
+    "BYTE-IDENTICAL IS DEFINED AGAINST THE REPAIRED BASELINE, not against pre-cascade HEAD. Confined-persona behaviour must equal the POST-TG-R1 state. TG-R1 deliberately flipped fd-duplication, fd-close and device verdicts from DENY to ALLOW, so any clause claiming parity with pre-cascade HEAD is false and must not be written.",
+    "ATTRIBUTION IS BY DIRECT-IMPORT UNIT CASES, added as a new block in the suite that imports the gate as a module. RED-BEFORE: the function does not accept a root, so each case raises. GREEN-AFTER with the repo root passed: a redirect into crates/ denies, a redirect to out-of-repo scratch returns None, a tee into crates/ denies, an in-place sed and an in-place perl deny, and a cp whose last argument is inside crates/ denies. This is what makes the evidence attributable to THIS droplet while main() is unchanged.",
+    "THE MECHANISM DENIAL NAMES Edit and Write as the required mechanism and does NOT tell the caller to simplify the command. The caller is not meant to retry in shell at all.",
+    "GREEN/GREEN end-to-end controls: every persona verdict already in the suite CASES list is unchanged, because nothing reaches the new arm yet.",
+    "NO change to main(). Reachability is TG-M2 and moving it here destroys the attribution this droplet exists to provide.",
+    "THE CLAIM IS SCOPED TO PARSE TIME. The mechanism arm decides on ONE realpath taken when the command is parsed. It claims nothing about paths that resolve inside the repo only later, and nothing about an out-of-repo name that already aliases a repo inode. Both are routed to the root residual.",
+    "Full suite passes. Case count RE-DERIVED from bytes by enumerating the CASES, EXTRA and the new direct-import literals in subagent_gate_test.py, never copied. Plan-time baseline enumerated from real bytes: CASES=74, EXTRA=10, total=84.",
+    "RESIDUAL - NOT CLOSED HERE: the MUTATING_CMDS table at .claude/hooks/subagent_gate.py:108 is REUSED UNCHANGED. Its LAST and ALL extraction mis-parses a cp with a target-directory flag, a dd with if and of assignments, and a patch reading its diff from stdin. Absent from the table entirely: rsync, tar, unzip, curl with an output flag, wget with an output flag, sort with an output flag, find with a delete action, ed, ex, and install with an explicit-target flag. Widening the table is a separate unit.",
+    "Every test states whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 30,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py - exact narrowest command, no other suite covers this file"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
