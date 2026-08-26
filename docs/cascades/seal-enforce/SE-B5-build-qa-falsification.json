@@ -36,6 +36,12 @@
   "require_children_complete": false,
   "target_id": "SE-B5",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "CONFOUND-TEST ARM 1 of 2 (Opus, byte-identical adversarial prompt to Sol). VERDICT REFUTED. It correctly opened with the DL-140 declaration that it is the Opus fallback on a RISKY unit and that the independent-family lens was not obtained. FINDINGS, orchestrator-reproduced: MAJOR 1 - PROSE_REF never CAPTURES a leading ../ or an absolute path, so both skip existence, bounds AND containment; CB_REF captures what PROSE_REF drops, so the same ref is caught in a context_block and invisible in prose. Routed to SE-B5b. MAJOR 2 - SE-B5a twins named SE-B8, a deferred droplet, from wholesale cloning. Fixed. MINOR 3 - containment is case-sensitive on a case-insensitive filesystem, so an in-repo read can report as an escape; it fails SAFE and the lens explicitly warned NOT to fix it by casefolding, which would open the unsafe direction. MINOR 4 - SE-B5.json:30 anchor drifted under this droplet own fix. Fixed. It also could not run the suite (same gate refusal as the proof lane) and left two probe records in scratchpad it was denied permission to delete - orchestrator cleared them."
+    }
+  ],
   "outcome": null
 }
