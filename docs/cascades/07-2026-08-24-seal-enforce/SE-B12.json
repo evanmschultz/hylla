@@ -14,7 +14,8 @@
     "SE-B11"
   ],
   "paths": [
-    ".claude/skills/cascade/check_nodes.py,.claude/skills/cascade/check_nodes_test.py"
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
   ],
   "crates": [],
   "acceptance": [
@@ -38,6 +39,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "Comma-joined list field SPLIT into a real array. node.py's --paths, --crates and --blocked-by each take a SINGLE value and do NOT split on commas, so `--paths \"a,b,c\"` stores ONE element that reads correctly in prose and is wrong to every consumer. paths is the field METHODOLOGY section 7's blocked_by and section 5.5's shared-file check are COMPUTED FROM, so a joined string silently disables collision detection for that node. Repeated flags are the correct form."
+    }
+  ],
   "outcome": null
 }

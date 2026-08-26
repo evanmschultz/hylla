@@ -11,10 +11,22 @@
   "risky": true,
   "blocked_by": [],
   "paths": [
-    "crates/hylla-mcp/src/tools/ingest.rs,crates/hylla-ingest/src/pipeline.rs,crates/hylla-ingest/src/report.rs,crates/hylla-search/src/vector.rs"
+    "crates/hylla-mcp/src/tools/ingest.rs",
+    "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/src/report.rs",
+    "crates/hylla-search/src/vector.rs",
+    "crates/hylla-fe-api/src/api.rs",
+    "crates/hylla-ingest/src/code_only.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs",
+    "app/src-tauri/src/hylla.rs"
   ],
   "crates": [
-    "hylla-mcp,hylla-ingest,hylla-search,hylla-cli"
+    "hylla-mcp",
+    "hylla-ingest",
+    "hylla-search",
+    "hylla-cli",
+    "hylla-fe-api",
+    "app/src-tauri"
   ],
   "acceptance": [
     "An MCP ingest of a fixture containing ELIGIBLE content nodes with NO embedding declaration is REJECTED with ZERO NODES WRITTEN and no partial publication, with a typed error naming the missing declaration.",
@@ -58,6 +70,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "SCOPE WIDENED BY DEV RULING (2026-08-26): a child is ADDED to wire the fe-api embedding runtime. Two independent lenses established that after MV-B4 lands, any FE, devserver or Tauri ingest of a repo containing eligible content fails loud, because crates/hylla-ingest/src/code_only.rs:78 passes None and never attaches a runtime while its production caller is crates/hylla-fe-api/src/api.rs:406. Failing loud is CORRECT under DL-161; shipping a knowingly broken user-facing surface between cascades is not. DL-111 puts end-to-end function first. EMB2's F-ORDER deferred this deliberately; we are not."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "PATHS AND CRATES WERE ONE COMMA-JOINED STRING EACH, not arrays. node.py's --paths takes a SINGLE value and does NOT split on commas, so `--paths \"a,b,c\"` stores one element that looks right in prose and is wrong to every consumer - and paths is the field section 7's blocked_by and section 5.5's shared-file check are COMPUTED FROM. Repeated flags are the correct form. Split here, and the fe-api, code-only, devserver and Tauri surfaces two children now touch are added."
     }
   ],
   "outcome": null

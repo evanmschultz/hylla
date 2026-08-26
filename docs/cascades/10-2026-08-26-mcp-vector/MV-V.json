@@ -11,7 +11,7 @@
   "risky": true,
   "blocked_by": [
     "MV-B4",
-    "MV-B5"
+    "MV-B5b"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/search.rs",
@@ -23,17 +23,18 @@
   ],
   "acceptance": [
     "hylla_search::vector_search has at least one PRODUCTION caller reachable from an MCP tool. Verified by rg -n vector_search over crates and app/src-tauri, splitting hits into production and cfg-test, and NAMING the cfg-test sites so the absence claim stays falsifiable per DL-200.",
-    "The tool is scope-gated exactly like every other tool in the crate, through ScopeBinding::check_tool, crates/hylla-mcp/src/scope.rs:30, and a bound spawn cannot read outside its pinned artifact and branch.",
+    "The tool is scope-gated exactly like every other tool in the crate, through ScopeBinding::check_tool, crates/hylla-mcp/src/scope.rs:103 (RE-DERIVE; :30 is the struct), and a bound spawn cannot read outside its pinned artifact and branch.",
     "NO NEW WIRE NAME IS MINTED. hylla_search keeps its single registry entry; the mode is an ARGUMENT, not a tool. Registry/router parity (U5) is therefore unchanged and must be shown UNCHANGED rather than extended. The mode argument is gated in packaging/lagom/researcher.toml alongside the existing [tools.hylla_search] entry, in the same pinned-argument style as its existing args. RE-DERIVE every line: the previously cited registry :631 is inside a #[test], not a production tier table.",
     "k is REQUIRED and has NO default. vector_search takes NonZeroU32 per crates/hylla-search/src/vector.rs:30 and its rustdoc at :21-22 states there is no default k, per no-silent-caps. Any truncation is REPORTED. WHERE k LIVES IS PART OF THIS CLAUSE: SearchParams has no k today, and a top-level REQUIRED k would break every existing keyword call. The only conformant landing is k inside the MODE payload, required there. An Option<u32> with a default is EXACTLY the silent cap this clause forbids.",
     "A vector-less corpus returns the typed SearchError::VectorUnavailable, crates/hylla-search/src/vector.rs:33, surfaced as a typed MCP error and never an empty hit list.",
     "MCP ergonomics telemetry recorded per HYLLA.md section 5. Tool count delta, serialized definition bytes with a labelled token estimate, result bytes.",
-    "THE DIVERGENCE IS DECLARED, NOT WIDENED (DL-239 condition). This record STATES which of the two production search paths the vector mode joins - the MCP arm that calls search_weighted with BlendWeights and records activation - AND states what the OTHER path, the plain search used by fe-api, Tauri and devserver, does when the mode is requested: it does NOT gain the mode, and a request for it there returns a TYPED error rather than silently falling back to keyword results. RE-DERIVE both call sites. A mode that silently exists on one arm only is the widening this clause exists to prevent, and 'the FE just does not have it' stated nowhere is precisely that silence."
+    "THE DIVERGENCE IS DECLARED, NOT WIDENED (DL-239 condition). The mode joins the MCP arm - the one calling search_weighted with BlendWeights and recording activation in crates/hylla-mcp/src/tools/search.rs. THE OTHER PATH CANNOT REPRESENT THE MODE AT ALL, and that is the byte-true reason there is no widening to prevent: fe-api, Tauri and devserver go through hylla_search::search taking a SearchQuery (crates/hylla-model/src/search_types.rs), which has NO mode field, so a caller there cannot express the mode and no silent keyword fallback exists. VERIFY BOTH HALVES against real bytes and RE-DERIVE every line. If a mode field is ever added to SearchQuery this clause is VOID and the FE behaviour must be decided explicitly - note SearchQuery carries no deny_unknown_fields, so an unknown field would be silently DROPPED rather than rejected.",
+    "A HISTORICAL VERSION PIN IN VECTOR MODE IS REJECTED, NEVER SILENTLY ANSWERED FROM HEAD. SearchParams carries version_pin and version_range, but the vector capability's top_k takes NO snapshot argument and its own rustdoc declares it HEAD-only (crates/hylla-storage/src/traits.rs, RE-DERIVE the line - it was :2338-2346). So a vector-mode request carrying a pin that does not resolve to HEAD would return HEAD results while the caller believes it asked for history: a WRONG ANSWER with no error, which is the NO SILENT CAPS invariant violated, not a nicety. The mode MUST fail loud with a typed error naming the unsupported combination. Falsifiable: a vector-mode search with a historical pin that returns hits instead of erroring."
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 2,
-    "prod_loc": 60,
+    "prod_symbols": 3,
+    "prod_loc": 75,
     "test_loc": 250,
     "prod_files": 2
   },
@@ -67,6 +68,26 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "MINOR, carried for the sub-planner: ScopeBinding::check_tool is at crates/hylla-mcp/src/scope.rs:103; :30 is the struct. tools/search.rs already ADVERTISES 'Hybrid keyword+vector search' in its tool description while run_search dispatches keyword-only, so the shipped description is ALREADY false and this droplet either makes it true or corrects it - it may not leave it. HYLLA.md section 10 cites the fe-api search call at api.rs:343; the real line is :340. RE-DERIVE all of these."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ROUND 2 RETURNED ONE BLOCKING AND IT WAS AGAINST THE CLAUSE WRITTEN TO REPAIR ROUND 1. The new DL-239 clause promised that requesting the mode on the non-joining path 'returns a TYPED error rather than silently falling back to keyword results' - a behaviour that is false today AND unreachable from this droplet's paths, since delivering it would mean editing hylla-model and hylla-fe-api. That is the SAME failure class round 1 blocked MV-D for, reintroduced by the repair. Corrected to the byte-true fact, verified: SearchQuery has NO mode field and no deny_unknown_fields, so the mode is structurally unrepresentable on that surface and no fallback exists to widen. No new scope needed."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SIZING RAISED 2 -> 3 symbols, 60 -> 75 prod LOC. Round 2 re-derived the minimum as SearchParams gaining the mode field, a new mode payload type deriving Deserialize and JsonSchema, and run_search dispatch. No new error variant is needed - the existing SearchToolError already carries SearchError by #[from], so the VectorUnavailable clause is satisfiable in place. The tool description ALREADY advertises hybrid keyword+vector search while dispatching keyword-only, so this droplet either makes that true or corrects it; it may not leave a false description standing."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ROUND-2 SOL FINDING ADOPTED, and it is the one finding neither proof lens reached. Sol tagged it ADVERSARY; it is ACCIDENT - a user pinning a version and silently receiving HEAD results is an ordinary mistake path with no attacker involved, which makes it worse, not better. Byte-verified by the orchestrator: top_k's signature takes embedding, k and scope with NO snapshot, and its rustdoc states HEAD-only outright. This is now an acceptance clause rather than a note."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "blocked_by MV-B5 REMOVED - that node is superseded by MV-B5a and MV-B5b and now lives under superseded/. The ordering edge is MV-B5b, which carries the Tauri half, so this droplet still follows the ENTIRE fe-api leg rather than only its workspace-visible half."
     }
   ],
   "outcome": null

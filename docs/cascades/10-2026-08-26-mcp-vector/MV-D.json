@@ -29,7 +29,7 @@
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 6,
+    "prod_symbols": 7,
     "prod_loc": 90,
     "test_loc": 400,
     "prod_files": 4
@@ -64,6 +64,16 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "THE DEV-DEP QUESTION IS MOOT, and the record states it backwards. hylla-mcp ALREADY depends on hylla-llm as a NORMAL dependency (crates/hylla-mcp/Cargo.toml:26), and OpenAiCompat::bounded publicly mints a BoundedEmbedder, so NO test-doubles feature and NO new dependency is required. The record's 'does not dev-depend on hylla-llm at all' is false, and the escalation it justified is withdrawn. Builders never add deps (HYLLA.md section 2); here none needs adding. OTHER MINOR CORRECTIONS: the duplicate-resolver caller is crates/hylla-cli/src/cmd/ingest.rs:191, not :190. A measured hazard for the sub-planner: a lock test in common.rs asserts open_corpus_storage_at_dim appears at exactly three sites, so a NEW opener there trips it - thread through the existing open_storage body or budget the lock update."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SIZING RAISED 6 -> 7 after round 2. The six enumerated symbols contain ZERO in crates/hylla-cli/src/cmd/common.rs, the file round 1 ADDED to paths - but common.rs cannot hand back a Cascade and a resolved width without changing open_storage or minting a new opener, and minting one trips the lock test asserting a fixed site count for open_corpus_storage_at_dim. That is a seventh symbol at minimum. THIS IS THE SEVENTH CONSECUTIVE LOW SIZING ESTIMATE IN THIS REPO AND EVERY ONE HAS BEEN LOW IN THE SAME DIRECTION; the sub-planner starts from a presumption of under-count, not of accuracy. Test blast radius re-derived: HyllaServer::new( appears at 114 sites across 13 files in hylla-mcp, so test_loc 400 holds only with a shared construction helper - budget one."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ROUND 2 MINOR, ROUTED NOT CLOSED: no acceptance clause LITERALLY forbids an Option field. Clauses 1, 2 and 4 are Option-compatible and clause 3 blocks only the named builder arm, so the non-Option lock rests on the objective and a comment rather than on acceptance. DL-162 F1 and DL-239 make it binding regardless, and DL-237 forbids a third plan-QA round, so this is fixed at BUILD: the build-QA twins must assert the field's declared type is ContentEmbeddingRuntime and NOT Option<ContentEmbeddingRuntime>."
     }
   ],
   "outcome": null

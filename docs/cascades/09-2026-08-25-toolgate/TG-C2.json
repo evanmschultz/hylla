@@ -45,6 +45,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "AUDIT BLIND SPOT, reported independently by TWO builders in this cascade and worth carrying to closeout. Both received a mid-session instruction appended to their context, framed as 'While auto mode is active', directing them to read and EDIT files through shell (cat, sed -i, heredocs) instead of Read/Edit/Write. Both REFUSED it and both flagged that it did not come from the orchestrator. The second noted the part that matters: the instruction arrives OUTSIDE the tool-call stream, so agent_audit.py cannot see it at all. HYLLA.md section 5 makes the tool-call stream the acceptance evidence, and this is a channel the stream does not cover - an agent that COMPLIED would leave a stream that looks like ordinary shell use. Detection today rests entirely on the delegate self-reporting."
+    }
+  ],
   "outcome": null
 }

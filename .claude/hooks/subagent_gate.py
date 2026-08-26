@@ -176,16 +176,45 @@ def _is_validator_run(cmd: str, args) -> bool:
 
 
 # shlex.split does NOT separate a redirection operator from its target, so a
-# spaced-only check misses `>path`, `>>path`, `2>path`, `>|path` entirely.
-REDIRECT = re.compile(r"^\d*>{1,2}\|?")
+# spaced-only check misses `>path`, `>>path`, `2>path` entirely. A leading `&`
+# is part of the OPERATOR (`&>`, `&>>`), never of the path.
+REDIRECT = re.compile(r"^(?:\d+|&)?>{1,2}")
 
 
-def _redirect_target(tok: str):
-    """Return the write target embedded in a redirection token, or None."""
+def _redirect_target(tok: str, nxt: str | None = None):
+    """Classify a redirection token as (kind, target), or None if not one.
+
+    Kinds: FILE — a path the caller must confine; DEVICE — a standard-stream
+    sink, so no repo file is written; FD-DUP / FD-CLOSE — fd-table only, no
+    write target exists; DANGLING — the target is not visible in this segment,
+    so confinement cannot be proven.
+
+    `nxt` supplies the spaced form's target (`> path`), which the operator
+    token alone cannot carry.
+
+    WHY classify rather than return a bare string: `2>&1` and `2>&-` name an fd,
+    not a path, and resolving `&1` against the repo root denies a command that
+    writes nothing.
+    """
     m = REDIRECT.match(tok)
     if not m:
         return None
-    return tok[m.end():] or ""  # "" = target is the NEXT token
+    rest = tok[m.end():]
+    if rest.startswith("&"):
+        fd = rest[1:]
+        if fd == "-":
+            return ("FD-CLOSE", "")
+        if fd.isdigit():
+            return ("FD-DUP", "")
+        rest = fd  # `>&path` — both streams to a file
+    target = rest or nxt
+    if target is None:
+        return ("DANGLING", "")
+    # Narrow by construction: every other /dev entry stays a FILE and faces the
+    # confinement check, so a device write is refused rather than waved through.
+    if target in ("/dev/null", "/dev/stdout", "/dev/stderr"):
+        return ("DEVICE", target)
+    return ("FILE", target)
 
 
 def _confined(path: str) -> bool:
@@ -244,20 +273,21 @@ def write_segment_verdict(tokens) -> str | None:
 
     # Redirection targets — BOTH spaced (`> path`) and attached (`>path`).
     for k, tok in enumerate(tokens):
-        embedded = _redirect_target(tok)
-        if embedded is None:
+        classified = _redirect_target(
+            tok, tokens[k + 1] if k + 1 < len(tokens) else None)
+        if classified is None:
             continue
-        target = embedded
-        if target == "":
-            if k + 1 >= len(tokens):
-                # Dangling operator: the target is not visible in this
-                # segment (e.g. `>|path`, where SEPARATORS already split on
-                # the `|`). We cannot prove confinement, so FAIL CLOSED.
-                return (f"redirection with no visible target — denied for "
-                        f"planner/QA personas, whose writes must be provably "
-                        f"confined to {WRITE_ROOT}/ (DL-211). Simplify the "
-                        "command.")
-            target = tokens[k + 1]
+        kind, target = classified
+        if kind in ("FD-DUP", "FD-CLOSE", "DEVICE"):
+            continue  # no repo file is written
+        if kind == "DANGLING":
+            # The target is not visible in this segment (e.g. `>|path`, where
+            # SEPARATORS already split on the `|`). Confinement is unprovable,
+            # so FAIL CLOSED.
+            return (f"redirection with no visible target — denied for "
+                    f"planner/QA personas, whose writes must be provably "
+                    f"confined to {WRITE_ROOT}/ (DL-211). Simplify the "
+                    "command.")
         if not _confined(target):
             return (_deny_write(target) + " Report BLOCKED with what you "
                     "needed written.")

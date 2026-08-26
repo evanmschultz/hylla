@@ -110,6 +110,48 @@ CASES = [
      "cat x >docs/cascades/00-2026-08-09-pdfcaps/PC-B9.json", PLAN, "DENY"),
     ("no-space redirect to non-record scratch allowed",
      "cat x >docs/cascades/00-2026-08-09-pdfcaps/notes.txt", PLAN, "ALLOW"),
+    # --- redirection CLASSIFICATION. An fd operation writes no file, and the
+    # `&`-carrying operators are redirections the leading-digit pattern cannot
+    # see. RED-BEFORE / GREEN-AFTER unless marked a control.
+    # fd duplication and close: nothing lands on disk.
+    ("2>&1 is fd duplication, not a write — RED-BEFORE/GREEN-AFTER",
+     "wc -l a.py b.py 2>&1", PLAN, "ALLOW"),
+    ("1>&2 is fd duplication — RED-BEFORE/GREEN-AFTER",
+     "echo x 1>&2", PLAN, "ALLOW"),
+    (">&2 is fd duplication — RED-BEFORE/GREEN-AFTER",
+     "echo x >&2", PLAN, "ALLOW"),
+    ("2>&- closes an fd — RED-BEFORE/GREEN-AFTER",
+     "echo x 2>&-", PLAN, "ALLOW"),
+    # Standard-stream sinks: named paths that are not repo files.
+    ("spaced redirect to /dev/null — RED-BEFORE/GREEN-AFTER",
+     "rg -n fn crates/ > /dev/null", PLAN, "ALLOW"),
+    ("attached redirect to /dev/stderr — RED-BEFORE/GREEN-AFTER",
+     "echo x 2>/dev/stderr", PLAN, "ALLOW"),
+    ("attached redirect to /dev/stdout — RED-BEFORE/GREEN-AFTER",
+     "echo x >/dev/stdout", PLAN, "ALLOW"),
+    # `&>` and `&>>` were invisible, so the write they perform passed the gate.
+    ("&> into crates/ — THE INVISIBLE OPERATOR — RED-BEFORE/GREEN-AFTER",
+     "cargo check &>crates/a.rs", PLAN, "DENY"),
+    ("&>> into crates/ — RED-BEFORE/GREEN-AFTER",
+     "cargo check &>>crates/a.rs", PLAN, "DENY"),
+    # `>&path` was read as target `&path`, which resolves nowhere near the file
+    # written. Verdict-visible only on an in-scope target.
+    (">&path resolves to the real target — RED-BEFORE/GREEN-AFTER",
+     "echo x >&docs/cascades/00-2026-08-09-pdfcaps/notes.txt", PLAN, "ALLOW"),
+    (">&path out of scope stays denied — GREEN/GREEN control",
+     "echo x >&crates/a.rs", PLAN, "DENY"),
+    # Forms the old pattern already parsed: they must not regress.
+    ("2>> into crates/ stays denied — GREEN/GREEN control",
+     "echo x 2>>crates/a.rs", PLAN, "DENY"),
+    ("3> into crates/ stays denied — GREEN/GREEN control",
+     "echo x 3>crates/a.rs", PLAN, "DENY"),
+    ("git diff stays allowed — GREEN/GREEN control",
+     "git diff", PLAN, "ALLOW"),
+    # The clobber bar is destroyed by SEPARATORS before shlex, so the segment
+    # denies whatever the target was. Fail-closed, INCLUDING this false
+    # positive on out-of-repo scratch. Locked as intended, not repaired here.
+    ("clobber bar to out-of-repo scratch denies — GREEN/GREEN control",
+     "echo x >|/tmp/scratch.txt", PLAN, "DENY"),
     # --- nested-copy validator widening. The old suffix match let a planner
     # write its own check_nodes.py under docs/cascades/ (legal!) and then run
     # python3 on it — arbitrary code. Found by doc-QA, 2026-08-09.

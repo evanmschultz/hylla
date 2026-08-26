@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Gate: classify redirection tokens across the full bash output-operator set",
   "objective": "Make the redirect parser answer WHICH redirection a token is - file target, fd-duplication, fd-close, device, or a target the segment splitter destroyed - so every later rule keys on a correct classification instead of a regex that only matches tokens starting with a digit or a greater-than sign.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "TG-E1",
@@ -45,6 +45,26 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED. Orchestrator re-ran the suite independently: 107/107. The classifier returns (kind, target) and write_segment_verdict unpacks it before confinement, so FD-DUP, FD-CLOSE and DEVICE short-circuit and only FILE reaches the path check. DEVICE is deliberately NARROW - exactly the three standard-stream sinks - so a redirect to any other /dev/ entry still faces confinement rather than being waved through. main() and SEPARATORS are untouched, which is what keeps this droplet's RED/GREEN evidence attributable to it."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE PLAN-TIME BASELINE IN THIS RECORD IS STALE AND THE BUILDER SAID SO RATHER THAN QUIETLY MATCHING IT: acceptance cites CASES=74 EXTRA=10 total=84, but TG-E1 had already raised it to 92 before this droplet started. Real transition 92 -> 107. The instruction to RE-DERIVE from bytes rather than copy is exactly what caught it; a builder that trusted the record would have reported a false delta."
+    }
+  ],
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "subagent_gate_test.py 107/107, re-run by the orchestrator",
+      "RED-BEFORE captured: 97/107 with all ten RED cases failing and five controls green",
+      "main() untouched (diff -U0 grep 'def main' = 0); SEPARATORS untouched",
+      "Case count AST-re-derived CASES 82->97, EXTRA 10, total 92->107"
+    ],
+    "ts": "2026-08-26"
+  }
 }

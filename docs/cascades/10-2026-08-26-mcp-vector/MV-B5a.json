@@ -1,0 +1,60 @@
+{
+  "id": "MV-B5a",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Wire the embedding runtime through the fe-api ingest path",
+  "objective": "Keep devserver and fe-api ingest WORKING through MV-B4's hard-fail, across the surfaces the WORKSPACE GATE CAN SEE. code_only_pipeline takes only storage, and LiveFeApi holds only storage, while the shared resolver needs a Cascade and a resolved width - neither is reachable from LiveFeApi today, so wiring the runtime means changing LiveFeApi::new. devserver currently TOLERATES a missing declaration and logs that vector capability will not be configured; under DL-161 that tolerance is invalid and must become a typed reject. RE-DERIVE every anchor: code_only_pipeline was crates/hylla-ingest/src/code_only.rs:78, the runtime default crates/hylla-ingest/src/pipeline.rs:496, the production caller crates/hylla-fe-api/src/api.rs:406, LiveFeApi crates/hylla-fe-api/src/api.rs:244, its constructor :251, the devserver call site crates/hylla-fe-api/src/bin/devserver.rs:471, the tolerance crates/hylla-fe-api/src/bin/devserver.rs:131-137.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/code_only.rs",
+    "crates/hylla-fe-api/src/api.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs"
+  ],
+  "crates": [
+    "hylla-ingest",
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "A devserver ingest of a fixture containing ELIGIBLE content SUCCEEDS with embeddings, using the SAME shared resolver the MCP and CLI paths use - NOT a fourth copy. EMBED_CONTENT_ALGO already has four definitions; this adds no fifth.",
+    "A devserver ingest with a MISSING embedding declaration is REJECTED with a typed error, AND THE LIFECYCLE POINT IS NAMED: the MCP path fails at build_server STARTUP per DL-162 F1, whereas this path fails at INGEST. 'The same error as MCP' is NOT claimed - the two surfaces fail at different points by ruling, and asserting sameness would be unfalsifiable.",
+    "The devserver tolerance is REMOVED, not merely bypassed: the info-log path that continues without vector capability no longer exists. Demonstrate RED-BEFORE with literal output.",
+    "The DL-161 exemption survives: a contentless or zero-eligible ingest still SUCCEEDS with zero embedding rows. Row counts read with count(node_id) or enumeration, NEVER the external sqlite3 count(*) on node_embeddings (DL-192).",
+    "IF LiveFeApi::new's SIGNATURE CHANGES, THIS DROPLET REPORTS IT EXPLICITLY, because app/src-tauri/src/hylla.rs also calls it and app/src-tauri is EXCLUDED from the workspace (Cargo.toml exclude), so cargo check --workspace CANNOT see the break. MV-B5b owns that surface and is blocked_by this droplet. A green workspace gate is NOT evidence that Tauri still compiles.",
+    "cargo check --workspace --all-targets --all-features is GREEN. --all-features is load-bearing: the devserver bin is required-features and is invisible to the shorter command."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 4,
+    "prod_loc": 70,
+    "test_loc": 120,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-fe-api -p hylla-ingest, then cargo check --workspace --all-targets --all-features. Shares -p hylla-ingest with MV-B4 and overlaps every sibling at the workspace check, so it is blocked_by MV-B4 and MUST NOT run concurrently with any sibling (METHODOLOGY 2.3)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "Comma-joined list field SPLIT into a real array. node.py's --paths, --crates and --blocked-by each take a SINGLE value and do NOT split on commas, so `--paths \"a,b,c\"` stores ONE element that reads correctly in prose and is wrong to every consumer. paths is the field METHODOLOGY section 7's blocked_by and section 5.5's shared-file check are COMPUTED FROM, so a joined string silently disables collision detection for that node. Repeated flags are the correct form."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "BARE FILENAMES QUALIFIED. The checker REFUSED this record: 'api.rs:244' matches both crates/hylla-fe-api/src/api.rs and a test fixture at crates/hylla-ingest/tests/fixtures/xfile/rust/api.rs, and 'pipeline.rs:496' matches both the source and crates/hylla-ingest/tests/pipeline.rs. An ambiguous anchor is unverifiable, so it is a FAIL rather than a note - and this is the orchestrator's own prose caught by the rule the orchestrator shipped."
+    }
+  ],
+  "outcome": null
+}

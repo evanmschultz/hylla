@@ -13,10 +13,12 @@
     "MV-B4"
   ],
   "paths": [
-    "crates/hylla-ingest/src/code_only.rs,crates/hylla-fe-api/src/api.rs"
+    "crates/hylla-ingest/src/code_only.rs",
+    "crates/hylla-fe-api/src/api.rs"
   ],
   "crates": [
-    "hylla-ingest,hylla-fe-api"
+    "hylla-ingest",
+    "hylla-fe-api"
   ],
   "acceptance": [
     "An FE/devserver ingest of a fixture containing ELIGIBLE content SUCCEEDS with embeddings attached, using the SAME shared resolver the MCP and CLI paths use (crates/hylla-ingest/src/content_runtime.rs) - NOT a fourth copy. EMBED_CONTENT_ALGO already has four definitions; this droplet adds no fifth.",
@@ -39,6 +41,17 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SUPERSEDED BY MV-B5a + MV-B5b. Plan-QA round 2 REFUTED this node on three BLOCKING counts and DL-237 part 2 forbids a third round, so the ruled remedy is the SPLIT the lens itself named. THE SIZING WAS THE ORCHESTRATOR'S AND IT WAS WRONG: 2 symbols / 2 prod files estimated, against a re-derived minimum of 5 symbols across 4 production files in 3 crates plus the excluded app/ - over the DL-143 hard bar on both counts. THE FINDING THAT MATTERS MOST IS THE GATE BLIND SPOT: app/src-tauri is excluded from the workspace (Cargo.toml), so changing LiveFeApi::new breaks app/src-tauri/src/hylla.rs while cargo check --workspace --all-features stays GREEN. This node's own acceptance named that command as its evidence, which would have been a FALSE GREEN over a broken Tauri build. MV-B5b now owns that surface with an app/-scoped gate. A THIRD BLOCKING is also fixed in the split: this node's acceptance demanded devserver reject a missing declaration 'with the same typed error as the MCP path', but devserver.rs today TOLERATES it and logs, and the two surfaces fail at DIFFERENT lifecycle points by ruling - MCP at build_server startup per DL-162 F1, fe-api at ingest - so sameness was unfalsifiable. devserver.rs was also absent from paths."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "Comma-joined list field SPLIT into a real array. node.py's --paths, --crates and --blocked-by each take a SINGLE value and do NOT split on commas, so `--paths \"a,b,c\"` stores ONE element that reads correctly in prose and is wrong to every consumer. paths is the field METHODOLOGY section 7's blocked_by and section 5.5's shared-file check are COMPUTED FROM, so a joined string silently disables collision detection for that node. Repeated flags are the correct form."
+    }
+  ],
   "outcome": null
 }
