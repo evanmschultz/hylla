@@ -18,7 +18,7 @@
   "acceptance": [
     "Unblocked plan-QA twins accepted; missing or mis-targeted twins still RED, demonstrated.",
     "The DL-235 parent invariant has a negative test shown going RED.",
-    "LITERAL OUTPUT SHOWS THREE DIRECTORIES GREEN - `gate-fix`, `seal-enforce` and `seal-migrate`, the three already carrying the DL-236 shape - and EXACTLY the five named non-conforming directories RED: doc-consol, emb-batch, pdfcaps, t0-eviction, tooling. An 'all six GREEN' assertion is WRONG and would make a correct SE-B1 fail its own proof twin - SE-B1 makes the twin blocker a PROHIBITION, and those five still carry it.",
+    "LITERAL OUTPUT SHOWS FOUR DIRECTORIES GREEN - `gate-fix`, `seal-enforce` and `seal-migrate`, the three already carrying the DL-236 shape - and EXACTLY the five named non-conforming directories RED: doc-consol, emb-batch, pdfcaps, t0-eviction, tooling. An 'all six GREEN' assertion is WRONG and would make a correct SE-B1 fail its own proof twin - SE-B1 makes the twin blocker a PROHIBITION, and those five still carry it.",
     "EXECUTED EVIDENCE COMES FROM `SE-P1`, which is why this twin is blocked on it. `cas_rs_qa_*` personas may execute ONLY the two pinned scripts `.claude/skills/cascade/check_nodes.py` and `node.py` - `.claude/hooks/subagent_gate.py` exempts exactly those and refuses every other interpreter invocation, so `check_nodes_test.py` is NOT runnable by a QA twin, so this twin CANNOT run the suite itself - both round-2 and round-3 lenses hit that refusal verbatim. Citing a 'demonstrated RED' without SE-P1's literal output upstream is an unsatisfiable clause, not a verdict."
   ],
   "context_blocks": [],

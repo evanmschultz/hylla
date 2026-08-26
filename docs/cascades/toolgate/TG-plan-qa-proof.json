@@ -1,0 +1,31 @@
+{
+  "id": "TG-plan-qa-proof",
+  "cascade": "toolgate",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Plan-QA (proof) for toolgate",
+  "objective": "Verify every claim in the plan against real bytes.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every file:line anchor re-derived; every anchor_state claim resolved.",
+    "The claim that `_redirect_target`, `INPLACE_EDIT` and `tee` already detect these vectors is verified by READING them, and the claim that they are reached only on the confined path is verified by reading the call site.",
+    "Sizing re-derived against real bytes; CHANGED symbols counted, not just new.",
+    "The stated residual is accurate: confirm the gate genuinely cannot see a repo write performed inside an interpreter."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

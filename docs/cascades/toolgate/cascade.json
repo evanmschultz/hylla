@@ -1,0 +1,40 @@
+{
+  "id": "TG",
+  "cascade": "toolgate",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "Make the shell an impossible file-editing interface for agents",
+  "objective": "Deny shell-mediated mutation of REPO files for EVERY persona, so an agent cannot comply with a directive preferring sed/heredoc/tee over Edit and Write.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A shell write vector targeting a file INSIDE the repository is DENIED for EVERY persona, confined or not, with a message naming Edit/Write as the required mechanism. Vectors: `>` and `>>` redirection (spaced and attached), heredocs, `tee`, and `sed -i`/`perl -i`.",
+    "TARGETS OUTSIDE THE REPOSITORY STAY ALLOWED. Helper scripts written to the session scratchpad or /tmp are legitimate and must keep working; this rule is about the REPO, not about shell use in general.",
+    "THE DETECTION ALREADY EXISTS AND MUST BE REUSED, NOT REWRITTEN: `_redirect_target`, `INPLACE_EDIT` and `tee` in `MUTATING_CMDS` already find these vectors. Today they are reached only on the WRITE-CONFINED path and they test CONFINEMENT (is the target under docs/cascades) rather than MECHANISM. A second parallel detector would be two things to keep in sync.",
+    "The existing confined-persona behaviour is UNCHANGED. `docs/cascades/` writes by planner and QA personas keep working exactly as they do now; a regression there breaks node-record authorship for every cascade.",
+    "Every new rule carries a test demonstrated RED against the pre-change gate; report literal output. The suite's case count is RE-DERIVED from bytes, never copied - it went stale twice in one session.",
+    "No production Rust or TS is touched."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [
+    "STATED RESIDUAL, and it is the honest limit of this fix: the gate CANNOT stop an interpreter that writes. The orchestrator's own pattern - write a helper script to the scratchpad, then `python3 -B script.py` which mutates repo JSON - is invisible to this rule, because the shell vector targets the scratchpad and the repo write happens inside the interpreter. THAT pattern produced five silent no-op replacements in one session, and it is fixed by DISCIPLINE (assert every replacement changed the file), not by this gate. Do not let this droplet imply otherwise.",
+    "Interpreters are already refused for planner and QA personas, so this residual is scoped to unconfined personas and the orchestrator.",
+    "MINTED 2026-08-25 as a dedicated minimal cascade rather than inside `tooling`, which owns this file but is unsealed and needs replanning. Dev-ruled: close the hole now."
+  ],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

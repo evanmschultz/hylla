@@ -16,7 +16,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "All eight directories GREEN, re-run at HEAD, literal output reported.",
+    "All nine directories GREEN, re-run at HEAD, literal output reported.",
     "Both suites pass; counts re-derived from bytes.",
     "Every claimed document correction verified against real bytes."
   ],

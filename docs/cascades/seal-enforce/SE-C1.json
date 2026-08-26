@@ -27,7 +27,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "THREE directories GREEN - gate-fix, seal-enforce, seal-migrate - and the FIVE named non-conforming directories RED: doc-consol, emb-batch, pdfcaps, t0-eviction, tooling. Verified by re-run, not by report.",
+    "FOUR directories GREEN - gate-fix, seal-enforce, seal-migrate, toolgate - and the FIVE named non-conforming directories RED: doc-consol, emb-batch, pdfcaps, t0-eviction, tooling. Verified by re-run, not by report.",
     "THE ALLOWED RED REASONS ARE ENUMERATED: the plan-QA blocker prohibition (SE-B1), the missing seal (SE-B2), and the closeout-coverage rule (SE-B3a) for `emb-batch`, `t0-eviction` and `tooling`. A RED naming any OTHER rule, or a SIXTH RED directory, is a FINDING. An earlier draft omitted the closeout diagnostic from this list, which would have made SE-B3a's own expected output a failure.",
     "NO directory was edited to silence its RED. That migration is `seal-migrate`'s, and doing it here would destroy the worklist this cascade exists to produce.",
     "`check_nodes_test.py` passes at HEAD with its case count re-derived from bytes, never copied."

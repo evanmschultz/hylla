@@ -1,0 +1,33 @@
+{
+  "id": "TG-build-qa-proof",
+  "cascade": "toolgate",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Cascade-level build-QA (proof) for toolgate",
+  "objective": "Verify the shell is genuinely no longer a repo-file interface for agents.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TG",
+    "TG-C1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: a fifth vector exists that nobody enumerated - try `dd`, `install`, `cp` into the repo, `patch`, and a redirect built by variable expansion.",
+    "Second: the fix is defeated by quoting, an absolute path, or a `./` prefix.",
+    "Third: the droplet claims the interpreter path is closed. It is not."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

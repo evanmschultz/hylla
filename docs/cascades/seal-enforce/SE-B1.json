@@ -89,7 +89,7 @@
     "verdict": "supported",
     "evidence": [
       "orchestrator re-ran check_nodes_test.py independently: 28/28 passed, exit 0",
-      "orchestrator re-ran all eight directories: GREEN = gate-fix, seal-enforce, seal-migrate; RED = doc-consol, emb-batch, pdfcaps, t0-eviction, tooling - exactly the set named in acceptance clause 10",
+      "orchestrator re-ran all nine directories: GREEN = gate-fix, seal-enforce, seal-migrate, toolgate; RED = doc-consol, emb-batch, pdfcaps, t0-eviction, tooling - exactly the set named in acceptance clause 10",
       "every RED is the single named cause (plan-QA blocker prohibition), zero collateral failures",
       "git diff --numstat: check_nodes.py 24/3, check_nodes_test.py 55/4 - matches declared sizing 2 symbols / ~40 prod LOC / 1 prod file",
       "agent_audit a8cb237159db8d3a2: 24 calls, graphify-first, zero git mutations, zero out-of-scope, exactly the two declared files"

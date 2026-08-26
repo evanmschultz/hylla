@@ -16,7 +16,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "All five non-conforming directories were migrated and ALL EIGHT check GREEN; literal output of all eight runs is present.",
+    "All five non-conforming directories were migrated and ALL NINE check GREEN; literal output of all nine runs is present.",
     "`gate-fix` was NOT migrated and `GF-SEAL` is byte-identical to its pre-migration state.",
     "Each migrated directory has EXACTLY ONE seal, its plan-QA twins carry empty `blocked_by`, and every build droplet is transitively blocked by that seal.",
     "No rule was weakened and no acceptance clause was edited to make a directory pass.",

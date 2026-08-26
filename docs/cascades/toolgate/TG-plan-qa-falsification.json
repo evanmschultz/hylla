@@ -1,0 +1,32 @@
+{
+  "id": "TG-plan-qa-falsification",
+  "cascade": "toolgate",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Plan-QA (falsification) for toolgate",
+  "objective": "Attack the plan to refute it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: the change breaks confined-persona writes under docs/cascades, which would stop every cascade from authoring node records.",
+    "Second: the rule denies scratchpad and /tmp writes, breaking helper scripts for every persona including the orchestrator.",
+    "Third: a second parallel detector is introduced instead of reusing the existing one, so the two drift.",
+    "Fourth: the droplet claims to close the interpreter path, which it cannot.",
+    "Fifth: `git` plumbing or a legitimate build command that redirects into the repo is caught as collateral."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

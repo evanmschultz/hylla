@@ -68,9 +68,9 @@
     "evidence": [
       "orchestrator re-ran check_nodes_test.py: 45/45 passed",
       "all six RED-BEFORE fixtures were GREEN pre-change and RED after; both clause-5 GREEN/GREEN controls were GREEN in BOTH runs",
-      "eight-directory re-run: new closeout diagnostics are emb-batch 30, t0-eviction 20, tooling 16 = 66 total, which is EXACTLY the migration owed - 50 new twin records (15+10 builds x2) plus tooling's 16 existing twins to be named. The rule's output independently reproduces the arithmetic the plan derived from DL-236",
+      "nine-directory re-run: new closeout diagnostics are emb-batch 30, t0-eviction 20, tooling 16 = 66 total, which is EXACTLY the migration owed - 50 new twin records (15+10 builds x2) plus tooling's 16 existing twins to be named. The rule's output independently reproduces the arithmetic the plan derived from DL-236",
       "doc-consol and pdfcaps gained ZERO closeout diagnostics - neither holds a kind: closeout node, confirming the rule keys on closeout and not on any confluence",
-      "gate-fix, seal-enforce, seal-migrate stay GREEN: each closeout already names both twins of every build and each named record passes twin_defect",
+      "gate-fix, seal-enforce, seal-migrate, toolgate stay GREEN: each closeout already names both twins of every build and each named record passes twin_defect",
       "agent_audit ab8c9aee25bb81bcd: zero git mutations, zero out-of-scope, two repo files"
     ]
   }

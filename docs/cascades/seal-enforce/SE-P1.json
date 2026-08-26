@@ -15,7 +15,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "`check_nodes.py` runs against ALL EIGHT real directories - doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, seal-migrate, t0-eviction and tooling - and the LITERAL OUTPUT OF ALL EIGHT is reported.",
+    "`check_nodes.py` runs against ALL NINE real directories - doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, seal-migrate, t0-eviction, toolgate and tooling - and the LITERAL OUTPUT OF ALL NINE is reported.",
     "The RED set matches SE-B2's named prediction exactly. A directory that REDs for an UNPREDICTED reason is a finding, not a pass \u2014 the prediction is the falsifiable part.",
     "NO directory is edited to make the run green. Migration is the orchestrator's follow-on.",
     "`gate-fix` is GREEN in this run \u2014 it is the POSITIVE CONTROL, not part of the RED set. It already carries `GF-SEAL`, a conforming confluence blocked by both its plan-QA twins. Without one conforming directory in the corpus, a checker that REDs everything would pass this probe.",

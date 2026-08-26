@@ -1,0 +1,33 @@
+{
+  "id": "TG-build-qa-falsification",
+  "cascade": "toolgate",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Cascade-level build-QA (falsification) for toolgate",
+  "objective": "Attack the claim that the hole is closed.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TG",
+    "TG-C1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "An agent cannot mutate a repo file through the shell by ANY of the four vectors, proven by literal output.",
+    "Nothing that previously worked stopped working: confined writes, scratchpad helpers, and `git` reads all still pass.",
+    "The interpreter residual is stated accurately and not overclaimed."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

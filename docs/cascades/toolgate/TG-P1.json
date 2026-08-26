@@ -1,0 +1,37 @@
+{
+  "id": "TG-P1",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "Run the gate suite and the four vectors, report literal output",
+  "objective": "Produce the executed evidence TG-B1's QA twins cannot produce themselves.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-B1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "`python3 -B .claude/hooks/subagent_gate_test.py` runs in full; LITERAL output reported, case count re-derived from bytes and never copied.",
+    "Each of the four vectors is exercised against the gate for an UNCONFINED persona and its literal denial reported.",
+    "The out-of-repo control and the confined-in-scope control are exercised and their literal ALLOW reported.",
+    "WHY THIS NODE EXISTS: `cas_rs_qa_*` may execute only the two pinned cascade scripts, so no QA twin can run the gate suite. `cas_probe` is unconfined."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py"
+  ],
+  "unknowns": [
+    "Probe, exempt from build-QA twins (`check_nodes.py` exempts probe by construction)."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

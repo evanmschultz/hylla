@@ -27,7 +27,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "All eight directories GREEN under the enforced rules, verified by re-run, not by report.",
+    "All nine directories GREEN under the enforced rules, verified by re-run, not by report.",
     "`check_nodes_test.py` and `node_test.py` both pass at HEAD, case counts re-derived from bytes."
   ],
   "context_blocks": [],

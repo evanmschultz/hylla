@@ -165,7 +165,7 @@ PROHIBITION; DL-235 parent invariant; blocker RETAINED for the build phase) → 
 `structural_type: confluence` AND `kind: seal`, exactly one per root incl. build-less, idempotent
 fixture synthesis) → `SE-B3` (transitive reachability; the Kahn pass is destructive and cannot be
 reused) → `SE-B3a` (closeout coverage) → `SE-B4` (`PROSE_REF`) → `SE-P1` (probe) → `SE-C1`.
-**PREDICTION: THREE directories GREEN (gate-fix, seal-enforce, seal-migrate), FIVE RED** — doc-consol,
+**PREDICTION: FOUR directories GREEN (gate-fix, seal-enforce, seal-migrate, toolgate), FIVE RED** — doc-consol,
 emb-batch, pdfcaps, t0-eviction, tooling. That RED is the WORKLIST, not a regression; no directory may
 be edited to silence it outside `seal-migrate`.
 

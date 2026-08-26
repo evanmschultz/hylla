@@ -69,7 +69,7 @@
     "ts": "2026-08-25",
     "evidence": [
       "orchestrator re-ran check_nodes_test.py: 34/34 passed",
-      "orchestrator re-ran all eight directories: GREEN = gate-fix, seal-enforce, seal-migrate; RED = doc-consol, emb-batch, pdfcaps, t0-eviction, tooling",
+      "orchestrator re-ran all nine directories: GREEN = gate-fix, seal-enforce, seal-migrate, toolgate; RED = doc-consol, emb-batch, pdfcaps, t0-eviction, tooling",
       "every RED line attributable to SE-B1's plan-twin rule or SE-B2's seal rule; zero other rules fired - verified by reading doc-consol's three literal FAIL lines",
       "clause 8 confirmed EMPIRICALLY: doc-consol holds zero build droplets and still REDs on the 0-seal rule, so the rule is not vacuous for a planning-only cascade",
       "git diff --numstat: check_nodes.py 23/0, check_nodes_test.py 44/0 - inside the declared ~35 prod LOC / 1 prod file",
