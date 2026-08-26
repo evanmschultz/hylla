@@ -56,13 +56,13 @@
       "ref": "docs/MVP_DECISIONS_LOG.md:1",
       "importance": "primary",
       "anchor_state": "existing",
-      "label": "PROTECTED, append-only, NEVER edited. DL-200 through DL-237, file lines :6703-8275. Holds DL-235, DL-236 and DL-237 - the three rulings that govern this cascade's OWN structure - and DL-234, newest, superseding DL-232."
+      "label": "PROTECTED, append-only, NEVER edited. DL-200 through the END OF FILE, file lines :6703-EOF. Holds DL-235, DL-236 and DL-237 - the three rulings that govern this cascade's OWN structure - and DL-234, newest, superseding DL-232."
     }
   ],
   "sizing": {
     "source_files": 1,
-    "source_lines": 1573,
-    "note": "docs/MVP_DECISIONS_LOG.md:6703-8275, DL-200 through DL-237"
+    "source_lines": 1638,
+    "note": "docs/MVP_DECISIONS_LOG.md:6703 to END OF FILE, DL-200 onward. RE-DERIVE at dispatch - the log is APPEND-ONLY and grows during the run."
   },
   "validation_plan": [],
   "unknowns": [
@@ -77,6 +77,11 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "Split out of DC-R15, which spanned 4007 lines against a 2503-line next-largest lane - a 16x spread across the cascade. Split at DL-200 gives 2434/1573 and a 7.1x spread. The recent tail is also the most load-bearing half for 'what is planned vs done', so it earns its own lens rather than riding the end of a long lane."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "RANGE MADE OPEN-ENDED. It was pinned at :8275, and DL-238 was appended at :8277 the same day - a ruling that governs how QA lanes execute, sitting 2 lines outside the corpus that is supposed to inventory every claim. A fixed upper bound on an APPEND-ONLY document guarantees this recurs, so the lane now runs to EOF and re-derives its volume at dispatch. EVERY LANE RE-DERIVES ITS SOURCE VOLUME AT DISPATCH. The `sizing` block is a PLANNING SNAPSHOT, not a contract - these documents are edited while the cascade runs, and three lanes were already stale by the time round-2 plan-QA read them. A lane whose measured volume differs materially from its sizing REPORTS the delta rather than silently covering a different corpus."
     }
   ],
   "outcome": null

@@ -13,7 +13,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "CORPUS_MANIFEST.md accounts for every markdown candidate; RE-RUN its own enumeration command and confirm it reproduces the headline 33.",
+    "CORPUS_MANIFEST.md accounts for every markdown candidate; RE-RUN its own enumeration command and confirm it reproduces the headline 42.",
     "The ten CLAIM_SCHEMA.md fields are each derivable read-only - test by extracting three real claims yourself and report any field you could not fill.",
     "The form-5 tie-break resolves the HYLLA.md:472 / CASCADE_METHODOLOGY.md:399 pair to ONE bucket (dispatch), and the schema does NOT claim their keys collide.",
     "No lane may assert the E2E oracle; a modality:WILL code claim has a valid token; a manifest pin resolves to claim_type dependency.",

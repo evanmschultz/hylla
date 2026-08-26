@@ -16,7 +16,7 @@
     "Named most-likely-wrong: the controlled vocabulary plus tie-break still admits two subjects for one fact, so the two rows land in different buckets and the all-pairs pass never compares them. Construct a NEW failing pair from real corpus bytes.",
     "Second: the seven hard-case rules still permit divergent row counts on real adjacent sentences - quote them from two different corpus files.",
     "Third: a real claim whose claim_type is ambiguous under the dependency-first precedence, or whose status fits no token in either table.",
-    "Fourth: a markdown candidate the manifest mis-classifies, or an exclusion rule that does not hold - particularly FORMAT.md, excluded on a dev scoping ruling rather than on absence of claims.",
+    "Fourth: a markdown candidate the manifest mis-classifies, or an exclusion rule that does not hold - particularly FORMAT.md, now IN via DC-R4 after the dev scoped out node RECORDS but not the format AUTHORITY rather than on absence of claims.",
     "Fifth: section 5.5 seal violations in THIS tree, including sibling path sharing and global id uniqueness across the WHOLE docs/cascades/ tree.",
     "Sixth: whether DC-C1's all-pairs reconciliation is specified tightly enough to EXECUTE, or is still a promise."
   ],

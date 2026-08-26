@@ -55,20 +55,6 @@
       "importance": "primary",
       "anchor_state": "existing",
       "label": "Unit specs/tracks; wave framing superseded by handoff groups."
-    },
-    {
-      "kind": "doc",
-      "ref": "app/ROADMAP.md:1",
-      "importance": "primary",
-      "anchor_state": "existing",
-      "label": "FE roadmap with a Planned backlog - excluded by the manifest's app/ rule. RE-DERIVE"
-    },
-    {
-      "kind": "doc",
-      "ref": "packaging/lagom/README.md:1",
-      "importance": "primary",
-      "anchor_state": "existing",
-      "label": "lagom profiles; assigns future G12b work while classified non-planning. RE-DERIVE"
     }
   ],
   "sizing": {
@@ -84,6 +70,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "Two context_blocks REMOVED. They pointed at app/ROADMAP.md and packaging/lagom/README.md, labelled as excluded by the manifest's `app/` rule - a claim that stopped being true when per-file adjudication replaced that rule. Both files belong to DC-R17. Leaving them here would have had two lanes inventory the same sources under contradictory instructions, one of them stale."
+    }
+  ],
   "outcome": null
 }

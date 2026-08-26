@@ -65,8 +65,8 @@
   ],
   "sizing": {
     "source_files": 2,
-    "source_lines": 1068,
-    "note": "docs/CASCADE_METHODOLOGY.md 880, docs/cascades/FORMAT.md 188"
+    "source_lines": 1120,
+    "note": "docs/CASCADE_METHODOLOGY.md 880, docs/cascades/FORMAT.md 240. RE-DERIVE at dispatch - FORMAT.md grew when anchor_text was documented."
   },
   "validation_plan": [],
   "unknowns": [
@@ -76,6 +76,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "EVERY LANE RE-DERIVES ITS SOURCE VOLUME AT DISPATCH. The `sizing` block is a PLANNING SNAPSHOT, not a contract - these documents are edited while the cascade runs, and three lanes were already stale by the time round-2 plan-QA read them. A lane whose measured volume differs materially from its sizing REPORTS the delta rather than silently covering a different corpus."
+    }
+  ],
   "outcome": null
 }

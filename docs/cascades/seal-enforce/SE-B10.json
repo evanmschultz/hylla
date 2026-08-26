@@ -28,17 +28,19 @@
   "context_blocks": [
     {
       "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:286",
+      "ref": ".claude/skills/cascade/check_nodes.py:290",
       "importance": "primary",
       "anchor_state": "existing",
-      "label": "PROSE_REF - READ IT, DO NOT WIDEN IT. RE-DERIVE the line."
+      "label": "PROSE_REF - READ IT, DO NOT WIDEN IT. The head-boundary test is the fix; the pattern is byte-identical.",
+      "anchor_text": "PROSE_REF = re.compile"
     },
     {
       "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:378",
+      "ref": ".claude/skills/cascade/check_nodes.py:400",
       "importance": "supporting",
       "anchor_state": "existing",
-      "label": "CB_REF - anchored `^(.+?)(?::...)?$`, consumes the WHOLE token, which is why the structured surface has none of these bugs. RE-DERIVE."
+      "label": "CB_REF - anchored, consumes the WHOLE token, which is why the structured surface has none of the prose surface's bugs.",
+      "anchor_text": "CB_REF = re.compile"
     }
   ],
   "sizing": {
@@ -74,6 +76,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "AND THE DEEPER REASON HEAD-ONLY IS NOT A COMPROMISE: PROSE_REF's tail `\\.(?:rs|md|...)):(\\d+)` is anchored and greedy, so a capture CANNOT stop short of its own end. Every wrong bind is therefore a HEAD truncation, and a head test closes the whole class. That argument TERMINATES. Enumerating trailing punctuation does not, which is the same non-terminating trap that made SE-B5/B5a/B5b lose three rounds in a row."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "BOTH ANCHORS WERE DRIFTED AND NEITHER CARRIED `anchor_text` - on the record SE-B11 was blocked_by, whose entire purpose is catching exactly this. :286 was comment prose with PROSE_REF four lines below at :290; :378 was a line inside the prose loop with CB_REF twenty-two lines below at :400. Both in-bounds, so the checker stayed GREEN and could not see it. Re-derived AND given `anchor_text`, so the next shift REDs instead of drifting silently. Found by the build-QA proof lens, not by the checker."
     }
   ],
   "outcome": {

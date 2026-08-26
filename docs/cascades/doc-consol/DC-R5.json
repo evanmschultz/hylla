@@ -58,8 +58,8 @@
   ],
   "sizing": {
     "source_files": 1,
-    "source_lines": 544,
-    "note": "docs/DEFERRED.md"
+    "source_lines": 631,
+    "note": "docs/DEFERRED.md. RE-DERIVE at dispatch - grew by AF38/AF39/AF40."
   },
   "validation_plan": [],
   "unknowns": [
@@ -69,6 +69,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "EVERY LANE RE-DERIVES ITS SOURCE VOLUME AT DISPATCH. The `sizing` block is a PLANNING SNAPSHOT, not a contract - these documents are edited while the cascade runs, and three lanes were already stale by the time round-2 plan-QA read them. A lane whose measured volume differs materially from its sizing REPORTS the delta rather than silently covering a different corpus."
+    }
+  ],
   "outcome": null
 }

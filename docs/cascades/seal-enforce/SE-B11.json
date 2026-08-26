@@ -37,10 +37,10 @@
   ],
   "sizing": {
     "prod_symbols": 1,
-    "prod_loc": 12,
+    "prod_loc": 28,
     "prod_files": 1,
-    "test_loc": 25,
-    "note": "one optional-field check in the context_block loop, plus the schema key"
+    "test_loc": 45,
+    "note": "MEASURED from `git show 914e9ba9 --numstat`, not estimated: check_nodes.py +28/-0, check_nodes_test.py +45/-15. The planner estimate was 12/25."
   },
   "validation_plan": [
     "python3 -B .claude/skills/cascade/check_nodes_test.py"
@@ -73,6 +73,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "The builder re-anchored its own test case to `check_nodes.py:1-2` on the module docstring rather than to an arbitrary line, reasoning that the docstring's position is fixed BY LANGUAGE RULE - it must be the first statement - so it cannot drift the way a chosen line can. That is a better anchor-selection heuristic than anything in the droplet brief, and it belongs in FORMAT.md."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SIZING CORRECTED TO MEASURED. My estimate was 12 prod / 25 test; actual is 28 / 45. Sixth low estimate in six droplets, always in the same direction. Far inside DL-143 so no gate consequence, but planner estimates are the INPUT to the budget check - a consistently low estimator would eventually wave through a droplet that should have been split, which is the failure DL-152 took builder self-measurement away to prevent. The estimator now needs the same correction the builders got."
     }
   ],
   "outcome": {

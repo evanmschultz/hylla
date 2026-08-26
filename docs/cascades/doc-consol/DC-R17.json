@@ -74,8 +74,8 @@
   ],
   "sizing": {
     "source_files": 4,
-    "source_lines": 272,
-    "note": "app/AGENTS.md 3, app/CLAUDE.md 6, app/ROADMAP.md 155, packaging/lagom/README.md 107"
+    "source_lines": 271,
+    "note": "app/AGENTS.md 3, app/CLAUDE.md 6, app/ROADMAP.md 155, packaging/lagom/README.md 107. RE-DERIVE at dispatch."
   },
   "validation_plan": [],
   "unknowns": [
@@ -91,6 +91,11 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "Minted because the manifest excluded app/ WHOLESALE as 'not project documents' while the dev's scope is ALL MDs meant for planning. The directory rule was hiding two real things: app/ROADMAP.md's Planned backlog, and app/AGENTS.md's live pointer at a file HYLLA.md says was deleted and must not be recreated. Per-file adjudication replaces the directory rule; six vendored terax docs stay OUT by a stated CONTENT rule."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "EVERY LANE RE-DERIVES ITS SOURCE VOLUME AT DISPATCH. The `sizing` block is a PLANNING SNAPSHOT, not a contract - these documents are edited while the cascade runs, and three lanes were already stale by the time round-2 plan-QA read them. A lane whose measured volume differs materially from its sizing REPORTS the delta rather than silently covering a different corpus."
     }
   ],
   "outcome": null
