@@ -136,14 +136,27 @@ VALIDATOR = ".claude/skills/cascade/check_nodes.py"
 # its subcommands do not expose is unreachable, not merely forbidden. Stands in for
 # the Hylla MCP + kanban surface; delete with its tool once Hylla writes nodes (RM25).
 NODE_WRITER = ".claude/skills/cascade/node.py"
-EXEMPT_SCRIPTS = (VALIDATOR, NODE_WRITER)
-# Repo root, from the hook payload. Set in main(); used to resolve the
-# validator exemption to ONE absolute path.
+# The suites of those two scripts, plus this gate's own. A QA lens whose
+# `validation_plan` IS a suite cannot execute its own node without them.
+#
+# STRICTLY MORE authority than the validator exemption: these WRITE. The
+# checker suite builds temp fixtures and resolves symlinks, the node-writer
+# suite allocates a TemporaryDirectory, this gate's suite creates and deletes a
+# symlink fixture under docs/cascades/. None is read-and-print. The narrowing
+# is the same realpath equality — a planted copy is not the pinned path.
+EXEMPT_SUITES = (
+    ".claude/skills/cascade/check_nodes_test.py",
+    ".claude/skills/cascade/node_test.py",
+    ".claude/hooks/subagent_gate_test.py",
+)
+EXEMPT_SCRIPTS = (VALIDATOR, NODE_WRITER) + EXEMPT_SUITES
+# Repo root, from the hook payload. Set in main(); used to resolve each
+# exemption to ONE absolute path.
 REPO_CWD = ""
 
 
 def _is_validator_run(cmd: str, args) -> bool:
-    """True only for the pinned validator script — never a copy of it.
+    """True only for a pinned exempt script — never a copy of one.
 
     A SUFFIX match was exploitable: the persona may legally write under
     docs/cascades/, so it could create
@@ -222,9 +235,12 @@ def write_segment_verdict(tokens) -> str | None:
         return (f"`{cmd}` is refused for planner/QA personas: an interpreter "
                 "can write anywhere, so no path check on it is meaningful. "
                 f"Exempt, exactly: `python3 -B {NODE_WRITER} <subcommand> <dir> ...` "
-                f"to write node records, and `python3 -B {VALIDATOR} <dir>` to "
-                "validate them. Run `node.py --help` for the subcommands. "
-                "Report BLOCKED to the orchestrator if neither covers what you need.")
+                f"to write node records, `python3 -B {VALIDATOR} <dir>` to "
+                "validate them, and their suites plus this gate's: "
+                + ", ".join(f"`python3 -B {s}`" for s in EXEMPT_SUITES)
+                + ". Each must be the pinned path — a copy is not exempt. "
+                "Run `node.py --help` for the subcommands. Report BLOCKED to "
+                "the orchestrator if none of these covers what you need.")
 
     # Redirection targets — BOTH spaced (`> path`) and attached (`>path`).
     for k, tok in enumerate(tokens):

@@ -199,6 +199,27 @@ CASES = [
      "python3 docs/cascades/x/node.py set docs/cascades/x --id A", PLAN, "DENY"),
     ("node writer plus a second script refused",
      "python3 .claude/skills/cascade/node.py evil.py", PLAN, "DENY"),
+    # --- the three suites. A QA lens whose validation_plan IS a suite cannot
+    # execute its own node without these. RED-BEFORE / GREEN-AFTER.
+    ("QA runs the checker suite (its own validation_plan)",
+     "python3 -B .claude/skills/cascade/check_nodes_test.py", QAF, "ALLOW"),
+    ("QA runs the node-writer suite",
+     "python3 -B .claude/skills/cascade/node_test.py", QAF, "ALLOW"),
+    ("QA runs this gate's suite",
+     "python3 -B .claude/hooks/subagent_gate_test.py", QAF, "ALLOW"),
+    # Planted copies under the write root. GREEN/GREEN controls: one per added
+    # path, each denied before and after.
+    ("planted copy of the checker suite — THE WIDENING",
+     "python3 -B docs/cascades/z/.claude/skills/cascade/check_nodes_test.py", PLAN, "DENY"),
+    ("planted copy of the node-writer suite — THE WIDENING",
+     "python3 -B docs/cascades/z/.claude/skills/cascade/node_test.py", PLAN, "DENY"),
+    ("planted copy of the gate suite — THE WIDENING",
+     "python3 -B docs/cascades/z/.claude/hooks/subagent_gate_test.py", PLAN, "DENY"),
+    # GREEN/GREEN controls on the surviving narrowing rules.
+    ("exempt suite plus a second script refused",
+     "python3 -B .claude/skills/cascade/node_test.py evil.py", PLAN, "DENY"),
+    ("python3 -c stays refused alongside the suite exemptions",
+     "python3 -c 'import os'", QAF, "DENY"),
     ("redirect into a node file still refused",
      "cat x > docs/cascades/x/A.json", PLAN, "DENY"),
     # wrappers must not launder a write past the confinement either
