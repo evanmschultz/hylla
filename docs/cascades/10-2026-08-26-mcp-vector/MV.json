@@ -1,0 +1,43 @@
+{
+  "id": "MV",
+  "cascade": "mcp-vector",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "Embeddings and vector search end to end through MCP",
+  "objective": "MCP ingest attaches a declared content-embedding runtime and HARD-FAILS rather than publishing a wholly vector-less graph when eligible content is present; and hylla_search::vector_search gains a production MCP caller. Acceptance is ONE executed probe: ingest a real fixture through the MCP ingest tool, then vector-search it and get hits. That probe fails today.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs,crates/hylla-ingest/src/pipeline.rs,crates/hylla-ingest/src/report.rs,crates/hylla-search/src/vector.rs"
+  ],
+  "crates": [
+    "hylla-mcp,hylla-ingest,hylla-search,hylla-cli"
+  ],
+  "acceptance": [
+    "An MCP ingest of a fixture containing ELIGIBLE content nodes with NO embedding declaration is REJECTED before any mutation, with a typed error naming the missing declaration.",
+    "An MCP ingest with a VALID embedding declaration publishes embeddings for every eligible content node, or persists and REPORTS the SPEC 6.3.2 rejection for each one that failed. A wholly vector-less publish containing eligible content HARD-FAILS.",
+    "hylla_search::vector_search has at least one PRODUCTION caller reachable from an MCP tool. Verified by rg splitting hits into production and cfg(test).",
+    "EXECUTED PROBE: ingest a real fixture through the MCP ingest tool against real embedded libsql and a real configured embedder, then vector-search and get NON-ZERO hits. Row counts read with count(node_id) or enumeration, NEVER the external sqlite3 count(*) on node_embeddings (DL-192), and any top_k probe passes k strictly greater than the expected row count.",
+    "Hylla selects NO provider, model, or dimension the user did not declare. Contentless nodes and zero-eligible ingests may legitimately produce zero embedding rows."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Per-droplet narrowest command only. Unit 1 and unit 2 BOTH touch hylla-mcp so they overlap at -p hylla-mcp and MUST NOT run concurrently (METHODOLOGY 2.3). Orchestrator alone runs cargo xtask ci on a quiet tree."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

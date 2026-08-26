@@ -196,9 +196,9 @@ Each worktree gets its own branch and its own `CARGO_TARGET_DIR`.
 | EMB2-A-err-payload | droplet | build | A-err-core | **1** | ~40 / ~13 | 1 | no |
 | EMB2-A-const | droplet | build | A-err-payload, **J4** (both edit `embedding.rs`) | 2 | ~8 / ~10 | 2 | no |
 | ~~EMB2-A-fn~~ | ~~drop~~ | **SUPERSEDED — SHIPPED as A-fn-a + A-fn-b** | — | — | measured 91 + 103 churn, NOT the ~100 estimated for one unit | — | — |
-| EMB2-B | drop | plan | A-fn (**B's CLOSING droplets B-2/B-3 additionally blocked_by C, D, F4 — see F-ORDER**) | ≥4 | over budget | 2 | YES |
+| ~~EMB2-B~~ | ~~drop~~ | **SUPERSEDED by DL-239 — replanned as `docs/cascades/10-2026-08-26-mcp-vector/`. DL-162's four forks carry across VERBATIM and are NOT re-asked.** | — | — | — | — | — |
 | EMB2-C | drop | plan | A-fn ~~B~~ | ≥4 | over budget (~150) | 2 | YES |
-| EMB2-D | drop | plan | A-fn, C ~~B~~ | ≥4 | over budget | 3 | YES |
+| ~~EMB2-D~~ | ~~drop~~ | **SUPERSEDED by DL-239 — replanned as `docs/cascades/10-2026-08-26-mcp-vector/`. DL-162's four forks carry across VERBATIM and are NOT re-asked.** | — | — | — | — | — |
 | EMB2-F1 | droplet | build | A-err-payload, A-const, A-fn | 1 | ~18 / ~20 | 1 | no |
 | EMB2-F4 | drop | plan | F1 ~~B~~ | **≥5** (`IngestSummary`, `ingest_summary`, `LiveFeApi`, `LiveFeApi::new`, `LiveFeApi::ingest_start`) | over budget | 2 | YES |
 | EMB2-F2 | drop | **plan** | **SPLIT:** `F2-r blocked_by F1` · `F2-w blocked_by F2-r` **(CORRECTED — see F-ORDER-2)** | **3 — HARD over** | re-derive: ~47-55 prod | 1 | no |
@@ -287,6 +287,8 @@ network): declared+agreeing → `Ok`; `embedding_dim` disagreeing with the passe
 three distinct variants; `auth_mode="api_key"` with the named var unset → error naming the VARIABLE
 only, and `format!("{err:?}")` does NOT contain the key value.
 
+> **SUPERSEDED by DL-239 — replanned as `docs/cascades/10-2026-08-26-mcp-vector/`. DL-162's four forks carry across VERBATIM and are NOT re-asked.**
+
 **EMB2-B** — **CORRECTED PRE-STATE:** `rg -n 'content_embedding: None' crates app/src-tauri` returns
 **exactly ONE production hit today — `pipeline.rs:496`.** `code_only.rs:79`'s `None` is the **DOC
 LOADER** (`from_shared(storage, doc_loader, blobs)`, `pipeline.rs:490`), NOT the embedding runtime; an
@@ -307,6 +309,8 @@ crates/hylla-cli` → ZERO (moved, not copied). `common.rs:223-228`'s `tracing::
 error. `hylla ingest` on eligible content with NO `[models.embed_content]` → **exit non-zero**, stderr
 names the missing key, corpus `count(node_id)` unchanged. WITH the declaration → exit 0 and
 `count(node_id) > 0`.
+
+> **SUPERSEDED by DL-239 — replanned as `docs/cascades/10-2026-08-26-mcp-vector/`. DL-162's four forks carry across VERBATIM and are NOT re-asked.**
 
 **EMB2-D** — `HyllaServer` (`crates/hylla-mcp/src/lib.rs:288`) gains a field
 `content_embedding: ContentEmbeddingRuntime` (**NOT `Option`**), resolved at `build_server` per DL-162.

@@ -1,0 +1,31 @@
+{
+  "id": "MV-TEST",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "SCRATCH NODE, DELETE ME, created while probing the command classifier",
+  "objective": "NOT A REAL NODE. Created accidentally while bisecting which characters the Bash command classifier rejects, the answer being the semicolon. node.py exposes no delete subcommand and the planner holds no file-write or delete tool, so the orchestrator must remove docs/cascades/10-2026-08-26-mcp-vector/MV-TEST.json. It is NOT a child of the real plan and must not be dispatched.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

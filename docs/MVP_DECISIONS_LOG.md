@@ -8351,3 +8351,47 @@ NODE_WRITER, neither of which the sandbox covers.
 *Falsifiable: a per-subagent sandbox or permissions block turning out to exist; the sandbox failing to
 refuse a shell write to `.claude/skills`; the gate recipe silently measuring a target directory other
 than the one `CARGO_TARGET_DIR` names once sandboxing is on.*
+
+
+## DL-239 · SUPERSEDES the EMB2-B and EMB2-D drops — MCP embedding wiring moves to `mcp-vector` (dev-ruled 2026-08-26)
+
+**WHAT IS SUPERSEDED, NAMED EXACTLY:** the `EMB2-B` and `EMB2-D` drops in `docs/cascades/emb2.md`
+(`:199`, `:201`, `:290-320`, `:387-395`). Nothing else in `emb2.md` is touched — `EMB2-A`, `EMB2-C`
+(the `EMBED_CONTENT_ALGO` dedupe) and `EMB2-F` remain live and unlanded.
+
+**WHY.** The work is unlanded, and `emb2.md` is one of five LEGACY `.md` node tables rather than JSON
+records, in a cascade carrying 35 open checker problems and nine standing seal findings (`EB-1`…
+`EB-9`). Reviving it means migrating it and discharging all of that BEFORE a builder can dispatch, to
+reach a decomposition written against a tree that has since moved. The fresh `mcp-vector` cascade
+(`docs/cascades/10-2026-08-26-mcp-vector/`) plans the same outcome against current bytes.
+
+**DL-162 IS NOT REPEALED AND IS CARRIED ACROSS VERBATIM.** Its four forks were ruled for this work and
+still govern it: **F1** `HyllaServer` carries a RESOLVED runtime, not an `Option` and not a stored
+`Cascade`, resolved at `build_server` so a missing or broken embedding declaration fails at startup
+rather than on the first ingest call · **F2** outbound HTTP `timeout_ms` and `connect_timeout_ms` are
+REQUIRED and DECLARED, fail-loud when absent, with Hylla picking no default · **F3** the approved
+`hylla-ingest` → `hylla-config` dep · **F4** the authless concept-path embedder stays with E8.
+**A ruling survives the cascade that produced it.** `mcp-vector` inherits these; it does not re-ask
+them.
+
+**VECTOR SEARCH WIRES AS A MODE ON `hylla_search`, not as a new tool.** Keeps the researcher profile's
+tool count flat, which HYLLA.md §5 tracks as acceptance telemetry. **The known cost is stated rather
+than discovered later:** `hylla_search` already has TWO divergent production search paths with no
+shared contract — MCP calls `search_weighted` with `BlendWeights` and records activation, while
+fe-api/Tauri/devserver call plain `search` with no veracity gating, no activation decay, no UCB — so a
+retracted node is suppressed in MCP and surfaced in the FE. **Adding a mode WIDENS that split, and the
+droplet that adds it MUST say which path the vector mode joins and what the other path does instead.**
+
+**CARRIED FORWARD, measured during planning and not previously recorded:** the shared resolver
+`resolve_content_embedding_runtime` ALREADY EXISTS at `crates/hylla-ingest/src/content_runtime.rs:239`
+(exported `lib.rs:40`, re-exported `hylla-fe-api/src/lib.rs:31`), so no lift is needed;
+`crates/hylla-cli/src/cmd/common.rs:277` is a duplicate `anyhow` copy still called from
+`cmd/ingest.rs:190`. `EmbeddingRunReportState` and `EmbeddingRequest` are BOTH crate-private and carry
+ZERO out-of-crate blast radius. **The enum that does carry blast radius is `IngestError`:**
+`crates/hylla-fe-api/src/api.rs:201-214` matches ten variants and `:215` is a CATCH-ALL, so a new
+variant compiles clean and is SILENTLY RECLASSIFIED as `StorageError::Backend` — there is no
+exhaustive match to catch it.
+
+*Falsifiable: a builder dispatched against `EMB2-B` or `EMB2-D`; a `mcp-vector` droplet re-asking a
+DL-162 fork; a vector-search droplet that does not state which of the two search paths it joins; an
+`IngestError` variant added without `api.rs` in scope.*

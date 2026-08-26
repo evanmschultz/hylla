@@ -1,0 +1,58 @@
+{
+  "id": "MV-V",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "hylla_search::vector_search gains a production caller through an MCP tool",
+  "objective": "Give hylla_search::vector_search its first PRODUCTION caller, an MCP tool that embeds a text query and returns nearest hits. BYTE-VERIFIED PRE-STATE, stated per DL-200. vector_search is defined at crates/hylla-search/src/vector.rs:27 and re-exported at crates/hylla-search/src/lib.rs:43. Every OTHER reference in the workspace is either that re-export, a doc comment at crates/hylla-search/src/lib.rs:62 and crates/hylla-search/src/vector.rs:6, or inside the cfg-test module that opens at crates/hylla-search/src/vector.rs:54, namely the test names at crates/hylla-search/src/vector.rs:68, :89, :108, :121 and the call sites at :82, :84, :114, :176, :178, :204, :206. So the correct claim is ZERO PRODUCTION CALLERS, never a bare zero-callers claim. WHY THIS IS blocked_by THE EMBEDDING CHAIN AND NOT MERELY FILE-ORDERED. vector_search takes an already-computed embedding slice of f32, crates/hylla-search/src/vector.rs:29, so an MCP tool that accepts a TEXT query must embed that query first, and the only bounded embedder the server can hold is the ContentEmbeddingRuntime MV-D puts on HyllaServer. Its embedder accessor is crates/hylla-ingest/src/embedding.rs:594. This is a semantic dependency, not a scheduling convenience. hylla-mcp already depends on hylla-search, crates/hylla-mcp/Cargo.toml:14. FORK THE SUB-PLANNER MUST SURFACE, NOT PICK. Whether this is a NEW wire tool or a vector mode on the existing hylla_search tool, crates/hylla-mcp/src/tools/search.rs, is an MCP CONTRACT decision with ergonomics cost either way, and HYLLA.md section 5 makes tool-count and definition bytes acceptance telemetry. Note the standing divergence the sub-planner must not deepen. MCP search calls search_weighted with BlendWeights and records activation, crates/hylla-mcp/src/tools/search.rs, while fe-api calls plain search with no veracity gating and no activation, crates/hylla-fe-api/src/api.rs. A vector tool must state which side of that divergence it lands on.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "MV-B4"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/search.rs",
+    "crates/hylla-mcp/src/lib.rs",
+    "crates/hylla-mcp/src/registry.rs",
+    "packaging/lagom/researcher.toml"
+  ],
+  "crates": [
+    "hylla-mcp",
+    "hylla-search"
+  ],
+  "acceptance": [
+    "hylla_search::vector_search has at least one PRODUCTION caller reachable from an MCP tool. Verified by rg -n vector_search over crates and app/src-tauri, splitting hits into production and cfg-test, and NAMING the cfg-test sites so the absence claim stays falsifiable per DL-200.",
+    "The tool is scope-gated exactly like every other tool in the crate, through ScopeBinding::check_tool, crates/hylla-mcp/src/scope.rs:30, and a bound spawn cannot read outside its pinned artifact and branch.",
+    "Registry and router parity, U5. The wire name appears in crates/hylla-mcp/src/registry.rs in BOTH the wire_name position, pattern at :189, and the tier table, pattern at :631, and in packaging/lagom/researcher.toml if the researcher profile advertises it.",
+    "k is REQUIRED and has NO default. vector_search takes NonZeroU32 per crates/hylla-search/src/vector.rs:30 and its rustdoc at :21-22 states there is no default k, per no-silent-caps. Any truncation is REPORTED.",
+    "A vector-less corpus returns the typed SearchError::VectorUnavailable, crates/hylla-search/src/vector.rs:33, surfaced as a typed MCP error and never an empty hit list.",
+    "MCP ergonomics telemetry recorded per HYLLA.md section 5. Tool count delta, serialized definition bytes with a labelled token estimate, result bytes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 5,
+    "prod_loc": 150,
+    "test_loc": 250,
+    "prod_files": 4
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp -E 'test(search)'",
+    "cargo check --workspace --all-targets --all-features. REQUIRED: this drop adds a pub MCP wire type and changes the tool router. --all-features is load-bearing because the hylla-fe-api devserver bin is required-features.",
+    "NOT concurrent with any sibling. Shares the -p hylla-mcp suite with MV-B1 and MV-D and the workspace check with MV-B4, hence blocked_by MV-B4, which transitively orders it after all three."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "planner",
+      "body": "SIZING, DL-143 ARITHMETIC. 5 distinct production symbols, estimated HIGH per the standing under-estimation record. 1. a params struct carrying query text, k and optional scope, with JsonSchema. 2. an output DTO, or reuse of SearchHitDto, crates/hylla-mcp/src/tools/search.rs:256, which if reused drops this to 4. 3. the tool_router async fn itself. 4. the registry wire_name entry, crates/hylla-mcp/src/registry.rs, pattern verified at :189. 5. the registry tier entry, pattern verified at :631. 5 symbols is OVER the 3-symbol line, prod_loc ~150 is OVER the 100-line HARD line, and 4 production files is OVER the 3-file line. THREE INDEPENDENT BUDGET BREACHES, so this is a kind=plan sub-plan and NEVER an oversize droplet."
+    }
+  ],
+  "outcome": null
+}

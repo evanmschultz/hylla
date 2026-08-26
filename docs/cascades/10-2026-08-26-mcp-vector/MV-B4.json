@@ -1,0 +1,56 @@
+{
+  "id": "MV-B4",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "Ingest hard-fails rather than publishing a vector-less graph containing eligible content",
+  "objective": "DL-161. Vector-less publication becomes a HARD FAIL in the SHARED pipeline whenever eligible content is present, with zero mutation. BYTE-VERIFIED PRE-STATE. crates/hylla-ingest/src/pipeline.rs:1105-1130 skips all embedding planning when self.content_embedding is None, :1143-1151 constructs EmbeddingRequest::Vectorless on the None-None arm, and :1184-1191 emits EmbeddingReceiptSeed::vectorless. Vector-less is an ACCEPTED branch today. THE ELIGIBILITY SCAN DOES NOT EXIST ON THAT ARM. crates/hylla-ingest/src/embedding.rs:36-38 documents EmbeddingCapability::Vectorless as INTENTIONALLY inspecting no node payload, and plan_content_embeddings, :976-980, returns EmbeddingPlan::Vectorless with only nodes_seen. The eligibility predicate itself already exists and is REUSED, not re-invented. node.core.embedding_eligibility, called at crates/hylla-ingest/src/embedding.rs:1019. PRE-DECLARED NEW SYMBOLS, METHODOLOGY 2.2.1. One eligible-count helper in embedding.rs, and ONE new variant on the pub IngestError enum, crates/hylla-ingest/src/pipeline.rs:121. Nothing else. THE SCOPE COLLISION THE SUB-PLANNER MUST RESOLVE BEFORE BUILDING. This is materially EMB2-B, docs/cascades/emb2.md:199 and :290-302, which is planned and NOT landed. MV must ADOPT or SUPERSEDE it, never duplicate it. ORCH RULES. THE CROSS-SURFACE BREAKAGE IS REAL AND MEASURED. Out-of-crate production pipeline constructions are crates/hylla-cli/src/cmd/ingest.rs:183, which attaches a runtime only when configured at :189-193, and crates/hylla-fe-api/src/api.rs:406 via code_only_pipeline, crates/hylla-ingest/src/code_only.rs:78, which NEVER attaches one. The hit at crates/hylla-mcp/src/tools/skill.rs:1759 is inside the cfg-test module that opens at :804 and is not production. So turning this reject on makes the devserver and Tauri ingest legs fail loud, which is CORRECT under DL-161 and is exactly why EMB2's F-ORDER ruling, emb2.md:387-395, placed B's closing droplets AFTER C, D and F4. MV orders this node AFTER MV-D so the MCP surface always carries a runtime first.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "MV-B1"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/src/embedding.rs",
+    "crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [
+    "hylla-ingest",
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "An ingest whose ChangeSet contains at least one node reporting EmbeddingEligibility::Eligible, with NO ContentEmbeddingRuntime attached, returns a typed IngestError naming the missing declaration and writes ZERO nodes. No partial publication.",
+    "DL-161 EXEMPTION LOCKED BY TEST. An ingest whose ChangeSet contains ZERO eligible content nodes and has no runtime attached SUCCEEDS, produces zero node_embeddings rows, and that is a PASS. The invariant is about eligible content, never a raw row count.",
+    "The new IngestError variant surfaces TYPED through crates/hylla-fe-api/src/api.rs:199-217. That match has a catch-all at :215, other maps to FeError::Storage of StorageError::Backend, so a new variant compiles clean and is SILENTLY reclassified. This file is IN SCOPE precisely so the exhaustive arms at :201-214 gain the new variant and the catch-all cannot swallow it.",
+    "No wildcard arm is ADDED anywhere for the new variant. The exhaustive match is what converts a runtime defect into a compile error.",
+    "Row verification uses count of node_id or explicit enumeration. count star and count rowid on node_embeddings are FORBIDDEN, DL-192."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 4,
+    "prod_loc": 80,
+    "test_loc": 200,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-ingest -p hylla-fe-api",
+    "cargo check --workspace --all-targets --all-features. REQUIRED: this drop adds a variant to the pub IngestError enum in a depended-on crate. --all-features is load-bearing because the hylla-fe-api devserver bin is required-features.",
+    "NOT concurrent with any sibling. Its workspace check overlaps MV-D, MV-B1 and MV-V, hence blocked_by MV-B1, and MV-V is blocked_by this node."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "planner",
+      "body": "SIZING, DL-143 ARITHMETIC. 4 distinct production symbols. 1. pub enum IngestError, crates/hylla-ingest/src/pipeline.rs:121, gains a variant. 2. the ingest_inner body that builds the ChangeSet and reaches :1105, gains the pre-write reject guard. 3. an eligible-count helper in crates/hylla-ingest/src/embedding.rs reusing node.core.embedding_eligibility. 4. map_code_ingest_error, crates/hylla-fe-api/src/api.rs:199, gains the typed arm. 4 symbols is OVER the 3-symbol line, across 3 production files and 2 crates, so this is a kind=plan sub-plan and NEVER an oversize droplet. prod_loc ~80 is an ESTIMATE HIGH per the standing under-estimation record. ENUM BLAST RADIUS, METHODOLOGY 2.2.3, ENUMERATED. The enums the dispatch brief named are BOTH crate-private and take ZERO out-of-crate matches. rg -n EmbeddingRunReportState:: crates app/src-tauri --glob NOT hylla-ingest exits 1, zero matches, because report.rs:37 declares it with no pub. rg -n EmbeddingRequest:: crates app/src-tauri --glob NOT hylla-ingest exits 1, zero matches, because pipeline/checkpoint_digest.rs:40 declares it pub-crate. THE ENUM THAT ACTUALLY HAS BLAST RADIUS IS IngestError, WHICH THE BRIEF DID NOT NAME. rg -n IngestError:: crates app/src-tauri --glob NOT hylla-ingest returns crates/hylla-fe-api/src/api.rs:201,204,207,208,209,210,211,212,213,214 plus doc-comment-only hits at crates/hylla-checks/src/sarif_ingest.rs:77,80, a DIFFERENT IngestError, and crates/hylla-cli/src/cmd/ingest.rs:650. api.rs is SCOPED IN above rather than deferred, because its catch-all at :215 means a new variant would compile silently."
+    }
+  ],
+  "outcome": null
+}

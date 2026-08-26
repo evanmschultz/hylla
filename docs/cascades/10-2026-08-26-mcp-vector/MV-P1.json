@@ -1,0 +1,48 @@
+{
+  "id": "MV-P1",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "Executed end-to-end probe, MCP ingest through MCP vector search, non-zero hits",
+  "objective": "The ONE executed acceptance probe MV exists to pass, and which fails today. Ingest a real fixture through the hylla_ingest MCP tool, then vector-search it through the MV-V MCP tool, and get NON-ZERO hits. It is emitted as a REAL NODE because work that is not a node cannot be found missing. WHY IT FAILS TODAY, byte-verified. crates/hylla-mcp/src/tools/ingest.rs:456-458 builds and runs the pipeline with NO content-embedding runtime, so an MCP ingest publishes zero embedding rows, and crates/hylla-search/src/vector.rs:27 vector_search has zero production callers, so there is no MCP surface to search from. VERIFICATION IS BY READING ROWS, never a success report, per HYLLA.md section 1.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "MV-V"
+  ],
+  "paths": [
+    "docs/evidence"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Leg 1, ingest. A real fixture containing eligible content nodes is ingested through the hylla_ingest MCP tool over the stdio JSON-RPC transport of a spawned hylla serve. Driving the CLI instead does NOT test this surface and is a FAIL.",
+    "Leg 2, row count. Embedding rows are counted with count of node_id or by explicit enumeration. count star and count rowid on node_embeddings are FORBIDDEN, DL-192, because the external sqlite3 binary misplans them over the libsql_vector_idx expression index and the result is ANALYZE-state dependent, measured 0 before ANALYZE and 2 after on identical rows. The probe records the exact query text it ran.",
+    "Leg 3, vector search. The MV-V MCP tool is driven over the same stdio transport and returns NON-ZERO hits. The k passed is STRICTLY GREATER than the expected row count, because a k equal to or below it proves nothing about totals. The probe records both the expected count and the k used.",
+    "Leg 4, DL-161 exemption control. A second run over a contentless or zero-eligible fixture produces ZERO embedding rows and PASSES. Only eligible content published with no embedding and no persisted reported rejection is a failure.",
+    "Leg 5, negative control. With models.embed_content undeclared, hylla serve REJECTS at build_server before serving a byte, and the corpus count of node_id is unchanged.",
+    "Raw stdout, the exact commands, the fixture identity, the declared provider and model and dimension, and the recorded counts are PRESERVED under docs/evidence. A claimed measurement with no retained artifact is not evidence.",
+    "top_k is HEAD-only, crates/hylla-storage/src/traits.rs VectorIndex, so this probe makes NO claim about historical windows."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 140,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "The probe IS the command. It executes against real embedded libsql, real bage and a real configured embedder, per HYLLA.md section 8 the canonical route is OpenRouter-hosted openai/text-embedding-3-small. It runs no cargo suite of its own beyond building the hylla binary.",
+    "NOT concurrent with any sibling. blocked_by MV-V, which transitively orders it last, and it needs a built hylla binary from the finished tree."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
