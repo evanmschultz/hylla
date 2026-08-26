@@ -17,6 +17,44 @@ in the prior-art system we surveyed the global index was the fatal defect — it
 was lossy and its most recent commit is a hand-restore of records that rebuild destroyed.
 **The directory listing IS the index.** `ls` enumerates; `jq` reads; nothing to corrupt.
 
+## Directory naming, and the rule that a record is NEVER deleted
+
+**A cascade directory is `NN-YYYY-MM-DD-<name>`.** The index starts at `00` and increments by one in
+creation order; the date is the cascade's first commit. Index FIRST so a plain `ls` sorts into the
+order the work actually happened, which is what an audit reads.
+
+    00-2026-08-09-pdfcaps      04-2026-08-24-doc-consol   08-2026-08-24-seal-migrate
+    01-2026-08-09-t0-eviction  05-2026-08-24-tooling      09-2026-08-25-toolgate
+    02-2026-08-09-demo-flag    06-2026-08-24-gate-fix
+    03-2026-08-10-emb-batch    07-2026-08-24-seal-enforce
+
+**The `cascade` FIELD inside a record keeps the short name** (`pdfcaps`, not
+`00-2026-08-09-pdfcaps`). The field says WHICH cascade; the directory adds ordering metadata for
+auditing. Node ids use the same short prefixes (`PC-`, `SE-`, `TG-`), and coupling them to a
+directory name would mean renaming every id to add a cascade.
+
+### NEVER DELETE A NODE RECORD
+
+**Not when a droplet is split, not when a plan is superseded, not to make a tree look clean.** The
+records ARE the audit trail: what was planned, what QA refuted, what was re-scoped and why. `git log`
+holds the bytes but not the shape — a reader auditing a decision needs the records sitting where the
+decision was made, not reconstructed from sixteen separate deleting commits.
+
+When a record stops being live, **move it to `<cascade>/superseded/`**. The checker globs `*.json`
+NON-RECURSIVELY, so a subdirectory removes a record from validation while leaving it in place for
+audit. Same mechanism serves `deferred/` for work ruled out of scope.
+
+**Never re-kind a record to dodge a rule.** Changing `kind` so a checker stops seeing it is the
+mis-kinding bypass inventoried in `docs/DEFERRED.md` AF38(c), and it destroys the audit value the
+record exists for. Move it or leave it; do not disguise it.
+
+### Old paths in the append-only record stay old
+
+`docs/MVP_DECISIONS_LOG.md` cites pre-rename paths and **is deliberately left alone**. It is
+append-only, and some of those citations quote commands that were actually executed — rewriting them
+to match a later rename would make a truthful record false. Map an old path to its current directory
+with the table above.
+
 ## Node record
 
 One JSON object per file. Unknown keys are a validation error, not a warning — fail loud.
@@ -180,7 +218,7 @@ any change to `check_nodes.py`.
 **Not a CI gate, deliberately.** Coupling the product merge gate to dev-tooling format is a
 dependency we do not want. The orchestrator runs it at plan-close; plan-QA-falsification re-runs it.
 
-**FIRST RUN, and the lesson — do not repeat the mistake it records.** `docs/cascades/pdfcaps`,
+**FIRST RUN, and the lesson — do not repeat the mistake it records.** `docs/cascades/00-2026-08-09-pdfcaps`,
 planner-written cold, returned **GREEN at 11 nodes**, and that GREEN was WRONG: the checker computed
 `qa_nodes` and only PRINTED it, so it certified a cascade with ZERO QA nodes — mechanically blessing
 the absence of the review §5.3 mandates. Two independent QA lanes caught it. With the twin check

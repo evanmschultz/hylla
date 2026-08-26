@@ -13,7 +13,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 CHECK = HERE / "check_nodes.py"
 # pdfcaps is the reference cascade: small, all-pending, GREEN.
-SRC = REPO / "docs" / "cascades" / "pdfcaps"
+SRC = REPO / "docs" / "cascades" / "00-2026-08-09-pdfcaps"
 
 
 def run(dst) -> tuple[str, str]:

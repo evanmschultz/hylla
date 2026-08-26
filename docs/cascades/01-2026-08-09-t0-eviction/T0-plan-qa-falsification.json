@@ -1,0 +1,73 @@
+{
+  "id": "T0-plan-qa-falsification",
+  "cascade": "t0-eviction",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Plan-QA falsification \u2014 T0",
+  "objective": "Can the plan be REFUTED? Target: the T0 cascade root \u2014 the whole eviction-identity plan. Read-only; verdict only, never an edit.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "T0"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Attack the DECOMPOSITION, not the prose: hunt orphan droplets, a blocker graph that admits a cycle, and two sibling droplets sharing a production file with no blocked_by between them.",
+    "Hunt SIZING optimism \u2014 re-derive prod_symbols/prod_loc/prod_files from real bytes against DL-143; the planner's number is a claim (DL-152).",
+    "Hunt acceptance that a green gate would satisfy without the defect being fixed \u2014 the deterministic oracle is a FLOOR (DL-213).",
+    "Seam-deferral hunt (\u00a75.5): for every seams[] entry read ~30 lines either side of wire_ref and surface every TODO/DEFERRED/unimplemented!()/todo!()/empty pub mod. A plan wiring a seam with an active deferral FAILS.",
+    "Try to prove the cascade cannot reach its stated outcome: T0-FORK is a human-verify gate, so verify NOTHING downstream of it claims a sizing or an acceptance it cannot have yet.",
+    "T0-P2 largely duplicates T0-P0 leg E3 \u2014 decide whether that is redundant spend or a genuine control, and say which."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/CASCADE_METHODOLOGY.md:445",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "\u00a76 asymmetric verification \u2014 proof and falsification are structurally different passes"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/cascades/FORMAT.md:1",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "the node-record schema this plan must satisfy"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/01-2026-08-09-t0-eviction"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "T0",
+  "qa_phase": "plan",
+  "comments": [
+    {
+      "ts": "2026-08-09",
+      "author": "orchestrator",
+      "body": "Cross-family lens per DL-140, codex-cli 0.147.0, gpt-5.6-sol reasoning_effort=high. Raw JSONL retained at scratchpad/sol_t0plan_out.jsonl (84 lines, non-empty \u2014 a 0-exit empty file would have been a FAILED run, not a pass)."
+    },
+    {
+      "ts": "2026-08-09",
+      "author": "orchestrator",
+      "body": "STATUS complete -> failed (round 4). This lens REFUTED; marking it complete left T0-A0/T0-B0/T0-P0, which name it in blocked_by, structurally UNBLOCKED. The DL-212 seal existed only in cascade.json comments, and this cascade already ruled that comments do not bound execution. check_nodes.py now enforces it: a QA node may be complete only with a SEALING verdict. failed is first-class per METHODOLOGY section 8 and stays visible in position."
+    },
+    {
+      "ts": "2026-08-12",
+      "author": "orchestrator",
+      "body": "RE-OPENED. These carried `failed` verdicts from the four earlier revision rounds, which was correct then. The tree has since changed materially: T0-D1 and T0-D2 were both re-planned from DL-228 into 4 and 7 children, T0-FORK closed, and T0-D1-W / T0-D2-K closed by DL-232 and DL-233. A verdict against the old tree cannot seal the new one. Both must re-run as part of the SECTION 5.5 whole-tree seal before ANY builder dispatches."
+    }
+  ],
+  "outcome": null
+}

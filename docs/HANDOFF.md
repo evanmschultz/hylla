@@ -395,7 +395,7 @@ carries none.** Authored, not derived.
 
 ### `emb-batch` IS PLANNED AND NOT SEALED — no builder may dispatch
 
-`docs/cascades/emb-batch/` holds **14 node records**: `EB` root, `EB-B1`…`EB-B9` build, `EB-C1`
+`docs/cascades/03-2026-08-10-emb-batch/` holds **14 node records**: `EB` root, `EB-B1`…`EB-B9` build, `EB-C1`
 closeout, `EB-FORK` human-verify, `EB-P1` probe, `EB-R1` research.
 **`check_nodes.py` is RED** — `EB-plan-qa-proof` and `EB-plan-qa-falsification` are MISSING, and no
 droplet carries the proof∥falsification twins DL-213 requires. Under DL-212 the seal does not lift
@@ -485,7 +485,7 @@ is the single home for that list.**
 
 **LANE 1 — Tier-0 code starts FIRST and needs no cascade artifact.** Code-plan items 0 and 1
 (DL-199 eviction, DL-198 deletion detection) are live silent corruption with a green CLI. Plan:
-`docs/cascades/t0-eviction/` (node RECORDS; the old `.md` is only a pointer). **NOT SEALED — see the
+`docs/cascades/01-2026-08-09-t0-eviction/` (node RECORDS; the old `.md` is only a pointer). **NOT SEALED — see the
 T0 block below.**
 **Scope per DL-208, which SUPERSEDES DL-199's scope correction. TWO SETS — do not conflate them, a
 builder cannot derive the target set otherwise:**
@@ -526,7 +526,7 @@ the legacy 32-node one. `emb2` is likewise owed.
 
 ### T0 IS PLANNED, VALIDATED, AND **NOT SEALED** — no builder may dispatch (2026-08-09)
 
-`docs/cascades/t0-eviction/` — 33 node records, `check_nodes.py` GREEN. **Both plan-QA lenses
+`docs/cascades/01-2026-08-09-t0-eviction/` — 33 node records, `check_nodes.py` GREEN. **Both plan-QA lenses
 FAILED it**, so under DL-212 the seal does not lift and NO builder dispatches anywhere in the
 cascade. Both plan-QA records are `pending` with their verdicts in `comments[]` — NOT `failed`. A refuting verdict may not be `complete` (checker-enforced, and correct), but `failed` is TERMINAL and writing it seals the cascade shut. See THE DEADLOCK above.
 Raw Sol JSONL retained at `docs/evidence/T0_PLAN_SOL_FALSIFICATION.jsonl`.

@@ -1,0 +1,34 @@
+{
+  "id": "TG-B1-build-qa-proof",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA (proof) for TG-B1",
+  "objective": "Verify all four vectors are denied and nothing else broke.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TG-B1",
+    "TG-P1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "All four vectors demonstrated RED-BEFORE and GREEN-AFTER with literal output from TG-P1.",
+    "Out-of-repo writes still ALLOWED; confined-persona in-scope writes still ALLOWED - both with literal output.",
+    "The suite passes at HEAD with its case count re-derived from bytes.",
+    "EXECUTED EVIDENCE COMES FROM `TG-P1`; QA personas cannot run this suite."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-B1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

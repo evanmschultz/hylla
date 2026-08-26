@@ -1,0 +1,56 @@
+{
+  "id": "SE-B5b-build-qa-proof",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA (proof): SE-B5b",
+  "objective": "Verify leading-`..` and absolute prose refs are now VISIBLE and checked.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "SE-B5b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Re-run both invisible shapes and paste LITERAL before/after output.",
+    "Confirm the lookbehind was NOT relaxed - only the head group.",
+    "Confirm the :336-337 flip was made DELIBERATELY with a stated reason, not by weakening the regex to preserve a false GREEN.",
+    "Hunt another shape PROSE_REF still fails to capture."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/check_nodes.py:275",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "_resolve - where containment must now be decided"
+    }
+  ],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B5b",
+  "qa_phase": "build",
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "THE LANE DECLARED TWO EVIDENCE GAPS RATHER THAN SUBSTITUTING REASONING, and both are the self-defeat class, now worse than recorded: (1) its gate refuses bare `python3`, so 68/68 is UNVERIFIED in this lane - it verified the case COUNT and zero-deletion from git instead; (2) `cp -R docs/cascades/06-2026-08-24-gate-fix /tmp/...` was DENIED with 'write outside docs/cascades/ denied (DL-211)', so it could not build the twin-deletion fixture at all. It marked that claim VERIFIED-structurally, SUSPECTED-behaviourally. A confined QA persona can build a fixture NOWHERE - not /tmp, not scratch. That is why Sol keeps finding more, and it is a toolgate scope item, not a lens failure."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "ts": "2026-08-25",
+    "evidence": [
+      "Lookbehind byte-identity proven FROM `git show 1134cddf`, both sides quoted: `(?<![\\w./-])` appears verbatim in the minus and plus lines; body class and extension alternation unchanged.",
+      "NO path casefolding: a single `.lower()` in the file, the pre-existing verdict-token check.",
+      "The GREEN->RED flip is an in-place rewrite with a stated-reason comment above it, and the regex head was WIDENED, not narrowed - the opposite of preserving the false GREEN.",
+      "Cross-cutting, verified once for all three: case count 54 -> 60 -> 65 -> 68 at the exact revisions, ZERO deletions; sizing 29/22/18 prod LOC, 1 file, <=2 symbols each, all under DL-143's 60 soft bar; nine-directory tuple executed and identical to baseline."
+    ]
+  }
+}

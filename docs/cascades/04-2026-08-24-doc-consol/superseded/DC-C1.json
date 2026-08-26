@@ -1,0 +1,84 @@
+{
+  "id": "DC-C1",
+  "cascade": "doc-consol",
+  "parent": "DC",
+  "structural_type": "confluence",
+  "kind": "audit",
+  "lens": null,
+  "title": "Merge the inventories and produce the dev's two lists",
+  "objective": "Merge every inventory lane, run the within-bucket all-pairs reconciliation that IS the duplicate-detection mechanism, and emit a list where EVERY row carries a disposition slot.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "DC-R1",
+    "DC-R2",
+    "DC-R3",
+    "DC-R4",
+    "DC-R5",
+    "DC-R6",
+    "DC-R7",
+    "DC-R8",
+    "DC-R9",
+    "DC-R10",
+    "DC-R11",
+    "DC-R12",
+    "DC-R13",
+    "DC-R14",
+    "DC-R15",
+    "DC-P1",
+    "DC-R16",
+    "DC-R17"
+  ],
+  "paths": [
+    "docs/cascades/04-2026-08-24-doc-consol/MERGED_INVENTORY.json",
+    "docs/cascades/04-2026-08-24-doc-consol/DEV_LIST.md",
+    "docs/cascades/04-2026-08-24-doc-consol/PAIR_LEDGER.json"
+  ],
+  "crates": [],
+  "acceptance": [
+    "ONE TOTAL ORDER, and EVERY status has a destination. The output is, in this order and no other: (1) rows whose status is `KNOWN FALSE` or `CONTRADICTED`, the prelude; (2) LIST A FINISHED; (3) LIST B PLANNED; (4) LIST C UNRESOLVED - every `UNVERIFIED` row and every duplicate the pair-ledger could not reconcile, which is where `unresolved` routes to the dev rather than vanishing. An earlier draft said contradictions lead AND separately ordered duplicates first, which is not one order; and `UNVERIFIED` had no destination at all, so those rows would have been silently dropped.",
+    "ROW FORMAT CARRIES `modality` AND `claim_type`, not just the status token. Without them a NORMATIVE `MUST` row is indistinguishable from a finished status report on the deletable list, and the dev authorizes deleting an invariant.",
+    "THE OUTPUT IS THE FOUR SECTIONS above - the CONTRADICTED prelude, LIST A FINISHED, LIST B PLANNED, LIST C UNRESOLVED. One line per item. A row that cannot fit one line is two rows, never a paragraph.",
+    "EVERY ROW CLAIMING CODE CARRIES A `file:line` THAT RESOLVES. Spot-verify a sample against real bytes and REPORT THE SAMPLE SIZE; a row whose evidence does not resolve is downgraded to `UNVERIFIED` - a CLAIM_SCHEMA token - and said so. `SHIPPED` and `UNVERIFIABLE` are NOT schema tokens and MUST NOT appear.",
+    "EVERY FINISHED ROW NAMES EVERY DOCUMENT STILL CARRYING THE CLAIM, so deletion can proceed doc-by-doc without a second sweep.",
+    "All SEVENTEEN inventory lane files are present and schema-conformant, and the DC-P1 oracle report is read separately as evidence - P1 is NOT a lane and emits no claim rows. A missing or malformed lane FAILS the merge rather than being silently skipped.",
+    "Claims merged on dup_key. Every dup_key with more than one source_span is reported ONCE with ALL its homes.",
+    "PAIR_LEDGER.json is emitted: every candidate pair gets {a,b,verdict,rationale} with verdict in same-fact|distinct|contradiction|unresolved. Row ids are <lane-id>#<index>. The candidate set is every unordered within-bucket pair PLUS every confidence:low row against every other bucket. DC-C1 asserts processed-pair-count == candidate-count and reports BOTH numbers - a ledger shorter than its candidate set is an incomplete merge and FAILS. Key collision is only a pre-pass; a non-colliding pair is UNDETERMINED until the ledger rules on it.",
+    "EVERY merged row carries a disposition slot - not only rows in the priority tiers. Priority controls PRESENTATION ORDER and chunking ONLY, never completeness.",
+    "WITHIN each of the four sections the rows are ordered: (1) duplicated across files, (2) KNOWN FALSE or CONTRADICTED, (3) UNENFORCED or PARTIALLY-ENFORCED, (4) STALE, (5) everything else. This is the INTRA-SECTION order and never overrides the four-section total order above. One line per row: claim, file:line, single status token, disposition slot.",
+    "Inbound-reference map: for every corpus file, every reference to it from docs/, from CODE (crates/, xtask/, app/src-tauri/, packaging/), and from .claude/ (skills AND agents AND hooks) is enumerated with the exact rg invocation. All THREE surfaces or the map FAILS - a grep covering docs/ but not skills/ is the measured defect that deleted ENRICHMENT_PARALLELISM.md and left the cascade skill pointing at two dead sections.",
+    "No deletion, fold, or rewrite is recommended or performed."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/cascades/04-2026-08-24-doc-consol/CLAIM_SCHEMA.md",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the schema every lane emitted, incl. the dup_key LIMITS section"
+    }
+  ],
+  "sizing": null,
+  "validation_plan": [],
+  "unknowns": [
+    "Total row count is unknown until the merge runs; if it exceeds item-by-item review capacity the tiers become the review unit, but every row still carries a disposition slot.",
+    "DC-C1 is RISKY for the same reason the lanes are: cas_audit is also absent from WRITE_CONFINED_AGENTS."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "Three round-1 defects closed. The acceptance still used `SHIPPED`/`UNVERIFIABLE`, tokens this cascade INVENTED and then reverted - CLAIM_SCHEMA.md is the vocabulary and a non-resolving row goes to `UNVERIFIED`. A second ordering clause contradicted the four-section total order; it is now explicitly the INTRA-section order. And the output was described as two lists in one clause and four sections in another. Also wired to DC-R16 and DC-R17."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE MOST DANGEROUS OF THE ROUND-2 FINDINGS. The completeness gate counted FIFTEEN lanes, so a merge missing DC-R16 and DC-R17 would have satisfied its own check and reported success on a corpus two lanes short. A gate whose expected count is stale does not fail loud - it passes quietly, which is the exact shape SE-B9 fixed in the seal's coverage derivation."
+    }
+  ],
+  "outcome": null
+}

@@ -1,0 +1,50 @@
+{
+  "id": "SM-plan-qa-falsification",
+  "cascade": "seal-migrate",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Plan-QA (falsification) for seal-migrate",
+  "objective": "Attack the split-form migration plan to refute it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Named most-likely-wrong: the record count is wrong AGAIN. Three prior totals - 14, 24, 40 - were all wrong, each from a different derivation error. Enumerate builds per directory and check every closeout's blocked_by yourself.",
+    "Second: a directory is edited to make the checker green rather than migrated to the shape.",
+    "Third: SM-B1a's fix ships as a bare `failed -> pending` transition, which the write-once `outcome` guard defeats.",
+    "Fourth: SM-B1b opens the closed kind set instead of extending it.",
+    "Fifth: SM-B2's document edits shift line numbers and RED a directory nobody re-runs.",
+    "Sixth: the circular dependency survives - SM-B1a still sits behind SM-G1.",
+    "BOOTSTRAP CONTRACT: before SM-B1a lands, `check_nodes.py docs/cascades/08-2026-08-24-seal-migrate` reports EXACTLY TWO failures - `SM-plan-qa-proof: must be blocked_by 'SM'` and the same for `-falsification` - and NOTHING else. Those two are the DL-236 shape adopted ahead of its enforcement. Any THIRD failure is a real defect."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SM",
+  "qa_phase": "plan",
+  "comments": [
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "REWRITTEN: these twins mandated the 24-record / any-confluence derivation, which the developer OVERRULED in favour of DL-236's universal coverage reading. Both round-6 lenses found them still demanding the superseded rule, which made them unsatisfiable against the plan they gate."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "rounds 6-8: Rewritten in round 6; bootstrap contract added round 7; round 8 added the self-deadlock exposure to SM-B1a's unknowns."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "TRAIL BACKFILLED. Round 8's proof lens found this record held THREE comment entries against SEVEN claimed rounds - the orchestrator recorded round outcomes in commits and in conversation but not in the records, while specifying SM-B1a to make exactly this convention easy. cas_retro reads THESE, not the commits."
+    }
+  ],
+  "outcome": null
+}

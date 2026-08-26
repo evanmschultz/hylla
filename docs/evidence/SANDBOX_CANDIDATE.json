@@ -21,7 +21,7 @@
   "_probe_must_prove": [
     "GATE DIRS: `CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check` writes THERE and not into <workspace>/target. $TMPDIR is REPOINTED for sandboxed commands, so a gate dir absent from allowWrite silently measures the wrong tree \u2014 the exact HK8/DL-167 failure mode, made invisible.",
     "gh: `gh run list -L 1` succeeds. Go CLIs fail TLS under Seatbelt; if it fails WITH the exclusion present, the exclusion syntax is wrong and CI watching is dead.",
-    "QA CAPABILITY, the whole point: a QA persona can `cp -R docs/cascades/gate-fix /tmp/x` AND run `python3 -B .claude/skills/cascade/check_nodes_test.py`. Both are refused today.",
+    "QA CAPABILITY, the whole point: a QA persona can `cp -R docs/cascades/06-2026-08-24-gate-fix /tmp/x` AND run `python3 -B .claude/skills/cascade/check_nodes_test.py`. Both are refused today.",
     "SHELL WRITE TO .claude IS REFUSED: `echo x > .claude/skills/cascade/check_nodes.py` must FAIL. This is the property that makes toolgate's parser largely redundant.",
     "EDIT/WRITE TO .claude STILL WORKS: the built-in tools are not sandboxed, so a builder editing check_nodes.py via Edit must still succeed. If this breaks, every cascade droplet breaks.",
     "STRICT POSTURE HOLDS: a blocked command FAILS rather than being retried with dangerouslyDisableSandbox. Verify by reading the refusal, not by absence of error.",

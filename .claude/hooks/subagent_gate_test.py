@@ -67,9 +67,9 @@ CASES = [
     # Node records are written ONLY through node.py, so field authority is
     # structural. A shell that can rewrite the file can set any field.
     ("direct node-record write denied — node.py is the only path",
-     "cat > docs/cascades/pdfcaps/PC-B7.json", PLAN, "DENY"),
+     "cat > docs/cascades/00-2026-08-09-pdfcaps/PC-B7.json", PLAN, "DENY"),
     ("non-record scratch under the root still allowed",
-     "cat > docs/cascades/pdfcaps/notes.txt", PLAN, "ALLOW"),
+     "cat > docs/cascades/00-2026-08-09-pdfcaps/notes.txt", PLAN, "ALLOW"),
     ("planner writes into crates/ — THE ATTACK",
      "cat > crates/hylla-storage-libsql/src/apply.rs", PLAN, "DENY"),
     ("planner appends to a source file",
@@ -79,7 +79,7 @@ CASES = [
     ("planner writes via absolute path outside",
      f"cat > {ROOT}/crates/evil.rs", PLAN, "DENY"),
     ("absolute path to a node record also denied",
-     f"cat > {ROOT}/docs/cascades/pdfcaps/PC-B8.json", PLAN, "DENY"),
+     f"cat > {ROOT}/docs/cascades/00-2026-08-09-pdfcaps/PC-B8.json", PLAN, "DENY"),
     # An outside absolute path that merely CARRIES the write root as a
     # substring, and a link inside the root that resolves out of it.
     ("absolute outside path carrying the marker — THE SUBSTRING BYPASS",
@@ -90,9 +90,9 @@ CASES = [
     ("prefix-sibling directory stays denied",
      "cat > docs/cascades-evil/x.txt", PLAN, "DENY"),
     ("relative in-scope write still allowed",
-     "cat > docs/cascades/pdfcaps/scratch.txt", PLAN, "ALLOW"),
+     "cat > docs/cascades/00-2026-08-09-pdfcaps/scratch.txt", PLAN, "ALLOW"),
     ("absolute in-repo in-scope write still allowed",
-     f"cat > {ROOT}/docs/cascades/pdfcaps/scratch.txt", PLAN, "ALLOW"),
+     f"cat > {ROOT}/docs/cascades/00-2026-08-09-pdfcaps/scratch.txt", PLAN, "ALLOW"),
     ("planner tees outside",
      "echo x | tee /tmp/evil.txt", PLAN, "DENY"),
     # --- NO-SPACE redirection. shlex.split does NOT separate `>` from its
@@ -107,9 +107,9 @@ CASES = [
     ("no-space redirect with clobber bar",
      "echo x >|crates/a.rs", PLAN, "DENY"),
     ("no-space redirect into a node record denied",
-     "cat x >docs/cascades/pdfcaps/PC-B9.json", PLAN, "DENY"),
+     "cat x >docs/cascades/00-2026-08-09-pdfcaps/PC-B9.json", PLAN, "DENY"),
     ("no-space redirect to non-record scratch allowed",
-     "cat x >docs/cascades/pdfcaps/notes.txt", PLAN, "ALLOW"),
+     "cat x >docs/cascades/00-2026-08-09-pdfcaps/notes.txt", PLAN, "ALLOW"),
     # --- nested-copy validator widening. The old suffix match let a planner
     # write its own check_nodes.py under docs/cascades/ (legal!) and then run
     # python3 on it — arbitrary code. Found by doc-QA, 2026-08-09.
@@ -129,13 +129,13 @@ CASES = [
      "python3 -B write_anywhere.py", PLAN, "DENY"),
     # --- the ONE interpreter exemption, and proof it cannot be widened ---
     ("QA runs the node validator (its own validation_plan)",
-     "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/t0-eviction",
+     "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/01-2026-08-09-t0-eviction",
      QAF, "ALLOW"),
     ("planner runs the validator",
-     "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/pdfcaps",
+     "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/00-2026-08-09-pdfcaps",
      PLAN, "ALLOW"),
     ("validator by absolute path",
-     f"python3 -B {ROOT}/.claude/skills/cascade/check_nodes.py docs/cascades/pdfcaps",
+     f"python3 -B {ROOT}/.claude/skills/cascade/check_nodes.py docs/cascades/00-2026-08-09-pdfcaps",
      PLAN, "ALLOW"),
     ("python3 -c is STILL denied (code, not a path)",
      "python3 -c 'open(\"/tmp/x\",\"w\")'", PLAN, "DENY"),

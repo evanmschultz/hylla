@@ -1,0 +1,78 @@
+{
+  "id": "T0-D1-plan-qa-falsification",
+  "cascade": "t0-eviction",
+  "parent": "T0",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Can the T0-D1 re-cut be wrong",
+  "objective": "ATTACK TO REFUTE. Named most-likely-wrong, derived independently: (1) that the UNION predicate really is OR-EXTEND and never REPLACES the file_path key - crates/hylla-test-support/src/contract.rs:5179-5216 asserts a locator-less node SURVIVES eviction, so try to construct a case where the new arms make a node that should survive get evicted; (2) that FOUR arms is actually right - T0-P1 measured primary-only selects 5 of 6 and a loose range cross-hits src/a.rs, so try to find a SEVENTH case or a kind the four arms miss; (3) that DL-232's ACCEPT-THE-TRIP does not accidentally route a live GDD session into the stranded-row reconcile AUTO-CLEAN, which would destroy in-flight user work and is named BLOCKING in that ruling. Also attack the scope change: code.rs left scope on the claim that arm (c) touches no producer - verify that claim.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "T0-D1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A verdict on whether any node that crates/hylla-test-support/src/contract.rs:5179-5216 requires to SURVIVE can be selected by the new arms. Failing case: any such node, which is BLOCKING.",
+    "An independent re-derivation of the six-kind selection. Failing case: a kind the four arms miss, or a foreign kind they capture.",
+    "A verdict on whether a live GDD session can reach the reconcile auto-clean path. Failing case: any path where live working rows are auto-cleaned.",
+    "A verdict on the claim that arm (c) touches NO producer, with the evidence. Failing case: a producer that must change and is now out of scope."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7776",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-228 FK-1 arm (c) / FK-2 arm (i)"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7958",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-232 working-row delta ACCEPT THE TRIP"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:7996",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-233 required ctor param on the authoritative-walk path"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/01-2026-08-09-t0-eviction"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "T0-D1",
+  "qa_phase": "plan",
+  "comments": [
+    {
+      "ts": "2026-08-12",
+      "author": "orchestrator",
+      "body": "REFRESHED against the post-DL-228 re-cut. The previous content attacked the PRE-RULING droplet shape (T0-D1 as a 3-file droplet; T0-D2 as pipeline.rs-only) and would have graded a plan that no longer exists. Authored independently of the re-cut planner per METHODOLOGY 4.6."
+    },
+    {
+      "ts": "2026-08-12",
+      "author": "orchestrator",
+      "body": "QUALIFIED the bare `contract.rs:5179-5216` after check_nodes.py flagged it AMBIGUOUS - two files match (crates/hylla-storage-libsql/tests/contract.rs and crates/hylla-test-support/src/contract.rs). Byte-verified the correct one: crates/hylla-test-support/src/contract.rs:5179-5183 carries the comment 'ext has no locator (not under any path) and must SURVIVE the eviction'. NOTE A DEFECT IN DL-228 ITSELF: that ruling cites 'port-level in contract.rs' unqualified, and the T0 re-cut planner separately found DL-228 also cites self_test.rs unqualified when it is crates/hylla-test-support/tests/self_test.rs, an integration test rather than a src module. The DL log is append-only so the ruling text stands; builders must use the qualified paths recorded here and on the T0-D1 children."
+    },
+    {
+      "ts": "2026-08-12",
+      "author": "orchestrator",
+      "body": "CONTEXT_BLOCK ANCHORS REPOINTED to the real DL heading lines (DL-227 :7723, DL-228 :7776, DL-231 :7908, DL-232 :7958, DL-233 :7996). Every one of these was written by the ORCHESTRATOR and every one was wrong: :8062 was PAST EOF (file is 8038 lines), :7965 landed inside DL-232's body while labelled DL-228, :8028 landed inside DL-233's body while labelled DL-232, :7727 was a blank line, :7906 was DL-230's falsifiable line. Found by the seal proof lanes, not by the author. ROOT CAUSE WAS A GATE GAP, now closed: check_nodes.py validated that anchor_state was a legal STRING and never RESOLVED context_blocks[].ref, so a past-EOF anchor returned GREEN. The checker's own comment claimed these refs got 'the same bar' as prose refs; the code never implemented it. Resolution is now enforced - whole-file refs by existence, line refs by bounds."
+    }
+  ],
+  "outcome": null
+}

@@ -51,7 +51,7 @@ storage-only ("It adds no rules", FORMAT.md:4); the SKILL declares itself non-no
 | :160 | "every `kind: plan` node has BOTH plan-QA twins, correctly targeted **and blocked**" | CONTRADICTED | FIX | Plan-phase twins must now carry NO blocker (`check_nodes.py:97-100`). "and blocked" is now the failing condition, not the passing one. |
 | :164-169 | why build-QA is checked at `complete`, plan-QA at existence | WIRED | KEEP | Matches `check_nodes.py:102-121` exactly. |
 | :171-172 | build-QA exempt kinds: `qa-*`, `probe`, `audit`, `human-verify`, `research` | WIRED | KEEP | `BUILD_QA_KINDS = {"plan","build"}` (`:115`) — same set by complement. |
-| :183-188 | pdfcaps "returned GREEN at 11 nodes … GREEN at 13 once the QA nodes exist" | STALE | FIX | `docs/cascades/pdfcaps` is RED today (executed): a plan-QA twin carries `blocked_by: ['PC']` and the cascade has no seal node. The anecdote's terminal state no longer holds; keep the LESSON, drop the "GREEN at 13". |
+| :183-188 | pdfcaps "returned GREEN at 11 nodes … GREEN at 13 once the QA nodes exist" | STALE | FIX | `docs/cascades/00-2026-08-09-pdfcaps` is RED today (executed): a plan-QA twin carries `blocked_by: ['PC']` and the cascade has no seal node. The anecdote's terminal state no longer holds; keep the LESSON, drop the "GREEN at 13". |
 | :190-207 | quoting convention for a BAD ref (write `file.md` at line 5, not `file.md:5`); `comments[]` exempt | WIRED | KEEP | `PROSE_REF` (`check_nodes.py:290-292`), backtick DOES open a token boundary (`_token_head` `:366` includes `` ` ``), prose scan covers `objective` + `acceptance` only (`:369-372`). Section is accurate. |
 | :209-240 | `anchor_text` — optional, asserted `in` the cited line/range; whole-file refs IGNORE it | WIRED | KEEP | `check_nodes.py:460-466` + `_anchor_miss` `:403-417`; whole-file branch `:431-443` never consults it, exactly as documented, and the doc says fail-loud rejection is OWED. Honest. |
 | :22 | unknown keys are a validation error | WIRED | KEEP | `check_nodes.py:260-277`; `KNOWN` set matches the example record plus `multiplicity`. |
@@ -159,7 +159,7 @@ Executed 2026-08-26 from repo root:
 - `.claude/skills/cascade/check_nodes_test.py` → `76/76 passed`
 - `.claude/skills/cascade/node_test.py` → `17/18 passed` — the failing case is
   `create emits a record the VALIDATOR accepts` (`node_test.py:105-111`), which copies
-  `docs/cascades/pdfcaps` and re-validates; it fails because pdfcaps itself is RED under the
+  `docs/cascades/00-2026-08-09-pdfcaps` and re-validates; it fails because pdfcaps itself is RED under the
   DL-236 seal rules, not because `node.py create` is broken. **A red suite in the tooling tree.**
 - Per-cascade validator: GREEN — `doc-consol`, `gate-fix`, `seal-enforce`, `seal-migrate`,
   `toolgate`. RED — `emb-batch`, `pdfcaps`, `t0-eviction`, `tooling` (all four: no `seal` node;

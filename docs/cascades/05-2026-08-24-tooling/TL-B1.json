@@ -1,0 +1,99 @@
+{
+  "id": "TL-B1",
+  "cascade": "tooling",
+  "parent": "TL",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Agent policy becomes a DECLARATION the gate enforces",
+  "objective": "Replace the gate's compiled WRITE_CONFINED_AGENTS constant with a per-persona declaration the gate loads, type-checks, and enforces - hard-failing when a declaration cannot be honoured.",
+  "status": "failed",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    ".claude/hooks/subagent_gate.py",
+    ".claude/hooks/subagent_gate_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A persona's write scope and test surface come from a DECLARATION, not from a constant compiled into the hook. WRITE_CONFINED_AGENTS as a hardcoded frozenset is GONE. This is the point of the unit: HYLLA.md section 1 forbids a compiled constant a user cannot override by declaration, and the gate is currently a violation of the rule the product enforces.",
+    "The declaration is TYPE-CHECKED before use. A malformed declaration, an unknown key, or a scope that does not resolve is a HARD FAIL that names the offending persona and key - never a silent default and never fail-open. ta's gate fails open on any internal error and was empirically bypassed; that is the model being rejected.",
+    "A persona with NO declaration FAILS CLOSED, not open. Absence of policy is not permission. This closes the fail-open-by-omission residual documented at docs/cascades/FORMAT.md:138-143, where five personas were unconfined purely because nobody added their names.",
+    "Enforcement stays PATH-BASED (realpath containment), never a verb denylist. HYLLA.md section 1 records why deny-by-name is not a capability boundary, and ta's verb denylist was bypassed by a planner writing 11 node records through the shell.",
+    "Existing behaviour is preserved for the six already-confined personas: same allow/deny outcomes, proven by the existing suite still passing unmodified except where a case now asserts the declaration path.",
+    "subagent_gate_test.py covers: a valid declaration enforced; a MISSING declaration failing closed; a MALFORMED declaration hard-failing with the persona named; both spaced and attached redirect forms (>path, >>path, N>path, >|path) - the attached form is load-bearing, the suite was 32/32 green while two attached-form bypasses were live.",
+    "Each new case is demonstrated RED against the pre-change gate and GREEN after. Report the literal output of both runs. A case green both before and after proves nothing."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/hooks/subagent_gate.py:84-89",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the compiled constant this unit replaces - WRITE_CONFINED_AGENTS + WRITE_ROOT"
+    },
+    {
+      "kind": "code",
+      "ref": ".claude/hooks/subagent_gate.py:71-83",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-211 rationale: the boundary is a PATH one, not a verb denylist. Preserve this property"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/cascades/FORMAT.md:138-143",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the three residuals, incl. fail-open-by-omission and the builder carve-out at :143"
+    },
+    {
+      "kind": "doc",
+      "ref": "HYLLA.md:44-56",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "HARDCODES NOTHING - the product rule this unit makes the tooling obey"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 85,
+    "test_loc": 150,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py"
+  ],
+  "unknowns": [
+    "prod_loc 85 exceeds DL-143's 60-line justification threshold. JUSTIFICATION: this replaces a lookup with load + schema-validate + fail-loud-on-invalid, and splitting the loader from the validator would ship a gate that reads declarations it cannot check - a strictly worse intermediate state than either endpoint. Under the hard 100 cap.",
+    "Whether declarations live beside the persona (.claude/agents/<name>/) or in packaging/ is the builder's call from real ergonomics; packaging/ mirrors how the PRODUCT ships user-editable definitions, which is the analogy this unit exists to demonstrate."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-23",
+      "author": "orchestrator",
+      "body": "SHARED-FILE ORDERING: this droplet targets .claude/hooks/subagent_gate.py, which GF-B1 and GF-B2 rewrite first. Re-plan against the POST-gate-fix file before dispatch; the containment logic and the error handler both change underneath it."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "ANCHOR DEFECT, byte-verified 2026-08-24: acceptance cites `FORMAT.md:138-143` for fail-open-by-omission. Real bytes: the residual spans `:143-144`; `:138-140` is the 32/32-green-suite paragraph. Re-derive at rebuild.\nMISSING FALSIFIER: no acceptance clause requires a CONTROL persona declaring a NON-`docs/cascades` root, nor one declaring MULTIPLE roots, with ZERO code edits. Without it, deleting the frozenset while a default preserves the same policy is theatre and this unit cannot demonstrate the declaration is load-bearing."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "SUPERSEDED IN PLACE. gate-fix's GF-B1 and GF-B2 rewrite `.claude/hooks/subagent_gate.py` and its suite - the same two files this droplet targets - so its acceptance describes code that will not exist. Round 5 found the cross-cascade ordering was recorded ONLY in comments[] while gate-fix's root claimed this node was already superseded: the claim was byte-false and is now true. The replacement declaration droplet is authored after gate-fix closes, against the real post-fix gate."
+    }
+  ],
+  "outcome": {
+    "verdict": "superseded",
+    "evidence": [
+      "docs/cascades/06-2026-08-24-gate-fix/GF-B1.json",
+      "docs/cascades/06-2026-08-24-gate-fix/GF-B2.json"
+    ],
+    "ts": "2026-08-24"
+  }
+}

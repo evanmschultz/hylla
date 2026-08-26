@@ -1,0 +1,49 @@
+{
+  "id": "SM-plan-qa-proof",
+  "cascade": "seal-migrate",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Plan-QA (proof) for seal-migrate",
+  "objective": "Verify every claim in the split-form migration plan against real bytes.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The 50-record derivation is re-derived INDEPENDENTLY: count `kind: build` per directory and read each `kind: closeout`'s blocked_by. emb-batch 15 builds, t0-eviction 10, tooling 8 with 16 existing twins. DL-236's universal at `MVP_DECISIONS_LOG.md:8223-8224` requires closeout to block on EVERY build-QA twin - the rule keys on `kind: closeout`, NOT any confluence.",
+    "Every file:line anchor re-derived; every `anchor_state` claim resolved.",
+    "Every document contradiction the root claims is located and QUOTED; any UNNAMED contradiction is a finding.",
+    "Sizing re-derived per droplet against real node.py bytes; CHANGED symbols counted.",
+    "The ordering is checked for CIRCULARITY: SM-B1a must sit ahead of SM-G1, or the recovery for a deadlocked seal-enforce is unreachable from the state that needs it.",
+    "BOOTSTRAP CONTRACT: before SM-B1a lands, `check_nodes.py docs/cascades/08-2026-08-24-seal-migrate` reports EXACTLY TWO failures - `SM-plan-qa-proof: must be blocked_by 'SM'` and the same for `-falsification` - and NOTHING else. Those two are the DL-236 shape adopted ahead of its enforcement. Any THIRD failure is a real defect."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SM",
+  "qa_phase": "plan",
+  "comments": [
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "REWRITTEN: these twins mandated the 24-record / any-confluence derivation, which the developer OVERRULED in favour of DL-236's universal coverage reading. Both round-6 lenses found them still demanding the superseded rule, which made them unsatisfiable against the plan they gate."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "rounds 6-8: Rewritten in round 6 (they mandated the overruled 24-record derivation), gained a bootstrap contract in round 7. Round 8 found seal-migrate's OWN plan-QA can deadlock SM-B1a the same way seal-enforce's did."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "TRAIL BACKFILLED. Round 8's proof lens found this record held THREE comment entries against SEVEN claimed rounds - the orchestrator recorded round outcomes in commits and in conversation but not in the records, while specifying SM-B1a to make exactly this convention easy. cas_retro reads THESE, not the commits."
+    }
+  ],
+  "outcome": null
+}

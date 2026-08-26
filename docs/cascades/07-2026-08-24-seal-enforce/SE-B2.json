@@ -1,0 +1,79 @@
+{
+  "id": "SE-B2",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Checker: identify the seal node structurally",
+  "objective": "Recognize exactly one seal per cascade, identified by structure rather than by name.",
+  "status": "complete",
+  "risky": true,
+  "blocked_by": [
+    "SE-B1"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "The seal is identified STRUCTURALLY AND BY KIND: `structural_type: confluence` AND `kind: \"seal\"`, whose `blocked_by` contains EVERY plan-QA twin in that cascade. Never by id, never by title. REQUIRING THE KIND IS LOAD-BEARING: a 'non-qa-* confluence with all the plan-QA blockers' rule LAUNDERS a missing seal \u2014 a closeout or audit confluence that happens to carry those blockers would be accepted as one. RED fixtures must include a same-blockers `kind: closeout` node, not merely today's `GF-C1`, which does not carry them and so cannot expose the bypass.",
+    "EXACTLY ONE seal per cascade. Zero seals with build droplets present is RED; two or more is RED.",
+    "A POSITIVE CONTROL: one fully valid sealed cascade stays GREEN. Negative tests alone are satisfied by a checker that rejects everything.",
+    "NO transitive-reachability work - SE-B3 owns that. Adding it is scope creep and a FAIL.",
+    "The seal DEFINITION is documented by `seal-migrate`'s SM-B2, not here. `FORMAT.md:4` states that file adds no rules, so the normative definition belongs in `CASCADE_METHODOLOGY.md`, the method authority.",
+    "THE EXPECTED RED SET IS FIVE DIRECTORIES, NOT SIX, and `gate-fix` is the POSITIVE CONTROL. `docs/cascades/06-2026-08-24-gate-fix/GF-SEAL.json` is a real confluence of `kind: seal` blocked by both its plan-QA twins, with GF-B1 blocked by it and GF-B2 transitively behind GF-B1 \u2014 it already satisfies this rule, adopted deliberately ahead of enforcement. The RED set is doc-consol, emb-batch, pdfcaps, t0-eviction and tooling. An earlier draft predicted all six; that was authored before GF-SEAL existed and is byte-false now. Having one conforming directory in the corpus is worth more than a uniform prediction: without it, a checker that REDs everything would pass this droplet.",
+    "`case()`'s WORKING COPY ADDITIONALLY SYNTHESIZES A SEAL \u2014 a confluence of `kind: \"seal\"` blocked by the twins SE-B1 synthesizes. SE-B1's normalization creates twins ONLY; it does not create a seal. Without this, every copied pdfcaps fixture has zero seals with six build droplets present and REDs under this droplet's own new rule, breaking the seven GREEN-expected cases and making the RED-expected cases pass for the wrong reason.",
+    "EVERY test here is classified RED-BEFORE or GREEN/GREEN control, per the root's clause. SE-B4 was the only droplet doing this.",
+    "EXACTLY ONE SEAL IS REQUIRED OF EVERY CASCADE ROOT, not only of cascades that happen to hold build droplets. Gating the rule on build presence makes it VACUOUS for a research-only or still-planning cascade - `doc-consol` has zero build nodes today and would silently pass. RED fixture required: a cascade with NO build droplets and NO seal.",
+    "THE FIXTURE SEAL SYNTHESIS IS IDEMPOTENT - synthesize only if absent. `check_nodes_test.py:16` copies the REAL `docs/cascades/00-2026-08-09-pdfcaps`, and `seal-migrate`'s SM-B3 later gives that directory a real seal. A synthesis that appends unconditionally would then produce TWO seals and trip this droplet's own exactly-one rule, breaking the seven GREEN-expected cases AFTER the migration lands - a failure that appears in a directory nobody edited."
+  ],
+  "context_blocks": [
+    {
+      "kind": "doc",
+      "ref": "docs/MVP_DECISIONS_LOG.md:8203-8238",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "DL-236 - the seal defined as a NODE. The phrase 'seal' appears elsewhere as the PROSE phase barrier; what is absent everywhere is the node shape"
+    },
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/check_nodes.py:50-62",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the Kahn pass - DESTRUCTIVE on indegree, so the transitive-reachability walk must be new code, not a reuse"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 35,
+    "test_loc": 75,
+    "prod_files": 1,
+    "counting_convention": "one new seal-identification block plus one exactly-one assertion block = 2 cohesive same-purpose clusters in a flat script."
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py"
+  ],
+  "unknowns": [
+    "The five non-conforming cascades red until migrated; gate-fix stays GREEN as the positive control; that is reported, not accommodated.",
+    "STATED ASYMMETRY, because SE-B3a refuses exactly this move one droplet later. `MVP_DECISIONS_LOG.md:8221-8222` ratifies the seal as `structural_type: confluence` `blocked_by` every plan-QA twin and says NOTHING about `kind`. Requiring `kind: \"seal\"` is therefore a STRENGTHENING of the ruled text - the same class SE-B3a declines for audit confluences. It is kept here on a NAMED ground: without it, `kind: closeout` satisfies a structural-only test and a cascade with a closeout and no seal launders the absence. That argument is not a ratification. If a dev ruling declines the strengthening, this clause is what changes."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "ts": "2026-08-25",
+    "evidence": [
+      "orchestrator re-ran check_nodes_test.py: 34/34 passed",
+      "orchestrator re-ran all nine directories: GREEN = gate-fix, seal-enforce, seal-migrate, toolgate; RED = doc-consol, emb-batch, pdfcaps, t0-eviction, tooling",
+      "every RED line attributable to SE-B1's plan-twin rule or SE-B2's seal rule; zero other rules fired - verified by reading doc-consol's three literal FAIL lines",
+      "clause 8 confirmed EMPIRICALLY: doc-consol holds zero build droplets and still REDs on the 0-seal rule, so the rule is not vacuous for a planning-only cascade",
+      "git diff --numstat: check_nodes.py 23/0, check_nodes_test.py 44/0 - inside the declared ~35 prod LOC / 1 prod file",
+      "agent_audit a0def894de4fbe350: zero git mutations, zero out-of-scope, exactly two files"
+    ]
+  }
+}

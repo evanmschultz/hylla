@@ -1,0 +1,60 @@
+{
+  "id": "T0-RETRO",
+  "cascade": "t0-eviction",
+  "parent": "T0",
+  "structural_type": "droplet",
+  "kind": "retro",
+  "lens": null,
+  "title": "What the T0-F1 recurrence says about the correction process",
+  "objective": "DL-199 recorded that doc.File mints a locator. It does not (doc.rs:317). The same class of claim had already been corrected once. Read the audit rows plus the durable node records and ask what in the correction process let it recur.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "T0-C4"
+  ],
+  "paths": [
+    "docs/cascades/01-2026-08-09-t0-eviction/"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Every plan-QA and build-QA finding raised in this cascade is listed with its disposition: became a process change, or explicitly did not and why. A 'none warranted' conclusion is admissible ONLY with that per-finding list behind it. Failing case: a retro asserting no change is warranted while this cascade's own record holds a defect class that recurred across rounds - leg L (a probe leg that measured nothing), the reversed-polarity rg check, and the round-1-to-round-2 recurrence of unfailable acceptance clauses are each already on the record and each needs a named disposition."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": "crates/hylla-ingest/src/builder/doc.rs:317",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "the byte that refuted DL-199"
+    },
+    {
+      "kind": "doc",
+      "ref": "docs/CASCADE_METHODOLOGY.md:653",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "section 11.3 A CORRECTION IS A NEW CLAIM (DL-200) - the rule whose sufficiency is under review"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only - reads audit rows plus the node records in this directory"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-09",
+      "author": "orchestrator",
+      "body": "Plan-QA proof: 'names at least one concrete process change OR states none is warranted' \u2014 the disjunction makes it unfailable except by silence."
+    }
+  ],
+  "outcome": null
+}

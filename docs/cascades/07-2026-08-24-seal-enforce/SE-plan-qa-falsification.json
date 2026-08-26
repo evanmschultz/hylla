@@ -1,0 +1,89 @@
+{
+  "id": "SE-plan-qa-falsification",
+  "cascade": "seal-enforce",
+  "parent": null,
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "plan-QA falsification: SE",
+  "objective": "Verify the split plan before any builder dispatches.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Re-derive every symbol count, every anchor and every RED/control classification against real bytes. The nodes carry findings from four rounds against a DIFFERENT cascade shape; nothing here inherits confidence from that.",
+    "Confirm the checker's own test fixture survives every rule change.",
+    "BOOTSTRAP CONTRACT, declared so the RED is accepted rather than rediscovered: before SE-B1 lands, `check_nodes.py docs/cascades/07-2026-08-24-seal-enforce` reports EXACTLY TWO failures - `SE-plan-qa-proof: must be blocked_by 'SE'` and the same for `-falsification` - and NOTHING else. Those two are the DL-236 shape adopted ahead of its enforcement. Any THIRD failure is a real defect. After SE-B1 the directory MUST be GREEN."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE",
+  "qa_phase": "plan",
+  "comments": [
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "12 findings, 6 BLOCKING. Unique and upheld: no bootstrap contract declared (gate-fix declares one); SE-B2's exactly-one seal is vacuous where a cascade has no builds; SE-B5->SE-P1 is invented serialization; root acceptance lets a closeout masquerade as the seal. Orchestrator REFUTED its finding 5 scope - DL-236:8237-8238's falsifier scopes the closeout rule to the build targets a closeout NAMES, so migration owes 14 records for emb-batch, not 50 for EB+T0; t0-eviction's closeout names AUDIT nodes and never fires. Its finding 1 (probe QA) was a real doc-vs-checker fork, DEV-RULED to the doc side."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "7 findings, 2 BLOCKING. (1) SE-B3a's target set goes EMPTY in every conforming closeout: if direct build blockers are forbidden AND targets are derived from direct build blockers, a closeout with zero twins passes. Targets must derive from direct build blockers OR from named twins' target_id. (2) SE-P1 is NOT upstream of the twins whose executed evidence it claims to produce - SE-B1-build-qa-proof blocks only on SE-B1, which runs before SE-P1. NOTE: Sol's verified-claim 4 REPEATED the orchestrator's kind==closeout error, asserting 14 is correct and pdfcaps has no closeout. The same-family proof lens caught what the cross-family lens missed."
+    },
+    {
+      "ts": "2026-08-24",
+      "author": "orchestrator",
+      "body": "STATUS RESET pending; the round-3 outcome recorded here instead of in `outcome`. IT WAS SET TO `failed`, WHICH DEADLOCKED BOTH CASCADES: `node.py:26-27` makes `failed` terminal ('Terminal states are terminal'), SE-SEAL is blocked_by both twins, so the seal could never clear and no builder in seal-enforce OR seal-migrate could ever dispatch - SM-G1 requires SE-C1 complete. Rounds 3, 4 and 5 all ran against a structurally dead plan. `gate-fix` is the correct precedent: nine refuted rounds, twins PENDING throughout, verdicts in comments[], `complete` only when they finally passed. Prior recorded outcome: {\"verdict\": \"refuted (9 verified) (round 3)\", \"evidence\": [\"scratchpad se_pf2_verdict.txt\", \"agent a85e1555974fe03a7 report\"], \"ts\": \"2026-08-24\"}"
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "round 4: REFUTED. 6 findings incl. the SE-C1/root contradiction and the unswept seal-migrate directory."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "round 5: REFUTED. Read DL-236 part 3 as COVERAGE over every build droplet; the developer RULED this correct and the orchestrator's named-targets reading wrong."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "round 6: REFUTED. Converged with the proof lens on all four BLOCKING items."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "round 7: REFUTED. 4 BLOCKING incl. the legacy-recovery gap and the stale HANDOFF chain."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "round 8: REFUTED. Independently found the multi-site instruction AND a sixth site the orchestrator missed: CASCADE_METHODOLOGY.md:813-814 documents a trajectory node.py's terminal `failed` makes impossible."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "TRAIL BACKFILLED. Round 8's proof lens found this record held THREE comment entries against SEVEN claimed rounds - the orchestrator recorded round outcomes in commits and in conversation but not in the records, while specifying SM-B1a to make exactly this convention easy. cas_retro reads THESE, not the commits."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "SEALED UNDER DL-237. Round 8's BLOCKING findings are ALL FIXED: SM-B1a's 3-symbol breach (split to SM-B1c), the deadlocking instruction live at four unowned sites (SM-B1c + SE-B4a now own all six), and the root's three-vs-two writer-operations claim (landed, assertion-verified). NON-BLOCKING findings are ROUTED, not fixed, per DL-237 part 1: (a) SE-B2 requires `kind: \"seal\"` which DL-236:8221-8222 does not ratify - the asymmetry is STATED in SE-B2 unknowns with its named ground, and needs a dev ruling, not another round; (b) seal-migrate's own plan-QA can deadlock SM-B1a the same way - stated in SM-B1a unknowns, held by discipline until SM-B1c lands; (c) stale prose in doc-consol/cascade.json and tooling/TL-C1.json - owned by SM-B3's sweep clause; (d) gate-fix/cascade.json's dangling `GF-B3d is SE-B5` - gate-fix is CLOSED and untouchable; routed to doc-consol. The remaining plan-level questions are UNANSWERABLE without code: both lenses recorded their load-bearing claims as DERIVED, not measured, in all eight rounds. SE-P1 is the producer."
+    }
+  ],
+  "outcome": {
+    "verdict": "sealed",
+    "evidence": [
+      "scratchpad se_pf8_verdict.txt",
+      "round-8 proof-lens report",
+      "docs/MVP_DECISIONS_LOG.md DL-237"
+    ],
+    "ts": "2026-08-25"
+  }
+}

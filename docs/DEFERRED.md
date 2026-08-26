@@ -546,7 +546,7 @@ and its documentation must keep saying so.
 ## AF38 · check_nodes.py bypasses that require a HOSTILE record author (Sol build-QA, dev-ruled deferred 2026-08-25)
 
 Three executed bypasses of the cascade node validator. All reproduced by the orchestrator against
-the CLOSED, GREEN `docs/cascades/gate-fix` directory — copied to a temp dir, one field mutated, the
+the CLOSED, GREEN `docs/cascades/06-2026-08-24-gate-fix` directory — copied to a temp dir, one field mutated, the
 shipped checker re-run. **Deferred by dev ruling because every one requires an author to write a
 record that is wrong in a way no honest mistake produces.** The two ACCIDENT-mode findings from the
 same lens were NOT deferred: they became `SE-B5` (interior-`..` escape) and `SE-B9` (seal coverage
@@ -612,7 +612,7 @@ twin records present, so deleting or re-kinding a twin no longer deletes the sea
 block it. One shape survives: if a directory contains NO `kind: plan` node at all, the derived set is
 empty and a seal with no blockers passes.
 
-Executed by the SE-B9 builder against a throwaway copy of `docs/cascades/gate-fix`: twins deleted,
+Executed by the SE-B9 builder against a throwaway copy of `docs/cascades/06-2026-08-24-gate-fix`: twins deleted,
 seal emptied, AND `cascade.json` plus `GF-P1` demoted off `kind: plan` -> `nodes=12 qa_nodes=6
 problems=0 RESULT: GREEN`.
 

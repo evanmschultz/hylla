@@ -1,14 +1,14 @@
 # T0 — eviction identity — CONVERTED, this file is a POINTER
 
-> **SUPERSEDED 2026-08-09. The live cascade is `docs/cascades/t0-eviction/` — 22 JSON node
+> **SUPERSEDED 2026-08-09. The live cascade is `docs/cascades/01-2026-08-09-t0-eviction/` — 22 JSON node
 > records, one file per node, schema `docs/cascades/FORMAT.md` (DL-210 convert-on-touch).**
-> Validate with `python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/t0-eviction`.
+> Validate with `python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/01-2026-08-09-t0-eviction`.
 >
 > **Do not read the old node table for current state and do not restore it.** Two live sources for
 > one cascade is the contradiction class DL-203 exists to kill; that is why this file was reduced
 > to a pointer the moment the conversion verified GREEN, rather than left alongside.
 >
-> The full prior content is in git history (`git show 43c19931:docs/cascades/t0-eviction.md`).
+> The full prior content is in git history (`git show 43c19931:docs/cascades/01-2026-08-09-t0-eviction.md`).
 > **This stub is kept, not deleted, because deletion is consent-gated (HYLLA.md §12).**
 
 ## What the conversion changed, so nothing is silently lost

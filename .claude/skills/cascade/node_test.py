@@ -9,7 +9,7 @@ import json, pathlib, shutil, subprocess, sys, tempfile
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 NODE, CHECK = HERE / "node.py", HERE / "check_nodes.py"
-SRC = REPO / "docs" / "cascades" / "pdfcaps"
+SRC = REPO / "docs" / "cascades" / "00-2026-08-09-pdfcaps"
 
 
 def run(dst, *argv):
