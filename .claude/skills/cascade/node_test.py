@@ -42,6 +42,19 @@ def node(dst, nid):
     return json.loads((dst / f"{nid}.json").read_text())
 
 
+def unaccused(dst, nid):
+    """The fixture is RED for reasons that predate the new record; only the record is on trial.
+
+    A whole-directory green would test the fixture, not node.py. Absence of FAIL lines is only
+    evidence once the validator is proven to have run to completion, hence the RESULT: guard.
+    """
+    r = subprocess.run([sys.executable, "-B", str(CHECK), str(dst)],
+                       capture_output=True, text=True)
+    out = (r.stdout + r.stderr).splitlines()
+    ran = any(ln.startswith("RESULT:") for ln in out)
+    return ran and not [ln for ln in out if "FAIL:" in ln and nid in ln]
+
+
 R = [
     # --- status transitions are a state machine, not a free field ---
     case("pending -> in_progress", "OK",
@@ -106,9 +119,7 @@ R = [
          "create", "--id", "PC-B9", "--cascade", "pdfcaps", "--structural-type",
          "droplet", "--kind", "build", "--title", "t",
          "--objective", "o", "--blocked-by", "PC-B1",
-         after=lambda d: subprocess.run(
-             [sys.executable, "-B", str(CHECK), str(d)],
-             capture_output=True).returncode == 0),
+         after=lambda d: unaccused(d, "PC-B9")),
 ]
 
 print(f"\n{sum(R)}/{len(R)} passed")
