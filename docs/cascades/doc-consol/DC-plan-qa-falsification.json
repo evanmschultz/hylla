@@ -9,9 +9,7 @@
   "objective": "Refute the plan: corpus gaps, an inapplicable schema, an undecidable token, seal violations.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "DC"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -30,6 +28,12 @@
   "require_children_complete": false,
   "target_id": "DC",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "De-blockered per DL-236 part 1. Migrated AHEAD of seal-migrate's SM-B3 because this cascade was pulled forward to run in parallel with seal-enforce's build; SM-B3's scope drops to four directories accordingly."
+    }
+  ],
   "outcome": null
 }

@@ -1,0 +1,39 @@
+{
+  "id": "DC-SEAL",
+  "cascade": "doc-consol",
+  "parent": "DC",
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "Seal: no research lane dispatches until both plan-QA lenses pass",
+  "objective": "DL-236 part 2 - the whole-tree barrier as a NODE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "DC-plan-qa-falsification",
+    "DC-plan-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Both plan-QA lenses PASSED. A refuting lens leaves this blocked."
+  ],
+  "context_blocks": [],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [
+    "doc-consol holds ZERO `kind: build` droplets, so the transitive-reachability rule is vacuous here and the closeout-coverage rule never fires - DC-C1 is `kind: audit`, not `closeout`. The seal is still REQUIRED: SE-B2 mandates exactly one per cascade root regardless of build presence."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "Minted by the orchestrator rather than by SM-B3, because doc-consol was pulled forward. node.py cannot yet create `kind: seal` (KINDS omits it) - that is seal-migrate's SM-B1b - so this record was written directly, which is how GF-SEAL and SE-SEAL already exist."
+    }
+  ],
+  "outcome": null
+}

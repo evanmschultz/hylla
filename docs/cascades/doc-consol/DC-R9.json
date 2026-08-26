@@ -9,12 +9,16 @@
   "objective": "Extract every claim per CLAIM_SCHEMA.md from these sources and classify each against real bytes. Read-only. Produces inventory only - decides nothing. Source volume: 250 lines.",
   "status": "pending",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "DC-SEAL"
+  ],
   "paths": [
     "docs/cascades/doc-consol/inventory/DC-R9.json"
   ],
   "crates": [],
   "acceptance": [
+    "EVERY INVENTORIED CLAIM CARRIES A CODE-GROUNDED STATUS, and this is the axis the dev rules from: `SHIPPED` | `PLANNED` | `CONTRADICTED` | `UNVERIFIABLE`. `SHIPPED` REQUIRES EVIDENCE FROM PRODUCTION CODE - a `file:line` in `crates/`, `app/`, `xtask/` or `.claude/hooks|skills/` that the reader can open - NEVER another document saying so. A doc citing a doc is how every stale claim in this repo survived. `PLANNED` means the claim is normative intent with no implementation found. `CONTRADICTED` means code was found that DISAGREES with the claim - the highest-value row type and it is reported first. `UNVERIFIABLE` means the claim is not the kind of thing code can settle (a ruling, a preference, a research note); it is a legitimate terminal state, not a failure.",
+    "THIS LANE READS CODE, NOT ONLY THE DOCUMENT. For every claim that asserts behaviour, LOCATE the implementing symbol (graphify-first, then real bytes) and record its `file:line`, or record that a search was run and found nothing and name the search. `HYLLA.md` \u00a71 is NORMATIVE ARCHITECTURE and explicitly says it is NOT a status report - so a claim appearing there is `PLANNED` until code says otherwise, never `SHIPPED` because the constitution describes it.",
     "Every row conforms EXACTLY to CLAIM_SCHEMA.md - all ten required fields present. Different fields break the DC-C1 merge and FAIL.",
     "Every `subject` comes from the CONTROLLED VOCABULARY, and where a fact scopes several form-5 process nouns the BROADEST is used per the stated tie-break. A free-text subject without confidence:low is a FAIL.",
     "Every `modality` is assigned by the five-step rule, not by feel. A bare declarative with no modal verb is IS, never MUST.",

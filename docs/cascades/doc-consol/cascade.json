@@ -5,8 +5,8 @@
   "structural_type": "cascade",
   "kind": "plan",
   "lens": null,
-  "title": "Doc consolidation - inventory and ruling cascade",
-  "objective": "Inventory every claim across the 23 claim-bearing documents, verify each against real bytes, find every fact with more than one home, and produce the list the dev rules from.",
+  "title": "Doc consolidation - what is DONE, what is PLANNED, what is stale",
+  "objective": "Inventory every claim across the claim-bearing documents, settle each against PRODUCTION CODE, and hand the dev two numbered lists: FINISHED items that can be deleted from the docs, and PLANNED items to confirm or correct.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
@@ -18,6 +18,7 @@
   ],
   "crates": [],
   "acceptance": [
+    "EVERY INVENTORIED CLAIM CARRIES A CODE-GROUNDED STATUS, and this is the axis the dev rules from: `SHIPPED` | `PLANNED` | `CONTRADICTED` | `UNVERIFIABLE`. `SHIPPED` REQUIRES EVIDENCE FROM PRODUCTION CODE - a `file:line` in `crates/`, `app/`, `xtask/` or `.claude/hooks|skills/` that the reader can open - NEVER another document saying so. A doc citing a doc is how every stale claim in this repo survived. `PLANNED` means the claim is normative intent with no implementation found. `CONTRADICTED` means code was found that DISAGREES with the claim - the highest-value row type and it is reported first. `UNVERIFIABLE` means the claim is not the kind of thing code can settle (a ruling, a preference, a research note); it is a legitimate terminal state, not a failure.",
     "All 23 corpus files are inventoried under ONE shared schema. CORPUS_MANIFEST.md accounts for all 33 markdown candidates as IN or OUT with a rule; an unaccounted candidate is a FAIL, and the manifest's own enumeration command must reproduce its headline count.",
     "Every fact appearing in more than one document is identified exactly once with all its homes - the DL-203 violation inventory.",
     "Duplicate detection rests on DC-C1's within-bucket all-pairs reconciliation, NOT on dup_key collision - the controlled vocabulary buys one BUCKET, never one KEY, and any acceptance implying otherwise is a defect.",
@@ -25,7 +26,11 @@
     "docs/MVP_DECISIONS_LOG.md is inventoried for COMPARISON - its lanes populate compare_to/agreement - and is never edited; docs/PLATFORM_VISION.md:200-204 is never edited.",
     "docs/cascades/ node records and .claude/ are NOT consolidation targets - working machinery for logging, audit and agent-to-agent handoff (dev-directed 2026-08-23).",
     "EVERY merged row reaches the dev with a disposition slot; prioritization controls order only.",
-    "No file is deleted in this cascade. Deletion belongs to the fold cascade, after DC-FORK and after that cascade's own DL-212 seal."
+    "No file is deleted in this cascade. Deletion belongs to the fold cascade, after DC-FORK and after that cascade's own DL-212 seal.",
+    "THE DELIVERABLE IS TWO NUMBERED LISTS, one line per item, and nothing else is the deliverable. LIST A - FINISHED: each row is the claim, the CODE `file:line` proving it, and every document that still carries it, so the dev can authorize deletion doc-by-doc. LIST B - PLANNED: each row is the claim and where it is specified, so the dev can confirm the plan is still what he wants. Both numbered so a reply of a bare number identifies a row.",
+    "CONTRADICTED ROWS LEAD. A document asserting behaviour the code disagrees with is worse than a duplicate and worse than a stale plan, because it is acted on without re-derivation. Those rows are reported FIRST, before either list.",
+    "EVERY PLANNING DOCUMENT IS IN SCOPE. The corpus must cover the full planning surface - `SPEC.md`, `HYLLA.md`, `docs/HANDOFF.md`, `docs/MVP_EXECUTION_PLAN.md`, `docs/PLATFORM_VISION.md`, `docs/DEFERRED.md`, `docs/DEPENDENCIES.md`, `docs/CASCADE_METHODOLOGY.md`, `docs/cascades/FORMAT.md`, the SPECNEW drafts, and `docs/MVP_DECISIONS_LOG.md` for COMPARISON ONLY. A planning document outside the manifest is a FAIL, and the manifest's own enumeration command must produce the count it claims.",
+    "NO DOCUMENT IS EDITED OR DELETED IN THIS CASCADE. It produces the lists; the dev rules; a later cascade folds and deletes. `docs/MVP_DECISIONS_LOG.md` is append-only and is never edited; `docs/PLATFORM_VISION.md:200-204` is PROTECTED."
   ],
   "context_blocks": [],
   "sizing": null,
