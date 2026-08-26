@@ -162,6 +162,36 @@ if len(seals) != 1:
                     f"Required of EVERY cascade, not only ones already holding build droplets — "
                     f"the barrier is what a builder is ordered behind (DL-236)")
 
+def downstream_of(root):
+    """Every node ordered AFTER <root>, walking blocked_by edges forward.
+
+    Its own traversal because the Kahn pass consumes `indeg` in place; borrowing that
+    state would trade the acyclicity result for this one.
+    """
+    after = {}
+    for nid, n in nodes.items():
+        for b in n.get("blocked_by") or []:
+            after.setdefault(b, set()).add(nid)
+    reached, stack = set(), [root]
+    while stack:
+        for nxt in after.get(stack.pop(), ()):
+            if nxt not in reached:
+                reached.add(nxt); stack.append(nxt)
+    return reached
+
+# A builder off the seal's downstream set can dispatch while a plan-QA lens is still open,
+# whatever else blocks it. Distance is irrelevant — a builder may inherit the barrier through
+# any chain of blockers — so only REACHABILITY binds, never a direct edge.
+if len(seals) == 1:
+    sealed = downstream_of(seals[0])
+    for nid, n in nodes.items():
+        if n.get("kind") != "build" or n.get("structural_type") != "droplet":
+            continue
+        if nid not in sealed:
+            problems.append(f"{nid}: build droplet is not transitively blocked_by the seal "
+                            f"{seals[0]!r} — follow its blocked_by chain and the barrier is "
+                            f"never reached, so it may dispatch before planning closes (DL-236)")
+
 # FORMAT.md: unknown keys are a validation error, not a warning.
 KNOWN = set(REQUIRED) | set(PLANNER_FIELDS) | {
     "parent","lens","risky","multiplicity","require_children_complete",

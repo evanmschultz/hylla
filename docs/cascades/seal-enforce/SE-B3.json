@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Checker: prove every builder is transitively sealed",
   "objective": "Walk blocked_by to prove each build droplet is reachable from its cascade's seal.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "SE-B2"
@@ -59,6 +59,23 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "SCOPE OF THE EVIDENCE, stated so it is not mistaken for a stronger claim: this rule fires on ZERO real directories today. It is seal-guarded - with no seal there is no defined root to walk from - and all five RED directories currently hold zero seals. Real-corpus evidence is therefore DEFERRED until seal-migrate's SM-B3 gives them seals. Fixture evidence is complete: unreachable builder REDs, two-hop and three-hop controls stay GREEN."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "ts": "2026-08-25",
+    "evidence": [
+      "orchestrator re-ran check_nodes_test.py: 37/37 passed",
+      "BOTH GREEN/GREEN controls passed BEFORE the change - no earlier droplet had broken valid transitive sealing, which was the risk clause 0 exists to catch",
+      "the single RED-BEFORE case (builder unreachable from the seal) was GREEN with problems=0 pre-change and REDs after, pinned by needle",
+      "orchestrator re-ran all eight directories: problem counts BYTE-IDENTICAL to the pre-change baseline (3,5,0,3,0,0,7,3), confirming the rule adds no noise and masks no existing failure",
+      "git diff --numstat: check_nodes.py 30/0, check_nodes_test.py 32/0 - inside ~35 prod LOC / 2 symbols / 1 prod file",
+      "agent_audit a80196d7e49021d52: zero errors, zero git mutations, zero out-of-scope, two repo files"
+    ]
+  }
 }

@@ -54,6 +54,25 @@ def ensure_seal(dst):
     }, indent=2))
 
 
+def seal_builders(dst):
+    """Order the working copy's builders behind the seal, entry builders directly.
+
+    A builder already waiting on another builder inherits the barrier through it, so the
+    copy keeps the multi-hop shape reachability exists to accept rather than flattening
+    every builder onto one direct edge.
+    """
+    parsed = {f: json.loads(f.read_text()) for f in sorted(dst.glob("*.json"))}
+    seal = next((n["id"] for n in parsed.values() if n.get("kind") == "seal"), None)
+    if seal is None:
+        return
+    builds = {n["id"] for n in parsed.values()
+              if n.get("kind") == "build" and n.get("structural_type") == "droplet"}
+    for f, n in parsed.items():
+        if n["id"] in builds and not (set(n.get("blocked_by") or []) & builds):
+            n["blocked_by"] = list(n.get("blocked_by") or []) + [seal]
+            f.write_text(json.dumps(n, indent=2))
+
+
 def case(label, expect, mutate, needle=None):
     """Copy the reference cascade, mutate it, assert the verdict.
 
@@ -65,6 +84,7 @@ def case(label, expect, mutate, needle=None):
         shutil.copytree(SRC, dst)
         normalize(dst)
         ensure_seal(dst)
+        seal_builders(dst)
         mutate(dst)
         got, out = run(dst)
         ok = got == expect and (needle is None or needle in out)
@@ -165,6 +185,18 @@ RESULTS = [
                           lambda n: n.__setitem__("kind", "research"))
                      for i in range(1, 7)]),
          needle="has 0 seal"),
+
+    # --- every builder must be ordered behind the seal, at any distance ---
+    case("[GG] builder two hops from the seal is sealed through another builder",
+         "GREEN", lambda d: edit(d, "PC-B3.json",
+                                 lambda n: n.__setitem__("blocked_by", ["PC-B1"]))),
+    case("[GG] builder sealed through a confluence three hops out", "GREEN",
+         lambda d: edit(d, "PC-B6.json",
+                        lambda n: n.__setitem__("blocked_by", ["PC-C1"]))),
+    case("[RB/GA] builder not reachable from the seal at all", "RED",
+         lambda d: edit(d, "PC-B1.json",
+                        lambda n: n.__setitem__("blocked_by", ["PC-P0"])),
+         needle="PC-B1: build droplet is not transitively blocked_by the seal"),
 
     # --- §5.5 seams: all three refs required; empty list legal ---
     case("empty seams[] is legal", "GREEN", seams("PC-B1.json", [])),
