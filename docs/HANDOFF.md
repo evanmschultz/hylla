@@ -8,7 +8,51 @@
 
 ## 0-START. READ FIRST — THIS IS THE ONLY HANDOFF FILE
 
-### START HERE: the next session's work is prompted in `docs/NEXT_CASCADE_PROMPT.md`
+### START HERE — THE NEXT UNIT OF WORK
+
+**GOAL: embeddings and vector search END TO END through MCP.** MCP ingest publishes a vector-less
+graph and `vector_search` has zero production callers, so the capability Hylla exists for is
+unreachable. **Acceptance is ONE executed probe: ingest a real fixture through the MCP tool, then
+vector-search it and get hits.** That probe fails today; it must pass at close.
+
+**THE TWO UNITS, AND THEY ARE SERIAL NOT PARALLEL:**
+
+1. **Wire `.with_content_embedding(...)` into the MCP ingest path.**
+   `crates/hylla-mcp/src/tools/ingest.rs` builds `IngestPipeline::new(...)` and never calls it; the
+   only production caller repo-wide is `crates/hylla-cli/src/cmd/ingest.rs`, which does it correctly
+   and is the working reference. **RE-DERIVE both line numbers.** Vectorless is currently an accepted
+   branch (`pipeline.rs` `EmbeddingRequest::Vectorless`); per `HYLLA.md` §1 it MUST HARD-FAIL when
+   eligible content is present — with the persisted, REPORTED rejection §6.3.2 permits, never a
+   silent pass.
+2. **Give `hylla_search::vector_search` a production caller** — an MCP tool. Today it is referenced
+   only inside its own crate.
+
+Both land in `hylla-mcp`, so their narrowest test command is `-p hylla-mcp` and METHODOLOGY §2.3
+**forbids running them concurrently**. Unit 2 is `blocked_by` unit 1. Do not fan them out.
+
+**WHY THIS FIRST:** `HYLLA.md` §1 states the invariant plainly — an ingest containing eligible content
+MUST HARD-FAIL rather than publish a wholly vector-less result — and MCP ingest violates it today.
+
+**RUN THESE IN PARALLEL — none blocks the above, and an idle cascade is wasted wall clock:**
+- **`seal-enforce` — CLOSEOUT ONLY.** All droplets shipped, 44 nodes GREEN, suite 76/76. Needs the
+  parked falsification twins re-run (their findings became SE-B10/SE-B11, both shipped), the
+  SE-B10/B11 twins, SE-C1, and the two cascade-root twins.
+- **`toolgate` — RESTRUCTURE then build.** Live defect: `2>&1`, `>/dev/null` and `>&2` are DENIED for
+  every write-confined persona because `_redirect_target` hands `&1` to a path check. Four separate
+  agents hit it in one session. **Read DL-238 before planning** — it rules the OS sandbox supersedes
+  the interpreter ban.
+- **The DL-238 sandbox probe — staged and NOT run.** Layered settings at
+  `docs/evidence/SANDBOX_CANDIDATE.json`. **PROBE FIRST, then enable** — dev-ruled. The two decisive
+  checks: whether `allowWrite` ADDS to or REPLACES the default, and whether a shell write into
+  `.claude/` is actually refused.
+
+**DO NOT START, and say so if asked:** `seal-migrate`, `tooling`, `emb-batch`, `t0-eviction`,
+`pdfcaps`. All have open work; none blocks the product goal.
+
+**READ FIRST, in order:** `docs/consolidation/R1_CODE_REALITY.md` (the anchor — findings 1 and 2 are
+this work's subject) · `docs/consolidation/PLAN.md` Part 2 (the wider orphan map) · this file's
+remaining §0-START blocks, **re-deriving every count** · `HYLLA.md` §1 (the invariant being violated).
+
 
 **The product goal is EMBEDDINGS + VECTOR SEARCH END TO END THROUGH MCP.** MCP ingest publishes a
 vector-less graph and `vector_search` has zero production callers, so the capability Hylla exists for
