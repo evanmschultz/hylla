@@ -26,12 +26,12 @@
     "A PARENT-ESCAPE GUARD: a parent-escaping relative path with a line number must not resolve to a path OUTSIDE the repository root. Admitting a leading dot admits `..` with it.",
     "A regression control: ordinary paths, bare-name ambiguity detection and EOF bounds checking are unchanged, proven by the existing suite passing unmodified.",
     "The orchestrator re-runs all nine directories (doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, seal-migrate, t0-eviction, toolgate and tooling) after this lands and reports every newly-surfaced failure. Newly-RED anchors are FINDINGS to fix, never a reason to revert the boundary.",
-    "THE PARENT-ESCAPE GUARD'S LOCUS IS NAMED, because it decides the symbol count. `check_nodes.py:157` does `p = REPO / name` (`:158` is `if p.is_file():`) with NO containment test, so admitting a leading dot admits `..` with it. Folding the guard INTO THE REGEX PREFIX \u2014 single-dot-then-slash-or-word, admitting a `./`-relative path while rejecting a `../` escape \u2014 keeps this at ONE changed symbol. Putting it in `_resolve()` makes TWO and must be declared as such. The builder picks from real ergonomics and states which."
+    "THE PARENT-ESCAPE GUARD'S LOCUS IS NAMED, because it decides the symbol count. `check_nodes.py:281` does `p = REPO / name` (`:282` is `if p.is_file():`) with NO containment test, so admitting a leading dot admits `..` with it. Folding the guard INTO THE REGEX PREFIX \u2014 single-dot-then-slash-or-word, admitting a `./`-relative path while rejecting a `../` escape \u2014 keeps this at ONE changed symbol. Putting it in `_resolve()` makes TWO and must be declared as such. The builder picks from real ergonomics and states which."
   ],
   "context_blocks": [
     {
       "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:145",
+      "ref": ".claude/skills/cascade/check_nodes.py:267",
       "importance": "primary",
       "anchor_state": "existing",
       "label": "PROSE_REF - the `\\b` left boundary AND the leading character class; BOTH change. The class alone is a proven no-op. RE-DERIVE"
@@ -62,6 +62,11 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "GUARD LOCUS: the regex prefix, chosen for ergonomics rather than budget. `_resolve()` is lru_cached and SHARED with the context_blocks path, so a containment test there would silently change CB_REF behaviour this droplet neither tested nor scoped. RESIDUAL RECORDED, not fixed: `_resolve()` still has no containment test and CB_REF feeds it unfiltered, so a `context_blocks[].ref` of `../x` with anchor_state existing still resolves OUTSIDE the repo root. Routed - it is a different surface from the prose path this droplet owns."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "ANCHORS CORRECTED :157->:281 and :145->:267. Found by this droplet's own build-QA twin, not by the checker - and it CANNOT be found by the checker, which verifies that a prose ref RESOLVES and is IN RANGE but never that it points at what the label claims. Six droplets shifted this file; the anchors drifted with it while staying valid. Planner trap 2, demonstrated on a record written after the trap was recorded."
     }
   ],
   "outcome": {

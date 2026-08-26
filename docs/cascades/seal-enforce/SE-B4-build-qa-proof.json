@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build-QA proof: SE-B4",
   "objective": "Verify the dotfile-path fix is real and did not widen the regex into false positives.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B4",
@@ -32,6 +32,21 @@
   "require_children_complete": false,
   "target_id": "SE-B4",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "ROUTED, not fixed (DL-237 part 1, all MINOR): the `[RR]` tag is undefined in the suite's legend; the `./docs/CASCADE_METHODOLOGY.md:880` fixture pins a LIVE 880-line document so any shrink flips a GREEN case RED; and `check_nodes.py:263-264` describes the prior regex, which the twin judged to sit inside HYLLA.md \u00a78's narrow anti-reintroduction carve-out since 'simplify the lookbehind back to \\b' is the exact regression path."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "ts": "2026-08-25",
+    "evidence": [
+      "VERDICT SUPPORTED. The BOUNDARY changed, not the class: `\\b` became `(?<![\\w./-])` and the leading class is UNCHANGED - the dot is admitted by a separate optional prefix group. That is the opposite of the no-op the acceptance warned about.",
+      "THE PARENT-ESCAPE GUARD IS EXECUTED-PROVEN, not read: the escape fixture expects GREEN, and SPEC.md EXISTS, so GREEN is reachable ONLY on zero matches - a `../main/SPEC.md` match would RED on the EOF bound and a `main/SPEC.md` match would RED on NO SUCH FILE. A positive control, not a vacuous one.",
+      "the residual is CONFIRMED TRUE and PRE-EXISTING: CB_REF captures anything and feeds _resolve unfiltered, but the diff touched ONLY PROSE_REF, so SE-B4 neither opened nor widened it",
+      "sizing re-derived: 7/1 prod, ONE changed symbol, 1 prod file; 19 test lines added, ZERO deleted, so no pre-existing case was touched"
+    ]
+  }
 }
