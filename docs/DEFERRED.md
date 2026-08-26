@@ -629,3 +629,37 @@ builder reported it rather than building it - the correct call.
 **Re-open trigger:** the same as AF38 - cascade records becoming multi-author or machine-generated.
 Also re-open if a cascade is ever legitimately created with no planner node, because then the empty
 derived set stops being a tell and the rule has to distinguish the two cases.
+
+
+## AF41 — `check_nodes.py` containment is TOCTOU-separated from the read
+
+**Found independently by TWO Sol falsification lenses on 2026-08-26** (`SE-B4`, `SE-B5` twins), which
+is why it is recorded rather than argued about. Both traced the same separation from real bytes.
+
+`_contained()` resolves the path (`q = p.resolve()`), and `_resolve()` then SEPARATELY runs
+`p.is_file()` and `_nlines(p)`, where `_nlines()` REOPENS the pathname with `read_text()`. **No opened
+-file identity is bound to the containment decision.** Retargeting an in-repo symlink between the
+containment check and the read makes the checker read an outside file and return `('ok', nlines)`.
+The same separation exists on the `anchor_text` path. `@lru_cache` on the containment helper
+additionally preserves a stale decision across calls. **RE-DERIVE every line number — this file has
+shifted three times and every stale anchor so far was caught by `anchor_text` rather than by a reader.**
+
+**Deferred because it is ADVERSARY mode.** Exploiting it requires an actor swapping a symlink inside
+the repository during a checker run. The checker is dev tooling reading a repo its own author
+controls; there is no untrusted input on this path, and HYLLA.md's trust boundary puts repo-editing
+surfaces on the TRUSTED side by definition. An accidental symlink swap mid-run is not a failure mode
+anyone has produced.
+
+**What would close it:** bind the read to the containment decision — `os.open` the path once, `fstat`
+the descriptor, verify containment against the OPENED file rather than the name, and read from that
+descriptor. That is a different shape from the current name-based check and would exceed the DL-143
+budget of any droplet now in flight.
+
+**Re-open trigger:** the checker being run against a repository the operator does not control — CI on
+untrusted forks, a shared multi-tenant checkout, or the checker being lifted into the PRODUCT, where
+ingestion explicitly targets untrusted sources and this stops being adversary-mode at all.
+
+**Do NOT conflate with the accident-mode grammar defects found in the same round** — `/./` and `//`
+prefixes bypassing the reference regex, unchecked tail boundaries accepting `SPEC.md:5x`, and a head
+wrong-bind through `(`. Those fire on an ordinary typo with no attacker present, and they are fix
+droplets, not deferrals.
