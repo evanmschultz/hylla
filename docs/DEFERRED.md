@@ -579,3 +579,28 @@ call site; an executed probe separated them after Sol reported them as one class
 mistakes by cooperating authors. There is one author. If cascade records ever become multi-author,
 or machine-generated from an untrusted source, (a)-(c) are re-opened as a set — (a) first, because it
 is the one that voids every other rule at once.
+
+## AF39 - check_nodes.py residuals requiring a hostile author or a racing filesystem (Sol build-QA on SE-B5, dev-ruled deferred 2026-08-25)
+
+Two further findings from the SE-B5 falsification lens, deferred under the same accident-vs-adversary
+rule that produced AF38. The two ACCIDENT-mode findings from the same verdict were NOT deferred: the
+rglob containment hole folded into `SE-B5a`, and the case-insensitive false positive into `SE-B5b`.
+
+**(a) The containment gate is TOCTOU-vulnerable.** `_resolve` decides on one `resolve()` at check
+time and then reads through a separate path. Sol executed the exact function in memory: `resolve` ->
+inside, symlink swap, `read` -> outside, returning `('ok', 2)`. Fix = resolve ONCE and perform
+`is_file`/read through that same resolved handle. Requires an attacker able to swap a symlink between
+two statements of a local validator, against a repo they already control. **The real fix is an
+OS-level boundary, not more path logic** - the same conclusion AF37 reached for the write gate.
+
+**(b) A NUL byte in a ref CRASHES the checker instead of reporting.** A ref carrying a JSON NUL
+escape raises `ValueError: lstat: embedded null character in path` out of `resolve()` at the
+context_block site. It is a CRASH, not a bypass - the checker fails loud and validates nothing
+further, so it cannot launder a bad record through. Fix = reject NUL bytes explicitly and convert
+`resolve()` OSErrors into a named validation problem. Worth doing whenever that code is next touched;
+not worth a droplet, because a node record containing a NUL byte is not something an honest author
+produces.
+
+**Re-open trigger, both:** the same as AF38 - cascade records becoming multi-author or
+machine-generated from an untrusted source. (b) additionally re-opens if any automated pipeline ever
+runs the checker unattended, where a crash is a silent skip rather than a visible failure.

@@ -21,6 +21,7 @@
     "EXECUTED RED-BEFORE / GREEN-AFTER on both invisible shapes: a prose ref `../GROUNDING_MOMENTS.md` with a line number, and an absolute `/etc/hosts.md` with one. Both produce NO OUTPUT today and both MUST report. Orchestrator confirmed both are uncaptured and both resolve outside REPO.",
     "CLOSE THE PROSE/CONTEXT_BLOCK ASYMMETRY, and lock it with a test: CB_REF ALREADY captures `../GROUNDING_MOMENTS.md:5` while PROSE_REF does not, so the SAME ref is caught in a context_block and missed in prose. After this droplet both paths agree.",
     "WIDEN THE HEAD, NEVER THE LOOKBEHIND. `(?<![\\w./-])` is what stops mid-path false starts; relaxing it re-opens the class SE-B4 closed. The change belongs in the optional head group.",
+    "WIDENING CAPTURE MAKES A LATENT FALSE POSITIVE LIVE, AND THIS DROPLET OWNS IT. Containment at check_nodes.py:286 is a LEXICAL `is_relative_to`, so on this case-insensitive filesystem `/users/...` (lowercased root) has samefile() TRUE against the real in-repo file and is_relative_to() FALSE. It is unreachable today ONLY because absolute paths are never captured. The moment they are, a legitimate in-repo ref reports as an escape. Decide containment by filesystem IDENTITY, not string prefix. DO NOT casefold - that opens the direction that currently fails safe, where an outside path is judged inside.",
     "ONE EXISTING CASE DELIBERATELY FLIPS AND MUST BE UPDATED IN THIS DROPLET: check_nodes_test.py:336-337 asserts GREEN for `../main/SPEC.md:999999`. That path resolves BACK INSIDE the repo (out-and-back, 770 lines), so once captured it correctly becomes a RED stale anchor. Update it deliberately and say so - do NOT weaken the regex to preserve a GREEN that was only green because nothing looked.",
     "Every other existing case stays green, zero deletions. Nine-directory tuple reported; a new problem in a live directory is a real find to NAME, not a regression."
   ],
@@ -48,11 +49,11 @@
     }
   ],
   "sizing": {
-    "prod_symbols": 1,
-    "prod_loc": 6,
+    "prod_symbols": 2,
+    "prod_loc": 14,
     "prod_files": 1,
-    "test_loc": 30,
-    "note": "PROSE_REF head group only. _resolve already carries containment, so this droplet makes refs VISIBLE and lets the existing gate decide."
+    "test_loc": 38,
+    "note": "PROSE_REF head group + identity-based containment. The second symbol is forced by the first: widening capture without it ships a false positive."
   },
   "validation_plan": [
     "python3 -B .claude/skills/cascade/check_nodes_test.py"
@@ -69,6 +70,11 @@
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "THIS DROPLET EXISTS BECAUSE I MISFIXED A QA FINDING. The proof twin said SE-B5's acceptance clause 3 was wrong. There were two possible fixes - correct the CLAUSE to match the code, or recognise the CODE was wrong - and I took the first without testing whether the second applied, writing 'PROSE_REF refuses to CAPTURE a leading ../, so GREEN is correct' into acceptance. That documented a hole as intended behaviour, one line below an objective saying a prose ref can never resolve outside REPO. The adversarial lens caught it. A QA finding that an acceptance clause is FALSE is ambiguous between the two fixes, and the record must not be edited until which one is established."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "BOTH LENSES MISSED THE INTERACTION. Sol rated the case-sensitivity BLOCKING and proposed casefolding; Opus rated it MINOR, correctly identified that the DANGEROUS direction is unreachable, and explicitly warned against casefolding. Opus had the better judgement and Sol had the better severity instinct for the wrong reason - it is latent now and this droplet is what makes it live. Orchestrator verified: samefile TRUE, is_relative_to FALSE."
     }
   ],
   "outcome": null
