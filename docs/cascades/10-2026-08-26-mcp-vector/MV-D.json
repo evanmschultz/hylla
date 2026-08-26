@@ -74,6 +74,26 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "ROUND 2 MINOR, ROUTED NOT CLOSED: no acceptance clause LITERALLY forbids an Option field. Clauses 1, 2 and 4 are Option-compatible and clause 3 blocks only the named builder arm, so the non-Option lock rests on the objective and a comment rather than on acceptance. DL-162 F1 and DL-239 make it binding regardless, and DL-237 forbids a third plan-QA round, so this is fixed at BUILD: the build-QA twins must assert the field's declared type is ContentEmbeddingRuntime and NOT Option<ContentEmbeddingRuntime>."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "U-BUDGET RULED, AND IT IS NOT A CARVE-OUT - it is DL-143 read as written. DL-143 defines a code block as 'one new/changed top-level production symbol (type, function, method) OR ONE COHESIVE SAME-PURPOSE EDIT CLUSTER'. A private field plus the constructor parameter that populates it IS one cohesive same-purpose edit cluster: the field cannot exist without the parameter and the parameter has no meaning without the field. Counting them as two would make every struct-field addition automatically over budget, which the definition's second clause exists to prevent. MV-D-c stands at 2 blocks. NO carve-out is granted and none should be asked for - a budget that is negotiated case by case is not a budget, and the reason the split is impossible here (an intermediate Option is FORBIDDEN by DL-162 F1, and with_gdd_wal's sole production caller must gain the argument in the same commit or the tree is RED) is a reason the cluster reading is CORRECT, not a reason to waive the rule."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SYMBOL COUNT CORRECTED DOWNWARD 7 -> 5, and the orchestrator's own brief was the thing that was wrong. The brief asserted HyllaServer::new's public signature must change and that ~114 test sites would need migrating. BYTE-VERIFIED BY THE SUB-PLANNER AND RE-VERIFIED BY THE ORCHESTRATOR: `rg HyllaServer::new` outside crates/hylla-mcp/src returns NOTHING, so it has ZERO PRODUCTION CALLERS - every one of the 114 sites is #[cfg(test)] inside the crate. It therefore becomes cfg(test) with an UNCHANGED signature and ZERO of the 114 sites are edited. The accessor the brief also demanded is unnecessary: run_ingest sits in the same impl in the same crate and reads the private field directly. A brief that over-states the work is not harmless - it invites a planner to price churn that does not exist."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE app/src-tauri HAZARD IS CLOSED FOR THIS SUB-TREE, not merely flagged. app/src-tauri's manifest depends on hylla-fe-api, -model, -settings, -storage, -storage-libsql, -search and -config, and on NONE of hylla-mcp, hylla-cli or hylla-ingest - orchestrator-verified. So no MV-D child can break the excluded crate and a workspace-only gate is sufficient HERE. This does NOT generalise: MV-B5b exists precisely because app/src-tauri DOES depend on hylla-fe-api, so a LiveFeApi::new signature change breaks Tauri while the workspace gate stays green. Two different legs, two different answers; do not carry one verdict to the other."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ROUTED, NOT CLOSED - U2, and it is the residual worth watching. Making the runtime resolve at build_server means `hylla serve` FAILS LOUD on a corpus with no models.embed_content declaration. That is CORRECT under DL-161 and is the whole point of resolving at startup (DL-162 F1). The sub-planner enumerated 11 in-tree paths but did NOT enumerate dogfood scripts, packaging profiles, or the HANDOFF flows that invoke `hylla serve`. Any of those running without a declaration will now stop. MV-D-c's build-QA must enumerate them before it reports complete; a startup that fails loud on OUR OWN dogfood path is a thing to know before the commit, not after."
     }
   ],
   "outcome": null

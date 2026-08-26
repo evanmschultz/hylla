@@ -9,7 +9,9 @@
   "objective": "Land a crate-internal test-only constructor so the 114 HyllaServer::new sites never each mint a runtime. NEW FILE crates/hylla-mcp/src/testing.rs holding pub(crate) fn content_embedding_runtime returning ContentEmbeddingRuntime, declared from crates/hylla-mcp/src/lib.rs by a single cfg-test mod testing line. BYTE-VERIFIED CONSTRUCTIBILITY, NO new dependency needed. crates/hylla-mcp/Cargo.toml:26 already depends on hylla-llm as a NORMAL dependency and crates/hylla-mcp/Cargo.toml:21 on hylla-ingest, so OpenAiCompat::bounded at crates/hylla-llm/src/openai_compat.rs:88 is reachable, is pub, sits behind NO feature gate, and performs NO network I/O - it only builds a reqwest Client and wraps it in the unforgeable BoundedEmbedder. ContentEmbeddingRuntime::new at crates/hylla-ingest/src/embedding.rs:559 takes embedder, GuardConfig, TokenCounter, model, NonZeroU32 dimension, FallbackPolicy, and rejects a model string that is not byte-identical to Embedder::model_id, per crates/hylla-ingest/src/embedding.rs:571-577. The helper declares every one of those values itself, as TEST data. CONTEXT: crates/hylla-mcp has NO tests directory - src and Cargo.toml only - so every one of the 114 HyllaServer::new sites is inside a cfg-test module in this crate and a cfg-test pub-crate module reaches all of them.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MV-SEAL"
+  ],
   "paths": [
     "crates/hylla-mcp/src/testing.rs",
     "crates/hylla-mcp/src/lib.rs"

@@ -9,7 +9,9 @@
   "objective": "BYTE-VERIFIED PRE-STATE. crates/hylla-model/src/node.rs:472 pub fn embedding_eligibility returns EmbeddingEligibility and is already the sole eligibility oracle. crates/hylla-ingest/src/embedding.rs:1019 calls it inside plan_content_embeddings, which is reachable ONLY on the Configured arm because crates/hylla-ingest/src/embedding.rs:976-980 returns EmbeddingPlan Vectorless before inspecting any payload. The hard-fail arm needs the same answer WITHOUT a runtime, so this droplet adds ONE pure helper in crates/hylla-ingest/src/embedding.rs folding a node slice to the count of nodes whose embedding_eligibility is Eligible. It REUSES the model predicate and MUST NOT re-derive content or locator rules. Pure - no I/O, no provider, no mutation. Additive only, so it is safe under either resolution of the MV-B4-P0 declared-vectorless fork. THE REJECT KEYS ON THIS COUNT, NEVER ON A node_embeddings ROW COUNT. DL-161 - contentless nodes and zero-eligible ingests may legitimately produce zero embedding rows.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MV-SEAL"
+  ],
   "paths": [
     "crates/hylla-ingest/src/embedding.rs"
   ],

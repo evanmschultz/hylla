@@ -48,6 +48,11 @@
       "ts": "2026-08-26",
       "author": "planner",
       "body": "DL-143 ARITHMETIC. 0 production blocks. The only production-file touch is a single cfg-test mod line in crates/hylla-cli/src/cmd/mod.rs, declared as 2 prod LOC and 1 prod file. TEST LOC 90 = the full declaration fixture plus the resolver round-trip test. WHY A SEPARATE NODE AND NOT ZERO: costing a fixture at zero is the standing sizing defect in this repo. crates/hylla-cli/src/cmd/serve.rs declares NO embed_content today, so without this node MV-D-c would carry both the wiring and the authoring of a complete eight-leaf declaration plus a provider route, and would land well over budget. UNKNOWN U7, not closed: I did not verify how crates/hylla-cli/tests/serve_settings_wired.rs constructs its config. It is an INTEGRATION test in the tests directory and therefore CANNOT see a cfg-test pub-crate module in src. If it calls build_server it will need its own copy of the declaration or the fixture must move somewhere both can reach, which is a real possibility that would add a file to MV-D-c. The builder re-derives this FIRST."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SUPERSEDED BY MV-D-b3 and moved out of validation. The sub-planner authored this, then byte-verified that the fixture home it named was wrong - hylla-cli's manifest rules in-tree that a cfg(test) mod under src/ is invisible to integration targets - and superseded it rather than quietly leaving a broken node in place. That is the correct handling. node.py exposes no delete and blocked_by is append-only, so the orchestrator moves the file and prunes the stale edge."
     }
   ],
   "outcome": null

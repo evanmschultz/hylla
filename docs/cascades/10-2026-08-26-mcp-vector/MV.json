@@ -75,6 +75,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "PATHS AND CRATES WERE ONE COMMA-JOINED STRING EACH, not arrays. node.py's --paths takes a SINGLE value and does NOT split on commas, so `--paths \"a,b,c\"` stores one element that looks right in prose and is wrong to every consumer - and paths is the field section 7's blocked_by and section 5.5's shared-file check are COMPUTED FROM. Repeated flags are the correct form. Split here, and the fe-api, code-only, devserver and Tauri surfaces two children now touch are added."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "NODE.PY WRITER DEFECT, MEASURED ACROSS THIS SESSION AND NOW THE LARGEST SOURCE OF WASTE IN THE CASCADE. create is the ONLY writer of acceptance, validation_plan, paths, crates and sizing; set exposes only status, title, objective, risky and require_children_complete; there is no delete; create refuses to overwrite; and the shell gate correctly refuses rm on a node record. So ONE omitted flag is unrecoverable and costs an id permanently. THIS SESSION IT COST FOUR - MV-TEST, MV-B4-P1, MV-V-a, MV-V-a1 - each now sitting in superseded/ as a tombstone. A second contributing cause: the bash classifier refuses a SEMICOLON inside a quoted node.py argument, which cost a bisect that itself produced one of the stubs. Routed to seal-migrate, which owns the writer. Until it is fixed, authors should compose the full create invocation before running it, because there is no second attempt."
     }
   ],
   "outcome": null

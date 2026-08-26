@@ -11,7 +11,6 @@
   "risky": true,
   "blocked_by": [
     "MV-D-a",
-    "MV-D-b2",
     "MV-D-b3"
   ],
   "paths": [
@@ -65,6 +64,11 @@
       "ts": "2026-08-26",
       "author": "planner",
       "body": "TEST BLAST RADIUS RE-DERIVED UPWARD, and the declared test_loc 200 is now LOW - read it as roughly 320. ELEVEN paths break when the runtime becomes required, not seven: the seven in-src build_server sites at crates/hylla-cli/src/cmd/serve.rs:297, :328, :348, :364, :392, :409, :424, PLUS four integration files that spawn the hylla binary as a subprocess and pass a config file on disk - crates/hylla-cli/tests/serve_settings_wired.rs, crates/hylla-cli/tests/serve_stdout_purity.rs, crates/hylla-cli/tests/lagom_compat.rs, crates/hylla-cli/tests/search_after_cli_ingest.rs. All four consume the MV-D-b3 fixture from hylla-test-support and pair it with spawn_fixture_server at crates/hylla-test-support/src/fixture_server.rs:28 so the declared provider route resolves with no network. NONE of that changes prod_symbols, prod_loc or prod_files, which stay 2 / 70 / 2 - crates/hylla-mcp/src/lib.rs and crates/hylla-cli/src/cmd/serve.rs. The four tests files are TEST files and do not count against the 3-file production cap. ALSO SUPERSEDED: MV-D-b2 in this node's blocked_by is retired in favour of MV-D-b3, which is now also in blocked_by. Orch deletes the MV-D-b2 record and prunes the stale edge."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "blocked_by MV-D-b2 PRUNED - that node is superseded by MV-D-b3, which is already in this list. Left in place it would be a dangling edge the checker rejects, and node.py's block subcommand only appends."
     }
   ],
   "outcome": null

@@ -38,6 +38,11 @@
       "ts": "2026-08-26",
       "author": "planner",
       "body": "VOID STUB, NOT WORK. Created without --acceptance and --validation-plan by planner error. Those fields are CREATE-ONLY - node.py SETTABLE is status, title, objective, risky, require_children_complete - and the write gate refuses rm on a node record, so the record cannot be repaired in place by anyone. Superseded by MV-V-a1, which carries the identical scope with full acceptance and validation_plan. Nothing is blocked_by this id. TOOL DEFECT WORTH RECORDING: create is the only writer of acceptance, validation_plan, paths, crates and sizing, so one omitted flag is unrecoverable and costs an id."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "VOID STUB, moved out of validation and superseded by MV-V-a2. The sub-planner created it with a flag omitted, and node.py's create is the ONLY writer of acceptance, validation_plan, paths, crates and sizing - set cannot touch them and create refuses to overwrite - so a single omitted flag is unrecoverable and burns an id. The planner reported it rather than leaving a half-built node in the tree, which is the correct handling. Nothing is blocked_by it. THE TOOL DEFECT IS THE REAL FINDING and it has now cost four ids in one session."
     }
   ],
   "outcome": null
