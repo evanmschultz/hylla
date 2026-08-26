@@ -22,7 +22,9 @@
     "SE-B4-build-qa-proof",
     "SE-B4a-build-qa-falsification",
     "SE-B4a-build-qa-proof",
-    "SE-P1"
+    "SE-P1",
+    "SE-B5-build-qa-proof",
+    "SE-B5-build-qa-falsification"
   ],
   "paths": [],
   "crates": [],
@@ -60,6 +62,11 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "ID MAP CORRECTION, appended rather than rewritten (comments are append-only): the earlier map said `SE-B0 -> SM-B1`, and SM-B1 no longer exists. SM-B1 was SPLIT: SE-B0 -> SM-B1a (refutation recovery) + SM-B1b (seal kind, blocker removal). SM-P1 likewise split into SM-P1a and SM-P1b."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "Wired to SE-B5's twins. The closeout-coverage rule SE-B3a itself shipped is what forces this: closeout blocks on EVERY build droplet's twins, so minting a droplet without rewiring closeout is now a RED, not a silent race."
     }
   ],
   "outcome": null

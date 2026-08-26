@@ -1,0 +1,41 @@
+{
+  "id": "SE-B5-build-qa-falsification",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA (falsification): SE-B5 resolved-path containment",
+  "objective": "Verify SE-B5 closes the interior-`..` escape without breaking legitimate in-repo refs that contain `..`.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B5"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Find an escape the fix still admits. Symlinks inside the repo pointing out. Absolute paths. Case-insensitive macOS collisions. `//` and `/./` sequences. A path that is inside REPO at check time and outside at read time.",
+    "Attack the containment predicate for FALSE POSITIVES: any legitimate in-repo ref that now reports a problem is a REGRESSION. Test `./x.md`, `docs/../SPEC.md`, a bare basename, and a ref under a symlinked directory that stays inside.",
+    "Verify the 52 pre-existing cases are neither deleted nor modified, and that the nine-directory tuple changed only where a NEW escape was genuinely caught.",
+    "Check whether PROSE_REF still CAPTURES the escape while _resolve rejects it - if so, confirm the reported message names the ESCAPE, not 'missing file', because a wrong reason sends an author hunting a path bug they do not have."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/check_nodes.py:275",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "_resolve - where containment must now be decided"
+    }
+  ],
+  "sizing": null,
+  "validation_plan": null,
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

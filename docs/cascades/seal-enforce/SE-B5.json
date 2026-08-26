@@ -1,0 +1,75 @@
+{
+  "id": "SE-B5",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Reject every `..` component in a prose ref, not only a leading one",
+  "objective": "SE-B4's guard stops `../x.md` and misses `.claude/../../x.md`. Enforce canonical containment so a prose ref can never resolve outside REPO.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SE-B4-build-qa-falsification"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "EXECUTED RED-BEFORE / GREEN-AFTER on the exact escape the orchestrator confirmed: a node record citing `.claude/../../GROUNDING_MOMENTS.md:5` currently resolves ('ok', 103) and MUST become a reported problem. The fixture asserts the PROBLEM TEXT, not merely non-GREEN.",
+    "Containment is decided on the RESOLVED path, not by string-matching `..` - a ref whose resolved target is REPO or below stays OK. `docs/../SPEC.md:5` MUST remain OK; it contains `..` and is legitimately inside. A pure `'..' in name` reject would break it and is a FAIL.",
+    "The leading-`../` case at check_nodes_test.py:336-337 stays RED - this WIDENS the guard and MUST NOT narrow it. All 52 existing cases stay green; zero deletions, zero modifications.",
+    "check_nodes_test.py:334-335's vacuous `[RB/GA]` label is fixed in the SAME droplet: either assert the captured ref retains its `./` prefix, or relabel it `[GG]`. Sol proved it passes both ways, so the label is currently asserting a capability the case does not test.",
+    "Re-run all nine cascade directories and report the problem tuple. Any change from 0,35,0,3,0,0,27,0,19 is a REGRESSION unless it is a NEW escape catch, named and justified."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/check_nodes.py:281",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "`p = REPO / name` then `if p.is_file()` - no containment check. THE defect site."
+    },
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/check_nodes.py:268",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "PROSE_REF body class `[A-Za-z0-9_./-]*` admits `.` and `/` throughout, so interior `..` passes. Do NOT fix it here - see sizing note."
+    },
+    {
+      "kind": "test",
+      "ref": ".claude/skills/cascade/check_nodes_test.py:336",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "the leading-`../` case - the only escape shape now covered"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "prod_files": 1,
+    "test_loc": 25,
+    "note": "_resolve (check_nodes.py:275) gains a resolved-containment check. PROSE_REF is NOT touched - filtering at resolution keeps `docs/../SPEC.md` working, which a regex-level `..` ban would break."
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py"
+  ],
+  "unknowns": [
+    "Whether any EXISTING node record in the nine directories cites an interior-`..` path. The tuple re-run answers it: a new problem appearing is a real find, not a regression."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "Minted from Sol's BLOCKING on SE-B4, orchestrator-confirmed by executed probe before minting. Kept as a SEPARATE droplet rather than reopening SE-B4 because SE-B4's own acceptance claimed the leading-`../` guard and delivered it; this widens the claim."
+    }
+  ],
+  "outcome": null
+}

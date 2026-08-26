@@ -32,6 +32,17 @@
   "require_children_complete": false,
   "target_id": "SE-B4",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "ROUND 1 VERDICT: REFUTED (Sol). Held in comments[] with status `pending`, NOT `complete` - the checker refused the write, correctly: a refuted twin marked complete structurally unblocks SE-C1, and `failed` is terminal. Re-runs after SE-B5 lands. FINDINGS: BLOCKING - the parent-escape guard rejects only LEADING `../`; INTERIOR `..` still escapes. Orchestrator re-derived by execution: PROSE_REF captures `.claude/../../GROUNDING_MOMENTS.md` and _resolve returns ('ok', 103) for a file OUTSIDE the repo. `../main/SPEC.md` correctly gets NO MATCH, which is the only case check_nodes_test.py:336-337 tests. || ROOT CAUSE, two layers, neither of which the proof twin exercised: PROSE_REF's body class `[A-Za-z0-9_./-]*` (check_nodes.py:268) admits `.` and `/` throughout, so `..` segments pass; and _resolve (:281-283) does `p = REPO / name; if p.is_file()` with NO containment check. || MAJOR - the in-range `./` case at check_nodes_test.py:334-335 is labelled [RB/GA] but is VACUOUS: Sol executed both regexes and got GREEN either way. Reverted captures `docs/CASCADE_METHODOLOGY.md:880`, shipped captures `./docs/...:880`, and both resolve to the same 880-line file. It must assert the captured reference RETAINS the `./`, or be relabelled a GREEN/GREEN control. || Sol CONFIRMED the sizing (1 changed prod symbol, 1 prod file, 7 add / 1 del prod, 19 test add, 45 -> 52 cases with no deletion or modification) and confirmed both anchors as corrected. || Sol also re-derived the nine-directory problem tuple as 0,35,0,3,0,0,27,0,19 identical before and after, with ZERO prose-reference failures in either version."
+    },
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "THIS IS THE CROSS-FAMILY BLIND SPOT, MEASURED AGAIN. The Opus proof twin returned SUPPORTED and specifically praised the escape guard as 'executed-proven, not read' - and it WAS executed, but only against the leading-`../` fixture, which is the one shape the suite happens to contain. Sol attacked the shape the suite does NOT contain. DL-140's rule that Opus-vs-Opus is not an independent lens earned its keep here. Routed to SE-B5; SE-B4 stays `complete` because its NARROW claim held - the widening is new work, not a rebuild."
+    }
+  ],
   "outcome": null
 }
