@@ -1,0 +1,38 @@
+{
+  "id": "MV-D-b-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-D",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: the opener yields the real cascade and breaks nothing",
+  "objective": "Confirm each acceptance clause against PRODUCTION bytes. The load-bearing claims are that the lock test passed UNMODIFIED and that open_storage's signature and callers are untouched - verify both by diff and by count, not by reading the report.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-D-b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The returned width and provenance genuinely match what the corpus was opened at, and the test would FAIL if they diverged. A test that cannot fail is not evidence.",
+    "No fifth EMBED_CONTENT_ALGO definition and no new numeric dimension, model string, provider name or timeout literal entered production code. Hylla chooses none of them (DL-161)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-cli -E 'test(common)' with CARGO_TARGET_DIR pinned to the standing gate dir. Read-only otherwise; no full gate, no workspace check."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-D-b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

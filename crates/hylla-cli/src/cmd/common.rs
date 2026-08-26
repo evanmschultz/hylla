@@ -422,15 +422,41 @@ pub async fn open_corpus_storage_at_dim(
     Ok(storage)
 }
 
-/// Convenience for subcommands that need only the corpus store (`serve`,
-/// `skill`, `retraction`): resolves [`DataDirs`] + the vector width from ONE
-/// cascade and opens the corpus db at that width. `ingest` instead calls
-/// [`resolve_dirs_and_embedding_dim`] + [`open_corpus_storage_at_dim`] directly
-/// so it can also reach `blobs` off the SAME resolved set. Public signature
-/// unchanged, so every existing caller inherits the dimension-first behavior.
+/// Opens the corpus AND hands back the exact [`Cascade`] and width it was
+/// opened from, for callers that must resolve further declarations against the
+/// SAME layer stack — `serve` resolving the content-embedding runtime is the
+/// motivating one.
+///
+/// ONE `build_cascade`, not two: a second cascade built after a mid-run env
+/// edit could resolve a different `models.embed_content.embedding_dim` than the
+/// corpus index was created at, and a runtime built at that divergent width
+/// would write vectors the index rejects. Returning the cascade makes the
+/// divergence unrepresentable rather than merely detected.
+///
+/// `None` width = honestly vector-less corpus (see
+/// [`resolve_embed_content_dim`]); the cascade is returned regardless so the
+/// caller can fail loud on its own declaration terms.
+pub async fn open_corpus_with_cascade(
+    config_path: Option<&Utf8Path>,
+) -> anyhow::Result<(LibsqlStorage, Cascade, Option<Resolved<NonZeroU32>>)> {
+    let cascade = build_cascade(config_path)?;
+    let dirs = resolve_data_dirs(&cascade, None).context("resolve hylla data directories")?;
+    let embedding_dim = resolve_embed_content_dim(&cascade)?;
+    let storage = open_corpus_storage_at_dim(&dirs.corpus_db, embedding_dim.as_ref()).await?;
+    Ok((storage, cascade, embedding_dim))
+}
+
+/// Convenience for subcommands that need only the corpus store (`skill`,
+/// `retraction`): [`open_corpus_with_cascade`] minus the resolution context.
+/// `ingest` instead calls [`resolve_dirs_and_embedding_dim`] plus the
+/// dimension-first opener directly so it can also reach `blobs` off the SAME
+/// resolved set. Public signature unchanged, so every existing caller inherits
+/// the dimension-first behavior.
 pub async fn open_storage(config_path: Option<&Utf8Path>) -> anyhow::Result<LibsqlStorage> {
-    let (dirs, embedding_dim) = resolve_dirs_and_embedding_dim(config_path)?;
-    open_corpus_storage_at_dim(&dirs.corpus_db, embedding_dim.as_ref()).await
+    // Cascade + width dropped, not lost: this caller shape resolves nothing
+    // further, and re-deriving them later is the divergence hazard above.
+    let (storage, _cascade, _embedding_dim) = open_corpus_with_cascade(config_path).await?;
+    Ok(storage)
 }
 
 #[cfg(test)]
@@ -743,6 +769,48 @@ mod tests {
         assert!(
             on_disk_schema_declares(&db_path, "F32_BLOB(8)"),
             "the on-disk sqlite_master schema declares the configured width"
+        );
+    }
+
+    /// Single-cascade agreement: the [`Cascade`] handed back beside the storage
+    /// re-resolves the IDENTICAL width — value AND provenance — the corpus index
+    /// was created at. A second, independently built cascade could disagree
+    /// after a mid-run env edit; that divergence is what returning the cascade
+    /// exists to make unrepresentable.
+    #[tokio::test]
+    async fn returned_cascade_re_resolves_the_width_the_corpus_opened_at() {
+        assert_hermetic_env_unset();
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("nested").join("db.sqlite3");
+        let config = write_pinned_config(
+            dir.path(),
+            &db_path,
+            "[models.embed_content]\nmodel = \"openai/text-embedding-3-small\"\nembedding_dim = 8\n",
+        );
+
+        let (storage, cascade, embedding_dim) = open_corpus_with_cascade(Some(&config))
+            .await
+            .expect("dimension-first bootstrap opens the corpus");
+        let opened_at = embedding_dim.expect("a declared width rides back with the storage");
+        assert_eq!(
+            Storage::vector(&storage)
+                .expect("a configured width backs a vector index")
+                .dim(),
+            opened_at.value,
+            "the live index width is the width handed back"
+        );
+
+        let re_resolved = resolve_embed_content_dim(&cascade)
+            .expect("the returned cascade resolves the same key")
+            .expect("width is declared in that cascade");
+        assert_eq!(
+            re_resolved, opened_at,
+            "value and provenance both survive: {re_resolved:?} vs {opened_at:?}"
+        );
+        assert_eq!(
+            re_resolved.provenance,
+            Provenance::File(config.clone()),
+            "the width came from the pinned --config layer, not the environment"
         );
     }
 
