@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build-QA proof: SE-B2",
   "objective": "Confirm the change is real, executed and bounded.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B2",
@@ -41,5 +41,15 @@
   "target_id": "SE-B2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "ts": "2026-08-25",
+    "evidence": [
+      "VERDICT SUPPORTED. The kind requirement is a CONJUNCTION in bytes (`structural_type != confluence or kind != seal` -> continue), so a same-blockers `kind: closeout` cannot launder a missing seal.",
+      "exactly-one is UNCONDITIONAL - no build-presence guard anywhere in the block",
+      "PROVED doc-consol's GREEN is MIGRATION, NOT VACUITY, using git timestamps: at b26a8625 it held zero build droplets and no DC-SEAL, so it REDed on the 0-seal rule; DC-SEAL was created by 6fe8ef25 at 19:05, after the build and before the probe",
+      "fixture synthesis verified IDEMPOTENT by early return on an existing seal, and exercised by a case that calls ensure_seal twice",
+      "no reachability work here - `downstream_of` arrived in 0a4f8d45 (SE-B3), confirmed by git log -L on the line range"
+    ]
+  }
 }
