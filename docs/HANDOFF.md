@@ -8,6 +8,36 @@
 
 ## 0-START. READ FIRST — THIS IS THE ONLY HANDOFF FILE
 
+### START HERE: the next session's work is prompted in `docs/NEXT_CASCADE_PROMPT.md`
+
+**The product goal is EMBEDDINGS + VECTOR SEARCH END TO END THROUGH MCP.** MCP ingest publishes a
+vector-less graph and `vector_search` has zero production callers, so the capability Hylla exists for
+is unreachable. Acceptance is one executed probe: ingest through the MCP tool, then vector-search and
+get hits. It fails today.
+
+**`docs/consolidation/` is the evidence base and it is NEW.** Eight research slices plus `PLAN.md`.
+`R1_CODE_REALITY.md` is the anchor — a verified WIRED / ORPHANED / NOT BUILT map, 22 / 14 / 2, with
+six shipped behaviours contradicting `HYLLA.md` §1 or `SPEC.md`. **Read it before trusting any
+capability claim in this file or in `HYLLA.md` §10.**
+
+**COUNTS IN THIS FILE HAVE DRIFTED AND SOME BLOCKS BELOW ARE STALE.**
+`docs/consolidation/R4_STATE_AND_PLAN.md` names them individually — §0-START's pending chain was
+wrong on five of nine cascade directories, and one block actively misdirected the next session about
+an enforcement state. **Re-derive every count before acting on it**; the checker is the oracle:
+`python3 -B .claude/skills/cascade/check_nodes.py <dir>`.
+
+**Cascade state, re-derived 2026-08-26** — GREEN: `gate-fix` (closed), `seal-enforce` (all droplets
+shipped, closeout owed), `seal-migrate`, `toolgate` (planned, unbuilt). Carrying problems:
+`tooling`, `t0-eviction`, `emb-batch`, `pdfcaps`. `doc-consol` is RETIRED — superseded by
+`docs/consolidation/`, records under `superseded/`, see its README.
+
+**Three rulings landed 2026-08-25/26 that change how work is planned:** DL-237 (plan-QA is
+severity-gated and capped at two rounds) · DL-238 (QA lenses get an OS boundary instead of an
+interpreter ban; **AMENDS DL-216**, whose hardening half survives) · METHODOLOGY §2.3 (**test scope
+is a scheduling constraint** — two droplets may run concurrently only if their narrowest test
+commands are disjoint).
+
+
 **FOUR AUTHORITIES (DL-203). Nothing else is authoritative:** `SPEC.md` = NORMATIVE ·
 `docs/MVP_DECISIONS_LOG.md` = RATIFIED INTENT (append-only, resolve by DL NUMBER) ·
 `docs/HANDOFF.md` = CURRENT STATE (delete freely when stale) ·
