@@ -379,7 +379,11 @@ RESULTS = [
     case("[RB/GA] lowercased absolute in-repo root is an anchor, not an escape", "RED",
          prose("PC-B1.json", f"see {str(REPO).lower()}/SPEC.md:999999"),
          needle="stale prose anchor"),
-    case("[RB/GA] lowercased absolute in-repo root in range is GREEN", "GREEN",
+    # Control against the string-prefix repair, which calls this an escape while identity
+    # opens the real file. It cannot witness containment EXISTING: with no containment check
+    # at all the path is a plain in-range file and GREEN either way. The escape cases above
+    # carry that.
+    case("[GG] lowercased absolute in-repo root in range is GREEN", "GREEN",
          prose("PC-B1.json", f"see {str(REPO).lower()}/SPEC.md:5")),
     case("[GG] absolute in-repo path in range is GREEN", "GREEN",
          prose("PC-B1.json", f"see {REPO}/SPEC.md:5")),
@@ -390,6 +394,18 @@ RESULTS = [
          needle="'.claude/../../GROUNDING_MOMENTS.md:5' — ESCAPES THE REPOSITORY"),
     case("[GG] interior '..' that stays inside the repo is still an anchor", "GREEN",
          prose("PC-B1.json", "see docs/../SPEC.md:5")),
+    # A capture glued to a longer run is a PARTIAL path. Past-EOF is what makes the case
+    # discriminating: the RED it used to produce could only come from binding the tail to
+    # the real in-repo SPEC.md, so GREEN here is the wrong bind being gone, not absence.
+    case("[RB/GA] partial capture off an outside path does not bind the in-repo tail",
+         "GREEN", prose("PC-B1.json", "see /tmp/foo+SPEC.md:999999")),
+    case("[RB/GA] partial capture naming nothing in the repo is discarded silently",
+         "GREEN", prose("PC-B1.json", "see /tmp/foo+ghost_not_in_this_repo.md:5")),
+    # 24 live refs sit behind a parenthesis; a boundary set without it stops checking them.
+    case("[GG] parenthesised ref is still bounds-checked", "RED",
+         prose("PC-B1.json",
+               "the predicate (crates/hylla-storage-libsql/src/apply.rs:999999)"),
+         needle="stale prose anchor"),
 
     # --- context_block anchors reach the filesystem by two more routes than _resolve's
     # `REPO / name`: the whole-file branch, and the bare-basename rglob every branch shares.

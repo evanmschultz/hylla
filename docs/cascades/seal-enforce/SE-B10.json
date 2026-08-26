@@ -7,7 +7,7 @@
   "lens": null,
   "title": "A PARTIAL prose capture must never bind - discard it instead of resolving",
   "objective": "Three droplets widened PROSE_REF and Sol found more shapes each time. Stop chasing completeness; remove the class that produces a FALSE GREEN.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "SE-B9"
@@ -52,7 +52,8 @@
     "python3 -B .claude/skills/cascade/check_nodes_test.py"
   ],
   "unknowns": [
-    "Whether any live record relies on a partial capture to pass today. The tuple answers it: a ref that stops being checked cannot turn a directory RED, only less-verified."
+    "Whether any live record relies on a partial capture to pass today. The tuple answers it: a ref that stops being checked cannot turn a directory RED, only less-verified.",
+    "KNOWN RESIDUAL, unchanged and deliberately not fixed: `/tmp/My Repo/SPEC.md` at line 5 still captures `Repo/SPEC.md` and reports a false MISSING, because the capture is preceded by a real space and no boundary test can see it. That is NOISE, not a false green - the dangerous direction is a wrong OK, and this reports a problem that is merely wrong about which file. Fixing it needs the path parsing this droplet exists to stop."
   ],
   "seams": [],
   "require_children_complete": false,
@@ -63,7 +64,26 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "THE STRATEGY CHANGED HERE, DELIBERATELY. SE-B5, SE-B5a and SE-B5b each widened the regex and each was refuted by a shape the next round found - Unicode, spaces, `//`, `/./`, hidden components. Ad-hoc path parsing of free prose does not terminate. What actually matters is not the MISSES but the WRONG BINDS: a missed ref is a lost check, while `/tmp/foo+SPEC.md` reporting ('ok', 770) is a FALSE confirmation. This droplet kills the wrong-bind class and accepts prose scanning as best-effort, leaving context_blocks - structured, anchored, already correct - as the authoritative surface."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE BUILDER DEVIATED FROM MY ACCEPTANCE AND WAS RIGHT. Clause 2 said the token must extend to a boundary, implying BOTH edges. It implemented HEAD-ONLY and justified it by MEASUREMENT rather than argument. Orchestrator re-derived independently over live records: 415 prose refs scanned, a right-edge test would DISCARD 216 of them - over half - top offender `-` at 142, which is the `:200-204` range style we use constantly. My clause would have broken the checker on more than half its own corpus. It also measured the LEFT edge and found 24 refs preceded by `(`, which is why `(` is in the boundary set rather than an afterthought."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "AND THE DEEPER REASON HEAD-ONLY IS NOT A COMPROMISE: PROSE_REF's tail `\\.(?:rs|md|...)):(\\d+)` is anchored and greedy, so a capture CANNOT stop short of its own end. Every wrong bind is therefore a HEAD truncation, and a head test closes the whole class. That argument TERMINATES. Enumerating trailing punctuation does not, which is the same non-terminating trap that made SE-B5/B5a/B5b lose three rounds in a row."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "ts": "2026-08-26",
+    "evidence": [
+      "THE FALSE GREEN IS GONE: `/tmp/foo+SPEC.md` at line 5 captured `SPEC.md`, resolved to the REAL in-repo file and returned ('ok', 770) with NO problem. It is now discarded, unchecked. The line-999999 variant proves the bind was real - it reported `stale prose anchor` about a path pointing at /tmp.",
+      "PROSE_REF IS BYTE-IDENTICAL - orchestrator diffed it: the only changed line is the call site, `findall` -> `finditer`, because a boundary test needs match POSITIONS. The regex was not widened, which is what the last three droplets did and what got refuted three times.",
+      "Every shape the prior droplets legitimately fixed still reports: interior `..`, leading `../`, and plain absolute outside all still ESCAPE. Every passing ref still resolves.",
+      "Suite 68 -> 71. Nine-directory tuple EXACT at 0,35,0,3,0,0,27,0,19 - so ZERO live refs stopped being checked, which answers this droplet's own `unknowns` in both directions."
+    ]
+  }
 }

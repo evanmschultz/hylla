@@ -346,11 +346,29 @@ def _resolve(name: str) -> tuple[str, object]:
         return "ambiguous", sorted(str(c.relative_to(REPO)) for c in inside)[:4]
     return "missing", None
 
+def _token_head(text: str, i: int) -> bool:
+    """Does the capture at <i> START a whole prose token?
+
+    A capture glued to a longer run is a PARTIAL path: `/tmp/foo+SPEC.md` yields `SPEC.md`,
+    which resolves to the real in-repo file and certifies an OUTSIDE anchor GREEN. A missed
+    ref is an unchecked ref; a wrong bind is a false confirmation, so the partial is
+    DISCARDED, silently — prose scanning is best-effort and a path-like string the pattern
+    cannot parse is not a defect in the record.
+
+    Head only: the pattern's `.<ext>:<digits>` tail is greedy and anchored, so a capture
+    cannot stop short of its own end. `(` opens the boundary set because a parenthetical
+    citation is prose, not a path prefix.
+    """
+    return i == 0 or text[i - 1] in " \t\r\n'\"`("
+
+
 for nid, n in nodes.items():
     prose = [("objective", n.get("objective") or "")]
     prose += [("acceptance", a) for a in (n.get("acceptance") or []) if isinstance(a, str)]
     for field, text in prose:
-        for ref, line in sorted(set(PROSE_REF.findall(text))):
+        for ref, line in sorted({(m.group(1), m.group(2))
+                                 for m in PROSE_REF.finditer(text)
+                                 if _token_head(text, m.start())}):
             status, info = _resolve(ref)
             if status == "ambiguous":
                 cands = info if isinstance(info, list) else []
