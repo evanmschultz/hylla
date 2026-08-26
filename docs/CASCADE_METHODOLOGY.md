@@ -124,6 +124,31 @@ separate worktrees — it surfaces at merge instead of at build. Plan-QA's "no t
 a file without `blocked_by`" check is what keeps lanes genuinely independent; worktrees do not repeal
 it. The GDD ∩ Community-rename collision on `hylla-mcp/{registry.rs,lib.rs}` is the live example.
 
+## 2.3 TEST SCOPE IS A SHARED RESOURCE — plan around it, do not discover it
+
+**An agent runs ONLY the tests covering what it touched.** The narrowest command that exercises its
+own change: `cargo nextest run -p <crate> -E <filter>`, or the single suite file it edited. Never the
+full workspace, never `cargo xtask ci`. Those are the ORCHESTRATOR's, run once on a quiet tree.
+
+**THE PLANNING OBLIGATION.** Two droplets may run CONCURRENTLY only if their narrowest test commands
+are DISJOINT. If both would run `-p hylla-storage`, they are not parallel work — they are serial work
+that has not been ordered yet, and the plan must give one a `blocked_by` on the other.
+
+**This is physical, not stylistic.** Concurrent Cargo against one target directory blocks on
+`.cargo-lock`, so two droplets testing the same crate do not run twice as fast — one waits, and the
+wait is invisible until someone wonders why a wide fan-out took as long as a serial one. Suites that
+bind a port or open a fixture database do worse than wait: they fail, and the failure looks like a
+product bug rather than a scheduling one.
+
+**File overlap and TEST overlap are different questions.** Two droplets can touch disjoint files and
+still share a test scope — a change in `hylla-model` and a change in `hylla-storage` both land under
+that storage crate's suite if it exercises both. Decide on the COMMAND each droplet will run, not on
+the paths it edits.
+
+**Write the command into the record.** `validation_plan` carries the exact narrowest invocation. A
+droplet whose validation plan is "run the tests" cannot be checked for collision against its
+siblings, which makes the whole rule unenforceable.
+
 ## 2.2 LANE INTEGRATION — the gate-keeping that makes wide parallelism safe
 
 Wide lanes are only worth it if integration is cheap. Three failure modes make it expensive, and each
@@ -504,7 +529,8 @@ was therefore subject to none of the checks below. Shallow cascades are exactly 
 `blocked_by` is easiest to overlook.
 
 It checks: blocker graph is acyclic · no two
-sibling droplets share a file without an explicit `blocked_by` · leaf acceptance criteria compose
+sibling droplets share a file without an explicit `blocked_by` · **no two droplets that may run
+CONCURRENTLY share a TEST SCOPE** (§2.3) · leaf acceptance criteria compose
 into the cascade's stated outcome · no orphan droplets · **every `blocked_by` id resolves to a node
 that exists** · **no id is used twice, in this file or any sibling cascade file.**
 

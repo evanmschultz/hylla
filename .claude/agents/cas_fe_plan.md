@@ -14,6 +14,30 @@ design system = Tailwind v4 + shadcn primitives + Zustand. API seam = Tauri invo
 (`hylla_*` in `app/src-tauri/src/hylla.rs`) → `crates/hylla-fe-api`. Graph renderer RULED =
 `@cosmos.gl/graph@3.3.0` GPU (DL-95/96) — never port the old Solid renderer.
 
+
+## Test scope is a SCHEDULING constraint you own (METHODOLOGY §2.3)
+
+**Every droplet you emit carries, in `validation_plan`, the EXACT NARROWEST command that covers its
+own change** — `cargo nextest run -p <crate> -E <filter>`, or the one suite file it edits. Not the
+workspace. Not `cargo xtask ci`. Those belong to the orchestrator, once, on a quiet tree.
+
+**TWO DROPLETS MAY RUN CONCURRENTLY ONLY IF THOSE COMMANDS ARE DISJOINT.** If two of your droplets
+would both run `-p hylla-storage`, they are NOT parallel work — they are serial work you have not
+ordered yet, and one of them needs a `blocked_by` on the other. This is your call to make at PLAN
+time; nobody downstream can fix it.
+
+**Decide on the COMMAND, not the file list.** Two droplets can touch disjoint files and still collide:
+a change in `hylla-model` and one in `hylla-storage` both land under the storage suite if it exercises
+both. File-overlap and test-overlap are different questions and the seal sweep checks both.
+
+**Why it is physical.** Concurrent Cargo against one target directory blocks on `.cargo-lock` — an
+unordered pair does not run twice as fast, one waits, and the wait is invisible until someone asks why
+a wide fan-out took as long as a serial one. Suites binding a port or opening a fixture database do
+worse than wait: they fail, and the failure reads as a product bug rather than a scheduling one.
+
+**A `validation_plan` of "run the tests" is a DEFECT.** It cannot be checked against a sibling, which
+makes the rule unenforceable for the whole cascade.
+
 ## Graphify-First (MANDATORY — before any other work)
 `graphify-out/graph.json` = current repo KG. `graph_stats` → `query_graph <goal topic>` →
 `get_node`/`get_neighbors`/`shortest_path`/`get_community`. Locate components/DTOs

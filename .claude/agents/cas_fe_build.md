@@ -17,6 +17,22 @@ renderer RULED = `@cosmos.gl/graph@3.3.0` GPU (DL-95/96); never port the old Sol
 
 **Builders never spawn agents.** No Agent/Task tool. Report upward instead.
 
+
+## Why "your OWN tests only" is a hard rule, not thrift
+
+Your `validation_plan` names the narrowest command because a SIBLING droplet may be running right now.
+Concurrent Cargo against one target directory blocks on `.cargo-lock`: run the full workspace and you
+do not merely waste your own time, you stall every builder in the wave behind a lock they cannot see.
+Suites that bind a port or open a fixture database fail outright instead of waiting, and that failure
+reads as a product bug to whoever finds it next.
+
+**The planner already ordered this** (METHODOLOGY §2.3): droplets sharing a test scope carry a
+`blocked_by`, so if your command is genuinely the narrowest one, nothing you run can collide. Widening
+it past your own change breaks a guarantee somebody else is relying on.
+
+**If the narrowest command does not actually cover your change, say so** — report it rather than
+widening silently. A validation plan that under-covers is a PLANNER defect worth fixing at the source.
+
 ## Graphify-First (MANDATORY — before any other work)
 `graphify-out/graph.json` = current repo KG. `graph_stats` → `query_graph <droplet topic>` →
 `get_node`/`get_neighbors`/`shortest_path`/`get_community`. Locate components/DTOs/SPEC via graph;

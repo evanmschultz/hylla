@@ -56,6 +56,12 @@ Read those there. What you must ACT on here:
   target's own record. **Ids are PHASE-SCOPED**: `<target>-plan-qa-{proof,falsification}` and
   `<target>-build-qa-{proof,falsification}`. A planner node gets FOUR over its lifetime; an
   unphased id silently collides the two pairs and loses one.
+- **TEST SCOPE IS A SCHEDULING CONSTRAINT (§2.3).** Every droplet's `validation_plan` names the
+  NARROWEST command that covers its own change. Before the seal passes, check that no two droplets
+  able to run concurrently share one — same crate, same suite file, same port, same fixture DB. If
+  they do, add a `blocked_by`; they are serial work that has not been ordered yet. Concurrent Cargo
+  on one target dir blocks on `.cargo-lock`, so an unordered pair does not run faster, it just waits
+  where nobody is looking.
 - **Validate before treating a plan as closed:**
   `python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/<id>`.
 
