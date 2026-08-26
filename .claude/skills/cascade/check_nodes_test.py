@@ -284,13 +284,18 @@ RESULTS = [
     # The seal was prose only: a QA node marked complete while carrying a
     # refuting verdict left its dependents structurally unblocked, and the
     # checker was GREEN through it. Comments do not bound execution.
-    case("qa node complete with a refuting verdict", "RED",
+    # The guard stays; only what it TELLS the caller changed. Routing a refuting
+    # round to `failed` seals the cascade shut, so the diagnostic must name
+    # comments[]+`pending`, and the needle pins that it does.
+    case("[RB/GA] qa node complete with a refuting verdict still REDs, "
+         "and routes the refutation to comments[]", "RED",
          lambda d: edit(d, "PC-plan-qa-proof.json",
                         lambda n: (n.__setitem__("status", "complete"),
                                    n.__setitem__("outcome", {
                                        "verdict": "not supported",
-                                       "evidence": [], "ts": "2026-08-09"})))),
-    case("qa node complete with a sealing verdict is legal", "GREEN",
+                                       "evidence": [], "ts": "2026-08-09"}))),
+         needle="Record the refutation in comments[] and leave status 'pending'"),
+    case("[GG] qa node complete with a sealing verdict is legal", "GREEN",
          lambda d: edit(d, "PC-plan-qa-proof.json",
                         lambda n: (n.__setitem__("status", "complete"),
                                    n.__setitem__("outcome", {

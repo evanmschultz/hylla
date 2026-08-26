@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Checker: stop naming `failed` as the required refutation status",
   "objective": "Correct the checker's two refutation messages without touching the guard they protect.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "SE-B4"
@@ -52,6 +52,23 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "THE BUILDER CORRECTED THE ORCHESTRATOR'S BRIEF: it stated 4 GREEN / 5 RED; the real count is 5 GREEN / 4 RED, because doc-consol was migrated to the DL-236 shape earlier the same day and the brief was written without accounting for it. Verified independently: 5 GREEN, 4 RED. The record stands corrected here rather than in the brief, which is gone."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "ts": "2026-08-25",
+    "evidence": [
+      "orchestrator re-ran check_nodes_test.py: 52/52 passed",
+      "MESSAGE-ONLY verified MECHANICALLY, not by claim: `git diff` on the production file grepped for changed def/for/if/SEALING lines returns ZERO - no symbol, no control flow",
+      "the guard is intact: the existing refuting-verdict-plus-complete case still REDs, now pinned by a needle on the NEW text, so it proves both that the rule survived and that the message changed",
+      "nine directories identical before and after, zero verdict changes",
+      "git diff --numstat: check_nodes.py 7/3, check_nodes_test.py 8/3",
+      "agent_audit ac0d58268f47b9d4f: zero errors, zero git mutations, zero out-of-scope, two files"
+    ]
+  }
 }

@@ -162,7 +162,9 @@ for nid, n in nodes.items():
                         f"`parent` is tree shape ONLY, never ordering (FORMAT.md)")
 
 # A refuting lens marked `complete` unblocks every dependent naming it in blocked_by — seal gone,
-# checker green. Refuting verdict belongs in `failed` (DL-212).
+# checker green. A refutation is an intermediate round: it belongs in `comments[]` with status
+# `pending`, so a later round can close it. `failed` is TERMINAL — a refuting round routed there
+# seals the cascade permanently shut, so it is reserved for a genuinely dead node.
 SEALING_VERDICTS = {"supported", "sealed", "sealed-pre-fork", "supported-pre-fork"}
 for nid, n in nodes.items():
     if not n.get("kind", "").startswith("qa") or n.get("status") != "complete":
@@ -175,8 +177,10 @@ for nid, n in nodes.items():
     v = str(oc["verdict"]).strip().lower()
     if v not in SEALING_VERDICTS:
         problems.append(f"{nid}: QA node is 'complete' but its verdict {oc['verdict']!r} does not "
-                        f"SEAL. A refuting lens must be status 'failed', not 'complete' — "
-                        f"otherwise its dependents are structurally unblocked (DL-212). "
+                        f"SEAL. Record the refutation in comments[] and leave status 'pending' "
+                        f"so a later round can close it — 'complete' here structurally unblocks "
+                        f"its dependents, and 'failed' is TERMINAL, for a genuinely dead node "
+                        f"only (DL-212). "
                         f"Sealing verdicts: {sorted(SEALING_VERDICTS)}")
 
 # The seal is DL-212's planning->building barrier expressed as an ordering edge instead of prose.
