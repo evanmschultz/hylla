@@ -34,6 +34,7 @@
   ],
   "crates": [],
   "acceptance": [
+    "ONE TOTAL ORDER, and EVERY status has a destination. The output is, in this order and no other: (1) rows whose status is `KNOWN FALSE` or `CONTRADICTED`, the prelude; (2) LIST A FINISHED; (3) LIST B PLANNED; (4) LIST C UNRESOLVED - every `UNVERIFIED` row and every duplicate the pair-ledger could not reconcile, which is where `unresolved` routes to the dev rather than vanishing. An earlier draft said contradictions lead AND separately ordered duplicates first, which is not one order; and `UNVERIFIED` had no destination at all, so those rows would have been silently dropped.",
     "ROW FORMAT CARRIES `modality` AND `claim_type`, not just the status token. Without them a NORMATIVE `MUST` row is indistinguishable from a finished status report on the deletable list, and the dev authorizes deleting an invariant.",
     "THE OUTPUT IS THE TWO NUMBERED LISTS the root specifies, preceded by the CONTRADICTED rows. One line per item. A row that cannot fit one line is two rows, never a paragraph.",
     "EVERY `SHIPPED` ROW CARRIES A CODE `file:line` THAT RESOLVES. Spot-verify a sample against real bytes and report the sample size; a row whose evidence does not resolve is downgraded to `UNVERIFIABLE` and said so.",

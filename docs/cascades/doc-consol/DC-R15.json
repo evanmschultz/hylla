@@ -6,7 +6,7 @@
   "kind": "research",
   "lens": null,
   "title": "Claim inventory: MVP_DECISIONS_LOG.md",
-  "objective": "Extract every claim per CLAIM_SCHEMA.md from these sources and classify each against real bytes. Read-only. Produces inventory only - decides nothing. Source volume: 3895 lines.",
+  "objective": "Extract every claim per CLAIM_SCHEMA.md from these sources and classify each against real bytes. Read-only. Produces inventory only - decides nothing. Source volume: 4007 lines.",
   "status": "pending",
   "risky": true,
   "blocked_by": [

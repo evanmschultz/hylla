@@ -15,7 +15,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "THE DEV RECEIVES: contradicted rows first, then LIST A (FINISHED, deletable, with code evidence), then LIST B (PLANNED, to confirm). He rules per row by number. This cascade CLOSES at that ruling; folding and deletion are a separate cascade with its own seal.",
+    "THE DEV RECEIVES: contradicted rows first, then LIST A (FINISHED - deletable ONLY where the row is not normative; a MUST or `claim_type: normative` row is flagged NOT-DELETABLE-WITHOUT-RELOCATION), then LIST B (PLANNED, to confirm), then LIST C (UNRESOLVED, routed). He rules per row by number. This cascade CLOSES at that ruling; folding and deletion are a separate cascade with its own seal.",
     "EVERY merged row has a recorded dev disposition - not only prioritized ones, and not only surviving ones.",
     "The fold/delete work is planned as a SEPARATE cascade, and no file is deleted before that cascade passes its own DL-212 whole-tree seal.",
     "The fold cascade's scope includes an ENFORCEABLE drift check (dev-ruled 2026-08-23), so DL-203's one-fact-one-file rule stops being UNENFORCED."

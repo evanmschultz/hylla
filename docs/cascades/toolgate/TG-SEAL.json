@@ -5,7 +5,7 @@
   "structural_type": "confluence",
   "kind": "seal",
   "lens": null,
-  "title": "Seal: no builder dispatches until both plan-QA lenses pass",
+  "title": "Seal: no builder dispatches until both lenses report with no BLOCKING finding open",
   "objective": "DL-236 part 2 - the whole-tree barrier as a NODE.",
   "status": "pending",
   "risky": false,
@@ -16,7 +16,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Both plan-QA lenses PASSED. A refuting lens leaves this blocked."
+    "BOTH plan-QA lenses have REPORTED, and NO `BLOCKING` finding remains open. Per DL-237 part 1 only BLOCKING findings block a seal; MAJOR and MINOR findings are ROUTED into node records or `docs/DEFERRED.md` and fixed during the run. A lens returning REFUTED with only MAJOR/MINOR findings does NOT leave this blocked - the earlier 'both lenses PASSED, a refuting lens leaves this blocked' wording predates DL-237 and is what it amended."
   ],
   "context_blocks": [],
   "sizing": null,

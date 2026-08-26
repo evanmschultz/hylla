@@ -5,7 +5,7 @@
   "structural_type": "droplet",
   "kind": "research",
   "lens": null,
-  "title": "Claim inventory: MVP_EXECUTION_PLAN.md",
+  "title": "Claim inventory: MVP_EXECUTION_PLAN.md, app/ROADMAP.md, packaging/lagom/README.md",
   "objective": "Extract every claim per CLAIM_SCHEMA.md from these sources and classify each against real bytes. Read-only. Produces inventory only - decides nothing. Source volume: 354 lines.",
   "status": "pending",
   "risky": true,
@@ -17,6 +17,7 @@
   ],
   "crates": [],
   "acceptance": [
+    "THIS LANE OWNS THE TWO PLANNING DOCS THE MANIFEST MISSED. `app/ROADMAP.md` carries an explicit 'Planned' backlog and was excluded WHOLESALE by the manifest's `app/` directory rule; `packaging/lagom/README.md` assigns future G12b work and was classified non-planning. The dev's requirement is ALL MDs MEANT FOR PLANNING - a directory-wide exclusion is not an adjudication, and neither file's planning content had an owner.",
     "STATUS TOKENS COME FROM `CLAIM_SCHEMA.md`, WHICH ALREADY DEFINES THEM - a lane MUST NOT invent a vocabulary. For `claim_type: code` the tokens are `IN CODE + E2E-CONFIRMED` \u00b7 `IN CODE, NOT E2E-CONFIRMED` \u00b7 `PLANNED / NOT IN CODE` \u00b7 `UNVERIFIED` \u00b7 `KNOWN FALSE`; every other claim_type uses `CURRENT` \u00b7 `STALE` \u00b7 `CONTRADICTED` \u00b7 `UNENFORCED` \u00b7 `PARTIALLY-ENFORCED` \u00b7 `UNVERIFIED`. THE RULE THE SCHEMA LACKS, AND IT IS THE ONE THAT MATTERS HERE: **a production symbol with ZERO PRODUCTION CALLERS IS NOT `IN CODE`** - it is `PLANNED / NOT IN CODE`, and the lane NAMES the search that proved the absence. `IN CODE` requires a named PRODUCTION CALL PATH, not a definition site. MEASURED examples of the exact shape this guards against: `crates/hylla-runtime/src/routes.rs:52` `to_harness_profile` is a non-test symbol whose only references are its own tests, and `hylla-runtime` has ZERO reverse dependencies in any Cargo.toml; `hylla-workflow`'s `Engine` is referenced outside its crate only from tests and one example. Marking either `IN CODE` would put it on the deletable list for wiring that does not run.",
     "THIS LANE READS CODE, NOT ONLY THE DOCUMENT. For every claim asserting behaviour, LOCATE the implementing symbol (graphify-first, then real bytes), record its `file:line`, AND establish whether a PRODUCTION path reaches it - or record that a search was run, found nothing, and name the search. `HYLLA.md` \u00a71 is NORMATIVE ARCHITECTURE and says so outright, so a claim appearing there is not `IN CODE` because the constitution describes it. `SPEC.md` is normative detail and carries the same hazard.",
     "Every row conforms EXACTLY to CLAIM_SCHEMA.md - all ten required fields present. Different fields break the DC-C1 merge and FAIL.",
@@ -54,6 +55,20 @@
       "importance": "primary",
       "anchor_state": "existing",
       "label": "Unit specs/tracks; wave framing superseded by handoff groups."
+    },
+    {
+      "kind": "doc",
+      "ref": "app/ROADMAP.md:1",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "FE roadmap with a Planned backlog - excluded by the manifest's app/ rule. RE-DERIVE"
+    },
+    {
+      "kind": "doc",
+      "ref": "packaging/lagom/README.md:1",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "lagom profiles; assigns future G12b work while classified non-planning. RE-DERIVE"
     }
   ],
   "sizing": null,
