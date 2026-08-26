@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build-QA proof: SE-B3",
   "objective": "Verify the transitivity rule.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B3",
@@ -29,6 +29,22 @@
   "require_children_complete": false,
   "target_id": "SE-B3",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "Twin could not re-run the suite: the gate refuses bare `python3` for QA personas and exempts only node.py and check_nodes.py <dir>. It relied on SE-P1's executed 52/52 per its own acceptance clause 3, and DECLARED the substitution rather than glossing it. That is the self-defeat class already recorded - build-QA twins cannot execute the suite they verify, which is why the probe runs upstream. It also flagged that its 'GREEN before the change' claim for the two controls is DERIVED, not executed."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "ts": "2026-08-25",
+    "evidence": [
+      "VERDICT SUPPORTED. The walk is NEW and non-destructive: git show 0a4f8d45 is ONE hunk, 30 insertions / 0 deletions; Kahn at check_nodes.py:49-62 is outside it and byte-identical, and `indeg` is never read or written by the new code.",
+      "the seal guard cannot hide a would-be-GREEN cascade: `seals` is populated only for conforming records, and every non-1 case already appended its RED before the guard is reached, so len!=1 implies RED regardless",
+      "multi-hop verified FROM THE TRAVERSAL, not the test name - :220-223 is a DFS worklist, and the three-hop fixture crosses a confluence (PC-B6 -> PC-C1 -> PC-B1 -> SEAL)",
+      "sizing re-derived from --numstat: 30 prod LOC, 2 prod symbols, 1 prod file - under the declared 35/2/1 and far under the 100/3/4 hard bar; `seal_builders` is a third symbol but lives in the TEST file",
+      "EXECUTED on all nine real directories, which is what produced the two record corrections above"
+    ]
+  }
 }
