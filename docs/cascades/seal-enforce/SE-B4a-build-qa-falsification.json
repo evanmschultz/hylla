@@ -30,6 +30,12 @@
   "require_children_complete": false,
   "target_id": "SE-B4a",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "ROUND 1 VERDICT: REFUTED (Sol). Held in comments[] at status `pending` per the checker's own sealing rule. FINDINGS: BLOCKING - the primary acceptance anchors resolve but point at UNRELATED code. SE-B4a.json:21-23 and :31-34 cite check_nodes.py:103-117, which is BUILD-QA/twin logic. The actual hazard comment is :164-167 and the diagnostic is :179-184. || MINOR - sizing says 8 prod LOC / 10 test LOC; commit 1368840f and the record's own numstat show 7 prod / 8 test, and ZERO changed-or-new production symbols. || MINOR - check_nodes_test.py:324 uses an undefined `[RR]` tag; the legend at :176-177 defines only RB/GA and GG. || MINOR - 'suite unmodified apart from one case' is imprecise: the sealing-verdict control at :298 was also RELABELLED. No case was deleted."
+    }
+  ],
   "outcome": null
 }

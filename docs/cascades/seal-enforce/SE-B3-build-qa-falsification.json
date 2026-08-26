@@ -30,6 +30,12 @@
   "require_children_complete": false,
   "target_id": "SE-B3",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "ROUND 1 VERDICT: REFUTED (Sol). Held in comments[] at status `pending` per the checker's own sealing rule. FINDINGS: BLOCKING - 'reachable from ITS CASCADE's seal' is not enforced. Seal discovery and traversal are DIRECTORY-GLOBAL and never compare `cascade` fields (check_nodes.py:190-202, :229-237). Orchestrator reproduced on the CLOSED gate-fix directory: setting GF-SEAL.cascade or GF-B1.cascade to 'other-cascade' both return GREEN. || MINOR - sizing conflates code BLOCKS with production SYMBOLS: the record says 2 symbols / 35 prod LOC / 70 test LOC; commit 0a4f8d45 is 30 prod / 32 test with ONE new top-level symbol, `downstream_of`. The application block at :229 is not a symbol. || MINOR - 'report literal output' is unmet: check_nodes_test.py:89-94 prints checker output only on FAILURE, so a passing RED case reports only its label."
+    }
+  ],
   "outcome": null
 }

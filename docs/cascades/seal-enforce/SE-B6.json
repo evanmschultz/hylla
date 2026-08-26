@@ -1,0 +1,58 @@
+{
+  "id": "SE-B6",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Validate node-record SHAPE before any rule reads it",
+  "objective": "`blocked_by` as a dict returns GREEN today because :45-47 and :138 iterate it and get KEYS. Every downstream rule trusts a shape nothing checks.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SE-B5"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "EXECUTED RED-BEFORE / GREEN-AFTER: a record whose `blocked_by` is `{\"X\": true}` currently returns GREEN and MUST become a reported problem naming the FIELD and the ACTUAL type.",
+    "Validation covers the fields the rules actually read: `blocked_by` list[str], `id`/`kind`/`structural_type`/`cascade` str, `comments` list. A field absent entirely keeps its CURRENT behaviour - this droplet adds TYPE checking, not REQUIREDNESS, and turning an optional field required is a FAIL.",
+    "All nine directories re-run; the problem tuple changes ONLY where a genuinely malformed record exists, and any such record is NAMED in the outcome.",
+    "All existing cases stay green, zero deleted, zero modified."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/check_nodes.py:45",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "blocker collection - RE-DERIVE, six droplets have shifted this file"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 22,
+    "prod_files": 1,
+    "test_loc": 30,
+    "note": "one new validate_shape() called before the rule loop"
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "Minted from a Sol build-QA BLOCKING, reproduced by the orchestrator against the CLOSED gate-fix directory before minting. Serialized behind SE-B5 because all four droplets edit check_nodes.py."
+    }
+  ],
+  "outcome": null
+}

@@ -33,6 +33,12 @@
   "require_children_complete": false,
   "target_id": "SE-B3a",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "ROUND 1 VERDICT: REFUTED (Sol). Held in comments[] at status `pending` per the checker's own sealing rule. FINDINGS: BLOCKING - coverage does not validate the twin records. check_nodes.py:123-129 accepts EITHER QA kind and never checks the blocker edge required at :84-87. Orchestrator reproduced: both GF-B1 twins set to `qa-falsification` returns GREEN. || MAJOR - a malformed `blocked_by` OBJECT bypasses the rule. check_nodes.py:45-47 and :138 treat dict KEYS as blocker ids. Orchestrator reproduced: GF-B2.blocked_by as a dict returns GREEN. No type validation anywhere. || MINOR - the outcome says all six negative fixtures were GREEN before the change; the `qa_phase: plan` fixture was already RED because it enlarged plan_twins and invalidated the seal. Five GREEN->RED flips and one RED->RED, not six. || MINOR - SE-B3a.json:28 cites check_nodes.py:95-101; the actual status==complete gate is elsewhere. Anchor resolves, points at the wrong code."
+    }
+  ],
   "outcome": null
 }
