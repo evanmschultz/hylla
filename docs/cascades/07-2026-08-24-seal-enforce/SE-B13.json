@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "SE-SEAL",
-    "SE-B12"
+    "SE-B12",
+    "SE-B14"
   ],
   "paths": [
     ".claude/skills/cascade/check_nodes.py"

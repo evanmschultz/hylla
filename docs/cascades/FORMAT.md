@@ -271,8 +271,12 @@ whole line — the assertion is `in`, not equality, so trailing edits do not bre
 
 **Two constraints.**
 A `ref` with NO line number takes the whole-file branch, which has no cited line to assert against, so
-an `anchor_text` there is currently IGNORED rather than rejected. Do not rely on it. Fail-loud
-rejection for that shape is owed.
+an `anchor_text` there is REJECTED — the checker names the id, the ref and the field rather than
+skipping the block. Same for a value that is present but empty or not a string.
+**Three shapes still slip through and are NOT rejected yet:** `anchor_state: "new"` carrying an
+`anchor_text`, a `context_block` with an `anchor_text` and NO `ref` key at all (the missing `ref` is
+not reported either), and a `ref` that is only whitespace. Do not rely on `anchor_text` in any of
+those three.
 The value is matched literally against the file's own bytes, so it is subject to the same quoting rule
 as any other example: keep a `<path>:<line>` out of it, or the checker validates your example as a
 reference.

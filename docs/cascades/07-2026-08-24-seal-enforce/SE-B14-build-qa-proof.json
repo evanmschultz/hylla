@@ -1,0 +1,38 @@
+{
+  "id": "SE-B14-build-qa-proof",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: no context_block escapes verification",
+  "objective": "Confirm (proof) or refute (falsification) that a context_block can no longer reach the end of validation unverified. FALSIFICATION's named most-likely-wrong, derived independently: the fix will be written against the three shapes NAMED in the record and will miss the fourth. Enumerate every route by construction rather than by example - walk the loop and list each branch that can reach its end without comparing the field or reporting why. Also attack zero-migration: does any real record in the 11 directories hold one of these shapes today, and does its count therefore legitimately change?",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B14"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A REFUTING finding names a concrete record shape that still passes silently, with executed checker output showing GREEN over it.",
+    "A SUPPORTING finding enumerates the loop's branches and shows each either compares or reports."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py against purpose-built records in a scratch copy, plus the suite. Read-only on the real directories."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B14",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

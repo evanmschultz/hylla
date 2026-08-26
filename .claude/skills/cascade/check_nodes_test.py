@@ -173,15 +173,18 @@ def prose(name, text):
     return lambda d: edit(d, name, lambda n: n["acceptance"].append(text))
 
 
-def anchor(name, ref, text=None):
+_OMIT = object()
+
+
+def anchor(name, ref, text=_OMIT):
     """Append an anchor_state 'existing' context_block citing <ref>.
 
-    `text` sets the OPTIONAL anchor_text; omitting it is the pre-existing shape every
-    live record still carries.
+    `text` sets the OPTIONAL anchor_text. Only the _OMIT default drops the KEY, so a case
+    can inject null and every other unusable value the key is allowed to hold.
     """
     cb = {"kind": "code", "ref": ref, "importance": "supporting",
           "anchor_state": "existing", "label": "fixture"}
-    if text is not None:
+    if text is not _OMIT:
         cb["anchor_text"] = text
     return lambda d: edit(d, name, lambda n: n["context_blocks"].append(cb))
 
@@ -456,6 +459,30 @@ RESULTS = [
          anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1-10",
                 "def _anchor_miss"),
          needle="pointing at code it does not describe"),
+
+    # --- an anchor_text the checker CANNOT compare is rejected, never dropped: a ref with
+    # no line range has nothing to read, and a value no comparison accepts enforces nothing,
+    # while its author believes both are enforced. Absent KEY stays untouched. ---
+    case("[RB/GA] whole-FILE ref carrying anchor_text", "RED",
+         anchor("PC-B1.json", "SPEC.md", "Storage trait"),
+         needle="anchor_text"),
+    case("[RB/GA] whole-DIRECTORY ref carrying anchor_text", "RED",
+         anchor("PC-B1.json", "docs/cascades", "FORMAT.md"),
+         needle="anchor_text"),
+    case("[GG] whole-file ref with NO anchor_text key stays GREEN", "GREEN",
+         anchor("PC-B1.json", "SPEC.md")),
+    case("[RB/GA] EMPTY anchor_text", "RED",
+         anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1", ""),
+         needle="EMPTY anchor_text"),
+    case("[RB/GA] anchor_text that is an int", "RED",
+         anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1", 123),
+         needle="anchor_text of type int"),
+    case("[RB/GA] anchor_text that is a list", "RED",
+         anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1", ["x"]),
+         needle="anchor_text of type list"),
+    case("[RB/GA] anchor_text that is null", "RED",
+         anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1", None),
+         needle="anchor_text of type NoneType"),
 
     case("comments are EXEMPT — the append-only audit trail is not rewritten "
          "to satisfy a checker", "GREEN",

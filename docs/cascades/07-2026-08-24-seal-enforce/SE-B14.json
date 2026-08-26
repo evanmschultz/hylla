@@ -1,0 +1,45 @@
+{
+  "id": "SE-B14",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Close the last three silent anchor_text routes",
+  "objective": "Three shapes still reach the end of validation with anchor_text uncompared and NOTHING reported, found by an executed probe rather than by reading: anchor_state 'new' carrying an anchor_text, a context_block with an anchor_text and no ref key at all, and a ref that is only whitespace. The second is the worst of the three because the MISSING ref is not reported either - a context_block with no ref is unverifiable by construction and currently passes silently. RE-DERIVE every site; this file has moved four times.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B12"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A context_block with NO ref key is REPORTED regardless of any other field. A block that cannot be resolved to a location is not a context block.",
+    "anchor_state 'new' carrying an anchor_text is REPORTED. A not-yet-written symbol has no bytes to anchor against, so the pair is contradictory rather than merely unused.",
+    "A ref that is empty or only whitespace is REPORTED.",
+    "ZERO MIGRATION: every cascade directory keeps its exact current problem count unless it genuinely holds one of these shapes. Counts re-derived by RUNNING the checker over all 11 directories before and after, never copied.",
+    "Every new rule carries a test demonstrated RED against the pre-change checker with literal output. Case count RE-DERIVED by AST - it was 85 when this was written.",
+    "AFTER implementing, hunt again for a route this fix does not cover and REPORT it rather than widening scope. This defect class has now recurred four times in this file and twice the next instance was created by the commit that fixed the last."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 25,
+    "test_loc": 55,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py then check_nodes.py over each of the 11 cascade dirs. SHARES A TEST SCOPE with every other check_nodes.py droplet - METHODOLOGY 2.3 forbids concurrent execution with one."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -425,6 +425,25 @@ def _anchor_miss(name: str, start: int, last: int, want: str) -> str | None:
     seg = p.read_text(errors="replace").splitlines()[start - 1:last]
     return None if want in "\n".join(seg) else " | ".join(s.strip() for s in seg)[:160]
 
+def _anchor_text_unusable(nid: str, ref: str, cb: dict) -> str | None:
+    """-> why cb's anchor_text can never be COMPARED | None when comparable or absent.
+
+    Absent key = no claim, zero migration. Present = the author believes the lines are
+    enforced, so any value the comparison silently drops is an anchor nothing checks.
+    """
+    if "anchor_text" not in cb:
+        return None
+    at = cb["anchor_text"]
+    if not isinstance(at, str):
+        return (f"{nid}: context_block cites '{ref}' with anchor_text of type "
+                f"{type(at).__name__} — only a str is comparable against the cited lines")
+    if not at:
+        return (f"{nid}: context_block cites '{ref}' with an EMPTY anchor_text — it "
+                f"matches every range, so it enforces nothing. Give it the bytes it "
+                f"must find, or drop the field")
+    return None
+
+
 for nid, n in nodes.items():
     for cb in n.get("context_blocks") or []:
         if cb.get("anchor_state") != "existing":
@@ -449,8 +468,15 @@ for nid, n in nodes.items():
                                 f"reads is not a repo anchor. Not a missing file — a wrong root")
             elif len(inside) != 1:
                 problems.append(f"{nid}: context_block cites '{ref}' — NO SUCH PATH")
+            if "anchor_text" in cb:
+                problems.append(f"{nid}: context_block cites '{ref}' carrying anchor_text — a "
+                                f"whole-file/whole-directory ref has no line range to read, so "
+                                f"the field is never compared. Cite lines, or drop anchor_text")
             continue
         last = int(end) if end else int(start)
+        unusable = _anchor_text_unusable(nid, ref, cb)
+        if unusable is not None:
+            problems.append(unusable)
         status, info = _resolve(name)
         if status == "ambiguous":
             cands = info if isinstance(info, list) else []
