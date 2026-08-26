@@ -47,8 +47,8 @@ use crate::builder::{CrossFileOutput, link_imports, link_references};
 use crate::cancel::CancelToken;
 use crate::embedding::{
     ContentEmbeddingRuntime, EmbeddingCapability, EmbeddingLowerError, EmbeddingPlan,
-    EmbeddingPlanError, EmbeddingResolveError, lower_content_outcomes, plan_content_embeddings,
-    resolve_embedding_inputs,
+    EmbeddingPlanError, EmbeddingResolveError, eligible_content_count, lower_content_outcomes,
+    plan_content_embeddings, resolve_embedding_inputs,
 };
 use crate::parser::{FileFacts, FileLinkage, FileParser};
 use crate::report::{EmbeddingReceiptSeed, EmbeddingRunReportError, IngestReport, SkippedFile};
@@ -260,6 +260,25 @@ where
         runtime: NonZeroU32,
         /// Width exposed by the selected storage vector index.
         storage: NonZeroU32,
+    },
+    /// No content-embedding declaration is present, yet this ingest carries
+    /// nodes with embeddable content. EMBEDDINGS REQUIRED is a graph-validity
+    /// invariant: publishing eligible content without vectors would mint a graph
+    /// vector search cannot reach. The absent declaration is INVALID INPUT — the
+    /// caller supplies provider, model and dimension; Hylla chooses none of them.
+    ///
+    /// Raised after the ChangeSet is built, because eligibility is a property of
+    /// the built nodes, and before any node reaches storage. The guarantee is
+    /// ZERO NODES WRITTEN, never zero mutation: the working-band reconcile sweep
+    /// runs earlier and its idempotent cleanup of a PRIOR session's residue has
+    /// already committed.
+    #[error(
+        "ingest rejected: {eligible_nodes} node(s) carry embeddable content but no content-embedding declaration is present; declare an embedding provider, model and dimension"
+    )]
+    MissingEmbeddingDeclaration {
+        /// Nodes reporting [`hylla_model::EmbeddingEligibility::Eligible`] in
+        /// the rejected candidate.
+        eligible_nodes: usize,
     },
     /// An embedding-stage failure after the mutating working-band reconciliation
     /// sweep. The exact sweep report travels with the error so cleanup cannot
@@ -1098,6 +1117,17 @@ where
             nodes,
             edges,
         };
+
+        // Eligible content without a declaration is invalid input, and the
+        // built nodes are the earliest point eligibility is knowable. Rejecting
+        // here also precedes the same-candidate checkpoint replay: a vectorless
+        // candidate carrying eligible content must not replay either.
+        if self.content_embedding.is_none() {
+            let eligible_nodes = eligible_content_count(&cs.nodes);
+            if eligible_nodes > 0 {
+                return Err(IngestError::MissingEmbeddingDeclaration { eligible_nodes });
+            }
+        }
 
         // Provider-independent preparation completes before the request digest.
         // A matching durable checkpoint can therefore be authenticated without
@@ -2539,6 +2569,192 @@ mod tests {
                 Utf8PathBuf::from("web/tsconfig.app.json"),
             ],
             "jsconfig.json + tsconfig.*.json variants surface; bare root tsconfig.json does not: {report:?}"
+        );
+    }
+
+    async fn node_rows(
+        storage: &LibsqlStorage,
+        scope: &Scope,
+        snapshot: Option<hylla_model::SnapshotPredicate>,
+    ) -> Vec<Node> {
+        use futures::StreamExt;
+
+        LibsqlStorage::nodes(
+            storage,
+            hylla_model::NodeQuery {
+                scope: Some(scope.clone()),
+                snapshot,
+                ..Default::default()
+            },
+        )
+        .map(|row| row.expect("stream node"))
+        .collect()
+        .await
+    }
+
+    /// Rows STAMPED in the working band, not merely open at that snapshot: a
+    /// committed row stays open across it and would mask the residue sweep.
+    async fn stranded_working_rows(storage: &LibsqlStorage, scope: &Scope, at: Snapshot) -> usize {
+        node_rows(storage, scope, Some(hylla_model::SnapshotPredicate::at(at)))
+            .await
+            .iter()
+            .filter(|node| node.version.version_start.is_working())
+            .count()
+    }
+
+    /// EMBEDDINGS REQUIRED: eligible content with no declaration is invalid
+    /// input, and the rejection precedes every node write.
+    #[tokio::test]
+    async fn vectorless_eligible_content_is_rejected_with_zero_nodes_published() {
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "pub fn f() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/vectorless-eligible", "main").unwrap();
+        let storage = store().await;
+        let (blobs, _bd) = blob_store();
+        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+
+        let error = pl
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect_err("eligible content without a declaration must be rejected");
+        assert!(
+            matches!(
+                error,
+                IngestError::MissingEmbeddingDeclaration { eligible_nodes } if eligible_nodes > 0
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            node_rows(&storage, &Scope::Artifact(artifact), None).await.len(),
+            0,
+            "a rejected ingest publishes no node"
+        );
+    }
+
+    /// The invariant keys on ELIGIBLE CONTENT, never on a row count: a candidate
+    /// carrying nothing embeddable publishes with no vectors, and that is valid.
+    #[tokio::test]
+    async fn vectorless_eligible_free_candidate_publishes_without_vectors() {
+        let dir = TempDir::new().expect("tempdir");
+        let root = utf8_root(&dir);
+        let artifact = ArtifactRef::new("github.com/me/vectorless-eligible-free", "main").unwrap();
+        let dimension = NonZeroU32::new(2).unwrap();
+        let storage = vector_store(dimension).await;
+        let (blobs, _bd) = blob_store();
+        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+
+        let report = pl
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("a candidate with nothing embeddable stays publishable");
+        assert_eq!(report.files_ingested, 0, "{report:?}");
+        // k exceeds the expected row count; count(*) on node_embeddings is banned.
+        let hits = Storage::vector(&storage)
+            .expect("vector capability")
+            .top_k(
+                &[0.0, 0.0],
+                NonZeroU32::new(2).unwrap(),
+                Some(&Scope::Artifact(artifact)),
+            )
+            .await
+            .expect("vector probe");
+        assert!(hits.is_empty(), "no eligible content, no vectors: {hits:?}");
+    }
+
+    /// The guarantee is ZERO NODES WRITTEN and explicitly NOT zero mutation:
+    /// `reconcile_working_band` runs before the ChangeSet exists, so its cleanup
+    /// of a prior session's stranded residue has ALREADY COMMITTED by the time
+    /// eligibility is knowable and the rejection is raised.
+    #[tokio::test]
+    async fn vectorless_eligible_reject_leaves_the_reconcile_write_already_executed() {
+        use futures::StreamExt;
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "pub fn g() -> i32 {\n    2\n}\n")
+            .expect("write fixture");
+        let root = utf8_root(&dir);
+        let artifact =
+            ArtifactRef::new("github.com/me/vectorless-eligible-reconcile", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        let dimension = NonZeroU32::new(2).unwrap();
+        let storage = vector_store(dimension).await;
+        let runtime = ContentEmbeddingRuntime::new(
+            BoundedEmbedder::from_untimed_for_tests(Arc::new(CountingEmbedder {
+                calls: AtomicUsize::new(0),
+            })),
+            GuardConfig {
+                max_input_tokens: 8_192,
+                margin: 0,
+            },
+            TokenCounter::resolve(CL100K_BASE).expect("tokenizer"),
+            TEST_EMBEDDING_MODEL,
+            dimension,
+            FallbackPolicy::Reject,
+        )
+        .expect("validated runtime");
+        let (declared_blobs, _db) = blob_store();
+        IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, declared_blobs)
+            .with_content_embedding(runtime)
+            .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
+            .await
+            .expect("declared ingest publishes");
+        let head_before = node_rows(&storage, &scope, None).await.len();
+
+        // Stranded residue from a crashed edit session.
+        let target = LibsqlStorage::nodes(
+            &storage,
+            hylla_model::NodeQuery {
+                scope: Some(scope.clone()),
+                ..Default::default()
+            },
+        )
+        .map(|row| row.expect("stream node"))
+        .filter(|node| futures::future::ready(node.core.locator.is_some()))
+        .next()
+        .await
+        .expect("a located node to edit");
+        let region = target
+            .core
+            .locator
+            .as_ref()
+            .expect("located node")
+            .region_hash
+            .clone();
+        storage
+            .advance_working(hylla_storage::WorkingAdvance {
+                node: target,
+                expected_snapshot: Snapshot::committed(1).unwrap(),
+                expected_region_hash: region,
+            })
+            .await
+            .expect("stranded edit");
+        let working = Snapshot::working(1, 1).expect("working snapshot");
+        assert_eq!(
+            stranded_working_rows(&storage, &scope, working).await,
+            1,
+            "the stranded working row exists before the rejected ingest"
+        );
+
+        let (blobs, _bd) = blob_store();
+        let error = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .ingest(&root, artifact, Snapshot::committed(2).unwrap())
+            .await
+            .expect_err("a vectorless re-ingest of eligible content must be rejected");
+        assert!(
+            matches!(error, IngestError::MissingEmbeddingDeclaration { .. }),
+            "{error:?}"
+        );
+        assert_eq!(
+            stranded_working_rows(&storage, &scope, working).await,
+            0,
+            "reconcile_working_band already swept the residue before eligibility was knowable"
+        );
+        assert_eq!(
+            node_rows(&storage, &scope, None).await.len(),
+            head_before,
+            "the rejected ingest wrote no node"
         );
     }
 }
