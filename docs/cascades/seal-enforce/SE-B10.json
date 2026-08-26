@@ -1,0 +1,69 @@
+{
+  "id": "SE-B10",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A PARTIAL prose capture must never bind - discard it instead of resolving",
+  "objective": "Three droplets widened PROSE_REF and Sol found more shapes each time. Stop chasing completeness; remove the class that produces a FALSE GREEN.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "SE-B9"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "EXECUTED RED-BEFORE / GREEN-AFTER on the wrong-bind: a prose ref `/tmp/foo+SPEC.md` at line 5 captures only `SPEC.md`, resolves to the REAL in-repo SPEC.md and returns ('ok', 770) GREEN today. After this droplet it MUST NOT bind. Orchestrator reproduced the before-state.",
+    "THE RULE IS A BOUNDARY TEST, NOT A WIDER GRAMMAR: if the captured token does not extend to a whitespace, quote, backtick or end-of-string boundary, DISCARD the match rather than resolving it. Widening PROSE_REF further is explicitly OUT OF SCOPE and a FAIL - that approach has been tried three times and lost three times.",
+    "A DISCARD IS SILENT, NOT A PROBLEM. Prose scanning is best-effort: refs it cannot parse are unchecked, which is the pre-existing state. Emitting a problem for every unparseable path-like string would RED every record that mentions a filename in passing.",
+    "The shapes SE-B5/B5a/B5b legitimately fixed MUST still report: interior `..`, leading `../`, and a plain absolute outside path. Regression here is a FAIL.",
+    "`docs/../SPEC.md`, `./x.md`, a bare basename and every currently-passing ref still resolve. Nine-directory tuple reported; baseline 0,35,0,3,0,0,27,0,19.",
+    "The vacuous B5b test (`lowercased absolute in-repo root in range is GREEN`, which passes with B5b reverted) is fixed in this droplet: relabel it a control, or assert `_contained` directly so reverting inode containment fails."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/check_nodes.py:286",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "PROSE_REF - READ IT, DO NOT WIDEN IT. RE-DERIVE the line."
+    },
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/check_nodes.py:378",
+      "importance": "supporting",
+      "anchor_state": "existing",
+      "label": "CB_REF - anchored `^(.+?)(?::...)?$`, consumes the WHOLE token, which is why the structured surface has none of these bugs. RE-DERIVE."
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 8,
+    "prod_files": 1,
+    "test_loc": 30,
+    "note": "a boundary check at the prose call site. NOT a PROSE_REF change."
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py"
+  ],
+  "unknowns": [
+    "Whether any live record relies on a partial capture to pass today. The tuple answers it: a ref that stops being checked cannot turn a directory RED, only less-verified."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE STRATEGY CHANGED HERE, DELIBERATELY. SE-B5, SE-B5a and SE-B5b each widened the regex and each was refuted by a shape the next round found - Unicode, spaces, `//`, `/./`, hidden components. Ad-hoc path parsing of free prose does not terminate. What actually matters is not the MISSES but the WRONG BINDS: a missed ref is a lost check, while `/tmp/foo+SPEC.md` reporting ('ok', 770) is a FALSE confirmation. This droplet kills the wrong-bind class and accepts prose scanning as best-effort, leaving context_blocks - structured, anchored, already correct - as the authoritative surface."
+    }
+  ],
+  "outcome": null
+}

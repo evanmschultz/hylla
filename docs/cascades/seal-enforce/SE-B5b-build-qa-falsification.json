@@ -36,6 +36,12 @@
   "require_children_complete": false,
   "target_id": "SE-B5b",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ROUND 1 VERDICT: REFUTED (Sol). Held at `pending` per the checker's sealing rule. All three Sol lenses converged on ONE root cause - PROSE_REF's grammar - which is why they are routed to a single droplet rather than three. FINDINGS: BLOCKING - the PROSE/CB asymmetry is NOT closed. `../.github/config.yml`, `//etc/hosts.md` and `/./etc/hosts.md` are all uncaptured by PROSE_REF and all captured by CB_REF. Orchestrator reproduced every one. ACCIDENT - hidden components, doubled separators and dot segments are legitimate path structure. || BLOCKING, and the worst finding of the session - PARTIAL CAPTURE BINDS TO THE WRONG FILE. `/tmp/foo+SPEC.md:5` captures only `SPEC.md`, resolves it to the REAL in-repo SPEC.md, and returns ('ok', 770) GREEN. That is not a missed check; it is an actively FALSE confirmation about a path pointing outside the repo. Orchestrator reproduced. || MAJOR - every context anchor in the record resolved to the wrong bytes (repointed)."
+    }
+  ],
   "outcome": null
 }

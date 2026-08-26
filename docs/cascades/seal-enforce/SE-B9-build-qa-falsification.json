@@ -36,6 +36,12 @@
   "require_children_complete": false,
   "target_id": "SE-B9",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ROUND 1 VERDICT: REFUTED (Sol). Held at `pending` per the checker's sealing rule. All three Sol lenses converged on ONE root cause - PROSE_REF's grammar - which is why they are routed to a single droplet rather than three. FINDINGS: MAJOR - confirms SE-B5b's asymmetry gap from the other side: an ACCEPTANCE ref `//etc/hosts.md` at line 999999 gives problems=0 GREEN while the identical CONTEXT_BLOCK ref reports ESCAPES THE REPOSITORY. ACCIDENT. || MINOR - the B5b test labelled `lowercased absolute in-repo root in range is GREEN` is VACUOUS: it passes with the entire B5b change reverted. Both the parent checker and HEAD return problems=0. Relabel as a control, or test `_contained` directly so reverting inode containment actually fails."
+    }
+  ],
   "outcome": null
 }

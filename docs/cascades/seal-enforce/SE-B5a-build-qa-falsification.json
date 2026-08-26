@@ -38,6 +38,11 @@
   "qa_phase": "build",
   "comments": [
     {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ROUND 1 VERDICT: REFUTED (Sol). Held at `pending` per the checker's sealing rule. All three Sol lenses converged on ONE root cause - PROSE_REF's grammar - which is why they are routed to a single droplet rather than three. FINDINGS: MAJOR - PROSE_REF's body is ASCII-only: `/tmp/e-acute/GROUNDING_MOMENTS.md` with a real accented directory produced NO match while the ASCII equivalent correctly ESCAPED. A spaced path partially matched the wrong suffix. ACCIDENT. || MINOR - three unpinned historical anchors in SE-B5a's acceptance prose now resolve to the wrong code (orchestrator repointed the context_blocks; the PROSE anchors remain)."
+    },
+    {
       "ts": "2026-08-25",
       "author": "orchestrator",
       "body": "Clause 1 named SE-B8, a DEFERRED droplet that no longer sits in this directory. These twins were cloned from SE-B9's, themselves cloned from SE-B8's, and the target name was never rewritten. Same clone-without-rewriting class as sweeping one directory of a two-directory split. A QA lens following it would have verified nothing."

@@ -1,0 +1,61 @@
+{
+  "id": "SE-B11",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Optional `anchor_text` so the checker verifies what a line MEANS, not just its range",
+  "objective": "A context_block ref that resolves and is in range can still point at unrelated code. That drift hit four records today and the checker cannot see it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B10"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "`context_blocks[]` accepts an OPTIONAL `anchor_text` string. When present, the checker asserts the cited line - or the cited RANGE - contains it, and reports a distinct problem naming BOTH the expected text and what the line actually says.",
+    "OPTIONAL MEANS ZERO MIGRATION: every existing record with no `anchor_text` behaves exactly as today. Making it required, or defaulting it, would RED all nine directories and is a FAIL.",
+    "EXECUTED RED-BEFORE / GREEN-AFTER on a real drift: a block citing a line with an `anchor_text` that is NOT on that line reports; correcting the line number clears it.",
+    "The unknown-key rejection still fires for genuinely unknown keys - adding one legal key must not open the record schema. There is an existing `unknown key rejected` case; it stays green.",
+    "At least three REAL context_blocks in seal-enforce gain an `anchor_text`, proving the field works on live records rather than only on a fixture."
+  ],
+  "context_blocks": [
+    {
+      "kind": "code",
+      "ref": ".claude/skills/cascade/check_nodes.py:378",
+      "importance": "primary",
+      "anchor_state": "existing",
+      "label": "CB_REF and the context_block validation loop below it. RE-DERIVE."
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "prod_files": 1,
+    "test_loc": 25,
+    "note": "one optional-field check in the context_block loop, plus the schema key"
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py"
+  ],
+  "unknowns": [
+    "Whether `anchor_text` should also be allowed on prose refs. NO for now - prose is best-effort after SE-B10, and putting a verified field on an unverified surface would imply a guarantee that does not exist."
+  ],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "FOUR occurrences today: SE-B4a's anchors pointed at BUILD_QA/twin logic it never touched; SE-B5's own anchor drifted under its own fix; SE-B5a and SE-B5b had every context_block wrong. The cause is structural - six droplets edited one file serially, and a record is written once but read later - so labels saying RE-DERIVE do not help; one of the drifted blocks already said exactly that. This is Hylla's own GDD region-anchor contract applied to our tooling: an anchor that cannot prove what it points at is not an anchor."
+    }
+  ],
+  "outcome": null
+}

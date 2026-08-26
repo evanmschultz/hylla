@@ -30,7 +30,11 @@
     "SE-B5a-build-qa-proof",
     "SE-B5a-build-qa-falsification",
     "SE-B5b-build-qa-proof",
-    "SE-B5b-build-qa-falsification"
+    "SE-B5b-build-qa-falsification",
+    "SE-B10-build-qa-proof",
+    "SE-B10-build-qa-falsification",
+    "SE-B11-build-qa-proof",
+    "SE-B11-build-qa-falsification"
   ],
   "paths": [],
   "crates": [],
