@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA (proof) for SE-B4a",
   "objective": "Verify the messages changed and the guard did not.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "SE-B4a",
@@ -30,5 +30,15 @@
   "target_id": "SE-B4a",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "ts": "2026-08-25",
+    "evidence": [
+      "VERDICT SUPPORTED. MESSAGE-ONLY proven mechanically: `git show -U0` returns exactly two hunks and every changed line begins `#` or `f\"` inside an existing problems.append. SEALING_VERDICTS byte-identical before and after.",
+      "THE GUARD SURVIVED: control flow untouched and the hazard sentence preserved VERBATIM. A refuting verdict with `complete` still REDs.",
+      "the new text SUPPLIES the right instruction rather than merely deleting the wrong one - record in comments[], leave status pending - and the comment and diagnostic now agree",
+      "RED-BEFORE proven MECHANICALLY: `git show 1368840f^:... | grep 'Record the refutation'` exits 1, so the needle cannot match pre-change bytes",
+      "node.py untouched, confirmed by --name-only; its two instructing messages remain and are SM-B1c's, which keeps the repo-wide elimination honestly incomplete"
+    ]
+  }
 }

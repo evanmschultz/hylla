@@ -7,7 +7,7 @@
   "lens": null,
   "title": "build-QA proof: SE-B3a",
   "objective": "Verify the closeout rule is real and correctly scoped.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B3a",
@@ -30,6 +30,22 @@
   "require_children_complete": false,
   "target_id": "SE-B3a",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-25",
+      "author": "orchestrator",
+      "body": "ADVISORY RAISED BY THIS TWIN, and it is the orchestrator's defect: SE-B3a.json carried `status: complete` and `outcome.verdict: \"supported\"` written in the BUILD commit, while both its QA twins were still pending - the record asserted the verdict this lane exists to produce. The `complete` half follows the established convention (a droplet is complete when built and orchestrator-verified, with twins gating the CLOSEOUT). The `supported` half borrows a QA verdict token for orchestrator acceptance and should not. Vocabulary defect, no code impact, recorded rather than silently reworded."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "ts": "2026-08-25",
+    "evidence": [
+      "VERDICT SUPPORTED. Keying verified from bytes: `if n.get('kind') != 'closeout': continue` with NO structural_type predicate - so `pdfcaps/PC-C1` (kind: audit) is correctly unreached, read directly rather than inferred.",
+      "the DIRECT BUILD EDGE is permitted: the rule only tests membership and never rejects extra blockers; corroborated by GF-C1 and SM-C1 carrying non-twin blockers and staying GREEN",
+      "the UNIVERSAL is real - the inner loop iterates the whole directory independently of the closeout's blockers. The twin INDEPENDENTLY re-derived 15/10/8 builds -> 30/20/16 = 66, and noted the narrow falsifier reading would have produced 14 or 24, not 66",
+      "twin_defect validates kind, target_id and qa_phase - the gap is real because require_twins is gated on status == complete and every target build is pending",
+      "sizing re-derived: 40/0 prod, 1 file, 2 symbols. The +40/-0 shape independently PROVES the seal and reachability rules are byte-identical - purely additive, zero deletions"
+    ]
+  }
 }
