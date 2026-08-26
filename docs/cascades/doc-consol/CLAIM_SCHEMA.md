@@ -1,7 +1,7 @@
 # The claim extraction schema — shared by every `DC-R*` inventory lane
 
 > Pre-declared shared abstraction per `docs/CASCADE_METHODOLOGY.md` §2.2.1. Every inventory lane
-> emits THIS schema and nothing else, so `DC-C1` can merge fifteen streams mechanically instead of
+> emits THIS schema and nothing else, so `DC-C1` can merge seventeen streams mechanically instead of
 > by judgment. A lane that invents its own fields breaks the merge.
 
 ## What counts as a claim — the INCLUSION TEST
@@ -138,8 +138,14 @@ First match wins: `project-state` → `dependency` → `code` → `research` →
 a commit count, a gate result, a measured size, "nothing is unpushed". Such a claim is neither
 shipped code nor a rule, it is a SNAPSHOT, and it rots fastest of anything in the corpus. Its
 dispositions are the non-code set, and `STALE` is the expected value for most of them. Measured
-example: `docs/HANDOFF.md:178` asserts `origin/main == HEAD == 2c10091a` with zero unpushed commits;
-HEAD has since moved.
+example: `HYLLA.md:678` asserts *"Measured 2026-08-09: ~80 GiB across NINE `hylla-*` gate dirs; after
+reclaim, ~58 GB across the TWO standing dirs"* — a dated measurement whose own next line says
+*"do not expect these figures to hold"*. That is the shape: a number, a date, and a rot horizon.
+
+> The previous worked example here cited a HANDOFF line asserting a specific SHA. That line no longer
+> says it — `docs/HANDOFF.md` now refuses to quote commit numbers at all and tells the reader to
+> re-derive. An example that has itself gone stale is worse than no example, because seventeen lanes
+> pattern-match against it.
 
 **`dependency` is FIRST, deliberately.** A manifest pin, version, yank, or advisory is ALWAYS
 `dependency`, even though it is also "about shippable code" — otherwise `code` swallows every pin and
