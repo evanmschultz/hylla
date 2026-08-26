@@ -31,8 +31,9 @@
   "sizing": {
     "prod_symbols": 0,
     "prod_loc": 0,
-    "test_loc": 300,
-    "prod_files": 0
+    "test_loc": 420,
+    "prod_files": 0,
+    "fixture_sites": 51
   },
   "validation_plan": [
     "cargo nextest run -p hylla-ingest, plus -p hylla-fe-api where that crate's sites are touched. SHARES A TEST SCOPE with MV-B4-b and MV-B4-c at -p hylla-ingest, so it is ordered behind them and MUST NOT run concurrently (METHODOLOGY 2.3)."
@@ -42,6 +43,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SIZING SET FROM MV-B4-P0's ENUMERATED TABLE, not from an estimate: 51 sites, of which 42 produce a red assertion and 9 reject on earlier arms and are prophylactic. fixture_sites is stated SEPARATELY from prod_loc per METHODOLOGY 3.1 defect 2 - they are different units and summing them is what that rule exists to prevent. test_loc raised 300 -> 420 on the enumerated count. The full inventory, its reproducible commands, and the COMPLETENESS ORACLE that must be run first are in docs/evidence/MV_B4_P0_INGEST_SITE_INVENTORY.md. Two of the 51 rest on a routing assertion rather than an executed eligibility read; if this droplet needs them exact, run the ingest and read the report's ineligible count."
+    }
+  ],
   "outcome": null
 }

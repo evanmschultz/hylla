@@ -73,6 +73,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "TWO NODE.PY DEFECTS MEASURED TODAY, both hit by live planners, both belonging to this cascade's writer scope. (1) node.py REFUSES kind 'seal' - its KINDS set omits it - while check_nodes.py REQUIRES exactly one confluence of kind 'seal' per cascade (DL-236). THE WRITER CANNOT CREATE THE NODE THE CHECKER DEMANDS; MV-SEAL had to be written as raw JSON by the orchestrator. CASCADE_METHODOLOGY.md's normative closed kind set ALSO omits 'seal', so three sources disagree and Sol raised the documentation half independently. (2) node.py creates context_blocks, seams and unknowns as EMPTY LISTS and exposes no way to set them - SETTABLE is {status, title, objective, risky, require_children_complete}. So METHODOLOGY 11.1b's REQUIRED structured field context_blocks[].anchor_state is UNREACHABLE for a planner, and two separate planners today reported it as BLOCKED and carried the content in prose instead. A schema requirement no writer can satisfy is enforced only against whoever hand-edits JSON."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THIRD NODE.PY DEFECT, and unlike the other two this one is pure ergonomics with a real cost: the --ts flag is REQUIRED by `comment` and `outcome` but REJECTED by `create`, `set` and `block`. A caller writing one helper around the tool gets a silent asymmetry that fails half its calls, and it has now cost the orchestrator FOUR re-runs in one session. Every failure was loud and recoverable, so this is not a correctness hazard - it is friction that compounds, and the obvious fix is to accept --ts everywhere and ignore it where it has no meaning, or to default it to today's date everywhere."
     }
   ],
   "outcome": null
