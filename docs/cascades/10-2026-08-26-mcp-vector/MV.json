@@ -17,8 +17,8 @@
     "hylla-mcp,hylla-ingest,hylla-search,hylla-cli"
   ],
   "acceptance": [
-    "An MCP ingest of a fixture containing ELIGIBLE content nodes with NO embedding declaration is REJECTED before any mutation, with a typed error naming the missing declaration.",
-    "An MCP ingest with a VALID embedding declaration publishes embeddings for every eligible content node, or persists and REPORTS the SPEC 6.3.2 rejection for each one that failed. A wholly vector-less publish containing eligible content HARD-FAILS.",
+    "An MCP ingest of a fixture containing ELIGIBLE content nodes with NO embedding declaration is REJECTED with ZERO NODES WRITTEN and no partial publication, with a typed error naming the missing declaration.",
+    "An MCP ingest with a VALID embedding declaration publishes embeddings for every eligible content node, or, on the CONFIGURED-runtime path only, persists and REPORTS the SPEC 6.3.2 rejection for each eligible node that failed. A wholly vector-less publish containing eligible content HARD-FAILS.",
     "hylla_search::vector_search has at least one PRODUCTION caller reachable from an MCP tool. Verified by rg splitting hits into production and cfg(test).",
     "EXECUTED PROBE: ingest a real fixture through the MCP ingest tool against real embedded libsql and a real configured embedder, then vector-search and get NON-ZERO hits. Row counts read with count(node_id) or enumeration, NEVER the external sqlite3 count(*) on node_embeddings (DL-192), and any top_k probe passes k strictly greater than the expected row count.",
     "Hylla selects NO provider, model, or dimension the user did not declare. Contentless nodes and zero-eligible ingests may legitimately produce zero embedding rows."
@@ -48,6 +48,16 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "PLANNER CORRECTIONS TO THE ORCHESTRATOR'S OWN BRIEF, byte-verified and adopted. (1) The brief's 'resolve_content_embedding_runtime exists only in hylla-cli' is FALSE - the shared resolver already landed at crates/hylla-ingest/src/content_runtime.rs:239, exported lib.rs:40, re-exported hylla-fe-api/src/lib.rs:31, and hylla-mcp already depends on hylla-ingest. NO LIFT IS NEEDED. crates/hylla-cli/src/cmd/common.rs:277 is a duplicate anyhow copy; EMBED_CONTENT_ALGO has FOUR definitions. Deduping is EMB2-C, OUT of scope here. (2) The two enums the brief named for blast-radius analysis are BOTH crate-private with zero out-of-crate matches. THE ENUM THAT MATTERS IS IngestError, which the brief did not name: crates/hylla-fe-api/src/api.rs:201-214 matches ten variants and :215 is a CATCH-ALL, so a new variant COMPILES CLEAN and is silently reclassified as StorageError::Backend. There is no exhaustive match to catch it, so api.rs is scoped IN, not deferred."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ROOT WORDING CORRECTED after plan-QA round 1 refuted two clauses against real bytes. (1) 'before any mutation' was UNACHIEVABLE: crates/hylla-ingest/src/pipeline.rs:843 runs reconcile_working_band BEFORE :1095 builds the ChangeSet, and eligibility is only knowable after that, so working-band state has already changed. The achievable and equally strong guarantee is ZERO NODES WRITTEN and no partial publication, which is what MV-B4's own acceptance already said - the child was right and the parent was loose. (2) The clause conflated the two DISJOINT arms of HYLLA.md section 1: the PERSISTED SPEC 6.3.2 rejection belongs to the configured-runtime per-node fallback path, while the HARD-FAIL arm writes nothing at all. Persisting a rejection row on the hard-fail arm would require the write it forbids. RE-DERIVE both line numbers."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SCOPE WIDENED BY DEV RULING (2026-08-26): a child is ADDED to wire the fe-api embedding runtime. Two independent lenses established that after MV-B4 lands, any FE, devserver or Tauri ingest of a repo containing eligible content fails loud, because crates/hylla-ingest/src/code_only.rs:78 passes None and never attaches a runtime while its production caller is crates/hylla-fe-api/src/api.rs:406. Failing loud is CORRECT under DL-161; shipping a knowingly broken user-facing surface between cascades is not. DL-111 puts end-to-end function first. EMB2's F-ORDER deferred this deliberately; we are not."
     }
   ],
   "outcome": null

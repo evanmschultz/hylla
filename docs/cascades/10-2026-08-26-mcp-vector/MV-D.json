@@ -13,7 +13,8 @@
   "paths": [
     "crates/hylla-mcp/src/lib.rs",
     "crates/hylla-cli/src/cmd/serve.rs",
-    "crates/hylla-mcp/src/tools/ingest.rs"
+    "crates/hylla-mcp/src/tools/ingest.rs",
+    "crates/hylla-cli/src/cmd/common.rs"
   ],
   "crates": [
     "hylla-mcp",
@@ -24,15 +25,14 @@
     "rg -n content_embedding crates/hylla-mcp/src returns ZERO today, byte-verified pre-state, and returns at least one production hit on crates/hylla-mcp/src/lib.rs after this drop. The assertion is POSITIVE because a negative grep is vacuous against a field that does not exist yet.",
     "build_server at crates/hylla-cli/src/cmd/serve.rs:111 resolves the runtime through hylla_ingest::resolve_content_embedding_runtime from the SAME Cascade that resolved the corpus width, and returns Err BEFORE serve_stdio is reached when models.embed_content is undeclared. Falsifier: no byte is served.",
     "run_ingest at crates/hylla-mcp/src/tools/ingest.rs:428 calls .with_content_embedding on the pipeline it builds at :456 before the .ingest call at :458. rg -n with_content_embedding crates/hylla-mcp/src returns exactly one production hit.",
-    "Hylla selects NO provider, model, or dimension the user did not declare: no numeric dimension, model string, provider name, or timeout literal is introduced by this drop.",
-    "The Option-vs-non-Option fork is resolved by a recorded orchestrator ruling, cited by id in every child node, before any child is dispatched."
+    "Hylla selects NO provider, model, or dimension the user did not declare: no numeric dimension, model string, provider name, or timeout literal is introduced by this drop."
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 4,
+    "prod_symbols": 6,
     "prod_loc": 90,
     "test_loc": 400,
-    "prod_files": 3
+    "prod_files": 4
   },
   "validation_plan": [
     "cargo nextest run -p hylla-mcp -p hylla-cli",
@@ -54,6 +54,16 @@
       "ts": "2026-08-26",
       "author": "planner",
       "body": "OPEN DESIGN FORK. THE SUB-PLANNER MAY NOT PICK THIS ALONE. ESCALATED TO ORCH. EMB2-D and DL-162 F1 mandate a NON-Option field, content_embedding: ContentEmbeddingRuntime, with a POSITIVE grep as acceptance. That was ruled without measuring the churn. MEASURED NOW. rg -c HyllaServer:: over crates/hylla-mcp/src returns 161 references across 13 files. lib.rs 23, tools/gdd.rs 65, tools/skill.rs 14, tools/enrich.rs 13, tools/analytics.rs 8, tools/concepts.rs 8, tools/settings.rs 5, tools/link.rs 5, tools/audit.rs 5, tools/ingest.rs 5, tools/search.rs 4, tools/shadow.rs 4, tools/read.rs 2. Nearly all are test constructors, and each would have to mint a runtime. A fake runtime IS constructible. hylla-llm ships BoundedEmbedder::from_untimed_for_tests behind the dev-only test-doubles feature, crates/hylla-llm/src/bounded.rs:43-46, but hylla-mcp does NOT currently dev-depend on hylla-llm at all, crates/hylla-mcp/Cargo.toml:44-49, so enabling that feature is an ORCH dep decision under HYLLA.md section 2. Builders never add deps. THE ALTERNATIVE ARM. Option of ContentEmbeddingRuntime plus a with_content_embedding builder mirroring with_weights and with_trust, with run_ingest returning a typed IngestToolError when the field is None. That still satisfies DL-162 F1 on the PRODUCTION path, because build_server errors on an unresolvable declaration before serve_stdio, at the cost of EMB2-D's positive-grep acceptance and at the cost of letting a TEST server ingest vector-less. ORCH RULES. The sub-planner records the ruling id before emitting any droplet."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "PLAN-QA ROUND 1 REFUTED THIS NODE ON TWO BLOCKING COUNTS; both are repaired here without re-decomposition. (1) IT RE-ASKED A RULED FORK. DL-162 F1 ruled a RESOLVED non-Option runtime and DL-239 carries it across VERBATIM, naming 'a mcp-vector droplet re-asking a DL-162 fork' as its own falsifiable. The escalation ACCEPTANCE CLAUSE is STRUCK. The objective never carried the fork and needed no change - the fork lived only in the planner's escalation comment, which stays in place as history and is SUPERSEDED by this note. The Option arm is FORBIDDEN, not an alternative. (2) SIZING WAS UNDER-DERIVED: build_server reaches storage only via common::open_storage (crates/hylla-cli/src/cmd/common.rs), which DISCARDS both the Cascade and the resolved width - the two arguments the resolver needs - so the 'same Cascade' acceptance was unsatisfiable inside the declared paths. common.rs added; prod_files 3 to 4. Symbols raised 3 to 6: with_gdd_wal is the sole struct-literal site and new delegates to it, so BOTH public signatures change, plus a new accessor. RE-DERIVE every line before building."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE DEV-DEP QUESTION IS MOOT, and the record states it backwards. hylla-mcp ALREADY depends on hylla-llm as a NORMAL dependency (crates/hylla-mcp/Cargo.toml:26), and OpenAiCompat::bounded publicly mints a BoundedEmbedder, so NO test-doubles feature and NO new dependency is required. The record's 'does not dev-depend on hylla-llm at all' is false, and the escalation it justified is withdrawn. Builders never add deps (HYLLA.md section 2); here none needs adding. OTHER MINOR CORRECTIONS: the duplicate-resolver caller is crates/hylla-cli/src/cmd/ingest.rs:191, not :190. A measured hazard for the sub-planner: a lock test in common.rs asserts open_corpus_storage_at_dim appears at exactly three sites, so a NEW opener there trips it - thread through the existing open_storage body or budget the lock update."
     }
   ],
   "outcome": null

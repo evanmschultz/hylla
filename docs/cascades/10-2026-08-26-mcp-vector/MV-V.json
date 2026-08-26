@@ -6,16 +6,15 @@
   "kind": "plan",
   "lens": null,
   "title": "hylla_search::vector_search gains a production caller through an MCP tool",
-  "objective": "Give hylla_search::vector_search its first PRODUCTION caller, an MCP tool that embeds a text query and returns nearest hits. BYTE-VERIFIED PRE-STATE, stated per DL-200. vector_search is defined at crates/hylla-search/src/vector.rs:27 and re-exported at crates/hylla-search/src/lib.rs:43. Every OTHER reference in the workspace is either that re-export, a doc comment at crates/hylla-search/src/lib.rs:62 and crates/hylla-search/src/vector.rs:6, or inside the cfg-test module that opens at crates/hylla-search/src/vector.rs:54, namely the test names at crates/hylla-search/src/vector.rs:68, :89, :108, :121 and the call sites at :82, :84, :114, :176, :178, :204, :206. So the correct claim is ZERO PRODUCTION CALLERS, never a bare zero-callers claim. WHY THIS IS blocked_by THE EMBEDDING CHAIN AND NOT MERELY FILE-ORDERED. vector_search takes an already-computed embedding slice of f32, crates/hylla-search/src/vector.rs:29, so an MCP tool that accepts a TEXT query must embed that query first, and the only bounded embedder the server can hold is the ContentEmbeddingRuntime MV-D puts on HyllaServer. Its embedder accessor is crates/hylla-ingest/src/embedding.rs:594. This is a semantic dependency, not a scheduling convenience. hylla-mcp already depends on hylla-search, crates/hylla-mcp/Cargo.toml:14. FORK THE SUB-PLANNER MUST SURFACE, NOT PICK. Whether this is a NEW wire tool or a vector mode on the existing hylla_search tool, crates/hylla-mcp/src/tools/search.rs, is an MCP CONTRACT decision with ergonomics cost either way, and HYLLA.md section 5 makes tool-count and definition bytes acceptance telemetry. Note the standing divergence the sub-planner must not deepen. MCP search calls search_weighted with BlendWeights and records activation, crates/hylla-mcp/src/tools/search.rs, while fe-api calls plain search with no veracity gating and no activation, crates/hylla-fe-api/src/api.rs. A vector tool must state which side of that divergence it lands on.",
+  "objective": "Give hylla_search::vector_search its first PRODUCTION caller, an MCP tool that embeds a text query and returns nearest hits. BYTE-VERIFIED PRE-STATE, stated per DL-200. vector_search is defined at crates/hylla-search/src/vector.rs:27 and re-exported at crates/hylla-search/src/lib.rs:43. Every OTHER reference in the workspace is either that re-export, a doc comment at crates/hylla-search/src/lib.rs:62 and crates/hylla-search/src/vector.rs:6, or inside the cfg-test module that opens at crates/hylla-search/src/vector.rs:54, namely the test names at crates/hylla-search/src/vector.rs:68, :89, :108, :121 and the call sites at :82, :84, :114, :176, :178, :204, :206. So the correct claim is ZERO PRODUCTION CALLERS, never a bare zero-callers claim. WHY THIS IS blocked_by THE EMBEDDING CHAIN AND NOT MERELY FILE-ORDERED. vector_search takes an already-computed embedding slice of f32, crates/hylla-search/src/vector.rs:29, so an MCP tool that accepts a TEXT query must embed that query first, and the only bounded embedder the server can hold is the ContentEmbeddingRuntime MV-D puts on HyllaServer. Its embedder accessor is crates/hylla-ingest/src/embedding.rs:594. This is a semantic dependency, not a scheduling convenience. hylla-mcp already depends on hylla-search, crates/hylla-mcp/Cargo.toml:14. SHAPE RULED, NOT A FORK (DL-239, dev, 2026-08-26): a vector MODE on the EXISTING hylla_search tool. NO new wire name is minted. The sub-planner implements this shape and does not re-open it. Note the standing divergence the sub-planner must not deepen. MCP search calls search_weighted with BlendWeights and records activation, crates/hylla-mcp/src/tools/search.rs, while fe-api calls plain search with no veracity gating and no activation, crates/hylla-fe-api/src/api.rs. A vector tool must state which side of that divergence it lands on.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "MV-B4"
+    "MV-B4",
+    "MV-B5"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/search.rs",
-    "crates/hylla-mcp/src/lib.rs",
-    "crates/hylla-mcp/src/registry.rs",
     "packaging/lagom/researcher.toml"
   ],
   "crates": [
@@ -25,17 +24,18 @@
   "acceptance": [
     "hylla_search::vector_search has at least one PRODUCTION caller reachable from an MCP tool. Verified by rg -n vector_search over crates and app/src-tauri, splitting hits into production and cfg-test, and NAMING the cfg-test sites so the absence claim stays falsifiable per DL-200.",
     "The tool is scope-gated exactly like every other tool in the crate, through ScopeBinding::check_tool, crates/hylla-mcp/src/scope.rs:30, and a bound spawn cannot read outside its pinned artifact and branch.",
-    "Registry and router parity, U5. The wire name appears in crates/hylla-mcp/src/registry.rs in BOTH the wire_name position, pattern at :189, and the tier table, pattern at :631, and in packaging/lagom/researcher.toml if the researcher profile advertises it.",
-    "k is REQUIRED and has NO default. vector_search takes NonZeroU32 per crates/hylla-search/src/vector.rs:30 and its rustdoc at :21-22 states there is no default k, per no-silent-caps. Any truncation is REPORTED.",
+    "NO NEW WIRE NAME IS MINTED. hylla_search keeps its single registry entry; the mode is an ARGUMENT, not a tool. Registry/router parity (U5) is therefore unchanged and must be shown UNCHANGED rather than extended. The mode argument is gated in packaging/lagom/researcher.toml alongside the existing [tools.hylla_search] entry, in the same pinned-argument style as its existing args. RE-DERIVE every line: the previously cited registry :631 is inside a #[test], not a production tier table.",
+    "k is REQUIRED and has NO default. vector_search takes NonZeroU32 per crates/hylla-search/src/vector.rs:30 and its rustdoc at :21-22 states there is no default k, per no-silent-caps. Any truncation is REPORTED. WHERE k LIVES IS PART OF THIS CLAUSE: SearchParams has no k today, and a top-level REQUIRED k would break every existing keyword call. The only conformant landing is k inside the MODE payload, required there. An Option<u32> with a default is EXACTLY the silent cap this clause forbids.",
     "A vector-less corpus returns the typed SearchError::VectorUnavailable, crates/hylla-search/src/vector.rs:33, surfaced as a typed MCP error and never an empty hit list.",
-    "MCP ergonomics telemetry recorded per HYLLA.md section 5. Tool count delta, serialized definition bytes with a labelled token estimate, result bytes."
+    "MCP ergonomics telemetry recorded per HYLLA.md section 5. Tool count delta, serialized definition bytes with a labelled token estimate, result bytes.",
+    "THE DIVERGENCE IS DECLARED, NOT WIDENED (DL-239 condition). This record STATES which of the two production search paths the vector mode joins - the MCP arm that calls search_weighted with BlendWeights and records activation - AND states what the OTHER path, the plain search used by fe-api, Tauri and devserver, does when the mode is requested: it does NOT gain the mode, and a request for it there returns a TYPED error rather than silently falling back to keyword results. RE-DERIVE both call sites. A mode that silently exists on one arm only is the widening this clause exists to prevent, and 'the FE just does not have it' stated nowhere is precisely that silence."
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 5,
-    "prod_loc": 150,
+    "prod_symbols": 2,
+    "prod_loc": 60,
     "test_loc": 250,
-    "prod_files": 4
+    "prod_files": 2
   },
   "validation_plan": [
     "cargo nextest run -p hylla-mcp -E 'test(search)'",
@@ -57,6 +57,16 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "WIRE SHAPE RULED (dev, 2026-08-26, DL-239): vector search wires as a MODE ON THE EXISTING hylla_search TOOL, not as a new MCP tool. Rationale: keeps the researcher profile's tool count flat, which HYLLA.md section 5 tracks as acceptance telemetry. THE COST IS KNOWN AND MUST BE ADDRESSED IN THIS DROPLET, not discovered at build-QA: hylla_search ALREADY has two divergent production search paths with NO shared contract - MCP calls search_weighted with BlendWeights and records activation (hylla-mcp/src/tools/search.rs), while fe-api, Tauri and devserver call plain search (hylla-fe-api/src/api.rs) with no veracity gating, no activation decay, no UCB and no reinforcement, so a retracted node at veracity 0.0 is suppressed in MCP and SURFACED in the FE. RE-DERIVE both line numbers. ACCEPTANCE OWED: this droplet must state WHICH of the two paths the vector mode joins, and what the other path does when the mode is requested. A mode that silently exists on one path only widens the split."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "PLAN-QA ROUND 1 REFUTED THIS NODE ON THREE BLOCKING COUNTS, all repaired here without re-decomposition, and ALL THREE TRACE TO ONE ORCHESTRATOR MISTAKE: the DL-239 wire ruling was recorded as a COMMENT while the objective still told the sub-planner to surface the fork and acceptance still REQUIRED a new wire name. A comment does not override a contract. A sub-planner reading this record would have shipped the new tool the ruling rejected, and acceptance and comment were not simultaneously satisfiable. (1) Objective now states the ruled mode shape. (2) ACC[2] no longer demands a wire name, and its :631 citation was inside a #[test] - test code counted as a production symbol. (3) The DL-239 CONDITION is now an ACCEPTANCE CLAUSE rather than an owed note. SIZING re-derived off the mode shape: the old 5 symbols / 150 LOC / 4 files was measured for the SUPERSEDED new-tool shape and two of those symbols evaporate with the wire name."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "MINOR, carried for the sub-planner: ScopeBinding::check_tool is at crates/hylla-mcp/src/scope.rs:103; :30 is the struct. tools/search.rs already ADVERTISES 'Hybrid keyword+vector search' in its tool description while run_search dispatches keyword-only, so the shipped description is ALREADY false and this droplet either makes it true or corrects it - it may not leave it. HYLLA.md section 10 cites the fe-api search call at api.rs:343; the real line is :340. RE-DERIVE all of these."
     }
   ],
   "outcome": null

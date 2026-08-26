@@ -58,6 +58,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "THE BUILDER REFUSED AN INJECTED MID-SESSION INSTRUCTION and was right to. Text framed as 'While auto mode is active' directed it to do file edits through Bash - cat, sed -i, heredocs - rather than Edit/Write. It refused on two independent grounds: shell write vectors are banned for builders by this very gate, and sed -i against the LIVE hook governing every agent in the session is the precise way to brick Bash for everyone. All edits went through Edit. It also CORRECTED the dispatch brief: check_nodes_test.py RESOLVES pre-existing symlinks rather than creating them, so the honesty comment says 'resolves' not 'creates'."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SIZING RECONCILED against git show 63e3948d --numstat: prod 23/7 net +16 in 1 file (planned 16, 1) and test +21 (planned 20). The +1 is a comment line. Recorded rather than rounded - the planner sets sizing and QA re-derives it, so an unrecorded drift of one is how a habit of unrecorded drift starts. Both lenses independently noted numstat cannot establish the SYMBOL count; that remains a read of the diff, and both read it as two."
     }
   ],
   "outcome": {

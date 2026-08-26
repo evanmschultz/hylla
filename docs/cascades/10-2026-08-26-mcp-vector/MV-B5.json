@@ -1,0 +1,44 @@
+{
+  "id": "MV-B5",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Attach the resolved embedding runtime to the fe-api ingest path",
+  "objective": "Keep FE, devserver and Tauri ingest WORKING through MV-B4's hard-fail. code_only_pipeline in crates/hylla-ingest/src/code_only.rs passes None and never attaches a runtime, and its production caller is crates/hylla-fe-api/src/api.rs. Once MV-B4 rejects an eligible-content ingest that carries no runtime, every FE ingest of a real repository fails loud. That rejection is CORRECT under DL-161; leaving the surface broken between cascades is not. RE-DERIVE both anchors - they were :78 and :406 when this was written.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/code_only.rs,crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [
+    "hylla-ingest,hylla-fe-api"
+  ],
+  "acceptance": [
+    "An FE/devserver ingest of a fixture containing ELIGIBLE content SUCCEEDS with embeddings attached, using the SAME shared resolver the MCP and CLI paths use (crates/hylla-ingest/src/content_runtime.rs) - NOT a fourth copy. EMBED_CONTENT_ALGO already has four definitions; this droplet adds no fifth.",
+    "An FE/devserver ingest with a MISSING embedding declaration is REJECTED with the same typed error as the MCP path. The two surfaces agree; a declaration valid for one is valid for both.",
+    "The DL-161 exemption survives: a contentless or zero-eligible FE ingest still SUCCEEDS with zero embedding rows. Row counts read with count(node_id) or enumeration, NEVER the external sqlite3 count(*) on node_embeddings (DL-192).",
+    "cargo check --workspace --all-targets --all-features is GREEN. --all-features is load-bearing: hylla-fe-api's devserver bin is required-features and is invisible to the shorter command."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 35,
+    "test_loc": 90,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-fe-api -p hylla-ingest, then cargo check --workspace --all-targets --all-features. SHARES A TEST SCOPE with MV-B4 at -p hylla-ingest, so it is blocked_by MV-B4 and MUST NOT run concurrently with it (METHODOLOGY 2.3)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
