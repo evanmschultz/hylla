@@ -360,6 +360,46 @@ impl From<hylla_storage::ReconcileReport> for ReconcileDto {
     }
 }
 
+/// One eligible content node the embedding guard terminally rejected,
+/// wire-shaped — mirrors [`hylla_ingest::report::EmbeddingFallback`] minus its
+/// caller-supplied run correlation id and its single-valued phase discriminant.
+/// EMBEDDINGS REQUIRED admits a persisted rejection only when it is REPORTED,
+/// and a bare count reports THAT a rejection happened without reporting the
+/// rejection: WHICH node and WHY are only observable here.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ContentRejectionDto {
+    /// Canonical identity of the rejected node.
+    pub node: String,
+    /// Configured model whose cap decided the rejection — never credentials.
+    pub model: String,
+    /// Measured input tokens; absent when the provider isolated the offender
+    /// without reporting a count.
+    pub tokens: Option<u64>,
+    /// Effective per-model input cap the node exceeded.
+    pub cap: u64,
+    /// Canonical configured fallback policy token.
+    pub policy: String,
+    /// Resolved action, as a stable tag rather than free text a caller would
+    /// have to substring-match.
+    pub outcome: &'static str,
+}
+
+impl From<&hylla_ingest::report::EmbeddingFallback> for ContentRejectionDto {
+    fn from(event: &hylla_ingest::report::EmbeddingFallback) -> Self {
+        Self {
+            node: event.node().to_string(),
+            model: event.model().to_string(),
+            tokens: event.tokens(),
+            cap: event.cap(),
+            policy: event.policy().to_string(),
+            outcome: match event.outcome() {
+                hylla_ingest::report::EmbeddingFallbackOutcome::Split => "split",
+                hylla_ingest::report::EmbeddingFallbackOutcome::Reject => "reject",
+            },
+        }
+    }
+}
+
 /// `hylla_ingest` output — real, non-zero counts of what this ingest call
 /// actually did — NO SILENT CAPS — mirroring
 /// [`hylla_ingest::IngestReport`] field-for-field.
@@ -396,12 +436,21 @@ pub struct IngestOutput {
     /// rejection only when it is REPORTED, so an unprojected rejection is a
     /// silent one. `Some(0)` is a positive statement that nothing was rejected;
     /// `None` means the run carried no vector capability, so no count exists.
-    /// Carries the COUNT only — which node and why stay unobservable here.
+    /// Carries the COUNT only; `content_rejections` carries which node and why.
     pub content_rejected_over_cap: Option<u64>,
+    /// Per-node reasons behind `content_rejected_over_cap`, one record per
+    /// rejected node. Three states, distinct: `None` = no vector capability, so
+    /// no rejection surface exists; `Some([])` = configured and nothing
+    /// rejected; a non-empty list = the reported rejections themselves.
+    pub content_rejections: Option<Vec<ContentRejectionDto>>,
 }
 
 impl From<hylla_ingest::IngestReport> for IngestOutput {
     fn from(r: hylla_ingest::IngestReport) -> Self {
+        let content_rejections = r
+            .embedding
+            .fallback_events()
+            .map(|events| events.iter().map(ContentRejectionDto::from).collect());
         Self {
             files_walked: r.files_walked,
             files_ingested: r.files_ingested,
@@ -414,6 +463,7 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             reconcile: r.reconcile.into(),
             content_embedded: r.embedding.embedded(),
             content_rejected_over_cap: r.embedding.rejected_over_cap(),
+            content_rejections,
         }
     }
 }
@@ -888,6 +938,86 @@ mod tests {
         assert_eq!(
             json["content_rejected_over_cap"], rejected,
             "the rejection must reach the wire, not just the Rust type: {json}"
+        );
+    }
+
+    /// A count says a rejection happened; it does not say WHICH node or WHY.
+    /// EMBEDDINGS REQUIRED admits a persisted rejection only when it is
+    /// REPORTED, so the per-node reasons must reach the MCP caller — asserted
+    /// on the SERIALIZED wire, since a field that exists only in Rust is not
+    /// observable by the only caller that matters here.
+    ///
+    /// Driven through the production pipeline over the same real over-cap
+    /// fixture, never a constructed value.
+    #[tokio::test]
+    async fn mcp_ingest_reports_which_node_was_rejected_and_why() {
+        let (server, _storage, blob_dir) = server_with_storage().await;
+        let repo = over_cap_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+
+        let out = server
+            .run_ingest(IngestParams {
+                repo: repo_path,
+                artifact_id: "github.com/hylla-io/mcp-rejection-reason-fixture".into(),
+                branch: "main".into(),
+                version: "0.0.1".into(),
+                blob_root: Some(blob_root),
+            })
+            .await
+            .expect("an over-cap rejection is a reported outcome, never a failure");
+
+        let json = serde_json::to_value(&out).expect("serialize");
+        let rejections = json["content_rejections"]
+            .as_array()
+            .expect("the per-node reasons must survive serialization");
+        // One record per rejected node: a list that reaches the wire but drops
+        // records is as unobservable as no list at all.
+        assert_eq!(
+            u64::try_from(rejections.len()).expect("len fits u64"),
+            out.content_rejected_over_cap.expect("a reported count"),
+            "every counted rejection needs its own record: {json}"
+        );
+
+        for rejection in rejections {
+            let node = rejection["node"].as_str().expect("a node identity");
+            assert!(
+                node.contains("huge.rs"),
+                "only the over-cap file's nodes may be rejected: {node}"
+            );
+            assert_eq!(
+                rejection["outcome"], "reject",
+                "a terminal rejection, not a deferred split: {rejection}"
+            );
+            let cap = rejection["cap"].as_u64().expect("an effective cap");
+            let tokens = rejection["tokens"].as_u64().expect("a measured size");
+            assert!(
+                tokens > cap,
+                "the reported reason must be the real over-cap fact: {tokens} vs {cap}"
+            );
+            assert!(
+                !rejection["model"]
+                    .as_str()
+                    .expect("a model identity")
+                    .is_empty(),
+                "the deciding model must be named: {rejection}"
+            );
+        }
+
+        // The embedded siblings must NOT appear: a projection that reports every
+        // node as rejected identifies nothing.
+        let rejected: std::collections::BTreeSet<_> = rejections
+            .iter()
+            .map(|r| r["node"].as_str().expect("a node identity").to_string())
+            .collect();
+        assert_eq!(rejected.len(), rejections.len(), "distinct nodes: {json}");
+        assert!(
+            !rejected.iter().any(|node| node.contains("small.rs")),
+            "under-cap siblings embed and are never reported rejected: {json}"
         );
     }
 

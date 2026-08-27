@@ -329,8 +329,12 @@ step size     env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask size
 # Set GATE_BLIND_SURFACES=0 to skip, and NAME the skip; they are slow and a
 # Rust-only change does not need them.
 if [ "${GATE_BLIND_SURFACES:-1}" = 1 ]; then
-  step tauri env CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check \
+  # `check` COMPILES test targets and never RUNS them: a green check over a red
+  # suite is measured, so the run is what counts here.
+  step tauri-check env CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check \
     --manifest-path app/src-tauri/Cargo.toml --all-targets
+  step tauri-test  env CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run \
+    --manifest-path app/src-tauri/Cargo.toml --no-fail-fast
   step e2e   env -C app pnpm test:e2e
 else
   echo "SKIPPED TIER: tauri + e2e (GATE_BLIND_SURFACES=0)"

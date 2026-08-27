@@ -10,8 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "MV-B4",
-    "MV-B5b"
+    "MV-B1b"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/search.rs"
@@ -42,6 +41,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "BLOCKER RETARGETED, THE THIRD INSTANCE OF THIS ARTIFACT (after MV-B1 and MV-B5a). It was blocked_by the MV-B4 PLAN node and MV-B5b. Neither is a real constraint on this droplet: MV-B4 is the INGEST-side plan and now carries fixture-server and hylla-cli children this node has no dependency on whatever, and MV-B5b edits app/src-tauri, which shares no file, no crate and no test command with crates/hylla-mcp/src/tools/search.rs. THE REAL CONSTRAINT IS THE FILE LANE: this node shares -p hylla-mcp with the MV-B1 chain, so it is ordered behind MV-B1b, the last of those to touch that crate. Nothing becomes unordered. THE STANDING LESSON: blocking on a PLAN node couples a droplet to every child that plan later acquires, including children minted after the seal as QA remedies. Block on the node whose FILES you share, not on the parent that happens to contain it."
+    }
+  ],
   "outcome": null
 }

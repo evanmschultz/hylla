@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Carry the fe-api runtime change into the excluded Tauri crate",
   "objective": "app/src-tauri is EXCLUDED from the cargo workspace, so no workspace gate compiles it and a LiveFeApi::new signature change breaks Tauri while every workspace check stays GREEN. This droplet exists because that blindness is structural, not because the change is large. RE-DERIVE the call sites - they were app/src-tauri/src/hylla.rs:292 and :351.",
-  "status": "pending",
+  "status": "blocked",
   "risky": false,
   "blocked_by": [
     "MV-B5a",
@@ -45,6 +45,31 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "SCOPE REDUCTION NOW MEASURED, NOT ARGUED. MV-B5a's builder chose to add a BUILDER METHOD rather than change LiveFeApi::new's arity, and reasoned that app/src-tauri therefore still compiles. app/src-tauri is EXCLUDED from the cargo workspace, so no workspace check could confirm that - it was an argument. ORCHESTRATOR RAN THE CHECK THE WORKSPACE CANNOT: cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets against the standing tauri gate dir = EXIT 0, ZERO errors, ZERO warnings. So THIS NODE HAS NO COMPILE-BREAK WORK. What remains is a DECISION, not a repair: whether the Tauri shell should wire an embedding runtime through the same one-line builder opt-in the devserver now uses. If it does not, Tauri ingest of eligible content will hard-fail at the guard exactly as every other unwired surface did - which is the invariant working, but it is a product decision about the desktop app rather than a defect to fix silently. RE-DERIVE the call sites before deciding; they were app/src-tauri/src/hylla.rs:292 and :351."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "BLOCKED ON A PRODUCT DECISION - the correct outcome, and the builder reverted cleanly rather than guessing. git diff --stat empty, orchestrator-verified. It BUILT the one-line opt-in, checked it green, then RAN the tests and found the wiring inverts an existing ratified test - so the one-liner is not one line."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE FORK, MEASURED. The Tauri shell has an ENV-ONLY cascade and calls LiveFeApi::new with no runtime; init_state EXPECTs, so any Err panics the whole terax shell at startup. Wiring the runtime therefore creates a THIRD user case that does not exist today: declare a width but leave the route broken - an unset key env var, a missing provider base_url - and the DESKTOP APP NEVER STARTS, taking terax's unrelated terminal, editor and git surfaces with it, with the real error only on stderr where no desktop user reads it. A devserver may legitimately refuse to boot; a grafted desktop shell is a different product. The alternative - log and leave the runtime unattached - is worse in a different way: ingest would then report MissingEmbeddingDeclaration when the declaration is PRESENT and only the route failed, which is fail-loud with the WRONG CAUSE and the constitution forbids exactly that. Doing it properly means LiveFeApi carrying a typed declared-but-unresolvable state, which is crates/hylla-fe-api - outside this file and this sizing. NEITHER BRANCH IS A BUILDER'S CALL."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT FOUND A RED THAT MY OWN HARDENING COULD NOT SEE, AND THE ORCHESTRATOR HAS REPRODUCED IT. On the UNTOUCHED tree, terax hylla::tests::graph_head_command_advances_after_a_real_write FAILS with the missing-declaration refusal - 7 passed, 1 failed. Pre-existing, introduced by the sibling that landed the pipeline guard. MY GATE STEP RETURNED EXIT 0 OVER IT: cargo check COMPILES test targets and never RUNS them. That is the same blindness class the step was added to fix, one layer down, committed by me in the fix itself. HYLLA.md section 2.1 now runs cargo nextest on that crate as a separate step, with the reason stated at the point of use. This red is the concrete cost of the unwired surface and it closes either way the ruling goes - wiring makes it pass, declining means the test must assert the refusal instead."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE NODE'S ORIGINAL JUSTIFICATION IS VOID AND IT SAID SO. Acceptance clause 3 demanded a RED-BEFORE; there is none, because the sibling deliberately added a builder method instead of changing the constructor. A droplet whose premise has evaporated should say that rather than manufacture work to fit the record."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ONE RESIDUAL WORTH CARRYING WHICHEVER WAY THE RULING GOES: app/src-tauri/src/hylla.rs:243 declares a LOCAL EMBED_CONTENT_ALGO constant duplicating the shared one that hylla-fe-api already re-exports. Harmless today because the strings match; a silent width-or-route divergence the moment either moves. Same class as the four-way fixture-width duplication MV-D-b3c owns. Also noted: hylla-fe-api re-exports resolve_content_embedding_runtime with a test locking that re-export specifically so Tauri need not depend on hylla-ingest privately - and that re-export has ZERO Tauri consumers, so the seam was prepared and never used."
     }
   ],
   "outcome": null

@@ -1,0 +1,45 @@
+{
+  "id": "MV-B1c",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Report the invalid-UTF8 rejection leg to the MCP caller",
+  "objective": "THE LAST OPEN LEG OF EMBEDDINGS REQUIRED AT THE MCP SURFACE, and it is genuinely invariant work rather than completeness for its own sake. ORCHESTRATOR-DERIVED: crates/hylla-ingest/src/embedding.rs:388 computes prepared_count as nodes_seen MINUS (ineligible + invalid_utf8), subtracting the two SEPARATELY - so an invalid-UTF8 node is NOT ineligible. It PASSED eligibility and then failed to yield bytes. That makes it an ELIGIBLE content node that exits with NO embedding and NO reported rejection at the MCP surface, which is exactly what the invariant forbids. The record is at crates/hylla-ingest/src/report.rs:276 invalid_utf8(), carrying path, byte range and valid_up_to. RE-DERIVE all of these.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B1b"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "The MCP ingest result reports invalid-UTF8 rejections with enough detail to identify WHICH node and WHY. Follow the sibling's shape: a Serialize + JsonSchema DTO with a STABLE TAG for any discriminant, never free text.",
+    "A NAMED TEST DRIVES A REAL invalid-UTF8 rejection - a fixture whose locator bytes genuinely are not valid UTF-8 - and asserts the caller can identify the node. Do NOT construct the value. If you cannot produce one through this surface, STOP AND REPORT what blocked you; a test proving a fabricated rejection is observable proves nothing about a real one.",
+    "MUTATE THE REASON, NOT JUST THE PRESENCE. The sibling's second mutation substituted a plausible WRONG reason and caught it. Do the same: a field carrying a confident falsehood is worse than an absent field, and only that mutation tests for it.",
+    "Assert on the SERIALIZED wire. The three-state semantics survive verbatim - use the same Option::map shape so no collapse can be introduced.",
+    "SAY WHAT REMAINS. After this, state plainly whether EMBEDDINGS REQUIRED is closed at the MCP surface or not. Three droplets in a row have had to correct an over-claim on this invariant. Note that ineligible() is deliberately NOT in scope: Bookkeeping and NoContent are NOT eligible nodes, so they fall outside the invariant."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 50,
+    "test_loc": 80,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp --no-fail-fast with CARGO_TARGET_DIR pinned to the standing gate dir; the crate is GREEN at 436/436 so any red is a regression. Then cargo check --workspace --all-targets --all-features. NOT concurrent with any sibling sharing crates/hylla-mcp/src/tools/ingest.rs."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
