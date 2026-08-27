@@ -1,0 +1,41 @@
+{
+  "id": "MV-B1-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Falsify: the receipt is observable but not meaningful",
+  "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the droplet projects ONE accessor, and the orchestrator has already established the rejection half remains unprojected (MV-B1a owns it). Your target is different - attack whether the value that IS projected can MISLEAD. Establish what a caller seeing Some(0) can actually conclude: does it mean 'nothing was eligible', 'everything was rejected', or 'the run did not reach the embed stage'? If one number carries several meanings a caller cannot distinguish, then observability was added without interpretability, and the invariant is satisfied in letter rather than substance. Second line: the identity test builds its expected set from production's eligibility oracle. That is strong - but it also means the test and the code under test now share a single source of truth. Establish whether a defect IN THE ORACLE would make both wrong together and the test still green. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? A green ingest report proves nothing on its own.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "No new report type was introduced; the projection reads an accessor that already existed.",
+    "The three-state semantics are preserved verbatim - no collapse added by the projection.",
+    "The identity assertion locks IDENTITIES, not cardinality. Prove it by removing a hit yourself.",
+    "Vector rows read with count(node_id) or enumeration, never the external sqlite3 count(*); any top_k passes k strictly greater than the expected count.",
+    "Sizing re-derived independently from git numstat (DL-152)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp --no-fail-fast with CARGO_TARGET_DIR pinned to the standing gate dir. Expect 434/434 - the crate is fully green, so any red is a real regression."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

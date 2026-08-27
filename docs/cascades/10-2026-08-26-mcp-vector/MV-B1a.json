@@ -1,0 +1,45 @@
+{
+  "id": "MV-B1a",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Project the rejection half of the embedding receipt",
+  "objective": "MV-B1 made WHETHER embedding happened observable at the MCP surface. It did NOT make REJECTION observable, and the invariant requires both: an eligible content node exits with an embedding OR with a persisted, REPORTED rejection. Byte-verified as still unprojected: crates/hylla-ingest/src/report.rs:299 rejected_over_cap() returns Option<u64> and is the section 6.3.2 rejection counter itself; :265 ineligible() returns the per-node omission records carrying REASONS. A node rejected for exceeding the token cap is currently persisted and unreportable, which is exactly the condition a cross-family lens refuted the broad invariant claim on.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B1"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "The MCP ingest result carries the REJECTION counter, read straight off the existing accessor. No new report type - the receipt already holds it and this only projects it, exactly as MV-B1 did for the embedded count.",
+    "A NAMED TEST DRIVES A REAL OVER-CAP REJECTION and asserts the caller can observe it. Do NOT assert a constructed value - construct a fixture whose content genuinely exceeds the configured cap and let the pipeline reject it. If you cannot produce a real rejection through this surface, STOP AND REPORT that rather than asserting a fabricated one; the whole point is that a REAL rejection becomes visible.",
+    "Decide and JUSTIFY whether the per-node omission reasons are projected too. Counts alone tell a caller THAT something was rejected but not WHICH node or WHY, and 'reported' is doing real work in the invariant. If you project only the counter, say plainly what remains unobservable - do not let a partial projection read as a closed invariant, which is the mistake this droplet exists to correct.",
+    "The three-state semantics survive verbatim: this projection adds NO collapse of its own.",
+    "cargo check --workspace --all-targets --all-features is green - the output type is pub and a JsonSchema wire type, and --all-features is load-bearing for the required-features devserver bin."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 16,
+    "test_loc": 80,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp --no-fail-fast with CARGO_TARGET_DIR pinned to the standing gate dir. The crate is GREEN at 434/434; any red is a regression. NOT concurrent with any sibling sharing crates/hylla-mcp/src/tools/ingest.rs."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

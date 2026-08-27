@@ -7,7 +7,7 @@
   "lens": null,
   "title": "MCP hylla_ingest output carries the DL-161 embedding receipt",
   "objective": "Make the MCP hylla_ingest result REPORT whether eligible content got embedded. Today the receipt is silently dropped. BYTE-VERIFIED PRE-STATE. crates/hylla-mcp/src/tools/ingest.rs:390-404 is impl From of hylla_ingest::IngestReport for IngestOutput and maps nine fields, none of them the embedding receipt, while crates/hylla-ingest/src/report.rs:32 shows IngestReport.embedding is an EmbeddingRunReport whose embedded accessor already returns Option u64. NO NEW SHARED TYPE IS PRE-DECLARED HERE, per METHODOLOGY 2.2.1 and DL-162, because the receipt type already exists and this droplet only projects it. ENUM BLAST RADIUS, METHODOLOGY 2.2.3, CLOSED BY CONSTRUCTION. This droplet adds NO enum variant, and both enums the dispatch brief named are CRATE-PRIVATE, so an out-of-crate match on either is unrepresentable. EmbeddingRunReportState, crates/hylla-ingest/src/report.rs:37, has no pub modifier. EmbeddingRequest, crates/hylla-ingest/src/pipeline/checkpoint_digest.rs:40, is pub-crate. The required enumeration command, rg -n EmbeddingRunReportState:: crates app/src-tauri --glob NOT hylla-ingest, exits 1 with zero matches, and the same command for EmbeddingRequest:: also exits 1 with zero matches.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-D-d",
@@ -66,7 +66,38 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "THIS NODE IS NOW THE ONE THAT CLOSES EMBEDDINGS REQUIRED AT THE MCP SURFACE, and it is a BLOCKING finding rather than a nice-to-have. MV-D-d made the PERSIST half real and proven; a cross-family lens then refuted the broad invariant because the REPORT half does not exist - IngestOutput's conversion drops the embedding receipt, so no MCP caller can see a rejection. The receipt type already exists and carries the counts, so this remains a projection, not new machinery."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED. ORCHESTRATOR VERIFIED 434/434, up one from 433. Audit: 18 file ops, 21 bash, 4 graphify, ZERO git mutations, ZERO out-of-scope. Two production symbols, one file, no new type - the projection is a verbatim pass-through of an accessor that already existed, and the builder confirmed the sole collapse site is that accessor rather than adding one of its own."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT STRENGTHENED THE IDENTITY ASSERTION USING PRODUCTION'S OWN ORACLE, which is the strongest available form. The old test asserted a count plus content.is_some(). It now enumerates every node in scope, builds the expected set from NodeCore::embedding_eligibility itself - the same oracle the pipeline uses, which rejects blank content and bookkeeping kinds that is_some() accepted - and asserts set equality against the vector hits. Its discrimination probe dropped a single hit and the failure named the exact missing identity, so the assertion locks IDENTITIES rather than cardinality."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "AND IT REPORTED WHAT THE STRENGTHENING REVEALED INSTEAD OF ABSORBING IT: the fixture writes FOUR nodes while exactly TWO are embedding-eligible. The old hits.len() == 2 was ACCIDENTALLY RIGHT - correct number, no reasoning behind it. Nothing in the pipeline misbehaved, but the old test would have passed just as happily if the two had been the wrong two. That is the difference between a test that passes and a test that proves."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "I AM CORRECTING MY OWN OVER-CLAIM, AND IT MATTERS. My brief told this droplet it CLOSES the invariant, and the builder reported it closed. IT DOES NOT - not fully. The invariant says an eligible node exits with an embedding OR WITH THE PERSISTED, REPORTED REJECTION section 6.3.2 permits. This droplet projects embedded() only. ORCHESTRATOR BYTE-VERIFIED that the receipt also carries rejected_over_cap() at crates/hylla-ingest/src/report.rs:299 - THE section 6.3.2 REJECTION COUNTER ITSELF - plus ineligible() at :265, which carries the per-node omission REASONS. Both remain unobservable at the MCP surface. So a node rejected for exceeding the token cap is persisted and still unreportable, which is the precise condition a cross-family lens refuted the broad claim on. WHAT IS NOW TRUE: a caller can observe WHETHER and HOW MANY nodes embedded. A caller still cannot observe WHICH were rejected or WHY. The builder flagged this as a candidate follow-up; it is not a nicety, it is the remaining half. Minted as MV-B1a."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "Orchestrator re-ran -p hylla-mcp: 434/434, was 433",
+      "Red/green demonstrated: receipt dropped, both legs red, restored green",
+      "Identity set built from production's eligibility oracle, not is_some()",
+      "Probe dropped one hit and the failure named the exact missing node id",
+      "Revealed 4 nodes written vs 2 eligible - the old count was accidentally right",
+      "PARTIAL: embedded() projected; rejected_over_cap() and ineligible() are not"
+    ],
+    "ts": "2026-08-26"
+  }
 }

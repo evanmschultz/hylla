@@ -385,6 +385,12 @@ pub struct IngestOutput {
     /// path; a non-clean value reports crashed/abandoned GDD edit residue this
     /// ingest cleaned before writing (never silently discarded).
     pub reconcile: ReconcileDto,
+    /// Eligible content nodes this ingest actually embedded — the receipt an
+    /// MCP caller needs to OBSERVE a rejection (EMBEDDINGS REQUIRED admits a
+    /// persisted rejection only when it is also reported). `Some(0)` over
+    /// eligible content is a reported rejection, not silence; `None` means the
+    /// run carried no vector capability, so no count exists to report.
+    pub content_embedded: Option<u64>,
 }
 
 impl From<hylla_ingest::IngestReport> for IngestOutput {
@@ -399,6 +405,7 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             blobs_stored: r.blobs_stored,
             windows_closed: r.windows_closed,
             reconcile: r.reconcile.into(),
+            content_embedded: r.embedding.embedded(),
         }
     }
 }
@@ -548,6 +555,7 @@ fn pdfium_lib_dir(configured: &str) -> camino::Utf8PathBuf {
 mod tests {
     use std::sync::Arc;
 
+    use hylla_model::node::EmbeddingEligibility;
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
 
@@ -714,24 +722,92 @@ mod tests {
             .await
             .expect("query the persisted vectors");
 
-        // EXACT, not merely non-empty: the fixture's one file yields exactly two
-        // content-bearing nodes, so a partial embed is as loud as a vector-less
-        // one. `k` exceeds this, so the set is complete rather than truncated.
-        assert_eq!(
-            hits.len(),
-            2,
-            "every eligible fixture node must carry a queryable vector: {hits:?}"
+        // EXACT IDENTITIES, not a count: a regression that embeds some other
+        // content-bearing node while omitting the intended one keeps the count
+        // and would pass. The expected set comes from PRODUCTION's own
+        // eligibility oracle, so the test can never be looser than the rule the
+        // pass is judged against (`content.is_some()` accepts blank content and
+        // contentful bookkeeping rows; the oracle rejects both).
+        let written: Vec<_> = futures::StreamExt::collect::<Vec<_>>(storage.nodes(NodeQuery {
+            scope: Some(scope.clone()),
+            ..Default::default()
+        }))
+        .await;
+        let mut expected = std::collections::BTreeSet::new();
+        let mut saw_file_node = false;
+        for node in &written {
+            let node = node.as_ref().expect("node row");
+            if node.core.embedding_eligibility() == EmbeddingEligibility::Eligible {
+                saw_file_node |= node.core.kind == "code.File";
+                expected.insert(node.core.id.clone());
+            }
+        }
+        assert!(
+            saw_file_node,
+            "fixture must make the whole-file node eligible: {written:?}"
         );
-        for hit in &hits {
-            let node = storage
-                .get_node(&scope, &hit.id)
-                .await
-                .expect("every vector row points at a live graph node");
-            assert!(
-                node.core.content.is_some(),
-                "embedded node carries no content: {node:?}"
+        let got: std::collections::BTreeSet<_> = hits.iter().map(|hit| hit.id.clone()).collect();
+        assert_eq!(
+            got, expected,
+            "the embedded set must be EXACTLY the eligible set"
+        );
+        assert_eq!(expected.len(), 2, "fixture shape: one file, one function");
+
+        // The persisted rows and the REPORTED receipt must agree: a rejection
+        // that the caller cannot observe does not satisfy EMBEDDINGS REQUIRED.
+        assert_eq!(
+            out.content_embedded,
+            Some(u64::try_from(hits.len()).expect("hit count fits u64")),
+            "MCP output must report the embedding receipt: {out:?}"
+        );
+    }
+
+    /// The DL-161 exemption leg: a zero-eligible ingest is a legitimate PASS,
+    /// and the caller still gets a receipt. The server always carries a runtime,
+    /// so the run takes the configured arm and reports `Some(0)` — `None` would
+    /// mean no vector capability at all and must not be produced here.
+    #[tokio::test]
+    async fn mcp_ingest_of_zero_eligible_content_reports_a_zero_receipt() {
+        let (server, storage, blob_dir) = server_with_storage().await;
+        let repo = tempfile::tempdir().expect("empty repo tempdir");
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-zero-eligible-fixture", "main")
+            .expect("artifact ref");
+
+        let out = server
+            .run_ingest(IngestParams {
+                repo: repo_path,
+                artifact_id: "github.com/hylla-io/mcp-zero-eligible-fixture".into(),
+                branch: "main".into(),
+                version: "0.0.1".into(),
+                blob_root: Some(blob_root),
+            })
+            .await
+            .expect("a zero-eligible ingest is a pass, never a failure");
+
+        let written: Vec<_> = futures::StreamExt::collect::<Vec<_>>(storage.nodes(NodeQuery {
+            scope: Some(hylla_model::Scope::Artifact(artifact)),
+            ..Default::default()
+        }))
+        .await;
+        for node in &written {
+            let node = node.as_ref().expect("node row");
+            assert_ne!(
+                node.core.embedding_eligibility(),
+                EmbeddingEligibility::Eligible,
+                "fixture must carry no eligible content: {node:?}"
             );
         }
+        assert_eq!(
+            out.content_embedded,
+            Some(0),
+            "configured-arm zero-eligible run reports a zero receipt: {out:?}"
+        );
     }
 
     /// The live-wiring proof for the MCP side: with `HYLLA_DOC__
