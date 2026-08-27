@@ -397,6 +397,17 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::WgS,
         planned: false,
     },
+    // WgS and NON-mutating, like hylla_shadow_diff: a read riding the same fixed
+    // session identity as the write legs, so it stays out of the F2 gated-write
+    // inventory while keeping the write family's pins.
+    ToolSpec {
+        wire_name: "hylla_gdd_read",
+        summary: "Reads what a GDD edit will target: a located node's live region bytes plus the region_hash an edit_region CASes against, or a whole-file node's full source. Trust-gated and session-pinned exactly like the write legs.",
+        category: ToolCategory::Gdd,
+        mutating: false,
+        authority: AuthorityClass::WgS,
+        planned: false,
+    },
     ToolSpec {
         wire_name: "hylla_shadow_copy",
         summary: "Creates a shadow workspace from a live snapshot.",
@@ -652,6 +663,7 @@ mod tests {
             ("hylla_gdd_commit", WgS),
             ("hylla_gdd_abandon", WgS),
             ("hylla_gdd_resume", WgS),
+            ("hylla_gdd_read", WgS),
             ("hylla_shadow_copy", WgS),
             ("hylla_shadow_delete", WgS),
             ("hylla_shadow_diff", WgS),

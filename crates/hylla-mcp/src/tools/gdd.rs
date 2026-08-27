@@ -2,7 +2,9 @@
 //! edit leg ships IN SLICE ONE"): `hylla_graph_edit` +
 //! `hylla_graph_edit_{add_node,add_edge,update_metadata,remove_edge}`,
 //! promoted/discarded/adopted through `hylla_gdd_{commit,abandon,resume}` —
-//! `hylla_gdd_commit` being the sole commit surface.
+//! `hylla_gdd_commit` being the sole commit surface. `hylla_gdd_read` is the
+//! loop's read half — the live bytes a leg will anchor on, so an agent never
+//! needs a builtin file tool to know what it is editing.
 //!
 //! This module is a thin wire-shape translation over the server-owned
 //! `hylla_gdd::coordinator::Coordinator` (G2): every leg drives the ONE
@@ -671,6 +673,18 @@ pub(crate) enum GddToolError {
     /// a file-leg edit can anchor against.
     #[error("node `{0}` has no locator to edit (not byte-addressable)")]
     NotByteAddressable(String),
+    /// `hylla_gdd_read` could not produce the target's live bytes: the file is
+    /// unreadable, not UTF-8, or the node's locator span reaches past its end
+    /// (stale offsets). LOUD — a read that silently truncated or lossily decoded
+    /// would hand an agent a region it cannot edit back.
+    #[error("cannot read {path:?}: {source}")]
+    ReadFailed {
+        /// The canonical path whose bytes could not be produced.
+        path: String,
+        /// The underlying IO failure.
+        #[source]
+        source: std::io::Error,
+    },
     /// `bage::session::Session` rejected the edit as a region_hash OCC
     /// conflict — the region's live content no longer matches what the
     /// locator anchored against.
@@ -1669,6 +1683,44 @@ impl GddCommitOutput {
     }
 }
 
+/// Wire params for `hylla_gdd_read`: the node whose live bytes the caller is
+/// about to edit. Node-addressed, never path-addressed — the edit legs anchor on
+/// a node, so a read that anchored on anything else could not feed them.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GddReadParams {
+    /// The artifact the read is pinned to (authority identity key).
+    pub artifact_id: String,
+    /// The artifact's branch (authority identity key).
+    pub branch: String,
+    /// The node to read: a located node yields its REGION, a locator-less
+    /// whole-file node its full source.
+    pub node_id: String,
+}
+
+/// `hylla_gdd_read` output. The span fields are `None` for a whole-file read of a
+/// locator-less node — the shape that node actually carries, never a synthesized
+/// `0..len` that would look like a region anchor an edit could CAS against.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct GddReadOutput {
+    /// The node read.
+    pub node_id: String,
+    /// The node's structural kind.
+    pub kind: String,
+    /// Canonical on-disk path the bytes came from; `None` for a whole-file read
+    /// served from the node's own stored source.
+    pub path: Option<String>,
+    /// Start of the returned span, 0-based UTF-8 byte offset.
+    pub start_byte: Option<u64>,
+    /// End of the returned span, exclusive.
+    pub end_byte: Option<u64>,
+    /// The region anchor a follow-up `edit_region` will CAS against, so a caller
+    /// can tell its read went stale before it spends an edit.
+    pub region_hash: Option<String>,
+    /// The text read.
+    pub text: String,
+}
+
 #[tool_router(router = gdd_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
     /// Runs one file-leg GDD edit op (SPEC §6.7.5/§6.7.6).
@@ -1811,6 +1863,26 @@ impl HyllaServer {
     ) -> Result<Json<GddResumeOutput>, rmcp::ErrorData> {
         self.scope().check_tool("hylla_gdd_resume")?;
         self.run_gdd_resume(params)
+            .await
+            .map(Json)
+            .map_err(rmcp::ErrorData::from)
+    }
+
+    /// The GDD loop's READ half: the live bytes a `hylla_graph_edit` leg will
+    /// anchor on. Without it an agent must fall back to a builtin file tool to
+    /// see what it is editing, which defeats HYLLA.md §1's "agents edit through
+    /// Hylla's GDD tools" (and the lagom context-minimality that rests on those
+    /// builtins being absent).
+    #[tool(
+        name = "hylla_gdd_read",
+        description = "Reads what a GDD edit will target: a located node returns its REGION bytes from the live worktree (with the region_hash a follow-up edit_region CASes against); a locator-less whole-file node returns its full stored source. Trust-gated exactly like the write legs, and pinned to the same artifact/branch/session identity — never a path-addressed read of arbitrary disk."
+    )]
+    async fn hylla_gdd_read_tool(
+        &self,
+        Parameters(params): Parameters<GddReadParams>,
+    ) -> Result<Json<GddReadOutput>, rmcp::ErrorData> {
+        self.scope().check_tool("hylla_gdd_read")?;
+        self.run_gdd_read(params)
             .await
             .map(Json)
             .map_err(rmcp::ErrorData::from)
@@ -2179,6 +2251,85 @@ impl HyllaServer {
                     .await
             }
         }
+    }
+
+    /// Serves `hylla_gdd_read`. Gating is the WRITE legs' minus the LSP gate:
+    /// same lagom artifact/branch/session identity (this returns the live bytes
+    /// of the very region a write would land in, so a bound spawn must not see
+    /// outside the session it may write in), same trust gate before any disk
+    /// touch, same `allows_kind` predicate — a read here is the pre-image of an
+    /// edit, so what it may show is exactly what the edit legs may touch. NO
+    /// `lsp_gate`: that gate exists because a code-landing leg makes a structural
+    /// claim the stack must be able to format/lint/serve; reading bytes parses
+    /// nothing and makes no such claim, so requiring a configured server would
+    /// deny reads of code an agent is allowed to read through every other tool.
+    ///
+    /// Reads DISK, not the graph's copy, for a located node: disk is what
+    /// `Coordinator::apply_edit` CASes against, so anything else could hand back
+    /// text whose `region_hash` no longer exists.
+    async fn run_gdd_read(&self, params: GddReadParams) -> Result<GddReadOutput, GddToolError> {
+        let artifact = ArtifactRef::new(&params.artifact_id, &params.branch)?;
+        // DL-82 presence gate; a read threads no session identity onward.
+        let _identity = self.enforce_write_binding(&artifact)?;
+        let scope = Scope::Artifact(artifact.clone());
+        let node_id = super::search::parse_node_id(params.node_id);
+        let node = self.storage().get_node(&scope, &node_id).await?;
+        self.scope().check_write(node.core.kind.as_str())?;
+        let kind = node.core.kind.to_string();
+
+        let Some(locator) = node.core.locator.clone() else {
+            // A whole-file node has no span: its source lives in `content`
+            // (`NodeCore`), which IS the whole-file read. Absent content is LOUD
+            // — never an empty-string read of a file that has bytes.
+            let text = node
+                .core
+                .content
+                .clone()
+                .ok_or_else(|| GddToolError::NotByteAddressable(node_id.to_string()))?;
+            return Ok(GddReadOutput {
+                node_id: node_id.to_string(),
+                kind,
+                path: None,
+                start_byte: None,
+                end_byte: None,
+                region_hash: None,
+                text,
+            });
+        };
+
+        let plan = self
+            .trust_gate(locator.file_path.as_str(), &artifact)
+            .await?;
+        let path = plan
+            .target_path()
+            .unwrap_or(locator.file_path.as_str())
+            .to_string();
+        let bytes = std::fs::read(&path).map_err(|source| GddToolError::ReadFailed {
+            path: path.clone(),
+            source,
+        })?;
+        let span = bytes
+            .get(locator.start_byte as usize..locator.end_byte as usize)
+            .ok_or_else(|| GddToolError::ReadFailed {
+                path: path.clone(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "locator span reaches past the file's end",
+                ),
+            })?;
+        let text = String::from_utf8(span.to_vec()).map_err(|e| GddToolError::ReadFailed {
+            path: path.clone(),
+            source: std::io::Error::new(std::io::ErrorKind::InvalidData, e),
+        })?;
+        Ok(GddReadOutput {
+            node_id: node_id.to_string(),
+            kind,
+            path: Some(path),
+            start_byte: Some(locator.start_byte),
+            end_byte: Some(locator.end_byte),
+            region_hash: Some(locator.region_hash.as_str().to_string()),
+            text,
+        })
     }
 
     /// Drives the `edit_region` leg end to end: fetch the node, gate it by
@@ -5897,6 +6048,109 @@ mod tests {
         assert!(updated.version.version_start.is_working());
     }
 
+    /// THE LOOP: read a region through MCP, derive the replacement FROM what was
+    /// read, edit with it, and read again to see the landed bytes — the whole
+    /// cycle with no builtin file tool anywhere in it.
+    #[tokio::test]
+    async fn tools_gdd_read_region_drives_an_edit_and_sees_it_land() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.go");
+        std::fs::write(&path, SRC).unwrap();
+        let path_str = path.to_str().unwrap().to_string();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
+        let server = server_with(n, scope.clone(), ScopeBinding::unrestricted()).await;
+
+        let read = server
+            .run_gdd_read(read_params(&artifact, &id.to_string()))
+            .await
+            .expect("region read");
+        assert_eq!(read.text, "func a() {}");
+        assert_eq!(read.start_byte, Some(START_BYTE));
+        assert_eq!(read.end_byte, Some(END_BYTE));
+        assert_eq!(read.region_hash.as_deref(), Some(REGION_HASH));
+
+        // The edit is built FROM the read — a read that cannot drive an edit
+        // has not closed anything.
+        let new_text = read.text.replace("{}", "{ return }");
+        server
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: new_text.clone(),
+                },
+            ))
+            .await
+            .expect("edit driven by the read");
+
+        let after = server
+            .run_gdd_read(read_params(&artifact, &id.to_string()))
+            .await
+            .expect("post-edit read");
+        assert_eq!(after.text, new_text, "the read sees the landed edit");
+        assert_ne!(after.region_hash, read.region_hash);
+    }
+
+    /// A whole-file `code.File` node carries NO locator (ingest parks the source
+    /// in `content`), so the whole-file read must serve that shape.
+    #[tokio::test]
+    async fn tools_gdd_read_whole_file_for_a_locator_less_code_file_node() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go").build();
+        let mut n = node(id.clone(), scope.clone(), "unused", "code.File");
+        n.core.locator = None;
+        n.core.content = Some(SRC.to_string());
+        let server = server_with(n, scope.clone(), ScopeBinding::unrestricted()).await;
+
+        let read = server
+            .run_gdd_read(read_params(&artifact, &id.to_string()))
+            .await
+            .expect("whole-file read");
+        assert_eq!(read.text, SRC);
+        assert_eq!(read.kind, "code.File");
+        assert_eq!(read.path, None);
+        assert_eq!(read.start_byte, None);
+        assert_eq!(read.region_hash, None);
+    }
+
+    /// The read honours the write legs' trust gate: an untrusted repo is refused
+    /// before any disk touch, exactly as an edit of the same node would be.
+    #[tokio::test]
+    async fn tools_gdd_read_refuses_an_untrusted_repo() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.go");
+        std::fs::write(&path, SRC).unwrap();
+        let path_str = path.to_str().unwrap().to_string();
+
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
+        let server = server_with(n, scope.clone(), ScopeBinding::unrestricted())
+            .await
+            .with_trust(empty_trust().await);
+
+        let err = server
+            .run_gdd_read(read_params(&artifact, &id.to_string()))
+            .await
+            .expect_err("untrusted read must refuse");
+        assert!(
+            matches!(
+                err,
+                GddToolError::Scope(McpError::UntrustedRepo {
+                    decision: TrustDecision::Unknown,
+                    ..
+                })
+            ),
+            "{err:?}"
+        );
+    }
+
     /// DL-79 head-band unify (fork A) at the MCP LAYER: after `promote_working`
     /// advances committed HEAD to `committed(N+1)`, the NEXT GDD leg's
     /// `next_working` band PREDICTION (reads `artifacts.latest_version`) and
@@ -9141,6 +9395,14 @@ mod tests {
             artifact_id: artifact.artifact_id.to_string(),
             branch: artifact.branch.to_string(),
             leg,
+        }
+    }
+
+    fn read_params(artifact: &ArtifactRef, node_id: &str) -> GddReadParams {
+        GddReadParams {
+            artifact_id: artifact.artifact_id.to_string(),
+            branch: artifact.branch.to_string(),
+            node_id: node_id.to_string(),
         }
     }
 
