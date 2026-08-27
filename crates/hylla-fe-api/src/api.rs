@@ -242,13 +242,6 @@ fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
     }
 }
 
-/// The real [`FeApi`] implementation, backed by one shared [`Storage`]
-/// adapter.
-///
-/// Holds `Arc<dyn Storage>` (not a generic `S: Storage`) so this type
-/// itself stays object-safety-free to construct while still being usable
-/// behind `Arc<dyn FeApi>` — the shape both the axum devserver and the
-/// (future) Tauri command shim hold.
 /// What a host could make of its content-embedding declaration.
 ///
 /// THREE states, never two: a declaration that is PRESENT but whose route does
@@ -268,6 +261,13 @@ enum ContentEmbedding {
     Unresolvable(Arc<ContentRuntimeError>),
 }
 
+/// The real [`FeApi`] implementation, backed by one shared [`Storage`]
+/// adapter.
+///
+/// Holds `Arc<dyn Storage>` (not a generic `S: Storage`) so this type
+/// itself stays object-safety-free to construct while still being usable
+/// behind `Arc<dyn FeApi>` — the shape both the axum devserver and the
+/// (future) Tauri command shim hold.
 pub struct LiveFeApi {
     storage: Arc<dyn Storage>,
     content_embedding: ContentEmbedding,

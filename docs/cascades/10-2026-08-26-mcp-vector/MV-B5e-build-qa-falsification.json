@@ -1,0 +1,41 @@
+{
+  "id": "MV-B5e-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "falsification twin for MV-B5e",
+  "objective": "REFUTE MV-B5e. The droplet claims it enumerated all 40 contiguous /// runs in api.rs and found no other misattachment. RE-DO THAT SWEEP INDEPENDENTLY and by a different method than the builder's script - a script that shares the builder's assumption about what 'contiguous' means would inherit its blind spot. Consider: a /// run separated by an attribute rather than a blank line; a run above a cfg(test) item; an inner //! doc; a run above a macro invocation; a doc comment above an item that was later deleted, leaving it attached to the next one. Then widen: does the SAME slip exist in OTHER files of this crate, and in crates/hylla-mcp where sibling droplets edited docs this session? A contiguous-block slip is a general hazard, not a property of one file.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5e"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "Independent sweep of api.rs by a method that does not reuse the builder's script; report any run whose doc does not match its item.",
+    "Sweep at least crates/hylla-fe-api and crates/hylla-mcp for the same slip class; report findings or state zero with the method used.",
+    "State whether cargo doc would have caught this class at all, and if not, whether a lint could."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B5e",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

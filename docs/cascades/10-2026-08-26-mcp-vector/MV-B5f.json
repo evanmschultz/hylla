@@ -40,6 +40,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-27T14:53:10Z",
+      "author": "orchestrator",
+      "body": "FOLD IN ONE MORE, measured and scoped. MV-B5e's builder observed that several docstrings in crates/hylla-fe-api/src/api.rs cite DL numbers as NARRATIVE, which HYLLA.md section 8 bans outright. ORCHESTRATOR CHECKED WHICH ARE OURS: git show 39895c1e and 31e9e54f over that file show EXACTLY ONE DL reference added this session - api.rs:253 'No declaration reached this api; the pipeline's DL-161 guard refuses any ingest carrying eligible content'. Section 8 requires NEW AND TOUCHED material to conform NOW, so that one line is in scope for this droplet. The others (:116, :229, :309, :1181, :1938, :1974, :1977, :2009) are PRE-EXISTING and belong to the roadmap RM24 sweep - DO NOT touch them, and do not widen this droplet to a cleanup. Rewrite :253 to say WHY without the citation: the pipeline guard refuses an ingest carrying eligible content when no declaration reached this api. The rule exists because Hylla ingests this repo and a changelog-laden comment poisons the summary generated from it."
+    }
+  ],
   "outcome": null
 }

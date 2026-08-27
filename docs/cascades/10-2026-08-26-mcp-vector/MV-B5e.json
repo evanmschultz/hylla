@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Reattach the LiveFeApi rustdoc stolen by ContentEmbedding",
   "objective": "MAJOR, found by MV-B5c's falsification twin and ORCHESTRATOR BYTE-VERIFIED at crates/hylla-fe-api/src/api.rs:245-274. The rustdoc block for LiveFeApi (:245-251, 'The real FeApi implementation, backed by one shared Storage adapter' / 'Holds Arc<dyn Storage> ...') runs CONTIGUOUSLY into the rustdoc written for the new enum (:252-258) with NO blank line between them. Rust therefore attaches the ENTIRE block to 'enum ContentEmbedding' at :259, and 'pub struct LiveFeApi' at :271 carries ZERO rustdoc. The generated summary line for ContentEmbedding now reads as a description of a storage-backed FeApi implementation, which is false of a three-variant enum holding no storage. NOTHING CATCHES THIS: rg -n missing_docs over the crate and Cargo.toml returns nothing. WHY IT IS MAJOR RATHER THAN COSMETIC: HYLLA.md section 8 states the reason plainly - Hylla INGESTS this repo and agents generate grounded summaries from these bytes, so a docstring attached to the wrong type poisons the summary it feeds.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5c"
@@ -40,5 +40,15 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "Pure reattachment +7/-7: the LiveFeApi rustdoc moved verbatim to sit directly above pub struct LiveFeApi (orchestrator byte-verified at api.rs:264-271); ContentEmbedding keeps its own block at :245-251. No wording invented, no history added",
+      "VERIFIED BY GENERATED OUTPUT, not source-reading - the oracle the acceptance demanded. cargo doc --document-private-items (needed because the enum is private): struct.LiveFeApi.html meta description = 'The real FeApi implementation...' with grep -c 'What a host' = 0; enum.ContentEmbedding.html meta description = 'What a host could make of its content-embedding declaration' with grep -c 'The real' = 0; module index.html shows each under its own item",
+      "NO OTHER MISATTACHED DOC in this file: all 40 contiguous /// runs enumerated by script, every run's first sentence matches its item; all seven multi-paragraph runs read manually. :245-251 was the only slip",
+      "50/50 -p hylla-fe-api --features devserver; cargo fmt --all -- --check exit 0",
+      "Audit a9ec4b3037b433e38: 0 git mutations, 0 out_of_scope, 3 graphify calls, single file"
+    ],
+    "ts": "2026-08-27T14:53:10Z"
+  }
 }
