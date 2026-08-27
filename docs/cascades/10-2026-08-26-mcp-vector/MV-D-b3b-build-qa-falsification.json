@@ -1,0 +1,40 @@
+{
+  "id": "MV-D-b3b-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV-D",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Falsify: the reasoned subset left a load-bearing value unbound",
+  "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the builder bound four values and left four presence-only, arguing the unbound ones surface as LOUD resolver rejects in consumers rather than silent drift. TEST THAT ARGUMENT rather than accepting it - take each unbound leaf in turn (model, max_input_tokens, tokenizer, fallback_policy), work out what a plausible drift would actually do, and find one that would pass silently. If the argument holds for all four, say so and say why; if it fails for one, that is a real finding. Second line: the secret walker collects leaves NAMED key_env_var or api_key. That is a NAME-based check. Establish whether a secret could be emitted under a differently-named leaf - a token, a bearer, a credential, an inline URL userinfo component - and still pass. A test that proves 'no leaf with these two names' is weaker than 'no secret', and the test's name claims the latter. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Substring containment over generated text is a non-lock.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-D-b3b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Secret absence is checked DOCUMENT-WIDE by construction, not by remembering to look in each table.",
+    "The guard rejects exactly what a TOML basic string forbids and ADMITS tab and the C1 band U+0080-U+009F. Over-rejection of valid input is a defect, not a safe margin.",
+    "ZERO production symbols added; the emitter's signature and its format! body are byte-identical.",
+    "Sizing re-derived independently from git numstat (DL-152)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-test-support --no-fail-fast with CARGO_TARGET_DIR pinned to the standing gate dir. Expect 20/20 - the crate is fully green, so any red is a real regression."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-D-b3b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

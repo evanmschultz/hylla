@@ -111,13 +111,14 @@ pub fn make_many_nodes(artifact: &ArtifactRef, count: usize, version: i64) -> Ve
 ///
 /// # Panics
 /// When `base_url` carries any character a TOML basic string cannot hold
-/// verbatim — `"`, `\`, or a control character other than tab — because
-/// emitting malformed TOML would surface far from its cause.
+/// verbatim — `"`, `\`, a C0 control other than tab, or U+007F — because
+/// emitting malformed TOML would surface far from its cause. The C1 range
+/// U+0080-U+009F is legal there, so rejecting it would refuse valid input.
 pub fn embed_content_declaration(base_url: &str) -> String {
     assert!(
         !base_url
             .chars()
-            .any(|c| matches!(c, '"' | '\\') || (c.is_control() && c != '\t')),
+            .any(|c| matches!(c, '"' | '\\' | '\u{7f}') || (c < '\u{20}' && c != '\t')),
         "base_url is emitted as a TOML basic string: {base_url:?}"
     );
     format!(
@@ -193,14 +194,78 @@ mod tests {
         assert_eq!(provider["base_url"].as_str(), Some(BASE_URL));
     }
 
+    /// Values a consumer couples a SEPARATE literal to, or reads as a silent
+    /// default. `embedding_dim` must equal the arity consumers spawn their echo
+    /// endpoint at, or the corpus vector index rejects every row. `margin = 0`
+    /// makes the declared cap the effective one, which guard tests read as
+    /// given. The two bounds are the substring-confusable pair, and a
+    /// connect bound at or above the request bound would never be reached.
+    ///
+    /// `model`, `max_input_tokens`, `tokenizer` and `fallback_policy` stay
+    /// presence-only: nothing outside this emitter pins them, and a drifted
+    /// value reaches consumers as a loud resolver reject rather than silently.
+    #[test]
+    fn declaration_binds_the_values_a_consumer_cannot_re_derive() {
+        let doc = parsed(BASE_URL);
+        let embed = doc["models"]["embed_content"].clone();
+        assert_eq!(embed["embedding_dim"].as_integer(), Some(8));
+        assert_eq!(embed["margin"].as_integer(), Some(0));
+        let provider = doc["providers"]["fixture"].clone();
+        assert_eq!(provider["timeout_ms"].as_integer(), Some(30_000));
+        assert_eq!(provider["connect_timeout_ms"].as_integer(), Some(5_000));
+    }
+
+    /// Every table, never one: a secret leaf emitted under `models` would be
+    /// just as much a secret as one under `providers`.
+    fn secret_paths(value: &toml::Value, path: &str, out: &mut Vec<String>) {
+        match value {
+            toml::Value::Table(table) => {
+                for (key, child) in table {
+                    let child_path = format!("{path}.{key}");
+                    if matches!(key.as_str(), "key_env_var" | "api_key") {
+                        out.push(child_path.clone());
+                    }
+                    secret_paths(child, &child_path, out);
+                }
+            }
+            toml::Value::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    secret_paths(item, &format!("{path}[{i}]"), out);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// A fixture that named a key variable would make every consumer depend on
     /// ambient env and put a secret one edit away.
     #[test]
     fn declaration_names_no_secret() {
-        let provider = parsed(BASE_URL)["providers"]["fixture"].clone();
-        assert_eq!(provider["auth_mode"].as_str(), Some("none"));
-        assert!(provider.get("key_env_var").is_none(), "{provider}");
-        assert!(provider.get("api_key").is_none(), "{provider}");
+        let doc = parsed(BASE_URL);
+        assert_eq!(
+            doc["providers"]["fixture"]["auth_mode"].as_str(),
+            Some("none")
+        );
+        let mut found = Vec::new();
+        secret_paths(&toml::Value::Table(doc), "", &mut found);
+        assert!(found.is_empty(), "secret leaves emitted at {found:?}");
+    }
+
+    /// A TOML basic string admits U+0080-U+009F verbatim; rejecting them would
+    /// refuse a valid `base_url`.
+    #[test]
+    fn a_base_url_carrying_c1_controls_is_admitted() {
+        let base_url = "http://127.0.0.1:1/v1\u{85}\u{9f}";
+        assert_eq!(
+            parsed(base_url)["providers"]["fixture"]["base_url"].as_str(),
+            Some(base_url)
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "TOML basic string")]
+    fn a_base_url_carrying_delete_fails_loud() {
+        let _ = embed_content_declaration("http://127.0.0.1:1/v1\u{7f}");
     }
 
     #[test]

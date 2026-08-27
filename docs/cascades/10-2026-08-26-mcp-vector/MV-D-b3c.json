@@ -1,0 +1,48 @@
+{
+  "id": "MV-D-b3c",
+  "cascade": "mcp-vector",
+  "parent": "MV-D",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Single-source the fixture embedding width",
+  "objective": "The fixture embedding width is duplicated FOUR ways and only one of them is checked. hylla-test-support's emitter declares embedding_dim = 8 and a sibling droplet now pins that value. But crates/hylla-cli/src/cmd/ingest.rs:518 declares its own const, and TWO call sites pass a BARE literal - crates/hylla-cli/tests/fresh_install_e2e.rs:140 and crates/hylla-cli/tests/search_after_cli_ingest.rs:43. So a consumer that changes its literal diverges from the declaration SILENTLY: the echo endpoint answers at one arity while the corpus vector index was opened at another. RE-DERIVE all four anchors.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-D-b3b"
+  ],
+  "paths": [
+    "crates/hylla-test-support/src/fixtures.rs",
+    "crates/hylla-cli/src/cmd/ingest.rs",
+    "crates/hylla-cli/tests/fresh_install_e2e.rs",
+    "crates/hylla-cli/tests/search_after_cli_ingest.rs"
+  ],
+  "crates": [
+    "hylla-test-support",
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "ONE source of truth for the width, exported from hylla-test-support beside the emitter that declares it. Every consumer derives from it; NO bare literal width remains at any call site.",
+    "DEMONSTRATE THE COUPLING: change the single source and show that consumers follow it without any consumer edit. That is the whole point - if changing it in one place still requires touching three others, nothing was single-sourced.",
+    "The sibling's embedding_dim value assertion KEEPS working. It pins the declaration; this droplet makes the consumers derive from the same place. Do not delete that assertion - a single source with nothing asserting its value is a different gap, not a closed one.",
+    "ZERO production LOC. Every one of these sites is test or test-support code; confirm rather than assume. Do NOT edit any Cargo.toml."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 6,
+    "test_loc": 20,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-test-support -p hylla-cli --no-fail-fast with CARGO_TARGET_DIR pinned to the standing gate dir. Both crates are GREEN - hylla-test-support 20/20 and hylla-cli 122/122 with 1 pre-existing skip. NOT concurrent with any sibling in either crate."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
