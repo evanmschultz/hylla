@@ -36,6 +36,12 @@
   "require_children_complete": false,
   "target_id": "MV-B1c",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-27T14:41:55Z",
+      "author": "orchestrator",
+      "body": "PARTIAL, and the block is an ORCHESTRATOR DISPATCH DEFECT, not a twin failure. Clauses 1,2,3 VERIFIED against real bytes with file:line re-derived; clause 5 byte-checked and judged correctly scoped rather than an over-claim; gates re-run independently at 449/449 with cargo fmt exit 0. Clause 4 - independent mutation re-run - is BLOCKED-NO-EDIT-TOOL: cas_rs_qa_proof is read-only BY CONSTRUCTION and applying a mutation is a file write. The brief marked it MANDATORY, which made it unassignable. The twin refused the shell write-vector workaround, which is the correct behaviour. Recorded as CASCADE_METHODOLOGY section 6.3; mutation evidence re-dispatched to a build persona whose sole mandate is apply-run-capture-revert. Twin also re-derived the DL-143 budget from git show df9e99f3: 3 prod symbols vs plan 3, ~48 prod LOC vs plan 50, 1 prod file - within budget; test LOC ~97 vs planned 80 carries no hard cap, INFO only."
+    }
+  ],
   "outcome": null
 }

@@ -792,3 +792,61 @@ different crates, with different signatures and different behaviour on an absent
 
 **Re-open trigger:** a third caller needing resolution, the CLI's deferral being reconsidered, or any
 change to the shared resolver's signature — at which point one of the two will silently drift.
+
+## AF46 — a `null` embedding report means "no vectors" OR "cannot decode", and the caller cannot tell
+
+**Byte-verified 2026-08-27.** `crates/hylla-ingest/src/report.rs:276-284` — `invalid_utf8()` returns
+`Some(&[..])` only for `Completed`, and `None` for BOTH `EmbeddingRunReportState::Vectorless` and
+`EmbeddingRunReportState::Unknown`. `Unknown` is the preserved-newer-wire-shape variant
+(`report.rs:40`), i.e. a report this build could not fully decode.
+
+So a `null` on the MCP wire carries two different meanings: *this corpus has no vector capability*,
+and *this report came from a wire shape this binary does not understand*. The sibling projections
+`content_embedded`, `content_rejected_over_cap` and `content_rejections` carry the identical
+conflation, and their docstrings assert the VECTORLESS reading — which is the more reassuring of the
+two and the one a caller will believe. `is_unknown()` exists on the report and is projected nowhere.
+
+**Why this matters against DL-161.** EMBEDDINGS REQUIRED is satisfied by an embedding OR a persisted
+and REPORTED rejection. A report the caller cannot decode is not a report; it merely looks like one
+that says "nothing to report". The invariant is not violated today — no eligible node exits
+unreported — but the mechanism by which a caller would DETECT a violation is the thing that is
+ambiguous.
+
+**Why deferred:** the fix is a wire-shape decision, not an edit. Projecting `is_unknown()` alongside
+each field, or replacing the three-state `Option` with a tagged enum, changes the MCP contract for
+every existing consumer. The droplet that found it deliberately MATCHED the sibling fields rather
+than diverging, which was the right call — one field disagreeing with three would be worse than
+three agreeing and being imprecise.
+
+**Falsifiable:** an `IngestOutput` carrying `content_invalid_utf8: null` from a corpus that HAS vector
+capability, where the true cause was an undecodable report. Or: `rg -n 'is_unknown' crates/hylla-mcp/`
+returning zero while `report.rs` still defines it.
+
+**Re-open trigger:** any wire-shape version bump on `EmbeddingRunReport`, a second binary version
+reading another's reports, or the first consumer that branches on a `null` embedding field.
+
+## AF47 — the MCP caller cannot reconcile the embedding arithmetic from the wire
+
+**Byte-verified 2026-08-27.** `nodes_seen`, `eligible_count` and `prepared_count` live on
+`EmbeddingRunReport` and are absent from `IngestOutput`. The accounting that makes DL-161 checkable —
+`eligible = prepared + ineligible + invalid_utf8`, and `prepared = embedded + rejected_over_cap` — is
+validated INSIDE `hylla-ingest` (`crates/hylla-ingest/src/report.rs:706-760`).
+
+So an MCP caller cannot independently verify the invariant it depends on. It receives the per-node
+rejections and the embedded count, and must TRUST that the producer's own validation ran and passed.
+
+**Why this is worth a record rather than a shrug.** HYLLA.md §1 says verify by reading rows, never a
+success report. The MCP surface currently offers callers only the success-report form of this fact.
+An external consumer — the very audience the MCP surface exists for — has no way to do what we tell
+ourselves to do.
+
+**Why deferred:** adding three counts to `IngestOutput` is trivial; deciding whether they are the
+RIGHT three, and whether the wire should carry a reconcilable ledger rather than loose counts, is a
+contract question. It also interacts with AF46: counts projected through the same `Option` collapse
+would inherit the same ambiguity, so fixing this before AF46 would bake the conflation in deeper.
+
+**Falsifiable:** an ingest whose internal validation is disabled or wrong, producing an `IngestOutput`
+that no consumer-side check could distinguish from a correct one.
+
+**Re-open trigger:** AF46 being ruled, a consumer asking to verify ingest completeness, or any change
+to the `eligible = prepared + ineligible + invalid_utf8` identity.

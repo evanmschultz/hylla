@@ -657,6 +657,41 @@ elimination search yourself with the constraints relaxed — case folded, scope 
 tree, punctuation loosened. A survivor is a finding against the droplet AND against the acceptance
 clause that let it survive.
 
+### 6.3 NO QA PERSONA CAN RUN A MUTATION — so never dispatch one to
+
+§6.1 makes mutation the only way to prove an assertion DISCRIMINATES: break the thing it claims to
+lock, watch it go red. §5 makes a builder's self-reported mutation output a CLAIM to check rather
+than evidence. Compose those and the obvious dispatch is "QA twin, re-run the mutation yourself."
+
+**That dispatch is unassignable, and it fails at the persona boundary rather than at the work.**
+`cas_rs_qa_proof` and `cas_rs_qa_falsification` are READ-ONLY BY CONSTRUCTION — no `Edit`, no
+`Write`. Applying a mutation is a file write. A QA twin handed that instruction can only report
+BLOCKED, or reach for a shell write vector its constitution forbids. **MEASURED:** a proof twin
+returned `BLOCKED-NO-EDIT-TOOL` on exactly this, correctly refusing the `sed`/heredoc workaround,
+after an orchestrator brief marked the mutation re-run MANDATORY.
+
+**Read-only QA is a property worth keeping** — it is why a QA verdict cannot quietly reshape the code
+it grades. The defect is the dispatch, not the persona.
+
+**So mutation evidence is obtained one of two ways, and the orchestrator picks deliberately:**
+
+1. **A separate re-verification dispatch on a BUILD persona**, whose entire mandate is: apply, run,
+   capture literal output, revert, prove the tree clean. It fixes nothing and improves nothing — a
+   mutation dispatch that also "tidies" the test has destroyed the evidence it was sent for. Require
+   `git status --porcelain` plus `git diff -- crates/` as the revert proof. This is the strong form,
+   and it is the one to use when the assertion carries the droplet's whole claim.
+2. **Static discrimination analysis by the QA twin**, which is genuinely weaker and must be LABELLED
+   weaker. The twin reads the assertion, names what would have to change for it to go red, and marks
+   the conclusion SUSPECTED rather than VERIFIED. A twin doing this must say it did not execute.
+
+**What the QA twin owes either way:** the twin is still the right lens for *designing* the mutation
+that would survive. A builder mutates what it already thought about; the falsifying question — *is
+there a THIRD mutation both of these survive?* — is exactly what a twin is for. Have the twin
+propose it and a build persona execute it.
+
+**Falsifiable:** any brief instructing a `cas_*_qa_*` persona to edit, mutate, patch or revert a
+file. Any node whose mutation evidence traces only to the builder that wrote the test.
+
 ## 7. `blocked_by` — the ONLY ordering primitive
 
 Planners set `blocked_by` at creation on every child depending on a sibling. A child cannot start
