@@ -1,0 +1,41 @@
+{
+  "id": "MV-B1b-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: the MCP caller can see which node was rejected and why",
+  "objective": "Confirm each acceptance clause of MV-B1b against PRODUCTION bytes and a re-run. RE-RUN BOTH MUTATIONS YOURSELF: empty the records, and separately substitute a PLAUSIBLE WRONG reason. The second is the one that matters - it proves the reported reason is TRUE rather than merely present. Verify the rejection is driven by the real pipeline against the declared cap, not constructed. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? A field carrying a confident FALSEHOOD is worse than an absent field.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B1b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The rejection is REAL - driven by the pipeline against the declared cap.",
+    "Any discriminant on the wire is a STABLE TAG, never free text.",
+    "The three-state semantics survive verbatim; the projection adds no collapse.",
+    "Asserted on the SERIALIZED wire, not only as a Rust field.",
+    "Sizing re-derived independently from git numstat (DL-152)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp --no-fail-fast with CARGO_TARGET_DIR pinned to the standing gate dir. Expect 436/436 - the crate is fully green."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B1b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
