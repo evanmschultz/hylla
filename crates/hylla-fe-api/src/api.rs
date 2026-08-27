@@ -76,8 +76,9 @@ pub trait FeApi: Send + Sync {
 }
 
 /// Maps a [`FeError`] to an HTTP response for the axum devserver:
-/// `NotFound`-shaped variants become `404`, a bad FE-supplied identity
-/// becomes `400`, everything else `500`. The body is always
+/// `NotFound`-shaped variants become `404`, invalid FE input (a bad supplied
+/// identity, a missing embedding declaration) becomes `400`, everything else
+/// `500`. The body is always
 /// `{"error": "<message>"}` so a Playwright assertion never has to parse a
 /// bare string.
 ///
@@ -93,6 +94,9 @@ impl IntoResponse for FeError {
             | FeError::Storage(StorageError::NodeNotFound { .. })
             | FeError::IngestRunNotFound(_) => StatusCode::NOT_FOUND,
             FeError::InvalidInput(_) => StatusCode::BAD_REQUEST,
+            // Missing declaration = CALLER omission; 500 would misreport a user
+            // configuration error as a server fault.
+            FeError::MissingEmbeddingDeclaration { .. } => StatusCode::BAD_REQUEST,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         (
@@ -1114,6 +1118,78 @@ mod tests {
         }
     }
 
+    /// Drives the REAL `IntoResponse` conversion: the status is the only
+    /// wire-visible signal a client can branch on, and the impl's bare
+    /// catch-all would silently class this caller omission as a `500`.
+    /// Deleting the explicit arm turns this red.
+    #[tokio::test]
+    async fn missing_embedding_declaration_responds_400_not_500() {
+        let response = FeError::MissingEmbeddingDeclaration { eligible_nodes: 3 }.into_response();
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "a missing caller declaration is invalid input, never a server fault"
+        );
+
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("json envelope");
+        let message = json["error"].as_str().expect("error string");
+        assert!(
+            message.contains("content-embedding declaration"),
+            "body names the missing declaration, got {message}"
+        );
+    }
+
+    /// Every OTHER variant keeps the status it had before the explicit
+    /// `MissingEmbeddingDeclaration` arm: one added arm must not reclassify a
+    /// neighbour by widening the match.
+    #[test]
+    fn adding_the_bad_request_arm_leaves_every_other_status_unchanged() {
+        let artifact = ArtifactRef::new("github.com/hylla-io/status", "main").unwrap();
+        let node_id = NodeIdBuilder::new(&artifact).segment("f").build();
+        let cases: Vec<(FeError, StatusCode)> = vec![
+            (
+                FeError::Storage(StorageError::ArtifactNotFound(artifact.clone())),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                FeError::Storage(StorageError::NodeNotFound {
+                    scope: Scope::Artifact(artifact),
+                    id: node_id,
+                }),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                FeError::IngestRunNotFound("r".into()),
+                StatusCode::NOT_FOUND,
+            ),
+            (
+                FeError::InvalidInput(ArtifactRef::new("", "main").expect_err("empty id")),
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                FeError::NonCommittedSnapshot {
+                    attempted: 1,
+                    scale: hylla_model::Snapshot::SCALE,
+                },
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (
+                FeError::NonCommittedMeta {
+                    current: 1,
+                    scale: hylla_model::Snapshot::SCALE,
+                },
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ];
+        for (error, want) in cases {
+            let label = error.to_string();
+            assert_eq!(error.into_response().status(), want, "status for {label}");
+        }
+    }
+
     /// Drives the REAL `code_only_pipeline` leg over a fixture carrying
     /// embeddable content: the typed refusal must reach the FE caller intact
     /// instead of arriving as an opaque storage-backend error.
@@ -1141,7 +1217,10 @@ mod tests {
             .expect_err("eligible content without an embedding declaration is refused");
         match error {
             FeError::MissingEmbeddingDeclaration { eligible_nodes } => {
-                assert!(eligible_nodes > 0, "real eligible count, got {eligible_nodes}");
+                assert!(
+                    eligible_nodes > 0,
+                    "real eligible count, got {eligible_nodes}"
+                );
             }
             other => panic!("expected FeError::MissingEmbeddingDeclaration, got {other:?}"),
         }

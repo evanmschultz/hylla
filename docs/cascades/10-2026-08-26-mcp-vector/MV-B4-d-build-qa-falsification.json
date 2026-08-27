@@ -1,0 +1,40 @@
+{
+  "id": "MV-B4-d-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Falsify: the 400 classification is narrower or wider than claimed",
+  "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the builder investigated app/src and reported that NOTHING branches on the ingest status, while noting the transport error DOES carry a branchable status field. Re-run that investigation independently and try to find the consumer it missed - a test, an e2e spec, a hook, a retry wrapper, anything keyed on 4xx-versus-5xx for ingest. A negative result is only as strong as the search behind it, and this one gated a wire-visible change. Second line: the arm classifies MissingEmbeddingDeclaration as invalid INPUT. Establish whether that is always true - is there a route by which this error arises from SERVER misconfiguration rather than a caller's bad request? If so, a 400 blames the caller for the server's fault, which is the mirror of the defect being fixed. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Two assertions that share one cause are one proof, not two.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4-d"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The catch-all is NOT widened or removed and no wildcard was added.",
+    "map_code_ingest_error is UNTOUCHED - that was MV-B4-c's work.",
+    "No other variant's status changed. Read the whole match; do not trust a test.",
+    "Sizing re-derived independently from git numstat (DL-152)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-fe-api --no-fail-fast with CARGO_TARGET_DIR pinned to the standing gate dir. Expect 32 run / 25 passed / 7 failed; the seven are the MV-B5a set and are not to be chased."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B4-d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
