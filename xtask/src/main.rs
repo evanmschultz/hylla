@@ -1,19 +1,21 @@
 //! Hylla gate runner (matklad `xtask` pattern).
 //!
 //! `cargo xtask ci` is the local aggregate merge gate. Its stages are fmt-check, clippy with
-//! denied warnings, tests, the coverage floor, and the size regression tripwire. It intentionally
-//! shells out to the real cargo subcommands. Root hosted CI runs its own lint + nextest workflow
+//! denied warnings, tests, the coverage floor, doctests, and the size regression tripwire. It
+//! intentionally shells out to the real cargo subcommands. Root hosted CI runs its own lint + nextest workflow
 //! and does NOT invoke this aggregate command, so hosted CI-green does not establish local
 //! coverage/size results.
 //! Missing optional tooling (`cargo-nextest`, `cargo-llvm-cov`) degrades to a *reported SKIP*,
 //! never a silent false PASS — per the project rule that a skipped tier must be visible.
 //!
 //! Subcommands:
-//!   ci         env-guard → doc-counts → fmt --check → clippy -D warnings → test+coverage (floor 70%) → size
+//!   ci         env-guard → doc-counts → fmt --check → clippy -D warnings → test+coverage (floor 70%)
+//!              → doctests → size
 //!   fmt        cargo fmt --all
 //!   lint       cargo clippy --all-targets --all-features -- -D warnings
 //!   test       cargo nextest run (fallback: cargo test)
 //!   coverage   cargo llvm-cov ... --fail-under-lines 70
+//!   doctests   cargo test --doc --workspace (nextest cannot run doctests)
 //!   size       release-build hylla-cli, run the full-CLI size regression tripwire (DL-111)
 //!   env-guard  deny std::env::var/vars reads outside hylla-config (SPEC §14.3)
 //!   doc-counts HYLLA.md §10's crate table must match the real workspace (DL-203)
@@ -43,6 +45,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Some("coverage") => coverage(),
+        Some("doctests") => doctests(),
         Some("size") => size::size(&workspace_root()),
         Some("env-guard") => env_guard::check(&workspace_root()),
         Some("doc-counts") => doc_counts::check(&workspace_root()),
@@ -54,7 +57,8 @@ fn main() -> Result<()> {
         other => {
             eprintln!(
                 "unknown xtask '{}'.\nusage: cargo xtask \
-                 <ci|fmt|lint|test|coverage|size|env-guard|doc-counts|reclaim [--execute]>",
+                 <ci|fmt|lint|test|coverage|doctests|size|env-guard|doc-counts|reclaim \
+                 [--execute]>",
                 other.unwrap_or("<none>")
             );
             std::process::exit(2);
@@ -84,6 +88,7 @@ fn ci() -> Result<()> {
         )
     })?;
     step("test + coverage", coverage)?;
+    step("doctests", doctests)?;
     step("size regression tripwire", || size::size(&workspace_root()))?;
     println!("\n\x1b[32m✔ cargo xtask ci: all gates green\x1b[0m");
     Ok(())
@@ -131,6 +136,12 @@ fn test() -> Result<bool> {
         run("cargo", &["test", "--workspace", "--all-features"])?;
         Ok(false)
     }
+}
+
+/// Run doctests. `cargo nextest` cannot execute them, so `compile_fail` seams — which prove an API
+/// is unusable from an EXTERNAL crate — are invisible to every other tier of this gate.
+fn doctests() -> Result<()> {
+    run("cargo", &["test", "--doc", "--workspace"])
 }
 
 /// Enforce the line-coverage floor via `cargo-llvm-cov`. If it is not installed, run the
