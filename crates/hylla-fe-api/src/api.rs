@@ -78,8 +78,9 @@ pub trait FeApi: Send + Sync {
 
 /// Maps a [`FeError`] to an HTTP response for the axum devserver:
 /// `NotFound`-shaped variants become `404`, invalid FE input (a bad supplied
-/// identity, a missing embedding declaration) becomes `400`, everything else
-/// `500`. The body is always
+/// identity, a missing embedding declaration) becomes `400`, a wedged
+/// retained ingest checkpoint becomes `409`, everything else `500`. The body
+/// is always
 /// `{"error": "<message>"}` so a Playwright assertion never has to parse a
 /// bare string.
 ///
@@ -99,6 +100,14 @@ impl IntoResponse for FeError {
             // configuration error as a server fault.
             FeError::MissingEmbeddingDeclaration { .. }
             | FeError::UnresolvableContentEmbedding(_) => StatusCode::BAD_REQUEST,
+            // Retained checkpoint this build cannot read: the REQUEST is
+            // well-formed and the server is healthy, so neither 400 nor 500
+            // names the fix. The conflict is with the artifact's persisted
+            // state, and the message carries the pasteable `hylla ingest
+            // abandon` door that resolves it — 409's exact contract.
+            FeError::Storage(StorageError::IngestPayloadVersionUnsupported { .. }) => {
+                StatusCode::CONFLICT
+            }
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         (
@@ -1261,6 +1270,34 @@ mod tests {
         assert!(
             message.contains("content-embedding declaration"),
             "body names the missing declaration, got {message}"
+        );
+    }
+
+    /// A body-only assertion passes under the 500 this replaces, so the
+    /// STATUS is the assertion that matters: an operator reading 500 files a
+    /// bug instead of running the remedy the same response hands them.
+    #[tokio::test]
+    async fn wedged_ingest_checkpoint_is_a_conflict_carrying_its_remedy() {
+        let artifact = ArtifactRef::new("github.com/hylla-io/wedged", "main").unwrap();
+        let response = FeError::Storage(StorageError::IngestPayloadVersionUnsupported {
+            artifact: artifact.clone(),
+            candidate: 3 * hylla_model::Snapshot::SCALE,
+            found: 9,
+            expected: 1,
+        })
+        .into_response();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("json envelope");
+        let message = json["error"].as_str().expect("error string");
+        assert!(
+            message.contains(&hylla_storage::error::abandon_ingest_remedy(
+                &artifact,
+                3 * hylla_model::Snapshot::SCALE
+            )),
+            "body carries the pasteable remedy, got {message}"
         );
     }
 

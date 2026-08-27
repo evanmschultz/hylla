@@ -105,9 +105,34 @@ impl From<IngestError<DocLoadError>> for IngestToolError {
     }
 }
 
+/// Every ingest failure is a protocol error, but the CODE decides whose
+/// problem the client reports. `internal_error` says the server broke and
+/// clients render it opaquely, which would swallow the refusal's pasteable
+/// `hylla ingest abandon` remedy — the one thing the operator needs. A
+/// checkpoint this build cannot read is caller-resolvable state, so it
+/// carries `invalid_params` instead. Checkpoint reads reach here wrapped by
+/// the pipeline's stage variants, so the storage cause is unwrapped before
+/// classification rather than matched at the top level.
 impl From<IngestToolError> for rmcp::ErrorData {
     fn from(err: IngestToolError) -> Self {
-        rmcp::ErrorData::internal_error(err.to_string(), None)
+        let storage_cause = match &err {
+            IngestToolError::Storage(source) => Some(source),
+            IngestToolError::Ingest(inner) => match inner.as_ref() {
+                IngestError::ReadCheckpoint(source)
+                | IngestError::ReadCheckpointBase(source)
+                | IngestError::CheckpointApply(source)
+                | IngestError::CheckpointFinalize(source) => Some(source),
+                _ => None,
+            },
+            _ => None,
+        };
+        let message = err.to_string();
+        match storage_cause {
+            Some(StorageError::IngestPayloadVersionUnsupported { .. }) => {
+                rmcp::ErrorData::invalid_params(message, None)
+            }
+            _ => rmcp::ErrorData::internal_error(message, None),
+        }
     }
 }
 
@@ -747,6 +772,37 @@ mod tests {
     async fn server() -> (HyllaServer, tempfile::TempDir) {
         let (server, _storage, blob_dir) = server_with_storage().await;
         (server, blob_dir)
+    }
+
+    /// The CODE, not the body: `internal_error` renders opaquely in MCP
+    /// clients, so a message-only assertion passes while the operator never
+    /// sees the remedy. The control case pins that unwedged failures stay
+    /// server faults — the classification is narrow, not a blanket downgrade.
+    #[test]
+    fn wedged_ingest_checkpoint_is_caller_actionable_not_a_server_fault() {
+        let artifact = ArtifactRef::new("github.com/hylla-io/wedged", "main").unwrap();
+        let wedged = || StorageError::IngestPayloadVersionUnsupported {
+            artifact: artifact.clone(),
+            candidate: 3 * Snapshot::SCALE,
+            found: 9,
+            expected: 1,
+        };
+
+        let direct: rmcp::ErrorData = IngestToolError::Storage(wedged()).into();
+        assert_eq!(direct.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+        assert!(
+            direct.message.contains("hylla ingest abandon"),
+            "remedy survives the wire mapping, got {}",
+            direct.message
+        );
+
+        let via_pipeline: rmcp::ErrorData =
+            IngestToolError::from(IngestError::<DocLoadError>::ReadCheckpoint(wedged())).into();
+        assert_eq!(via_pipeline.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+
+        let backend: rmcp::ErrorData =
+            IngestToolError::Storage(StorageError::IngestCheckpointUnsupported).into();
+        assert_eq!(backend.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
     }
 
     /// The MCP `IngestOutput` must mirror the reconcile sweep the underlying
