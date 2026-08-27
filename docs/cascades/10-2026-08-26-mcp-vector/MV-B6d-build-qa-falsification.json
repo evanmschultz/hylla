@@ -1,0 +1,39 @@
+{
+  "id": "MV-B6d-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Falsification twin for MV-B6d: what does the loosened door let through?",
+  "objective": "Attack MV-B6d to REFUTE it. A gate was DELIBERATELY LOOSENED in a storage adapter, so the question is what now passes that should not. Hunt: a row that is finalized and superseded but ALSO corrupt in a way the old version gate happened to catch first - the ordering matters and the version check moved; whether a receipt from a superseded version can now be DECODED anywhere rather than merely carried; whether the finalized-versus-applied distinction can be forged by a row whose state column disagrees with its receipt shape; and whether the overwrite that constitutes the clean can lose data a caller still needed.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B6d"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/ingest_checkpoint.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "Every finding names a concrete failing input or state, tagged BLOCKING / MAJOR / MINOR.|Specifically probe whether the loosened gate now lets a CORRUPT row reach a check that previously never saw it, and whether that check is sufficient.|State whether any path can DECODE a superseded receipt rather than merely report its version.|Assess the orchestrator's ruling itself - finalized cleans, applied fails loud - and say whether the state distinction is sound or whether a hostile row can straddle it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B6d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

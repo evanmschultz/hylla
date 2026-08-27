@@ -8395,3 +8395,53 @@ exhaustive match to catch it.
 *Falsifiable: a builder dispatched against `EMB2-B` or `EMB2-D`; a `mcp-vector` droplet re-asking a
 DL-162 fork; a vector-search droplet that does not state which of the two search paths it joins; an
 `IngestError` variant added without `api.rs` in scope.*
+
+## DL-240 · A superseded ingest checkpoint HARD-FAILS in every state, and `abandon` becomes its remedy (dev-ruled 2026-08-27)
+
+**SUPERSEDES AN ORCHESTRATOR RULING, NOT A DEVELOPER ONE.** MV-B6d shipped a state-based carve-out: a
+`finalized` checkpoint at an older `payload_version` hydrated and was cleaned by the ordinary
+terminal-row replacement, while an `applied` one hard-failed. The orchestrator derived that from
+HYLLA.md §1's stranded-working-rows precedent (*fail-loud report + auto-clean*). **The developer
+reversed it: fail-loud is the ethos, and a superseded checkpoint refuses in EVERY state.**
+
+**WHAT THIS DOES NOT TOUCH.** The bump direction is unchanged. An OLD reader still hard-fails on a NEW
+row rather than degrading an entire `EmbeddingRunReport` through the `#[serde(other)] Unknown` arm
+that returns `Ok` and blanks every accessor. That direction is gated at four independent equality
+sites and stays.
+
+**THE ACCEPTED COST, STATED SO IT IS NEVER DISCOVERED AS A SURPRISE.** Every artifact holding a
+pre-upgrade finalized checkpoint fails its next ingest until an operator acts. The dogfood corpus is
+plausibly among them. This was raised before the ruling and reaffirmed after; it is a chosen trade.
+
+**THE COROLLARY THAT MAKES IT FAIL-LOUD RATHER THAN FAIL-OBSCURE.** A refusal that strands a corpus
+with no stated way out is not loud, merely fatal. The typed error MUST name the artifact, the version
+found, the version expected, and a remedy — and a test asserting only the error VARIANT does not
+discharge this. **Assert the RENDERED message.**
+
+**AND THE REMEDY MUST EXIST BEFORE THE REFUSAL SHIPS — ruled the same day on measured evidence.** A
+build attempt returned BLOCKED and established that **no remedy existed at all**. Byte-verified: every
+path touching an artifact's checkpoint hydrates first — read, apply, finalize AND abandon — and the
+only production `DELETE FROM ingest_checkpoints` is scoped `AND state = 'applied'`, so a finalized row
+cannot be removed through any production path. `rg checkpoint crates/hylla-cli/src` returns nothing:
+there is no operator surface. The refusal as first ruled would not have wedged an artifact *until an
+operator acted* — it would have wedged it **with no operator action available**, remediable only by
+hand-written SQL against the corpus or by discarding the corpus. That is the inverse of the §1 GDD
+posture that operators act THROUGH Hylla, not around it.
+
+**RULED: `abandon` widens to clear a retained checkpoint in ANY state**, so the remedy the error names
+is a real Hylla command. The refusal and the door ship TOGETHER; **shipping the refusal alone is
+forbidden**, because an error whose stated remedy does not exist claims a recoverability it cannot
+deliver — worse than the tolerance it replaced.
+
+**WHY THE PRECEDENT DID NOT CARRY.** Stranded working rows are residue from an interrupted run in the
+WORKING band, where auto-clean is the reconcile path's whole job. A checkpoint receipt is a
+COMMITTED-band record of a completed run. The two look alike and are not: silently replacing a
+committed-band row the reader could not interpret is the silent-precedence class §3 bans.
+
+**THE REUSABLE LESSON: "fail loud" is incomplete as a specification.** A hard failure is a CONTRACT
+WITH THE OPERATOR, and the contract is void unless the recovery path exists and is reachable through
+the product. Check whether the door exists before deciding to close it.
+
+*Falsifiable: a superseded checkpoint hydrating in any state; a refusal path that mutates a corpus
+row; an unsupported-version error whose rendered message omits the artifact, either version, or the
+remedy; the refusal shipping in a commit that does not also widen `abandon`.*

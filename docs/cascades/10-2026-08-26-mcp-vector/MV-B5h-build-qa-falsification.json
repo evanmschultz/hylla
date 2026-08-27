@@ -1,0 +1,39 @@
+{
+  "id": "MV-B5h-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV-B5",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Falsification twin for MV-B5h",
+  "objective": "Attack MV-B5h to REFUTE it. Hunt: a THIRD mutation that BOTH the old absence assertion and the new neighbour assertion survive - that is the question a twin exists to ask and the builder could not ask of itself; a neighbour seed that could silently no-op, making its survival meaningless; and whether latest_version is the right witness or whether a refusal could damage the neighbour in a way that leaves latest_version intact.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5h"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "Every finding names a concrete failing input or state, tagged BLOCKING / MAJOR / MINOR.|PROPOSE the third mutation explicitly, whether or not you can execute it - designing it is the twin's job and a build persona can run it.|State whether latest_version is a sufficient witness of neighbour survival."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B5h",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
