@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: HyllaServer carries a resolved runtime and serve fails loud without one",
   "objective": "Confirm each of MV-D-c's eight acceptance clauses against PRODUCTION bytes and a re-run of its named tests. Re-derive every line number. Pay particular attention to the fail-loud clause: prove NO byte is served and NO durable state is created on the rejected path, rather than confirming an Err is returned. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Declared-value readback and substring containment are both non-locks.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-D-c"
@@ -35,6 +35,48 @@
   "require_children_complete": false,
   "target_id": "MV-D-c",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SUPPORTED WITH A MAJOR, and the MAJOR is exactly what the twin was sent hunting - I pointed it at AF43 one layer down and asked whether the same shape existed on the serve path. IT DOES, and the orchestrator has byte-verified both halves. crates/hylla-cli/src/cmd/serve.rs:136 opens the corpus BEFORE the reject at :143, and that opener at common.rs:376-379 runs create_dir_all, open_local and the full ensure_schema DDL. So a real `hylla serve` with no declaration leaves behind a freshly created, fully schema'd, VECTOR-LESS corpus db that no error, report or journal names."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "AND THE TEST STRUCTURALLY CANNOT SEE IT - which is the sharper half. The fixture pins db_path = \":memory:\" at serve.rs:293, so it takes the in-memory arm and touches no disk. NOTHING ABOUT CORPUS-FILE CREATION WOULD HAVE TO BREAK FOR THAT TEST TO GO RED. My acceptance clause claimed 'NO corpus mutation occurs on that path' and that claim is FALSE on the default on-disk route. The production COMMENT is literally accurate - it says 'corpus row', and no rows are written; my CLAUSE overreached past what the code claims."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "WHY MAJOR AND NOT BLOCKING, verified rather than assumed: no corpus ROWS are written, and the residue is not corrupting - vector.rs:285-292 rejects only when an existing embedding dim is PRESENT and differs, so a vector-less corpus reopened at a declared width is accepted and the table is created at that width. The lens also proved the opener is the SOLE producer: create_dir_all appears nowhere in hylla-config or hylla-storage-libsql. Routed to DEFERRED AF44 and to MV-D-c1, which adds the on-disk arm so the behaviour is OBSERVED rather than invisible."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT ALSO CHECKED THE NEGATIVE ASSERTION HAD A POSITIVE CONTROL, which is the right instinct and one I did not ask for. The reject test asserts settings.db is ABSENT; a negative assertion passes trivially if the path is simply wrong. It found the sibling test asserting settings.db IS a file on the same tmpdir shape, so the negative genuinely binds. And on the fail-loud clause it confirmed the test drives `run` rather than build_server, so removing the reject would leave it blocking on stdin instead of returning Err - a real lock, not a shape check."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "TWO CORRECTIONS TO MY OWN RECORD. (a) SIZING: actual production is 45 LOC across 2 files, not the 70 I declared - under the 60 threshold, so the written over-budget justification I attached was never needed. (b) The strict DL-143 symbol reading is THREE, touching the hard bar; the planner flagged it openly and I granted the cluster reading with an atomicity argument. The lens confirmed that was DOCUMENTED rather than silent, which is the standard that matters."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "MINOR ACCEPTED: with_gdd_wal_holds_the_live_runtime_it_was_given is a PARTIAL NON-LOCK. Its expected value is minted by calling the same fixed-value constructor the code under test could have called, so a with_gdd_wal that IGNORED its parameter and populated the field itself would pass every assertion. The docstring's argument-identity claim is not what the test measures. The backstop is real but indirect - an ignored parameter trips unused_variables under -D warnings. Routed to MV-D-c1."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Re-ran -p hylla-mcp 433/433 and -p hylla-mcp -p hylla-cli 545/9, red = declared set",
+      "All eight clauses re-derived; cfg(test) boundary verified, not assumed",
+      "MAJOR: serve creates a schema'd vector-less corpus db before rejecting - AF44",
+      "Test pins :memory: so it cannot observe the on-disk residue at all",
+      "Negative settings.db assertion confirmed to have a positive control",
+      "Sizing re-derived 45 prod LOC / 2 files - under 60, my justification was moot"
+    ],
+    "ts": "2026-08-26"
+  }
 }

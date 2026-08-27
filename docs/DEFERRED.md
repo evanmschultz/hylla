@@ -725,3 +725,38 @@ error, report, or journal names.
 
 **Re-open trigger:** blob GC becoming real work, the two-phase blob commit landing for any other
 reason, or a dogfood corpus accumulating orphans large enough to measure.
+
+---
+
+## AF44 — `hylla serve` creates a schema'd vector-less corpus before refusing to serve
+
+**Measured, byte-verified.** `crates/hylla-cli/src/cmd/serve.rs` opens the corpus BEFORE the
+missing-declaration reject. On the default on-disk route that opener runs `create_dir_all`,
+`LibsqlStorage::open_local` and the full `ensure_schema` DDL (`crates/hylla-cli/src/cmd/common.rs`
+around `:376-397`). So `hylla serve` against a config with no `models.embed_content` leaves behind a
+freshly created, fully schema'd, vector-less corpus database that no error, report, or journal names.
+
+**Same class as AF42's sibling AF43, one layer up.** There, document blobs are written before the
+ingest guard; here, a database file is created before the serve guard. Both are durable state that
+survives a hard-fail and appears in no output.
+
+**What is NOT wrong.** No corpus ROWS are written, and the production comment says exactly that —
+it claims "corpus row", which is literally accurate. The residue is also non-corrupting: a
+vector-less corpus later reopened at a declared width is accepted, because the width check rejects
+only when an existing dimension is present and DIFFERS. The overreach was in a QA acceptance clause
+that claimed "no corpus mutation", not in the code's own claim.
+
+**Why it went unnoticed:** the fail-loud test pins `db_path = ":memory:"`, so it exercises the arm
+that touches no disk. Nothing about corpus-file creation would have to break for that test to go
+red. `MV-D-c1` adds the on-disk arm so the behaviour becomes OBSERVED — locking whatever is measured
+rather than asserting an absence nobody has checked.
+
+**Why deferred rather than fixed:** making the reject precede the open means resolving the
+declaration without a corpus, but the width the resolver validates against COMES FROM the opened
+corpus. Breaking that ordering is a design change to the resolver contract, not an edit.
+
+**Falsifiable:** run `hylla serve` with an on-disk `db_path` and no `models.embed_content`; the
+command exits non-zero and the corpus file exists with a full schema.
+
+**Re-open trigger:** the resolver contract changing for any other reason, or an operator reporting
+confusion from a corpus that exists after a refused serve.

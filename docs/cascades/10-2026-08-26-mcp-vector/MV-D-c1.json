@@ -1,0 +1,47 @@
+{
+  "id": "MV-D-c1",
+  "cascade": "mcp-vector",
+  "parent": "MV-D",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Observe the serve reject on a real on-disk corpus",
+  "objective": "The serve fail-loud test pins db_path to :memory:, so it exercises the arm that touches no disk and CANNOT observe what the default on-disk route actually does. On that route the corpus opener runs create_dir_all, open_local and the full ensure_schema DDL BEFORE the reject, leaving a schema'd vector-less db behind. That behaviour may be acceptable - no rows are written and the residue is not corrupting - but it is currently INVISIBLE to the suite, and invisible is the part that is not acceptable.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-D-c"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/serve.rs",
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-cli",
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "An ON-DISK-corpus arm of the serve reject test asserts what actually happens to the filesystem when the declaration is absent. LOCK THE MEASURED TRUTH, whatever it is - do not assert absence you have not observed. Run it first, read the result, then write the assertion.",
+    "The existing :memory: arm KEEPS its settings.db-absent assertion and its positive control. This droplet ADDS observability; it must not trade one blind spot for another.",
+    "Fix the partial non-lock in with_gdd_wal_holds_the_live_runtime_it_was_given: its expected value is minted by the SAME fixed-value constructor the code under test could call, so a with_gdd_wal that ignored its parameter would still pass. Make the passed runtime DISTINGUISHABLE from a freshly minted one so argument identity is actually measured. Prove it: make with_gdd_wal ignore the parameter, show the test go red, restore, show green.",
+    "Correct the section 8 violation at crates/hylla-cli/src/cmd/serve.rs:137 - it names a decision number as narrative in a comment. The rest of that comment is genuine WHY and stays. Re-derive the line. State what is true NOW; do not narrate the change or name a date.",
+    "ZERO new production LOC beyond that comment edit."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 4,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-cli -p hylla-mcp --no-fail-fast with CARGO_TARGET_DIR pinned to the standing gate dir. NINE hylla-cli tests are KNOWN RED - the ingest-surface fixture-migration class owned by MV-B4-e4/e4a. Do not chase them. hylla-mcp must stay 433/433."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
