@@ -40,7 +40,9 @@ fn hylla_search_finds_a_node_ingested_via_the_cli_binary() {
     // processes reach it through the port the declaration below names: ingest
     // dials it, serve only resolves it. It echoes one vector per posted input,
     // so nothing pins the node count this real fixture walk decides.
-    let embed_base_url = hylla_test_support::fixture_server::spawn_echo_embeddings_server(8);
+    let embed_base_url = hylla_test_support::fixture_server::spawn_echo_embeddings_server(
+        hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM,
+    );
     std::fs::write(
         &config_path,
         format!(

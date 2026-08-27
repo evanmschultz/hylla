@@ -137,8 +137,11 @@ fn fresh_install_writes_only_under_data_dir_and_leaves_cwd_untouched() {
     // every dir-diff below untouched.
     let embed_base_url = format!(
         "{}/v1",
-        hylla_test_support::fixture_server::spawn_echo_embeddings_server(8)
+        hylla_test_support::fixture_server::spawn_echo_embeddings_server(
+            hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM
+        )
     );
+    let embed_dim = hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM.to_string();
     let env: Vec<(&str, &str)> = vec![
         ("HOME", home.path().to_str().expect("utf8 home tempdir")),
         (
@@ -149,7 +152,7 @@ fn fresh_install_writes_only_under_data_dir_and_leaves_cwd_untouched() {
             "HYLLA_MODELS__EMBED_CONTENT__MODEL",
             "fixture/text-embedding-fixture",
         ),
-        ("HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM", "8"),
+        ("HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM", &embed_dim),
         ("HYLLA_MODELS__EMBED_CONTENT__MAX_INPUT_TOKENS", "8192"),
         ("HYLLA_MODELS__EMBED_CONTENT__MARGIN", "0"),
         ("HYLLA_MODELS__EMBED_CONTENT__TOKENIZER", "cl100k_base"),

@@ -512,10 +512,7 @@ mod tests {
 
     use super::*;
 
-    /// The width [`hylla_test_support::embed_content_declaration`] declares.
-    /// The endpoint that declaration routes to must answer at exactly this
-    /// width or the corpus vector index rejects every row it is handed.
-    const FIXTURE_EMBED_DIM: usize = 8;
+    use hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM;
 
     /// A `models.embed_content` declaration routed at a LIVE loopback echo
     /// endpoint.
@@ -526,7 +523,7 @@ mod tests {
     /// input, so no fixture pins a count these real-corpus walks decide.
     fn embed_declaration() -> String {
         let base_url =
-            hylla_test_support::fixture_server::spawn_echo_embeddings_server(FIXTURE_EMBED_DIM);
+            hylla_test_support::fixture_server::spawn_echo_embeddings_server(FIXTURE_EMBEDDING_DIM);
         hylla_test_support::embed_content_declaration(&format!("{base_url}/v1"))
     }
 

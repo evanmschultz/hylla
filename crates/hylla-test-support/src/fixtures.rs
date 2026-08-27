@@ -94,6 +94,14 @@ pub fn make_many_nodes(artifact: &ArtifactRef, count: usize, version: i64) -> Ve
         .collect()
 }
 
+/// The arity [`embed_content_declaration`] declares, and the arity the echo
+/// endpoint it routes to must answer at.
+///
+/// A consumer holding its own literal diverges silently: the endpoint answers
+/// at one width while the corpus vector index was opened at another. Every
+/// consumer derives from here so the divergence cannot be spelled.
+pub const FIXTURE_EMBEDDING_DIM: usize = 8;
+
 /// The COMPLETE `models.embed_content` declaration plus the provider route it
 /// names, routed at `base_url`.
 ///
@@ -124,7 +132,7 @@ pub fn embed_content_declaration(base_url: &str) -> String {
     format!(
         "[models.embed_content]\n\
          model = \"fixture/text-embedding-fixture\"\n\
-         embedding_dim = 8\n\
+         embedding_dim = {FIXTURE_EMBEDDING_DIM}\n\
          max_input_tokens = 8192\n\
          margin = 0\n\
          tokenizer = \"cl100k_base\"\n\
