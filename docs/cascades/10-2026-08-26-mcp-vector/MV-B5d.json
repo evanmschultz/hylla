@@ -39,7 +39,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-27T14:48:47Z",
+      "author": "orchestrator",
+      "body": "MY OWN RECORDED EVIDENCE WAS FALSE AND THE FALSIFICATION TWIN CAUGHT IT. This node's outcome carries the line 'Component-value proof exists one layer down at hylla-ingest/src/testing.rs:130'. I took that pointer from the builder's report and did not check it. IT IS WRONG, orchestrator re-verified at bytes: content_embedding_runtime_ingest_persists_vectors_at_the_declared_width (testing.rs:130) makes the SAME count-only assertion - testing.rs:179-183 asserts u64(hits.len()) == prepared with the message 'every prepared node is queryable as a persisted row'. Zero component check. The only component assertion is testing.rs:125, which asserts on the EMBEDDER'S RETURN VALUE and never touches storage. NET: NO TEST IN THE REPO ASSERTS THAT THE VECTOR AN INGEST PERSISTED EQUALS WHAT THE RUNTIME PRODUCED. An ingest path that dropped or zeroed components between Embedder::embed and upsert_node_embedding would keep every one of these tests green. MITIGATING, which is why the twin rated it MINOR: each hop is proven separately, incl. adapter round-trip identity at hylla-storage-libsql/src/vector.rs:1715-1761 with score>0.99 strictly above a decoy. The unproven thing is the COMPOSITION. Fix droplet MV-B5g. The outcome field is write-once so it stands as written; THIS COMMENT IS THE CORRECTION."
+    }
+  ],
   "outcome": {
     "verdict": "shipped",
     "evidence": [

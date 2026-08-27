@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Reattach the LiveFeApi rustdoc stolen by ContentEmbedding",
   "objective": "MAJOR, found by MV-B5c's falsification twin and ORCHESTRATOR BYTE-VERIFIED at crates/hylla-fe-api/src/api.rs:245-274. The rustdoc block for LiveFeApi (:245-251, 'The real FeApi implementation, backed by one shared Storage adapter' / 'Holds Arc<dyn Storage> ...') runs CONTIGUOUSLY into the rustdoc written for the new enum (:252-258) with NO blank line between them. Rust therefore attaches the ENTIRE block to 'enum ContentEmbedding' at :259, and 'pub struct LiveFeApi' at :271 carries ZERO rustdoc. The generated summary line for ContentEmbedding now reads as a description of a storage-backed FeApi implementation, which is false of a three-variant enum holding no storage. NOTHING CATCHES THIS: rg -n missing_docs over the crate and Cargo.toml returns nothing. WHY IT IS MAJOR RATHER THAN COSMETIC: HYLLA.md section 8 states the reason plainly - Hylla INGESTS this repo and agents generate grounded summaries from these bytes, so a docstring attached to the wrong type poisons the summary it feeds.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-B5c"

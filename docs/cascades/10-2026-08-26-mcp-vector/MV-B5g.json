@@ -1,0 +1,44 @@
+{
+  "id": "MV-B5g",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Assert the persisted vector equals the produced vector",
+  "objective": "NO TEST IN THE REPO ASSERTS THAT THE VECTOR AN INGEST PERSISTED EQUALS WHAT THE RUNTIME PRODUCED. Found by MV-B5d's falsification twin, ORCHESTRATOR RE-VERIFIED AT BYTES, and it falsifies an evidence line the orchestrator itself recorded. crates/hylla-ingest/src/testing.rs:179-183 asserts only u64(hits.len()) == prepared, message 'every prepared node is queryable as a persisted row' - a COUNT. crates/hylla-ingest/src/testing.rs:125 asserts vectors == vec![expected_vector(), expected_vector()] but that is the EMBEDDER'S RETURN VALUE and never touches storage. So an ingest path that dropped or zeroed vector components between Embedder::embed and upsert_node_embedding keeps every existing test green. WHY ONLY MINOR: each hop is proven separately, incl. adapter round-trip identity at crates/hylla-storage-libsql/src/vector.rs:1715-1761 scoring >0.99 strictly above a decoy. What is unproven is the COMPOSITION - the end-to-end claim that what the runtime produced is what the corpus holds. RE-DERIVE every line number.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5d"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/testing.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "A test asserts the PERSISTED vector components equal the vector the runtime produced, for a real ingest through the production path. Not a count, not a rank, not a similarity threshold - the components.",
+    "If the storage read surface genuinely cannot return components - SearchHit may expose none - then say so PLAINLY and prove the claim by the closest available means, naming exactly what remains unproven. DO NOT invent a test-only accessor on production storage to make this pass; HYLLA.md section 8 forbids product behaviour existing only behind cfg(test).",
+    "MUTATE TO PROVE IT DISCRIMINATES: zero the components before persistence and show RED; perturb a single component and show RED. Paste both, then revert and prove the tree clean.",
+    "Existing hylla-ingest tests stay green; do not weaken the count assertion that already holds."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 0,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --features test-doubles --no-fail-fast plus cargo fmt --all -- --check."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

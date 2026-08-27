@@ -850,3 +850,68 @@ that no consumer-side check could distinguish from a correct one.
 
 **Re-open trigger:** AF46 being ruled, a consumer asking to verify ingest completeness, or any change
 to the `eligible = prepared + ineligible + invalid_utf8` identity.
+
+## AF48 — `hylla_search` is classified `mutating: false` while it writes activation rows
+
+**Byte-verified 2026-08-27.** `crates/hylla-mcp/src/registry.rs:133-138` declares `hylla_search` with
+`category: ToolCategory::Read`, `mutating: false`, `authority: AuthorityClass::R`. But
+`crates/hylla-mcp/src/tools/search.rs` defaults `reinforce` to TRUE and the tool then calls
+`storage().record_activation(&served_ids, now)`. A caller who reads the registry classification and
+concludes "this tool writes nothing" is wrong.
+
+**The defensible reading, and why it is not enough.** Activation is by HYLLA.md §1 a NON-versioned
+side-table that never passes through `apply()` — deliberately outside the versioned graph. So
+`mutating: false` is arguably true *of the graph* and false *of the database*. That distinction is
+real and load-bearing, and it is nowhere in the classification.
+
+**Why this is an authority question, not a wording one.** `AuthorityClass` is part of the lagom
+authority model — the thing HYLLA.md §1 says must be enforcement-by-construction rather than
+denial-by-name. If `R` silently admits a side-table write, then the class does not mean what a
+policy author reading it would assume, and policies are minted against that assumption. The fix is
+either a classification that distinguishes graph-mutating from side-effecting, or an explicit
+documented statement that `R` permits non-versioned side-table writes.
+
+**Why deferred:** changing `AuthorityClass` semantics touches every profile, every policy, and the
+gate that validates them. Choosing between "add a class" and "document the existing one" is a
+design ruling.
+
+**Falsifiable:** a policy author restricting an agent to `AuthorityClass::R` tools and expecting no
+database writes, then finding `activations` rows written by that agent.
+
+**Re-open trigger:** any change to `AuthorityClass`, the first policy that gates on `mutating`, or a
+second read-category tool acquiring a side effect.
+
+## AF49 — a lagom description override silently discards the tool's refusal contract
+
+**Verified 2026-08-27 against the readable sibling worktree** at
+`/Users/evanschultz/Developer/hylla/lagom/main`. `crates/lagom-core/src/project.rs:129-131` implements
+`DescriptionPolicy::Override(text) => Some(text.clone())` — the profile's text REPLACES the tool's
+own description verbatim, with no addendum, and the tool's `restrictions` are dropped.
+
+So an agent spawned under a profile that overrides `hylla_search` sees only the profile's ~20-word
+line. It never sees the shipped contract — that vector mode requires `mode.k`, and fails loud rather
+than falling back on a corpus with no embeddings, a historical pin, a `version_range`, or a `cursor`.
+`crates/hylla-mcp/src/tools/search.rs` states outright that an agent predicts the tool's behaviour
+from that string alone.
+
+**The concrete scenario the lens constructed.** A researcher spawn is minted with `version_pin` fixed
+to a concrete `snapshot:<N>` (lagom pins the concrete wire spelling, never `@LATEST`). An ingest
+advances HEAD past `N` mid-session. Every subsequent `mode` call now returns
+`VectorModeUnsupported{"a historical pin"}`, while the projected description advertises vector search
+unconditionally and says nothing about the failure mode. The agent has no way to predict it.
+
+**Why deferred:** the fix lives in the lagom projection code, not in this repo — either an override
+that APPENDS rather than replaces, or one that preserves `restrictions` independently of the summary.
+That is a lagom contract change, and lagom is a sibling repo with its own cascade.
+
+**Also relevant, and why this is not urgent:** `packaging/lagom/*.toml` has **zero production loader
+today**. `crates/hylla-harness/src/gate.rs` explicitly disclaims loading them, and
+`crates/hylla-runtime/src/lib.rs` `pub mod admission {}` is empty braces. No agent reads these
+descriptions yet. The defect is latent, and it becomes live the moment the runtime admission leg
+lands — which makes recording it now the point.
+
+**Falsifiable:** a spawned agent under an overriding profile receiving a tool description that omits a
+refusal condition the tool actually enforces.
+
+**Re-open trigger:** the runtime admission leg gaining a production loader for these profiles, or any
+change to `DescriptionPolicy` in lagom.

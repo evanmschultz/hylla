@@ -1,0 +1,44 @@
+{
+  "id": "MV-V-f",
+  "cascade": "mcp-vector",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Say which read-only the search profiles mean",
+  "objective": "ORCHESTRATOR-RULED, from MV-V-d's falsification twin F1. packaging/lagom/enrichment.toml and packaging/lagom/gdd-editor.toml both end their hylla_search description '(read-only)'. NEITHER pins reinforce. crates/hylla-mcp/src/tools/search.rs defaults reinforce TRUE and the tool then calls storage().record_activation on the served ids, so agents spawned under those two profiles DO write activation rows and the parenthetical is false as literally read. packaging/lagom/researcher.toml is NOT affected - it pins reinforce=false at :24-25, so its 'without activation reinforcement' clause is true and STAYS. THE RULING IS: FIX THE TEXT, NOT THE BEHAVIOUR. Pinning reinforce=false in the other two would remove a usage signal from enrichment and gdd agents - a behaviour change made to rescue a parenthetical. Activation is per HYLLA.md section 1 a NON-versioned side-table that never passes through apply(), so read-only is TRUE of the graph and FALSE of the process; the text must say which it means. RE-DERIVE all line numbers.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-d"
+  ],
+  "paths": [
+    "packaging/lagom/enrichment.toml"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "The two profiles state precisely what they do not mutate. A bare '(read-only)' that a reader can falsify by finding an activation write is not acceptable; neither is silence about activation.",
+    "DO NOT add a pin or constraint for reinforce or mode to any profile, and do not touch researcher.toml. Falsifiable: git diff -- packaging must show exactly two changed lines in exactly two files.",
+    "Verify the new wording against crates/hylla-mcp/src/tools/search.rs bytes - the reinforce default and the record_activation call site - and quote what you read. Do not take this record's description of the behaviour on trust; that is the exact failure that produced the original false text.",
+    "All files still parse as TOML and every tools table key still matches a live REGISTRY wire name."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 2,
+    "test_loc": 0,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "rg -n 'read-only' packaging/lagom; git diff --stat -- packaging expecting 2 files 2 insertions 2 deletions. No cargo command parses these files - do not invent one."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

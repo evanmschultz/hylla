@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Make the invalid-utf8 rejection test discriminate node identity and range",
   "objective": "TWO SURVIVING MUTATIONS, found by an independent build-persona mutation re-verification and orchestrator-confirmed at bytes. THE SHIPPED CODE IS CORRECT - this droplet fixes the TEST that cannot see two real defect classes. (C) crates/hylla-mcp/src/tools/ingest.rs:1526 asserts node.contains('broken.rs'). Reporting the rejection against the containing FILE node instead of the decl node .../broken.rs/tag therefore PASSES. Substring, not identity. Against DL-161 this is the live risk: a rejection naming the wrong node leaves the real eligible node unaccounted while the report looks complete. (D) crates/hylla-mcp/src/tools/ingest.rs:1535 slices source[start..end] with the REPORTED range and re-derives the expected valid_up_to and error_len from that slice, so the expectation is computed FROM the field under test. Shrinking end_byte by 3 stays self-consistent and PASSES. start_byte shifts that preserve the relative offset are invisible for the same reason. RE-DERIVE both line numbers.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-B1c"

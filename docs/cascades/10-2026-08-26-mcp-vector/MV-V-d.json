@@ -43,7 +43,18 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-27T14:48:47Z",
+      "author": "orchestrator",
+      "body": "FALSIFICATION SUPPORTED THE mode-REACHABILITY CLAIM BY THE STRONG METHOD. The twin read the ACTUAL lagom projection code in the readable sibling worktree at /Users/evanschultz/Developer/hylla/lagom/main, not the record's argument: lagom-core/src/project.rs:52 iterates the POLICY's arg map, so an arg no policy names is never touched, and remove_property (:157) fires ONLY under ArgPolicy::Pin. All three profiles keep hylla_search and none names mode, so mode is REACHABLE in all three. Untouched-pin claim VERIFIED byte-identical via git show. Cross-contamination clean: rg -n reinforcement packaging/lagom = researcher.toml:22 only. Wire-name integrity clean against REGISTRY."
+    },
+    {
+      "ts": "2026-08-27T14:48:47Z",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR RULING ON THE TWIN'S F1, which it correctly routed rather than guessing. FINDING: enrichment.toml and gdd-editor.toml both end the hylla_search description '(read-only)', neither pins reinforce, search.rs defaults reinforce TRUE, and the tool then calls storage().record_activation on the served ids. So those two profiles' agents DO write activation rows and '(read-only)' is false as literally read. RULING: FIX THE TEXT, NOT THE BEHAVIOUR. Pinning reinforce=false in those profiles would REMOVE a usage signal from enrichment and gdd agents - a behaviour change made to rescue a parenthetical, and nobody asked for it. Activation is by HYLLA.md section 1 a NON-versioned side-table that never passes through apply(), so 'read-only' is true of the GRAPH and false of the process; the text must say which. Droplet MV-V-f. SEPARATELY REGISTERED, because it is bigger than the TOML text: registry.rs:136-137 declares hylla_search mutating:false AuthorityClass::R while the tool writes activation rows. Whether that classification is accurate is an authority-model question, not a wording one - deferred as AF48."
+    }
+  ],
   "outcome": {
     "verdict": "shipped",
     "evidence": [
