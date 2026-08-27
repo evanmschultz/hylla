@@ -17,8 +17,9 @@ use std::sync::Arc;
 use camino::Utf8PathBuf;
 use hylla_config::{models, resolve_data_dirs, Cascade, Layer};
 use hylla_fe_api::{
-    ArtifactSummary, EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery, IngestRequest,
-    IngestSummary, LiveFeApi, NodeDetail,
+    resolve_content_embedding_runtime, ArtifactSummary, EnrichmentCoverage, FeApi, FeError,
+    GraphView, GraphViewQuery, IngestRequest, IngestSummary, LiveFeApi, NodeDetail,
+    EMBED_CONTENT_ALGO,
 };
 use hylla_model::{ArtifactRef, NodeId, Page, Scope, SearchHit, SearchQuery};
 use hylla_search::analytics::GraphStats;
@@ -238,10 +239,6 @@ async fn build_state_with(
     build_state_from(&build_cascade(), app_data_dir).await
 }
 
-/// The ONE algorithm id whose configured vector width bootstraps this shell's
-/// corpus index. Content embeddings are the only algo the app opens storage for.
-const EMBED_CONTENT_ALGO: &str = "embed_content";
-
 /// [`build_state_with`] with the governing [`Cascade`] INJECTED — the seam that
 /// makes path + width resolution testable against an explicit layer stack
 /// without ever mutating the process environment.
@@ -289,7 +286,28 @@ async fn build_state_from(
     let settings = SettingsDb::open(&dirs.settings_db.path).await?;
     let harness_ts_donor = seed_and_capture_donor(&settings).await?;
 
-    let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(storage));
+    // Same cascade, same width the index was rendered at, and the SHARED
+    // resolver reached through the fe-api seam — this shell never gains a
+    // second definition of the embedding declaration.
+    //
+    // A route that does not resolve is CARRIED, never fatal here: `init_state`
+    // `expect`s this result, so an abort would take terax's unrelated terminal,
+    // editor and git surfaces down and print the cause only to stderr. The
+    // typed error surfaces at the ingest that needs it.
+    let api = LiveFeApi::new(storage);
+    let api = match &embedding_dim {
+        Some(dim) => match resolve_content_embedding_runtime(cascade, dim) {
+            Ok(runtime) => api.with_content_embedding(runtime),
+            Err(err) => {
+                log::error!(
+                    "hylla: models.{EMBED_CONTENT_ALGO} is declared but its route did not resolve: {err}; ingest will refuse with this cause"
+                );
+                api.with_unresolvable_content_embedding(err)
+            }
+        },
+        None => api,
+    };
+    let api: Arc<dyn FeApi> = Arc::new(api);
     Ok(HyllaState {
         api,
         settings,
@@ -334,6 +352,9 @@ pub fn init_state() -> HyllaState {
 #[cfg(test)]
 mod tests {
     use hylla_config::PathProvenance;
+    // The fe-api seam re-exports the shared runtime fixture; this shell never
+    // depends on `hylla-ingest` directly.
+    use hylla_fe_api::testing;
     use hylla_model::{ArtifactRef, Snapshot};
     use hylla_storage::ArtifactMeta;
     // Test-only: the width-proof asserts the EXACT adapter error under
@@ -342,13 +363,24 @@ mod tests {
 
     use super::*;
 
+    /// Carries the SHARED in-process runtime, so an ingest of eligible content
+    /// embeds here exactly as a declared host does: without it every such test
+    /// would only ever observe the DL-161 refusal.
     async fn state() -> (HyllaState, Arc<LibsqlStorage>) {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        // Width BEFORE schema — `ensure_schema` renders `F32_BLOB(dim)`, and the
+        // runtime/storage width must match or an embed never reaches a row.
+        storage
+            .configure_embedding_dim(testing::dimension())
+            .expect("configure embedding dimension");
         Storage::ensure_schema(&storage)
             .await
             .expect("ensure_schema");
         let storage = Arc::new(storage);
-        let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(storage.clone()));
+        let api: Arc<dyn FeApi> = Arc::new(
+            LiveFeApi::new(storage.clone())
+                .with_content_embedding(testing::content_embedding_runtime()),
+        );
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         let harness_ts_donor = seed_and_capture_donor(&settings).await.expect("donor");
         (
@@ -651,7 +683,7 @@ mod tests {
     /// ingest is required to exercise growth, not just non-regression.
     #[tokio::test]
     async fn graph_head_command_advances_after_a_real_write() {
-        let (state, _storage) = state().await;
+        let (state, storage) = state().await;
         let artifact = ArtifactRef::new("github.com/hylla-io/graph-head-fixture", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
 
@@ -663,7 +695,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
         let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
-        ingest_start_impl(
+        let summary = ingest_start_impl(
             &state,
             IngestRequest {
                 repo,
@@ -673,6 +705,29 @@ mod tests {
         )
         .await
         .expect("ingest_start_impl");
+
+        // Embeddings LAND, not merely "the refusal stopped firing": the count
+        // comes from the report and the rows are read back through the real
+        // vector index, so a runtime that embedded nothing still reds.
+        let embedded = summary
+            .embedded
+            .expect("a declared runtime reports an embedded count");
+        assert!(embedded > 0, "fixture carries eligible content");
+        let probe_k = u32::try_from(embedded).expect("embedded count fits u32") + 8;
+        let hits = Storage::vector(storage.as_ref())
+            .expect("configured width exposes vector capability")
+            .top_k(
+                &testing::expected_vector(),
+                std::num::NonZeroU32::new(probe_k).expect("nonzero probe k"),
+                Some(&scope),
+            )
+            .await
+            .expect("real vector query");
+        assert_eq!(
+            u64::try_from(hits.len()).expect("hit count"),
+            embedded,
+            "every embedded node is queryable as a persisted row"
+        );
 
         let after = graph_head_impl(&state, Some(scope))
             .await

@@ -30,3 +30,6 @@ pub use hylla_ingest::{
     ContentRuntimeError, EMBED_CONTENT_ALGO, embedding::ContentEmbeddingRuntime,
     resolve_content_embedding_runtime,
 };
+
+#[cfg(feature = "test-doubles")]
+pub use hylla_ingest::testing;
