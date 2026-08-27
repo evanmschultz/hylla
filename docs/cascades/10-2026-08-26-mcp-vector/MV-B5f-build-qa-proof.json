@@ -1,0 +1,41 @@
+{
+  "id": "MV-B5f-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "proof twin for MV-B5f",
+  "objective": "Confirm MV-B5f. Verify FeError::UnresolvableContentEmbedding gives DIRECT typed access - a caller matches the variant and reads &ContentRuntimeError with no downcast and no source() walk - and that the old StorageError::Backend boxing is gone. Verify the 400 mapping in the IntoResponse arm and that a test drives the REAL IntoResponse rather than asserting the variant exists. Verify the precedence guard fails loud in BOTH orders. Verify the one in-scope DL-narrative line was rewritten and the eight pre-existing ones were NOT touched. Re-run all three gates yourself.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5f"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/dto.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "cargo nextest -p hylla-fe-api --features devserver re-run BY YOU, 53/53; plus cargo check --workspace --all-targets --all-features and cargo fmt.",
+    "The 400 mapping and the caller-ergonomic access each traced to real bytes, file:line RE-DERIVED.",
+    "Confirm exactly ONE DL reference changed; list the eight left alone and confirm they are pre-existing via git."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B5f",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

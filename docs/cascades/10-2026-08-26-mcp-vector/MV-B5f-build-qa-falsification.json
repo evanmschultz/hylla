@@ -1,0 +1,41 @@
+{
+  "id": "MV-B5f-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "falsification twin for MV-B5f",
+  "objective": "REFUTE MV-B5f. THREE ANGLES. (1) The precedence lock is a PANIC, not a typed error. HYLLA.md section 8 wants typed errors and the developer ruling behind this whole leg is that the desktop app must ALWAYS LAUNCH - assess whether a panic in a builder can ever reach a path that takes the shell down, and whether panic is the right instrument here or merely the easy one. The builder rejected type-level impossibility because it would break the workspace-excluded Tauri crate; judge whether that reason is sound or whether a non-breaking type-level design exists. (2) The 400 is tested through IntoResponse but the builder DECLARED that devserver.rs still hard-fails at startup, so no LIVE request can produce it - determine whether the tested path is the one a real client would traverse, or whether this is a mapping proven only in isolation. (3) Attack the Arc: it is still Arc<ContentRuntimeError> inside the variant. Does anything about that leak to a caller now - Debug output, Display, a trait bound, an exhaustive match elsewhere? And can the variant be constructed with a DIFFERENT error than the resolver produced, defeating the whole point?",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5f"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/dto.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "Rule on panic-vs-typed-error for the precedence guard, incl. whether any path can reach it at runtime and take down the shell.",
+    "State whether the 400 is proven on a path a real client traverses, or only in isolation.",
+    "Attack the Arc for leakage and for wrong-error construction; demonstrate or refute."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B5f",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
