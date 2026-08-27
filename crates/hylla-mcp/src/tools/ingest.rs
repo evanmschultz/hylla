@@ -663,6 +663,7 @@ fn pdfium_lib_dir(configured: &str) -> camino::Utf8PathBuf {
 mod tests {
     use std::sync::Arc;
 
+    use hylla_model::NodeIdBuilder;
     use hylla_model::node::EmbeddingEligibility;
     use hylla_storage_libsql::LibsqlStorage;
     use pretty_assertions::assert_eq;
@@ -1484,11 +1485,13 @@ mod tests {
     /// PASSED eligibility and still exits with no embedding. Unreported, it is
     /// exactly the silence the invariant forbids.
     ///
-    /// Every reported reason is re-derived from the fixture's own bytes through
-    /// `std::str::from_utf8`, so a record carrying a confident but wrong offset
-    /// fails here — a count, or a plausible-looking wrong range, identifies
-    /// nothing. Asserted on the SERIALIZED wire, since a field existing only in
-    /// Rust is unobservable to the MCP caller.
+    /// Identity and offsets are derived from the ingest inputs and the
+    /// fixture's own bytes, never read back out of the record under test: a
+    /// self-consistent record naming the containing FILE instead of the decl,
+    /// or carrying a shifted-but-decodable range, leaves the real eligible node
+    /// unaccounted while the report still looks complete. Asserted on the
+    /// SERIALIZED wire, since a field existing only in Rust is unobservable to
+    /// the MCP caller.
     #[tokio::test]
     async fn mcp_ingest_reports_a_real_invalid_utf8_rejection() {
         let (server, _storage, blob_dir) = server_with_storage().await;
@@ -1499,11 +1502,12 @@ mod tests {
         let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
             .expect("utf8 tempdir")
             .to_string();
+        let artifact_id = "github.com/hylla-io/mcp-invalid-utf8-fixture";
 
         let out = server
             .run_ingest(IngestParams {
-                repo: repo_path,
-                artifact_id: "github.com/hylla-io/mcp-invalid-utf8-fixture".into(),
+                repo: repo_path.clone(),
+                artifact_id: artifact_id.into(),
                 branch: "main".into(),
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
@@ -1511,42 +1515,78 @@ mod tests {
             .await
             .expect("an invalid-UTF-8 omission is a reported outcome, never a failure");
 
+        let broken = format!("{repo_path}/broken.rs");
+        let artifact = ArtifactRef::new(artifact_id, "main").expect("artifact");
+        let expected_node = NodeIdBuilder::new(&artifact)
+            .segment(broken.clone())
+            .segment("tag")
+            .build();
+        let source = std::fs::read(&broken).expect("the fixture the test itself wrote");
+        let decl_start = source
+            .windows(3)
+            .position(|w| w == b"pub")
+            .expect("the fixture's own decl opener");
+        let decl_end = source
+            .iter()
+            .rposition(|b| *b == b'}')
+            .expect("the fixture's own decl close")
+            + 1;
+        let invalid_at = source
+            .iter()
+            .position(|b| *b == 0xFF)
+            .expect("the fixture's own invalid byte");
+
         let json = serde_json::to_value(&out).expect("serialize");
         let omissions = json["content_invalid_utf8"]
             .as_array()
             .expect("the configured arm reports a list, never null");
-        assert!(
-            !omissions.is_empty(),
-            "the pipeline must really omit the non-UTF-8 node: {json}"
+        assert_eq!(
+            omissions.len(),
+            1,
+            "the fixture holds exactly one non-UTF-8 decl: {json}"
         );
 
-        for omission in omissions {
-            let node = omission["node"].as_str().expect("a node identity");
-            assert!(
-                node.contains("broken.rs"),
-                "only the non-UTF-8 file's nodes may be omitted: {node}"
-            );
-            let path = omission["path"].as_str().expect("a source path");
-            let start = usize::try_from(omission["start_byte"].as_u64().expect("a start byte"))
-                .expect("offset fits usize");
-            let end = usize::try_from(omission["end_byte"].as_u64().expect("an end byte"))
-                .expect("offset fits usize");
-            let source = std::fs::read(path).expect("the reported path names the real file");
-            let error = std::str::from_utf8(&source[start..end])
-                .expect_err("the reported range must be the really-undecodable one");
-            assert_eq!(
-                omission["valid_up_to"].as_u64().expect("a valid_up_to"),
-                u64::try_from(error.valid_up_to()).expect("offset fits u64"),
-                "the reported reason must be the real decode failure: {omission}"
-            );
-            assert_eq!(
-                omission["error_len"].as_u64(),
-                error
-                    .error_len()
-                    .map(|len| u64::try_from(len).expect("length fits u64")),
-                "the reported sequence length must be the real one: {omission}"
-            );
-        }
+        let omission = &omissions[0];
+        assert_eq!(
+            omission["node"].as_str(),
+            Some(expected_node.as_str()),
+            "the omitted node is the decl, not merely something under broken.rs: {omission}"
+        );
+        assert_eq!(
+            omission["path"].as_str(),
+            Some(broken.as_str()),
+            "the reported path names the fixture file: {omission}"
+        );
+        let start = usize::try_from(omission["start_byte"].as_u64().expect("a start byte"))
+            .expect("offset fits usize");
+        let end = usize::try_from(omission["end_byte"].as_u64().expect("an end byte"))
+            .expect("offset fits usize");
+        assert_eq!(
+            (start, end),
+            (decl_start, decl_end),
+            "the anchored range is the decl's, measured from the fixture bytes: {omission}"
+        );
+        let valid_up_to = omission["valid_up_to"].as_u64().expect("a valid_up_to");
+        assert_eq!(
+            start + usize::try_from(valid_up_to).expect("offset fits usize"),
+            invalid_at,
+            "valid_up_to must land on the fixture's own invalid byte: {omission}"
+        );
+
+        let error = std::str::from_utf8(&source[start..end])
+            .expect_err("the reported range must be the really-undecodable one");
+        assert_eq!(
+            valid_up_to,
+            u64::try_from(error.valid_up_to()).expect("offset fits u64"),
+            "the reported reason must be the real decode failure: {omission}"
+        );
+        assert_eq!(
+            omission["error_len"].as_u64(),
+            error
+                .error_len()
+                .map(|len| u64::try_from(len).expect("length fits u64")),
+            "the reported sequence length must be the real one: {omission}"
+        );
 
         // The all-UTF-8 sibling still embeds in the same run: an omission must
         // not swallow its batch-mates, and a projection reporting every node as

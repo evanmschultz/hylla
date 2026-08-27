@@ -1,0 +1,41 @@
+{
+  "id": "MV-B1d-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "proof twin for MV-B1d",
+  "objective": "Confirm MV-B1d. Verify the three new oracles are genuinely independent of the record under test: expected_node built via NodeIdBuilder from the ingest inputs, and decl_start/decl_end/invalid_at computed from the fixture bytes the test wrote. Verify ZERO production bytes changed by locating where mod tests opens and confirming no hunk precedes it. Re-run the crate suite. NOTE you hold no edit tool, so you CANNOT re-run the four mutations - do not attempt a shell write vector; that evidence came from a build-persona dispatch and is recorded on the node (CASCADE_METHODOLOGY 6.3). Assess the assertions STATICALLY and label your conclusion SUSPECTED where you could not execute.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B1d"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Each new oracle traced to its source and confirmed independent of the reported record, file:line RE-DERIVED.",
+    "Zero-production-bytes claim verified by locating mod tests and checking hunk positions.",
+    "cargo nextest -p hylla-mcp re-run BY YOU, 449/449."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B1d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
