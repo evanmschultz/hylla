@@ -1,0 +1,33 @@
+{
+  "id": "MP",
+  "cascade": "mvp-parallel",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "Five disjoint MVP streams, built concurrently",
+  "objective": "Byte-verified product gaps from the MVP inventory, chosen because their file scopes do not intersect and they can therefore run at full concurrency. Community detection is MVP per developer ruling 2026-08-27 but is sequenced LAST, as a caller-selected query option with a comparison against our embeddings-plus-verdict grouping.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Each stream lands independently with its own executed proof.|No two streams touch the same file."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,43 @@
+{
+  "id": "MP-ENV",
+  "cascade": "mvp-parallel",
+  "parent": "MP",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A harness profile carries env var NAMES so api-key spawns can resolve a key",
+  "objective": "FORK-3, dev-ruled 2026-08-27: the prohibition is on VALUES, never on NAMES. HYLLA.md section 1 already states the rule - key NAMES persist in settings.db, values are supplied at spawn time from the environment - so this implements the stated rule rather than choosing a new one. The defect: PROFILE_COLUMNS omits the env column and row_to_profile synthesizes an empty map at harness.rs:364, so every settings-sourced profile has an EMPTY env and an api-key spawn cannot resolve its key, failing MissingApiKeyEnv. A profile cannot even record WHICH variable to read.",
+  "status": "failed",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-settings/src/harness.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "A profile round-trips a set of env var NAMES through settings.db, and a settings-sourced profile no longer has an unconditionally empty env.|A declared VALUE IS REFUSED BEFORE SERIALIZATION, naming the offending VARIABLES only and never echoing the value. This is the permanent never-ignored CI lock HYLLA.md section 1 requires - if such a test already exists, extend it; do not weaken it.|The schema change follows the existing migrate.rs versioning discipline. If a migration is required, STOP AND REPORT rather than writing one - the migration is the orchestrator's call.|No value is ever stored, logged, or rendered in any error. Prove it, do not assert it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 60,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "blocked",
+    "evidence": [
+      "BLOCKED - MIGRATION REQUIRED, and the builder was right to stop. But the ORCHESTRATOR'S PREMISE WAS WRONG, and that is the finding worth keeping.\nWHAT I ASKED FOR WAS NOT WHAT WAS NEEDED. My acceptance demanded that a SET of env var NAMES round-trip through settings.db. The builder correctly showed no column can hold one and that creating a column needs a new schema version and DDL in migrate.rs, which my own clause 3 placed out of scope and ordered it to stop on. It also surfaced that the field shape change would ripple to four construction sites in other crates including the workspace-excluded Tauri surface.\nBUT THE ORCHESTRATOR THEN CHECKED THE PREMISE AND IT DOES NOT HOLD. A dedicated api_key_env_var column ALREADY EXISTS in the v11 schema and already persists the NAME. So the profile can already record WHICH variable to read - the sentence in HANDOFF section 4b saying it cannot is wrong.\nTHE REAL SHAPE, from hylla-harness profile.rs's own module docs: the resolved key VALUE rides in the in-memory env map, that map is NOT serialized, and - verbatim at profile.rs:15 - THE CALLER RE-INJECTS THE RESOLVED ENV AFTER LOADING A STORED PROFILE. The empty env on a settings-sourced profile is therefore CORRECT AND DELIBERATE, not a defect. The adapter's require_api_key looks up the VALUE in that in-memory map under the persisted NAME.\nSO FORK-3 IS NOT A STORAGE PROBLEM AT ALL. It is a MISSING CALLER. Nothing performs the documented re-injection, because the layer that would do it is hylla-runtime's route resolution - the orphaned leg whose admission and run modules are empty braces. HANDOFF already half-records this at :743, calling api-key routes structurally unspawnable and noting no D2-gamma edge exists in the plan; what it gets wrong is attributing the cause to the empty env map rather than to the absent injector.\nCONSEQUENCE FOR THE PLAN: no migration, no schema change, no new column, and no separate droplet. FORK-3 folds into D2.5's route-resolution lane, which is where the injection belongs. The developer ruled on FORK-3 believing it was a storage question; it is not, and that correction has been surfaced to them.\nNOTE ON THE ENV AUTHORITY: hylla-config is the sole permitted reader of std::env and xtask env-guard enforces it, so the injection must resolve the value THROUGH hylla-config rather than calling std::env::var at the spawn site.\nTHE VALUE-REFUSAL LOCK WAS FOUND AND CORRECTLY LEFT ALONE: a production preflight called from both write paths, an error type carrying names only, and a never-ignored on-disk test that writes a sentinel value, checks Display and Debug for leaks, and greps the closed on-disk artifacts. It stays intact under any design."
+    ],
+    "ts": "2026-08-27"
+  }
+}

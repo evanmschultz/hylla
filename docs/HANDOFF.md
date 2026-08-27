@@ -1346,11 +1346,16 @@ item 7 (`compiled policy → definitions`).
   embedding declaration still returns vector-less SUCCESS**, and MCP + `hylla-fe-api` / Tauri /
   devserver never attach a runtime at all and return success DTOs that OMIT the vector-less receipt.
   This contradicts DL-161 and is a named blocker.
-- **Enrichment has no per-node durable completion store**, so the crash-recovery contract in §1
-  cannot be satisfied: `rg -ni 'crash|restart|resume|recover' crates/hylla-enrich/` → ZERO hits,
-  whole crate; `rg -n 'durable|persist' crates/hylla-enrich/src/*.rs` → ZERO. The sole test file is
-  `tests/real_ingest_regression.rs`. The GDD-WAL and ingest-run-journal legs ARE real; only this one
-  is owed.
+- **ALL THREE crash-recovery legs are MET.** Enrichment's was long recorded as owed on the strength
+  of `rg -ni 'crash|restart|resume|recover' crates/hylla-enrich/` → ZERO. **That grep is true and
+  proves nothing.** Completion is a PERSISTED NODE FIELD, not a side store: `submit.rs:176` writes it
+  through `apply_enrichment_cas`, and `handlers/ready.rs:98` reads `node.enrichment.is_some()` back
+  off the committed band with `EnrichState` rebuilt per call (`:84`), never cached. Executed proof:
+  `ready::durable_completion_survives_restart` — real on-disk libsql, connection **dropped and
+  reopened**, post-restart ready set is exactly the unsummarized node. A second durable store would
+  duplicate the indexed `nodes.enrichment_status` column and create a rival source of truth.
+  **The lesson generalizes: a keyword grep is an absence-of-vocabulary oracle, never a
+  conformance oracle** — the third such correction in one session.
 
 ### Versioning — the measured temporal carve-outs
 

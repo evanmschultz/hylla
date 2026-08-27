@@ -1,0 +1,43 @@
+{
+  "id": "MP-ENRICH",
+  "cascade": "mvp-parallel",
+  "parent": "MP",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Enrichment does not re-spend tokens on summaries already written",
+  "objective": "THE ONE UNMET CRASH-RECOVERY LEG of the three HYLLA.md section 1 requires. GDD-WAL is real and ingest checkpointing is real; enrichment is not. Byte-verified: rg over hylla-enrich for durable, resume and recover each return ZERO across the whole crate. The contract is that the ready feed re-emits ONLY incomplete nodes on restart and NEVER re-spends tokens on summaries already done. INVESTIGATE BEFORE BUILDING - the first question is whether completion is ALREADY durable by virtue of the summary being persisted on the node, in which case the ready predicate may simply need to consult it and no new store is needed. Answer that first and report it; a new durable store that duplicates state the graph already holds would be a worse design than the gap.",
+  "status": "complete",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-enrich/src/ready.rs,crates/hylla-enrich/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-enrich"
+  ],
+  "acceptance": [
+    "FIRST, ANSWER THE DESIGN QUESTION IN THE REPORT: is per-node completion already derivable from persisted graph state, or is a new store genuinely required? Show the bytes either way. If a new store IS required, STOP AND REPORT rather than adding a storage table - that is a storage-seam change and the orchestrator's call.|A restart re-emits ONLY incomplete nodes. Prove it by executing a real interrupted run against real libsql and showing the completed node is NOT re-emitted.|Token re-spend is the harm the contract exists to prevent - state plainly what a restart costs before and after.|Do not consult enrichment LEVEL anywhere; readiness is a per-unit dependency predicate and level is never consulted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 70,
+    "test_loc": 80,
+    "prod_files": 2
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "SHIPPED at a60536f7. One file, 141 insertions, ZERO production symbols and ZERO behaviour change. Orchestrator re-verified 62 passed 0 skipped and fmt clean.\nTHE DESIGN ANSWER OVERTURNED THE PREMISE: completion was ALREADY durable. The investigate-before-build clause was the right first move and it saved a wrong build.\nTHE MECHANISM, byte-verified by the orchestrator: enrichment is a PERSISTED FIELD ON THE NODE in the committed band, submit writes it through the guarded CAS apply, and the ready predicate reads node.enrichment.is_some() back off the store with the readiness state REBUILT INSIDE EVERY CALL and never cached. So the loop closes through the graph, and a restart re-offers only unsummarized nodes.\nTHE GREP THAT DAMNED IT WAS AN ABSENCE-OF-VOCABULARY ORACLE, NOT A CONFORMANCE ORACLE. Searching the crate for durable, resume and recover returns zero, and that is TRUE and proves NOTHING - the mechanism simply uses different words. That finding was carried in HYLLA.md section 1, in the section 10 crate cell and in HANDOFF section 4b; all three said the leg was unmet and all three were wrong. Corrected.\nA SECOND STORE WOULD HAVE BEEN WORSE THAN THE GAP: it would duplicate the already-indexed enrichment_status column and create a rival source of truth that can disagree with the graph. The builder declined to add one and did not need to report a storage-seam BLOCKED, because none was required.\nWHAT WAS GENUINELY MISSING WAS THE EVIDENCE, NOT THE MECHANISM. Every store test in the crate ran an in-memory database, which STRUCTURALLY CANNOT falsify durability - a real process boundary was never crossed. The new test uses real on-disk libsql in a temp dir and DROPS AND REOPENS THE CONNECTION.\nAND IT CARRIES ITS OWN IN-TEST CONTROL: the same query at the same pin BEFORE the durable write returns both nodes, so the post-restart assertion of exactly one differs from the control by one write plus the reopen. That is what stops the final assertion being vacuous.\nTHE RESTART COST IS UNCHANGED, AND THAT IS THE POINT: one node re-summarized before and after, because the contract was already met in code and merely unproven in the suite. Had the predicate ignored persisted state the fixture would re-emit every node - full-corpus re-spend on every restart. The new test is what stops a refactor removing that silently.\nIT ALSO DOCUMENTED THE INVARIANT A FUTURE EDIT COULD BREAK: the readiness state holds no completion record of its own and caching it would re-spend tokens after a restart."
+    ],
+    "ts": "2026-08-27"
+  }
+}
