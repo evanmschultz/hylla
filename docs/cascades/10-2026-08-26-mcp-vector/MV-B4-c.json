@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Typed FeError variant plus the exhaustive map_code_ingest_error arm so the catch-all cannot swallow the new IngestError",
   "objective": "BYTE-VERIFIED PRE-STATE, RE-DERIVED 2026-08-26. crates/hylla-fe-api/src/api.rs:199 fn map_code_ingest_error. Its arms run :201-214 and its FINAL arm at :215 reads other => FeError Storage of StorageError Backend of a boxed error. THAT IS A CATCH-ALL. A new IngestError variant COMPILES CLEAN and is SILENTLY RECLASSIFIED as a storage backend failure, so the compiler will NOT find this call site for you. crates/hylla-fe-api/src/dto.rs:37 declares pub enum FeError and :70 and :88 show the existing precedent - hylla_ingest NonCommittedSnapshot and NonCommittedMeta each got their own mirrored FeError variant rather than being folded into Storage. This droplet follows that precedent exactly. THE PRODUCTION LEG THIS PROTECTS - crates/hylla-fe-api/src/api.rs:406 calls code_only_pipeline, defined at crates/hylla-ingest/src/code_only.rs:78, which NEVER attaches a content embedding runtime. So devserver and Tauri ingest legs fail loud once MV-B4-b is on, which is CORRECT under DL-161 and is why MV-B4 is ordered after MV-D. BLAST RADIUS RE-DERIVED - ripgrep for IngestError followed by two colons over crates and app/src-tauri/src outside hylla-ingest returns ONLY crates/hylla-fe-api/src/api.rs:201,204,207,208,209,210,211,212,213,214. crates/hylla-cli/src/cmd/ingest.rs:650 is a DOC COMMENT, not a match arm. crates/hylla-mcp/src/tools/ingest.rs:70 boxes IngestError whole into IngestToolError with a blanket From at :102-103 and matches no variant, so MCP needs no edit.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "MV-B4-e2"
@@ -57,7 +57,43 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "SIZING SET BY THE ORCHESTRATOR - it was null, and DL-152 makes it the planner's to set because the builder must never author its own size. One new FeError variant plus one explicit match arm above the existing catch-all: 2 changed production symbols, ~14 production LOC, 2 production files. Inside the DL-143 budget. Build-QA re-derives this independently rather than inheriting it. TOOLING GAP FOUND DOING THIS: node.py accepts sizing only at create, so a node that was created without it cannot gain it through the tool at all - this record had to be written directly. That is why the omission survived. A `sizing` subcommand is owed."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED. ORCHESTRATOR VERIFIED: 30 run, 23 passed, 7 failed - the seven are EXACTLY the declared fe-api baseline owned by MV-B5a, and both new tests pass on their own. The production catch-all is BYTE-UNCHANGED: the only 'other =>' arms in the diff are test panic arms, confirmed by reading the diff rather than the report. Audit: 12 file ops, 8 bash, 3 graphify, ZERO git mutations, ZERO out-of-scope. cargo check --workspace --all-targets --all-features: exit 0, zero warnings."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE TWO TESTS ATTACK THE DEFECT FROM BOTH ENDS, which is what this droplet needed. The first calls the real mapper and asserts BOTH the variant and that the count SURVIVES - delete the explicit arm and the catch-all sends it to Storage(Backend) and the panic arm fires. The second drives the REAL production leg through ingest_start against a real tempdir fixture. Neither is a constructor-shape test, which would have proven nothing about the MAPPING - that was the trap here and it was avoided."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT SUPPLIED INCIDENTAL EVIDENCE THAT THE MAPPING IS LIVE, which is better than its own tests: one of the seven known-red baseline failures now panics with MissingEmbeddingDeclaration { eligible_nodes: 2 } instead of a boxed backend error. That is the new arm firing on a path nobody wrote a test for."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT CHECKED app/src-tauri RATHER THAN ASSUMING, and the answer is genuinely reassuring: that crate IS workspace-EXCLUDED and DOES depend on hylla-fe-api, but only through a Display-based to_wire_err - grep for 'FeError::' across app/src-tauri/src returns ZERO, and its only error match is on a StorageError. So adding a variant cannot break it. This is exactly the false-green class MV-B5b exists for, checked properly here."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT LEFT THE SECOND CATCH-ALL ALONE, correctly. The IntoResponse status match still sends the new variant to 500 via its bare underscore arm. That is MV-B4-d's work and touching it would have taken another droplet's scope."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "Orchestrator re-ran -p hylla-fe-api: 30 run, 23 passed, 7 known-red baseline",
+      "Both new tests pass in isolation; neither is a constructor-shape test",
+      "Production catch-all byte-unchanged - verified by reading the diff",
+      "cargo check --workspace --all-targets --all-features: exit 0, zero warnings",
+      "app/src-tauri checked: depends on FeError via Display only, zero variant matches",
+      "Live-mapping evidence: a baseline failure now panics with the typed variant"
+    ],
+    "ts": "2026-08-26"
+  }
 }

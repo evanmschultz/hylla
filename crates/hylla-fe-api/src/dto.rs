@@ -91,6 +91,19 @@ pub enum FeError {
         /// The scale factor: a committed snapshot is a non-negative multiple.
         scale: i64,
     },
+    /// The ingest carried embeddable content but no content-embedding
+    /// declaration. MIRRORS `hylla_ingest::IngestError::MissingEmbeddingDeclaration`
+    /// as its OWN variant rather than folding into [`FeError::Storage`]: the
+    /// caller's declaration is missing, so this is INVALID FE INPUT, not a
+    /// storage-backend failure, and the FE must be able to branch on it without
+    /// string-matching. Zero nodes published.
+    #[error(
+        "ingest rejected: {eligible_nodes} node(s) carry embeddable content but no content-embedding declaration is present; declare an embedding provider, model and dimension"
+    )]
+    MissingEmbeddingDeclaration {
+        /// Nodes carrying embeddable content in the rejected ingest.
+        eligible_nodes: usize,
+    },
     /// A FE-supplied identifier did not resolve to a known entity.
     ///
     /// NOTE (U8): this variant's name is a historical artifact of the

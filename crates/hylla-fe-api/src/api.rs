@@ -204,6 +204,9 @@ fn map_code_ingest_error(error: IngestError<CodeOnlyDocLoadError>) -> FeError {
         IngestError::NonCommittedMeta { current, scale } => {
             FeError::NonCommittedMeta { current, scale }
         }
+        IngestError::MissingEmbeddingDeclaration { eligible_nodes } => {
+            FeError::MissingEmbeddingDeclaration { eligible_nodes }
+        }
         IngestError::ReadArtifact(source)
         | IngestError::Apply(source)
         | IngestError::UpsertArtifact(source)
@@ -1092,6 +1095,56 @@ mod tests {
             .await
             .expect("graph_stats");
         assert!(stats.nodes_by_kind.contains_key("code.function_item"));
+    }
+
+    /// The mapper's final arm is a CATCH-ALL onto `StorageError::Backend`, so a
+    /// missing embedding declaration compiles clean while being reclassified as a
+    /// storage failure. Locks the explicit arm: same variant, same count, and NOT
+    /// the backend arm.
+    #[test]
+    fn missing_embedding_declaration_maps_to_its_own_fe_variant_not_storage_backend() {
+        let error: IngestError<CodeOnlyDocLoadError> =
+            IngestError::MissingEmbeddingDeclaration { eligible_nodes: 7 };
+        let mapped = map_code_ingest_error(error);
+        match mapped {
+            FeError::MissingEmbeddingDeclaration { eligible_nodes } => {
+                assert_eq!(eligible_nodes, 7, "count survives the mapping");
+            }
+            other => panic!("expected FeError::MissingEmbeddingDeclaration, got {other:?}"),
+        }
+    }
+
+    /// Drives the REAL `code_only_pipeline` leg over a fixture carrying
+    /// embeddable content: the typed refusal must reach the FE caller intact
+    /// instead of arriving as an opaque storage-backend error.
+    #[tokio::test]
+    async fn ingest_start_surfaces_the_typed_missing_embedding_declaration() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            "/// Doc.\nfn foo() -> i32 {\n    1\n}\n",
+        )
+        .expect("write fixture");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        let error = api
+            .ingest_start(IngestRequest {
+                repo,
+                artifact: ArtifactRef::new("github.com/hylla-io/embed-decl-fixture", "main")
+                    .unwrap(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect_err("eligible content without an embedding declaration is refused");
+        match error {
+            FeError::MissingEmbeddingDeclaration { eligible_nodes } => {
+                assert!(eligible_nodes > 0, "real eligible count, got {eligible_nodes}");
+            }
+            other => panic!("expected FeError::MissingEmbeddingDeclaration, got {other:?}"),
+        }
     }
 
     /// G-encoding: a fe-api-recorded release version is bit-packed through the

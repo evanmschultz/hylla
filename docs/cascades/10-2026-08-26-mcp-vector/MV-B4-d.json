@@ -45,6 +45,11 @@
       "ts": "2026-08-26",
       "author": "planner",
       "body": "UNKNOWNS - none open. DL-143 ARITHMETIC - 1 production symbol, the IntoResponse impl for FeError at crates/hylla-fe-api/src/api.rs:89, 1 production file, prod_loc 8 estimated HIGH. fixture_sites 0. SPLIT RATIONALE - folding this into MV-B4-c would make that droplet 3 production symbols, which is OVER the DL-143 line, so it is ordered rather than shipped oversize."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "AN OPEN UNKNOWN INHERITED FROM MV-B4-c, AND IT MATTERS MORE HERE THAN IT DID THERE. That droplet added a typed variant and could not break a consumer, because app/src-tauri reaches FeError only through a Display-based to_wire_err and matches no variant - grep for 'FeError::' across app/src-tauri/src returns ZERO, orchestrator-confirmed. THIS droplet changes an HTTP STATUS CODE from 500 to 400, which is a WIRE-VISIBLE change that a client CAN branch on. The planner's unknown - whether anything under app/src branches on FeError's message or status shape - was left uninvestigated because it was outside that droplet's paths. INVESTIGATE IT HERE BEFORE CHANGING THE STATUS: search app/src for status-code handling on the ingest path. If a client treats 500 as retryable and 400 as fatal, or vice versa, flipping the status silently changes FE behaviour and that is a finding to REPORT, not to absorb. app/src-tauri is workspace-EXCLUDED so no cargo check will tell you."
     }
   ],
   "outcome": null

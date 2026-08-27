@@ -1,0 +1,39 @@
+{
+  "id": "MV-B4-c-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Falsify: the typed variant is still reachable as a storage error",
+  "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the fix adds ONE explicit arm to ONE mapper. Find a SECOND path by which this ingest error reaches FeError - a different conversion, a From impl, a boxed re-wrap, an anyhow downcast, or a caller that maps errors itself instead of using this mapper. If one exists, the variant is still silently reclassified on that path and the droplet's claim is false for it. Second line: the arm was placed 'above the catch-all' - verify Rust match semantics actually make its POSITION load-bearing here, or whether the claim is decorative because the arms are disjoint patterns anyway. Saying position matters when it does not is a small false claim in a record others will act on. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? A test that CONSTRUCTS an error and asserts its shape proves nothing about the MAPPING.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4-c"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "NO wildcard arm added anywhere and the existing catch-all NOT widened.",
+    "The IntoResponse status match is UNTOUCHED - that is MV-B4-d's scope, and a diff touching it means scope was taken.",
+    "Sizing re-derived independently from git numstat (DL-152); planner set 2 symbols / 14 prod LOC / 2 files."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-fe-api --no-fail-fast with CARGO_TARGET_DIR pinned to the standing gate dir. SEVEN api::tests failures are KNOWN RED and owned by MV-B5a - do not chase them. Expect 30 run / 23 passed / 7 failed."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B4-c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
