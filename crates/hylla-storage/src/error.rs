@@ -212,10 +212,25 @@ pub enum StorageError {
     },
 
     /// The ingest layer does not understand the checkpoint receipt encoding.
-    #[error("unsupported ingest checkpoint payload version {version}")]
+    ///
+    /// A hard failure is a contract with the operator, so the rendered message
+    /// carries everything recovery needs: which artifact is stuck, both
+    /// versions, and the Hylla door that clears the row. Recovery runs THROUGH
+    /// the product, never through hand-written SQL against the corpus.
+    #[error(
+        "unsupported ingest checkpoint payload version for {artifact} at candidate {candidate}: \
+         found {found}, this build reads {expected}; remedy: \
+         abandon_ingest_candidate({artifact}, {candidate})"
+    )]
     IngestPayloadVersionUnsupported {
+        /// Artifact+branch whose checkpoint cannot be read.
+        artifact: ArtifactRef,
+        /// Packed candidate snapshot naming the retained row.
+        candidate: i64,
         /// Version stored in or supplied to the checkpoint.
-        version: u32,
+        found: u32,
+        /// Version this build encodes and decodes.
+        expected: u32,
     },
 
     /// `get_node` was asked for an id with no row in the given scope.

@@ -182,10 +182,24 @@ pub enum LibsqlError {
     },
 
     /// The ingest layer cannot decode the retained opaque receipt encoding.
-    #[error("unsupported ingest checkpoint payload version {version}")]
+    ///
+    /// Mirrors [`hylla_storage::StorageError::IngestPayloadVersionUnsupported`]:
+    /// the rendered message must reach an operator with the artifact, both
+    /// versions, and a door that exists.
+    #[error(
+        "unsupported ingest checkpoint payload version for {artifact} at candidate {candidate}: \
+         found {found}, this build reads {expected}; remedy: \
+         abandon_ingest_candidate({artifact}, {candidate})"
+    )]
     IngestPayloadVersionUnsupported {
-        /// Version stored in the retained checkpoint.
-        version: u32,
+        /// Artifact+branch whose checkpoint cannot be read.
+        artifact: ArtifactRef,
+        /// Packed candidate snapshot naming the retained row.
+        candidate: i64,
+        /// Version stored in or supplied to the checkpoint.
+        found: u32,
+        /// Version this build encodes and decodes.
+        expected: u32,
     },
 
     /// Candidate application/finalization observed a different exact head.
@@ -762,9 +776,17 @@ impl From<LibsqlError> for hylla_storage::StorageError {
             LibsqlError::IngestCheckpointCorrupt { artifact, detail } => {
                 hylla_storage::StorageError::IngestCheckpointCorrupt { artifact, detail }
             }
-            LibsqlError::IngestPayloadVersionUnsupported { version } => {
-                hylla_storage::StorageError::IngestPayloadVersionUnsupported { version }
-            }
+            LibsqlError::IngestPayloadVersionUnsupported {
+                artifact,
+                candidate,
+                found,
+                expected,
+            } => hylla_storage::StorageError::IngestPayloadVersionUnsupported {
+                artifact,
+                candidate,
+                found,
+                expected,
+            },
             LibsqlError::IngestHeadDrift {
                 artifact,
                 expected,

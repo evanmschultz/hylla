@@ -61,11 +61,10 @@ impl LibsqlStorage {
     /// - [`LibsqlError::IngestCheckpointCorrupt`] for malformed digests,
     ///   snapshots, counts, state/result cardinality, empty payloads, or
     ///   multiple retained rows.
-    /// - [`LibsqlError::IngestPayloadVersionUnsupported`] for a positive
-    ///   payload version this build cannot read in the row's state
-    ///   ([`require_readable_payload_version`]). A superseded FINALIZED receipt
-    ///   is instead returned verbatim: the caller sees the real
-    ///   `payload_version` and must never decode `result_receipt` from it.
+    /// - [`LibsqlError::IngestPayloadVersionUnsupported`] for any payload
+    ///   version other than this build's, in EVERY state
+    ///   ([`require_readable_payload_version`]). The rendered message names
+    ///   [`LibsqlStorage::abandon_ingest_candidate`] as the door out.
     /// - [`LibsqlError::Backend`] on query/driver failure.
     pub async fn ingest_checkpoint(
         &self,
@@ -84,6 +83,11 @@ impl LibsqlStorage {
             return Ok(None);
         };
         let checkpoint = hydrate_checkpoint(&row, artifact)?;
+        require_readable_payload_version(
+            artifact,
+            checkpoint.candidate_snapshot.value(),
+            checkpoint.payload_version,
+        )?;
         if rows.next().await?.is_some() {
             return Err(corrupt(
                 artifact,
@@ -122,6 +126,11 @@ impl LibsqlStorage {
             .await?;
 
         if let Some(existing) = checkpoint_in_transaction(&tx, &request.artifact).await? {
+            require_readable_payload_version(
+                &request.artifact,
+                existing.candidate_snapshot.value(),
+                existing.payload_version,
+            )?;
             if existing.candidate_snapshot == request.candidate {
                 if existing.request_digest != request.request_digest {
                     return Err(LibsqlError::IngestDigestConflict {
@@ -225,7 +234,10 @@ impl LibsqlStorage {
         )?;
         if request.payload_version != INGEST_RECEIPT_PAYLOAD_VERSION {
             return Err(LibsqlError::IngestPayloadVersionUnsupported {
-                version: request.payload_version,
+                artifact: request.artifact.clone(),
+                candidate: request.candidate.value(),
+                found: request.payload_version,
+                expected: INGEST_RECEIPT_PAYLOAD_VERSION,
             });
         }
         if request.result_receipt.is_empty() {
@@ -272,7 +284,10 @@ impl LibsqlStorage {
         }
         if checkpoint.payload_version != request.payload_version {
             return Err(LibsqlError::IngestPayloadVersionUnsupported {
-                version: request.payload_version,
+                artifact: request.artifact.clone(),
+                candidate: request.candidate.value(),
+                found: checkpoint.payload_version,
+                expected: INGEST_RECEIPT_PAYLOAD_VERSION,
             });
         }
         if checkpoint.state == IngestCheckpointState::Finalized {
@@ -392,9 +407,20 @@ impl LibsqlStorage {
         })
     }
 
-    /// OPERATOR ESCAPE: atomically inverts a stranded `Applied` candidate's
-    /// every durable effect, deletes its checkpoint row, and returns the
-    /// checkpoint it destroyed.
+    /// OPERATOR ESCAPE: atomically clears the retained checkpoint in ANY state
+    /// and returns the checkpoint it destroyed. An `Applied` candidate also has
+    /// every durable effect inverted; a `Finalized` candidate is PUBLISHED, so
+    /// only its receipt row goes — retracting published history would break
+    /// forward-only.
+    ///
+    /// Clearing a `Finalized` row is real destructive reach: the receipt is the
+    /// lost-acknowledgement replay convenience, and it is gone. It is
+    /// nonetheless the ONLY door out of a checkpoint this build cannot decode
+    /// ([`LibsqlError::IngestPayloadVersionUnsupported`]), and a refusal whose
+    /// stated remedy does not exist claims a recoverability it cannot deliver.
+    /// The caller must name the exact `candidate` it inspected, which is the
+    /// explicit act guarding the reach — a caller who never read the row cannot
+    /// supply it.
     ///
     /// A crash between the protocol's two transactions leaves an `Applied` row
     /// that [`crate::artifact_mutation::reject_applied_checkpoint`] uses to
@@ -431,9 +457,10 @@ impl LibsqlStorage {
     /// `abandon_unwedges_stranded_applied_checkpoint_exactly`, not by this
     /// argument.
     ///
-    /// Forward-only survives: the candidate was never published (head
-    /// publication happens only in finalization), so committed history is
-    /// untouched and the head stays at the recorded base. The mutation epoch is
+    /// Forward-only survives in both states: an `Applied` candidate was never
+    /// published (head publication happens only in finalization) so the head
+    /// stays at the recorded base, and a `Finalized` candidate keeps every
+    /// published row and its head. The mutation epoch is
     /// bumped FORWARD, never rewound, which invalidates any planning token the
     /// dead ingest minted; a stale finalize or apply retry from the crashed
     /// process therefore fails loud instead of resurrecting the candidate.
@@ -442,9 +469,6 @@ impl LibsqlStorage {
     /// - [`LibsqlError::IngestNothingToAbandon`] when no checkpoint is retained.
     /// - [`LibsqlError::IngestInProgress`] when the retained candidate differs
     ///   from `candidate` — the caller must name the row it inspected.
-    /// - [`LibsqlError::IngestStateConflict`] on a `Finalized` row: head is
-    ///   published, nothing is wedged, and un-publishing would break
-    ///   forward-only.
     /// - [`LibsqlError::IngestHeadDrift`] when head moved while `Applied`, which
     ///   the gate makes impossible through this adapter — so it means external
     ///   corruption.
@@ -486,26 +510,6 @@ impl LibsqlStorage {
                 requested_candidate: candidate.value(),
             });
         }
-        if checkpoint.state != IngestCheckpointState::Applied {
-            return Err(LibsqlError::IngestStateConflict {
-                artifact: artifact.clone(),
-                candidate: candidate.value(),
-                expected: IngestCheckpointState::Applied,
-                actual: checkpoint.state,
-            });
-        }
-        // Belt check: an `Applied` checkpoint blocks every head writer in this
-        // adapter, so a moved head is corruption rather than a lost race.
-        let expected_head = checkpoint.base_snapshot.map(Snapshot::value);
-        let actual_head = head_in_transaction(&tx, artifact).await?;
-        if actual_head != expected_head {
-            return Err(LibsqlError::IngestHeadDrift {
-                artifact: artifact.clone(),
-                expected: expected_head,
-                actual: actual_head,
-            });
-        }
-
         // Every statement below carries the FULL artifact predicate: other
         // artifacts legitimately close windows at the same snapshot value, and a
         // bare `version_end = ?` would silently reopen their history. The
@@ -517,63 +521,29 @@ impl LibsqlStorage {
             candidate.value(),
         );
 
-        // Delete candidate-opened rows BEFORE reopening candidate-closed ones:
-        // a same-start restatement can leave a row that is both, and the
-        // deletion is the correct outcome for it.
-        tx.execute(
-            "DELETE FROM nodes
-             WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND version_start = ?3",
-            scoped,
-        )
-        .await?;
-        tx.execute(
-            "DELETE FROM edges
-             WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND version_start = ?3",
-            scoped,
-        )
-        .await?;
-        tx.execute(
-            "UPDATE nodes SET version_end = NULL
-             WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND version_end = ?3",
-            scoped,
-        )
-        .await?;
-        tx.execute(
-            "UPDATE edges SET version_end = NULL
-             WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-               AND version_end = ?3",
-            scoped,
-        )
-        .await?;
-
-        // Probed through `tx`, independent of this handle's configured vector
-        // capability: an unconfigured recovery handle must still invert history
-        // another configured handle wrote. Absent table = vectorless store.
-        if embedding_table_in_transaction(&tx).await? {
-            tx.execute(
-                "DELETE FROM node_embeddings
-                 WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                   AND version_start = ?3",
-                scoped,
-            )
-            .await?;
-            tx.execute(
-                "UPDATE node_embeddings SET version_end = NULL
-                 WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
-                   AND version_end = ?3",
-                scoped,
-            )
-            .await?;
+        // History inversion belongs to the UNPUBLISHED candidate only. A
+        // finalized candidate's rows are committed history.
+        if checkpoint.state == IngestCheckpointState::Applied {
+            // Belt check: an `Applied` checkpoint blocks every head writer in
+            // this adapter, so a moved head is corruption rather than a lost
+            // race.
+            let expected_head = checkpoint.base_snapshot.map(Snapshot::value);
+            let actual_head = head_in_transaction(&tx, artifact).await?;
+            if actual_head != expected_head {
+                return Err(LibsqlError::IngestHeadDrift {
+                    artifact: artifact.clone(),
+                    expected: expected_head,
+                    actual: actual_head,
+                });
+            }
+            invert_applied_candidate(&tx, scoped).await?;
         }
 
         let removed = tx
             .execute(
                 "DELETE FROM ingest_checkpoints
                  WHERE artifact_id = ?1 AND branch = ?2
-                   AND candidate_snapshot = ?3 AND state = 'applied'",
+                   AND candidate_snapshot = ?3",
                 scoped,
             )
             .await?;
@@ -584,13 +554,73 @@ impl LibsqlStorage {
             )));
         }
 
-        // Forward-only ABA token: the bump invalidates the dead ingest's
-        // planning token, so its retry cannot re-land the destroyed candidate.
+        // Forward-only ABA token: the bump invalidates any planning token minted
+        // against the destroyed row, so a stale retry cannot re-land it.
         bump_mutation_epoch(&tx, artifact).await?;
         tx.commit().await?;
 
         Ok(checkpoint)
     }
+}
+
+/// Inverts every durable effect an unpublished candidate's TX1 can produce.
+async fn invert_applied_candidate(
+    tx: &Transaction,
+    scoped: (&str, &str, i64),
+) -> Result<(), LibsqlError> {
+    // Delete candidate-opened rows BEFORE reopening candidate-closed ones:
+    // a same-start restatement can leave a row that is both, and the
+    // deletion is the correct outcome for it.
+    tx.execute(
+        "DELETE FROM nodes
+             WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+               AND version_start = ?3",
+        scoped,
+    )
+    .await?;
+    tx.execute(
+        "DELETE FROM edges
+             WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+               AND version_start = ?3",
+        scoped,
+    )
+    .await?;
+    tx.execute(
+        "UPDATE nodes SET version_end = NULL
+             WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+               AND version_end = ?3",
+        scoped,
+    )
+    .await?;
+    tx.execute(
+        "UPDATE edges SET version_end = NULL
+             WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+               AND version_end = ?3",
+        scoped,
+    )
+    .await?;
+
+    // Probed through `tx`, independent of this handle's configured vector
+    // capability: an unconfigured recovery handle must still invert history
+    // another configured handle wrote. Absent table = vectorless store.
+    if embedding_table_in_transaction(tx).await? {
+        tx.execute(
+            "DELETE FROM node_embeddings
+                 WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+                   AND version_start = ?3",
+            scoped,
+        )
+        .await?;
+        tx.execute(
+            "UPDATE node_embeddings SET version_end = NULL
+                 WHERE scope_kind = 'artifact' AND artifact_id = ?1 AND branch = ?2
+                   AND version_end = ?3",
+            scoped,
+        )
+        .await?;
+    }
+
+    Ok(())
 }
 
 /// True iff `node_embeddings` physically exists, read through the caller's
@@ -636,7 +666,10 @@ fn prevalidate_candidate_request(
     }
     if request.payload_version != INGEST_RECEIPT_PAYLOAD_VERSION {
         return Err(LibsqlError::IngestPayloadVersionUnsupported {
-            version: request.payload_version,
+            artifact: request.artifact.clone(),
+            candidate: request.candidate.value(),
+            found: request.payload_version,
+            expected: INGEST_RECEIPT_PAYLOAD_VERSION,
         });
     }
     if request.receipt_seed.is_empty() {
@@ -954,7 +987,6 @@ fn hydrate_checkpoint(row: &Row, artifact: &ArtifactRef) -> Result<IngestCheckpo
     if payload_version == 0 {
         return Err(corrupt(artifact, "payload_version must be positive"));
     }
-    require_readable_payload_version(state, payload_version)?;
     if receipt_seed.is_empty() {
         return Err(corrupt(artifact, "receipt_seed must be non-empty"));
     }
@@ -1005,29 +1037,30 @@ fn hydrate_checkpoint(row: &Row, artifact: &ArtifactRef) -> Result<IngestCheckpo
     })
 }
 
-/// Payload-version gate, split by checkpoint state.
+/// Payload-version gate over a retained checkpoint, state-independent.
 ///
-/// A `Finalized` row describes a run that already published; its receipt is
-/// only a lost-acknowledgement replay convenience, so a superseded encoding
-/// this build cannot decode must not wedge the artifact — the row hydrates
-/// carrying its true version, the next candidate replaces it, and the receipt
-/// stays opaque so nothing downstream can mistake it for readable data. An
-/// `Applied` row describes an IN-FLIGHT run whose committed candidate effects
-/// only that encoding describes: neither resuming nor discarding it is safe
-/// without a human, so it fails loud at every version this build cannot read.
-/// A version AHEAD of this build is unreadable in either state.
+/// A checkpoint is a COMMITTED-band record of a run this build cannot
+/// interpret at any other encoding, so silently replacing it — in either
+/// state — is the silent-precedence class. Refuse, and point at the door that
+/// clears the row.
+///
+/// Applied at the DOORS rather than inside `hydrate_checkpoint`, because
+/// `abandon_ingest_candidate` is the remedy this error names and a gate inside
+/// hydration would refuse the remedy itself. Abandon never decodes
+/// `result_receipt`, so an unreadable encoding does not obstruct it.
 fn require_readable_payload_version(
-    state: IngestCheckpointState,
+    artifact: &ArtifactRef,
+    candidate_raw: i64,
     payload_version: u32,
 ) -> Result<(), LibsqlError> {
-    let readable = payload_version == INGEST_RECEIPT_PAYLOAD_VERSION
-        || (state == IngestCheckpointState::Finalized
-            && payload_version < INGEST_RECEIPT_PAYLOAD_VERSION);
-    if readable {
+    if payload_version == INGEST_RECEIPT_PAYLOAD_VERSION {
         return Ok(());
     }
     Err(LibsqlError::IngestPayloadVersionUnsupported {
-        version: payload_version,
+        artifact: artifact.clone(),
+        candidate: candidate_raw,
+        found: payload_version,
+        expected: INGEST_RECEIPT_PAYLOAD_VERSION,
     })
 }
 
@@ -2927,13 +2960,15 @@ mod tests {
 
         assert!(matches!(
             Storage::ingest_checkpoint(&storage, &artifact()).await,
-            Err(StorageError::IngestPayloadVersionUnsupported { version }) if version == unsupported
+            Err(StorageError::IngestPayloadVersionUnsupported { found, .. }) if found == unsupported
         ));
     }
 
-    /// Upgrade path over a previous binary's retained FINALIZED receipt.
+    /// THE OPERATOR LOOP over a previous binary's retained FINALIZED receipt:
+    /// refuse with zero mutation, clear through `abandon`, ingest again. A
+    /// refusal test and a clear test passing apart never prove the loop closes.
     #[tokio::test]
-    async fn superseded_finalized_receipt_reports_its_version_and_ingest_proceeds() {
+    async fn superseded_finalized_receipt_refuses_then_abandon_reopens_ingest() {
         // Subject is the LEGACY version, derived from the constant: a literal
         // stops naming the legacy case at the next bump.
         let superseded = INGEST_RECEIPT_PAYLOAD_VERSION - 1;
@@ -2971,12 +3006,57 @@ mod tests {
             .await
             .expect("restate receipt at the previous binary's encoding");
 
-        let retained = Storage::ingest_checkpoint(&storage, &artifact())
+        let before = database_dump(&storage).await;
+        let epoch_before = epoch_of(&storage, &artifact()).await;
+
+        let error = Storage::ingest_checkpoint(&storage, &artifact())
             .await
-            .expect("superseded finalized receipt hydrates")
-            .expect("retained");
-        assert_eq!(retained.state, IngestCheckpointState::Finalized);
-        assert_eq!(retained.payload_version, superseded);
+            .expect_err("superseded finalized receipt refuses");
+        assert!(matches!(
+            error,
+            StorageError::IngestPayloadVersionUnsupported {
+                artifact: ref target,
+                candidate,
+                found,
+                expected,
+            } if target == &artifact()
+                && candidate == c1.value()
+                && found == superseded
+                && expected == INGEST_RECEIPT_PAYLOAD_VERSION
+        ));
+        // The variant alone is not the contract; the operator reads the message.
+        let rendered = error.to_string();
+        for element in [
+            artifact().artifact_id.as_str(),
+            &superseded.to_string(),
+            &INGEST_RECEIPT_PAYLOAD_VERSION.to_string(),
+            "abandon_ingest_candidate",
+        ] {
+            assert!(rendered.contains(element), "{rendered:?} lacks {element:?}");
+        }
+        // ZERO corpus mutation on the refused path, read back rather than assumed.
+        assert_eq!(database_dump(&storage).await, before);
+        assert_eq!(epoch_of(&storage, &artifact()).await, epoch_before);
+
+        let cleared = Storage::abandon_ingest_candidate(&storage, &artifact(), c1)
+            .await
+            .expect("abandon clears the unreadable finalized receipt");
+        assert_eq!(cleared.state, IngestCheckpointState::Finalized);
+        assert_eq!(cleared.payload_version, superseded);
+        assert!(
+            Storage::ingest_checkpoint(&storage, &artifact())
+                .await
+                .expect("cleared artifact hydrates")
+                .is_none()
+        );
+        // Published history and head survive the clear: only the receipt goes.
+        assert_eq!(
+            Storage::get_artifact(&storage, &artifact())
+                .await
+                .expect("published head survives")
+                .latest_version,
+            c1
+        );
 
         let applied = storage
             .apply_ingest_candidate(at_epoch(
@@ -2988,10 +3068,10 @@ mod tests {
                     digest('2'),
                     digest('4'),
                 ),
-                2,
+                epoch_of(&storage, &artifact()).await,
             ))
             .await
-            .expect("ingest proceeds over the superseded receipt");
+            .expect("ingest reopens after the operator cleared the receipt");
         assert!(applied.newly_applied);
         assert_eq!(
             applied.checkpoint.payload_version,
@@ -3010,8 +3090,29 @@ mod tests {
 
         assert!(matches!(
             Storage::ingest_checkpoint(&storage, &artifact()).await,
-            Err(StorageError::IngestPayloadVersionUnsupported { version }) if version == superseded
+            Err(StorageError::IngestPayloadVersionUnsupported { found, .. }) if found == superseded
         ));
+    }
+
+    /// A non-positive version is a MALFORMED row, not an encoding this build
+    /// merely cannot read: hydration rejects it before the version gate, so the
+    /// operator is never told to abandon a row whose real defect is corruption.
+    #[tokio::test]
+    async fn nonpositive_payload_version_is_corrupt_before_the_version_gate() {
+        for raw in [0_i64, -1] {
+            let storage = permissive_storage().await;
+            insert_row(&storage, "applied", raw, vec![1], None).await;
+
+            let error = Storage::ingest_checkpoint(&storage, &artifact())
+                .await
+                .expect_err("non-positive payload version");
+            match error {
+                StorageError::IngestCheckpointCorrupt { detail, .. } => {
+                    assert!(detail.contains("payload_version"), "{detail:?}");
+                }
+                other => panic!("wrong error for raw {raw}: {other}"),
+            }
+        }
     }
 
     #[tokio::test]
@@ -3601,11 +3702,11 @@ mod tests {
         assert_eq!(epoch_of(&storage, &empty).await, epoch_before);
     }
 
-    /// A `Finalized` row means head is PUBLISHED, so nothing is wedged
-    /// (`reject_applied_checkpoint` filters `state = 'applied'`) and destroying
-    /// the candidate would retract committed history. Refused, zero effect.
+    /// A `Finalized` row means head is PUBLISHED, so `abandon` removes the
+    /// receipt and NOTHING else: retracting the candidate would break
+    /// forward-only. The receipt is the only thing an operator can be wedged on.
     #[tokio::test]
-    async fn abandon_refuses_finalized_checkpoint() {
+    async fn abandon_clears_finalized_receipt_without_retracting_history() {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
         let c1 = Snapshot::committed(1).expect("c1");
@@ -3623,20 +3724,22 @@ mod tests {
         let before = database_dump(&storage).await;
         let epoch_before = epoch_of(&storage, &artifact()).await;
 
-        let error = Storage::abandon_ingest_candidate(&storage, &artifact(), c1)
+        let cleared = Storage::abandon_ingest_candidate(&storage, &artifact(), c1)
             .await
-            .expect_err("finalized candidate is published work");
-        assert!(matches!(
-            error,
-            StorageError::IngestStateConflict {
-                artifact: ref target,
-                candidate,
-                expected: IngestCheckpointState::Applied,
-                actual: IngestCheckpointState::Finalized,
-            } if target == &artifact() && candidate == c1.value()
-        ));
-        assert_eq!(database_dump(&storage).await, before);
-        assert_eq!(epoch_of(&storage, &artifact()).await, epoch_before);
+            .expect("finalized receipt is clearable");
+        assert_eq!(cleared.state, IngestCheckpointState::Finalized);
+        assert_eq!(cleared.candidate_snapshot, c1);
+        // Committed history is byte-identical; only the receipt row is gone and
+        // the ABA token advanced.
+        assert_eq!(
+            without_table(&database_dump(&storage).await, "ingest_checkpoints"),
+            without_table(&before, "ingest_checkpoints")
+        );
+        assert!(
+            table_rows(&database_dump(&storage).await, "ingest_checkpoints").is_empty(),
+            "receipt row survived the clear"
+        );
+        assert_eq!(epoch_of(&storage, &artifact()).await, epoch_before + 1);
         assert_eq!(
             Storage::get_artifact(&storage, &artifact())
                 .await
