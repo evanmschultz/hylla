@@ -20,7 +20,7 @@
   ],
   "acceptance": [
     "The embeddings fixture PARSES the request body, counts the inputs, and returns exactly that many vectors at the declared width. It must handle a measured 282 inputs in one request without any count pinned into the fixture.",
-    "It serves MULTIPLE sequential connections - at least one CLI test ingests twice - and binds a loopback port a SPAWNED BINARY can dial, since two of the consumer tests run the CLI as a child process.",
+    "MULTI-CONNECTION SERVING ALREADY EXISTS at crates/hylla-llm/src/guard.rs:292 - READ IT FIRST and lift the loop shape from there rather than inventing one. At least one consumer test ingests twice, and two consumers run the CLI as a CHILD PROCESS, so the port must be dialable from a spawned binary. Do NOT edit guard.rs here; MV-B4-e4b owns that migration.",
     "THE EXISTING ONE-SHOT STATIC-BODY BEHAVIOUR MUST KEEP WORKING for its current callers, or they must be migrated in the same droplet. Enumerate the callers before you change the signature and say in the report which route you took and why.",
     "std::net only - no mock-HTTP crate enters the tree. That constraint is stated in the file's own docstring and is not negotiable here. Do NOT edit any Cargo.toml.",
     "While in this file, remove the prefix-satisfiable Content-Length substring assertion around crates/hylla-test-support/src/fixture_server.rs:141 - a declared length that merely STARTS WITH the expected digits currently passes. It is a live instance of DEFERRED AF42; fixing it here does NOT close AF42, which remains the repo-wide sweep."
@@ -28,7 +28,7 @@
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 2,
-    "prod_loc": 90,
+    "prod_loc": 95,
     "test_loc": 80,
     "prod_files": 1
   },
@@ -40,6 +40,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "PRE-DISPATCH FINDING BY THE ORCHESTRATOR - A SECOND FIXTURE SERVER ALREADY EXISTS AND IT IS A LIVE DL-190 VIOLATION. crates/hylla-llm/src/guard.rs:292 spawn_repeating_fixture_server is a near-verbatim copy of the shared substrate with `while let Ok(...)` replacing the single accept, and its own docstring calls it the 'multi-request sibling'. The shared file's docstring says copying it anywhere RECREATES the two-diverged-copies defect it was consolidated to end - so the defect is already here, documented rather than noticed. I found this only because a docstring claiming the shared server 'loops accept' contradicted the builder's report; I read the bytes to resolve it and the builder was right about the shared one. THE MULTI-CONNECTION HALF THEREFORE ALREADY EXISTS and must be CONSOLIDATED rather than written twice - but consolidating guard.rs is a separate concern from adding request-awareness, and bundling both would exceed the DL-143 budget. SPLIT: this node adds the capability, MV-B4-e4b removes the divergence. e4 is blocked on THIS node only, so the critical path stays short."
+    }
+  ],
   "outcome": null
 }

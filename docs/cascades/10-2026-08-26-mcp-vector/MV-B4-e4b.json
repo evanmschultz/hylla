@@ -1,0 +1,44 @@
+{
+  "id": "MV-B4-e4b",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Retire the duplicated fixture server in hylla-llm",
+  "objective": "crates/hylla-llm/src/guard.rs:292 spawn_repeating_fixture_server is a near-verbatim copy of the shared wire fixture with a loop replacing the single accept. The shared file's own docstring states that copying it anywhere recreates the two-diverged-copies defect it was consolidated to end (DL-190), so this copy IS that defect - documented as a 'sibling' rather than recognised as a duplicate. Once MV-B4-e4a lands multi-connection serving in the shared substrate, this copy has no reason to exist.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4-e4a"
+  ],
+  "paths": [
+    "crates/hylla-llm/src/guard.rs"
+  ],
+  "crates": [
+    "hylla-llm"
+  ],
+  "acceptance": [
+    "spawn_repeating_fixture_server is DELETED and its callers use the shared substrate. Zero behavioural change to those tests - they must pass for the same reasons, on the same bytes.",
+    "The shared substrate is used AS-IS. If it cannot serve a caller, STOP and REPORT rather than widening it here - widening it is MV-B4-e4a's job and doing it in two places is the very defect being retired.",
+    "The docstring at crates/hylla-llm/src/guard.rs:285-291 goes with the function. Do not leave prose describing a function that no longer exists, and do not write a comment narrating the removal - state what is true now.",
+    "ZERO production LOC in the shipped crate: this is all cfg(test) code."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 45,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm --no-fail-fast with CARGO_TARGET_DIR pinned to the standing gate dir. NOT concurrent with any hylla-test-support lane."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
