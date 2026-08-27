@@ -1,0 +1,45 @@
+{
+  "id": "MV-B5c",
+  "cascade": "mcp-vector",
+  "parent": "MV-B5",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "LiveFeApi carries a typed declared-but-unresolvable runtime state",
+  "objective": "DEVELOPER-RULED 2026-08-26: the desktop app takes DEFERRED TYPED REFUSAL, not launch-fatal. The Tauri shell is the last unwired ingest surface, and wiring it naively would create a case that does not exist today - a declared-but-BROKEN route (unset key env var, missing provider base_url) panicking the whole terax shell at startup, taking its unrelated terminal, editor and git surfaces down with it and printing the real error only to stderr. The ruled shape: THE APP ALWAYS LAUNCHES, and a broken route surfaces AT INGEST as the REAL ContentRuntimeError. The alternative rejected on the way - attach nothing and let the guard fire - would report MissingEmbeddingDeclaration when the declaration is PRESENT and only the route failed, which is fail-loud with the WRONG CAUSE and the first rule forbids exactly that.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5a-2"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "LiveFeApi can hold a DECLARED-BUT-UNRESOLVABLE state carrying the typed ContentRuntimeError, distinct BOTH from a resolved runtime AND from nothing declared. Three states, not two - collapsing declared-but-broken into not-declared is the exact wrong-cause failure this node exists to prevent.",
+    "An ingest in that state fails with the REAL ContentRuntimeError, NOT with MissingEmbeddingDeclaration. A NAMED TEST drives a genuinely unresolvable declaration - a provider route missing a required key - and asserts the surfaced error names the actual cause. Do NOT construct the error; let the resolver produce it.",
+    "The two existing states are UNCHANGED: a resolved runtime embeds, and nothing declared still yields MissingEmbeddingDeclaration at the guard. Prove both still hold rather than assuming the new arm is additive.",
+    "NO compiled-in default declaration anywhere. HARDCODES NOTHING is the first rule and a default embedding route would violate it far more seriously than the inconvenience it removes.",
+    "The devserver's REFUSAL TO START is NOT weakened. That surface may legitimately refuse to boot; this node changes what a LIBRARY CONSUMER can express, not what the devserver does."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 60,
+    "test_loc": 90,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-fe-api --features devserver --no-fail-fast with CARGO_TARGET_DIR pinned to the standing gate dir - the FEATURE FLAG IS MANDATORY, since a plain run never compiles the devserver bin. Expect 49/49 before your additions. Then cargo check --workspace --all-targets --all-features."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

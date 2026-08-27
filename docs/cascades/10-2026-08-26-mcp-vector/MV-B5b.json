@@ -5,14 +5,12 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "Carry the fe-api runtime change into the excluded Tauri crate",
+  "title": "Wire the Tauri shell onto the deferred typed refusal",
   "objective": "app/src-tauri is EXCLUDED from the cargo workspace, so no workspace gate compiles it and a LiveFeApi::new signature change breaks Tauri while every workspace check stays GREEN. This droplet exists because that blindness is structural, not because the change is large. RE-DERIVE the call sites - they were app/src-tauri/src/hylla.rs:292 and :351.",
   "status": "blocked",
   "risky": false,
   "blocked_by": [
-    "MV-B5a",
-    "MV-B5a-2",
-    "MV-B5a-3"
+    "MV-B5c"
   ],
   "paths": [
     "app/src-tauri/src/hylla.rs"
@@ -70,6 +68,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "ONE RESIDUAL WORTH CARRYING WHICHEVER WAY THE RULING GOES: app/src-tauri/src/hylla.rs:243 declares a LOCAL EMBED_CONTENT_ALGO constant duplicating the shared one that hylla-fe-api already re-exports. Harmless today because the strings match; a silent width-or-route divergence the moment either moves. Same class as the four-way fixture-width duplication MV-D-b3c owns. Also noted: hylla-fe-api re-exports resolve_content_embedding_runtime with a test locking that re-export specifically so Tauri need not depend on hylla-ingest privately - and that re-export has ZERO Tauri consumers, so the seam was prepared and never used."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "DEVELOPER-RULED AND RE-SCOPED. The fork this node surfaced is decided: DEFERRED TYPED REFUSAL. The app ALWAYS LAUNCHES; a declared-but-broken route surfaces at INGEST carrying the real ContentRuntimeError. MV-B5c builds that state in hylla-fe-api and now blocks this node; this one consumes it. TWO THINGS THIS NODE NOW OWNS, both from the builder's own analysis. (1) Wire the runtime through the fe-api seam that ALREADY EXISTS FOR THIS PURPOSE and has zero Tauri consumers: hylla-fe-api re-exports resolve_content_embedding_runtime, with a test locking that re-export specifically so Tauri need not depend on hylla-ingest privately. (2) THE RED IS THIS NODE'S: terax hylla::tests::graph_head_command_advances_after_a_real_write currently FAILS on the missing-declaration refusal, and the developer ruled it closes with this decision - wiring makes it pass. Also fold in the one-line duplication the builder found: app/src-tauri/src/hylla.rs:243 declares a LOCAL EMBED_CONTENT_ALGO shadowing the shared constant, harmless only while the strings happen to match. NOTE FOR VALIDATION: cargo check on this crate COMPILES tests without RUNNING them and returned exit 0 over that red - use cargo nextest run against the standing tauri gate dir, never check alone."
     }
   ],
   "outcome": null
