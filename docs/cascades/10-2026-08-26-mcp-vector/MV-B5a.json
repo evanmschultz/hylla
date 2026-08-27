@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "MV-B4"
+    "MV-B4-d"
   ],
   "paths": [
     "crates/hylla-ingest/src/code_only.rs",
@@ -54,6 +54,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "BARE FILENAMES QUALIFIED. The checker REFUSED this record: 'api.rs:244' matches both crates/hylla-fe-api/src/api.rs and a test fixture at crates/hylla-ingest/tests/fixtures/xfile/rust/api.rs, and 'pipeline.rs:496' matches both the source and crates/hylla-ingest/tests/pipeline.rs. An ambiguous anchor is unverifiable, so it is a FAIL rather than a note - and this is the orchestrator's own prose caught by the rule the orchestrator shipped."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "BLOCKER RETARGETED FROM THE MV-B4 PLAN NODE TO MV-B4-d, the same artifact already corrected on MV-B1. Blocking on the parent meant waiting for EVERY MV-B4 child, which now includes MV-B4-e4b and MV-B4-e4c - a fixture-server consolidation in hylla-test-support and hylla-llm that this droplet has no dependency on whatever. The REAL constraint is file-based: MV-B4-c and MV-B4-d both edit crates/hylla-fe-api/src/api.rs, and so does this node, so the three must be strictly ordered. MV-B4-d is blocked_by MV-B4-c, so blocking here on MV-B4-d preserves that chain exactly and nothing becomes unordered. MEASURED CONTEXT: the workspace is now 2737 tests with SEVEN failures, ALL in hylla-fe-api, and they are this chain's to close. hylla-ingest, hylla-mcp, hylla-cli, hylla-test-support and hylla-llm are all green."
     }
   ],
   "outcome": null
