@@ -1,0 +1,45 @@
+{
+  "id": "MV-B6e-1-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Falsification twin for MV-B6e-1",
+  "objective": "Sol HIGH falsification of the DL-240 refusal-plus-remedy droplet.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "MV-B6e-1"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/ingest_checkpoint.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "Findings tagged by severity with concrete triggers."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B6e-1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED AT BLOCKING. Sol HIGH cross-family, raw transcript promoted to docs/evidence/MV_B6E1_SOL_FALSIFICATION.jsonl, 72 lines.\nBLOCKING, ORCHESTRATOR BYTE-VERIFIED: THE RENDERED REMEDY IS NOT AN OPERATOR DOOR. The error prescribes abandon_ingest_candidate(artifact-at-branch, candidate), which is a RUST TRAIT METHOD. There is NO CLI subcommand - a search of the whole CLI source finds the word only in two unrelated comments - and NO MCP tool; the MCP hits are the GDD session abandon, a different subsystem entirely. Sol executed both plausible CLI spellings against the built binary and both returned unrecognized subcommand. So the Rust storage call does clear the row, and the string handed to the operator cannot be run through either shipped product surface. THAT IS EXACTLY THE FAILURE DL-240 EXISTS TO FORBID, shipped under a ruling written to prevent it.\nTHE DEFECT IS THE ORCHESTRATOR'S ACCEPTANCE CLAUSE, NOT THE BUILD. I required the message to name the remedy command and to assert the rendered string contains four elements. The builder did precisely that. I VERIFIED THE MESSAGE'S SHAPE AND NEVER ASKED WHETHER THE REMEDY IT NAMED WAS RUNNABLE. A clause that checks a string's contents rather than the referent's existence is the same vacuous class this cascade has been hunting all wave, committed by the person writing the clauses.\nMAJOR 2: the exact-candidate argument is NOT the confirmation boundary it was claimed to be. For a FINALIZED row the candidate is the published artifact head, reachable through get_artifact or already known to the publishing process - so a caller who never inspected the checkpoint can supply it. The shipped test demonstrates this itself: it retains the candidate, never reads the checkpoint, and abandons successfully. Worse, the public Storage trait docstring STILL promises that callers must inspect first and that finalized rows are refused - so a caller following the documented contract expects a state-conflict error and instead gets Ok, a deleted receipt and an advanced epoch. Published graph and history remain intact; the documented safety contract does not.\nMAJOR 3: a SECOND downstream catch-all, distinct from the known FE one - every ingest tool error becomes an rmcp internal error, so an MCP client meeting this operator-actionable condition is told the server broke. Combined with the absent abandon tool, the MCP surface both misclassifies the condition and offers no named recovery.\nTHE GATE AUDIT CAME BACK CLEAN, and it is the useful negative: Sol enumerated every caller reaching a checkpoint row and found NO receipt-decoding bypass. Read and existing-row apply both hydrate and gate; finalize checks request and stored versions before any replay can escape; abandon is ungated but never decodes either receipt; the ordinary mutation guard reads only the candidate column; and the pipeline decoders are preceded by payload validation. History inversion is confirmed Applied-only, and a finalized abandon preserved node, edge, embedding, window, mapping and head state with only the checkpoint removed and the epoch advanced.\nEXECUTION NOTE: Sol again could NOT run cargo - EPERM on the gate build lock with no holder visible to lsof - and worked around it by executing the already-built test binary in that target dir, running nine targeted checkpoint tests including the full loop, plus the whole unit binary at 352 passed with 17 filesystem-backed failures it correctly attributed to its own sandbox rather than to the code. It reported what it executed versus what it reasoned. That is the second consecutive Sol run blocked from cargo; the DL-238 cost is now measured twice."
+    ],
+    "ts": "2026-08-27"
+  }
+}
