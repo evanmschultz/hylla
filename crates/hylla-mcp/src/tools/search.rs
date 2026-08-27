@@ -193,6 +193,23 @@ const fn reinforce_by_default() -> bool {
     true
 }
 
+/// Vector-retrieval selection for `hylla_search`.
+///
+/// `k` is a REQUIRED plain `u32` with no serde default: a neighbour count is
+/// the caller's explicit bound, and a defaulted one would be exactly the
+/// silent cap SPEC §1.1.22 forbids. Positivity is enforced in the tool body
+/// against [`ToolError::ZeroBound`], matching the crate's other bounds, so the
+/// wire type stays a plain integer.
+///
+/// `deny_unknown_fields`: a misspelled inner key must be loud, never a
+/// silently-dropped tuning knob the caller believes it set.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VectorMode {
+    /// Nearest-neighbour count to retrieve. Strictly positive.
+    pub k: u32,
+}
+
 /// Wire params for `hylla_search`.
 ///
 /// `deny_unknown_fields`: an extra/misspelled param (e.g. a caller sending
@@ -247,6 +264,10 @@ pub struct SearchParams {
     /// `hylla_search` call returned. Omit for the first page.
     #[serde(default)]
     pub cursor: Option<String>,
+    /// Retrieval mode. Absent = keyword, the contract every existing caller
+    /// already has — never a defaulted `k` and never a silently-chosen mode.
+    #[serde(default)]
+    pub mode: Option<VectorMode>,
 }
 
 /// One search hit, wire-shaped (plain strings, not `hylla_model` newtypes —
@@ -435,6 +456,7 @@ mod tests {
             version_pin: pin.into(),
             version_range: None,
             cursor: None,
+            mode: None,
         }
     }
 
@@ -639,6 +661,102 @@ mod tests {
         }))
         .expect_err("an unknown field must fail deserialization, not be silently dropped");
         assert!(err.to_string().contains("not_a_real_param"));
+    }
+
+    fn keyword_body() -> serde_json::Value {
+        serde_json::json!({
+            "query": "anything",
+            "artifact_id": "github.com/me/foo",
+            "branch": "main",
+            "version_pin": "@LATEST",
+        })
+    }
+
+    #[test]
+    fn hylla_search_wire_body_without_mode_still_deserializes() {
+        let params = serde_json::from_value::<SearchParams>(keyword_body())
+            .expect("a pre-existing keyword body must survive the added mode field");
+        assert!(
+            params.mode.is_none(),
+            "an omitted mode must stay absent, never a silently-chosen retrieval mode"
+        );
+    }
+
+    #[test]
+    fn hylla_search_mode_object_without_k_fails_deserialization() {
+        let mut body = keyword_body();
+        body["mode"] = serde_json::json!({});
+        let err = serde_json::from_value::<SearchParams>(body)
+            .expect_err("k is required: a defaulted neighbour count is a silent cap");
+        assert!(err.to_string().contains("missing field `k`"), "{err}");
+    }
+
+    #[test]
+    fn hylla_search_top_level_k_fails_deserialization() {
+        let mut body = keyword_body();
+        body["k"] = serde_json::json!(8);
+        let err = serde_json::from_value::<SearchParams>(body)
+            .expect_err("k lives inside mode; a top-level k must be loud, not ignored");
+        assert!(err.to_string().contains("unknown field `k`"), "{err}");
+    }
+
+    #[test]
+    fn hylla_search_unknown_key_inside_mode_fails_deserialization() {
+        let mut body = keyword_body();
+        body["mode"] = serde_json::json!({ "k": 8, "kk": 9 });
+        let err = serde_json::from_value::<SearchParams>(body)
+            .expect_err("a misspelled inner key must fail, not be dropped");
+        assert!(err.to_string().contains("unknown field `kk`"), "{err}");
+    }
+
+    /// The schema is what an MCP client actually reads, so the wire contract is
+    /// asserted on generated output rather than inferred from the derive.
+    #[test]
+    fn hylla_search_schema_exposes_mode_as_optional_with_a_required_k() {
+        let schema =
+            serde_json::to_value(schemars::schema_for!(SearchParams)).expect("schema JSON");
+        assert!(
+            schema["properties"]["mode"].is_object(),
+            "mode must be a visible property: {schema}"
+        );
+        let required = schema["required"].as_array().expect("required fields");
+        assert!(
+            !required.iter().any(|f| f.as_str() == Some("mode")),
+            "mode must stay optional: {schema}"
+        );
+        let inner = schema["$defs"]["VectorMode"]["required"]
+            .as_array()
+            .unwrap_or_else(|| panic!("VectorMode required list: {schema}"));
+        assert!(
+            inner.iter().any(|f| f.as_str() == Some("k")),
+            "k must be schema-required: {schema}"
+        );
+    }
+
+    /// `mode` is accepted at the wire and not yet dispatched on; locking that
+    /// keeps this droplet's no-behaviour-change claim falsifiable.
+    #[tokio::test]
+    async fn hylla_search_mode_is_accepted_and_has_no_effect_yet() {
+        let artifact = artifact();
+        let target = node(&artifact, "modeprobe.rs", "code.Function", "modeprobeterm");
+        let server = server_with(vec![target], ScopeBinding::unrestricted()).await;
+
+        let keyword = server
+            .run_search(params_at("modeprobeterm", &artifact, "@LATEST"))
+            .await
+            .expect("keyword search");
+        let with_mode = server
+            .run_search(SearchParams {
+                mode: Some(VectorMode { k: 8 }),
+                ..params_at("modeprobeterm", &artifact, "@LATEST")
+            })
+            .await
+            .expect("mode-carrying search");
+
+        let keyword_ids: Vec<String> = keyword.items.iter().map(|h| h.id.clone()).collect();
+        let mode_ids: Vec<String> = with_mode.items.iter().map(|h| h.id.clone()).collect();
+        assert_eq!(keyword_ids, mode_ids);
+        assert_eq!(keyword_ids.len(), 1);
     }
 
     /// AC1/AC6: a request missing the mandatory authority triple is rejected at
