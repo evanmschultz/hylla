@@ -39,6 +39,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-27T17:56:04Z",
+      "author": "orchestrator",
+      "body": "TWO MORE FINDINGS PARKED HERE, both from MV-B5i's falsification lens, both orchestrator byte-verified, NEITHER MINTED - the burn-down mints nothing new. (1) THE GAP THIS NODE EXISTS TO CLOSE IS NOW MEASURED PRECISELY, not inferred: xtask ci runs env-guard, doc-counts, fmt, clippy, test+coverage, size and NO --doc; both hosted workflows invoke only nextest; nextest does not execute doctests. So deleting the non_exhaustive attribute passes xtask ci AND hosted CI today. (2) FIXING THE GATE ALONE IS NOT ENOUGH, and this is the part that changes this node's scope: the seal the gate would run is ITSELF weaker than recorded. Its control block imports only FeError while the compile_fail arm additionally imports ContentRuntimeError and names CorpusWidthUnresolved, so renaming that variant makes the compile_fail arm fail for name resolution, still report ok, and test nothing - with no signal, even while the attribute is removed. GATING A SEAL THAT CAN PASS VACUOUSLY BUYS CONFIDENCE, NOT SAFETY. Whoever builds this node should strengthen the control to construct ContentRuntimeError::CorpusWidthUnresolved so both symbols are proven live, and only then gate it."
+    }
+  ],
   "outcome": null
 }

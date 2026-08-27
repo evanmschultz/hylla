@@ -45,12 +45,24 @@ on existing nodes, never spun into fresh droplets. Each droplet mints two more t
 during a burn-down never converges.
 
 **3. THREE FINDINGS PARKED, all byte-verified, none fixed:**
-- **The invalid-UTF8 reporting path `MV-B1c` built is UNREACHABLE end to end.** A non-UTF-8 file
-  fails the WHOLE ingest with a CAS drift error: `crates/hylla-storage-libsql/src/vector.rs`
-  recomputes the content fingerprint from content read back as a `String`, and a non-UTF-8 payload
-  does not round-trip, so the fingerprint drifts and the write is refused. Three unit tests in
-  `hylla-ingest` cover the omission path and NONE exercises the libsql CAS write — green units, red
-  end-to-end. **This is the composition-gap class, hit twice in one cascade.**
+- **EMBEDDINGS REQUIRED IS NOT CLOSED AT THE MCP SURFACE — a FOURTH unreported path.** A non-UTF-8
+  file yields TWO affected nodes, not one. The decl node carries a locator and IS reported via
+  `content_invalid_utf8`. The file's `code.File` node is minted locator-less with `content: None`
+  (the parser blanks whole-file content on ANY non-UTF-8 byte), so it classifies as
+  `Ineligible(NoContent)` — a CONFIDENT FALSEHOOD for a file that has bytes — and `ineligible` is
+  never projected onto the wire: the token appears once in the MCP ingest file, inside a DOC
+  COMMENT. Decisive contrast: the over-cap fixture pins its count explicitly counting the large
+  file's WHOLE-FILE node, so `code.File` nodes ARE normally eligible and embeddable — this one
+  vanishes silently in exactly the non-UTF-8 case. Fix directions: give `code.File` a whole-file
+  locator, or project `ineligible`, or emit a distinct non-UTF-8 reason instead of `NoContent`.
+  **This is the FOURTH consecutive over-claim on this invariant. Do not record it closed again
+  without an executed end-to-end case that counts BOTH nodes.**
+- **A CORRECTION, because a previous version of this block was wrong.** It stated the invalid-UTF8
+  reporting path was UNREACHABLE end to end and that its unit tests never exercised the libsql CAS
+  write. **Both halves are byte-refuted.** The MCP harness opens a REAL libsql store and the test
+  drives the full production pipeline and expects `Ok`; a non-zero embedded count proves the
+  fingerprint CAS ran. The path is REACHABLE. The probe's `CasDrift` was misattributed. Carrying
+  the old claim forward would justify deleting live, working code.
 - **Live under-documentation at `crates/hylla-mcp/src/lib.rs`**: the `concepts` module doc names two
   wire tools while the registry ships four non-`planned` ones. The IDENTICAL defect was found and
   fixed in `tools/concepts.rs` and missed one file up. No oracle sees it — the `lib.rs` block oracle

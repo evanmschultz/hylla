@@ -7,7 +7,7 @@
   "lens": null,
   "title": "falsification twin for MV-B5i",
   "objective": "REFUTE MV-B5i. (1) THE GUARD IS STILL A PANIC and still reachable in principle by two calls to the one setter. The droplet argues arity, not variants, is why it stays - test whether any real caller can now make that second call, and whether panic remains the right instrument given the always-launches ruling. (2) ATTACK THE SEAL: non_exhaustive on a variant blocks CONSTRUCTION from outside the crate - does it block anything else the droplet implicitly relies on, and can a caller still obtain a wrongly-caused instance by another route, e.g. via a From impl, a Default, a constructor helper, or by pattern-matching and reconstructing? (3) The seal's only proof is a doctest, and nextest does not run doctests - confirm whether cargo xtask ci as it stands today would catch a removed non_exhaustive, and say plainly whether the lock is currently gated or merely present. (4) The devserver keeps its startup ? so it can never hold Unresolvable - judge whether the one-setter change left the devserver's Ok-wrapping honest or whether it now hides an arm.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5i"
@@ -37,5 +37,17 @@
   "target_id": "MV-B5i",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED on the structural claims - one setter, guard-retention rationale, variant-level seal, always-launches - and REFUTED on two sub-claims. LENS WARNING self-declared: opus against an opus builder, not the sanctioned Sol lens",
+      "53/53 fe-api, 361/361 tauri, 2 doctests incl. the compile-fail arm, all re-run by the twin",
+      "F1 MAJOR, ORCHESTRATOR-CONFIRMED: THE SEAL IS NOT GATED BY ANY AUTOMATION. xtask ci is env-guard, doc-counts, fmt, clippy, test+coverage, size - no --doc anywhere - and both hosted workflows invoke only nextest, which does not run doctests. Deleting the non_exhaustive attribute passes xtask ci AND hosted CI. The HYLLA.md section 2.1 doctests step added in the same commit is a human-run recipe, not automation. MV-B5k is the owed fix; until it lands, 'sealed' is documentation, not enforcement",
+      "F2 MEDIUM, THE SHARPEST FINDING, ORCHESTRATOR BYTE-VERIFIED: the paired doctest's CONTROL covers only ONE of the two import surfaces the compile_fail block depends on. The compile_fail arm imports ContentRuntimeError and names CorpusWidthUnresolved; the control imports only FeError and names IngestRunNotFound, never touching ContentRuntimeError. Rename that variant or drop the re-export and the compile_fail block fails for a NAME-RESOLUTION reason, still reports ok, and the seal goes untested with NO SIGNAL - even while the attribute is simultaneously removed",
+      "F3 MEDIUM, ORCHESTRATOR BYTE-VERIFIED: the new Tauri launch test is ONE-SIDED and its own docstring claims coverage it lacks. app/src-tauri/src/hylla.rs:615-616 says the refusal is carried into the api and surfaces at ingest, but :635-638 asserts only that build_state_from returns Ok and then DROPS the state. Dropping the setter would leave NotDeclared and produce the wrong-cause failure the whole chain exists to prevent, and rg Unresolvable over that file returns ZERO. The independent-oracle half at :630-633 IS genuine - the gap is a missing second assertion, not the oracle",
+      "F4 MINOR SUSPECTED: non_exhaustive seals CONSTRUCTION, not CAUSE INTEGRITY. An external holder of a genuine value could attempt Arc::get_mut and overwrite the inner error; blocked today by REFCOUNT not design, since the api hands out Arc::clone and is held for process life in both hosts. Scope caveat on the word unconstructible, not a live defect",
+      "ATTACKS THAT FAILED, reported as clean results: panic reachability (no Clone derive, setter takes mut self by value, both hosts hold Arc<dyn FeApi>, every call site a single literal call); alternate construction routes (no Deserialize, Clone, Default, or From; exactly one production mint); enum-vs-variant placement correct and load-bearing; the devserver Ok-wrapping honest because the Err is consumed by ? one line above"
+    ],
+    "ts": "2026-08-27T17:55:47Z"
+  }
 }

@@ -36,6 +36,12 @@
   "require_children_complete": false,
   "target_id": "MV-B1c",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-27T17:57:32Z",
+      "author": "orchestrator",
+      "body": "VERDICT: REFUTED. Status stays PENDING, not failed, per the recorded gate-fix convention - node.py makes failed TERMINAL and a refuting lens written failed permanently seals a cascade (the DEADLOCK block in HANDOFF). The refutation lives here. TWO MAJOR FINDINGS, BOTH ORCHESTRATOR BYTE-VERIFIED. F1, A FOURTH PATH: a non-UTF-8 file's code.File node is minted with locator None and content None - parser.rs:265 sets whole-file content to None when ANY byte is non-UTF-8 - so hylla-model classifies it Ineligible(NoContent), a CONFIDENT FALSEHOOD for a file that has bytes. And ineligible is NOT projected onto the wire: the token appears exactly ONCE in tools/ingest.rs, at :1484, inside a DOC COMMENT. So that node exits the ingest with no embedding and NOTHING on the wire. The contrast lock is decisive: the over-cap fixture pins content_rejected_over_cap == Some(2) explicitly counting the large file's WHOLE-FILE node, so code.File nodes ARE normally eligible and embeddable - the file node vanishes silently in exactly the non-UTF-8 case this droplet claimed to close. EMBEDDINGS REQUIRED IS NOT CLOSED AT THE MCP SURFACE."
+    }
+  ],
   "outcome": null
 }
