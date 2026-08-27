@@ -1,0 +1,39 @@
+{
+  "id": "MV-B6b-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof twin for MV-B6b: both nodes counted on the serialized wire",
+  "objective": "Confirm MV-B6b against real bytes at commit 8fcd6326. Prove the acceptance test genuinely counts BOTH nodes from one non-UTF-8 file on the SERIALIZED wire, and that its expectations derive from the FIXTURE rather than from the record under test. Re-run the two mutations yourself - suppress the file node, and report it with the old false reason - and confirm each reds. Verify the reason match is exhaustive with no wildcard arm. Verify the content_embedded pin of Some(2) is the measured value and not a guess. Re-derive sizing from the real diff.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B6b"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "The both-nodes count is verified on the SERIALIZED json, not on an in-process struct, and the expected node ids are shown to derive from the fixture inputs.|Both mutations independently re-run by you with literal RED output, then reverted; state how you confirmed the revert.|The reason match is proven exhaustive - name what happens to the build if a new EmbeddingOmissionReason variant is added upstream.|The three-state null / empty / populated distinction is verified on serialized output.|Sizing re-derived from the real diff."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B6b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

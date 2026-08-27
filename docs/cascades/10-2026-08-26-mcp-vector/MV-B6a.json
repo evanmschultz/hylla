@@ -48,6 +48,11 @@
       "ts": "2026-08-27T18:22:15Z",
       "author": "orchestrator",
       "body": "SIZING DISCREPANCY, BUILDER-FLAGGED AND ORCHESTRATOR-ACCEPTED, and the record is now corrected. I declared 3 production files. The mandatory payload-version bump lives in crates/hylla-storage/src/traits.rs, NOT in hylla-ingest, so the real set is FOUR - my planning error again, the same class as MV-B6 and MV-B5f. The builder judged a one-character constant change plus a WHY clause on its docstring not a material exceedance and built rather than blocking on an arithmetic technicality that would have left a BINDING acceptance clause unbuildable, then flagged it explicitly. I agree with that judgement: the alternative was a droplet that could not satisfy its own acceptance. paths and sizing.prod_files corrected to 4 so the sibling-overlap rule reads the true file set - a stale paths field silently weakens that rule, which is exactly what it did on MV-B5f."
+    },
+    {
+      "ts": "2026-08-27",
+      "author": "orchestrator",
+      "body": "PARKED, NOT FIXED - the proof twin's MINOR-2 is a real defect and it is the same class this droplet existed to remove, one layer over. The NoContent variant rustdoc in hylla-model node.rs still defines itself as contentless-with-no-locator-or-degenerate-locator, carrying NO code-file carve-out, while the method docstring states the exception correctly. A reader consulting the VARIANT doc for a code.File node concludes NoContent - which is exactly the falsehood MV-B6a deleted from the CODE. The code is now truthful and its own documentation is not.\nParked rather than fixed because the burn-down mints nothing new (dev-ruled 2026-08-27) and the orchestrator never writes production Rust. It is a one-line rustdoc edit and belongs to whichever droplet next opens node.rs.\nMINOR-1 accepted as record hygiene only: declared prod_symbols 3, derived 4, the extra being the pub(crate) serde wire-mirror variant that exhaustiveness forces. No budget breach on any DL-143 axis."
     }
   ],
   "outcome": {

@@ -1,0 +1,39 @@
+{
+  "id": "MV-B6b-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Falsification twin for MV-B6b: can the wire still hide a node?",
+  "objective": "Attack MV-B6b to REFUTE it. FIVE consecutive claims that EMBEDDINGS REQUIRED was closed have now been made on this invariant and four were refuted; assume this is the fifth. Hunt: a node that is unembedded and appears in NO reported population; an assertion that cannot distinguish the value it asserts; the null-versus-empty collapse the builder itself named as a residual, and whether it is worse than reported; whether content_embedded Some(2) is stable or fixture-order dependent; and whether the projection can be satisfied by a record that names the WRONG node id.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B6b"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Every finding names a concrete failing input or state and is tagged BLOCKING / MAJOR / MINOR.|Address the two residuals the builder named - the vectorless-versus-unknown null collapse, and the absence of a completeness assertion at the MCP surface - and say whether either is worse than recorded.|State plainly whether an unembedded eligible node can still reach a caller unreported through ANY path in this file."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B6b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
