@@ -1,0 +1,44 @@
+{
+  "id": "MV-B5a-2",
+  "cascade": "mcp-vector",
+  "parent": "MV-B5",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Make the devserver reject a missing embedding declaration",
+  "objective": "The devserver currently TOLERATES a missing embedding declaration and logs that vector capability will not be configured. Under the EMBEDDINGS REQUIRED invariant that tolerance is invalid: a graph with eligible content and no vectors must not be publishable, and a surface that continues past a missing declaration is exactly the silent-degradation path the invariant forbids. RE-DERIVE the anchors - the tolerance was around crates/hylla-fe-api/src/bin/devserver.rs:131-137 and the construction call around :471.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5a"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/bin/devserver.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "THE TOLERANCE IS REMOVED, NOT BYPASSED: the info-log path that continues without vector capability NO LONGER EXISTS. Demonstrate RED-BEFORE with literal output - show what the current code logs, then show it gone.",
+    "A devserver start with a MISSING declaration fails with a TYPED error. NAME THE LIFECYCLE POINT rather than claiming parity with another surface: the MCP path fails at server BUILD, this one fails where the devserver resolves its configuration. Asserting the two are 'the same' would be unfalsifiable and is not what is claimed.",
+    "The DL-161 exemption survives: a contentless or zero-eligible ingest still SUCCEEDS with zero embedding rows. Read rows with count(node_id) or enumeration, NEVER the external sqlite3 count(*) on node_embeddings; any top_k passes k strictly greater than the expected count.",
+    "The devserver bin is required-features, so it is INVISIBLE to a plain cargo check. Verify with cargo check --workspace --all-targets --all-features and say so explicitly."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 30,
+    "test_loc": 50,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-fe-api --no-fail-fast, then cargo check --workspace --all-targets --all-features, with CARGO_TARGET_DIR pinned to the standing gate dir. NOT concurrent with any sibling - it overlaps every one of them at the workspace check."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

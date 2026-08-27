@@ -5,7 +5,7 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "Wire the embedding runtime through the fe-api ingest path",
+  "title": "Plumb the embedding runtime through the fe-api ingest path",
   "objective": "Keep devserver and fe-api ingest WORKING through MV-B4's hard-fail, across the surfaces the WORKSPACE GATE CAN SEE. code_only_pipeline takes only storage, and LiveFeApi holds only storage, while the shared resolver needs a Cascade and a resolved width - neither is reachable from LiveFeApi today, so wiring the runtime means changing LiveFeApi::new. devserver currently TOLERATES a missing declaration and logs that vector capability will not be configured; under DL-161 that tolerance is invalid and must become a typed reject. RE-DERIVE every anchor: code_only_pipeline was crates/hylla-ingest/src/code_only.rs:78, the runtime default crates/hylla-ingest/src/pipeline.rs:496, the production caller crates/hylla-fe-api/src/api.rs:406, LiveFeApi crates/hylla-fe-api/src/api.rs:244, its constructor :251, the devserver call site crates/hylla-fe-api/src/bin/devserver.rs:471, the tolerance crates/hylla-fe-api/src/bin/devserver.rs:131-137.",
   "status": "pending",
   "risky": false,
@@ -14,8 +14,7 @@
   ],
   "paths": [
     "crates/hylla-ingest/src/code_only.rs",
-    "crates/hylla-fe-api/src/api.rs",
-    "crates/hylla-fe-api/src/bin/devserver.rs"
+    "crates/hylla-fe-api/src/api.rs"
   ],
   "crates": [
     "hylla-ingest",
@@ -24,17 +23,16 @@
   "acceptance": [
     "A devserver ingest of a fixture containing ELIGIBLE content SUCCEEDS with embeddings, using the SAME shared resolver the MCP and CLI paths use - NOT a fourth copy. EMBED_CONTENT_ALGO already has four definitions; this adds no fifth.",
     "A devserver ingest with a MISSING embedding declaration is REJECTED with a typed error, AND THE LIFECYCLE POINT IS NAMED: the MCP path fails at build_server STARTUP per DL-162 F1, whereas this path fails at INGEST. 'The same error as MCP' is NOT claimed - the two surfaces fail at different points by ruling, and asserting sameness would be unfalsifiable.",
-    "The devserver tolerance is REMOVED, not merely bypassed: the info-log path that continues without vector capability no longer exists. Demonstrate RED-BEFORE with literal output.",
     "The DL-161 exemption survives: a contentless or zero-eligible ingest still SUCCEEDS with zero embedding rows. Row counts read with count(node_id) or enumeration, NEVER the external sqlite3 count(*) on node_embeddings (DL-192).",
     "IF LiveFeApi::new's SIGNATURE CHANGES, THIS DROPLET REPORTS IT EXPLICITLY, because app/src-tauri/src/hylla.rs also calls it and app/src-tauri is EXCLUDED from the workspace (Cargo.toml exclude), so cargo check --workspace CANNOT see the break. MV-B5b owns that surface and is blocked_by this droplet. A green workspace gate is NOT evidence that Tauri still compiles.",
     "cargo check --workspace --all-targets --all-features is GREEN. --all-features is load-bearing: the devserver bin is required-features and is invisible to the shorter command."
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 4,
-    "prod_loc": 70,
-    "test_loc": 120,
-    "prod_files": 3
+    "prod_symbols": 2,
+    "prod_loc": 45,
+    "test_loc": 90,
+    "prod_files": 2
   },
   "validation_plan": [
     "cargo nextest run -p hylla-fe-api -p hylla-ingest, then cargo check --workspace --all-targets --all-features. Shares -p hylla-ingest with MV-B4 and overlaps every sibling at the workspace check, so it is blocked_by MV-B4 and MUST NOT run concurrently with any sibling (METHODOLOGY 2.3)."
@@ -59,6 +57,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "BLOCKER RETARGETED FROM THE MV-B4 PLAN NODE TO MV-B4-d, the same artifact already corrected on MV-B1. Blocking on the parent meant waiting for EVERY MV-B4 child, which now includes MV-B4-e4b and MV-B4-e4c - a fixture-server consolidation in hylla-test-support and hylla-llm that this droplet has no dependency on whatever. The REAL constraint is file-based: MV-B4-c and MV-B4-d both edit crates/hylla-fe-api/src/api.rs, and so does this node, so the three must be strictly ordered. MV-B4-d is blocked_by MV-B4-c, so blocking here on MV-B4-d preserves that chain exactly and nothing becomes unordered. MEASURED CONTEXT: the workspace is now 2737 tests with SEVEN failures, ALL in hylla-fe-api, and they are this chain's to close. hylla-ingest, hylla-mcp, hylla-cli, hylla-test-support and hylla-llm are all green."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SPLIT AT PLAN TIME BECAUSE THIS WAS OVER THE DL-143 HARD BAR - 4 production symbols, and 3 or more is the hard limit. An oversize droplet reaching a builder is a PLANNER defect and the flag is the point, so it is fixed here rather than waved through with a justification. Unlike MV-D-c, where I granted a cluster reading because splitting would have landed a struct field with no initializer, THIS one splits cleanly ON A FILE BOUNDARY and both halves compile independently. THIS NODE: plumb the runtime through code_only_pipeline and LiveFeApi - that alone closes the seven red fe-api tests. MV-B5a-2: remove the devserver's tolerance for a missing declaration and make it a typed reject. The devserver CONSTRUCTS LiveFeApi, so the second is blocked_by the first; nothing becomes unordered."
     }
   ],
   "outcome": null

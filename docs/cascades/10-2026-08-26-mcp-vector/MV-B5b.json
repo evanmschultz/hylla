@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "MV-B5a"
+    "MV-B5a",
+    "MV-B5a-2"
   ],
   "paths": [
     "app/src-tauri/src/hylla.rs"
