@@ -14,7 +14,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
 use hylla_ingest::embedding::ContentEmbeddingRuntime;
-use hylla_ingest::{CodeOnlyDocLoadError, IngestError, code_only_pipeline};
+use hylla_ingest::{CodeOnlyDocLoadError, ContentRuntimeError, IngestError, code_only_pipeline};
 use hylla_model::{
     ArtifactRef, EdgeFamily, EdgeQuery, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery,
     Snapshot,
@@ -249,9 +249,28 @@ fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
 /// itself stays object-safety-free to construct while still being usable
 /// behind `Arc<dyn FeApi>` — the shape both the axum devserver and the
 /// (future) Tauri command shim hold.
+/// What a host could make of its content-embedding declaration.
+///
+/// THREE states, never two: a declaration that is PRESENT but whose route does
+/// not resolve is NOT the same as no declaration at all. Collapsing them makes
+/// an ingest report `MissingEmbeddingDeclaration` while the declaration exists
+/// and only the route failed — fail-loud with the wrong cause, which the
+/// enforce-the-declaration rule forbids as squarely as a silent downgrade.
+enum ContentEmbedding {
+    /// No declaration reached this api; the pipeline's DL-161 guard refuses any
+    /// ingest carrying eligible content.
+    NotDeclared,
+    /// Host resolved a runtime; ingests embed through it.
+    Resolved(ContentEmbeddingRuntime),
+    /// Declaration present, resolution failed. `Arc` because `&self` ingests
+    /// must hand the SAME typed error to every caller and `ContentRuntimeError`
+    /// is not `Clone`.
+    Unresolvable(Arc<ContentRuntimeError>),
+}
+
 pub struct LiveFeApi {
     storage: Arc<dyn Storage>,
-    content_embedding: Option<ContentEmbeddingRuntime>,
+    content_embedding: ContentEmbedding,
 }
 
 impl LiveFeApi {
@@ -260,8 +279,23 @@ impl LiveFeApi {
     pub fn new(storage: Arc<dyn Storage>) -> Self {
         Self {
             storage,
-            content_embedding: None,
+            content_embedding: ContentEmbedding::NotDeclared,
         }
+    }
+
+    /// Records that the host HAD a declaration and
+    /// [`hylla_ingest::resolve_content_embedding_runtime`] refused it, deferring
+    /// the refusal to [`FeApi::ingest_start`].
+    ///
+    /// WHY DEFERRED, not fatal at construction: a long-lived shell (Tauri) whose
+    /// other surfaces are unrelated to ingest must still launch, and a startup
+    /// abort prints the real cause only to stderr. The error is carried, not
+    /// swallowed — the ingest that needs the route fails with THIS cause, never
+    /// with the missing-declaration reject a `new()` would produce.
+    #[must_use]
+    pub fn with_unresolvable_content_embedding(mut self, error: ContentRuntimeError) -> Self {
+        self.content_embedding = ContentEmbedding::Unresolvable(Arc::new(error));
+        self
     }
 
     /// Attaches the host's resolved content-embedding runtime, which every
@@ -277,7 +311,7 @@ impl LiveFeApi {
     /// suppresses the refusal.
     #[must_use]
     pub fn with_content_embedding(mut self, runtime: ContentEmbeddingRuntime) -> Self {
-        self.content_embedding = Some(runtime);
+        self.content_embedding = ContentEmbedding::Resolved(runtime);
         self
     }
 }
@@ -415,6 +449,19 @@ impl FeApi for LiveFeApi {
     }
 
     async fn ingest_start(&self, req: IngestRequest) -> Result<IngestSummary, FeError> {
+        // Deferred refusal, BEFORE any write: a declaration that failed to
+        // resolve surfaces its OWN cause here. Falling through would run the
+        // pipeline's no-declaration guard and name a missing declaration that is
+        // in fact present.
+        let runtime = match &self.content_embedding {
+            ContentEmbedding::Resolved(runtime) => Some(runtime.clone()),
+            ContentEmbedding::NotDeclared => None,
+            ContentEmbedding::Unresolvable(error) => {
+                return Err(FeError::Storage(StorageError::Backend(Box::new(
+                    Arc::clone(error),
+                ))));
+            }
+        };
         // Bit-pack the release identity FIRST — before ANY ingest write —
         // through the shared semver→`Version` encoding (the exact path CLI/MCP
         // use). A malformed string fails HERE, stranding no rows; a well-formed
@@ -432,7 +479,7 @@ impl FeApi for LiveFeApi {
         let snapshot =
             select_release_candidate(self.storage.as_ref(), &req.artifact, release).await?;
         let mapping = exact_release_mapping(snapshot, release);
-        let report = code_only_pipeline(self.storage.clone(), self.content_embedding.clone())
+        let report = code_only_pipeline(self.storage.clone(), runtime)
             .ingest_with_publication(&req.repo, req.artifact.clone(), snapshot, Some(mapping))
             .await
             .map_err(map_code_ingest_error)?;
@@ -1290,6 +1337,78 @@ mod tests {
             }
             other => panic!("expected FeError::MissingEmbeddingDeclaration, got {other:?}"),
         }
+    }
+
+    /// A declaration that is PRESENT but unresolvable surfaces its REAL cause at
+    /// ingest — never the missing-declaration reject, which would send an
+    /// operator to add a declaration that is already there. The error is not
+    /// constructed here: the shared resolver produces it from a real cascade
+    /// whose provider names an unset key variable.
+    #[tokio::test]
+    async fn unresolvable_declaration_surfaces_its_real_cause_not_the_missing_reject() {
+        // NOT `HYLLA_`-prefixed: that namespace rejects as an invalid NAME
+        // before the unset-variable path is reached.
+        const ABSENT: &str = "FE_API_TEST_ABSENT_EMBED_KEY";
+        assert!(std::env::var_os(ABSENT).is_none(), "{ABSENT} must be unset");
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(&format!(
+                "[models.embed_content]\nmodel = \"openrouter/text-embedding-3-small\"\nembedding_dim = 8\nmax_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nfallback_policy = \"split\"\n\n[providers.openrouter]\nbase_url = \"https://openrouter.ai/api/v1\"\nauth_mode = \"api_key\"\nkey_env_var = \"{ABSENT}\"\ntimeout_ms = 30000\nconnect_timeout_ms = 5000\n"
+            ))
+            .expect("valid fixture toml"),
+        );
+        let corpus_dim = hylla_config::Resolved {
+            value: std::num::NonZeroU32::new(8).expect("nonzero width"),
+            provenance: hylla_config::Provenance::Default,
+        };
+        let resolve_error = hylla_ingest::resolve_content_embedding_runtime(&cascade, &corpus_dim)
+            .expect_err("an unset key variable must not resolve a runtime");
+
+        let storage = embedding_store().await;
+        let api =
+            LiveFeApi::new(storage.clone()).with_unresolvable_content_embedding(resolve_error);
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
+            .expect("write fixture");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+        let artifact = ArtifactRef::new("github.com/hylla-io/fe-unresolvable", "main").unwrap();
+
+        let error = api
+            .ingest_start(IngestRequest {
+                repo,
+                artifact: artifact.clone(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect_err("a broken route refuses the ingest");
+        assert!(
+            !matches!(error, FeError::MissingEmbeddingDeclaration { .. }),
+            "the declaration is present; the missing-declaration cause is wrong, got {error:?}"
+        );
+        // The TYPED resolver error survives the FE boundary, so a caller branches
+        // on the variant rather than on prose.
+        let source: &(dyn std::error::Error + 'static) = match &error {
+            FeError::Storage(StorageError::Backend(inner)) => inner.as_ref(),
+            other => panic!("carried resolver error, got {other:?}"),
+        };
+        let carried = source
+            .downcast_ref::<Arc<ContentRuntimeError>>()
+            .expect("the resolver's own typed error, not a restated string");
+        assert!(
+            matches!(carried.as_ref(), ContentRuntimeError::ApiKeyEnvVarUnset { var } if var == ABSENT),
+            "exact cause, got {carried:?}"
+        );
+        let rendered = error.to_string();
+        assert!(rendered.contains(ABSENT), "names the variable: {rendered}");
+        assert!(
+            !rendered.contains("no content-embedding declaration"),
+            "must not read as an absent declaration: {rendered}"
+        );
+        assert!(
+            storage.get_artifact(&artifact).await.is_err(),
+            "a refused ingest publishes nothing"
+        );
     }
 
     /// G-encoding: a fe-api-recorded release version is bit-packed through the
