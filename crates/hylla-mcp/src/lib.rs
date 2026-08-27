@@ -1154,7 +1154,10 @@ mod tests {
     }
 
     /// The `hylla_*` wire names a doc block CLAIMS. A span carrying `::` is a
-    /// Rust path, and a `*` glob names no single tool — neither resolves.
+    /// Rust path and resolves to no tool. Every shipped wire name is
+    /// underscored, so a `hylla.`-dotted span names nothing that can ever exist
+    /// — a defect, never a skip. A `*` glob claims a FAMILY, so it resolves by
+    /// prefix against the registry rather than escaping the oracle.
     fn documented_wire_names(block: &str, doc_marker: &str) -> Vec<String> {
         let mut names = Vec::new();
         for line in block
@@ -1162,7 +1165,20 @@ mod tests {
             .filter(|l| l.trim_start().starts_with(doc_marker))
         {
             for span in line.split('`').skip(1).step_by(2) {
-                if !span.starts_with("hylla_") || span.contains('*') || span.contains("::") {
+                assert!(
+                    !span.starts_with("hylla."),
+                    "`{span}` is dotted; shipped wire names are underscored"
+                );
+                if !span.starts_with("hylla_") || span.contains("::") {
+                    continue;
+                }
+                if let Some((prefix, _)) = span.split_once('*') {
+                    assert!(
+                        crate::registry::REGISTRY
+                            .iter()
+                            .any(|t| t.wire_name.starts_with(prefix)),
+                        "`{span}` claims a tool family no registry entry joins"
+                    );
                     continue;
                 }
                 names.extend(expand_braces(span));

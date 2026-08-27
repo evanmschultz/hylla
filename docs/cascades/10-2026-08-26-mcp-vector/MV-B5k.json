@@ -1,0 +1,44 @@
+{
+  "id": "MV-B5k",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "xtask ci runs doctests",
+  "objective": "MEASURED GAP, closed in the gate recipe but NOT in the tool. cargo xtask ci runs nextest, and NEXTEST DOES NOT EXECUTE DOCTESTS. crates/hylla-fe-api/src/dto.rs carries a compile_fail doctest sealing FeError::UnresolvableContentEmbedding against construction from outside the crate, plus a control block that must compile - the pair is the only proof that seal holds, and doctests are the right instrument precisely because they compile as EXTERNAL crates. Today that proof runs only under an explicit cargo test --doc. HYLLA.md section 2.1 now carries a doctests step, but a recipe a human follows is weaker than a gate the tool runs. ORCHESTRATOR MEASURED, do not re-derive: cargo test --doc --workspace currently executes THREE doctests and all pass. RE-DERIVE the xtask entry point before editing; xtask/src/main.rs dispatches on a hand-rolled args match with no clap, and the valid tasks are ci, fmt, lint, test, coverage, size, env-guard, reclaim.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5i"
+  ],
+  "paths": [
+    "xtask/src/main.rs"
+  ],
+  "crates": [
+    "xtask"
+  ],
+  "acceptance": [
+    "cargo xtask ci runs doctests. Falsifiable: introduce a failing doctest anywhere in the workspace and show cargo xtask ci goes RED; revert and show it green. A step that runs but cannot fail is the CASCADE_METHODOLOGY 6.1 vacuous class.",
+    "PROVE THE STEP IS NOT VACUOUS: report how many doctests actually execute. A doctest step reporting zero tests is indistinguishable from no step at all, and that is exactly the failure this droplet exists to prevent one layer down.",
+    "Follow the existing step conventions in xtask/src/main.rs - same failure reporting, same target-dir handling. Do not invent a parallel mechanism.",
+    "SAY whether the doctest step belongs in the ci task only, or also in the test task, and why."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 15,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo xtask ci with CARGO_TARGET_DIR pinned to the standing gate dir, plus the deliberate-failure mutation and its revert. NEVER mktemp -d (DL-167)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

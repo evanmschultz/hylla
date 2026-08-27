@@ -114,7 +114,32 @@ pub enum FeError {
     /// instead of downcasting it back out of a boxed chain. `Arc` because a
     /// `&self` ingest hands the SAME non-`Clone` error to every caller. Zero
     /// nodes published.
+    ///
+    /// SEALED: no other crate can mint it, and production mints it only in
+    /// [`crate::api::FeApi::ingest_start`], from the resolution its host handed
+    /// [`crate::api::LiveFeApi::with_content_embedding`], so the cause an
+    /// operator reads is always the one the resolver produced. An outside crate
+    /// minting it could name an unset key variable while the real failure was
+    /// the corpus width — the wrong-fix chase this variant exists to prevent.
+    ///
+    /// ```compile_fail
+    /// use hylla_fe_api::{ContentRuntimeError, FeError};
+    /// use std::sync::Arc;
+    /// let _ = FeError::UnresolvableContentEmbedding(Arc::new(
+    ///     ContentRuntimeError::CorpusWidthUnresolved,
+    /// ));
+    /// ```
+    ///
+    /// Control — a doctest compiles as an EXTERNAL crate; from that same
+    /// position an unsealed variant builds, so the block above fails for the
+    /// seal and not for a broken import:
+    ///
+    /// ```
+    /// use hylla_fe_api::FeError;
+    /// let _ = FeError::IngestRunNotFound("id".into());
+    /// ```
     #[error("content-embedding declaration unresolvable: {0}")]
+    #[non_exhaustive]
     UnresolvableContentEmbedding(Arc<ContentRuntimeError>),
     /// A FE-supplied identifier did not resolve to a known entity.
     ///

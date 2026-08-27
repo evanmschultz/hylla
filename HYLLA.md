@@ -322,6 +322,11 @@ for N in 1 2 3 4 5 6; do
     --workspace --all-features --partition "count:$N/6" --test-threads=8 --no-fail-fast
 done
 
+# NEXTEST DOES NOT RUN DOCTESTS, so a `compile_fail` seal proving an API cannot be
+# misused from outside the crate never executes in the partitions above. Doctests
+# compile as EXTERNAL crates, which is exactly why they are the right instrument
+# for a seam lock and exactly why they are invisible here without this step.
+step doctests env CARGO_TARGET_DIR="$GATE_TARGET" cargo test --doc --workspace
 step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
 step size     env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask size
 

@@ -16,7 +16,7 @@ use thiserror::Error;
 /// graph-nav tunneling primitive.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum McpError {
-    /// A GDD/edit tool (`hylla_graph_edit.*`) targeted a repo path that the
+    /// A GDD/edit tool (`hylla_graph_edit*`) targeted a repo path that the
     /// persisted trust table does not mark `Trusted` (DL-1/DL-10/DL-12).
     /// Raised BEFORE any byte is written. Both `Denied` and `Unknown` (no
     /// recorded consent) refuse: a headless Hylla-spawned agent has no TTY and
@@ -32,7 +32,7 @@ pub enum McpError {
         decision: TrustDecision,
     },
 
-    /// A write op (`hylla_graph_edit.*`) targeted a `kind` the caller's
+    /// A write op (`hylla_graph_edit*`) targeted a `kind` the caller's
     /// [`crate::scope::ScopeBinding`] does not permit — SPEC §1.1.16: write
     /// ops are "symmetrically scope-gated, raising `out-of-scope-write`
     /// rather than silently succeeding."
@@ -143,7 +143,7 @@ pub enum McpError {
         pinned: String,
     },
 
-    /// A bound `WgS`-class write (`hylla_graph_edit.*`) reached the authority-write
+    /// A bound `WgS`-class write (`hylla_graph_edit*`) reached the authority-write
     /// gate ([`crate::authority_gate::enforce_write_authority`], D4a) with NO fixed
     /// session/shadow identity — a working-band write MUST land in a pinned band
     /// (§6.7.6.2), so a bound spawn missing its identity is refused LOUD rather

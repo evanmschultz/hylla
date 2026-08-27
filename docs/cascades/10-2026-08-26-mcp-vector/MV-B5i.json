@@ -7,7 +7,7 @@
   "lens": null,
   "title": "One setter takes the resolver Result",
   "objective": "TWO FINDINGS, ONE STRUCTURAL FIX, from MV-B5f's falsification twin. (1) THE CARRIED CAUSE IS PURELY CONVENTIONAL: crates/hylla-fe-api/src/api.rs:297 with_unresolvable_content_embedding takes ANY ContentRuntimeError, and FeError is not marked non_exhaustive (crates/hylla-fe-api/src/dto.rs:38-39), so any crate can construct FeError::UnresolvableContentEmbedding carrying an error the resolver never produced. CONCRETE SCENARIO the twin gave: a host resolves, receives CorpusWidthUnresolved, and declares ApiKeyEnvVarUnset instead - the 400 body then names an env var that is perfectly fine and the operator chases the wrong fix. That is EXACTLY the failure dto.rs:109-113 exists to prevent, reintroduced one layer up. Nothing ties the carried error to an actual resolution failure. (2) The two-setter shape needs a runtime precedence guard at all only because there ARE two setters. THE ONE FIX: a single setter taking the resolver's own Result<ContentEmbeddingRuntime, ContentRuntimeError>. It collapses the mutually-exclusive match at app/src-tauri/src/hylla.rs:298-309 into one call, removes the two-setter shape, and makes a wrong carried cause unconstructible through the seam. The twin established the earlier rejection of type-level design was a SCOPE judgement, not a soundness one - app/src-tauri already had to change. RE-DERIVE every line number.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5f"
@@ -40,6 +40,27 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-27T15:32:37Z",
+      "author": "orchestrator",
+      "body": "OWED ITEM CLOSED BY THE ORCHESTRATOR, and it was a real gap: the compile_fail seal did NOT run in the standing gate. nextest does not execute doctests and cargo xtask ci runs nextest, so a lock proving an API cannot be misused from outside the crate would have rotted silently. HYLLA.md section 2.1 now carries a doctests step before coverage. VERIFIED NOT VACUOUS rather than assumed: cargo test --doc --workspace executes THREE doctests, two of them fe-api's seal pair - a gate step that ran zero tests would have been the same defect class one layer up. The xtask half is owed separately as MV-B5k, since xtask is production Rust and the orchestrator does not write it."
+    }
+  ],
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "ONE SETTER, Result-typed: api.rs:314-317 with_content_embedding takes Result<ContentEmbeddingRuntime, ContentRuntimeError>, literally the resolver's return type, so the natural call passes the resolver's own value and no error-shaped parameter invites a host to name a cause. rg with_unresolvable_content_embedding over crates/ and app/src-tauri = ZERO (orchestrator verified)",
+      "GUARD RETAINED, with a reason the orchestrator did not anticipate: collapsing the VARIANTS did not collapse the ARITY. new(s).with_content_embedding(a).with_content_embedding(b) is still writable and the second would silently outrank the first, so the hazard the two precedence tests lock is still live",
+      "UNCONSTRUCTIBILITY sealed by non_exhaustive on the VARIANT (dto.rs:142), not the enum. Enum-level does NOT block variant construction - verified against the Rust Reference via Context7 - and would additionally have broken devserver, which legitimately constructs FeError::InvalidInput and IngestRunNotFound from a separate crate",
+      "PROVED BY PAIRED DOCTEST, which is the right instrument because doctests compile as EXTERNAL crates and are therefore the real seam: a compile_fail block constructs the sealed variant, and a CONTROL block constructs a different FeError variant from the same position and MUST compile, so the first cannot pass for a broken-import reason",
+      "MUTATION-VERIFIED: removing the attribute made the compile_fail doctest FAIL with 'Test compiled successfully, but it is marked compile_fail'. Restored, green",
+      "Always-launches locked by a NEW test build_state_from_unresolvable_route_still_launches with an INDEPENDENT ORACLE FIRST - it asserts the resolver errs on the SAME cascade, so a route that quietly started resolving cannot leave the launch assertion green for the wrong reason",
+      "The two precedence tests ADAPTED through the one setter, not deleted",
+      "ORCHESTRATOR RE-RAN EVERYTHING after both siblings landed: workspace check --all-targets --all-features clean; fe-api 53/53; tauri 361/361 (360 +1 new); mcp 451/451; doctests pass; fmt exit 0",
+      "devserver's startup ? DELIBERATELY unchanged: its declared posture is that an ingest it serves reaches a declared embedder or the process never starts, and flipping that to launch-anyway was correctly judged out of scope",
+      "Audit a8241431f0cc7746a: 0 git mutations, 0 out_of_scope, 2 context7 lookups for the non_exhaustive semantics"
+    ],
+    "ts": "2026-08-27T15:32:37Z"
+  }
 }

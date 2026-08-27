@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Dotted-form wire names bypass every oracle",
   "objective": "FINDING THE BRIEF DID NOT PREDICT, surfaced by MV-V-g's whole-crate sweep and ORCHESTRATOR BYTE-CONFIRMED at all five sites. Shipped wire names are UNDERSCORED, but five comment spans use forms that no hylla_ oracle can see. crates/hylla-mcp/src/registry.rs:339 writes 'hylla.graph_edit.*' and :341 writes 'hylla.shadow.delete' with DOTS - those do not even match a hylla_ filter. crates/hylla-mcp/src/error.rs:19, :35 and :146 write the glob form 'hylla_graph_edit.*'. JUDGE EACH ON ITS BYTES rather than assuming all five are defects: the registry.rs pair may be deliberately quoting SPEC section 1.1.3's dotted naming convention rather than claiming wire names, in which case the fix is to make that explicit, not to rewrite them. The error.rs glob may be a legitimate shorthand for the hylla_graph_edit_* family, in which case the question is whether the family shorthand should use the underscore form the registry actually ships. MEASURED CONTEXT, from MV-V-g and not to be re-derived from scratch: 264 comment/doc lines across 20 files name a hylla_* tool; only the lib.rs pub mod tools block and the 13 tools/*.rs header summary paragraphs are oracled; and resolving all 104 distinct backticked hylla_* spans against REGISTRY, ZERO fabricated names survive TODAY. The exposure is that nothing KEEPS it that way.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-V-g"
@@ -40,6 +40,29 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-27T15:29:02Z",
+      "author": "orchestrator",
+      "body": "THE hylla_model ANSWER IS THAT NO FILTER CAN DO IT, and the reasoning is sound. tools/search.rs:290 backticks a bare hylla_model in a /// doc - outside the oracled surface today, which is why the suite is green. It survives both new rules and would reach exact resolution and panic if /// docs were ever brought in scope. WHY NO FILTER FIXES IT: hylla_search is BOTH a crate name and a live wire name, so bare backticked hylla_model and hylla_search are SYNTACTICALLY INDISTINGUISHABLE; separating them needs an external list of workspace crate names, which would be a SECOND REGISTRY TO DRIFT AGAINST - the exact defect class this oracle exists to close. The real fix, if /// docs are ever scoped in, is a CONVENTION: require the :: tail on crate references so the existing Rust-path skip catches them. Recorded as the open hazard rather than papered over with a special case."
+    },
+    {
+      "ts": "2026-08-27",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR TOOLING DEFECT, repaired. The evidence line above was written through a double-quoted bash argument containing BACKTICKS, so the shell performed command substitution on the mutation's own name and silently replaced it with an empty string - the recorded evidence read \"gave RED ' is dotted\" with the name eaten, and node.py reported OK because it received exactly what bash handed it. Repaired by a direct record write. NODE RECORD BODIES QUOTING CODE MUST NOT GO THROUGH A DOUBLE-QUOTED SHELL ARGUMENT; use a heredoc or a direct write. The failure is silent by construction, which is why it is recorded rather than just fixed."
+    }
+  ],
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "THE BRIEF'S HYPOTHESIS WAS REFUTED BY BYTES, and the orchestrator re-verified it: I suggested registry.rs:339/:341 might be quoting SPEC section 1.1.3's dotted convention. SPEC.md contains ZERO dotted hylla. forms and ZERO occurrences of '1.1.3'. There was no convention to quote - both were genuine fabricated wire names. registry.rs:341 named exactly one tool, which ships as wire_name hylla_shadow_delete NINE LINES BELOW in the same array",
+      "All five spans CHANGED, each argued: the two registry.rs dotted spans become hylla_graph_edit_* and hylla_shadow_delete; the three error.rs spans keep their family-shorthand CLAIM and change only the FORM, dropping the dot to hylla_graph_edit* rather than hylla_graph_edit_* - deliberately, because the errors bind the BARE file-first hylla_graph_edit as well as the four suffixed legs, and the _* form would silently exclude the bare tool",
+      "ORACLE EXTENDED with two rules: a hylla.-prefixed span now PANICS rather than being skipped (justified from bytes - every wire_name literal is underscored and Rust paths use ::, so the dotted form can be neither, making it a zero-false-positive assert); and a hylla_ span containing * now resolves as a FAMILY by prefix instead of being skipped, because a glob names no single tool but still makes the checkable claim that the family is non-empty",
+      "MUTATION *AND* CONTROL, and the control is the load-bearing half. Mutation: hylla_ingest -> hylla.ingest.fabricated in the oracled block gave RED: 'hylla.ingest.fabricated is dotted; shipped wire names are underscored'. CONTROL: same fabricated name, only the new assert disabled -> PASS. That proves the OLD filter did not merely under-report; it passed GREEN on a fabricated name while silently losing the real hylla_ingest from its own count, and the names.len()>=20 floor had enough margin to absorb the loss",
+      "451/451 -p hylla-mcp; cargo fmt --all -- --check clean. Stayed -p hylla-mcp throughout per the concurrent-sibling constraint",
+      "HONEST SCOPE LIMIT: the extension does NOT widen coverage to the five spans just fixed - the oracle reads only the lib.rs block and the 13 header summaries, and registry.rs // comments and error.rs /// docs are outside it either way. What it buys is that the dotted class can no longer walk into the ORACLED surface unseen",
+      "Audit aec31838ac35fc269: 0 git mutations, 0 out_of_scope"
+    ],
+    "ts": "2026-08-27T15:29:02Z"
+  }
 }

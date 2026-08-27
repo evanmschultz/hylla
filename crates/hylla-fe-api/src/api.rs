@@ -284,47 +284,45 @@ impl LiveFeApi {
         }
     }
 
-    /// Records that the host HAD a declaration and
-    /// [`hylla_ingest::resolve_content_embedding_runtime`] refused it, deferring
-    /// the refusal to [`FeApi::ingest_start`].
+    /// Takes the host's content-embedding OUTCOME verbatim: whatever the ONE
+    /// shared [`hylla_ingest::resolve_content_embedding_runtime`] returned
+    /// against the host's own cascade and already-opened corpus width.
     ///
-    /// WHY DEFERRED, not fatal at construction: a long-lived shell (Tauri) whose
+    /// The `Result` argument is the contract, not a convenience: a refusal a
+    /// host reports through [`FeError::UnresolvableContentEmbedding`] can only
+    /// be the cause the resolver actually produced, so no host can name an
+    /// innocent env var while the real failure was the corpus width. Resolution
+    /// stays with the HOST — this crate gains no second definition of the
+    /// declaration.
+    ///
+    /// An `Err` is CARRIED, never fatal here: a long-lived shell (Tauri) whose
     /// other surfaces are unrelated to ingest must still launch, and a startup
-    /// abort prints the real cause only to stderr. The error is carried, not
-    /// swallowed — the ingest that needs the route fails with THIS cause, never
-    /// with the missing-declaration reject a `new()` would produce.
+    /// abort prints the cause only to stderr. The ingest that needs the route
+    /// fails with THAT cause, never with the missing-declaration reject
+    /// [`LiveFeApi::new`] alone produces.
+    ///
+    /// Undeclared, an ingest carrying eligible content is refused (DL-161) —
+    /// this is how a host stops being refused, never how it suppresses the
+    /// refusal.
+    ///
+    /// # Panics
+    ///
+    /// On a SECOND declaration: either order loses state the host believed it
+    /// installed, and an ingest then refuses (or embeds) for a reason the host
+    /// never chose.
     #[must_use]
-    pub fn with_unresolvable_content_embedding(mut self, error: ContentRuntimeError) -> Self {
-        self.declare_content_embedding(ContentEmbedding::Unresolvable(Arc::new(error)));
-        self
-    }
-
-    /// Single write point for the content-embedding declaration, so a second
-    /// declaration PANICS instead of silently discarding the first — either
-    /// order loses state a host believed it had installed, and an ingest then
-    /// refuses (or embeds) for a reason the host never chose.
-    fn declare_content_embedding(&mut self, declaration: ContentEmbedding) {
+    pub fn with_content_embedding(
+        mut self,
+        resolved: Result<ContentEmbeddingRuntime, ContentRuntimeError>,
+    ) -> Self {
         assert!(
             matches!(self.content_embedding, ContentEmbedding::NotDeclared),
             "content embedding already declared on this LiveFeApi"
         );
-        self.content_embedding = declaration;
-    }
-
-    /// Attaches the host's resolved content-embedding runtime, which every
-    /// [`FeApi::ingest_start`] then ingests through.
-    ///
-    /// Resolution belongs to the HOST, not here: the runtime is minted by the
-    /// ONE shared [`hylla_ingest::resolve_content_embedding_runtime`] against
-    /// the host's own cascade and already-opened corpus width, so this crate
-    /// gains no second definition of the embedding declaration.
-    ///
-    /// Without it an ingest carrying eligible content is refused (DL-161) —
-    /// this constructor is how a host stops being refused, never how it
-    /// suppresses the refusal.
-    #[must_use]
-    pub fn with_content_embedding(mut self, runtime: ContentEmbeddingRuntime) -> Self {
-        self.declare_content_embedding(ContentEmbedding::Resolved(runtime));
+        self.content_embedding = match resolved {
+            Ok(runtime) => ContentEmbedding::Resolved(runtime),
+            Err(error) => ContentEmbedding::Unresolvable(Arc::new(error)),
+        };
         self
     }
 }
@@ -737,7 +735,7 @@ mod tests {
     /// declared width with one declared model.
     fn embedding_api(storage: Arc<dyn Storage>) -> LiveFeApi {
         LiveFeApi::new(storage)
-            .with_content_embedding(hylla_ingest::testing::content_embedding_runtime())
+            .with_content_embedding(Ok(hylla_ingest::testing::content_embedding_runtime()))
     }
 
     /// Persisted vectors, read back through the REAL index rather than a
@@ -1384,8 +1382,7 @@ mod tests {
         let resolve_error = absent_key_resolve_error();
 
         let storage = embedding_store().await;
-        let api =
-            LiveFeApi::new(storage.clone()).with_unresolvable_content_embedding(resolve_error);
+        let api = LiveFeApi::new(storage.clone()).with_content_embedding(Err(resolve_error));
 
         let dir = TempDir::new().expect("tempdir");
         std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
@@ -1443,16 +1440,17 @@ mod tests {
         );
     }
 
-    /// A second declaration would discard the first with no signal, leaving a
-    /// host embedding (or refusing) for a reason it never chose. Both orders are
-    /// locked; dropping either guard turns one of these red.
+    /// ONE setter still admits TWO calls, so the guard still has work: a second
+    /// declaration would discard the first with no signal, leaving a host
+    /// embedding (or refusing) for a reason it never chose. Both orders locked;
+    /// dropping the guard turns both of these red.
     #[tokio::test]
     #[should_panic(expected = "content embedding already declared")]
     async fn resolved_runtime_cannot_silently_overwrite_a_carried_refusal() {
         let storage = store().await;
         let _ = LiveFeApi::new(storage)
-            .with_unresolvable_content_embedding(absent_key_resolve_error())
-            .with_content_embedding(hylla_ingest::testing::content_embedding_runtime());
+            .with_content_embedding(Err(absent_key_resolve_error()))
+            .with_content_embedding(Ok(hylla_ingest::testing::content_embedding_runtime()));
     }
 
     #[tokio::test]
@@ -1460,8 +1458,8 @@ mod tests {
     async fn carried_refusal_cannot_silently_overwrite_a_resolved_runtime() {
         let storage = store().await;
         let _ = LiveFeApi::new(storage)
-            .with_content_embedding(hylla_ingest::testing::content_embedding_runtime())
-            .with_unresolvable_content_embedding(absent_key_resolve_error());
+            .with_content_embedding(Ok(hylla_ingest::testing::content_embedding_runtime()))
+            .with_content_embedding(Err(absent_key_resolve_error()));
     }
 
     /// G-encoding: a fe-api-recorded release version is bit-packed through the

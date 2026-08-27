@@ -336,9 +336,9 @@ pub const REGISTRY: &[ToolSpec] = &[
         authority: AuthorityClass::WgS,
         planned: false,
     },
-    // The four §1.1.3-LOCKED Mode-2 `hylla.graph_edit.*` metadata legs are LIVE
+    // The four §1.1.3-LOCKED Mode-2 `hylla_graph_edit_*` metadata legs are LIVE
     // (D3): each routes a `#[tool]` handler over the D3s working-band substrate.
-    // `hylla.shadow.delete` (below) is the only remaining SPEC-committed surface
+    // `hylla_shadow_delete` (below) is the only remaining SPEC-committed surface
     // (§1.1.3, §6.7 shadow discriminator) kept `planned` — documented WITHOUT
     // being callable (§1.1.26).
     ToolSpec {

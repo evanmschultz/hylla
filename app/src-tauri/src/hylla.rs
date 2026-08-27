@@ -296,15 +296,15 @@ async fn build_state_from(
     // typed error surfaces at the ingest that needs it.
     let api = LiveFeApi::new(storage);
     let api = match &embedding_dim {
-        Some(dim) => match resolve_content_embedding_runtime(cascade, dim) {
-            Ok(runtime) => api.with_content_embedding(runtime),
-            Err(err) => {
+        Some(dim) => {
+            let resolved = resolve_content_embedding_runtime(cascade, dim);
+            if let Err(err) = &resolved {
                 log::error!(
                     "hylla: models.{EMBED_CONTENT_ALGO} is declared but its route did not resolve: {err}; ingest will refuse with this cause"
                 );
-                api.with_unresolvable_content_embedding(err)
             }
-        },
+            api.with_content_embedding(resolved)
+        }
         None => api,
     };
     let api: Arc<dyn FeApi> = Arc::new(api);
@@ -379,7 +379,7 @@ mod tests {
         let storage = Arc::new(storage);
         let api: Arc<dyn FeApi> = Arc::new(
             LiveFeApi::new(storage.clone())
-                .with_content_embedding(testing::content_embedding_runtime()),
+                .with_content_embedding(Ok(testing::content_embedding_runtime())),
         );
         let settings = SettingsDb::open_in_memory().await.expect("settings");
         let harness_ts_donor = seed_and_capture_donor(&settings).await.expect("donor");
@@ -608,6 +608,34 @@ mod tests {
             !dirs.corpus_db.path.exists(),
             "this call created no corpus db"
         );
+    }
+
+    /// A DECLARED width whose route does not resolve still LAUNCHES: the shell's
+    /// terminal, editor and git surfaces are unrelated to ingest, and an abort
+    /// would print the cause only to stderr. The refusal is carried into the api
+    /// and surfaces at the ingest that needs it.
+    ///
+    /// Independent oracle first: the SAME cascade is proven unresolvable through
+    /// the shared resolver, so a route that quietly started resolving cannot
+    /// leave this green for the wrong reason.
+    #[tokio::test]
+    async fn build_state_from_unresolvable_route_still_launches() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = Utf8PathBuf::from_path_buf(dir.path().join("io.hylla.app")).expect("utf8");
+        let cascade =
+            explicit_cascade("[models.embed_content]\nmodel = \"openai/e\"\nembedding_dim = 8\n");
+        let dim = models::resolve_optional_embedding_dim(&cascade, EMBED_CONTENT_ALGO)
+            .expect("width resolves")
+            .expect("a width is declared");
+        assert!(
+            resolve_content_embedding_runtime(&cascade, &dim).is_err(),
+            "this cascade must NOT resolve a runtime, or the launch below proves nothing"
+        );
+
+        let state = build_state_from(&cascade, Some(base))
+            .await
+            .expect("an unresolvable route must not abort startup");
+        drop(state);
     }
 
     /// No `models.embed_content` key at all = honestly vector-less: the state

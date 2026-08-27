@@ -470,7 +470,7 @@ async fn main() -> Result<(), BoxError> {
     let content_embedding = hylla_ingest::resolve_content_embedding_runtime(&cascade, &corpus_dim)?;
     let storage: Arc<dyn Storage> = Arc::new(storage);
     let api: Arc<dyn FeApi> =
-        Arc::new(LiveFeApi::new(storage).with_content_embedding(content_embedding));
+        Arc::new(LiveFeApi::new(storage).with_content_embedding(Ok(content_embedding)));
 
     if std::env::args().any(|arg| arg == "--seed-fixture") {
         seed_fixture(api.as_ref()).await?;
