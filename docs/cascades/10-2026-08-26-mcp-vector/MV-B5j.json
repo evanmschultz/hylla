@@ -1,0 +1,44 @@
+{
+  "id": "MV-B5j",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Harden the precedence guard and the 400 body assertion",
+  "objective": "THREE SMALL FINDINGS from MV-B5f's falsification twin, all in crates/hylla-fe-api/src/api.rs, all RE-DERIVE before acting. (1) SUSPECTED-BUT-CREDIBLE, the twin could not execute it having no edit tool: changing assert! to debug_assert! at api.rs:307 would SURVIVE the whole suite, because nextest runs the dev/test profile with debug-assertions ON while a RELEASE build compiles the guard out entirely and restores the exact silent overwrite HYLLA.md section 3 forbids. Nothing in the suite pins that guard to release semantics. The shipped code is assert!, so this is a TEST-STRENGTH gap rather than a live defect - but a future edit could make it live and nothing would notice. (2) NIT, introduced by MV-B5f itself: a MISATTACHED DOCSTRING at api.rs:1353-1360. Prose describing a TEST now sits on const ABSENT, and the test it describes at api.rs:1382 has no doc. Same defect class MV-B5e fixed one screen away, so the file has now produced it twice. (3) NIT: the new unresolvable_content_embedding_responds_400_not_500 at api.rs:1435-1444 asserts STATUS ONLY, while the sibling it was copied from at api.rs:1252-1266 asserts status AND the JSON error body. The wire-visible cause for the new variant is unasserted at the body.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5i"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "The precedence guard is pinned so a debug_assert downgrade cannot pass silently. EXECUTE the downgrade mutation first and report whether it really survives today - the finding is SUSPECTED and may be wrong; if it does not survive, say so and skip the fix rather than building against a phantom.",
+    "The docstring at api.rs:1353-1360 attaches to the item it describes, and const ABSENT gets its own or none. Verify by GENERATED OUTPUT (cargo doc), not by reading the blank line back - that readback is the CASCADE_METHODOLOGY 6.1 declared-value shape.",
+    "The 400 test asserts the wire-visible BODY as well as the status, matching the sibling pattern it was copied from. Mutate the body content to prove the new assertion discriminates.",
+    "SWEEP: is any OTHER docstring in this file attached to the wrong item? The file has produced this defect twice now. Answer with the method used."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 5,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --features devserver --no-fail-fast plus cargo doc -p hylla-fe-api --no-deps --document-private-items and cargo fmt --all -- --check."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

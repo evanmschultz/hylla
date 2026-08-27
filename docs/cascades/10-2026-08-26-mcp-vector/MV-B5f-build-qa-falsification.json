@@ -7,7 +7,7 @@
   "lens": null,
   "title": "falsification twin for MV-B5f",
   "objective": "REFUTE MV-B5f. THREE ANGLES. (1) The precedence lock is a PANIC, not a typed error. HYLLA.md section 8 wants typed errors and the developer ruling behind this whole leg is that the desktop app must ALWAYS LAUNCH - assess whether a panic in a builder can ever reach a path that takes the shell down, and whether panic is the right instrument here or merely the easy one. The builder rejected type-level impossibility because it would break the workspace-excluded Tauri crate; judge whether that reason is sound or whether a non-breaking type-level design exists. (2) The 400 is tested through IntoResponse but the builder DECLARED that devserver.rs still hard-fails at startup, so no LIVE request can produce it - determine whether the tested path is the one a real client would traverse, or whether this is a mapping proven only in isolation. (3) Attack the Arc: it is still Arc<ContentRuntimeError> inside the variant. Does anything about that leak to a caller now - Debug output, Display, a trait bound, an exhaustive match elsewhere? And can the variant be constructed with a DIFFERENT error than the resolver produced, defeating the whole point?",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5f"
@@ -37,5 +37,19 @@
   "target_id": "MV-B5f",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED with findings; 53/53 re-run by the twin. LENS WARNING self-declared: opus fallback, not Sol; risky:false so no DL-140 breach, but the independent lens was not obtained",
+      "ANGLE 1 ATTACK FAILED, verified: the panic is unreachable. LiveFeApi derives no Clone, both setters take mut self BY VALUE, and production holds Arc<dyn FeApi> which cannot call them. All four call sites re-derived; the Tauri pair are mutually exclusive match arms. The shell cannot be taken down by it",
+      "ANGLE 3 no Arc leak: Debug/Display are transparent, thiserror forwards, and the test binds &ContentRuntimeError by deref coercion. ContentRuntimeError is re-exported and that seam is test-locked, so a downstream crate can name the type",
+      "FINDING, MINOR: the rejection of type-level impossibility was SCOPE, not soundness. A single setter taking the resolver's own Result<ContentEmbeddingRuntime, ContentRuntimeError> collapses the two-setter shape AND closes the conventional-cause hole in one move. Routed to MV-B5i",
+      "FINDING, MINOR: 'real cause' is PURELY CONVENTIONAL. with_unresolvable_content_embedding accepts ANY ContentRuntimeError variant and FeError is not non_exhaustive, so any crate can construct a wrong cause - the exact failure dto.rs:109-113 exists to prevent, reintroduced one layer up. Routed to MV-B5i",
+      "SUSPECTED third mutation, not executed (no edit tool): assert! -> debug_assert! at api.rs:307 would survive the suite, because nextest runs with debug-assertions on while a release build compiles the guard out and restores the silent overwrite HYLLA.md section 3 forbids. Routed to MV-B5j",
+      "NIT: a MISATTACHED DOCSTRING introduced by THIS droplet at api.rs:1353-1360 - prose describing a test now sits on const ABSENT, and the test it describes has none. Same class MV-B5e just fixed one screen away. Routed to MV-B5j",
+      "NIT: the new 400 test asserts status ONLY, while the sibling it copies asserts status AND the JSON body. Routed to MV-B5j",
+      "Vacuous-test ruling: the 400 test and the should_panic pair both DISCRIMINATE; one predicted surviving mutation was tried and ruled OUT honestly"
+    ],
+    "ts": "2026-08-27T15:17:31Z"
+  }
 }
