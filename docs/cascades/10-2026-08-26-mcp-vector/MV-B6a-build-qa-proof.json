@@ -1,0 +1,39 @@
+{
+  "id": "MV-B6a-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof twin for MV-B6a: the non-utf8 file node gets a truthful reason",
+  "objective": "Confirm each MV-B6a acceptance clause against real bytes. Re-derive the classifier arm in crates/hylla-model/src/node.rs and prove the NonUtf8Source arm is reachable ONLY for a locator-less node of the code-file kind, never for a node that merely lacks content. Verify the adjacent locator guard was PRE-EXISTING and not a smuggled behaviour change - read the parent commit. Verify INGEST_RECEIPT_PAYLOAD_VERSION was bumped to 2 in crates/hylla-storage/src/traits.rs and say what an OLD binary now does with a NEW checkpoint, naming the serde other Unknown arm it no longer reaches. Re-derive sizing from the real diff.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B6a"
+  ],
+  "paths": [
+    "crates/hylla-model/src/node.rs,crates/hylla-ingest/src/report.rs,crates/hylla-ingest/src/pipeline/checkpoint_digest.rs,crates/hylla-storage/src/traits.rs"
+  ],
+  "crates": [
+    "hylla-model"
+  ],
+  "acceptance": [
+    "The NonUtf8Source arm is proven reachable for a locator-less code-file node and proven UNREACHABLE for an ordinary contentless node; state which test executes each direction.|The locator guard adjacent to the new arm is byte-proven pre-existing by reading the parent commit, not inferred from the diff hunk.|The payload-version bump is verified in real bytes and its effect on an old binary reading a new checkpoint is stated concretely, naming the degradation path it forecloses.|Sizing re-derived from the real diff against the four declared paths."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B6a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

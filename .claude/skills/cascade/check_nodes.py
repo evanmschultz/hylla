@@ -104,14 +104,21 @@ def require_twins(nid, phase, why):
             if nid not in blockers:
                 problems.append(f"{want}: must be blocked_by '{nid}'")
             # EXISTENCE IS NOT EXECUTION. Minting the record satisfied the old rule and
-            # nothing ever read `status`, so a build could sit `complete` with both lenses
+            # nothing ever read the twin, so a build could sit `complete` with both lenses
             # pending forever and the cascade still validated GREEN. Measured: 70 twins
             # accrued that way in one cascade, none forgotten, none run. `complete` on a
             # BUILD node claims the work was verified, so the lens it names must have run.
-            if q.get("status") != "complete":
+            #
+            # RUN IS A RECORDED VERDICT, NEVER `status == complete`. A twin that REFUTES
+            # correctly ends `failed` (DL-212), and reading status alone calls that
+            # unrun — the loudest possible false positive, since a refutation is the one
+            # verdict that did the most work.
+            verdict = (q.get("outcome") or {}).get("verdict")
+            if not verdict:
                 problems.append(
-                    f"{want}: UNRUN ({q.get('status')!r}) while its target {nid!r} is "
-                    f"complete — build-QA must RUN, not merely exist (DL-213)")
+                    f"{want}: UNRUN (no outcome verdict; status {q.get('status')!r}) while "
+                    f"its target {nid!r} is complete — build-QA must RUN, not merely "
+                    f"exist (DL-213)")
         elif blockers:
             problems.append(f"{want}: plan-QA twin must carry NO blocked_by, got "
                             f"{blockers!r} — its target already exists on disk, and the "
