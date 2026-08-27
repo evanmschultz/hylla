@@ -1,0 +1,45 @@
+{
+  "id": "MV-B1d",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Make the invalid-utf8 rejection test discriminate node identity and range",
+  "objective": "TWO SURVIVING MUTATIONS, found by an independent build-persona mutation re-verification and orchestrator-confirmed at bytes. THE SHIPPED CODE IS CORRECT - this droplet fixes the TEST that cannot see two real defect classes. (C) crates/hylla-mcp/src/tools/ingest.rs:1526 asserts node.contains('broken.rs'). Reporting the rejection against the containing FILE node instead of the decl node .../broken.rs/tag therefore PASSES. Substring, not identity. Against DL-161 this is the live risk: a rejection naming the wrong node leaves the real eligible node unaccounted while the report looks complete. (D) crates/hylla-mcp/src/tools/ingest.rs:1535 slices source[start..end] with the REPORTED range and re-derives the expected valid_up_to and error_len from that slice, so the expectation is computed FROM the field under test. Shrinking end_byte by 3 stays self-consistent and PASSES. start_byte shifts that preserve the relative offset are invisible for the same reason. RE-DERIVE both line numbers.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B1c"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "The node assertion checks IDENTITY, not containment. The expected NodeId is derived from the ingest independently of the rejection record - not read out of the record it is meant to check. Falsifiable: reporting the containing file node instead of the decl node must go RED.",
+    "The byte range is checked against something the report did not supply. Derive the true invalid-byte offsets from the fixture bytes the test itself wrote, then assert the reported start_byte/end_byte/valid_up_to against THOSE. Falsifiable: end_byte minus 3 must go RED, and a start_byte shift preserving the relative offset must go RED.",
+    "RUN ALL FOUR MUTATIONS and paste literal output: presence collapse, wrong reason, node misattribution, end_byte truncation. All four RED. Then revert every one and prove the tree clean with git status --porcelain and git diff -- crates/, both empty.",
+    "Do NOT weaken the two assertions that already discriminate. valid_up_to and error_len must still be checked against a live decode error.",
+    "SAY WHETHER any other assertion in this test derives its expectation from the value under test; that is the shape that hid defect D."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 0,
+    "test_loc": 45,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast, expect 449/449 on the reverted tree. Plus cargo fmt --all -- --check. NOT concurrent with any sibling editing crates/hylla-mcp."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

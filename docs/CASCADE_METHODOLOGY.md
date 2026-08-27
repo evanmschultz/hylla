@@ -597,7 +597,7 @@ This is the highest-yield question available to a build-QA lens, so it is asked 
 assertion in scope: *what would have to break for this to go red?* An answer of "nothing the droplet
 is about" is a finding.
 
-**Two measured shapes, both of which reached `complete` before a lens caught them:**
+**Three measured shapes, all of which reached `complete` before a lens caught them:**
 
 1. **Declared-value readback.** A test constructs a fixture and asserts the constants the same file
    declares. One such test passed while the embedder it wrapped could not embed at all — the
@@ -607,6 +607,16 @@ is about" is a finding.
    declaration and the test stays green. **Containment is not a lock.** Anchor on the whole line, or
    on a parse, or on a value read back through the production reader.
 
+3. **Expectation derived from the value under test.** A test reads a reported field, computes what
+   the field *should* be USING that same reported field, and compares the two. The comparison is
+   self-consistent by construction, so any defect that shifts the whole derivation together is
+   invisible. **MEASURED:** a rejection test read the reported byte range, sliced the source with
+   `source[start..end]`, re-derived `valid_up_to` and `error_len` from that slice, and asserted them.
+   Truncating the reported `end_byte` by three bytes PASSED — the slice moved with it and stayed
+   internally consistent. Only the two derived fields discriminated at all, and only RELATIVE to a
+   range nothing independently checked. **The fix is an independent oracle:** derive the expectation
+   from data the report did not supply — here, the fixture bytes the test itself wrote.
+
 **The general rule: prove the assertion DISCRIMINATES.** Delete or corrupt the one thing it claims
 to lock and show it goes red. A fix that is asserted but not demonstrated belongs to the same class
 as the defect it repairs.
@@ -614,8 +624,10 @@ as the defect it repairs.
 **Note the asymmetry — this is why the twins are structurally different, not two reviewers.** A
 proof lens can verify every leaf is PRESENT, enumerate every rejection arm, and correctly return
 SUPPORTED, because presence is genuinely what it checks. Only the falsifying question — *could this
-assertion tell the difference?* — reaches the defect. Both shapes above were returned SUPPORTED with
-no findings by a proof lens over the same bytes.
+assertion tell the difference?* — reaches the defect. The first two shapes were returned SUPPORTED with
+no findings by a proof lens over the same bytes. The third was missed by BOTH the builder that
+wrote the test and the proof twin that reviewed it, and fell only to an EXECUTED mutation — which
+is why §6.3 insists mutation evidence be obtained rather than reasoned about.
 
 ### 6.2 A LITERAL SEARCH STRING IN AN ACCEPTANCE CLAUSE IS A CEILING, NOT A FLOOR
 

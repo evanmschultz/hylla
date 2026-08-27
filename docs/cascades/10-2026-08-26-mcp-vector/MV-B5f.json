@@ -1,0 +1,45 @@
+{
+  "id": "MV-B5f",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Name the unresolvable-route error and map it to 400",
+  "objective": "TWO FINDINGS FROM MV-B5c's FALSIFICATION TWIN, which share ONE fix. RE-DERIVE ALL of it. (1) MINOR-but-real: the typed cause is NOT reachable by the idiomatic source() walk. crates/hylla-fe-api/src/api.rs:459-463 boxes Arc<ContentRuntimeError>; std's impl<T: Error + ?Sized> Error for Arc<T> FORWARDS source()/cause()/provide() to the inner error, so Arc<ContentRuntimeError> never appears as a chain link and ContentRuntimeError::source() on ApiKeyEnvVarUnset is None. A caller writing the idiomatic while-let-source loop with downcast_ref::<ContentRuntimeError>() NEVER MATCHES; only downcast_ref::<Arc<ContentRuntimeError>>() works, which requires knowing a private wrapping choice. The existing test locks the LEAKY shape, so it certifies the narrower contract rather than the one a caller tries first. (2) The 500-vs-400 debt MV-B5c deferred, which the twin ruled correctly deferred BUT self-condemning: crates/hylla-fe-api/src/api.rs:98-99 already states 'Missing declaration = CALLER omission; 500 would misreport a user configuration error as a server fault', and this exact mapping is what an unresolvable route now gets. Unreachable TODAY only because crates/hylla-fe-api/src/bin/devserver.rs:470 still hard-fails at startup with ?; it goes live the instant the devserver adopts the deferred shape Tauri now has. (3) FOLD IN the twin's NIT: crates/hylla-fe-api/src/api.rs:297 and :314 both assign UNCONDITIONALLY, so with_unresolvable_content_embedding followed by with_content_embedding silently discards the refusal, and the reverse order silently discards a working runtime. HYLLA.md section 3 forbids silent precedence and shadowing. Unreachable today because the only caller is a match, but no test locks either order.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5e"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/dto.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "A purpose-named FeError variant carries the unresolvable route with DIRECT typed access - no Arc downcast trick, no knowledge of a private wrapping choice required of the caller.",
+    "It maps to 400, not 500. A test drives the devserver IntoResponse path and asserts the status; asserting the variant exists is not the same as asserting the mapping.",
+    "A test written from the CALLER's point of view: the idiomatic downcast a consumer would actually write must now work. If you keep an Arc, prove the ergonomic path works anyway rather than asserting the leaky one.",
+    "LOCK THE BUILDER PRECEDENCE. Either make a conflicting sequence impossible at the type level, or fail loud on it - and test it. Silently discarding either state is forbidden by HYLLA.md section 3.",
+    "The existing 50 tests stay green and the MissingEmbeddingDeclaration cause is still reported for a genuinely absent declaration."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 40,
+    "test_loc": 60,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --features devserver --no-fail-fast plus cargo check --workspace --all-targets --all-features and cargo fmt --all -- --check."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
