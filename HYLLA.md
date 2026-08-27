@@ -332,6 +332,26 @@ else
 fi
 ```
 
+**THE WORKSPACE GATE IS BLIND TO TWO SURFACES, AND BOTH HAVE SHIPPED BREAKS BEHIND A GREEN RUN.**
+`app/src-tauri` is EXCLUDED from the cargo workspace (`Cargo.toml` `exclude`), and Playwright is not
+a Cargo target at all. A `LiveFeApi::new` arity change breaks the first; a devserver that refuses to
+start without a declaration breaks the second — and `--workspace --all-features` reports neither.
+**Any change to a `pub` fe-api signature, or to devserver startup, MUST run these two before it is
+called green.** They are separate steps because they are slow and are not needed for a Rust-only
+change; skipping them is a decision to be NAMED, never a default.
+
+```bash
+step tauri env CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check \
+  --manifest-path app/src-tauri/Cargo.toml --all-targets
+step e2e   env -C app pnpm test:e2e     # live backend; never binding-less Vite (§9)
+```
+
+**NEVER PIPE THE GATE, and never read its exit code through a pipeline or a trailing `echo`** —
+both replace the gate's status with the last command's. Measured twice in one session: `| tail -60`
+returned exit 0 over `GATE_RESULT: FAIL` and also destroyed the failure detail, and `; echo` masked
+it again on the retry. **Redirect to a log, then read the `GATE_RESULT` token out of that log.** The
+token is the verdict; the exit code is a convenience.
+
 **A reported SKIP is not a false pass — but it is not a pass either; name every skipped tier.** Then:
 affected non-Rust gates; orchestrator commits and runs `graphify update .` after every commit;
 refreshes `docs/HANDOFF.md`; then pushes (explicit consent) and pins CI to the exact SHA. The
