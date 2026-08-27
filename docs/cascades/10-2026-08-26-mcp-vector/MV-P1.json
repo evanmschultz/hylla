@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Executed end-to-end probe, MCP ingest through MCP vector search, non-zero hits",
   "objective": "The ONE executed acceptance probe MV exists to pass, and which fails today. Ingest a real fixture through the hylla_ingest MCP tool, then vector-search it through the MV-V MCP tool, and get NON-ZERO hits. It is emitted as a REAL NODE because work that is not a node cannot be found missing. WHY IT FAILS TODAY, byte-verified. crates/hylla-mcp/src/tools/ingest.rs:456-458 builds and runs the pipeline with NO content-embedding runtime, so an MCP ingest publishes zero embedding rows, and crates/hylla-search/src/vector.rs:27 vector_search has zero production callers, so there is no MCP surface to search from. VERIFICATION IS BY READING ROWS, never a success report, per HYLLA.md section 1.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "MV-V"
@@ -43,6 +43,26 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-27T17:19:03Z",
+      "author": "orchestrator",
+      "body": "FINDING PARKED, NOT MINTED - the developer ruled the burn-down mints nothing new. THE INVALID-UTF8 REPORTING PATH MV-B1c BUILT IS UNREACHABLE END TO END. Ingesting a file with non-UTF-8 bytes fails the ENTIRE ingest with a CAS drift error, reproduced deterministically under two distinct fresh artifact ids. Raised at crates/hylla-storage-libsql/src/vector.rs:1046-1051, which recomputes the content fingerprint from content read back as a String at :1019 - a non-UTF-8 payload does not round-trip identically, so the fingerprint drifts and the write is refused. The designed omission path exists and is unit-tested at three sites in hylla-ingest/src/embedding.rs, but NONE of those tests exercises the libsql CAS write, so the unit tests pass green while the end-to-end MCP path hard-fails. THIS IS THE COMPOSITION GAP CLASS AGAIN, and it is the second time this cascade has hit it: each hop proven separately, the join unproven. MV-B1c's droplet acceptance is not falsified - it built and tested the wire reporting it was asked for - but the invariant leg it was meant to close is not reachable through MCP for that input class."
+    }
+  ],
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "PASS. NINE HITS from hylla_search in vector mode with k=50, strictly greater than the 9 expected rows per DL-192. Evidence artifact docs/evidence/MV_P1_MCP_VECTOR_E2E.txt, 14.7K, orchestrator-verified on disk",
+      "REAL MODEL OVER THE NETWORK, not a fixture: OPENROUTER_API_KEY was already present so the canonical HYLLA section 8 route was used - openrouter/openai/text-embedding-3-small at dim 1536, key_env_var naming the variable only, no secret written anywhere. This proves the full path INCLUDING the real openai-compat provider adapter",
+      "BOTH PREVIOUSLY-BROKEN SITES RE-DERIVED AND GENUINELY REPAIRED (orchestrator re-verified): tools/ingest.rs:577 chains with_content_embedding onto the pipeline, and content_embedding is a required non-optional field and required ctor param so it cannot be omitted; tools/search.rs:419 is a real production caller of hylla_search::vector_search",
+      "VERIFIED BY READING ROWS, NEVER A SUCCESS REPORT. The artifact states outright that content_embedded:9 is the ingest's own CLAIM, then reads back select count(node_id) from node_embeddings = 9 and ENUMERATES all nine with length(embedding)=6144, which is 1536 times 4, confirming the declared dimension reached disk",
+      "DL-192 REPRODUCED LIVE ON THIS CORPUS, in the same session on identical rows: count(*) returned 0 while count(node_id) returned 9. Anyone verifying this invariant with count(*) would have recorded a false zero and concluded the embeddings leg was broken",
+      "FIVE LEGS: L1 MCP stdio JSON-RPC ingest against a spawned hylla serve, 23 nodes written; L2 row read-back; L3 nine hits, truncated false; L4 zero-eligible fixture published 1 node with 0 embeddings and did NOT fail, the DL-161 carve-out; L5 with the declaration REMOVED, serve died at build_server before emitting its ready line, corpus unchanged",
+      "UNREQUESTED CONTROL the probe added: a semantically opposed query REORDERS the same nine rows, rank 1 flipping between two different functions with distinct scores. That excludes a degenerate or echo vector, which would return hits without meaningfully ranking them",
+      "SCOPE STATED HONESTLY: proves nothing about other providers or models, nothing about historical windows since top_k is HEAD-only by signature, and nothing about corpus scale",
+      "Audit ae2b3ba2f8cfabb36: 0 git mutations, 0 out_of_scope, no worktree source modified"
+    ],
+    "ts": "2026-08-27T17:19:03Z"
+  }
 }

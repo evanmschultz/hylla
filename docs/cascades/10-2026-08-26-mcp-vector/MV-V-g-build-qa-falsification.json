@@ -7,7 +7,7 @@
   "lens": null,
   "title": "falsification twin for MV-V-g",
   "objective": "REFUTE MV-V-g. It CLAIMS submodule attribution is closed for the per-file headers. Attack that: can a name still appear under the wrong module and pass? Consider a tool routed by a macro rather than a literal #[tool(name=..)]; a name in the summary paragraph of a file that routes it only conditionally behind a cfg; a #[tool] attribute whose name is a const rather than a string literal. The oracle reads name = \"hylla_...\" off the file's own bytes - anything not spelled that way is invisible to it. Then attack the SUMMARY-PARAGRAPH boundary: the builder binds only the leading //! block up to the first blank //! line, deliberately, so cross-references in later prose do not force false edits. Can a genuine ownership claim hide just past that boundary and escape? Finally attack the non-vacuity lock assert_eq!(swept, live REGISTRY): can it pass while the per-file checks are effectively empty - e.g. every file documenting and routing zero?",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-V-g"
@@ -37,5 +37,17 @@
   "target_id": "MV-V-g",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED (bounded), 451/451 re-run. LENS WARNING self-declared: opus against an opus builder, so the independent lens was NOT obtained; risky:false so DL-140 permits the fallback",
+      "ATTACK 1 PARTIALLY REFUTED, MODERATE, ORCHESTRATOR BYTE-VERIFIED: rmcp DEFAULTS a tool name to the function identifier when the name attribute is omitted - rmcp-macros-2.1.0/src/tool.rs:331 reads name: attribute.name.unwrap_or_else(|| fn_ident.to_string()). routed_wire_names only matches lines trim-starting with the literal name assignment, so a tool declared without an explicit name is LIVE on the router and INVISIBLE to the oracle. If it also lacks a registry row, NOTHING catches it: the parity tests are hand-listed arrays and there is no router-to-registry sweep",
+      "ATTACK 2 REFUTED, MINOR: a genuine false ownership claim placed one blank marker line PAST the summary paragraph escapes entirely - not scanned by assert_live, and the routed-subset-of-documented direction walks routed names, never prose. The boundary choice is still correct (a whole-header scan would force a false edit at tools/shadow.rs:14) but the test docstring frames it purely as false-positive avoidance and declares no residual",
+      "ATTACK 3 HELD, could not break: assert_eq!(swept, live) is genuinely non-vacuous and is none of the three section 6.1 shapes - set equality between two INDEPENDENT artifacts, the hand-written ToolSpec table and the routing attributes",
+      "ATTACK 4 CONFIRMED AND IT IS A LIVE DEFECT, orchestrator byte-verified: lib.rs:38-39 documents only two concepts tools while registry.rs:300 and :308 ship hylla_concept_extract_ready and hylla_concept_extract_mark_done as non-planned. THE IDENTICAL under-documentation MV-V-g found and FIXED at tools/concepts.rs, left standing one file up. Invisible because the block oracle has no coverage direction and its non-vacuity floor is a threshold with slack - 33 documented against 35 live",
+      "F5 MINOR: the glob branch continues without liveness-checking, so appending one character to a planned tool name evades mutation B. Introduced by MV-V-h, not MV-V-g",
+      "Sharing helpers made closing the lib.rs attribution gap EASIER, not harder - documented_wire_names is block-agnostic, so the fix is a split plus one call per slice with zero change to the other helpers"
+    ],
+    "ts": "2026-08-27T17:18:08Z"
+  }
 }

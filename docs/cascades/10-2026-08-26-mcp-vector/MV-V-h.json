@@ -50,6 +50,11 @@
       "ts": "2026-08-27",
       "author": "orchestrator",
       "body": "ORCHESTRATOR TOOLING DEFECT, repaired. The evidence line above was written through a double-quoted bash argument containing BACKTICKS, so the shell performed command substitution on the mutation's own name and silently replaced it with an empty string - the recorded evidence read \"gave RED ' is dotted\" with the name eaten, and node.py reported OK because it received exactly what bash handed it. Repaired by a direct record write. NODE RECORD BODIES QUOTING CODE MUST NOT GO THROUGH A DOUBLE-QUOTED SHELL ARGUMENT; use a heredoc or a direct write. The failure is silent by construction, which is why it is recorded rather than just fixed."
+    },
+    {
+      "ts": "2026-08-27T17:18:08Z",
+      "author": "orchestrator",
+      "body": "TWO FINDINGS PARKED HERE, NOT MINTED AS DROPLETS - the developer ruled the twin burn-down mints nothing new. Both came from MV-V-g's falsification lens and both are orchestrator byte-verified. (1) LIVE UNDER-DOCUMENTATION at crates/hylla-mcp/src/lib.rs:38-39, which names only hylla_submit_concepts and hylla_link_corpus while registry.rs:300 and :308 ship hylla_concept_extract_ready and hylla_concept_extract_mark_done as non-planned. This is the SAME defect MV-V-g fixed at tools/concepts.rs and missed one file up, and no oracle sees it because the lib.rs block oracle has no coverage direction and its floor is a slack threshold, 33 documented against 35 live. (2) F5: the glob branch this droplet added continues WITHOUT calling assert_live, so appending one character to a planned tool name evades the liveness mutation. Both belong to this node's surviving-unoracled-prose surface when the burn-down ends."
     }
   ],
   "outcome": {
