@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Plumb the embedding runtime through the fe-api ingest path",
   "objective": "Keep devserver and fe-api ingest WORKING through MV-B4's hard-fail, across the surfaces the WORKSPACE GATE CAN SEE. code_only_pipeline takes only storage, and LiveFeApi holds only storage, while the shared resolver needs a Cascade and a resolved width - neither is reachable from LiveFeApi today, so wiring the runtime means changing LiveFeApi::new. devserver currently TOLERATES a missing declaration and logs that vector capability will not be configured; under DL-161 that tolerance is invalid and must become a typed reject. RE-DERIVE every anchor: code_only_pipeline was crates/hylla-ingest/src/code_only.rs:78, the runtime default crates/hylla-ingest/src/pipeline.rs:496, the production caller crates/hylla-fe-api/src/api.rs:406, LiveFeApi crates/hylla-fe-api/src/api.rs:244, its constructor :251, the devserver call site crates/hylla-fe-api/src/bin/devserver.rs:471, the tolerance crates/hylla-fe-api/src/bin/devserver.rs:131-137.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B4-d"
@@ -62,7 +62,43 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "SPLIT AT PLAN TIME BECAUSE THIS WAS OVER THE DL-143 HARD BAR - 4 production symbols, and 3 or more is the hard limit. An oversize droplet reaching a builder is a PLANNER defect and the flag is the point, so it is fixed here rather than waved through with a justification. Unlike MV-D-c, where I granted a cluster reading because splitting would have landed a struct field with no initializer, THIS one splits cleanly ON A FILE BOUNDARY and both halves compile independently. THIS NODE: plumb the runtime through code_only_pipeline and LiveFeApi - that alone closes the seven red fe-api tests. MV-B5a-2: remove the devserver's tolerance for a missing declaration and make it a typed reject. The devserver CONSTRUCTS LiveFeApi, so the second is blocked_by the first; nothing becomes unordered."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED - AND WITH IT THE WHOLE WORKSPACE IS GREEN FOR THE FIRST TIME THIS WAVE. Orchestrator ran the full suite on a matched rustup toolchain: 2744 tests run, 2744 passed, 17 reported skips, ZERO failures. The seven fe-api tests this droplet targeted all pass; hylla-ingest held at 340 with no regression. Audit: 41 file ops, 28 bash, 5 graphify, ZERO git mutations, ZERO out-of-scope."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT ANSWERED THE TAURI QUESTION BY MAKING IT MOOT, which is better than answering it. I asked it to report loudly if LiveFeApi::new's signature changed, because app/src-tauri calls it and is EXCLUDED from the workspace, so no cargo check can see that break. It deliberately did NOT change the signature - adding a builder method instead - so the Tauri call sites still compile unchanged. CONSEQUENCE FOR THE PLAN: MV-B5b has NO compile-break work. Its only remaining substance is the optional choice to wire a runtime into the Tauri shell, the same one-line opt-in MV-B5a-2 adds to devserver. That is a real reduction in scope, established rather than assumed."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT PROVED THE ROWS AND PROVED THE EXEMPTION IN THE SAME BREATH, which is the pair that matters under DL-161. Rows read through the real vector index with k = expected + 8, strictly greater than expected; no external sqlite3, no count(*). One test asserts a vector row per eligible content node AND that the count matches the receipt. The other uses a PDF-only fixture WITH the runtime attached and asserts the ingest SUCCEEDS with embedded == Some(0) and zero rows - locking the exemption against over-rejection AND against phantom rows at once. Its discrimination probe removed the attachment and both went red, the zero-eligible one degrading from Some(0) to None, so it also locks the configured-pass receipt shape."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE FEATURE-UNIFICATION TRAP FOR THE THIRD TIME, AND IT CAUGHT IT ITSELF. hylla_ingest::testing is behind a feature; hylla-fe-api had no dev-dep enabling it, so the new tests compiled ONLY by unification from a sibling crate - green under the plan's own multi-crate validation command, E0433 in isolation. ORCHESTRATOR REPRODUCED THE E0433, added the dev-dep line (manifests are never a builder's), and verified all three properties: the isolated run is now 34/34, cargo tree shows ZERO test-doubles reaching hylla-cli, and the workspace check is green. This is the same defect I fixed for hylla-ingest and hylla-mcp earlier today - a feature that works only because something else enables it is a trap for whoever enables it deliberately."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "TWO OBSERVATIONS IT LOGGED RATHER THAN ACTED ON, both correct and both mine. (1) nextest shelled out to the HOMEBREW cargo - the section 11 rustup-shadowing hazard, which makes llvm-tools mismatch and breaks coverage. I re-ran the full suite with the rustup path prefixed. (2) crates/hylla-cli/src/cmd/common.rs:277 defines a SECOND resolve_content_embedding_runtime. ORCHESTRATOR VERIFIED IT IS A GENUINE PARALLEL IMPLEMENTATION, not a thin wrapper: it builds its OWN cascade and resolves independently, and its tolerance differs - it returns Ok(None) when the width is absent, where the serve path fails loud. Two resolvers with different tolerance semantics for the same invariant. Recorded as AF45."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "FULL WORKSPACE GREEN: 2744 run, 2744 passed, 17 skips, on a matched toolchain",
+      "All seven target tests pass; hylla-ingest unregressed at 340",
+      "LiveFeApi::new signature UNCHANGED - MV-B5b has no compile-break work",
+      "Rows read via vector index with k > expected; exemption locked at zero rows",
+      "Discrimination probe: attachment removed, both new tests red, restored green",
+      "Feature-unification trap found and fixed by the orchestrator; isolated run 34/34"
+    ],
+    "ts": "2026-08-26"
+  }
 }

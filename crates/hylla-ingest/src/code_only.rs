@@ -10,6 +10,7 @@ use hylla_storage::{BlobStore, Storage, StorageError};
 use thiserror::Error;
 
 use crate::IngestPipeline;
+use crate::embedding::ContentEmbeddingRuntime;
 
 /// A document load reached the code-only pipeline despite its absent loader.
 #[derive(Debug, Error)]
@@ -74,7 +75,20 @@ impl BlobStore for CodeOnlyBlobStore {
 pub type CodeOnlyIngestPipeline = IngestPipeline<dyn Storage, CodeOnlyDocLoader, CodeOnlyBlobStore>;
 
 /// Builds a durable code-only pipeline over the host's shared storage handle.
+///
+/// `content_embedding` is a REQUIRED parameter, never a defaulted field: a
+/// code-only host that forgets its declaration must be unable to express that
+/// omission implicitly. `None` stays constructible because a zero-eligible
+/// ingest is legitimately vector-less; an eligible-content ingest under `None`
+/// is refused inside the pipeline before publication.
 #[must_use]
-pub fn code_only_pipeline(storage: Arc<dyn Storage>) -> CodeOnlyIngestPipeline {
-    IngestPipeline::from_shared(storage, None, CodeOnlyBlobStore)
+pub fn code_only_pipeline(
+    storage: Arc<dyn Storage>,
+    content_embedding: Option<ContentEmbeddingRuntime>,
+) -> CodeOnlyIngestPipeline {
+    let pipeline = IngestPipeline::from_shared(storage, None, CodeOnlyBlobStore);
+    match content_embedding {
+        Some(runtime) => pipeline.with_content_embedding(runtime),
+        None => pipeline,
+    }
 }

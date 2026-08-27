@@ -13,6 +13,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
+use hylla_ingest::embedding::ContentEmbeddingRuntime;
 use hylla_ingest::{CodeOnlyDocLoadError, IngestError, code_only_pipeline};
 use hylla_model::{
     ArtifactRef, EdgeFamily, EdgeQuery, NodeId, NodeQuery, Page, Scope, SearchHit, SearchQuery,
@@ -250,13 +251,34 @@ fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
 /// (future) Tauri command shim hold.
 pub struct LiveFeApi {
     storage: Arc<dyn Storage>,
+    content_embedding: Option<ContentEmbeddingRuntime>,
 }
 
 impl LiveFeApi {
     /// Builds a `LiveFeApi` over `storage`. Callers are responsible for
     /// having already called `storage.ensure_schema()`.
     pub fn new(storage: Arc<dyn Storage>) -> Self {
-        Self { storage }
+        Self {
+            storage,
+            content_embedding: None,
+        }
+    }
+
+    /// Attaches the host's resolved content-embedding runtime, which every
+    /// [`FeApi::ingest_start`] then ingests through.
+    ///
+    /// Resolution belongs to the HOST, not here: the runtime is minted by the
+    /// ONE shared [`hylla_ingest::resolve_content_embedding_runtime`] against
+    /// the host's own cascade and already-opened corpus width, so this crate
+    /// gains no second definition of the embedding declaration.
+    ///
+    /// Without it an ingest carrying eligible content is refused (DL-161) —
+    /// this constructor is how a host stops being refused, never how it
+    /// suppresses the refusal.
+    #[must_use]
+    pub fn with_content_embedding(mut self, runtime: ContentEmbeddingRuntime) -> Self {
+        self.content_embedding = Some(runtime);
+        self
     }
 }
 
@@ -410,7 +432,7 @@ impl FeApi for LiveFeApi {
         let snapshot =
             select_release_candidate(self.storage.as_ref(), &req.artifact, release).await?;
         let mapping = exact_release_mapping(snapshot, release);
-        let report = code_only_pipeline(self.storage.clone())
+        let report = code_only_pipeline(self.storage.clone(), self.content_embedding.clone())
             .ingest_with_publication(&req.repo, req.artifact.clone(), snapshot, Some(mapping))
             .await
             .map_err(map_code_ingest_error)?;
@@ -636,6 +658,50 @@ mod tests {
             .await
             .expect("ensure_schema");
         Arc::new(storage)
+    }
+
+    /// A corpus whose vector width is configured BEFORE `ensure_schema`: the
+    /// vector DDL renders its column from the configured width, so the reverse
+    /// order yields a store no embedding row can land in.
+    async fn embedding_store() -> Arc<dyn Storage> {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage
+            .configure_embedding_dim(hylla_ingest::testing::dimension())
+            .expect("configure width before schema");
+        Storage::ensure_schema(&storage)
+            .await
+            .expect("ensure_schema");
+        Arc::new(storage)
+    }
+
+    /// The FE api a host wires when it HAS a declaration — the shared
+    /// `hylla-ingest` fixture runtime, so every fe-api site embeds at one
+    /// declared width with one declared model.
+    fn embedding_api(storage: Arc<dyn Storage>) -> LiveFeApi {
+        LiveFeApi::new(storage)
+            .with_content_embedding(hylla_ingest::testing::content_embedding_runtime())
+    }
+
+    /// Persisted vectors, read back through the REAL index rather than a
+    /// success report (which carries no row evidence). `k` exceeds the expected
+    /// count so a full-count claim is never made from a saturated probe.
+    async fn persisted_vector_rows(
+        storage: &dyn Storage,
+        artifact: &ArtifactRef,
+        expected: u64,
+    ) -> usize {
+        let k = u32::try_from(expected).expect("expected count fits u32") + 8;
+        storage
+            .vector()
+            .expect("configured vector capability")
+            .top_k(
+                &hylla_ingest::testing::expected_vector(),
+                std::num::NonZeroU32::new(k).expect("nonzero probe k"),
+                Some(&Scope::Artifact(artifact.clone())),
+            )
+            .await
+            .expect("real vector query")
+            .len()
     }
 
     fn artifact() -> ArtifactRef {
@@ -1042,8 +1108,8 @@ mod tests {
 
     #[tokio::test]
     async fn ingest_start_walks_and_parses_a_real_small_rust_fixture() {
-        let storage = store().await;
-        let api = LiveFeApi::new(storage.clone());
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone());
 
         let dir = TempDir::new().expect("tempdir");
         std::fs::write(
@@ -1234,8 +1300,8 @@ mod tests {
     async fn fe_api_release_version_bitpacks_identically_to_cli() {
         use hylla_model::ReleaseStamp;
         use hylla_model::release::Version;
-        let storage = store().await;
-        let api = LiveFeApi::new(storage.clone());
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone());
 
         let dir = TempDir::new().expect("tempdir");
         std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
@@ -1323,8 +1389,8 @@ mod tests {
     /// change signal the FE polls to decide whether to refetch `graph_view`.
     #[tokio::test]
     async fn graph_head_grows_across_a_real_ingest() {
-        let storage = store().await;
-        let api = LiveFeApi::new(storage.clone());
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone());
         let artifact = ArtifactRef::new("github.com/hylla-io/head-fixture", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
 
@@ -1392,8 +1458,8 @@ mod tests {
     async fn exact_release_retry_replays_one_mapping_and_unchanged_history() {
         use hylla_model::release::Version;
 
-        let storage = store().await;
-        let api = LiveFeApi::new(storage.clone());
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone());
         let artifact =
             ArtifactRef::new("github.com/hylla-io/release-retry-fixture", "main").unwrap();
         let dir = TempDir::new().expect("tempdir");
@@ -1459,8 +1525,8 @@ mod tests {
 
     #[tokio::test]
     async fn changed_repo_cannot_replay_the_same_release() {
-        let storage = store().await;
-        let api = LiveFeApi::new(storage.clone());
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone());
         let artifact =
             ArtifactRef::new("github.com/hylla-io/release-digest-fixture", "main").unwrap();
         let dir = TempDir::new().expect("tempdir");
@@ -1530,7 +1596,7 @@ mod tests {
 
     #[tokio::test]
     async fn finalized_checkpoint_without_atomic_mapping_fails_and_blocks_next_candidate() {
-        let storage = store().await;
+        let storage = embedding_store().await;
         let artifact =
             ArtifactRef::new("github.com/hylla-io/missing-atomic-mapping", "main").unwrap();
         let dir = TempDir::new().expect("tempdir");
@@ -1538,8 +1604,11 @@ mod tests {
         let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
         let snapshot = Snapshot::committed(1).unwrap();
 
-        code_only_pipeline(storage.clone())
-            .ingest(&repo, artifact.clone(), snapshot)
+        code_only_pipeline(
+            storage.clone(),
+            Some(hylla_ingest::testing::content_embedding_runtime()),
+        )
+        .ingest(&repo, artifact.clone(), snapshot)
             .await
             .expect("legacy no-publication ingest finalizes");
         let checkpoint_before = storage
@@ -1559,7 +1628,7 @@ mod tests {
         let artifact_before = storage.get_artifact(&artifact).await.expect("artifact");
         let history_before = node_history(storage.as_ref(), &artifact).await;
 
-        let error = LiveFeApi::new(storage.clone())
+        let error = embedding_api(storage.clone())
             .ingest_start(IngestRequest {
                 repo,
                 artifact: artifact.clone(),
@@ -1605,8 +1674,8 @@ mod tests {
 
     #[tokio::test]
     async fn next_candidate_waits_for_durable_mapping_and_old_release_fails_loudly() {
-        let storage = store().await;
-        let api = LiveFeApi::new(storage.clone());
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone());
         let artifact =
             ArtifactRef::new("github.com/hylla-io/stale-release-fixture", "main").unwrap();
         let dir = TempDir::new().expect("tempdir");
@@ -1709,6 +1778,74 @@ mod tests {
         assert_eq!(summary.files_skipped, 1);
         assert_eq!(summary.nodes_written, 0);
         assert_eq!(summary.edges_written, 0);
+    }
+
+    /// The wired leg, proven by ROWS: an fe-api ingest of eligible content
+    /// persists one queryable vector per prepared node. The success report is
+    /// not evidence — it is compatible with a wholly vector-less publish — so
+    /// the assertion reads the real index back. Dropping
+    /// `with_content_embedding` turns this red as a typed refusal.
+    #[tokio::test]
+    async fn ingest_start_persists_a_vector_row_per_eligible_content_node() {
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone());
+        let artifact = ArtifactRef::new("github.com/hylla-io/fe-embed-rows", "main").unwrap();
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(
+            dir.path().join("lib.rs"),
+            "fn alpha() -> i32 {\n    1\n}\n\nfn beta() -> i32 {\n    2\n}\n",
+        )
+        .expect("write fixture");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        let summary = api
+            .ingest_start(IngestRequest {
+                repo,
+                artifact: artifact.clone(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect("eligible content with a declared runtime is published");
+        let embedded = summary.embedded.expect("configured pass reports a count");
+        assert!(embedded > 0, "fixture carries eligible content");
+        assert_eq!(
+            persisted_vector_rows(storage.as_ref(), &artifact, embedded).await,
+            usize::try_from(embedded).expect("count fits usize"),
+            "every reported embedding is a durable, queryable row"
+        );
+    }
+
+    /// DL-161 EXEMPTION, read from rows: a zero-eligible ingest SUCCEEDS with a
+    /// declared runtime and mints no vector. Over-rejection breaks the invariant
+    /// exactly as badly as under-rejection, and a phantom row would break the
+    /// count.
+    #[tokio::test]
+    async fn zero_eligible_ingest_succeeds_and_mints_no_vector_row() {
+        let storage = embedding_store().await;
+        let api = embedding_api(storage.clone());
+        let artifact = ArtifactRef::new("github.com/hylla-io/fe-zero-eligible", "main").unwrap();
+
+        let dir = TempDir::new().expect("tempdir");
+        std::fs::write(dir.path().join("manual.pdf"), b"%PDF-1.4\nnot parsed\n")
+            .expect("write pdf");
+        let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
+
+        let summary = api
+            .ingest_start(IngestRequest {
+                repo,
+                artifact: artifact.clone(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect("a zero-eligible ingest is never refused");
+        assert_eq!(summary.nodes_written, 0);
+        assert_eq!(summary.embedded, Some(0), "configured pass, nothing eligible");
+        assert_eq!(
+            persisted_vector_rows(storage.as_ref(), &artifact, 0).await,
+            0,
+            "no eligible content mints no vector"
+        );
     }
 
     /// RECEIPT + WIRE CONTRACT (DL-161): `IngestSummary.embedded` is exactly

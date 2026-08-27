@@ -45,6 +45,10 @@ required-features = ["devserver"]
 
 [dev-dependencies]
 hylla-test-support = { path = "../hylla-test-support" }
+# Dev-only gate on `hylla_ingest::testing`, which the api.rs suite mints its
+# embedding runtime from. Without it the suite compiles only when a sibling
+# crate happens to enable the feature — green in a multi-crate run, E0433 alone.
+hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
 # Real adapter for the crate's #[cfg(test)] suite (api.rs), independent of the
 # optional prod dep gated by the `devserver` feature.
 hylla-storage-libsql = { path = "../hylla-storage-libsql" }
