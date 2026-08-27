@@ -39,7 +39,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-27T18:20:46Z",
+      "author": "orchestrator",
+      "body": "TWO FINDINGS PARKED, NOT MINTED, both orchestrator byte-verified. F1 MAJOR-as-surface, MINOR-today: THERE IS NO ORACLE FOR THESE PROFILES AT ALL. Nothing asserts they are valid TOML, that the tools they name exist, or that a description matches behaviour - the four files mentioning packaging/lagom are a module doc, a doc comment, a README reference and a test asserting the seed must NOT reference it. Blast radius is MINOR today because there is zero production loader, and it flips to authority-relevant the moment the runtime admission leg wires lagom_config::load, because the description string is the only thing an agent uses to predict tool behaviour. THE DRIFT CLASS IS ALREADY REALIZED: packaging/lagom/gdd-editor.toml opens by declaring itself 'NON-OPERATIONAL legacy inventory - do not wire this projection into a live agent', which the droplet edited without that fact surfacing in its record. F2 MINOR, and it INVERTS the usual worry: the DEFAULT wire description at crates/hylla-mcp/src/tools/search.rs:332-337 - the one an agent sees when NOT behind an overriding profile - still says nothing about the activation write, so the default is now LESS accurate than the two overrides this droplet corrected. Fixing it is a hylla-mcp edit, not a packaging one."
+    }
+  ],
   "outcome": {
     "verdict": "shipped",
     "evidence": [

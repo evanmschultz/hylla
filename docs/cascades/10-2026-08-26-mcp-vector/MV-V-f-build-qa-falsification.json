@@ -7,7 +7,7 @@
   "lens": null,
   "title": "falsification twin for MV-V-f",
   "objective": "REFUTE MV-V-f. The new text makes TWO claims: never mutates the graph, and records activation for served nodes. Attack both. (1) Is 'never mutates the graph' true for EVERY path hylla_search can take, including the vector arm and any error path - or can some arm write a versioned row? (2) Is 'the nodes it serves' accurate, or can activation be recorded for nodes NOT returned to the caller - e.g. filtered after the write, truncated by a limit, or de-duped differently? Read the served_ids construction and the ordering of the write relative to any filtering or truncation. (3) The droplet asserts hylla_search is the SOLE activation-write surface on the strength of a CODE COMMENT at crates/hylla-mcp/src/tools/search.rs:482-483. Verify that independently against every record_activation call site in the repo - a comment is a claim. (4) Check the OTHER tools in these two profiles that still say read-only and confirm none of them writes anything.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-V-f"
@@ -37,5 +37,16 @@
   "target_id": "MV-V-f",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SUPPORTED - all four attack lines failed. DELIVERABLE ANSWERED PRECISELY: 'records activation for the nodes it serves' is SET-EXACT true. served is hits filtered by visible(); served_ids is an order-preserving de-dup of that; the activation write follows; and items is built from the SAME served vec by an infallible map/collect, so nothing filters, truncates or fails between the write and the return. Truncation happens UPSTREAM in storage, so a truncated-away hit never entered hits and was never reinforced",
+      "PARTIAL-WRITE ATTACK ALSO FAILS: the activation write is a single TransactionBehavior::Immediate txn with one commit, so a mid-batch failure rolls the whole batch back - there is no recorded-but-not-served state on the error path",
+      "'Never mutates the graph' VERIFIED on every arm: keyword is a read; the vector arm embeds then searches with no persist and its three refusals return BEFORE any write; authority resolution touches only head_committed and fetch_mappings. The activation write targets the separate NON-VERSIONED table, never apply(), and is locked by a zero-graph-rows test plus a byte-identical temporal-read assertion in the contract suite",
+      "SOLE-ACTIVATION-SURFACE VERIFIED INDEPENDENTLY OF THE CODE COMMENT, which is the right method since a comment is a claim: 24 record_activation hits classified - exactly ONE production call site, the rest being the trait declaration, the adapter impl, a forwarder, docs, and cfg(test). Zero fe-api, Tauri, devserver or CLI callers",
+      "The OTHER tools still claiming read-only in both profiles were each checked to their implementations and are all genuinely read-only; the two shadow tools that DO write correctly make no read-only claim",
+      "F3 INFO, judged not worth changing: reinforce is caller-settable and neither profile pins it, so an agent may send false and get no telemetry while the text says it records. This errs CONSERVATIVE - it over-promises telemetry, never under-promises mutation"
+    ],
+    "ts": "2026-08-27T18:20:46Z"
+  }
 }

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "A non-UTF-8 file node gets a truthful ineligible reason",
   "objective": "FIRST HALF of the ruled fix for the FOURTH unreported path, split from MV-B6 after it returned BLOCKED-OVERSIZE at four production files. THIS HALF IS THE MODEL AND REPORT LAYERS ONLY; the MCP wire projection and the both-nodes acceptance test are MV-B6b, which is blocked on this. BYTE-VERIFIED SHAPE, builder-derived and orchestrator-confirmed: crates/hylla-ingest/src/parser.rs blanks WHOLE-FILE content to None when ANY byte is non-UTF-8; crates/hylla-ingest/src/builder/code.rs mints code.File locator-less, and its own docstring states content is None IF AND ONLY IF the file is not valid UTF-8 - THAT IFF IS WHY A TRUTHFUL REASON IS DERIVABLE PURELY STRUCTURALLY, with no new NodeCore field; crates/hylla-model/src/node.rs then classifies content-None plus locator-None as Ineligible(NoContent), a confident falsehood for a file that has bytes. Required edits, all re-derive: the model gains a reason variant, a code.File kind const and a classifier arm; hylla-ingest/src/report.rs gains the reason variant plus its wire variant plus THREE forced exhaustive arms plus a From arm; hylla-ingest/src/pipeline/checkpoint_digest.rs gains one discriminant arm forced by exhaustiveness.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-B1d"
