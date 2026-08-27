@@ -28,7 +28,7 @@
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 2,
-    "prod_loc": 30,
+    "prod_loc": 14,
     "test_loc": 60,
     "prod_files": 2
   },
@@ -47,6 +47,16 @@
       "ts": "2026-08-26",
       "author": "planner",
       "body": "UNKNOWNS. ONE, does any FE TypeScript surface branch on the FeError message shape. Not derived - the planner searched Rust and app/src-tauri/src only, never app/src. A new 400 body could be unhandled client-side. NOT CLOSED. DL-143 ARITHMETIC - 2 production symbols, the FeError enum at crates/hylla-fe-api/src/dto.rs:37 and map_code_ingest_error at crates/hylla-fe-api/src/api.rs:199, across 2 production files, prod_loc 30 estimated HIGH. fixture_sites 0 - the catch-all at crates/hylla-fe-api/src/api.rs:215 means no existing test currently asserts on the new variant, which is exactly the hazard this droplet closes."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SIZING SET BY THE ORCHESTRATOR, which is the planner's job and was left null (DL-152 - the builder never authors its own size). One new FeError variant plus one explicit match arm above the existing catch-all: 2 changed production symbols, ~14 production LOC, 2 production files. Comfortably inside the DL-143 budget. Build-QA re-derives this independently and does not inherit it. NOTE FOR THE BUILDER: acceptance clause 4 asks for a test driving the real code_only_pipeline path at api.rs:406 with eligible content. That path is CURRENTLY UNWIRED for embeddings and MV-B5a owns wiring it - so that test asserts the typed error SURFACES, which is exactly what it should assert today, and it must NOT be made to pass by attaching a runtime here."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SIZING SET BY THE ORCHESTRATOR - it was null, and DL-152 makes it the planner's to set because the builder must never author its own size. One new FeError variant plus one explicit match arm above the existing catch-all: 2 changed production symbols, ~14 production LOC, 2 production files. Inside the DL-143 budget. Build-QA re-derives this independently rather than inheriting it. TOOLING GAP FOUND DOING THIS: node.py accepts sizing only at create, so a node that was created without it cannot gain it through the tool at all - this record had to be written directly. That is why the omission survived. A `sizing` subcommand is owed."
     }
   ],
   "outcome": null

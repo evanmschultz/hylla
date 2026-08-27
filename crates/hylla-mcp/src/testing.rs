@@ -5,47 +5,73 @@
 //! source of truth for what a content-embedding runtime looks like here.
 
 use std::num::NonZeroU32;
-use std::time::Duration;
+use std::sync::Arc;
 
 use hylla_ingest::embedding::ContentEmbeddingRuntime;
-use hylla_llm::{CL100K_BASE, FallbackPolicy, GuardConfig, OpenAiCompat, TokenCounter};
+use hylla_llm::{
+    BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter,
+};
 
 /// Test model identity. [`ContentEmbeddingRuntime::new`] demands byte-identity
 /// with `Embedder::model_id`, so the same constant feeds both.
 const MODEL: &str = "hylla-mcp-test-embedding-model";
 
-/// Unroutable loopback base — a test that reaches the network is a test that
-/// asserts the wrong thing.
-const BASE_URL: &str = "http://127.0.0.1:1/v1";
+/// Declared test vector width.
+const DIMENSION: u32 = 8;
 
-/// A resolved [`ContentEmbeddingRuntime`] carrying declared TEST values.
+/// Value of every component of the fixture vector. One repeated component makes
+/// a persisted row exactly predictable, so a probe can assert identity rather
+/// than proximity.
+const COMPONENT: f32 = 0.125;
+
+/// Declared width in the form the libsql vector index is configured with. A
+/// store built at any other width rejects on the runtime/storage dimension
+/// match before an embed is ever attempted.
+pub(crate) fn dimension() -> NonZeroU32 {
+    NonZeroU32::new(DIMENSION).expect("nonzero test dimension")
+}
+
+/// Exact vector [`content_embedding_runtime`] produces, for probes that query
+/// or assert on persisted rows.
+pub(crate) fn expected_vector() -> Vec<f32> {
+    vec![COMPONENT; DIMENSION as usize]
+}
+
+/// In-process fixed-vector [`Embedder`].
 ///
-/// No network, no filesystem, no env: [`OpenAiCompat::bounded`] only builds a
-/// reqwest client, so the helper is safe with `HYLLA_*` unset and no route out.
+/// In-process is what makes "reaches no network" a property of the TYPE rather
+/// than a bet on an address being unroutable — there is no client here to make
+/// a request with.
+struct FixedEmbedder;
+
+#[async_trait::async_trait]
+impl Embedder for FixedEmbedder {
+    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
+        Ok(inputs.iter().map(|_| expected_vector()).collect())
+    }
+
+    fn model_id(&self) -> &str {
+        MODEL
+    }
+}
+
+/// A resolved [`ContentEmbeddingRuntime`] carrying declared TEST values that
+/// also EMBEDS: an ingest executes the embedder, so a runtime that only
+/// constructs is not a usable fixture.
 ///
 /// # Panics
 /// On a failure that can only be a defect in this file's own declared values —
-/// a client that cannot be built, an unwired tokenizer, or a model/embedder
-/// mismatch.
+/// an unwired tokenizer, or a model/embedder mismatch.
 pub(crate) fn content_embedding_runtime() -> ContentEmbeddingRuntime {
-    let embedder = OpenAiCompat::bounded(
-        BASE_URL,
-        MODEL,
-        None,
-        Duration::from_secs(1),
-        Duration::from_secs(1),
-    )
-    .expect("bounded client build");
-
     ContentEmbeddingRuntime::new(
-        embedder,
+        BoundedEmbedder::from_untimed_for_tests(Arc::new(FixedEmbedder)),
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,
         },
         TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
         MODEL,
-        NonZeroU32::new(8).expect("nonzero test dimension"),
+        dimension(),
         FallbackPolicy::Reject,
     )
     .expect("test runtime values are self-consistent")
@@ -53,16 +79,24 @@ pub(crate) fn content_embedding_runtime() -> ContentEmbeddingRuntime {
 
 #[cfg(test)]
 mod tests {
+    use hylla_ingest::embedding::ContentFallback;
+
     use super::*;
 
-    #[test]
-    fn content_embedding_runtime_carries_declared_test_values() {
+    #[tokio::test]
+    async fn content_embedding_runtime_embeds_in_process_at_the_declared_width() {
         let runtime = content_embedding_runtime();
 
-        assert_eq!(runtime.model(), MODEL);
-        assert_eq!(runtime.embedder().model_id(), MODEL);
-        assert_eq!(runtime.dimension().get(), 8);
+        let vectors = runtime
+            .embedder()
+            .embed(&["alpha", "beta"])
+            .await
+            .expect("in-process embedder cannot fail");
+
+        assert_eq!(vectors, vec![expected_vector(), expected_vector()]);
+        assert_eq!(vectors[0].len(), runtime.dimension().get() as usize);
+        assert_eq!(runtime.dimension(), dimension());
         assert_eq!(runtime.guard().effective_cap(), 8_192);
-        assert_eq!(runtime.token_counter().tokenizer_name(), CL100K_BASE);
+        assert_eq!(runtime.fallback(), ContentFallback::Reject);
     }
 }

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Make the hylla-mcp test runtime actually embed",
   "objective": "The hylla-mcp test helper wraps a real HTTP embedder at an unroutable address, so it can never produce a vector, and its test reads back declared constants so it cannot notice. Latent today - the helper has no consumer - and live the moment a node attaches it to a path that reaches embed. Mirror the repair already made in hylla-ingest: a deterministic in-process fake through the test-doubles constructor, with a test that EXECUTES an embed.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-D-a"
@@ -39,6 +39,42 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED. The HTTP embedder and its unroutable BASE_URL are DELETED - there is no client left in the file, so 'no network' is a property of the TYPE rather than of an address nobody can reach. The old five-assertion declared-values test is replaced by one that EXECUTES embed() and asserts on the vectors produced."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT DELETED THE UNFALSIFIABLE ASSERTIONS RATHER THAN KEEPING THEM FOR COMFORT, which is the instruction most builders soften. The model-id readback is GONE because the constructor already rejects a mismatch, so it could never have failed; the tokenizer readback is GONE because that is ingest's fixture contract and is already locked there. An assertion that cannot fail is not coverage, it is noise shaped like coverage. Every survivor discriminates: break the embedder and the vector equality fails; change the produced width and the length tie fails."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "RED/GREEN DEMONSTRATED. It temporarily made the embedder return a transport error and captured the failure, then restored and captured the pass. The captured panic is Transport(connection refused) - WHICH IS EXACTLY THE ERROR THE OLD HELPER WOULD HAVE PRODUCED AT EVERY EMBED, and the old test passed anyway. That is the defect and its proof in one artifact."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT STOPPED AT THE MANIFEST BOUNDARY AND WAS RIGHT TO. One dev-dependency line was needed and manifests are the orchestrator's (HYLLA.md section 2). It did not edit, did not work around, and did not silently leave the file broken - it reported the exact line, the three pieces of evidence that it was REQUIRED rather than assumed (the pub(crate) constructor, the feature tree, the reproduced E0599), and offered to revert. ORCHESTRATOR ADDED THE LINE AND VERIFIED THE EDGE IS DEV-ONLY - not on the builder's word and not on cargo tree -i, which INCLUDES dev-deps and therefore shows the feature by design. The three probes that actually answer it: from hylla-cli, 0 hits; dev-deps excluded, 0 hits; hylla-mcp lib cfg, 0 features. No shipped binary sees it."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT CORRECTED THE ORCHESTRATOR'S BASELINE, and the correction is now measured: the brief said 6 pre-existing red tests in tools/ingest.rs; there are SEVEN - the 6 plus tools::skill::tests::full_ingest_pipeline_feeds_trace_dependencies_and_ci_workflow_join. All seven panic on MissingEmbeddingDeclaration, all seven are the unwired-MCP-ingest gap MV-D-c owns, and none can be caused by this droplet because it still has zero consumers. Orchestrator re-ran the full suite: 431 run, 424 passed, 7 failed - exactly those seven, nothing new. The 7th belongs in MV-D-c's scope."
+    }
+  ],
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "Red/green demonstrated: Transport error fails the test, restore passes it",
+      "Unfalsifiable model-id and tokenizer readbacks deleted, not kept",
+      "Dev-only edge proven three ways: cli 0, no-dev 0, lib cfg 0 features",
+      "Full suite 431 run / 424 passed / 7 pre-existing failures, nothing new",
+      "Baseline corrected 6 -> 7; skill.rs:1766 joins MV-D-c's scope"
+    ],
+    "ts": "2026-08-26"
+  }
 }

@@ -1,0 +1,40 @@
+{
+  "id": "MV-D-a1-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-D",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: the repaired hylla-mcp test runtime actually embeds",
+  "objective": "Confirm each acceptance clause of MV-D-a1 against PRODUCTION bytes and a re-run of its tests. Re-run the red/green demonstration yourself rather than trusting the captured output. Re-derive every line number. Ask FIRST, per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Declared-value readback and substring containment are both non-locks.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-D-a1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The test EXECUTES an embed and cannot pass with a broken embedder. Verify by breaking it yourself, not by reading the test name.",
+    "Every surviving assertion DISCRIMINATES. Any that cannot fail should have been deleted; name any that remain.",
+    "ZERO production symbols and no shipped binary reaches the test-doubles feature. Re-derive; do not inherit the orchestrator's probes.",
+    "Sizing re-derived independently from git numstat (DL-152)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp with CARGO_TARGET_DIR pinned to the standing gate dir. SEVEN tests are pre-existing RED from the unwired MCP ingest surface (6 in tools/ingest.rs, 1 at tools/skill.rs); MV-D-c owns them. Do not chase them."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-D-a1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
