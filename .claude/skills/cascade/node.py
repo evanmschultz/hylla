@@ -12,7 +12,7 @@ both this and its hook exemption once Hylla writes its own nodes (RM25).
     node.py outcome <dir> --id X --verdict supported --status complete [--evidence E ...]
     node.py block   <dir> --id X --on Y
 """
-import argparse, json, pathlib, sys
+import argparse, json, pathlib, re, sys
 
 KINDS = {"plan", "build", "probe", "research", "qa-proof", "qa-falsification",
          "audit", "retro", "closeout", "human-verify"}
@@ -113,10 +113,35 @@ def cmd_set(a):
     save(f, n)
 
 
+def prose(inline, path, what):
+    """Prose that reached us intact, or a hard failure saying which.
+
+    WHY A FILE IS OFFERED AT ALL: an inline value arrives through a shell
+    argument, and unescaped backticks there are COMMAND SUBSTITUTION. Bash
+    executes them and splices stdout in with exit 0 and no diagnostic, so a
+    record quoting code silently loses it and this writer reports OK, having
+    faithfully stored what bash handed over. Measured. A file never traverses
+    that layer.
+    """
+    if (inline is None) == (path is None):
+        die(f"give exactly one of --{what} or --{what}-file")
+    if path is not None:
+        return pathlib.Path(path).read_text(encoding="utf-8").rstrip("\n")
+    if BACKTICK_RUN.search(inline):
+        die(f"--{what} contains a backtick pair; a shell may already have "
+            f"eaten its contents. Use --{what}-file, which cannot be "
+            f"substituted.")
+    return inline
+
+
+BACKTICK_RUN = re.compile(r"`[^`]*`")
+
+
 def cmd_comment(a):
     f, n = load(pathlib.Path(a.dir), a.id)
     n.setdefault("comments", []).append(
-        {"ts": a.ts, "author": a.author, "body": a.body})
+        {"ts": a.ts, "author": a.author,
+         "body": prose(a.body, a.body_file, "body")})
     save(f, n)
 
 
@@ -130,7 +155,15 @@ def cmd_outcome(a):
     if str(n.get("kind", "")).startswith("qa") and a.status == "complete" \
             and a.verdict.strip().lower() not in SEALING:
         die("refuting verdict cannot be `complete` — use --status failed (DL-212)")
-    n["outcome"] = {"verdict": a.verdict, "evidence": a.evidence or [], "ts": a.ts}
+    evidence = list(a.evidence or [])
+    for item in evidence:
+        if BACKTICK_RUN.search(item):
+            die("--evidence contains a backtick pair; a shell may already "
+                "have eaten its contents. Use --evidence-file.")
+    for path in (a.evidence_file or []):
+        evidence.append(
+            pathlib.Path(path).read_text(encoding="utf-8").rstrip("\n"))
+    n["outcome"] = {"verdict": a.verdict, "evidence": evidence, "ts": a.ts}
     n["status"] = a.status
     save(f, n)
 
@@ -188,7 +221,8 @@ s.set_defaults(fn=cmd_set)
 
 m = common(sub.add_parser("comment"))
 m.add_argument("--author", required=True)
-m.add_argument("--body", required=True)
+m.add_argument("--body", default=None)
+m.add_argument("--body-file", dest="body_file", default=None)
 m.add_argument("--ts", required=True)
 m.set_defaults(fn=cmd_comment)
 
@@ -197,6 +231,7 @@ o.add_argument("--verdict", required=True)
 o.add_argument("--status", required=True)
 o.add_argument("--ts", required=True)
 o.add_argument("--evidence", action="append")
+o.add_argument("--evidence-file", dest="evidence_file", action="append")
 o.set_defaults(fn=cmd_outcome)
 
 b = common(sub.add_parser("block"))
