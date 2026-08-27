@@ -1,0 +1,45 @@
+{
+  "id": "MV-B5a-3",
+  "cascade": "mcp-vector",
+  "parent": "MV-B5",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Declare an embedding route in the e2e devserver harness",
+  "objective": "MV-B5a-2 made the devserver REFUSE TO START without a models.embed_content declaration, which is the intended EMBEDDINGS REQUIRED semantics. IT ALSO BREAKS EVERY PLAYWRIGHT E2E SPEC. ORCHESTRATOR-VERIFIED, not inferred: the shared harness spawns the binary with only --settings-db plus an inherited env carrying HYLLA_FE_API_ADDR (app/tests/e2e/settings-models.spec.ts around :203-210), and a repo-wide search for embed_content across app/tests/e2e returns ZERO. So the child now exits 1 and the harness throws on its own 30-second startup deadline. TEN e2e specs reference the devserver. THIS BREAK IS INVISIBLE TO EVERY RUST GATE: app/ is EXCLUDED from the cargo workspace and Playwright is not part of cargo xtask ci, so the workspace can be fully green while the entire e2e suite is dead. The builder flagged the risk and correctly declined to survey it from inside a one-file Rust scope; the survey was the orchestrator's and is done.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5a-2"
+  ],
+  "paths": [
+    "app/tests/e2e/settings-models.spec.ts"
+  ],
+  "crates": [
+    "app"
+  ],
+  "acceptance": [
+    "The e2e harness supplies a complete embedding declaration to the spawned devserver, so it starts. Prefer the ENV route over writing a config file if the harness has no config concept - hylla-cli's fresh-install test already declares a full route via HYLLA_MODELS__EMBED_CONTENT__* and HYLLA_PROVIDERS__* env pairs; read it as the precedent rather than inventing a shape.",
+    "THE ROUTE MUST BE REACHABLE, not merely declared. The devserver DIALS embeddings on ingest, so a declaration pointing at nothing converts a startup failure into a later transport failure. hylla-test-support ships a request-aware echo embeddings fixture that answers at a declared width - if the harness can host it, use it; if a Node-side test process cannot, say so explicitly and describe what the specs actually need.",
+    "RUN THE SUITE. A Playwright run against the live backend is the only evidence that counts here (HYLLA.md section 9 - never a binding-less standalone Vite, which silently false-PASSES). Report the real pass/fail counts. If a spec fails for an unrelated pre-existing reason, name it and do not chase it.",
+    "The declared width MUST agree with whatever the fixture server answers at. A mismatch makes the endpoint answer at one arity while the corpus vector index was opened at another - the exact silent divergence MV-D-b3c exists to remove.",
+    "Do NOT weaken the devserver. Reverting or softening its refusal is the wrong fix - the refusal is the invariant working. The harness is what must declare."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 40,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Playwright e2e against the live devserver backend, per HYLLA.md section 9. Report recorded run output. Rust suites are unaffected by this droplet but re-run cargo nextest run -p hylla-fe-api --features devserver --no-fail-fast to confirm 49/49 still holds, with CARGO_TARGET_DIR pinned to the standing gate dir."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

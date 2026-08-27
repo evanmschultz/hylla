@@ -20,6 +20,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use axum::extract::rejection::JsonRejection;
@@ -30,11 +31,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use camino::Utf8PathBuf;
-use hylla_config::{AlgoModelSetting, Cascade, models};
+use hylla_config::{AlgoModelSetting, Cascade, Resolved, models};
 use hylla_fe_api::{
     ArtifactSummary, EnrichmentCoverage, FeApi, FeError, GraphView, GraphViewQuery, IngestRequest,
     IngestSummary, LiveFeApi, NodeDetail, WorkflowEvent, WorkflowEventPage, parse_node_id,
 };
+use hylla_ingest::ContentRuntimeError;
 use hylla_model::{ArtifactRef, Page, Scope, SearchHit, SearchQuery};
 use hylla_search::analytics::GraphStats;
 use hylla_settings::{
@@ -121,20 +123,18 @@ const EMBED_CONTENT_ALGO: &str = "embed_content";
 /// constant) — so a missing/invalid width fails loud before THIS CALL creates
 /// or opens the corpus parent directory or file (state from an earlier run is
 /// untouched), and an existing corpus reopened at the wrong width fails loud
-/// before `node_embeddings` could be rewritten. `None` width = honestly
-/// vector-less, REPORTED rather than silent. The shared config-authority
-/// resolver owns the probe inventory and the Em5K empty-table limitation.
+/// before `node_embeddings` could be rewritten. An ABSENT width is a typed
+/// REJECT ([`ContentRuntimeError::CorpusWidthUnresolved`]) at THIS resolution,
+/// before any directory or file exists: a vector-less corpus has nowhere for an
+/// embedding to land, so serving one is refused rather than reported and
+/// continued (DL-161). The resolved width is returned so the caller mints the
+/// content-embedding runtime off the SAME value the index was rendered at.
 async fn open_corpus_storage(
     cascade: &Cascade,
     db_path: Option<&Utf8PathBuf>,
-) -> Result<LibsqlStorage, BoxError> {
-    let embedding_dim = models::resolve_optional_embedding_dim(cascade, EMBED_CONTENT_ALGO)?;
-    if embedding_dim.is_none() {
-        tracing::info!(
-            "hylla: no models.{EMBED_CONTENT_ALGO} model/dimension key resolved from the devserver cascade (probed models.{EMBED_CONTENT_ALGO} plus {}); settings.db model rows are not consulted by devserver startup; vector capability will not be configured",
-            models::MODEL_ENTRY_LEAF_FIELDS.join(", ")
-        );
-    }
+) -> Result<(LibsqlStorage, Resolved<NonZeroU32>), BoxError> {
+    let embedding_dim = models::resolve_optional_embedding_dim(cascade, EMBED_CONTENT_ALGO)?
+        .ok_or(ContentRuntimeError::CorpusWidthUnresolved)?;
 
     let storage = match db_path {
         Some(path) => {
@@ -150,9 +150,7 @@ async fn open_corpus_storage(
         }
         None => LibsqlStorage::open_in_memory().await?,
     };
-    if let Some(dim) = &embedding_dim {
-        storage.configure_embedding_dim(dim.value)?;
-    }
+    storage.configure_embedding_dim(embedding_dim.value)?;
     // Fully-qualified so this resolves to `Storage::ensure_schema` (the
     // aggregate migration chaining base + FTS5 search + vector DDL), not
     // `LibsqlStorage`'s own inherent `ensure_schema` (base tables only) —
@@ -161,7 +159,7 @@ async fn open_corpus_storage(
     // is `IF NOT EXISTS`-idempotent, so re-running it against a restarted
     // `--db` file is safe and does not re-ingest or wipe existing rows.
     Storage::ensure_schema(&storage).await?;
-    Ok(storage)
+    Ok((storage, embedding_dim))
 }
 
 /// The real, small, in-repo Rust source tree `--seed-fixture` ingests —
@@ -466,9 +464,13 @@ async fn main() -> Result<(), BoxError> {
     // mirroring `app/src-tauri/src/hylla.rs`'s `build_state_from`. No flag =
     // the prior in-memory default (dropped on process exit), unchanged for
     // existing callers/CI. Dimension-first on both branches.
-    let storage = open_corpus_storage(&cascade, db_path_arg()?.as_ref()).await?;
+    let (storage, corpus_dim) = open_corpus_storage(&cascade, db_path_arg()?.as_ref()).await?;
+    // Same cascade, same width the index was rendered at: an ingest this server
+    // serves reaches a declared embedder or the process never starts.
+    let content_embedding = hylla_ingest::resolve_content_embedding_runtime(&cascade, &corpus_dim)?;
     let storage: Arc<dyn Storage> = Arc::new(storage);
-    let api: Arc<dyn FeApi> = Arc::new(LiveFeApi::new(storage));
+    let api: Arc<dyn FeApi> =
+        Arc::new(LiveFeApi::new(storage).with_content_embedding(content_embedding));
 
     if std::env::args().any(|arg| arg == "--seed-fixture") {
         seed_fixture(api.as_ref()).await?;
@@ -1557,20 +1559,44 @@ mod tests {
     async fn in_memory_branch_configures_the_injected_width_before_schema() {
         let cascade =
             explicit_cascade("[models.embed_content]\nmodel = \"openai/e\"\nembedding_dim = 8\n");
-        let storage = open_corpus_storage(&cascade, None)
+        let (storage, dim) = open_corpus_storage(&cascade, None)
             .await
             .expect("in-memory dimension-first open");
         let index = Storage::vector(&storage).expect("a configured width backs a vector index");
-        assert_eq!(index.dim(), std::num::NonZeroU32::new(8).unwrap());
+        assert_eq!(index.dim(), NonZeroU32::new(8).unwrap());
+        assert_eq!(
+            dim.value,
+            NonZeroU32::new(8).unwrap(),
+            "the returned width must be the one the index was rendered at"
+        );
     }
 
-    /// No `models.embed_content` key = honestly vector-less, never an error.
+    /// No `models.embed_content` key = a typed REJECT at config resolution, and
+    /// no corpus file or parent directory is created (DL-161: a vector-less
+    /// corpus is not publishable, so it is never opened).
     #[tokio::test]
-    async fn absent_model_opens_vectorless() {
-        let storage = open_corpus_storage(&explicit_cascade(""), None)
-            .await
-            .expect("vectorless open");
-        assert!(Storage::vector(&storage).is_none());
+    async fn absent_declaration_is_refused_before_the_corpus_exists() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = Utf8PathBuf::from_path_buf(dir.path().join("nested").join("db.sqlite3"))
+            .expect("utf8 tempdir");
+
+        // `LibsqlStorage` is not `Debug`, so match rather than `expect_err`.
+        let err = match open_corpus_storage(&explicit_cascade(""), Some(&db_path)).await {
+            Err(err) => err,
+            Ok(_) => panic!("a missing embedding declaration must be refused"),
+        };
+        assert!(
+            matches!(
+                err.downcast_ref::<ContentRuntimeError>(),
+                Some(ContentRuntimeError::CorpusWidthUnresolved)
+            ),
+            "expected a typed CorpusWidthUnresolved, got {err}"
+        );
+        assert!(!db_path.exists(), "no corpus file was created");
+        assert!(
+            !db_path.parent().expect("has parent").exists(),
+            "no corpus parent directory was created"
+        );
     }
 
     /// A configured model with NO width fails LOUD (typed `MissingEmbeddingDim`)
@@ -1625,12 +1651,12 @@ mod tests {
                 .is_err(),
             "a width-B reopen of a width-A corpus must be refused"
         );
-        let reopened = open_corpus_storage(&explicit_cascade(&entry(8)), Some(&db_path))
+        let (reopened, _) = open_corpus_storage(&explicit_cascade(&entry(8)), Some(&db_path))
             .await
             .expect("the width-A corpus is still usable");
         assert_eq!(
             Storage::vector(&reopened).expect("vector capability").dim(),
-            std::num::NonZeroU32::new(8).unwrap()
+            NonZeroU32::new(8).unwrap()
         );
     }
 
