@@ -13,7 +13,8 @@
     "MV-D-c"
   ],
   "paths": [
-    "crates/hylla-mcp/src/tools/ingest.rs"
+    "crates/hylla-mcp/src/tools/ingest.rs",
+    "crates/hylla-mcp/src/tools/skill.rs"
   ],
   "crates": [
     "hylla-mcp",
@@ -43,6 +44,17 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "PATHS CORRECTED BEFORE DISPATCH, and this is the FIFTH instance of the same defect today - MV-B5, MV-B4-e1, MV-B4-e2, MV-D-c and now this one. A node split inherits the parent's shape and loses files. Seven tests fail on MissingEmbeddingDeclaration at the MCP ingest surface: SIX in tools/ingest.rs and ONE at tools/skill.rs:1766, full_ingest_pipeline_feeds_trace_dependencies_and_ci_workflow_join. The seventh was found by MV-D-a1 and never appeared in this record's prose, so the declared paths could not have covered the work. Caught here BEFORE dispatch rather than by the builder afterwards, which is the first time today that has happened. THE STANDING RULE: paths are re-derived from the WORK, never inherited from the parent."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THIS DROPLET ALSO CLEARS A GATE BLOCKER. MV-D-c added the content_embedding field with no production reader, so the non-test lib build warns 'field is never read' and clippy -D warnings FAILS on the current tree. That builder correctly refused to paper over it with allow(dead_code). Chaining with_content_embedding here supplies the reader and clears the warning. UNTIL THIS LANDS THE WAVE GATE CANNOT RUN - the MV-D-c/MV-D-d pair is only gate-clean together."
+    }
+  ],
   "outcome": null
 }

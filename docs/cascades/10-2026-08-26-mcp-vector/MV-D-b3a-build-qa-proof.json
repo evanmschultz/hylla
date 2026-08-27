@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: the repair locking the fixture's timeouts and TOML validity does what its acceptance claims",
   "objective": "Confirm each acceptance clause of MV-D-b3a against PRODUCTION bytes and a re-run of its named tests. Re-derive every line number. Ask FIRST, per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion in scope to go red? A test asserting DECLARED VALUES rather than EXECUTED BEHAVIOUR cannot fail for the reason the code exists. Containment is not a lock.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-D-b3a"
@@ -35,6 +35,38 @@
   "require_children_complete": false,
   "target_id": "MV-D-b3a",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SUPPORTED - and the most scrupulous report of the day about the LIMIT of its own evidence. It could not run the mutate-and-rerun demonstration because its grant is READ-ONLY and it holds no edit tool; it tried a shell route, was refused by the classifier, and DID NOT ROUTE AROUND IT. Instead it built a parser-level demonstration on the real emitted text for a leaf the builder had NOT demonstrated, and then labelled the result honestly: VERIFIED for the mechanism, SUSPECTED-BY-CONSTRUCTION for the in-crate flip, because its parser was taplo rather than the toml crate. Naming exactly how far the evidence reaches is worth more than a confident verdict."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT CHECKED THE TAB CARVE-OUT EMPIRICALLY INSTEAD OF ASSUMING IT, and confirmed the guard is load-bearing rather than decorative: the newline payload is a REAL injection that smuggles a second key into the emitted document, and the guard blocks it. That is the difference between testing malformed output and testing an attack."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "MINOR-1, OVER-BROAD BY EXACTLY 32 CODE POINTS, and the acceptance clause I wrote explicitly named over-rejection as a defect class, so it is reported rather than waived. char::is_control is Unicode Cc = U+0000-001F PLUS U+007F-009F; TOML forbids only U+007F from that upper band, so the C1 controls U+0080-U+009F are LEGAL in a basic string and this guard panics on them. Harmless in practice - raw C1 bytes are already invalid in a URI - and fail-loud over-rejection in a fixture is safe. Routed to MV-D-b3b rather than waived."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "MINOR-3 IS THE WHOLE-FILE SWEEP EARNING ITS KEEP - THE SAME SUBSTRING CLASS SURVIVES ELSEWHERE IN THE CRATE. fixture_server.rs:141 asserts headers.contains(format!('Content-Length: {}', len)), which is PREFIX-SATISFIABLE: a declared length that merely STARTS WITH the expected digits passes. Mitigated but not neutralized by the byte-exact body assert two lines later. That is a live instance of DEFERRED AF42, found because the twin was told to sweep the file rather than fix the leaf it was handed - section 11.3 rule 3 working as intended. MINOR-2 (presence-only for 8 of 10 leaves, so values may DRIFT while staying green) joins it."
+    }
+  ],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Re-ran -p hylla-test-support 13/13, output pasted",
+      "Keyed toml lookups confirmed: connect_timeout_ms cannot satisfy timeout_ms",
+      "Tab carve-out verified empirically; newline guard blocks a real key injection",
+      "Read-only limit DECLARED, not worked around; parser demo labelled suspected",
+      "MINOR: guard over-broad by 32 code points (C1 controls are legal TOML)",
+      "MINOR: fixture_server.rs:141 is a live AF42 instance - prefix-satisfiable"
+    ],
+    "ts": "2026-08-26"
+  }
 }

@@ -1,0 +1,46 @@
+{
+  "id": "MV-D-b3b",
+  "cascade": "mcp-vector",
+  "parent": "MV-D",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Make the test-support fixture assertions exact",
+  "objective": "Four findings from two independent proof lenses over the same crate, all one class - an assertion that does not bind what it claims. (1) The secret-absence test was narrowed from DOCUMENT-WIDE to providers.fixture-scoped, so a key_env_var or api_key under [models.embed_content] now passes; that test exists to prove no secret appears ANYWHERE. (2) The base_url guard over-rejects by 32 code points: char::is_control covers U+007F-009F but TOML forbids only U+007F there, so legal C1 controls panic. (3) Eight of ten leaves are presence-only, so any value may DRIFT and stay green - embedding_dim especially, since it is coupled to the fixture server's vector arity. (4) fixture_server.rs carries the same prefix-satisfiable substring assertion the sibling droplet designed out of fixtures.rs.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-D-b3a"
+  ],
+  "paths": [
+    "crates/hylla-test-support/src/fixtures.rs",
+    "crates/hylla-test-support/src/fixture_server.rs"
+  ],
+  "crates": [
+    "hylla-test-support"
+  ],
+  "acceptance": [
+    "Secret absence is asserted DOCUMENT-WIDE again, not scoped to one table. Prove it: place a key_env_var under [models.embed_content] and show the test goes red, then remove it and show green. Do not simply restore a substring check - the keyed form is correct, it just needs to walk every table.",
+    "The guard rejects EXACTLY the set a TOML basic string forbids - quote, backslash, U+0000-0008, U+000A-001F, U+007F - and ADMITS tab and the C1 range U+0080-U+009F. Over-rejection of valid input is a defect, not a safe margin. Keep the fail-loud panic and both should_panic tests.",
+    "Leaves whose VALUE is load-bearing assert the value, not merely the key. embedding_dim is required because it is coupled to the fixture server's vector arity; use judgement on the rest and say in the report which you bound and why.",
+    "fixture_server.rs no longer asserts a prefix-satisfiable Content-Length substring. This is a live instance of DEFERRED AF42 - fixing it here does NOT close AF42, which remains the repo-wide sweep.",
+    "ZERO production symbols added; embed_content_declaration's signature unchanged."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 10,
+    "test_loc": 70,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-test-support with CARGO_TARGET_DIR pinned to the standing gate dir. Expect 13 tests before your additions. Disjoint from every other lane."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

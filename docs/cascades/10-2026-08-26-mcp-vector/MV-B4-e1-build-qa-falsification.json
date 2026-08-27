@@ -27,7 +27,7 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "cargo nextest run -p hylla-ingest -E 'test(content_embedding_runtime)' with CARGO_TARGET_DIR pinned to the standing gate dir. The FULL hylla-ingest suite is RED until MV-B4-e2 lands and is NOT a gate for these twins - do not chase it."
+    "cargo nextest run -p hylla-ingest -E 'test(content_embedding_runtime)' with CARGO_TARGET_DIR pinned to the standing gate dir. The hylla-ingest suite is GREEN at 340/340 as of MV-B4-e2. Any red you see there is a real regression, not the expected intermediate state - report it."
   ],
   "unknowns": [],
   "seams": [],

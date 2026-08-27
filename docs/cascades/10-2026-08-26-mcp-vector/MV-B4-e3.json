@@ -25,7 +25,8 @@
     "ZERO production LOC. Test-only, inside the existing cfg(test) module.",
     "ABSORBED FROM THE MV-B4-b FALSIFICATION - same file, same class, so it lands here rather than in a colliding sibling. The guard test must assert the EXACT eligible count, not merely a positive one; a wrong count currently stays green.",
     "The node queries that prove nothing was published must not pass snapshot None. That means version_end IS NULL, so CLOSED HISTORICAL ROWS escape the assertion entirely. Query in a way that would catch a closed row.",
-    "Add a NONEMPTY, WHOLLY INELIGIBLE ChangeSet case to the zero-eligible success path. The existing test uses an empty corpus, so its files_ingested == 0 would go red only if empty-directory walking changed - nothing to do with this guard."
+    "Add a NONEMPTY, WHOLLY INELIGIBLE ChangeSet case to the zero-eligible success path. The existing test uses an empty corpus, so its files_ingested == 0 would go red only if empty-directory walking changed - nothing to do with this guard.",
+    "MUTATION ORACLE FOR THE ZERO-ELIGIBLE CASE, supplied by a second independent lens and now BINDING. The current test uses an EMPTY TempDir, so cs.nodes is empty and the count returns zero TRIVIALLY - mutate the guard to `if !cs.nodes.is_empty()` and it STAYS GREEN. The clause claims 'zero ELIGIBLE nodes succeeds' but locks 'zero NODES succeeds'. Refixture with a NONEMPTY zero-eligible candidate (a headless Markdown file yields Ineligible(NoContent)), assert the ingest publishes at least one node AND zero vectors, and PROVE it by running that mutation and showing the test go red."
   ],
   "context_blocks": [],
   "sizing": {
@@ -47,6 +48,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "SCOPE WIDENED DELIBERATELY, AND THE ALTERNATIVE WAS WORSE. Two lenses landed findings on the SAME file (crates/hylla-ingest/src/pipeline.rs) in the SAME class - assertions that do not discriminate. Minting a second droplet would have put two builders on one file with no ordering between them, which the seal forbids. DL-143 admits one cohesive same-purpose edit cluster as a single block, and 'make the vectorless and guard tests actually discriminate' is exactly that. Still zero production LOC; test LOC re-estimated 40 -> 90."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "TWO INDEPENDENT LENSES, DIFFERENT FAMILIES, CONVERGED ON THIS DROPLET'S CENTRAL FINDING. Sol observed the zero-eligible test never exercises a nonempty wholly-ineligible ChangeSet; the Opus proof lens independently derived WHY it is fatal and supplied the mutation that proves it. Convergence from different families is the strongest signal this process produces, so treat this clause as the droplet's core, not an add-on."
     }
   ],
   "outcome": null
