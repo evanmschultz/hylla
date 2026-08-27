@@ -24,7 +24,10 @@
     "The From impl at crates/hylla-mcp/src/tools/ingest.rs:390-404 maps that field. It currently maps files_walked, files_ingested, files_skipped, skipped, nodes_written, edges_written, blobs_stored, windows_closed, reconcile and DROPS the embedding receipt entirely.",
     "Named test, eligible content leg. An MCP ingest over a fixture with at least one eligible content node yields a receipt of Some with a value greater than zero.",
     "Named test, DL-161 exemption leg. An MCP ingest over a contentless or zero-eligible fixture yields a receipt of None and that is a PASS, never a failure. CORRECTED: after MV-D the server ALWAYS carries a runtime, so a zero-eligible ingest takes the CONFIGURED arm and the receipt is Some(0), NOT None. None arises only on the Vectorless arm, i.e. when no runtime is attached. Assert Some(0) under an attached runtime. RE-DERIVE the collapse site - it is the embedded() accessor, not the nodes_seen() one the record originally cited.",
-    "The three-state semantics of embedded are preserved verbatim. Vectorless and Unknown both collapse to None in the SOURCE, crates/hylla-ingest/src/report.rs:218-222, and this projection adds no collapse of its own."
+    "The three-state semantics of embedded are preserved verbatim. Vectorless and Unknown both collapse to None in the SOURCE, crates/hylla-ingest/src/report.rs:218-222, and this projection adds no collapse of its own.",
+    "FOLDED IN FROM THE MV-D-d FALSIFICATION - same file, and a colliding sibling droplet is what the seal forbids. Strengthen mcp_ingest_of_eligible_content_persists_queryable_embedding_rows to assert the EXPECTED NODE-ID SET, not just the count. It currently proves 'two hits, each resolving to a node whose content is Some', so a regression that embeds a content-bearing tier-2 node while OMITTING the intended code.File returns two hits and passes.",
+    "The test's notion of a valid hit must not be LOOSER than production's. is_some() accepts blank content and contentful bookkeeping nodes; the real oracle (NodeCore::embedding_eligibility, crates/hylla-model/src/node.rs:476-484) rejects both. Assert against the oracle or against exact identities - re-derive those line numbers.",
+    "THIS DROPLET CLOSES THE INVARIANT, so say so with evidence: after it, an MCP caller can OBSERVE an embedding rejection. A rejection that is persisted but unreportable does not satisfy 'persisted AND reported', and a cross-family lens refuted the broad claim on exactly that ground."
   ],
   "context_blocks": [],
   "sizing": {
@@ -58,6 +61,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "BLOCKER RETARGETED FROM THE MV-D PLAN NODE TO MV-D-d, AND THE REASON IS AN ARTIFACT OF MY OWN LATE MINTING. Blocking on the parent plan meant waiting for EVERY MV-D child - including MV-D-b3b, a hylla-test-support fixture-assertion droplet minted AFTER the seal as a QA remedy. That is not a real dependency: MV-B1 projects an embedding receipt in hylla-mcp and never touches hylla-test-support, whose public fixture signature MV-D-b3b is forbidden to change. MV-D-d is blocked_by MV-D-c, which is blocked_by MV-D-a, so this still transitively orders MV-B1 behind every node that shares its file. Nothing is unordered by this change. MV-D-d's builder independently rediscovered THIS EXACT droplet from the code - IngestOutput maps nine fields and none is the embedding receipt, so DL-161's REPORTED half is unmet at the MCP surface while the PERSISTED half now works."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THIS NODE IS NOW THE ONE THAT CLOSES EMBEDDINGS REQUIRED AT THE MCP SURFACE, and it is a BLOCKING finding rather than a nice-to-have. MV-D-d made the PERSIST half real and proven; a cross-family lens then refuted the broad invariant because the REPORT half does not exist - IngestOutput's conversion drops the embedding receipt, so no MCP caller can see a rejection. The receipt type already exists and carries the counts, so this remains a projection, not new machinery."
     }
   ],
   "outcome": null

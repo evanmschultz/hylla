@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: the MCP embedding path proves less than 433 green suggests",
   "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the central test asserts exactly two vectors for a fixture with one file node and one function. That number is a FIXTURE CONSTANT, so establish whether the test would notice if the pipeline embedded the WRONG TWO nodes - it resolves each hit back to a node and checks the node carries content, but content-bearing is weaker than being the RIGHT node. Second line: the runtime is attached inside run_ingest, so check whether any OTHER production path in this crate reaches an IngestPipeline without it - a second construction site would be a silent vector-less surface. Third: the builder found that configure_embedding_dim must precede ensure_schema or the vector DDL renders the wrong column. Establish whether any production path can get that order wrong, or whether it is structurally impossible. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Declared-value readback and substring containment are both non-locks.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-D-d"
@@ -36,6 +36,38 @@
   "require_children_complete": false,
   "target_id": "MV-D-d",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "REFUTED AT BLOCKING, AND IT CORRECTS MY OWN FRAMING RATHER THAN THE BUILDER'S WORK. I called MV-D-d 'the node the cascade exists for' and said MCP ingest now satisfies EMBEDDINGS REQUIRED. HALF TRUE. The invariant is that every eligible content node exits with an embedding OR a persisted AND REPORTED rejection. The PERSIST half now works and is proven. The REPORT half does not exist at the MCP surface: IngestOutput claims to mirror IngestReport field-for-field but its definition ends at reconcile, and the conversion DROPS r.embedding, so an MCP caller CANNOT OBSERVE A REJECTION. Sol's exact point stands - this is the known pending MV-B1 gap, but CURRENT BYTES STILL REFUTE THE BROAD INVARIANT, and a verdict is about bytes, not roadmap."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "AND THE FAULT IS IN MY ACCEPTANCE, AGAIN. MV-D-d's clause 3 reads 'absence of an embedding with no reported rejection is the falsifier' - so the clause itself invoked REPORTING, while the droplet's whole scope was ATTACHMENT. I wrote a clause the droplet structurally could not satisfy and then called it satisfied. MV-D-d stays COMPLETE for what it built; the clause was the defect. MV-B1 already owns IngestOutput and the exact From impl involved."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE MAJOR IS A REAL WEAKNESS AND I AM FOLDING IT INTO MV-B1 RATHER THAN MINTING A COLLIDING SIBLING. The central test proves 'two vector hits, each resolving to a node whose content is Some' - it never asserts the expected NODE-ID SET. A regression that adds a content-bearing tier-2 node while OMITTING the intended code.File would return two hits, pass, and hide the swap. Worse, is_some() accepts blank content and contentful bookkeeping nodes, both of which REAL eligibility rejects at hylla-model/src/node.rs:476-484 - so the test's notion of a valid hit is looser than the production oracle's. Right count, wrong identities, still green."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT ALSO CONFIRMED THE TWO THINGS I ASKED IT TO DISPROVE, which is worth as much as the refutation. NO second production IngestPipeline construction exists in hylla-mcp - the sole site is tools/ingest.rs:461-462, and the other is below the cfg(test) at skill.rs:804. And the width-before-schema ordering IS correct in tree - common.rs:387-395 configures the dimension before ensure_schema - though it noted honestly that this is CONVENTION, not type-level impossibility, since an external caller of the public with_gdd_wal could still supply a mismatched pair. Its per-assertion sensitivity table names, line by line, exactly what each assertion does and does not detect. That table is the most useful artifact of the run."
+    }
+  ],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol HIGH cross-family. Raw: scratchpad/sol_dd.jsonl, 81 lines, zero turn.failed",
+      "BLOCKING: IngestOutput drops r.embedding - the REPORTED half of the invariant is absent",
+      "MAJOR: central test asserts count and content_is_some, never the expected ID set",
+      "is_some() is looser than the production eligibility oracle at node.rs:476-484",
+      "CONFIRMED: no second production IngestPipeline site; sole site tools/ingest.rs:461",
+      "CONFIRMED: width-before-schema holds in tree, but by convention not by type"
+    ],
+    "ts": "2026-08-26"
+  }
 }
