@@ -124,6 +124,17 @@ pub fn content_fingerprint(
 /// share.
 pub const SLOT_ANCHOR_KIND: &str = "registry.SlotAnchor";
 
+/// The EXACT `kind` `hylla-ingest`'s `builder::code::file_node` mints for a
+/// walked source file.
+///
+/// Public because that producer blanks `content` to `None` IFF the file's bytes
+/// are not valid UTF-8, and the node is locator-less — so this kind is the ONLY
+/// structural signal separating "a file whose bytes could not be decoded" from
+/// "a genuinely contentless row". Without it
+/// [`NodeCore::embedding_eligibility`] would report
+/// [`EmbeddingIneligibleReason::NoContent`] for a file that HAS bytes.
+pub const CODE_FILE_KIND: &str = "code.File";
+
 /// Whether a node may enter the §6.3.2 structural-exit content-embedding pass.
 ///
 /// Purely STRUCTURAL: derived from `kind`/`content`/`locator` alone — no model,
@@ -190,6 +201,11 @@ pub enum EmbeddingIneligibleReason {
     /// is empty/degenerate (`start_byte >= end_byte`) so resolving it would
     /// yield zero bytes.
     NoContent,
+    /// A [`CODE_FILE_KIND`] row whose producer blanked `content` because the
+    /// file's bytes are not valid UTF-8. The file HAS bytes, so `NoContent`
+    /// would be a confident falsehood; the omission is a decode failure and is
+    /// reported as one.
+    NonUtf8Source,
 }
 
 /// The per-item validation contract for anything a `ChangeSet` can carry.
@@ -458,7 +474,9 @@ impl NodeCore {
     ///    node declared it does not carry.
     /// 4. `content: None` + locator with `start_byte < end_byte` ⇒ `Eligible`
     ///    (the mainline `doc.Section` shape); no locator, or an
-    ///    empty/degenerate range ⇒ `Ineligible(NoContent)`.
+    ///    empty/degenerate range ⇒ `Ineligible(NoContent)` — EXCEPT for
+    ///    [`CODE_FILE_KIND`], whose producer blanks `content` only on a UTF-8
+    ///    decode failure ⇒ `Ineligible(NonUtf8Source)`.
     ///
     /// **Caller obligations (B1R).** Arm-4 `Eligible` REQUIRES resolving the
     /// EXACT locator-range bytes as embed input; `name`/`kind` substitution
@@ -471,7 +489,7 @@ impl NodeCore {
     #[must_use]
     pub fn embedding_eligibility(&self) -> EmbeddingEligibility {
         use EmbeddingEligibility::{Eligible, Ineligible};
-        use EmbeddingIneligibleReason::{Bookkeeping, NoContent};
+        use EmbeddingIneligibleReason::{Bookkeeping, NoContent, NonUtf8Source};
 
         if self.kind == SLOT_ANCHOR_KIND {
             return Ineligible(Bookkeeping);
@@ -481,6 +499,7 @@ impl NodeCore {
             Some(_) => Ineligible(NoContent),
             None => match &self.locator {
                 Some(l) if l.start_byte < l.end_byte => Eligible,
+                _ if self.kind == CODE_FILE_KIND => Ineligible(NonUtf8Source),
                 _ => Ineligible(NoContent),
             },
         }
@@ -1158,6 +1177,29 @@ mod tests {
             let node = shaped(kind, content, range);
             assert_eq!(node.embedding_eligibility(), expected, "{why}");
         }
+    }
+
+    #[test]
+    fn non_utf8_code_file_is_not_reported_as_no_content() {
+        // The producer shape a non-UTF-8 file exits ingest with
+        // (hylla-ingest `builder::code::file_node`: locator-less, `content: None`
+        // IFF the bytes did not decode). The file HAS bytes, so `NoContent` is a
+        // falsehood the §6.3.2 receipt would carry.
+        assert_eq!(CODE_FILE_KIND, "code.File");
+        let artifact = ArtifactRef::new("github.com/me/foo", "main").unwrap();
+        let file = NodeCore {
+            id: NodeIdBuilder::new(&artifact).segment("logo.bin.rs").build(),
+            scope: Scope::Artifact(artifact),
+            kind: SmolStr::from(CODE_FILE_KIND),
+            name: SmolStr::from("logo.bin.rs"),
+            ..Default::default()
+        };
+        assert!(file.validate().is_ok());
+        assert_eq!(
+            file.embedding_eligibility(),
+            EmbeddingEligibility::Ineligible(EmbeddingIneligibleReason::NonUtf8Source)
+        );
+        assert_ne!(file.embedding_eligibility(), NO_CONTENT);
     }
 
     #[test]

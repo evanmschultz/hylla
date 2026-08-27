@@ -1201,7 +1201,13 @@ pub struct GraphHead {
 /// Storage carries receipt bytes opaquely, but records the version beside
 /// them so a newer/older ingest layer never guesses how to decode an unknown
 /// payload.
-pub const INGEST_RECEIPT_PAYLOAD_VERSION: u32 = 1;
+///
+/// MUST advance whenever the receipt's omission/outcome vocabulary grows: the
+/// receipt's wire enums carry `#[serde(other)] Unknown`, and an older reader
+/// meeting an unrecognised variant degrades the WHOLE embedding report to
+/// `Unknown`, silently voiding every EMBEDDINGS-REQUIRED receipt in it. The
+/// version-equality gate is what turns that fail-soft into a fail-loud reject.
+pub const INGEST_RECEIPT_PAYLOAD_VERSION: u32 = 2;
 
 /// Canonical lowercase SHA-256 digest used by the durable ingest checkpoint.
 ///

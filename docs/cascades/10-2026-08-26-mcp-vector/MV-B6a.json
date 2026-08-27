@@ -7,13 +7,16 @@
   "lens": null,
   "title": "A non-UTF-8 file node gets a truthful ineligible reason",
   "objective": "FIRST HALF of the ruled fix for the FOURTH unreported path, split from MV-B6 after it returned BLOCKED-OVERSIZE at four production files. THIS HALF IS THE MODEL AND REPORT LAYERS ONLY; the MCP wire projection and the both-nodes acceptance test are MV-B6b, which is blocked on this. BYTE-VERIFIED SHAPE, builder-derived and orchestrator-confirmed: crates/hylla-ingest/src/parser.rs blanks WHOLE-FILE content to None when ANY byte is non-UTF-8; crates/hylla-ingest/src/builder/code.rs mints code.File locator-less, and its own docstring states content is None IF AND ONLY IF the file is not valid UTF-8 - THAT IFF IS WHY A TRUTHFUL REASON IS DERIVABLE PURELY STRUCTURALLY, with no new NodeCore field; crates/hylla-model/src/node.rs then classifies content-None plus locator-None as Ineligible(NoContent), a confident falsehood for a file that has bytes. Required edits, all re-derive: the model gains a reason variant, a code.File kind const and a classifier arm; hylla-ingest/src/report.rs gains the reason variant plus its wire variant plus THREE forced exhaustive arms plus a From arm; hylla-ingest/src/pipeline/checkpoint_digest.rs gains one discriminant arm forced by exhaustiveness.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B1d"
   ],
   "paths": [
-    "crates/hylla-model/src/node.rs"
+    "crates/hylla-model/src/node.rs",
+    "crates/hylla-ingest/src/report.rs",
+    "crates/hylla-ingest/src/pipeline/checkpoint_digest.rs",
+    "crates/hylla-storage/src/traits.rs"
   ],
   "crates": [
     "hylla-model"
@@ -30,7 +33,7 @@
     "prod_symbols": 3,
     "prod_loc": 31,
     "test_loc": 40,
-    "prod_files": 3
+    "prod_files": 4
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-model -p hylla-ingest --all-features --no-fail-fast, plus cargo check --workspace --all-targets --all-features and cargo fmt --all -- --check. NEVER mktemp -d (DL-167)."
@@ -40,6 +43,25 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-27T18:22:15Z",
+      "author": "orchestrator",
+      "body": "SIZING DISCREPANCY, BUILDER-FLAGGED AND ORCHESTRATOR-ACCEPTED, and the record is now corrected. I declared 3 production files. The mandatory payload-version bump lives in crates/hylla-storage/src/traits.rs, NOT in hylla-ingest, so the real set is FOUR - my planning error again, the same class as MV-B6 and MV-B5f. The builder judged a one-character constant change plus a WHY clause on its docstring not a material exceedance and built rather than blocking on an arithmetic technicality that would have left a BINDING acceptance clause unbuildable, then flagged it explicitly. I agree with that judgement: the alternative was a droplet that could not satisfy its own acceptance. paths and sizing.prod_files corrected to 4 so the sibling-overlap rule reads the true file set - a stale paths field silently weakens that rule, which is exactly what it did on MV-B5f."
+    }
+  ],
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "NonUtf8Source variant plus a CODE_FILE_KIND const and a classifier arm keyed on that kind, so the truthful reason is derivable PURELY STRUCTURALLY from the iff the builder docstring already guarantees - no new NodeCore field. ORCHESTRATOR CHECKED FOR AN UNFLAGGED BEHAVIOUR CHANGE and found none: the locator start-lt-end guard beside the new arm is PRE-EXISTING context, carrying no minus line in the diff",
+      "PAYLOAD VERSION BUMPED to 2 at crates/hylla-storage/src/traits.rs:1210 (orchestrator verified), and the builder swept for hardcoded literals first - every site references the const symbolically, so the bump propagates. The guard that now fires is the version-equality check in pipeline.rs, reached from three call sites, plus equality gates in checkpoint_receipt and the libsql adapter",
+      "THAT BUMP IS WHAT MAKES THE FIX FAIL-LOUD: an old v1 checkpoint now hard-fails at the version gate instead of reaching the serde catch-all, which returned Ok(unknown) and degraded the ENTIRE report so that ineligible, invalid_utf8, embedded and rejected_over_cap all returned None",
+      "PARTITION AND BOUNDS VERIFIED BY READING, not assumed, with the reasoning given per term: the partition check counts NonUtf8Source inside ineligible_count exactly as before; the lower bound has no ineligible term; the upper bound subtracts only bookkeeping, and NonUtf8Source is not bookkeeping. No shift",
+      "MUTATION RED with literal output - deleting the classifier arm produced 'left NoContent / right NonUtf8Source' - then reverted",
+      "524 passed across hylla-model and hylla-ingest, workspace check clean, fmt clean - ALL RE-RUN BY THE ORCHESTRATOR",
+      "OBSERVABILITY TRACED: plan_content_embeddings lowers ineligible nodes carrying the reason, and the From impl carries it into EmbeddingRunReport::ineligible(), so the truthful reason genuinely reaches the receipt inside the process",
+      "HONEST NON-CLOSURE, as required: this half does NOT close EMBEDDINGS REQUIRED at the MCP surface. hylla-mcp was untouched, so no wire projection exists and a caller observes nothing new until MV-B6b lands"
+    ],
+    "ts": "2026-08-27T18:22:15Z"
+  }
 }

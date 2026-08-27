@@ -127,6 +127,9 @@ impl EmbeddingReceiptSeed {
                         EmbeddingOmissionReasonWire::Bookkeeping
                     }
                     EmbeddingOmissionReason::NoContent => EmbeddingOmissionReasonWire::NoContent,
+                    EmbeddingOmissionReason::NonUtf8Source => {
+                        EmbeddingOmissionReasonWire::NonUtf8Source
+                    }
                 },
             })
             .collect();
@@ -486,6 +489,9 @@ pub enum EmbeddingOmissionReason {
     Bookkeeping,
     /// No non-blank content was available to embed.
     NoContent,
+    /// A source file whose bytes did not decode as UTF-8 — it HAS bytes, so
+    /// reporting it as `NoContent` would be a falsehood.
+    NonUtf8Source,
 }
 
 impl From<EmbeddingIneligibleReason> for EmbeddingOmissionReason {
@@ -493,6 +499,7 @@ impl From<EmbeddingIneligibleReason> for EmbeddingOmissionReason {
         match value {
             EmbeddingIneligibleReason::Bookkeeping => Self::Bookkeeping,
             EmbeddingIneligibleReason::NoContent => Self::NoContent,
+            EmbeddingIneligibleReason::NonUtf8Source => Self::NonUtf8Source,
         }
     }
 }
@@ -888,6 +895,7 @@ pub(crate) struct EmbeddingOmissionWire {
 pub(crate) enum EmbeddingOmissionReasonWire {
     Bookkeeping,
     NoContent,
+    NonUtf8Source,
     #[serde(other)]
     Unknown,
 }
@@ -976,6 +984,9 @@ impl EmbeddingRunReport {
                             EmbeddingOmissionReason::NoContent => {
                                 EmbeddingOmissionReasonWire::NoContent
                             }
+                            EmbeddingOmissionReason::NonUtf8Source => {
+                                EmbeddingOmissionReasonWire::NonUtf8Source
+                            }
                         },
                     })
                     .collect(),
@@ -1043,6 +1054,9 @@ impl EmbeddingRunReport {
             let reason = match value.reason {
                 EmbeddingOmissionReasonWire::Bookkeeping => EmbeddingOmissionReason::Bookkeeping,
                 EmbeddingOmissionReasonWire::NoContent => EmbeddingOmissionReason::NoContent,
+                EmbeddingOmissionReasonWire::NonUtf8Source => {
+                    EmbeddingOmissionReason::NonUtf8Source
+                }
                 EmbeddingOmissionReasonWire::Unknown => return Ok(Self::unknown()),
             };
             projected_omissions.push(EmbeddingOmission {

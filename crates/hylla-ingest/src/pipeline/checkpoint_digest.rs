@@ -318,6 +318,7 @@ fn encode_prepared_batch(
         encoder.u8(match value.reason() {
             EmbeddingIneligibleReason::Bookkeeping => 0,
             EmbeddingIneligibleReason::NoContent => 1,
+            EmbeddingIneligibleReason::NonUtf8Source => 2,
         });
     }
 
