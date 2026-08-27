@@ -994,3 +994,36 @@ desktop app from starting at all, while a broken provider route in the same casc
 
 **Re-open trigger:** any change to the dimension-first design, a second declaration error acquiring
 deferred handling, or a user report of the desktop app failing to launch on a config error.
+
+## AF52 — the fe-api `compile_fail` doctest seal passes VACUOUSLY, and the gate now depends on it
+
+**Found twice, independently, from different directions:** once by an orchestrator read of the pair,
+once by the droplet that wired doctests into `cargo xtask ci`.
+
+`crates/hylla-fe-api/src/dto.rs` carries a `compile_fail` doctest sealing
+`FeError::UnresolvableContentEmbedding` against construction from outside the crate, plus a control
+block that must compile. **The two blocks do not import the same symbols.** The control imports only
+`FeError`; the `compile_fail` arm additionally imports `ContentRuntimeError` and names
+`CorpusWidthUnresolved`. So renaming or removing that variant makes the `compile_fail` arm fail for
+**name resolution** rather than for the seal it exists to prove — and `compile_fail` reports `ok`
+either way. The seal cannot distinguish "the API is correctly unusable" from "the example no longer
+compiles for an unrelated reason".
+
+**Why this got MORE urgent rather than less.** `cargo xtask ci` now runs doctests, so this seal is
+gated where it previously ran only under an explicit `cargo test --doc`. Gating a check that cannot
+fail for its stated reason buys confidence, not safety — and a gated vacuous check is worse than an
+ungated one, because it is now cited as evidence.
+
+**The fix, when it is taken:** the control block must construct
+`ContentRuntimeError::CorpusWidthUnresolved` itself, so a rename breaks the CONTROL — loudly, as a
+normal doctest failure — instead of silently satisfying the `compile_fail` arm. Verify by renaming
+the variant and confirming the control reds.
+
+**Why deferred:** it needs `crates/hylla-fe-api/src/dto.rs`, outside the declared paths of the
+droplet that found it, and the burn-down in progress mints nothing new.
+
+**Falsifiable:** renaming `ContentRuntimeError::CorpusWidthUnresolved` and observing
+`cargo test --doc -p hylla-fe-api` still report the `compile_fail` doctest as `ok`.
+
+**Re-open trigger:** any edit to `dto.rs`'s error surface, or any claim that the compile_fail seal
+proves the constructor is unreachable from outside the crate.

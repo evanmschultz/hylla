@@ -704,6 +704,39 @@ propose it and a build persona execute it.
 **Falsifiable:** any brief instructing a `cas_*_qa_*` persona to edit, mutate, patch or revert a
 file. Any node whose mutation evidence traces only to the builder that wrote the test.
 
+### 6.4 A PRESCRIBED MUTATION MUST BE PROVEN TO REACH THE ASSERTION IT GRADES
+
+§6.1 through §6.3 establish that mutation is the instrument. This is the trap one level down: **an
+acceptance clause that NAMES a specific mutation can itself be vacuous**, and it fails in the exact
+way it was written to prevent.
+
+**MEASURED.** A droplet's acceptance clause prescribed "remove the early return, show the
+strengthened assertion goes red". The builder executed it and the mutation died **twenty-four lines
+earlier**, on a pre-existing typed-cause assertion. It then scaffolded those earlier assertions out
+and re-ran: the mutant went **green**, because the fall-through path still refused before any write,
+so both the old assertion and the new one passed. **The prescribed mutation proved nothing either
+way about the property under test.** The builder supplied a different mutant — an over-reaching
+cleanup inside the refusal arm — which every pre-existing assertion survived and only the new one
+killed. That is the evidence the clause wanted and could not have obtained as written.
+
+**The rule: a mutation is evidence only for the assertion it actually REACHES.** In a test with
+several assertions, an earlier one routinely absorbs the mutant and the later assertion — the one
+whose power is in question — never executes. A green suite under mutation proves an assertion
+discriminates; a red suite proves only that *something* did.
+
+**So a mutation dispatch owes one extra step:** name which assertion caught the mutant, and if it is
+not the one under test, say so and find a mutant that gets past it. Scaffolding the earlier
+assertions out is a legitimate probe for establishing this, provided the scaffold is reverted and
+the revert proven.
+
+**And the orchestrator writing the clause owes the humility:** prescribing a mutation is a CLAIM
+about control flow, subject to the same re-derivation as any cited line number. Prefer "find a
+mutation this assertion kills that the others survive" over naming one — the builder reads the
+control flow, the clause author usually has not.
+
+**Falsifiable:** any acceptance clause naming a mutation without stating which assertion must catch
+it. Any mutation evidence that reports RED without naming the assertion that fired.
+
 ## 7. `blocked_by` — the ONLY ordering primitive
 
 Planners set `blocked_by` at creation on every child depending on a sibling. A child cannot start

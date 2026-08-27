@@ -1,0 +1,39 @@
+{
+  "id": "MV-B5j-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-B5",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof twin for MV-B5j: the release-semantics pin and the 400 body",
+  "objective": "Confirm MV-B5j at commit 6669a8ce. The load-bearing claim is that a debug_assert downgrade of the precedence guard survives the whole suite under debug-assertions ON, and that both should_panic locks go red with debug-assertions OFF. RE-EXECUTE both stages yourself rather than trusting the paste. Then judge the FIX: it is a source-form test that slices the setter body out of the file via include_str on itself. Say whether that is the right instrument or a fragile one - it binds to source TEXT, so ask what ordinary refactor would break it and whether the failure message would tell a reader why. Verify the 400 test asserts a DISCRIMINATING substring, given both embedding variants render the sibling's literal.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5j"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "Both mutation stages re-executed by you with literal output, and the revert proven.|An explicit judgement on the source-form test as an instrument, including what benign edit would red it and whether that is acceptable.|The 400 body assertion is shown to discriminate between the two embedding variants, not merely to be longer than before.|Sizing re-derived from the real diff, and the zero-production-LOC claim independently verified."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B5j",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
