@@ -1380,7 +1380,6 @@ mod tests {
         let resolve_error = absent_key_resolve_error();
 
         let storage = embedding_store().await;
-        let api = LiveFeApi::new(storage.clone()).with_content_embedding(Err(resolve_error));
 
         let dir = TempDir::new().expect("tempdir");
         std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 {\n    1\n}\n")
@@ -1388,6 +1387,27 @@ mod tests {
         let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
         let artifact = ArtifactRef::new("github.com/hylla-io/fe-unresolvable", "main").unwrap();
 
+        // A read on an empty store errs for the same reason it errs on a
+        // refused publish, so absence alone separates nothing. The neighbour
+        // published through a WORKING route is what makes the absence mean
+        // "this ingest wrote nothing" rather than "nothing is here".
+        let neighbour =
+            ArtifactRef::new("github.com/hylla-io/fe-unresolvable-neighbour", "main").unwrap();
+        embedding_api(storage.clone())
+            .ingest_start(IngestRequest {
+                repo: repo.clone(),
+                artifact: neighbour.clone(),
+                version: "0.0.1".into(),
+            })
+            .await
+            .expect("a declared route publishes the neighbour");
+        let neighbour_head = storage
+            .get_artifact(&neighbour)
+            .await
+            .expect("neighbour published")
+            .latest_version;
+
+        let api = LiveFeApi::new(storage.clone()).with_content_embedding(Err(resolve_error));
         let error = api
             .ingest_start(IngestRequest {
                 repo,
@@ -1420,6 +1440,15 @@ mod tests {
         assert!(
             storage.get_artifact(&artifact).await.is_err(),
             "a refused ingest publishes nothing"
+        );
+        assert_eq!(
+            storage
+                .get_artifact(&neighbour)
+                .await
+                .expect("neighbour survives the refusal")
+                .latest_version,
+            neighbour_head,
+            "the refusal is scoped to its own artifact"
         );
     }
 
