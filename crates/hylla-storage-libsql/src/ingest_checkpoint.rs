@@ -62,7 +62,10 @@ impl LibsqlStorage {
     ///   snapshots, counts, state/result cardinality, empty payloads, or
     ///   multiple retained rows.
     /// - [`LibsqlError::IngestPayloadVersionUnsupported`] for a positive
-    ///   payload version this build does not understand.
+    ///   payload version this build cannot read in the row's state
+    ///   ([`require_readable_payload_version`]). A superseded FINALIZED receipt
+    ///   is instead returned verbatim: the caller sees the real
+    ///   `payload_version` and must never decode `result_receipt` from it.
     /// - [`LibsqlError::Backend`] on query/driver failure.
     pub async fn ingest_checkpoint(
         &self,
@@ -951,11 +954,7 @@ fn hydrate_checkpoint(row: &Row, artifact: &ArtifactRef) -> Result<IngestCheckpo
     if payload_version == 0 {
         return Err(corrupt(artifact, "payload_version must be positive"));
     }
-    if payload_version != INGEST_RECEIPT_PAYLOAD_VERSION {
-        return Err(LibsqlError::IngestPayloadVersionUnsupported {
-            version: payload_version,
-        });
-    }
+    require_readable_payload_version(state, payload_version)?;
     if receipt_seed.is_empty() {
         return Err(corrupt(artifact, "receipt_seed must be non-empty"));
     }
@@ -1003,6 +1002,32 @@ fn hydrate_checkpoint(row: &Row, artifact: &ArtifactRef) -> Result<IngestCheckpo
             rejected_over_cap,
         },
         result_receipt,
+    })
+}
+
+/// Payload-version gate, split by checkpoint state.
+///
+/// A `Finalized` row describes a run that already published; its receipt is
+/// only a lost-acknowledgement replay convenience, so a superseded encoding
+/// this build cannot decode must not wedge the artifact — the row hydrates
+/// carrying its true version, the next candidate replaces it, and the receipt
+/// stays opaque so nothing downstream can mistake it for readable data. An
+/// `Applied` row describes an IN-FLIGHT run whose committed candidate effects
+/// only that encoding describes: neither resuming nor discarding it is safe
+/// without a human, so it fails loud at every version this build cannot read.
+/// A version AHEAD of this build is unreadable in either state.
+fn require_readable_payload_version(
+    state: IngestCheckpointState,
+    payload_version: u32,
+) -> Result<(), LibsqlError> {
+    let readable = payload_version == INGEST_RECEIPT_PAYLOAD_VERSION
+        || (state == IngestCheckpointState::Finalized
+            && payload_version < INGEST_RECEIPT_PAYLOAD_VERSION);
+    if readable {
+        return Ok(());
+    }
+    Err(LibsqlError::IngestPayloadVersionUnsupported {
+        version: payload_version,
     })
 }
 
@@ -2903,6 +2928,89 @@ mod tests {
         assert!(matches!(
             Storage::ingest_checkpoint(&storage, &artifact()).await,
             Err(StorageError::IngestPayloadVersionUnsupported { version }) if version == unsupported
+        ));
+    }
+
+    /// Upgrade path over a previous binary's retained FINALIZED receipt.
+    #[tokio::test]
+    async fn superseded_finalized_receipt_reports_its_version_and_ingest_proceeds() {
+        // Subject is the LEGACY version, derived from the constant: a literal
+        // stops naming the legacy case at the next bump.
+        let superseded = INGEST_RECEIPT_PAYLOAD_VERSION - 1;
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        let c1 = Snapshot::committed(1).expect("c1");
+        let c2 = Snapshot::committed(2).expect("c2");
+        let first_digest = digest('0');
+        storage
+            .apply_ingest_candidate(candidate_request(
+                None,
+                c1,
+                vec![eligible_node("first", c1)],
+                Vec::new(),
+                first_digest.clone(),
+                digest('1'),
+            ))
+            .await
+            .expect("apply c1");
+        storage
+            .finalize_ingest_candidate(finalize_request(c1, first_digest, vec![1]))
+            .await
+            .expect("finalize c1");
+        storage
+            .conn
+            .execute(
+                "UPDATE ingest_checkpoints SET payload_version = ?1
+                 WHERE artifact_id = ?2 AND branch = ?3",
+                vec![
+                    Value::Integer(i64::from(superseded)),
+                    Value::Text(artifact().artifact_id.to_string()),
+                    Value::Text(artifact().branch.to_string()),
+                ],
+            )
+            .await
+            .expect("restate receipt at the previous binary's encoding");
+
+        let retained = Storage::ingest_checkpoint(&storage, &artifact())
+            .await
+            .expect("superseded finalized receipt hydrates")
+            .expect("retained");
+        assert_eq!(retained.state, IngestCheckpointState::Finalized);
+        assert_eq!(retained.payload_version, superseded);
+
+        let applied = storage
+            .apply_ingest_candidate(at_epoch(
+                candidate_request(
+                    Some(c1),
+                    c2,
+                    vec![eligible_node("second", c2)],
+                    Vec::new(),
+                    digest('2'),
+                    digest('4'),
+                ),
+                2,
+            ))
+            .await
+            .expect("ingest proceeds over the superseded receipt");
+        assert!(applied.newly_applied);
+        assert_eq!(
+            applied.checkpoint.payload_version,
+            INGEST_RECEIPT_PAYLOAD_VERSION
+        );
+        assert_eq!(applied.checkpoint.candidate_snapshot, c2);
+    }
+
+    /// The in-flight half of the same upgrade: no silent resume, no silent drop.
+    #[tokio::test]
+    async fn superseded_applied_checkpoint_still_fails_loud() {
+        let superseded = INGEST_RECEIPT_PAYLOAD_VERSION - 1;
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        storage.ensure_schema().await.expect("schema");
+        insert_row(&storage, "applied", i64::from(superseded), vec![1], None).await;
+
+        assert!(matches!(
+            Storage::ingest_checkpoint(&storage, &artifact()).await,
+            Err(StorageError::IngestPayloadVersionUnsupported { version }) if version == superseded
         ));
     }
 
