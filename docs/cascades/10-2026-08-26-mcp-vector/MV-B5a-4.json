@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Make the externally-run devserver and its seed fixture declarable",
   "objective": "Two residuals from the e2e repair, both measured. (1) NINE live-devserver specs consume an EXTERNALLY-run backend on a fixed port rather than spawning their own. That process now needs a models.embed_content declaration or it will not start - a runbook change nobody has made, and nothing in the repo tells an operator this. (2) A --seed-fixture run under the shared fixture declaration ABORTS: the declared cap is 8192 tokens, the largest fixture-repo node measures 13348, fallback_policy is split, and split DEFERS rather than splitting. So the shared declaration cannot ingest the very fixture the seeded specs need.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5a-3",
@@ -41,5 +41,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "SHIPPED at e379618f. crates/hylla-test-support/src/fixtures.rs plus a new app/tests/e2e/README.md, 78 insertions / 4 deletions. Orchestrator re-verified 20 passed 0 skipped and fmt clean.\nIT CORRECTED THE BRIEF'S OWN MEASUREMENT. I passed 13348; the real figure is 13884, taken from the PRODUCTION preflight guard's own warning line and the typed fallback event rather than from a proxy count. The offender is the whole-file node for the model crate's node.rs, and it is the ONLY node over cap. The acceptance told it to re-derive rather than trust, and the number moved.\nCAP RAISED, POLICY KEPT, AND THE ALTERNATIVE WAS COSTED RATHER THAN DISMISSED. Switching to reject would also complete the ingest, but it persists the largest content node as rejected-over-cap with NO vector - and the seeded corpus is what the live-devserver specs assert against in a VECTOR cascade, so recall would silently depend on which file a spec happened to pick. Spec-permitted and still wrong for this fixture. Raising the cap keeps every eligible node embedded.\nTHE COSTS ARE STATED, NOT ELIDED: the fixture no longer exercises the over-cap fallback path at all - coverage that lives in dedicated tests elsewhere, which the builder located before relying on the claim - and the value is now coupled to the largest file in a seeded tree and must rise again if that tree outgrows it. KEEPING split IS WHAT MAKES THAT FAILURE LOUD: an under-sized cap aborts the whole batch instead of silently leaving a node vector-less. That is the reasoning that makes cap-plus-split the right pair rather than an arbitrary one.\nACCEPTANCE 2 DISCHARGED PROPERLY: a sweep found nothing outside the emitter pinning the fixture cap, margin stays at zero so the sibling's reasoning that zero margin makes the declared cap the EFFECTIVE cap is preserved, and the new assertion is written on max_input_tokens MINUS margin so raising the margin also reds.\nTHE NEW ASSERTION IS A FLOOR, NOT AN EQUALITY, and that is deliberate: it does not restate the declared value back to itself, so it is not the tautological shape this cascade keeps catching. It reds if either leaf drifts down.\nTHE SEED-FIXTURE RUN IS REAL AND RECORDED: files ingested, nodes and edges written, and the devserver bound. The probe harness lived in scratch, never the repo, because the devserver is a separate process and the in-process echo helper cannot serve it.\nTHE OPERATOR INSTRUCTION IS PLACED WHERE THE FAILURE SENDS THE READER - the e2e spec directory itself, where a connection-refused or a refusing devserver already points, and where it sorts first in a listing. It carries the fixed-port precondition, why startup refuses undeclared, a copy-pasteable declaration with an authless alternative, the exact seed command, and the cap-versus-policy tradeoff with the measurement.\nACCEPTANCE 4 HONOURED: the devserver's refusal is untouched and NO compiled-in default declaration was added anywhere. The first rule holds - a default embedding route would have been a worse violation than the inconvenience it removed.\nIT CORRECTLY DECLINED TO EDIT A GOVERNANCE FILE and surfaced the owed pointer instead; the orchestrator added it to HYLLA.md section 2.1."
+    ],
+    "ts": "2026-08-27"
+  }
 }

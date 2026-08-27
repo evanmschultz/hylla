@@ -364,6 +364,10 @@ steps before it is called green.**
 the specs dial on a fixed port, and specs assert a POPULATED corpus. Start the backend and seed it
 first, or the step reds for an operator-setup reason and trains the reader to ignore it. §9's
 "never a binding-less standalone Vite" is exactly this hazard.
+**The HOW lives in `app/tests/e2e/README.md`** — copy-pasteable declaration leaves, the
+`--seed-fixture` line, and why startup REFUSES without `models.embed_content`. Hylla ships no default
+embedding route (first rule), so the devserver cannot start undeclared and no compiled fallback may be
+added to make it.
 
 **NEVER READ THE GATE'S STATUS THROUGH A PIPELINE OR A TRAILING `echo`. Redirect to a log and read
 the `GATE_RESULT` token out of it** — the token is the verdict. Note `set -o pipefail` above protects
