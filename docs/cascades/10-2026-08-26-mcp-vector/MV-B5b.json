@@ -40,6 +40,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SCOPE REDUCTION NOW MEASURED, NOT ARGUED. MV-B5a's builder chose to add a BUILDER METHOD rather than change LiveFeApi::new's arity, and reasoned that app/src-tauri therefore still compiles. app/src-tauri is EXCLUDED from the cargo workspace, so no workspace check could confirm that - it was an argument. ORCHESTRATOR RAN THE CHECK THE WORKSPACE CANNOT: cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets against the standing tauri gate dir = EXIT 0, ZERO errors, ZERO warnings. So THIS NODE HAS NO COMPILE-BREAK WORK. What remains is a DECISION, not a repair: whether the Tauri shell should wire an embedding runtime through the same one-line builder opt-in the devserver now uses. If it does not, Tauri ingest of eligible content will hard-fail at the guard exactly as every other unwired surface did - which is the invariant working, but it is a product decision about the desktop app rather than a defect to fix silently. RE-DERIVE the call sites before deciding; they were app/src-tauri/src/hylla.rs:292 and :351."
+    }
+  ],
   "outcome": null
 }

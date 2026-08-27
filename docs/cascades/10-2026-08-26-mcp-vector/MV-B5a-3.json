@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Declare an embedding route in the e2e devserver harness",
   "objective": "MV-B5a-2 made the devserver REFUSE TO START without a models.embed_content declaration, which is the intended EMBEDDINGS REQUIRED semantics. IT ALSO BREAKS EVERY PLAYWRIGHT E2E SPEC. ORCHESTRATOR-VERIFIED, not inferred: the shared harness spawns the binary with only --settings-db plus an inherited env carrying HYLLA_FE_API_ADDR (app/tests/e2e/settings-models.spec.ts around :203-210), and a repo-wide search for embed_content across app/tests/e2e returns ZERO. So the child now exits 1 and the harness throws on its own 30-second startup deadline. TEN e2e specs reference the devserver. THIS BREAK IS INVISIBLE TO EVERY RUST GATE: app/ is EXCLUDED from the cargo workspace and Playwright is not part of cargo xtask ci, so the workspace can be fully green while the entire e2e suite is dead. The builder flagged the risk and correctly declined to survey it from inside a one-file Rust scope; the survey was the orchestrator's and is done.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5a-2"
@@ -40,6 +40,48 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED. 18/18 across all three viewport projects on a REAL spawned backend, plus check-types and lint clean, plus the Rust leg at 49/49. Audit: 15 file ops, 23 bash, 2 graphify, ZERO git mutations, ZERO out-of-scope. One file, no Rust touched, devserver not weakened."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT CHECKED OPTION 1 BEFORE FALLING TO OPTION 2, which is what I asked and the step most likely to be skipped. The Rust echo fixture is a pub fn with no binary or CLI wrapper, so an external Node process genuinely cannot reach it - established, not assumed. Its Node responder then MIRRORS that fixture's exact contract: POST /v1/embeddings only, one vector per input element, 404 off-route, 400 on undecodable input. Same contract, different runtime, rather than a looser stand-in."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "REACHABILITY IS PROVEN BY A REAL DIAL, NOT BY A DECLARATION - which was the acceptance most open to being satisfied on paper. It ran the built devserver against the responder and the responder LOGGED FIXTURE_HIT total_inputs=1499. Ingest actually embedded through the declared route. It also carries a CONTROL proving the env pairs are load-bearing: the same binary with only --settings-db and an address prints Error: CorpusWidthUnresolved and exits, and the harness's child-exit poll turns that into a loud failure rather than a hang."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "AND ITS FIXTURE SELF-PROBES ON CREATION - two inputs, asserts two vectors each at the declared width, throws with the observed counts. So a responder that 404s, answers at the wrong arity, or returns the wrong width fails AT SETUP with a legible message instead of silently at ingest. One constant feeds both the declared dimension and the width the responder answers at, which is the divergence MV-D-b3c exists to remove elsewhere."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ITS SPEC ENUMERATION IS CORRECT AND I CHECKED IT. My own grep found a second file matching 'settings-db' and I re-read it before acting: kanban.spec.ts does NOT spawn a devserver, it reads HYLLA_SETTINGS_DB pointing at an EXTERNALLY-run one and SKIPS when unset. My hit was a skip message. settings-models.spec.ts is genuinely the only self-spawning spec."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "TWO RESIDUALS, BOTH REAL, NEITHER THIS DROPLET'S TO CLOSE. (1) The nine other live-devserver specs consume an EXTERNALLY-run backend on a fixed port, so they stay red until that process gets the same declaration - a RUNBOOK change, not a spec change. In this environment they were already red with ECONNREFUSED because nothing was listening, so they are not evidence of a regression. (2) Under this fixture declaration a --seed-fixture run ABORTS: the declared cap is 8192 tokens and the largest fixture-repo node measures 13348, with fallback_policy split, and split DEFERS rather than splitting. So the shared fixture declaration cannot ingest the seeded fixture repo. Minted as MV-B5a-4."
+    }
+  ],
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "Playwright 18/18 across three viewport projects on a real spawned backend",
+      "Reachability proven by real dial: responder logged FIXTURE_HIT total_inputs=1499",
+      "Control probe: same binary without the pairs exits CorpusWidthUnresolved",
+      "Fixture self-probes its own route and width at setup, failing legibly",
+      "Rust leg re-verified 49/49; check-types and lint clean",
+      "RESIDUAL: nine specs need a runbook declaration; seed-fixture cap - MV-B5a-4"
+    ],
+    "ts": "2026-08-26"
+  }
 }

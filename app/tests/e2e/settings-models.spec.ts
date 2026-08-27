@@ -1,6 +1,7 @@
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm, stat } from "node:fs/promises";
+import { createServer as createHttpServer, type Server } from "node:http";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -65,6 +66,101 @@ async function portIsOpen(port: number): Promise<boolean> {
     socket.once("error", () => done(false));
     socket.once("timeout", () => done(false));
   });
+}
+
+/** The declared corpus vector width; the fixture route answers at exactly it. */
+const EMBED_DIM = 8;
+
+/** A loopback openai-compat embeddings route plus its exact shutdown handle. */
+interface EmbeddingsFixture {
+  baseUrl: string;
+  close: () => Promise<void>;
+}
+
+/**
+ * Hosts the embeddings route the devserver's declaration names. Declaring a
+ * route that answers nowhere would only defer the failure from startup to the
+ * first ingest dial, so the arity contract is served here: one vector per
+ * posted `input`, at the declared width. A width other than `dim` would open
+ * the corpus index at one arity and answer at another, which fails silently.
+ */
+async function spawnEmbeddingsFixture(dim: number): Promise<EmbeddingsFixture> {
+  const server: Server = createHttpServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const reply = (status: number, body: unknown) => {
+        const payload = JSON.stringify(body);
+        res.writeHead(status, {
+          "content-type": "application/json",
+          "content-length": Buffer.byteLength(payload),
+        });
+        res.end(payload);
+      };
+      if (req.method !== "POST" || req.url !== "/v1/embeddings") {
+        reply(404, {
+          error: { message: `fixture serves POST /v1/embeddings only; got ${req.method} ${req.url}` },
+        });
+        return;
+      }
+      let count: number | null = null;
+      try {
+        const input = (JSON.parse(Buffer.concat(chunks).toString("utf8")) as { input?: unknown })
+          .input;
+        if (Array.isArray(input)) count = input.length;
+        else if (typeof input === "string") count = 1;
+      } catch {
+        count = null;
+      }
+      if (count === null) {
+        reply(400, { error: { message: "request carried no decodable `input`" } });
+        return;
+      }
+      reply(200, {
+        object: "list",
+        data: Array.from({ length: count }, () => ({
+          object: "embedding",
+          embedding: new Array(dim).fill(0.5),
+        })),
+      });
+    });
+  });
+
+  await new Promise<void>((resolveListen, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolveListen);
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") {
+    server.close();
+    throw new Error("embeddings fixture listener returned no numeric address");
+  }
+  const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+  const close = () =>
+    new Promise<void>((resolveClose, reject) => {
+      server.close((error) => (error ? reject(error) : resolveClose()));
+      server.closeAllConnections();
+    });
+
+  // Proves the route this exact declaration points at answers at the exact
+  // declared width, so a broken responder fails here and not as a devserver
+  // transport error much later.
+  const probe = await fetch(`${baseUrl}/embeddings`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model: "fixture/text-embedding-fixture", input: ["a", "b"] }),
+    signal: AbortSignal.timeout(2_000),
+  });
+  const vectors = (probe.ok ? ((await probe.json()) as { data?: { embedding: number[] }[] }).data : undefined) ?? [];
+  if (vectors.length !== 2 || vectors.some((v) => v.embedding.length !== dim)) {
+    await close();
+    throw new Error(
+      `embeddings fixture answered ${vectors.length} vector(s) at width(s) ${vectors
+        .map((v) => v.embedding.length)
+        .join(",")}; expected 2 at ${dim}`,
+    );
+  }
+  return { baseUrl, close };
 }
 
 /** Waits for the exact spawned process to exit, never matching by process name. */
@@ -146,6 +242,7 @@ class RealBackend {
     private readonly executable: string,
     readonly runDir: string,
     readonly port: number,
+    private readonly embeddings: EmbeddingsFixture,
     buildLog: string,
   ) {
     this.origin = `http://127.0.0.1:${port}`;
@@ -157,11 +254,16 @@ class RealBackend {
     const built = await buildDevserver();
     const port = await freshPort();
     const runDir = await mkdtemp(join(tmpdir(), "hylla-em4f-"));
-    const backend = new RealBackend(built.executable, runDir, port, built.log);
+    const embeddings = await spawnEmbeddingsFixture(EMBED_DIM);
+    const backend = new RealBackend(built.executable, runDir, port, embeddings, built.log);
     try {
       await backend.start();
       return backend;
     } catch (startError) {
+      // Startup already failed; surfacing a fixture-shutdown error here would
+      // displace the real cause, and an unclosed listener would keep this
+      // worker's event loop alive.
+      await embeddings.close().catch(() => {});
       try {
         // `stop` targets the exact assigned child and proves the port absent;
         // only that proof authorizes removal of this exact run directory.
@@ -205,6 +307,20 @@ class RealBackend {
       env: {
         ...process.env,
         HYLLA_FE_API_ADDR: `127.0.0.1:${this.port}`,
+        // The devserver refuses to start without a COMPLETE embedding route:
+        // every leaf is declared because each absent one is its own typed
+        // reject. Same values as hylla_test_support::embed_content_declaration,
+        // so the two fixtures cannot drift apart.
+        HYLLA_MODELS__EMBED_CONTENT__MODEL: "fixture/text-embedding-fixture",
+        HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM: String(EMBED_DIM),
+        HYLLA_MODELS__EMBED_CONTENT__MAX_INPUT_TOKENS: "8192",
+        HYLLA_MODELS__EMBED_CONTENT__MARGIN: "0",
+        HYLLA_MODELS__EMBED_CONTENT__TOKENIZER: "cl100k_base",
+        HYLLA_MODELS__EMBED_CONTENT__FALLBACK_POLICY: "split",
+        HYLLA_PROVIDERS__FIXTURE__BASE_URL: this.embeddings.baseUrl,
+        HYLLA_PROVIDERS__FIXTURE__AUTH_MODE: "none",
+        HYLLA_PROVIDERS__FIXTURE__TIMEOUT_MS: "30000",
+        HYLLA_PROVIDERS__FIXTURE__CONNECT_TIMEOUT_MS: "5000",
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -299,6 +415,7 @@ class RealBackend {
     // Preserve the DB/log evidence if exact-child teardown or port-absence
     // verification fails; only a proven-stopped backend permits removal.
     await this.stop();
+    await this.embeddings.close();
     await rm(this.runDir, { recursive: true });
   }
 }
