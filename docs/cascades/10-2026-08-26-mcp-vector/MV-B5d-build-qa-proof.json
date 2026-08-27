@@ -1,0 +1,41 @@
+{
+  "id": "MV-B5d-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "proof twin for MV-B5d",
+  "objective": "Confirm MV-B5d. RE-RUN the app-scoped nextest yourself and confirm 360/360. Verify the runtime is attached via hylla_fe_api::testing and NOT a hylla-ingest dependency. MOST IMPORTANTLY verify the test proves embeddings LAND rather than that the refusal stopped firing: confirm summary.embedded comes from the real IngestReport, that rows are read back through the REAL index via Storage::vector().top_k, that probe_k is STRICTLY GREATER than expected rows per DL-192, and that the assertion is scope-filtered to the fixture artifact rather than a global tally. Confirm no external sqlite3 count(*) is used anywhere.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5d"
+  ],
+  "paths": [
+    "app/src-tauri/src/hylla.rs"
+  ],
+  "crates": [
+    "app/src-tauri"
+  ],
+  "acceptance": [
+    "app/-scoped nextest re-run BY YOU, 360/360, literal output.",
+    "The embeddings-land proof traced to real bytes; confirm probe_k > expected rows and the scope filter, file:line RE-DERIVED.",
+    "Confirm the NotDeclared refusal is still covered and was not weakened; name the covering test and read it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B5d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

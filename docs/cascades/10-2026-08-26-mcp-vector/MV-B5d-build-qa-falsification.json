@@ -1,0 +1,41 @@
+{
+  "id": "MV-B5d-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "falsification twin for MV-B5d",
+  "objective": "REFUTE MV-B5d. THE CENTRAL RISK IS A TEST THAT PASSES FOR THE WRONG REASON. Read CASCADE_METHODOLOGY section 6.1 first. The builder declared its own residual: top_k returns the k nearest REGARDLESS OF DISTANCE, so the assertion proves row existence and count, not component values. Push on that - can the test pass with vectors that are garbage, wrong-width, all-zero, or belonging to a different artifact? Check whether the scope filter genuinely excludes other artifacts. Check whether assert_eq!(hits.len(), embedded) can be satisfied by rows the ingest did not create, e.g. left over from a prior test in the same in-memory store. Then attack the ordering claim: testing::dimension() is configured BEFORE ensure_schema because F32_BLOB(dim) is rendered there - construct the case where that ordering is violated and say whether anything catches it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5d"
+  ],
+  "paths": [
+    "app/src-tauri/src/hylla.rs"
+  ],
+  "crates": [
+    "app/src-tauri"
+  ],
+  "acceptance": [
+    "State whether the test can pass with wrong-width, zero, or foreign-artifact vectors; demonstrate or refute.",
+    "Attack the dimension-before-ensure_schema ordering; say whether a violation is caught or silent.",
+    "Judge whether the declared residual is correctly scoped or conceals a real gap."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B5d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

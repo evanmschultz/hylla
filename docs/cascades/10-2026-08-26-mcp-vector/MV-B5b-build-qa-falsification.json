@@ -1,0 +1,41 @@
+{
+  "id": "MV-B5b-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "falsification twin for MV-B5b",
+  "objective": "REFUTE MV-B5b. The ruling is that the desktop app ALWAYS LAUNCHES and a broken route surfaces at INGEST with the real cause. Attack both halves. (1) Find any startup path where a declared-but-unresolvable route still aborts, panics, or leaves the shell in a degraded state that a user cannot diagnose - including a resolve that HANGS rather than erroring, since a network-reaching resolver on the startup path would block the shell. Check whether resolve_content_embedding_runtime can perform I/O. (2) Find any path where the Tauri surface reports a MISSING declaration when one is present. (3) The error is only surfaced via log::error! at startup - assess whether a desktop user can ever actually see the cause, and whether that satisfies the constitution's fail-loud requirement or merely appears to.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5b"
+  ],
+  "paths": [
+    "app/src-tauri/src/hylla.rs"
+  ],
+  "crates": [
+    "app/src-tauri"
+  ],
+  "acceptance": [
+    "Enumerate every startup failure mode incl. blocking I/O and hangs; report any that breaks the always-launches ruling.",
+    "Rule on whether log::error! to stderr constitutes fail-loud for a desktop shell, with reasoning.",
+    "Attempt to produce a wrong-cause report at the Tauri surface; report the case or state none exists with paths checked."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B5b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

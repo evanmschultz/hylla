@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Wire the Tauri shell onto the deferred typed refusal",
   "objective": "app/src-tauri is EXCLUDED from the cargo workspace, so no workspace gate compiles it and a LiveFeApi::new signature change breaks Tauri while every workspace check stays GREEN. This droplet exists because that blindness is structural, not because the change is large. RE-DERIVE the call sites - they were app/src-tauri/src/hylla.rs:292 and :351.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5c"
@@ -85,5 +85,15 @@
       "body": "THE RULING'S PREMISE WAS FALSE ON THE BYTES AND THE BUILDER MEASURED IT RATHER THAN FORCING A PASS. This node's prior comment asserted 'wiring makes it pass' for hylla::tests::graph_head_command_advances_after_a_real_write, and the orchestrator's dispatch brief repeated that assertion. BOTH WERE WRONG. Orchestrator re-verified: app/src-tauri/src/hylla.rs:363 declares a #[cfg(test)] state() helper that constructs Arc::new(LiveFeApi::new(storage.clone())) directly at :369, and the red test calls state() at :672. It never enters build_state_from, so no amount of production start-up wiring can reach it. The test is STILL RED (359/360). Acceptance clause 1 - Tauri ingest of eligible content SUCCEEDS with embeddings - is therefore NOT demonstrated, so this node is NOT complete. Reaching that test needs hylla_ingest::testing, which is cfg(feature=test-doubles) and not re-exported by fe-api. Split out as MV-B5d."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "Production start-up wired through the fe-api re-exported resolver in build_state_from; shadowing local EMBED_CONTENT_ALGO deleted, single-sourced from hylla_fe_api (orchestrator byte-verified: rg 'const EMBED_CONTENT_ALGO' app/src-tauri/src/hylla.rs = ZERO)",
+      "App cannot panic on an unresolvable route: the Err arm is consumed by with_unresolvable_content_embedding after a log, no ? and no early return, build_state_from continues to Ok",
+      "Acceptance clause 1 - Tauri ingest of eligible content SUCCEEDS with embeddings - NOW DEMONSTRATED by MV-B5d's read-back test, which this node could not reach on its own. 360/360 orchestrator-re-run",
+      "rg 'hylla-ingest' app/src-tauri/Cargo.toml = ZERO; no hylla-ingest dep added to the Tauri graph",
+      "Audit a4624d7ef7a8ce6ae: 0 git mutations, 0 out_of_scope, single file app/src-tauri/src/hylla.rs"
+    ],
+    "ts": "2026-08-27T14:38:46Z"
+  }
 }

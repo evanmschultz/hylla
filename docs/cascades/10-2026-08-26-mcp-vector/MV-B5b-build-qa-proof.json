@@ -1,0 +1,41 @@
+{
+  "id": "MV-B5b-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "proof twin for MV-B5b",
+  "objective": "Confirm MV-B5b against real bytes. Verify build_state_from resolves through the fe-api re-exported resolver and NOT a Tauri-local copy; verify the shadowing local EMBED_CONTENT_ALGO is gone and the shared one is used. Verify the app cannot panic on an unresolvable route by tracing every path from init_state through build_state_from - name the code that proves the Err is consumed rather than propagated. Re-run the app-scoped nextest yourself with CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri; a workspace command is NOT evidence because app/src-tauri is workspace-EXCLUDED.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5b"
+  ],
+  "paths": [
+    "app/src-tauri/src/hylla.rs"
+  ],
+  "crates": [
+    "app/src-tauri"
+  ],
+  "acceptance": [
+    "app/-scoped nextest re-run BY YOU, literal counts, 360/360 expected.",
+    "The no-panic claim traced to real code with file:line RE-DERIVED, not accepted from the report.",
+    "rg 'hylla-ingest' app/src-tauri/Cargo.toml re-run and confirmed ZERO."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B5b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
