@@ -1,0 +1,41 @@
+{
+  "id": "MV-V-d-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "proof twin for MV-V-d",
+  "objective": "Confirm each acceptance clause of MV-V-d against real bytes. Re-run all three rg checks yourself. Verify the reinforce pin at packaging/lagom/researcher.toml survives and that no args.mode table was added to any of the three profiles. Verify the three replacement descriptions are TRUE of the shipped hylla_search behaviour by tracing each clause to crates/hylla-mcp/src/tools/search.rs, and that the researcher profile's retained reinforcement clause is still accurate for that profile specifically.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-d"
+  ],
+  "paths": [
+    "packaging/lagom/researcher.toml"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "All three rg acceptance checks re-run by you with literal output.",
+    "Each of the three replacement descriptions traced clause-by-clause to production bytes, file:line RE-DERIVED.",
+    "Confirm no pin, no constraint and no tools section was added, and the existing reinforce pin is byte-identical."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

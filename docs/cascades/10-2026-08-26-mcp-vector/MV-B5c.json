@@ -7,7 +7,7 @@
   "lens": null,
   "title": "LiveFeApi carries a typed declared-but-unresolvable runtime state",
   "objective": "DEVELOPER-RULED 2026-08-26: the desktop app takes DEFERRED TYPED REFUSAL, not launch-fatal. The Tauri shell is the last unwired ingest surface, and wiring it naively would create a case that does not exist today - a declared-but-BROKEN route (unset key env var, missing provider base_url) panicking the whole terax shell at startup, taking its unrelated terminal, editor and git surfaces down with it and printing the real error only to stderr. The ruled shape: THE APP ALWAYS LAUNCHES, and a broken route surfaces AT INGEST as the REAL ContentRuntimeError. The alternative rejected on the way - attach nothing and let the guard fire - would report MissingEmbeddingDeclaration when the declaration is PRESENT and only the route failed, which is fail-loud with the WRONG CAUSE and the first rule forbids exactly that.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5a-2"
@@ -41,5 +41,16 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "Three states as enum ContentEmbedding{NotDeclared,Resolved,Unresolvable(Arc<ContentRuntimeError>)} api.rs:259-268 (byte-verified)",
+      "with_unresolvable_content_embedding api.rs:296; ingest_start matches state BEFORE any write so the pipeline guard cannot mislabel the cause",
+      "Test api.rs:1348 drives PRODUCTION resolver resolve_content_embedding_runtime(...).expect_err :1364 \u2014 produced, never constructed (byte-verified)",
+      "Two executed mutations both red: deleted arm -> MissingEmbeddingDeclaration{eligible_nodes:2}; wrong-cause MissingTokenizer -> caught. Restored, green",
+      "50/50 -p hylla-fe-api --features devserver (49 baseline +1); other two states proven by named passing tests",
+      "Audit aa6e495de287f0a52: 0 git mutations, 0 out_of_scope, single file api.rs"
+    ],
+    "ts": "2026-08-27T14:26:26Z"
+  }
 }

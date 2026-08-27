@@ -1,0 +1,41 @@
+{
+  "id": "MV-V-d-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "falsification twin for MV-V-d",
+  "objective": "REFUTE MV-V-d. Three profiles were edited to describe a capability; the risk is prose that is true of the CODE but false of what THIS PROFILE can actually reach. Check whether each profile's lagom policy actually permits vector mode at all - if a profile's projected schema cannot carry mode, then advertising vector search to that profile's agent is a NEW false claim replacing the old one. The droplet asserts mode needs no pin to pass through; verify that against the lagom projection code rather than against the node record's argument. Also check the researcher clause 'without activation reinforcement' is true for researcher ONLY and was not copied into the other two.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-d"
+  ],
+  "paths": [
+    "packaging/lagom/researcher.toml"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "For EACH of the three profiles, state whether its projection actually admits the mode argument, verified against lagom projection code and not against the record's reasoning.",
+    "Any profile whose description now advertises a capability that profile cannot reach is a BLOCKING finding.",
+    "Confirm no clause was cross-contaminated between profiles."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

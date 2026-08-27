@@ -1,0 +1,41 @@
+{
+  "id": "MV-B5c-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "proof twin for MV-B5c",
+  "objective": "Confirm each acceptance clause of MV-B5c. Re-run cargo nextest -p hylla-fe-api --features devserver and paste counts. Verify the three states are genuinely distinct at the ingest decision point and that the Unresolvable arm returns BEFORE any corpus write. Verify the test drives the PRODUCTION resolver hylla_ingest::resolve_content_embedding_runtime rather than constructing a ContentRuntimeError, and that the typed error survives downcast through the FeError carrier.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5c"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "cargo nextest -p hylla-fe-api --features devserver re-run by you, literal counts.",
+    "The error verified as resolver-PRODUCED at the real call site, file:line RE-DERIVED.",
+    "Re-run BOTH mutations yourself - deleted arm and plausible-wrong-cause - and paste both red outputs. Do not accept the builder's transcript as evidence."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B5c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

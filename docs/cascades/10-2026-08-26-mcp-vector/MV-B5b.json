@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Wire the Tauri shell onto the deferred typed refusal",
   "objective": "app/src-tauri is EXCLUDED from the cargo workspace, so no workspace gate compiles it and a LiveFeApi::new signature change breaks Tauri while every workspace check stays GREEN. This droplet exists because that blindness is structural, not because the change is large. RE-DERIVE the call sites - they were app/src-tauri/src/hylla.rs:292 and :351.",
-  "status": "blocked",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "MV-B5c"
@@ -73,6 +73,16 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "DEVELOPER-RULED AND RE-SCOPED. The fork this node surfaced is decided: DEFERRED TYPED REFUSAL. The app ALWAYS LAUNCHES; a declared-but-broken route surfaces at INGEST carrying the real ContentRuntimeError. MV-B5c builds that state in hylla-fe-api and now blocks this node; this one consumes it. TWO THINGS THIS NODE NOW OWNS, both from the builder's own analysis. (1) Wire the runtime through the fe-api seam that ALREADY EXISTS FOR THIS PURPOSE and has zero Tauri consumers: hylla-fe-api re-exports resolve_content_embedding_runtime, with a test locking that re-export specifically so Tauri need not depend on hylla-ingest privately. (2) THE RED IS THIS NODE'S: terax hylla::tests::graph_head_command_advances_after_a_real_write currently FAILS on the missing-declaration refusal, and the developer ruled it closes with this decision - wiring makes it pass. Also fold in the one-line duplication the builder found: app/src-tauri/src/hylla.rs:243 declares a LOCAL EMBED_CONTENT_ALGO shadowing the shared constant, harmless only while the strings happen to match. NOTE FOR VALIDATION: cargo check on this crate COMPILES tests without RUNNING them and returned exit 0 over that red - use cargo nextest run against the standing tauri gate dir, never check alone."
+    },
+    {
+      "ts": "2026-08-27T14:32:58Z",
+      "author": "orchestrator",
+      "body": "PRODUCTION WIRING SHIPPED; NODE STAYS OPEN. Builder wired build_state_from through the fe-api re-exported resolver, deleted the shadowing local EMBED_CONTENT_ALGO, and proved the app cannot panic on an unresolvable route (Err consumed by with_unresolvable_content_embedding after a log, no ? and no early return; ingest re-emits the typed cause). Falsifier intact: rg 'hylla-ingest' app/src-tauri/Cargo.toml = ZERO. Tauri crate 359/360, fmt clean for that crate. ORCHESTRATOR BYTE-VERIFIED all of it."
+    },
+    {
+      "ts": "2026-08-27T14:32:58Z",
+      "author": "orchestrator",
+      "body": "THE RULING'S PREMISE WAS FALSE ON THE BYTES AND THE BUILDER MEASURED IT RATHER THAN FORCING A PASS. This node's prior comment asserted 'wiring makes it pass' for hylla::tests::graph_head_command_advances_after_a_real_write, and the orchestrator's dispatch brief repeated that assertion. BOTH WERE WRONG. Orchestrator re-verified: app/src-tauri/src/hylla.rs:363 declares a #[cfg(test)] state() helper that constructs Arc::new(LiveFeApi::new(storage.clone())) directly at :369, and the red test calls state() at :672. It never enters build_state_from, so no amount of production start-up wiring can reach it. The test is STILL RED (359/360). Acceptance clause 1 - Tauri ingest of eligible content SUCCEEDS with embeddings - is therefore NOT demonstrated, so this node is NOT complete. Reaching that test needs hylla_ingest::testing, which is cfg(feature=test-doubles) and not re-exported by fe-api. Split out as MV-B5d."
     }
   ],
   "outcome": null

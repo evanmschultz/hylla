@@ -617,6 +617,46 @@ SUPPORTED, because presence is genuinely what it checks. Only the falsifying que
 assertion tell the difference?* — reaches the defect. Both shapes above were returned SUPPORTED with
 no findings by a proof lens over the same bytes.
 
+### 6.2 A LITERAL SEARCH STRING IN AN ACCEPTANCE CLAUSE IS A CEILING, NOT A FLOOR
+
+**A clause that names the exact command to run teaches the builder to run exactly that command and
+stop.** The clause is written to make acceptance falsifiable, which is right; but a builder reads a
+concrete `rg` invocation as the definition of done rather than as one probe among several, and the
+search inherits every blind spot of the string the planner happened to type.
+
+**MEASURED.** A droplet repairing a false tool description carried the acceptance clause
+`rg -n 'Hybrid keyword' over packaging returns ZERO hits`. The builder ran that pattern verbatim
+against the code tree, found and fixed three sites, and reported the defect closed. A fourth site
+survived: it read `hybrid keyword+vector`, lowercase, mid-sentence. The capital `H` copied from the
+acceptance clause made the pattern structurally incapable of matching it. Orchestrator
+byte-verification found it; a case-insensitive sweep would have found it in one call.
+
+**The compounding half is worse, and it is not about regex.** The same builder had ALREADY run a
+broader search whose output listed the missed file. It then read only the two files the node record
+predicted would be the consumers, discarding the rest of a complete list. **A complete result
+filtered through the record's hypothesis is no longer a complete result** — the record stopped being
+a starting point and became the boundary of what got looked at.
+
+**Both halves are the same failure: the record substituted for the search.**
+
+**So:**
+
+- **Write acceptance as the PROPERTY, and offer the command as an example.** "No occurrence of the
+  false claim survives anywhere in the tree, case-insensitively" is falsifiable without being a
+  ceiling. "`rg -n 'Hybrid keyword' packaging` returns zero" is a ceiling wearing a floor's clothes.
+- **Prefer case-insensitive and whole-tree by default** in any clause about eliminating a claim; a
+  claim recurs in prose, in rustdoc, in TOML and in test names, and each surface has its own casing
+  and punctuation conventions.
+- **When a search returns a file list, READ THE LIST.** Not the subset the brief predicted. A brief's
+  prediction of where a thing lives is the planner's hypothesis, and §11.1b already says every symbol
+  a planner writes is a claim. A predicted *file set* is exactly the same kind of claim and gets the
+  same treatment.
+
+**For the falsification lens:** when a droplet claims a class of defect is eliminated, re-run the
+elimination search yourself with the constraints relaxed — case folded, scope widened to the whole
+tree, punctuation loosened. A survivor is a finding against the droplet AND against the acceptance
+clause that let it survive.
+
 ## 7. `blocked_by` — the ONLY ordering primitive
 
 Planners set `blocked_by` at creation on every child depending on a sibling. A child cannot start

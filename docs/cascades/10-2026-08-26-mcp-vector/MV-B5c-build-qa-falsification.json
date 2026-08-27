@@ -1,0 +1,41 @@
+{
+  "id": "MV-B5c-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "falsification twin for MV-B5c",
+  "objective": "REFUTE MV-B5c. The whole point is that a declared-but-broken route must NOT report a MISSING declaration. Attack that: find any path where Unresolvable degrades into NotDeclared, or where the Arc carrier loses the concrete type so the caller sees a generic backend error with no cause. The builder itself flagged that FeError has no purpose-named variant and the error rides StorageError::Backend, so the devserver maps an operator-configuration fault to HTTP 500 rather than 400 - assess whether that misclassification is a finding at this node or correctly deferred. Also check the Arc<ContentRuntimeError> is genuinely shared per-call and cannot be mutated or replaced between ingests, and that get_artifact really publishes nothing on the refusal path.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5c"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "Attempt to construct a case where the wrong cause is reported; report the case or state none exists with the paths you checked.",
+    "Rule on the HTTP 500-vs-400 misclassification: finding here, or correctly deferred, with reasoning.",
+    "Confirm nothing is published on the refusal path, verified by a real read-back and not by the absence of a write call."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B5c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

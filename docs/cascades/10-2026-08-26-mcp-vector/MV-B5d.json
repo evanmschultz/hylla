@@ -1,0 +1,44 @@
+{
+  "id": "MV-B5d",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Tauri test helper attaches a real embedding runtime",
+  "objective": "MV-B5b wired PRODUCTION start-up onto the deferred typed refusal, but its acceptance clause 1 - Tauri ingest of eligible content SUCCEEDS with embeddings - remains UNDEMONSTRATED, and hylla::tests::graph_head_command_advances_after_a_real_write is STILL RED at 359/360. MEASURED REASON, orchestrator byte-verified: app/src-tauri/src/hylla.rs:363 declares a #[cfg(test)] state() helper constructing Arc::new(LiveFeApi::new(storage.clone())) at :369, and the red test calls state() at :672 - it never enters build_state_from, so production wiring structurally cannot reach it. THE ORCHESTRATOR HAS ALREADY MADE THE DEPENDENCY EDITS, because HYLLA.md section 2 forbids agents from touching dependencies: crates/hylla-fe-api/Cargo.toml now carries a test-doubles feature forwarding to hylla-ingest/test-doubles, crates/hylla-fe-api/src/lib.rs re-exports hylla_ingest::testing under that cfg, and app/src-tauri/Cargo.toml takes hylla-fe-api with features test-doubles as a DEV-dependency. Both crates verified compiling and rg 'hylla-ingest' app/src-tauri/Cargo.toml is still ZERO. RE-DERIVE all of it. THIS DROPLET ONLY CHANGES TEST CODE in app/src-tauri/src/hylla.rs.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5b"
+  ],
+  "paths": [
+    "app/src-tauri/src/hylla.rs"
+  ],
+  "crates": [
+    "app/src-tauri"
+  ],
+  "acceptance": [
+    "hylla::tests::graph_head_command_advances_after_a_real_write PASSES, and the app/-scoped nextest run goes 360/360. Paste literal before and after output.",
+    "The runtime is attached through hylla_fe_api::testing - the fe-api seam - NOT by adding a hylla-ingest dependency. Falsifiable: rg 'hylla-ingest' app/src-tauri/Cargo.toml must stay ZERO.",
+    "THE TEST MUST NOW PROVE EMBEDDINGS ACTUALLY LAND, not merely that ingest stopped refusing. Assert an embedding row exists per eligible content node, read back through the real index. A test that only stops failing proves the refusal was silenced, not that the invariant holds - and that is the section 6.1 vacuous class.",
+    "Do NOT weaken or delete the refusal. The NotDeclared path must still refuse; state which test still covers it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 0,
+    "test_loc": 20,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast. A workspace command is NOT evidence: app/src-tauri is workspace-EXCLUDED. Plus cargo fmt --manifest-path app/src-tauri/Cargo.toml -- --check."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

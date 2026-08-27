@@ -1,0 +1,41 @@
+{
+  "id": "MV-V-c-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "proof twin for MV-V-c",
+  "objective": "Confirm each acceptance clause of MV-V-c against PRODUCTION bytes and a re-run. Re-run cargo nextest -p hylla-mcp and cargo fmt --all -- --check yourself. Verify the drift-lock test reads the description off the ROUTER (HyllaServer::search_tool_router().list_all()) and not off a literal. Verify each clause of the shipped description is TRUE of real bytes: the no-mode keyword arm, the Some(mode) dispatch to hylla_search::vector_search, the ZeroBound guard on mode.k, the VectorUnavailable refusal with no keyword fallback, and the three VectorModeUnsupported details for version_range, cursor and historical pin.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-c"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "cargo nextest -p hylla-mcp re-run by you, literal counts pasted.",
+    "Each clause of the shipped hylla_search description traced to the production code that makes it true, with file:line RE-DERIVED.",
+    "The drift-lock test verified to read from the router, not a literal."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

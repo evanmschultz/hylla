@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Report the invalid-UTF8 rejection leg to the MCP caller",
   "objective": "THE LAST OPEN LEG OF EMBEDDINGS REQUIRED AT THE MCP SURFACE, and it is genuinely invariant work rather than completeness for its own sake. ORCHESTRATOR-DERIVED: crates/hylla-ingest/src/embedding.rs:388 computes prepared_count as nodes_seen MINUS (ineligible + invalid_utf8), subtracting the two SEPARATELY - so an invalid-UTF8 node is NOT ineligible. It PASSED eligibility and then failed to yield bytes. That makes it an ELIGIBLE content node that exits with NO embedding and NO reported rejection at the MCP surface, which is exactly what the invariant forbids. The record is at crates/hylla-ingest/src/report.rs:276 invalid_utf8(), carrying path, byte range and valid_up_to. RE-DERIVE all of these.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B1b"
@@ -40,6 +40,23 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-27T14:35:35Z",
+      "author": "orchestrator",
+      "body": "SCOPED ANSWER ON THE INVARIANT, and it is the RIGHT shape after three consecutive over-claims. The invalid-UTF8 LEG is closed: every eligible content node exiting hylla_ingest without an embedding is now reported per-node - over-cap via content_rejections, undecodable bytes via content_invalid_utf8. THE SURFACE AS A WHOLE IS NOT UNQUALIFIEDLY CLOSED. TWO RESIDUALS, both named rather than papered over, both outside this droplet's file scope. (1) None CONFLATES TWO STATES: report.rs:276 invalid_utf8() returns None for BOTH Vectorless AND Unknown (a preserved newer-wire-shape variant, report.rs:40), so a wire null means 'no vector capability' OR 'this build cannot decode this report'. The pre-existing sibling fields carry the identical conflation and their docstrings assert the vectorless reading; the builder MATCHED them rather than diverging, which is correct. is_unknown() exists and is not projected at all. (2) THE CALLER CANNOT RECONCILE THE ARITHMETIC: nodes_seen, eligible_count and prepared_count live on EmbeddingRunReport and are absent from IngestOutput, so the accounting eligible = prepared + ineligible + invalid_utf8 is validated only INSIDE hylla-ingest at report.rs:706-760 and the MCP caller trusts it rather than checking it. Neither is an eligible node exiting unreported TODAY; both are ways the report becomes unreadable or unverifiable."
+    }
+  ],
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "InvalidUtf8RejectionDto at ingest.rs:411 (Serialize+JsonSchema, node/path/start_byte/end_byte/valid_up_to/error_len); From impl :426; IngestOutput.content_invalid_utf8 :488; same Option::map shape as content_rejections at :497 so the three states cannot collapse (orchestrator byte-verified)",
+      "Fixture is GENUINELY invalid UTF-8, not constructed: ingest.rs:1476 extends raw bytes with [0xFF,0xFE]; 0xFF is legal at no position in any UTF-8 sequence. Rejection produced by running server.run_ingest through the production pipeline",
+      "Wire assertion, not in-memory and not containment: serde_json::to_value then json['content_invalid_utf8'] at :1515; for each record the test re-opens the reported path, slices [start_byte..end_byte] from real bytes, calls from_utf8().expect_err() and compares valid_up_to/error_len to the LIVE error. Expected values derived at assert time, no declared constant read back",
+      "BOTH mutations red with literal output. (1) presence collapse .map(|_| Vec::new()) -> caught, wire showed content_invalid_utf8:[]. (2) plausible WRONG reason valid_up_to:=start_byte -> caught, diff <0 >36. Restored, single-test green",
+      "449/449 -p hylla-mcp (448 baseline +1); cargo check --workspace --all-targets --all-features exit 0; cargo fmt --all -- --check exit 0",
+      "Audit a3e9405859b8d1e0b: 0 git mutations, 0 out_of_scope, 0 errors, 3 graphify calls, single file"
+    ],
+    "ts": "2026-08-27T14:35:35Z"
+  }
 }

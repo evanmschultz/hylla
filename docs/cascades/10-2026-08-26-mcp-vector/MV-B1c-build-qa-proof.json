@@ -1,0 +1,41 @@
+{
+  "id": "MV-B1c-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "proof twin for MV-B1c",
+  "objective": "Confirm MV-B1c's acceptance against production bytes. RE-RUN BOTH MUTATIONS YOURSELF - the presence collapse and the plausible-wrong-reason - and paste both red outputs; do not accept the builder's transcript. Re-run cargo nextest -p hylla-mcp and cargo fmt. Verify the fixture bytes are genuinely invalid UTF-8 and that the rejection is produced by the production pipeline rather than constructed. Verify the wire assertion derives expected values from the real file at assert time.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B1c"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Both mutations re-run BY YOU with literal red output pasted.",
+    "cargo nextest -p hylla-mcp re-run, literal counts.",
+    "The fixture's invalidity and the production-produced rejection traced to real bytes, file:line RE-DERIVED."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B1c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

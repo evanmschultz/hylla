@@ -1,0 +1,41 @@
+{
+  "id": "MV-V-c-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "falsification twin for MV-V-c",
+  "objective": "REFUTE MV-V-c. The droplet already missed one site because its own acceptance clause named a case-SENSITIVE rg pattern - see CASCADE_METHODOLOGY section 6.2. So: re-run the elimination search with constraints RELAXED - case folded, whole tree including docs/ and app/, punctuation loosened (hybrid keyword, hybrid+vector, keyword+vector, blend). ANY survivor is a finding. Then attack the drift-lock test: does description.contains(knob) actually DISCRIMINATE, or would some other substring satisfy it? Section 6.1 says containment is not a lock - test whether 'mode' can be satisfied incidentally. Finally check the shipped description for OVERCLAIM: it names three refusal conditions; confirm each is a real distinct code path and not one variant wearing three hats.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-c"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Relaxed-constraint elimination search re-run across the WHOLE tree; every survivor reported or ZERO stated with the literal command.",
+    "The containment assertions attacked for discrimination per section 6.1; state whether each can fail.",
+    "Every claim in the shipped description checked for overclaim against real dispatch paths."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

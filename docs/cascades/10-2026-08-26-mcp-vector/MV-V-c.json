@@ -7,7 +7,7 @@
   "lens": null,
   "title": "the generated hylla_search tool docs stop claiming hybrid search",
   "objective": "GENERATED TOOL DOCS is one of the seven invariants and hylla_search's shipped description is ALREADY FALSE - it advertises hybrid keyword plus vector while the dispatcher is keyword-only. Leaving it standing is not an option, and MV-V-b does NOT by itself make it true: a MODE is keyword OR vector chosen per call, which is NOT a hybrid blend of both in one query. So the repair is a REWORD to the mode-accurate truth, never a claim that shipping the mode retroactively justified the old wording. BYTE-VERIFIED, three Rust sites: crates/hylla-mcp/src/registry.rs:134 summary Hybrid keyword+vector search over the graph, crates/hylla-mcp/src/tools/search.rs:285 method rustdoc, and crates/hylla-mcp/src/tools/search.rs:291 the tool attribute description. The module rustdoc at crates/hylla-mcp/src/tools/search.rs:1-8 separately describes the module as a thin wrapper over hylla_search::search and is stale for the same reason - same edit cluster. WHY registry.rs IS LOAD-BEARING AND NOT COSMETIC: REGISTRY at crates/hylla-mcp/src/registry.rs:131 is consumed by crates/hylla-mcp/src/view.rs and crates/hylla-mcp/src/skills_content.rs, so that one string propagates into the generated docs AND into the agent-protocol skill seeded into every spawned RunDir. NO WIRE NAME IS MINTED HERE EITHER: the ToolSpec entry at crates/hylla-mcp/src/registry.rs:132-139 changes its summary text ONLY - wire_name, category, mutating, authority and planned are untouched, and the registry to router parity contract U5 is shown UNCHANGED. Verified there is no insta snapshot to update: find over crates/hylla-mcp for .snap returns nothing.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-V-b"
@@ -42,6 +42,27 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-27T14:28:35Z",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR WIDENED SCOPE 2 prod files -> 3, still inside the DL-143 hard cap. Byte-verification after round 1 found a FOURTH site of the same false claim the builder had not reported: crates/hylla-mcp/src/lib.rs:56 read 'hybrid keyword+vector search'. lib.rs was outside the declared paths; leaving a known-false claim in the tree because it sits one file outside a path list is the adjacent-unowned-scope trap. The widening is mine, not a builder overreach."
+    },
+    {
+      "ts": "2026-08-27T14:28:35Z",
+      "author": "orchestrator",
+      "body": "ROOT CAUSE OF THE MISS, builder-supplied and orchestrator-confirmed, and it indicts THIS RECORD rather than the builder. Mechanical cause: the builder ran rg -n 'Hybrid keyword' \u2014 case-SENSITIVE, copied verbatim from this node's own acceptance clause \u2014 and lib.rs:56 was lowercase mid-sentence, so the pattern structurally could not match. Process cause: an earlier search rg -n 'hylla_search' -l . DID return lib.rs, and the builder filtered that complete file list through the consumers this record predicted (view.rs, skills_content.rs) instead of reading the list it had. AN ACCEPTANCE CLAUSE THAT SPECIFIES A LITERAL SEARCH STRING TEACHES THE BUILDER TO RUN ONLY THAT STRING."
+    }
+  ],
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "FOUR false 'hybrid keyword+vector' sites closed: registry.rs:134 summary, search.rs #[tool(description)], search.rs method+module rustdoc, lib.rs:56. rg -in 'hybrid keyword' crates/ app/ packaging/ = ZERO repo-wide (orchestrator re-ran case-INSENSITIVE)",
+      "Description anchored to shipped bytes, each clause byte-verified by the builder: no-mode keyword arm; Some(mode) -> NonZeroU32 ZeroBound guard then hylla_search::vector_search; VectorUnavailable typed refusal with no keyword fallback; three distinct VectorModeUnsupported details for version_range/cursor/historical pin",
+      "Drift-lock test hylla_search_description_is_locked_to_the_wire_contract reads the description off HyllaServer::search_tool_router().list_all() \u2014 the ROUTER, not a literal \u2014 and cross-checks each knob against schema_for!(SearchParams). Not the section 6.1 vacuous class",
+      "448/448 -p hylla-mcp (447 baseline +1); cargo fmt --all -- --check clean (orchestrator re-ran, FMT CLEAN off cargo exit code directly)",
+      "Audit a241edddcd60a9e77: 0 git mutations, 0 out_of_scope, 3 graphify calls; edits confined to the three authorized files"
+    ],
+    "ts": "2026-08-27T14:28:24Z"
+  }
 }
