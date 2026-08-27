@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The FE stops surfacing retracted nodes that MCP suppresses",
   "objective": "TWO DIVERGENT PRODUCTION SEARCH PATHS WITH NO SHARED CONTRACT, and the divergence is user-visible. MCP calls search_weighted with blend weights and records activation; fe-api calls plain search with NO veracity gating, NO activation decay, NO UCB and NO reinforcement. Byte-verified consequence: A RETRACTED NODE at veracity zero is SUPPRESSED in MCP and SURFACED in the FE. Same corpus, same query, two answers - and the FE gives the wrong one.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -33,5 +33,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "SHIPPED at 823a5116. One file, 141 insertions / 4 deletions. Orchestrator re-verified 56 passed 0 skipped and fmt clean.\nTHE ROOT CAUSE WAS NOT A MISSING HELPER - THE HELPER ALREADY EXISTED AND THE FE SIMPLY WAS NOT CALLING IT. So no third copy was introduced and no scope widening was needed; the acceptance offered a BLOCKED-SCOPE exit and it was correctly not taken.\nTHE WEIGHTS COME FROM THE DECLARATION, NOT FROM CONSTANTS: they resolve from hylla-config's weights defaults layer through a real cascade, byte-for-byte the same construction the MCP server uses. Orchestrator verified there is no compiled weight literal in the file.\nIT AVOIDED A TRAP THAT WOULD HAVE SILENTLY BROKEN DECAY. The decay origin is HEAD-resolved from graph_head, or the query's own pin when it carries one. The builder noticed that a sibling function in the SAME FILE uses a max-integer snapshot to mean HEAD, and reasoned that reusing it as a decay ORIGIN would have decayed every activation to the floor - correct, and exactly the kind of plausible-looking reuse that ships a silent ranking bug.\nTHE ACTIVATION QUESTION WAS ANSWERED NO, WITH A REAL ARGUMENT, and the acceptance deliberately did not force it. Reinforcement is a durable write to the ranking signal; MCP reinforces on served ids because an agent pulling context is a deliberate retrieval act behind an explicit flag, whereas an FE search box fires per query and per keystroke and its results are DISPLAYED rather than consumed. Reinforcing there would feed a high-volume low-intent signal that the agent-side signal then competes against - rich-get-richer driven by typing speed. And the choice is locked rather than merely stated: the test asserts the activation table is EMPTY after an FE search, so an accidental future reinforce fails loudly.\nTHE TEST CARRIES ITS OWN DIVERGENCE CONTROL, which is what makes it more than a pass: it asserts the FE order now matches the MCP ranking call, that the retracted hit's blended score is exactly zero rather than merely reordered, AND that the UNWEIGHTED call still gives the retracted and clean hits EQUAL scores. That third assertion keeps the original defect demonstrable, so deleting the weighted call reds the test.\nHONESTY CAVEAT THE BUILDER RAISED UNPROMPTED: the second arm is the MCP RANKING LEG with identical weights, not the literal MCP tool, because invoking the server from this crate needs a dev-dependency it was forbidden to add. Stated rather than glossed.\nNO pub SIGNATURE MOVED, so the Tauri surface will not break on arity - but FE search ORDER and SCORES now change and one extra head round trip occurs on unpinned queries. The concurrent e2e droplet was warned directly.\nOWED FOLLOW-UP, correctly scoped out: the MCP leg accepts host-injected operator weight tuning and the FE has no equivalent seam, because the hosts that own the cascade are the devserver bin and the Tauri shim, neither editable here. Until then the FE ranks with the shipped default declaration, which equals a default MCP server exactly."
+    ],
+    "ts": "2026-08-27"
+  }
 }

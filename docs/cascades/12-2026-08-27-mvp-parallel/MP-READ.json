@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Agents can READ through Hylla, closing the GDD loop",
   "objective": "BYTE-VERIFIED PRODUCT GAP. The registry ships hylla_gdd_commit, hylla_gdd_abandon and hylla_gdd_resume and there is NO READ TOOL - the full wire-name list carries no region-read and no whole-file-read surface. So HYLLA.md section 1's stated product goal, that agents edit through Hylla's GDD tools and never their built-in file tools, is UNIMPLEMENTABLE: an agent must use its builtin Read to know what to edit. Editing without reading is half a loop.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [],
   "paths": [
@@ -33,5 +33,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "SHIPPED at 5a7300d7. Two files, 275 insertions / 1 deletion. Orchestrator re-verified 456 passed 0 skipped and fmt clean, and confirmed the explicit wire name is present rather than defaulted.\nTHE LOOP IS GENUINELY CLOSED, and the test proves it rather than asserting it: read a region, build the new text BY TRANSFORMING WHAT WAS READ, apply the edit, then read again and see the new text and a DIFFERENT region hash. No builtin file tool appears anywhere in the cycle. That derived-from-the-read step is what makes it a loop rather than two adjacent calls.\nTHE WHOLE-FILE ARM TARGETS THE REAL PRODUCER SHAPE: a locator-less code.File carrying the source in content, which is exactly what the ingest builder mints. It returns the full source with no path, no start byte and no region hash.\nTHE GATE REASONING IS THE BEST PART, and it went both ways deliberately. APPLIED: the tool-scope check, the shared write-authority binding, the trust gate before any disk touch with symlink canonicalization and bytes read from the canonical target rather than the caller's alias, and the write-kind predicate - so what a read may SHOW equals what the edit legs may TOUCH.\nIT USED THE WRITE GATE RATHER THAN A SNAPSHOT-PINNED READ, and the reason is exact: this returns LIVE WORKTREE bytes, which no snapshot pin describes, so accepting a version pin and then reading disk would be a LIE. The consequence is stated plainly rather than hidden - a lagom-bound spawn with no session identity is refused, fail-closed, and should use the snapshot-pinned node read instead.\nAND IT DECLINED THE LSP GATE WITH A REAL ARGUMENT: that gate exists because a code-LANDING leg makes a structural claim the IDE stack must be able to serve. Reading bytes parses nothing and makes no such claim, and requiring a configured server to READ would deny reads of code the same agent can already reach through another tool - zero safety bought. It likewise declined the write-band session, band-adoption and reserve machinery, because a read mutates nothing and must never leave a pin.\nIT NAMED ITS OWN ASYMMETRY FOR A FALSIFIER: the whole-file arm is graph-resident so it touches no disk and therefore has no path to a trust check. It argued the exposure is nil because that content is already reachable untrusted through the node read - and flagged it anyway rather than letting it pass silently.\nIT HEEDED THE rmcp NAMING HAZARD: the tool carries an explicit wire name rather than defaulting to the function identifier, which would have been live on the router and invisible to every oracle.\nA DOC ORACLE CAUGHT IT ON THE FIRST RUN - a module header test asserting the file states exactly the wire surface it routes - and it fixed the header rather than the test. Registry-router bidirectional parity and three authority-class locks all stay green.\nIT CORRECTED MY BASELINE AGAIN: I said 508, the re-derived figure is 453 pre-droplet. THAT IS THE THIRD STALE COUNT I HAVE HANDED A BUILDER THIS SESSION - stop quoting baselines not measured in the same session."
+    ],
+    "ts": "2026-08-27"
+  }
 }
