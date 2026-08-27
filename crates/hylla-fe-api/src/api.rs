@@ -1348,11 +1348,6 @@ mod tests {
         }
     }
 
-    /// A declaration that is PRESENT but unresolvable surfaces its REAL cause at
-    /// ingest — never the missing-declaration reject, which would send an
-    /// operator to add a declaration that is already there. The error is not
-    /// constructed here: the shared resolver produces it from a real cascade
-    /// whose provider names an unset key variable.
     /// NOT `HYLLA_`-prefixed: that namespace rejects as an invalid NAME before
     /// the unset-variable path is reached.
     const ABSENT: &str = "FE_API_TEST_ABSENT_EMBED_KEY";
@@ -1377,6 +1372,9 @@ mod tests {
             .expect_err("an unset key variable must not resolve a runtime")
     }
 
+    /// A declaration that is PRESENT but unresolvable surfaces its REAL cause at
+    /// ingest — never the missing-declaration reject, which would send an
+    /// operator to add a declaration that is already there.
     #[tokio::test]
     async fn unresolvable_declaration_surfaces_its_real_cause_not_the_missing_reject() {
         let resolve_error = absent_key_resolve_error();
@@ -1429,14 +1427,27 @@ mod tests {
     /// the host's configuration, so the wire status a client branches on must be
     /// `400`. Falling into the impl's catch-all reports it as a server fault and
     /// turns this red.
-    #[test]
-    fn unresolvable_content_embedding_responds_400_not_500() {
+    #[tokio::test]
+    async fn unresolvable_content_embedding_responds_400_not_500() {
         let error = FeError::UnresolvableContentEmbedding(Arc::new(absent_key_resolve_error()));
         let response = error.into_response();
         assert_eq!(
             response.status(),
             StatusCode::BAD_REQUEST,
             "an unresolvable declaration is caller configuration, never a server fault"
+        );
+
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("json envelope");
+        let message = json["error"].as_str().expect("error string");
+        // `400` alone reads the same on both embedding variants; the carried
+        // variable NAME is the only wire-visible signal that sends an operator
+        // to the broken route instead of to an absent declaration.
+        assert!(
+            message.contains(ABSENT),
+            "body names the unresolvable cause, got {message}"
         );
     }
 
@@ -1460,6 +1471,26 @@ mod tests {
         let _ = LiveFeApi::new(storage)
             .with_content_embedding(Ok(hylla_ingest::testing::content_embedding_runtime()))
             .with_content_embedding(Err(absent_key_resolve_error()));
+    }
+
+    /// The two `should_panic` locks above run with debug-assertions ON, so a
+    /// `debug_assert!` downgrade passes them while a release build drops the
+    /// guard and restores the silent overwrite. Source form is the only signal
+    /// left, so this reads it.
+    #[test]
+    fn the_overwrite_guard_survives_a_release_build() {
+        let setter = include_str!("api.rs")
+            .split_once("pub fn with_content_embedding(")
+            .expect("setter present")
+            .1
+            .split_once("\n    }\n")
+            .expect("setter body")
+            .0;
+        assert!(
+            !setter.contains("debug_assert!"),
+            "guard must hold in release, got:\n{setter}"
+        );
+        assert!(setter.contains("assert!("), "guard present:\n{setter}");
     }
 
     /// G-encoding: a fe-api-recorded release version is bit-packed through the
