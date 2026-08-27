@@ -10,61 +10,84 @@
 
 ### START HERE — THE NEXT UNIT OF WORK
 
-**GOAL: embeddings and vector search END TO END through MCP.** MCP ingest publishes a vector-less
-graph and `vector_search` has zero production callers, so the capability Hylla exists for is
-unreachable. **Acceptance is ONE executed probe: ingest a real fixture through the MCP tool, then
-vector-search it and get hits.** That probe fails today; it must pass at close.
+**THE `mcp-vector` ACCEPTANCE PASSED. Embeddings and vector search work END TO END through MCP.**
+`MV-P1`, executed 2026-08-27: ingest a real fixture through the `hylla_ingest` MCP tool over stdio
+JSON-RPC against a spawned `hylla serve`, then vector-search it through `hylla_search` with `mode`
+set — **9 hits, k=50**. Evidence: `docs/evidence/MV_P1_MCP_VECTOR_E2E.txt`.
 
-**THE TWO UNITS, AND THEY ARE SERIAL NOT PARALLEL:**
+**It used a REAL model over the network**, not a fixture embedder: `openrouter/openai/text-embedding-3-small`,
+dim 1536, the canonical §8 route. So the openai-compat provider adapter is proven too. It proves
+NOTHING about other providers, nothing about historical windows (`top_k` is HEAD-only by signature),
+and nothing about corpus scale.
 
-1. **Wire `.with_content_embedding(...)` into the MCP ingest path.**
-   `crates/hylla-mcp/src/tools/ingest.rs` builds `IngestPipeline::new(...)` and never calls it; the
-   only production caller repo-wide is `crates/hylla-cli/src/cmd/ingest.rs`, which does it correctly
-   and is the working reference. **RE-DERIVE both line numbers.** Vectorless is currently an accepted
-   branch (`pipeline.rs` `EmbeddingRequest::Vectorless`); per `HYLLA.md` §1 it MUST HARD-FAIL when
-   eligible content is present — with the persisted, REPORTED rejection §6.3.2 permits, never a
-   silent pass.
-2. **Give `hylla_search::vector_search` a production caller** — an MCP tool. Today it is referenced
-   only inside its own crate.
+**Verified by reading rows, never a success report.** `count(node_id)` = 9, all nine enumerated at
+`length(embedding) = 6144` (1536×4), confirming the declared dimension reached disk. The two
+originally-broken sites are genuinely repaired: `crates/hylla-mcp/src/tools/ingest.rs` chains the
+runtime onto the pipeline (and it is a required, non-optional ctor param, so it cannot be omitted),
+and `crates/hylla-mcp/src/tools/search.rs` is a real production caller of `hylla_search::vector_search`.
+**RE-DERIVE those line numbers.**
 
-Both touch `hylla-mcp`, so their narrowest test command overlaps at `-p hylla-mcp` and METHODOLOGY
-§2.3 **forbids running them concurrently**. Unit 2 is `blocked_by` unit 1. Do not fan them out.
+**DL-192 REPRODUCED LIVE during that probe**, on this corpus, same session, identical rows:
+`count(*)` returned **0** while `count(node_id)` returned **9**. Verifying this invariant the obvious
+way records a false zero and concludes the embeddings leg is broken. It is not.
 
-**Unit 1 is NOT a one-crate droplet**, but the reason is NOT the one previously stated here.
-`resolve_content_embedding_runtime` does NOT exist only in `hylla-cli`: the SHARED resolver already
-landed at `crates/hylla-ingest/src/content_runtime.rs:239`, exported `hylla-ingest/src/lib.rs:40`
-and re-exported `hylla-fe-api/src/lib.rs:31`. `hylla-mcp` already depends on `hylla-ingest`, so
-**no lift is needed**. `crates/hylla-cli/src/cmd/common.rs:277` is a DUPLICATE `anyhow` copy still
-called from `cmd/ingest.rs:190` — one of four definitions of `EMBED_CONTENT_ALGO`
-(`content_runtime.rs:31`, `common.rs:178`, `hylla-fe-api/src/bin/devserver.rs:113`,
-`app/src-tauri/src/hylla.rs:243`). Deduping is EMB2-C and is OUT of this unit's scope.
+### WHAT IS OWED BEFORE `mcp-vector` CAN CLOSE
 
-**THE ENUM WITH BLAST RADIUS IS `IngestError`, and it was not the one to watch.**
-`EmbeddingRunReportState` (`hylla-ingest/src/report.rs:37`, no `pub`) and `EmbeddingRequest`
-(`pipeline/checkpoint_digest.rs:40`, `pub(crate)`) are BOTH crate-private — `rg` for either outside
-`hylla-ingest` returns zero. But `crates/hylla-fe-api/src/api.rs:201-214` matches ten `IngestError`
-variants and `:215` is a CATCH-ALL `other => FeError::Storage(StorageError::Backend(...))`, so a new
-variant compiles clean and is SILENTLY RECLASSIFIED. Scope `api.rs` in; do not rely on an exhaustive
-match to catch it, because there isn't one.
+**1. 89 BUILD-QA TWINS ARE UNRUN, and this is now TOOL-ENFORCED.** `check_nodes.py` previously
+required only that a twin RECORD EXIST; nothing read its `status`, so a build sat `complete` with
+both lenses `pending` and the cascade validated GREEN. That rule now reads status, and the debt is
+visible: **75 `mcp-vector`, 11 `seal-enforce`, 3 `toolgate`**.
+**`seal-enforce` WAS NOT ACTUALLY CLOSED** — it was GREEN and recorded complete while 11 of its
+twins had never run. Reopened.
 
-**THIS WORK IS ALREADY PLANNED AS `EMB2-B` / `EMB2-D`** in `docs/cascades/emb2.md:199,201,290-320,
-387-395`, unlanded. A new cascade MUST adopt or supersede those, never duplicate them.
+**2. THE BURN-DOWN MINTS NOTHING NEW — dev-ruled 2026-08-27.** Twin findings are parked as records
+on existing nodes, never spun into fresh droplets. Each droplet mints two more twins, so minting
+during a burn-down never converges.
 
-**WHY THIS FIRST:** `HYLLA.md` §1 states the invariant plainly — an ingest containing eligible content
-MUST HARD-FAIL rather than publish a wholly vector-less result — and MCP ingest violates it today.
+**3. THREE FINDINGS PARKED, all byte-verified, none fixed:**
+- **The invalid-UTF8 reporting path `MV-B1c` built is UNREACHABLE end to end.** A non-UTF-8 file
+  fails the WHOLE ingest with a CAS drift error: `crates/hylla-storage-libsql/src/vector.rs`
+  recomputes the content fingerprint from content read back as a `String`, and a non-UTF-8 payload
+  does not round-trip, so the fingerprint drifts and the write is refused. Three unit tests in
+  `hylla-ingest` cover the omission path and NONE exercises the libsql CAS write — green units, red
+  end-to-end. **This is the composition-gap class, hit twice in one cascade.**
+- **Live under-documentation at `crates/hylla-mcp/src/lib.rs`**: the `concepts` module doc names two
+  wire tools while the registry ships four non-`planned` ones. The IDENTICAL defect was found and
+  fixed in `tools/concepts.rs` and missed one file up. No oracle sees it — the `lib.rs` block oracle
+  has no coverage direction and its floor is a slack threshold.
+- **rmcp DEFAULTS a tool's name to its function identifier** when the `name` attribute is omitted
+  (verified in the vendored `rmcp-macros` source). A `#[tool]` without an explicit name is LIVE on
+  the router and invisible to every oracle; with no registry row, nothing catches it at all. There
+  is no router→registry sweep — the parity tests are hand-listed arrays.
 
-**RUN THESE IN PARALLEL — none blocks the above, and an idle cascade is wasted wall clock:**
-- **`seal-enforce` — CLOSEOUT ONLY.** All droplets shipped, 44 nodes GREEN, suite 78/78. Needs the
-  parked falsification twins re-run (their findings became SE-B10/SE-B11, both shipped), the
-  SE-B10/B11 twins, SE-C1, and the two cascade-root twins.
-- **`toolgate` — RESTRUCTURE then build.** Live defect: `2>&1`, `>/dev/null` and `>&2` are DENIED for
-  every write-confined persona because `_redirect_target` hands `&1` to a path check. Four separate
-  agents hit it in one session. **Read DL-238 before planning** — it rules the OS sandbox supersedes
-  the interpreter ban.
+**4. REMAINING BUILD DROPLETS**, all ordered: `MV-B5h`, `MV-B5j`, `MV-B5k` (gates the doctest seal),
+`MV-D-b3c`, `MV-B5a-4`.
+
+### TWO CHECKER RULES LANDED 2026-08-27 — expect RED where you previously saw GREEN
+
+- **Build-QA must RUN, not merely exist.** See owed-item 1.
+- **Two build droplets sharing a `paths` entry must be ORDERED by the blocker graph.** Unordered
+  siblings may dispatch concurrently onto the same bytes. This caught 10 real pairs, 8 of them still
+  live, including two PENDING droplets both owning `crates/hylla-test-support/src/fixtures.rs`. All
+  are now ordered. **It only sees shared `paths` — cross-crate dependency coupling (editing a crate a
+  sibling dev-depends on) is still orchestrator judgement.**
+
+**SIZING REMAINS DELIBERATELY UNENFORCED — dev-ruled 2026-08-27.** `sizing` is recorded and read by
+lenses; DL-143's caps are not machine-checked and a proposal to enforce them was declined.
+
+### RUN THESE IN PARALLEL — none blocks the above
+
+- **`seal-enforce` — 11 unrun twins**, plus SE-C1 and the two cascade-root twins.
+- **`toolgate` — 3 unrun twins**, then RESTRUCTURE then build. Live defect: `2>&1`, `>/dev/null` and
+  `>&2` are DENIED for every write-confined persona because `_redirect_target` hands `&1` to a path
+  check. **Read DL-238 before planning** — it rules the OS sandbox supersedes the interpreter ban.
 - **The DL-238 sandbox probe — staged and NOT run.** Layered settings at
   `docs/evidence/SANDBOX_CANDIDATE.json`. **PROBE FIRST, then enable** — dev-ruled. The two decisive
   checks: whether `allowWrite` ADDS to or REPLACES the default, and whether a shell write into
   `.claude/` is actually refused.
+- **`TG-R1b`** — `subagent_gate.py` has an `IndexError` that fails **OPEN** for unconfined agents.
+  It is the capability boundary; a boundary that returns ALLOW on an unexpected exception violates
+  HYLLA.md §1 outright.
 
 **DO NOT START, and say so if asked:** `seal-migrate`, `tooling`, `emb-batch`, `t0-eviction`,
 `pdfcaps`. All have open work; none blocks the product goal.
@@ -74,10 +97,7 @@ this work's subject) · `docs/consolidation/PLAN.md` Part 2 (the wider orphan ma
 remaining §0-START blocks, **re-deriving every count** · `HYLLA.md` §1 (the invariant being violated).
 
 
-**The product goal is EMBEDDINGS + VECTOR SEARCH END TO END THROUGH MCP.** MCP ingest publishes a
-vector-less graph and `vector_search` has zero production callers, so the capability Hylla exists for
-is unreachable. Acceptance is one executed probe: ingest through the MCP tool, then vector-search and
-get hits. It fails today.
+**The product goal — EMBEDDINGS + VECTOR SEARCH END TO END THROUGH MCP — IS MET.** The blocks below predate that and describe it as unreachable; where they do, the START HERE section above supersedes them. The acceptance probe passed 2026-08-27 with a real model; evidence in `docs/evidence/MV_P1_MCP_VECTOR_E2E.txt`.
 
 **`docs/consolidation/` is the evidence base and it is NEW.** Eight research slices plus `PLAN.md`.
 `R1_CODE_REALITY.md` is the anchor — a verified WIRED / ORPHANED / NOT BUILT map, 22 / 14 / 2, with
