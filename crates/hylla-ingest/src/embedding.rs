@@ -1687,7 +1687,11 @@ mod tests {
         ];
 
         for (node, expected, why) in &cases {
-            assert_eq!(eligible_content_count([node]), usize::from(*expected), "{why}");
+            assert_eq!(
+                eligible_content_count([node]),
+                usize::from(*expected),
+                "{why}"
+            );
         }
         assert_eq!(
             eligible_content_count(cases.iter().map(|(node, _, _)| node)),

@@ -1,0 +1,40 @@
+{
+  "id": "MV-D-c1-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-D",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: the on-disk serve reject is observed, not assumed",
+  "objective": "Confirm each acceptance clause of MV-D-c1 against PRODUCTION bytes and a re-run. RE-RUN THE SABOTAGE YOURSELF - make with_gdd_wal ignore its parameter, watch the test go red, restore - rather than trusting captured output. Verify the :memory: arm KEPT its settings.db-absent assertion and its positive controls, since the risk in adding observability is trading one blind spot for another. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? A control probe is what turns an existence check into a falsifiable one.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-D-c1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ZERO production LOC beyond the one comment edit at crates/hylla-cli/src/cmd/serve.rs - re-derive with git diff -U0.",
+    "The :memory: arm kept its settings.db-absent assertion AND its positive controls. Adding observability must not remove any.",
+    "No unmeasured claim was asserted. The builder deliberately dropped an AF44 clause it had not tested - verify nothing else was restated on faith.",
+    "Sizing re-derived independently from git numstat (DL-152)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-cli -p hylla-mcp --no-fail-fast with CARGO_TARGET_DIR pinned to the standing gate dir. Expect 555/555 with 1 pre-existing skip."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-D-c1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -178,7 +178,11 @@ mod tests {
             .lines()
             .filter_map(|l| l.strip_prefix("Content-Length: "))
             .collect();
-        assert_eq!(values.len(), 1, "exactly one Content-Length; got {values:?}");
+        assert_eq!(
+            values.len(),
+            1,
+            "exactly one Content-Length; got {values:?}"
+        );
         values[0].parse().expect("numeric Content-Length")
     }
 

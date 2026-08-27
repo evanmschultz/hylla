@@ -789,13 +789,67 @@ mod tests {
     fn _assert_server_handler<T: rmcp::ServerHandler>() {}
     const _: fn() = _assert_server_handler::<HyllaServer>;
 
+    /// Model identity of [`caller_runtime`], distinct from every other declared
+    /// model in this crate's fixtures.
+    const CALLER_MODEL: &str = "caller-supplied-embedding-model";
+
+    /// Width of [`caller_runtime`], distinct from the crate fixture's.
+    const CALLER_DIMENSION: u32 = 3;
+
+    /// Component value of [`caller_runtime`]'s vector, distinct from the crate
+    /// fixture's.
+    const CALLER_COMPONENT: f32 = 0.75;
+
+    /// In-process fixed-vector embedder for [`caller_runtime`]. No client, so
+    /// "reaches no network" is a property of the type.
+    struct CallerEmbedder;
+
+    #[async_trait::async_trait]
+    impl hylla_llm::Embedder for CallerEmbedder {
+        async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, hylla_llm::LlmError> {
+            Ok(inputs
+                .iter()
+                .map(|_| vec![CALLER_COMPONENT; CALLER_DIMENSION as usize])
+                .collect())
+        }
+
+        fn model_id(&self) -> &str {
+            CALLER_MODEL
+        }
+    }
+
+    /// A runtime differing from [`crate::testing::content_embedding_runtime`] in
+    /// EVERY value the argument-identity test reads. Minting the expectation
+    /// from the same constructor the code under test could itself call would
+    /// leave a parameter-ignoring `with_gdd_wal` green; this one cannot be
+    /// produced by any constructor `with_gdd_wal` has access to.
+    fn caller_runtime() -> hylla_ingest::embedding::ContentEmbeddingRuntime {
+        hylla_ingest::embedding::ContentEmbeddingRuntime::new(
+            hylla_llm::BoundedEmbedder::from_untimed_for_tests(Arc::new(CallerEmbedder)),
+            hylla_llm::GuardConfig {
+                max_input_tokens: 4_096,
+                margin: 0,
+            },
+            hylla_llm::TokenCounter::resolve(hylla_llm::CL100K_BASE).expect("wired tokenizer"),
+            CALLER_MODEL,
+            std::num::NonZeroU32::new(CALLER_DIMENSION).expect("nonzero caller dimension"),
+            hylla_llm::FallbackPolicy::Reject,
+        )
+        .expect("caller runtime values are self-consistent")
+    }
+
     /// The runtime the CALLER passed is the one the server holds, and it is
     /// LIVE: it embeds at its declared width. A field populated with anything
-    /// other than the argument — or with an inert carrier — would let an ingest
-    /// run against a declaration nobody made.
+    /// other than the argument — including one freshly minted from this crate's
+    /// own fixture — would let an ingest run against a declaration nobody made.
     #[tokio::test]
     async fn with_gdd_wal_holds_the_live_runtime_it_was_given() {
-        let declared = crate::testing::content_embedding_runtime();
+        let declared = caller_runtime();
+        assert_ne!(
+            declared.model(),
+            crate::testing::content_embedding_runtime().model(),
+            "the passed runtime must be distinguishable from a freshly minted one"
+        );
         let server = HyllaServer::with_gdd_wal(
             ScopeBinding::unrestricted(),
             test_storage().await,
@@ -803,15 +857,18 @@ mod tests {
             declared.clone(),
         );
 
-        assert_eq!(server.content_embedding.model(), declared.model());
-        assert_eq!(server.content_embedding.dimension(), declared.dimension());
+        assert_eq!(server.content_embedding.model(), CALLER_MODEL);
+        assert_eq!(server.content_embedding.dimension().get(), CALLER_DIMENSION);
         let vectors = server
             .content_embedding
             .embedder()
             .embed(&["alpha"])
             .await
             .expect("the held runtime embeds");
-        assert_eq!(vectors, vec![crate::testing::expected_vector()]);
+        assert_eq!(
+            vectors,
+            vec![vec![CALLER_COMPONENT; CALLER_DIMENSION as usize]]
+        );
     }
 
     #[tokio::test]

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Observe the serve reject on a real on-disk corpus",
   "objective": "The serve fail-loud test pins db_path to :memory:, so it exercises the arm that touches no disk and CANNOT observe what the default on-disk route actually does. On that route the corpus opener runs create_dir_all, open_local and the full ensure_schema DDL BEFORE the reject, leaving a schema'd vector-less db behind. That behaviour may be acceptable - no rows are written and the residue is not corrupting - but it is currently INVISIBLE to the suite, and invisible is the part that is not acceptable.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-D-c"
@@ -42,6 +42,48 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED. 555/555 with 1 pre-existing skip; orchestrator then re-ran five crates after a fmt sweep: 954/954 with 6 reported skips. Audit: 26 file ops, 25 bash, 3 graphify, ZERO git mutations, ZERO out-of-scope. Production change is ONE LINE - the section 8 comment - and the hylla-mcp diff falls entirely inside mod tests."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT MEASURED FIRST AND WROTE THE ASSERTION TO MATCH, WHICH IS THE WHOLE POINT. AF44 is now CONFIRMED on the default route with numbers: the corpus directory is created, hylla.db is created at 139,264 bytes, ZERO rows are written, no WAL or SHM sidecars survive, settings.db is still absent, and the state data dir is never created at all. So the corpus open is the ONLY durable step ahead of the reject, and the reject's position relative to every OTHER durable step is identical on both routes. That last fact is what turns AF44 from alarming into bounded."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "AND IT BUILT A DISCRIMINATING CONTROL RATHER THAN ASSERTING 'SCHEMA'D' ON FAITH. To prove the 139KB file is genuinely schema'd and not a stray artifact, it opened an UNTOUCHED path and showed the read fails with 'no such table: nodes', while the residue returns an empty page. That control is what makes the assertion falsifiable - without it, 'the file exists' proves nothing about what is in it. It deleted the probe after measuring."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT REFUSED TO RESTATE A CLAIM IT HAD NOT MEASURED. AF44 says a vector-less corpus reopened at a declared width is accepted. This droplet did not test that, so it REMOVED the claim from the docstring rather than repeat it. Correct - and worth noting the claim is not unsupported: the MV-D-c proof lens established it by READING the width check, which rejects only when an existing dimension is present and differs. Two different grades of evidence, and the builder declined to blur them."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE SABOTAGE DEMONSTRATION CORRECTS SOMETHING I ASSERTED. I recorded that the unused_variables warning was a real if indirect backstop against with_gdd_wal ignoring its parameter. IT IS WEAKER THAN I CLAIMED: it fires only on the NAIVE form. The builder's first sabotage attempt would not even compile, because mod testing is cfg(test) and the non-test lib build cannot reach it - so it used a cfg(test)-gated shadow, which produces a warning ONLY in the test cfg while the production build stays clean. A warning that vanishes in the configuration you ship is not a backstop. The test now carries the weight: the expected values come from a caller-built runtime with a model, width and vector component NO reachable constructor can produce, plus a guard assertion proving the passed runtime differs from a freshly minted one. Sabotage output shows the model mismatch. The old expectation would have passed all three assertions under it."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT FOUND A PRE-EXISTING FMT DIVERGENCE AND PROVED IT WAS NOT ITS OWN - extracting HEAD's bytes to scratch and running rustfmt on them to reproduce the identical diff. ORCHESTRATOR INDEPENDENTLY REPRODUCED THAT and it is correct. It then REVERTED the reflow rather than accept it, because doing so would be a production change beyond its authorized comment edit - the right call on scope even though the fix was trivial. THE MISS IS MINE: that line entered with MV-D-c and I committed it without running fmt. The sweep found THREE MORE fmt-dirty files from earlier commits in this wave (hylla-ingest embedding.rs, hylla-test-support fixture_server.rs and fixtures.rs), so I was not running fmt at all. Orchestrator ran cargo fmt --all, re-verified the workspace check clean, and re-ran five crates at 954/954."
+    }
+  ],
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "555/555 then 954/954 across five crates after the orchestrator fmt sweep",
+      "AF44 measured: corpus dir + 139,264-byte schema'd db, zero rows, no sidecars",
+      "Schema claim backed by a discriminating control probe, then the probe deleted",
+      "Sabotage red/green proves argument identity; old expectation passed under it",
+      "Unmeasured AF44 clause REMOVED from the docstring rather than restated",
+      "Pre-existing fmt divergence proven pre-existing, reverted, fixed by orchestrator"
+    ],
+    "ts": "2026-08-26"
+  }
 }

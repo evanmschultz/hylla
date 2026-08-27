@@ -134,15 +134,16 @@ async fn build_server(
     // resolved against it: a second cascade could answer differently after a
     // mid-run env edit and mint a runtime whose width the open index rejects.
     let (storage, cascade, embedding_dim) = common::open_corpus_with_cascade(config_path).await?;
-    // EMBEDDINGS REQUIRED (DL-161) at the serve surface: a vector-less corpus
+    // EMBEDDINGS REQUIRED at the serve surface: a vector-less corpus
     // has nowhere for an embedding to land, so serving one is refused HERE,
     // before a byte is served or a corpus row is touched — never downgraded to a
     // warn-and-continue.
     let corpus_dim = embedding_dim
         .as_ref()
         .ok_or(hylla_ingest::ContentRuntimeError::CorpusWidthUnresolved)?;
-    let content_embedding = hylla_ingest::resolve_content_embedding_runtime(&cascade, corpus_dim)
-        .context("resolve the content-embedding runtime the served surface ingests through")?;
+    let content_embedding =
+        hylla_ingest::resolve_content_embedding_runtime(&cascade, corpus_dim)
+            .context("resolve the content-embedding runtime the served surface ingests through")?;
     // The durable, config-resolved WAL home the GDD edit-session recovers
     // from — one home for the whole process, unlike the retired per-call
     // scratch dir (SPEC §6.7.6, G2).
@@ -286,11 +287,23 @@ mod tests {
         identity_lines: &str,
         embed_lines: &str,
     ) -> camino::Utf8PathBuf {
+        write_config_at_db(dir, ":memory:", identity_lines, embed_lines)
+    }
+
+    /// [`write_config_body`] with `storage.db_path` under the caller's control,
+    /// so the on-disk corpus route differs from the `:memory:` route in exactly
+    /// that one key and nothing else.
+    fn write_config_at_db(
+        dir: &std::path::Path,
+        db_path: &str,
+        identity_lines: &str,
+        embed_lines: &str,
+    ) -> camino::Utf8PathBuf {
         let root = dir.join("state");
         let wal = dir.join("gdd-wal");
         let path = camino::Utf8PathBuf::from_path_buf(dir.join("hylla.toml")).unwrap();
         let body = format!(
-            "data_dir = {root:?}\n\n[storage]\ndb_path = \":memory:\"\n\n[gdd]\nwal_dir = {wal:?}\n{identity_lines}\n{embed_lines}",
+            "data_dir = {root:?}\n\n[storage]\ndb_path = {db_path:?}\n\n[gdd]\nwal_dir = {wal:?}\n{identity_lines}\n{embed_lines}",
             root = root.to_str().unwrap(),
             wal = wal.to_str().unwrap(),
         );
@@ -470,6 +483,54 @@ mod tests {
         assert!(
             !dir.path().join("state").join("settings.db").exists(),
             "the reject precedes every durable-state step"
+        );
+    }
+
+    /// The same refusal on the DEFAULT on-disk corpus route, where the
+    /// `:memory:` arm above cannot see the filesystem at all. MEASURED
+    /// behaviour, locked as measured: the opener's `create_dir_all` +
+    /// `open_local` + `ensure_schema` all run BEFORE the reject, so the refusal
+    /// leaves a real, fully schema'd, ROW-LESS, vector-less corpus behind that
+    /// no error or report names. Reading a page back through the residue is the
+    /// schema proof — a bare file would surface a missing-table
+    /// [`hylla_storage::StorageError`] instead of an empty page. `settings.db`
+    /// still never appears, so the reject's placement relative to every OTHER
+    /// durable-state step is unchanged by the route.
+    #[tokio::test]
+    async fn undeclared_embed_content_refuses_to_serve_on_an_on_disk_corpus() {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus = dir.path().join("corpus").join("hylla.db");
+        let config = write_config_at_db(dir.path(), corpus.to_str().unwrap(), "", "");
+
+        let err = run(Some(&config), &unrestricted_args())
+            .await
+            .expect_err("a vector-less corpus must not be served");
+        assert!(
+            matches!(
+                err.downcast_ref::<hylla_ingest::ContentRuntimeError>(),
+                Some(hylla_ingest::ContentRuntimeError::CorpusWidthUnresolved)
+            ),
+            "got {err:#}"
+        );
+        assert!(
+            corpus.is_file(),
+            "the corpus file the opener creates before the reject survives it"
+        );
+        let residue = hylla_storage_libsql::LibsqlStorage::open_local(corpus.to_str().unwrap())
+            .await
+            .expect("the residue reopens");
+        let page = residue
+            .nodes_page(
+                hylla_model::NodeQuery::default(),
+                std::num::NonZeroU32::new(8).unwrap(),
+                None,
+            )
+            .await
+            .expect("the residue carries the full schema, not an empty file");
+        assert!(page.items.is_empty(), "the reject writes no corpus rows");
+        assert!(
+            !dir.path().join("state").join("settings.db").exists(),
+            "the reject still precedes every durable-state step but the corpus open"
         );
     }
 

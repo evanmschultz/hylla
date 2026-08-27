@@ -185,7 +185,10 @@ mod tests {
         }
         let provider = doc["providers"]["fixture"].clone();
         for leaf in ["base_url", "auth_mode", "timeout_ms", "connect_timeout_ms"] {
-            assert!(provider.get(leaf).is_some(), "missing {leaf} in:\n{provider}");
+            assert!(
+                provider.get(leaf).is_some(),
+                "missing {leaf} in:\n{provider}"
+            );
         }
         assert_eq!(provider["base_url"].as_str(), Some(BASE_URL));
     }
