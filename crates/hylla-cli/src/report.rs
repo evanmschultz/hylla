@@ -12,6 +12,7 @@ use serde::Serialize;
 use crate::cmd::config::ConfigReport;
 use crate::cmd::data::MigrateReport;
 use crate::cmd::ingest::IngestRunReport;
+use crate::cmd::lsp::LspReport;
 use crate::cmd::retraction::RetractionReport;
 use crate::cmd::skill::SkillReport;
 use crate::cmd::trust::TrustReport;
@@ -32,6 +33,8 @@ pub enum Report {
     Migrate(MigrateReport),
     /// `hylla trust {list,add,revoke}`'s result.
     Trust(TrustReport),
+    /// `hylla lsp {list,add,remove}`'s result.
+    Lsp(LspReport),
     /// `hylla ingest retractions`' result — real veracity-reconcile counts plus
     /// resolved conflicts + unmatched DOIs surfaced verbatim.
     Retraction(RetractionReport),
@@ -197,6 +200,31 @@ impl Report {
                 TrustReport::Repaired { reaped } => {
                     format!("repaired {reaped} crash-stale trust reserve(s)")
                 }
+            },
+            Report::Lsp(r) => match r {
+                LspReport::List { entries, truncated } => {
+                    let mut out =
+                        format!("{} lsp server(s) (truncated={truncated})", entries.len());
+                    for e in entries {
+                        out.push_str(&format!(
+                            "\n  {} -> {} args={:?} root_markers={:?}",
+                            e.language, e.command, e.args, e.root_markers
+                        ));
+                    }
+                    out
+                }
+                LspReport::Registered(e) => format!(
+                    "registered {} -> {} args={:?} root_markers={:?}",
+                    e.language, e.command, e.args, e.root_markers
+                ),
+                LspReport::Removed { language, removed } => format!(
+                    "remove {language}: {}",
+                    if *removed {
+                        "removed"
+                    } else {
+                        "no such registration"
+                    }
+                ),
             },
             Report::Migrate(r) => format!(
                 "migrated corpus db {} -> {} ({} bytes); {} blob(s) ({} bytes) {} -> {}; source left intact",

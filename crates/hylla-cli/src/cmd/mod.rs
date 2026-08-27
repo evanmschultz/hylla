@@ -21,6 +21,7 @@ pub mod common;
 pub mod config;
 pub mod data;
 pub mod ingest;
+pub mod lsp;
 pub mod retraction;
 pub mod serve;
 pub mod skill;
@@ -81,6 +82,8 @@ pub enum Commands {
     },
     /// Trust-store inspection + editing (the GDD/edit consent gate — WAVE2 T3).
     Trust(trust::TrustArgs),
+    /// BYO language-server registry the code-language GDD write gate reads.
+    Lsp(lsp::LspArgs),
     /// Workflow surface: resolve a DECLARED workflow definition by id.
     Workflow {
         /// Which workflow action to run.
@@ -146,6 +149,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
         Commands::Config { action } => Ok(Some(Report::Config(config::run(config_path, action)?))),
         Commands::Data { action } => Ok(Some(Report::Migrate(data::run(config_path, action)?))),
         Commands::Trust(args) => Ok(Some(Report::Trust(trust::run(config_path, args).await?))),
+        Commands::Lsp(args) => Ok(Some(Report::Lsp(lsp::run(config_path, args).await?))),
         Commands::Workflow { action } => match action {
             WorkflowAction::Run(args) => {
                 let def = workflow::run(config_path, args).await?;
