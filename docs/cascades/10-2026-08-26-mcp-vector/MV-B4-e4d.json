@@ -1,0 +1,45 @@
+{
+  "id": "MV-B4-e4d",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Make the hylla-cli reject-path and containment tests bind",
+  "objective": "A cross-family lens found three defects in tests this cascade touched or ratified, all one class: an assertion that passes for the wrong reason. (1) BLOCKING - non_numeric_release_version_rejected_before_any_write_leaves_no_artifact calls expect_err with a message string and never checks the error's IDENTITY, so a FOREIGN error satisfies it; if version parsing regressed below ingestion, the missing-embedding guard would reject first and the test would stay green while the ordering it exists to prove was broken. Its overflow companion is safe because that one requires the error to mention release-version. (2) The fresh-install containment snapshot records only PATH NAMES and never re-reads the pre-existing source blob, so an overwrite outside the data dir goes undetected. (3) Shared-emitter drift is SILENT: that test declares its own dimension, so if the shared emitter moves 8 to 16 it still declares 8, spawns an 8-wide server, and passes.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4-e4"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/ingest.rs",
+    "crates/hylla-cli/tests/fresh_install_e2e.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "The non-numeric reject test asserts the error's IDENTITY, not merely that an error occurred. PROVE IT BINDS: make the ingest reject for a DIFFERENT reason - the missing-embedding guard is the natural one - and show the test go RED rather than green. That is the exact regression it currently cannot see.",
+    "The containment assertion compares CONTENT, not just the set of path names, for files that existed before the run. Demonstrate it: overwrite a pre-existing blob outside the data dir and show the test catch it.",
+    "Shared-emitter drift becomes DETECTABLE. Either consume the shared emitter, or assert the locally-declared values against it so a divergence fails. If you keep the env-pair form to preserve the test's documented no-config-file premise, the drift check must be real - the previous justification rested on drift failing loud, and it does not.",
+    "ZERO production LOC. If you believe production must change, STOP and REPORT."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 110,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-cli --no-fail-fast with CARGO_TARGET_DIR pinned to the standing gate dir. The crate is GREEN at 121/121 with 1 pre-existing skip; any red is a regression."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

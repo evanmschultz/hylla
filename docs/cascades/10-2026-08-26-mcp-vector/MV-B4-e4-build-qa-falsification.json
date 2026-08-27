@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: the echo route lets a broken ingest pass",
   "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: these tests now dial a fixture that returns a CONSTANT vector repeated N times. Establish whether any of the nine would still pass if the ingest embedded the WRONG NODES, or embedded the right count of the wrong content - the vectors are identical, so no assertion can distinguish them by value. Is arity plus persistence enough for what each test claims? Second line: two of these spawn the CLI as a CHILD PROCESS dialing a loopback port from the parent. Look for a race or a port-reuse assumption that would make them flaky rather than wrong - a test that passes today and fails under load is a defect this review is the last chance to catch. Third: fresh_install_e2e duplicates the declaration as env pairs rather than consuming the shared emitter, a ratified trade - verify its filesystem-containment assertions are genuinely byte-identical and that the fixture server writes nothing to disk. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Declared-value readback and substring containment are both non-locks.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-B4-e4"
@@ -35,6 +35,43 @@
   "require_children_complete": false,
   "target_id": "MV-B4-e4",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "REFUTED AT BLOCKING, AND THREE OF ITS FINDINGS LAND ON CLAIMS I PERSONALLY RATIFIED. This is the clearest demonstration this session of why the falsification twin runs AFTER acceptance and not instead of it."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "BLOCKING, ORCHESTRATOR BYTE-VERIFIED: non_numeric_release_version_rejected_before_any_write_leaves_no_artifact is SILENTLY DISABLED. It calls expect_err with a message string and then asserts the artifact is absent - it NEVER checks the error's IDENTITY. So if version parsing regressed to run BELOW ingestion, the missing-embedding guard would reject first, the artifact would still be absent, and the test would stay GREEN while the ordering it exists to prove was broken. Its overflow companion is genuinely safe because that one requires the error to mention release-version. I RECORDED that leaving BOTH undeclared 'is correct, not an omission, because they prove more without a route'. That is true of ONE of them. For this one, leaving it undeclared is exactly what lets a foreign error satisfy it."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "MAJOR THAT DIRECTLY REFUTES THE TRADE I ACCEPTED. I ratified fresh_install_e2e declaring its fixture as env pairs instead of consuming the shared emitter, on the builder's stated grounds that drift would fail LOUDLY. SOL SHOWS THE DRIFT IS SILENT: the shared values live independently, so if the emitter's dimension moves from 8 to 16, this test still declares 8, still spawns an 8-wide server, and still PASSES. Model, caps, tokenizer, fallback and timeouts drift the same way. Only drift that ALSO makes the production schema reject the old fields fails loud - a much narrower set than 'drift'. My ratification rested on a property that does not hold, and I should have asked for the failure mode to be demonstrated rather than argued."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SECOND MAJOR ON THE SAME FILE: the containment assertion is NOT byte-identical, which the builder claimed and I repeated. The snapshot helper records only PATH NAMES, and the pre-existing source blob is never re-read - so a command could OVERWRITE a blob outside the data dir and the test would stay green. Sol confirmed the migration did not WEAKEN these assertions; the defect is that their documented claim was always stronger than their executed behaviour."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THIRD MAJOR - AND THIS ONE CORRECTS THE RECORD RATHER THAN THE CODE. I wrote that the echo route 'cannot paper over a broken ingest, because the adapter hard-rejects a vector-count mismatch'. TOO STRONG. The fixture returns IDENTICAL vectors, the adapter checks only ARITY, and lowering positionally zips targets to outcomes - so all nine tests are blind to embedding IDENTITY, CONTENT and VALUE, and none of them reads a row or a receipt. Arity was enough to unblock their ORIGINAL non-embedding claims, which is what the migration needed. It is not enough to support the broader sentence I put in the record. Sol also found the fixture discards the HTTP request line entirely - method, path and model are ignored - so it proves a loopback dial and JSON arity handling, NOT that the declared embeddings route was exercised."
+    }
+  ],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol HIGH cross-family. Raw: scratchpad/sol_e4.jsonl, 73 lines, zero turn.failed",
+      "BLOCKING byte-verified: non_numeric test asserts no error identity - foreign errors pass",
+      "MAJOR: shared-emitter drift is SILENT, refuting the trade the orchestrator ratified",
+      "MAJOR: containment snapshot records path names only; existing blob never re-read",
+      "MAJOR: all nine blind to embedding identity - the record's claim was too strong",
+      "MAJOR: fixture ignores HTTP method, path and model - proves a dial, not the route"
+    ],
+    "ts": "2026-08-26"
+  }
 }

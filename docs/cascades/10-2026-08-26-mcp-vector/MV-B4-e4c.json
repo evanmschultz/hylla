@@ -23,7 +23,8 @@
     "THE EXISTING ONE-SHOT ENTRY POINT IS UNCHANGED. Eleven call sites depend on it and some may rely on the port closing after one request. Prefer adding an entry point over changing one. If you believe they should be unified, REPORT that rather than doing it - the blast radius is the reason this is a separate droplet.",
     "FIX THE FALSE COMMENT at crates/hylla-test-support/src/fixture_server.rs:260-262. It states 'The DELETED guard.rs copy emitted OK'. THAT COPY IS NOT DELETED - it is live at crates/hylla-llm/src/guard.rs:292. A comment asserting a false fact about the tree is worse than a style violation. It also breaks section 8 twice: it describes a prior version of the code and names a decision number as narrative. Re-derive the line numbers. State what the test locks and why, in the present tense, or say nothing.",
     "std::net plus already-present dependencies only. No mock-HTTP crate, no Cargo.toml edit. The WIRE-fixture boundary holds: replay caller bytes, never synthesize provider-shaped data.",
-    "A test proves MULTIPLE connections each receive the SAME caller-supplied bytes. Make it impossible to pass with a one-shot server - a single-connection test would pass against either."
+    "A test proves MULTIPLE connections each receive the SAME caller-supplied bytes. Make it impossible to pass with a one-shot server - a single-connection test would pass against either.",
+    "FOLDED IN FROM THE MV-B4-e4 FALSIFICATION - same file, and a colliding sibling is what the seal forbids. The fixture DISCARDS the HTTP request line entirely: method, path and model are ignored, so a request to the WRONG PATH or with the WRONG METHOD still succeeds provided its body carries countable input. It therefore proves a loopback dial and JSON arity handling, NOT that the declared embeddings route was exercised. Make the fixture assert the route it claims to serve, and keep the WIRE-fixture boundary - checking method and path is protocol, not provider semantics."
   ],
   "context_blocks": [],
   "sizing": {
@@ -40,6 +41,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SCOPE NOTE: the request-line finding arrived from a falsification of a CONSUMER droplet, not from this file's own review. It belongs here because this droplet already rewrites that file and one owner per file is the rule. It does NOT widen the droplet's purpose - a fixture that ignores method and path is the same class of defect as one that ignores the request body, which is what this node was minted to fix."
+    }
+  ],
   "outcome": null
 }
