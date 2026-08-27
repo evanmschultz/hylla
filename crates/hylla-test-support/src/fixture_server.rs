@@ -9,18 +9,25 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 
-/// Drains request line, headers and body off `stream`, returning the body bytes.
+/// Drains request line, headers and body off `stream`, returning the request
+/// line and the body bytes.
 ///
 /// The body must leave the socket even where the reply ignores it: leftover
-/// bytes wedge clients that reuse a connection.
-fn read_request_body(stream: &TcpStream) -> Vec<u8> {
+/// bytes wedge clients that reuse a connection. The request line comes back so
+/// an endpoint can refuse a method or path it does not serve.
+fn read_request(stream: &TcpStream) -> (String, Vec<u8>) {
     let mut reader = BufReader::new(stream.try_clone().expect("clone stream for read"));
+    let mut request_line = String::new();
     let mut content_length = 0usize;
     loop {
         let mut line = String::new();
         let n = reader.read_line(&mut line).unwrap_or(0);
         if n == 0 || line == "\r\n" || line == "\n" {
             break;
+        }
+        if request_line.is_empty() {
+            request_line = line.trim_end().to_string();
+            continue;
         }
         if let Some(rest) = line.to_ascii_lowercase().strip_prefix("content-length:") {
             content_length = rest.trim().parse().unwrap_or(0);
@@ -30,7 +37,20 @@ fn read_request_body(stream: &TcpStream) -> Vec<u8> {
     // A short read means the peer hung up mid-body; the caller answers on the
     // truncated bytes rather than killing this detached thread.
     let _ = reader.read_exact(&mut body);
-    body
+    (request_line, body)
+}
+
+/// Reason phrase for `status`.
+///
+/// Single-sourced so no endpoint here can drift into answering a non-2xx with
+/// `OK` — bytes that read identical to a status-parsing client while hiding a
+/// wire-level divergence between fixtures.
+fn reason_phrase(status: u16) -> &'static str {
+    if (200..300).contains(&status) {
+        "OK"
+    } else {
+        "ERROR"
+    }
 }
 
 /// Spins up a one-shot HTTP/1.1 server on an OS-assigned loopback port,
@@ -63,17 +83,14 @@ pub fn spawn_fixture_server(status: u16, body: Vec<u8>) -> String {
             Err(_) => return,
         };
         // Request is read and discarded: this entry point replays `body`
-        // verbatim and never branches on what was posted.
-        let _ = read_request_body(&stream);
+        // verbatim, serves whatever route the caller dials, and never branches
+        // on what was posted.
+        let _ = read_request(&stream);
 
         let mut stream = stream;
         let header = format!(
             "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
-            reason = if (200..300).contains(&status) {
-                "OK"
-            } else {
-                "ERROR"
-            },
+            reason = reason_phrase(status),
             len = body.len(),
         );
         // Best-effort write on a detached background thread — if the test
@@ -81,6 +98,44 @@ pub fn spawn_fixture_server(status: u16, body: Vec<u8>) -> String {
         // write failure, so it's intentionally not propagated.
         let _ = stream.write_all(header.as_bytes());
         let _ = stream.write_all(&body);
+    });
+
+    format!("http://{addr}")
+}
+
+/// Spins up a MULTI-connection server on an OS-assigned loopback port,
+/// replaying `status`/`body` verbatim to EVERY connection. Returns its
+/// `http://addr` base URL.
+///
+/// The multi-connection sibling of [`spawn_fixture_server`], for callers that
+/// issue several requests against one endpoint — a bisect recursion splits a
+/// batch into halves then singletons, each its own `Connection: close` request,
+/// and the one-shot port is gone after the first.
+///
+/// Byte REPLAY, like the one-shot: same bytes to every connection, no branch on
+/// request content, no synthesized provider-shaped values, so it is a **WIRE**
+/// fixture and cannot be cited as evidence of provider semantics. Route-agnostic
+/// for the same reason the one-shot is — the caller's bytes decide the reply,
+/// so this serves whatever path is dialed.
+///
+/// `std::net` only — deliberately no mock-HTTP crate anywhere in the tree.
+pub fn spawn_repeating_fixture_server(status: u16, body: Vec<u8>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
+    let addr = listener.local_addr().expect("read bound addr");
+
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = listener.accept() {
+            let _ = read_request(&stream);
+            let header = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+                reason = reason_phrase(status),
+                len = body.len(),
+            );
+            // Best-effort write on a detached background thread — a client that
+            // already hung up leaves nowhere to surface a write failure.
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(&body);
+        }
     });
 
     format!("http://{addr}")
@@ -103,6 +158,11 @@ pub fn spawn_fixture_server(status: u16, body: Vec<u8>) -> String {
 /// An `input` that is neither array nor string is answered 400 rather than
 /// silently coerced to some count.
 ///
+/// Only `POST /v1/embeddings` is served: a fixture answering any method on any
+/// path proves a loopback dial, not that the adapter formed the declared
+/// embeddings route. Method and path are PROTOCOL, so checking them keeps the
+/// **WIRE**-fixture boundary.
+///
 /// `std::net` only — deliberately no mock-HTTP crate anywhere in the tree.
 pub fn spawn_echo_embeddings_server(dim: usize) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback port");
@@ -110,7 +170,9 @@ pub fn spawn_echo_embeddings_server(dim: usize) -> String {
 
     std::thread::spawn(move || {
         while let Ok((mut stream, _)) = listener.accept() {
-            let request = read_request_body(&stream);
+            let (request_line, request) = read_request(&stream);
+            let mut target = request_line.split_whitespace();
+            let on_route = target.next() == Some("POST") && target.next() == Some("/v1/embeddings");
             let count = serde_json::from_slice::<serde_json::Value>(&request)
                 .ok()
                 .and_then(|v| match &v["input"] {
@@ -118,8 +180,14 @@ pub fn spawn_echo_embeddings_server(dim: usize) -> String {
                     serde_json::Value::String(_) => Some(1),
                     _ => None,
                 });
-            let (status, reason, body) = match count {
-                Some(n) => {
+            let (status, body) = match (on_route, count) {
+                (false, _) => (
+                    404,
+                    format!(
+                        r#"{{"error":{{"message":"fixture serves POST /v1/embeddings only; got {request_line}"}}}}"#
+                    ),
+                ),
+                (true, Some(n)) => {
                     let data: Vec<serde_json::Value> = (0..n)
                         .map(|_| {
                             serde_json::json!({
@@ -129,16 +197,16 @@ pub fn spawn_echo_embeddings_server(dim: usize) -> String {
                         })
                         .collect();
                     let payload = serde_json::json!({ "object": "list", "data": data });
-                    (200, "OK", payload.to_string())
+                    (200, payload.to_string())
                 }
-                None => (
+                (true, None) => (
                     400,
-                    "ERROR",
                     r#"{"error":{"message":"request carried no decodable `input`"}}"#.to_string(),
                 ),
             };
             let header = format!(
                 "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+                reason = reason_phrase(status),
                 len = body.len(),
             );
             // Best-effort write on a detached background thread — a client that
@@ -156,7 +224,9 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpStream;
 
-    use super::{spawn_echo_embeddings_server, spawn_fixture_server};
+    use super::{
+        spawn_echo_embeddings_server, spawn_fixture_server, spawn_repeating_fixture_server,
+    };
 
     /// Real captured Ollama `/v1/embeddings` body — the SAME artifact
     /// `hylla-llm`'s adapter tests replay, so this test's producer is the
@@ -165,6 +235,12 @@ mod tests {
     /// than let this crate drift onto a hand-written stand-in.
     const EMBEDDINGS_FIXTURE: &str =
         include_str!("../../hylla-llm/tests/fixtures/embeddings_response.json");
+
+    /// Real captured provider 400 for an over-length input — the SAME artifact
+    /// `hylla-llm`'s bisect test replays over five connections, so the multi-
+    /// connection lock below runs on the bytes a real provider emitted.
+    const LENGTH_REJECTION_FIXTURE: &[u8] =
+        include_bytes!("../../hylla-llm/tests/fixtures/openai_input_too_long_400.json");
 
     const TWO_INPUT_PAYLOAD: &[u8] =
         br#"{"model":"qwen3-embedding:8b","input":["hello world","second string"]}"#;
@@ -212,13 +288,21 @@ mod tests {
         )
     }
 
+    /// Posts to the declared embeddings route.
+    fn post_embeddings(base_url: &str, payload: &[u8]) -> Vec<u8> {
+        request(base_url, "POST", "/v1/embeddings", payload)
+    }
+
     /// Hand-rolled request over `std::net::TcpStream` — this crate has no HTTP
     /// client and must not gain one. Returns the raw response bytes.
-    fn post_embeddings(base_url: &str, payload: &[u8]) -> Vec<u8> {
+    ///
+    /// Method and path are parameters so a test can dial a route the endpoint
+    /// does not serve.
+    fn request(base_url: &str, method: &str, path: &str, payload: &[u8]) -> Vec<u8> {
         let addr = base_url.strip_prefix("http://").expect("http:// base url");
         let mut sock = TcpStream::connect(addr).expect("connect fixture server");
         let req = format!(
-            "POST /v1/embeddings HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
+            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n",
             len = payload.len(),
         );
         sock.write_all(req.as_bytes()).expect("write request head");
@@ -261,9 +345,10 @@ mod tests {
         assert_eq!(arities[0], arities[1], "one model => one dimension");
     }
 
-    /// Locks the SURVIVING (superset) variant: non-2xx gets reason `ERROR`.
-    /// The deleted `guard.rs` copy emitted `OK` for every status — the
-    /// divergence DL-190 exists to prevent recurring.
+    /// Locks the reason phrase for a non-2xx status at `ERROR`.
+    ///
+    /// A fixture answering `500 OK` looks identical to a status-parsing client,
+    /// so nothing downstream can catch that drift — only this assertion can.
     #[test]
     fn non_success_status_uses_error_reason_phrase() {
         let base_url = spawn_fixture_server(500, b"internal error".to_vec());
@@ -290,6 +375,56 @@ mod tests {
             .map(|d| d["embedding"].as_array().expect("`embedding` array").len())
             .collect();
         assert_eq!(widths, vec![7; 291], "every vector at the declared width");
+    }
+
+    /// FIVE connections to ONE repeating server each get the identical
+    /// caller-supplied bytes, with the non-2xx reason phrase on every one.
+    ///
+    /// Five is the request count a bisect over three inputs issues (batch,
+    /// halves, singletons), each `Connection: close`. A one-shot server cannot
+    /// pass this: connection 2 finds the listener dropped.
+    #[test]
+    fn repeating_server_replays_identical_bytes_to_five_connections() {
+        let base_url = spawn_repeating_fixture_server(400, LENGTH_REJECTION_FIXTURE.to_vec());
+
+        for connection in 0..5 {
+            let raw = request(&base_url, "POST", "/embeddings", TWO_INPUT_PAYLOAD);
+            let (status_line, headers, body) = split_response(&raw);
+            assert_eq!(status_line, "HTTP/1.1 400 ERROR", "connection {connection}");
+            assert_eq!(
+                declared_content_length(&headers),
+                LENGTH_REJECTION_FIXTURE.len(),
+                "connection {connection}"
+            );
+            assert_eq!(
+                body, LENGTH_REJECTION_FIXTURE,
+                "connection {connection} got different bytes"
+            );
+        }
+    }
+
+    /// The echo endpoint serves `POST /v1/embeddings` and nothing else: a body
+    /// with countable `input` is not enough to earn a 200 off-route.
+    #[test]
+    fn echo_server_refuses_requests_off_the_embeddings_route() {
+        let base_url = spawn_echo_embeddings_server(4);
+        let countable = br#"{"model":"any","input":["only one"]}"#;
+
+        let (on_route, _, _) =
+            split_response(&request(&base_url, "POST", "/v1/embeddings", countable));
+        assert_eq!(on_route, "HTTP/1.1 200 OK", "control: the served route");
+
+        let (wrong_path, _, _) = split_response(&request(
+            &base_url,
+            "POST",
+            "/v1/chat/completions",
+            countable,
+        ));
+        assert_eq!(wrong_path, "HTTP/1.1 404 ERROR");
+
+        let (wrong_method, _, _) =
+            split_response(&request(&base_url, "GET", "/v1/embeddings", countable));
+        assert_eq!(wrong_method, "HTTP/1.1 404 ERROR");
     }
 
     /// An `input` the fixture cannot count is refused, never coerced to a count

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Multi-connection static replay in the shared wire fixture",
   "objective": "The shared substrate now offers static-body ONE-SHOT (single accept) or multi-connection SYNTHESIZED-ARITY echo. The duplicate in hylla-llm needs a THIRD combination that has no shared home: multi-connection REPLAY OF A CALLER-SUPPLIED STATIC BODY. An executed accept-vs-control probe proved the one-shot path cannot serve it - request 2 fails with a transport error because the thread returns after connection 1 and drops the listener - and the echo path answers 200 with vectors, so a test expecting a length rejection would assert the wrong outcome entirely. The consumer needs five connections: a bisect recursion splits three inputs into five sub-batches, one request each, with Connection: close.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B4-e4a"
@@ -46,7 +46,43 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "SCOPE NOTE: the request-line finding arrived from a falsification of a CONSUMER droplet, not from this file's own review. It belongs here because this droplet already rewrites that file and one owner per file is the rule. It does NOT widen the droplet's purpose - a fixture that ignores method and path is the same class of defect as one that ignores the request body, which is what this node was minted to fix."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED. ORCHESTRATOR VERIFIED 61/61 with 2 pre-existing ignored live-tier SKIPs, and confirmed the one-shot entry point is untouched - the diff adds exactly ONE pub fn and carries no removal line for spawn_fixture_server. Audit: 22 file ops, 15 bash, 4 graphify, ZERO git mutations, ZERO out-of-scope. Signature deliberately mirrors the one-shot so the duplicate's caller swaps with no argument change."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "TWO DISCRIMINATION PROBES, AND THE FIRST IS EXACTLY THE ONE I ASKED FOR. Swapping the new test onto the one-shot server fails on CONNECTION TWO with ConnectionRefused - so the test is impossible to pass against a one-shot shape, which is the property that makes it worth having. Five connections is not arbitrary either: it is the bisect's request count for three inputs, so the test exercises the real consumer's shape. The second probe weakened the route check and caught it at 200 versus 404."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT SCOPED THE ROUTE FIX CORRECTLY, WHICH THE BRIEF DID NOT SPELL OUT AND A LESSER READING WOULD HAVE GOT WRONG. It pinned the route on the ECHO server ONLY, not on the verbatim-replay entry points - because those claim NO route in their contract, the caller's bytes decide the reply, and pinning a route there would have broken three openai_compat tests that deliberately dial /chat/completions. It then VERIFIED the chosen route against every echo consumer rather than assuming: three call sites append /v1 and the adapter appends /embeddings, so production really is /v1/embeddings at all three. Route-agnosticism is now STATED in both docstrings instead of being an accident nobody had written down."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE FALSE COMMENT IS GONE, AND IT RE-DERIVED THE LOCATION RATHER THAN TRUSTING MY LINE NUMBERS - the text was at :264-266, not the :260-262 my brief gave. It replaced the claim with a present-tense statement of what the test locks, and made a subtle right call: the new comment states the invariant WITHOUT asserting anything about whether the duplicate still exists, so it cannot go stale when the follow-on droplet deletes that copy. A comment that would become false on someone else's merge is the same defect it just replaced."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT PREDICTED A RUSTFMT REFLOW ON ITS OWN NEW CODE AND WAS RIGHT - two diffs. ORCHESTRATOR RAN fmt BEFORE COMMITTING and re-verified 61/61. I have now let fmt-dirty bytes into three commits this wave by fmt-ing after my own edits and forgetting after a builder's; running it as part of acceptance rather than at gate time is the correction."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "Orchestrator re-ran -p hylla-test-support -p hylla-llm: 61/61, 2 reported skips",
+      "One-shot entry point untouched - diff adds one pub fn, removes none",
+      "Probe A: swapping to the one-shot fails on connection 2 with ConnectionRefused",
+      "Probe B: weakened route check caught at 200 vs 404, with an on-route control",
+      "Route pinned on the echo server only; verified against all three consumers",
+      "False comment removed; replacement cannot go stale when the duplicate is deleted"
+    ],
+    "ts": "2026-08-26"
+  }
 }

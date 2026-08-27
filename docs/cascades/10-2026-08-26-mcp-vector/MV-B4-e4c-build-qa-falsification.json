@@ -1,0 +1,40 @@
+{
+  "id": "MV-B4-e4c-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Falsify: the route check breaks a caller or the boundary was crossed",
+  "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the echo server now 404s off-route while the two verbatim-replay entry points stay route-agnostic. That asymmetry was a deliberate call. Establish whether it is CONSISTENT - is there a consumer that dials the echo server on a path the new check rejects, or one that would break if the replay servers ever gained the same check? Second line and the more important one: the module docstring forbids this becoming a behavioural fake of provider semantics, because a fake cannot be cited as evidence of provider behaviour. Asserting method and path is protocol; returning a 404 the fixture INVENTED is closer to a judgement a real provider makes. Establish whether that 404 crossed the line - and if it did not, say precisely where the line now sits, because the next droplet will push on it. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? A single-connection test passes against either shape and proves nothing.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4-e4c"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The one-shot entry point is UNCHANGED in signature and semantics; all eleven callers are unedited. Re-derive the caller list.",
+    "std::net plus already-present dependencies only; no mock-HTTP crate, no Cargo.toml edit.",
+    "No comment describes a prior version of the code, names a date, or cites a decision record as narrative - this droplet fixed exactly that defect, so hold its own additions to the rule.",
+    "Sizing re-derived independently from git numstat (DL-152)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-test-support -p hylla-llm --no-fail-fast with CARGO_TARGET_DIR pinned to the standing gate dir. Expect 61/61 with 2 pre-existing ignored live-tier skips, which require a real provider and are never counted as passes."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B4-e4c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
