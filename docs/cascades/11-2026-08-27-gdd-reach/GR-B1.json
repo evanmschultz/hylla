@@ -1,0 +1,39 @@
+{
+  "id": "GR-B1",
+  "cascade": "gdd-reach",
+  "parent": "GR",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "hylla lsp registers a language server so GDD code edits become reachable",
+  "objective": "BYTE-VERIFIED BLOCKER. hylla-mcp/src/lib.rs:178 gates every code-language edit on self.db.lsp_get(language), and error.rs:173 refuses with lsp-unavailable when it returns none. The registry API already EXISTS and is complete in hylla-settings/src/lsp.rs - what is missing is any PRODUCTION caller of lsp_set: rg lsp_set over crates and app/src-tauri/src finds production hits NONE, the only hit being inside a cfg(test) block in tools/gdd.rs. And rg Lsp over hylla-cli/src/cmd/mod.rs returns exit 1 - there is no hylla lsp subcommand. So GDD on code is structurally unreachable and dogfooding is impossible.",
+  "status": "failed",
+  "risky": true,
+  "blocked_by": [
+    "GR"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/mod.rs,crates/hylla-cli/src/cmd/lsp.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "A hylla lsp subcommand registers, lists and removes a language server through the EXISTING hylla-settings lsp API. Do not reshape that API - it is complete; this droplet is the missing surface.|EXECUTED END-TO-END PROOF, and it is the acceptance: show hylla_graph_edit REFUSING a Rust target with lsp-unavailable BEFORE registration, then SUCCEEDING after. A test that only asserts the row was written does not prove the gate lifted.|Follow the existing subcommand shape in hylla-cli - read how trust or skill is structured before inventing one. The command must read naturally to an operator.|Hylla selects NO language server binary, path or argv the user did not declare. No compiled default server, no bundled path - the first rule.|The refusal for an UNREGISTERED language is unchanged and still typed - prove it, do not assert it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 90,
+    "test_loc": 60,
+    "prod_files": 2
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
