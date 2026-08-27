@@ -1,0 +1,41 @@
+{
+  "id": "MV-D-d-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV-D",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Falsify: the MCP embedding path proves less than 433 green suggests",
+  "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the central test asserts exactly two vectors for a fixture with one file node and one function. That number is a FIXTURE CONSTANT, so establish whether the test would notice if the pipeline embedded the WRONG TWO nodes - it resolves each hit back to a node and checks the node carries content, but content-bearing is weaker than being the RIGHT node. Second line: the runtime is attached inside run_ingest, so check whether any OTHER production path in this crate reaches an IngestPipeline without it - a second construction site would be a silent vector-less surface. Third: the builder found that configure_embedding_dim must precede ensure_schema or the vector DDL renders the wrong column. Establish whether any production path can get that order wrong, or whether it is structurally impossible. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Declared-value readback and substring containment are both non-locks.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-D-d"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "EXACTLY ONE production with_content_embedding in crates/hylla-mcp/src. Re-derive, and verify the cfg(test) boundary of any other hit rather than assuming it.",
+    "No accessor added to HyllaServer; the field is read directly.",
+    "No provider, model, dimension or timeout literal entered PRODUCTION code.",
+    "Embedding rows verified by READING ROWS, never from a success report, and never with the external sqlite3 count(*) on node_embeddings.",
+    "Sizing re-derived independently from git numstat (DL-152)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp with CARGO_TARGET_DIR pinned to the standing gate dir. Expect 433/433 with zero skips. Note a plain run without --no-fail-fast fail-fasts early; use --no-fail-fast for a complete picture."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-D-d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

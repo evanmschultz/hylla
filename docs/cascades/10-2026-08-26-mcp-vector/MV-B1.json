@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "MV-D",
+    "MV-D-d",
     "MV-SEAL"
   ],
   "paths": [
@@ -53,6 +53,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "PLAN-QA ROUND 1, MAJOR: acceptance clause 4 was falsified by real bytes. It asserted a contentless or zero-eligible MCP ingest yields a receipt of None. After MV-D attaches a runtime unconditionally, that pass takes the Configured arm and embedded() returns Some(0). CONCRETE FAILURE AVOIDED: the DL-161-exemption test would have gone red, and the obvious 'fix' is to weaken the exemption - which would delete the very rule the test exists to protect. The semantic claim was right and the cited line was wrong; both are corrected."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "BLOCKER RETARGETED FROM THE MV-D PLAN NODE TO MV-D-d, AND THE REASON IS AN ARTIFACT OF MY OWN LATE MINTING. Blocking on the parent plan meant waiting for EVERY MV-D child - including MV-D-b3b, a hylla-test-support fixture-assertion droplet minted AFTER the seal as a QA remedy. That is not a real dependency: MV-B1 projects an embedding receipt in hylla-mcp and never touches hylla-test-support, whose public fixture signature MV-D-b3b is forbidden to change. MV-D-d is blocked_by MV-D-c, which is blocked_by MV-D-a, so this still transitively orders MV-B1 behind every node that shares its file. Nothing is unordered by this change. MV-D-d's builder independently rediscovered THIS EXACT droplet from the code - IngestOutput maps nine fields and none is the embedding receipt, so DL-161's REPORTED half is unmet at the MCP surface while the PERSISTED half now works."
     }
   ],
   "outcome": null

@@ -1749,6 +1749,11 @@ version = "1.0.0"
         // ONE shared in-memory libsql DB (clone shares the backing store) so the
         // ingest's atomic apply is visible to the skill server.
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        // Width BEFORE schema: the vector DDL renders its column from the
+        // configured width, so configuring after leaves an unbuilt index.
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("configure the declared test vector width");
         storage.ensure_schema().await.expect("ensure_schema");
 
         let blob_dir = TempDir::new().expect("blob tempdir");
@@ -1756,7 +1761,8 @@ version = "1.0.0"
             Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf()).expect("utf8 blob root"),
         );
         let pipeline =
-            IngestPipeline::<_, hylla_doc::PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+            IngestPipeline::<_, hylla_doc::PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+                .with_content_embedding(crate::testing::content_embedding_runtime());
 
         // Drive the REAL production ingest entry point (non-git tempdir → the
         // dirty-tree gate admits it).

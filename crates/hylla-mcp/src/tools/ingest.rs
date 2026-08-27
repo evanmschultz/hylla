@@ -453,7 +453,13 @@ impl HyllaServer {
 
         let adapter = StorageAdapter(storage.clone());
         let doc_loader = resolve_doc_loader()?;
-        let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(adapter, doc_loader, blobs);
+        // The runtime the server was BUILT with — never one resolved here. A
+        // per-ingest resolution would let two ingests on one server embed under
+        // different declarations, and a failure to resolve would surface after
+        // the structural write, which is the vector-less publish EMBEDDINGS
+        // REQUIRED forbids. Clone shares the declared embedder's `Arc`.
+        let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(adapter, doc_loader, blobs)
+            .with_content_embedding(self.content_embedding.clone());
 
         let report = pipeline.ingest(&repo, artifact.clone(), snapshot).await?;
 
@@ -560,14 +566,31 @@ mod tests {
         dir
     }
 
-    async fn server() -> (HyllaServer, tempfile::TempDir) {
+    /// A server over a corpus opened at the SAME declared width the test
+    /// content-embedding runtime carries — a differently-configured index
+    /// rejects on the runtime/storage width match before any embed runs.
+    /// Hands the concrete store back so a probe can read persisted vector rows
+    /// rather than trust the ingest's own report.
+    async fn server_with_storage() -> (HyllaServer, Arc<LibsqlStorage>, tempfile::TempDir) {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        // Width BEFORE schema: the vector DDL renders its column from the
+        // configured width, so configuring after leaves an unbuilt index.
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("configure the declared test vector width");
         storage.ensure_schema().await.expect("ensure_schema");
+        let storage = Arc::new(storage);
         let blob_dir = tempfile::tempdir().expect("blob tempdir");
         (
-            HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage)),
+            HyllaServer::new(ScopeBinding::unrestricted(), storage.clone()),
+            storage,
             blob_dir,
         )
+    }
+
+    async fn server() -> (HyllaServer, tempfile::TempDir) {
+        let (server, _storage, blob_dir) = server_with_storage().await;
+        (server, blob_dir)
     }
 
     /// The MCP `IngestOutput` must mirror the reconcile sweep the underlying
@@ -639,6 +662,76 @@ mod tests {
             out.windows_closed, 0,
             "first-ever ingest has no prior window"
         );
+    }
+
+    /// EMBEDDINGS REQUIRED at the MCP ingest surface: the runtime the server
+    /// was built with actually REACHES the pipeline, so an `hylla_ingest` of
+    /// eligible content leaves persisted vector rows behind.
+    ///
+    /// Proven by reading the rows back through libsql's own engine, never from
+    /// the ingest's success report — a report can be green over a wholly
+    /// vector-less publish, which is precisely the falsifier. `k` exceeds the
+    /// node count the ingest wrote, so a full result set cannot be a truncation
+    /// artifact, and every hit is cross-checked against a real graph node.
+    #[tokio::test]
+    async fn mcp_ingest_of_eligible_content_persists_queryable_embedding_rows() {
+        let (server, storage, blob_dir) = server_with_storage().await;
+        let repo = fixture_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let artifact = ArtifactRef::new("github.com/hylla-io/mcp-embedding-fixture", "main")
+            .expect("artifact ref");
+
+        let out = server
+            .run_ingest(IngestParams {
+                repo: repo_path,
+                artifact_id: "github.com/hylla-io/mcp-embedding-fixture".into(),
+                branch: "main".into(),
+                version: "0.0.1".into(),
+                blob_root: Some(blob_root),
+            })
+            .await
+            .expect("ingest eligible content through the MCP surface");
+        assert!(out.nodes_written > 0, "fixture must be eligible: {out:?}");
+
+        let scope = hylla_model::Scope::Artifact(artifact);
+        let k = u32::try_from(out.nodes_written)
+            .expect("fixture node count fits u32")
+            .checked_add(1)
+            .expect("k exceeds the written node count");
+        let hits = storage
+            .vector()
+            .expect("corpus opened with vector capability")
+            .top_k(
+                &crate::testing::expected_vector(),
+                std::num::NonZeroU32::new(k).expect("non-zero k"),
+                Some(&scope),
+            )
+            .await
+            .expect("query the persisted vectors");
+
+        // EXACT, not merely non-empty: the fixture's one file yields exactly two
+        // content-bearing nodes, so a partial embed is as loud as a vector-less
+        // one. `k` exceeds this, so the set is complete rather than truncated.
+        assert_eq!(
+            hits.len(),
+            2,
+            "every eligible fixture node must carry a queryable vector: {hits:?}"
+        );
+        for hit in &hits {
+            let node = storage
+                .get_node(&scope, &hit.id)
+                .await
+                .expect("every vector row points at a live graph node");
+            assert!(
+                node.core.content.is_some(),
+                "embedded node carries no content: {node:?}"
+            );
+        }
     }
 
     /// The live-wiring proof for the MCP side: with `HYLLA_DOC__

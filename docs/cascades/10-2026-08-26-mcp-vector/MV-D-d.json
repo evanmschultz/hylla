@@ -7,7 +7,7 @@
   "lens": null,
   "title": "run_ingest attaches the resolved runtime to the ingest pipeline",
   "objective": "BYTE-VERIFIED PRE-STATE. crates/hylla-mcp/src/tools/ingest.rs:428 async fn run_ingest sits in impl HyllaServer at crates/hylla-mcp/src/tools/ingest.rs:427. It builds the pipeline at crates/hylla-mcp/src/tools/ingest.rs:456 as IngestPipeline turbofished over adapter, doc_loader, blobs and calls .ingest at crates/hylla-mcp/src/tools/ingest.rs:458, and it NEVER calls with_content_embedding. A literal grep for IngestPipeline::new MISSES that site because the form is turbofished. THE CHANGE, ONE BLOCK. Chain .with_content_embedding, defined at crates/hylla-ingest/src/pipeline.rs:505 taking a ContentEmbeddingRuntime by value, onto the pipeline between crates/hylla-mcp/src/tools/ingest.rs:456 and :458, passing a clone of the private field MV-D-c added - ContentEmbeddingRuntime derives Clone at crates/hylla-ingest/src/embedding.rs:513 and the field is reachable directly because this impl block is in the SAME crate as the struct. NO accessor is added. This is the droplet that actually closes DL-161 for the MCP ingest surface: MV-D-c makes a vector-less server unbuildable, and this makes the runtime reach the pipeline that writes embeddings.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "MV-D-c"
@@ -54,7 +54,43 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "THIS DROPLET ALSO CLEARS A GATE BLOCKER. MV-D-c added the content_embedding field with no production reader, so the non-test lib build warns 'field is never read' and clippy -D warnings FAILS on the current tree. That builder correctly refused to paper over it with allow(dead_code). Chaining with_content_embedding here supplies the reader and clears the warning. UNTIL THIS LANDS THE WAVE GATE CANNOT RUN - the MV-D-c/MV-D-d pair is only gate-clean together."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED - THIS IS THE NODE THE CASCADE EXISTED FOR. MCP ingest now attaches the runtime and writes embeddings. ORCHESTRATOR RE-RAN AND VERIFIED: 433 tests run, 433 passed, ZERO failed, ZERO skipped, from a 425/7 baseline. All seven previously-red tests pass, including the pdfium tier, which found its vendored dylib and ran for real rather than skipping. Audit: 26 file ops, 30 bash, 3 graphify, ZERO git mutations, ZERO out-of-scope. Byte-verified: exactly ONE production with_content_embedding at tools/ingest.rs:462; the second hit at skill.rs:1765 sits far past the cfg(test) boundary at skill.rs:804; no accessor was added."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT REFUSED TO VERIFY FROM THE REPORT, WHICH IS THE WHOLE POINT OF DL-161. It stated plainly that IngestOutput carries NO embedding field, so a green ingest report is compatible with a wholly vector-less publish - a success report proves nothing here. It read the ROWS instead, through libsql's own engine, with k = nodes_written + 1 so a complete set cannot be mistaken for a truncation artifact. No external sqlite3, no count(*). It then resolved each hit back to a node and asserted the node carries content, so a row cannot point at a dead identity."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "AND IT PROVED ITS OWN ASSERTION WAS NOT VACUOUS - the discipline this repo spent the day learning. It temporarily asserted zero hits and watched that fail against two real persisted vectors. The final assertion is EXACT (== 2, the fixture's file node plus its one function), not merely non-empty, so a PARTIAL embed is as red as a vector-less one. It also demonstrated the dead_code warning red/green and never reached for allow(dead_code). ORCHESTRATOR CONFIRMED INDEPENDENTLY: clippy on the lib now reports zero 'never read' warnings, so the gate blocker MV-D-c left behind is cleared and the wave gate can run."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT FOUND AND FIXED AN ORDERING TRAP THAT WAS IN NO BRIEF: configure_embedding_dim MUST run BEFORE ensure_schema, because the vector DDL renders its column from the configured width. Configuring afterwards produced VectorSchemaMissing. Production already had this right in hylla-cli, with its own why-comment; the test fixtures did not, and now match. It also re-derived and CORRECTED the record: with_content_embedding is at hylla-ingest/src/pipeline.rs:524, not the :505 the node claimed - :505 is a different item's docstring. Line numbers are hints, and it treated them that way."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ITS ONE 'COULD NOT CLOSE' IS ALREADY PLANNED WORK, NOT A NEW GAP. IngestOutput exposes no embedding counts, so an MCP caller cannot see embedded-or-rejected - and DL-161 permits a rejection only when it is PERSISTED AND REPORTED. The persist half exists; the MCP report half does not. THAT IS EXACTLY MV-B1, which already declares the same file and the same From impl. The builder rediscovered a planned droplet from the code alone, which is a good sign about both the plan and the reasoning. No new node minted."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "Orchestrator re-ran -p hylla-mcp: 433/433, zero failed, zero skipped (was 425/7)",
+      "All seven previously-red tests pass; pdfium tier ran for real, not skipped",
+      "Rows read via libsql top_k with k > expected; no sqlite3, no count(*)",
+      "Row assertion proven non-vacuous and EXACT - a partial embed is as red as none",
+      "Gate blocker cleared: clippy -p hylla-mcp --lib reports zero 'never read'",
+      "Exactly one production attachment path, byte-verified; no accessor added"
+    ],
+    "ts": "2026-08-26"
+  }
 }
