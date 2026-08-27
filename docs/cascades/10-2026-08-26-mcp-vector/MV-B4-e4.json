@@ -1,0 +1,47 @@
+{
+  "id": "MV-B4-e4",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Migrate the hylla-cli ingest test sites onto a declaration",
+  "objective": "UNOWNED GAP IN THIS CASCADE, found by an orchestrator workspace measurement rather than by any node. MV-B4-b's guard turned NINE hylla-cli tests red and NO droplet declares their paths - the plan migrated hylla-ingest's sites and two cfg(test) sites elsewhere, and never accounted for hylla-cli's own fixtures. Measured cause, identical across all nine: 'ingest rejected: N node(s) carry embeddable content but no content-embedding declaration is present'. Seven sit in crates/hylla-cli/src/cmd/ingest.rs under the cfg(test) module opening at :507; two are integration tests, tests/search_after_cli_ingest.rs and tests/fresh_install_e2e.rs.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4-e2"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/ingest.rs",
+    "crates/hylla-cli/tests/search_after_cli_ingest.rs",
+    "crates/hylla-cli/tests/fresh_install_e2e.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "All nine named tests pass. Report exact counts against the measured baseline of 2735 workspace tests with 16 failed, of which 9 are hylla-cli.",
+    "ZERO production LOC except the comment correction below. This is a fixture migration; if you believe a production change is required, STOP and REPORT rather than making it.",
+    "THE COMMENT AT crates/hylla-cli/src/cmd/ingest.rs:186-188 IS NOW FALSE AND MUST BE CORRECTED. It says an unconfigured runtime means 'ingest proceeds structurally' - that was true before the guard and is not true now: an ingest carrying eligible content is REJECTED. Re-derive the line numbers. State what is true NOW; do not narrate the change, name a date, or reference a decision number - a comment that records our changelog poisons the summaries this repo generates from its own bytes.",
+    "DO NOT change the None arm's behaviour. The resolver returning Option and the pipeline deferring to the guard is DELIBERATE here: the guard produces the better error because it carries the eligible-node count, and it is the single enforcement point. serve fails loud at resolve time because a server has no later guard to reach. If you think that asymmetry is wrong, REPORT it as a finding - do not resolve it in this droplet.",
+    "No test's MEANING changes. A migration adds a declaration; it must not relax an assertion, delete a case, or widen a tolerance. Two of the nine are E2E tests asserting filesystem containment and search-after-ingest - be especially careful that adding a declaration does not alter what they measure."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 4,
+    "test_loc": 80,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-cli --no-fail-fast with CARGO_TARGET_DIR pinned to the standing gate dir. NOT concurrent with any other hylla-cli lane."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
