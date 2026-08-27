@@ -131,7 +131,7 @@ pub struct ToolSpec {
 pub const REGISTRY: &[ToolSpec] = &[
     ToolSpec {
         wire_name: "hylla_search",
-        summary: "Hybrid keyword+vector search over the graph.",
+        summary: "Keyword search over the graph, or vector nearest-neighbour when mode is set.",
         category: ToolCategory::Read,
         mutating: false,
         authority: AuthorityClass::R,

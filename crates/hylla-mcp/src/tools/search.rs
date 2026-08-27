@@ -1,5 +1,5 @@
-//! `hylla_search` — the search-first MCP tool (SPEC §5.9/§1.1.23): hybrid
-//! keyword search over the graph, scope-filtered server-side per §1.1.16.
+//! `hylla_search` — the search-first MCP tool (SPEC §5.9/§1.1.23): keyword or
+//! vector search over the graph, scope-filtered server-side per §1.1.16.
 //!
 //! This is a thin `#[tool]` wrapper over `hylla-search` — it does not
 //! reimplement ranking or the imports facet (both already live there), it only
@@ -320,13 +320,21 @@ pub struct SearchOutput {
 
 #[tool_router(router = search_tool_router, vis = "pub(crate)")]
 impl HyllaServer {
-    /// Hybrid keyword+vector search over the graph (SPEC §5.9/§1.1.23
-    /// search-first). Dispatches to the imports facet when `imports` is set,
-    /// otherwise runs qualified-identifier-aware keyword search — see
+    /// Keyword-or-vector search over the graph (SPEC §5.9/§1.1.23
+    /// search-first). Absent `mode`: the imports facet when `imports` is set,
+    /// else qualified-identifier-aware keyword search — see
     /// [`hylla_search::search`] for the full ranking contract this wraps.
+    /// Present `mode`: [`hylla_search::vector_search`], whose refusals are
+    /// spelled out in the wire description because an agent predicts this
+    /// tool's behaviour from that string alone.
     #[tool(
         name = "hylla_search",
-        description = "Hybrid keyword+vector search over the graph, scope-filtered."
+        description = "Scope-filtered search over the graph. Default is keyword retrieval at the \
+                       requested snapshot pin. Supplying `mode` selects vector nearest-neighbour \
+                       over persisted embeddings instead (one query, never a blend of both) and \
+                       requires `mode.k`. Vector mode fails loud, never falling back to keyword, \
+                       on a corpus with no embeddings, a historical pin, a `version_range`, or a \
+                       `cursor`."
     )]
     async fn hylla_search_tool(
         &self,
@@ -810,8 +818,38 @@ mod tests {
         );
     }
 
-    /// `mode` is accepted at the wire and not yet dispatched on; locking that
-    /// keeps this droplet's no-behaviour-change claim falsifiable.
+    /// An agent reads the description INSTEAD of this source, so it is locked
+    /// to the contract it advertises rather than to itself: every retrieval
+    /// knob it names must be a real schema property, and the registry summary
+    /// (which feeds the generated docs and the seeded agent-protocol skill)
+    /// must agree with it on what selects vector.
+    #[test]
+    fn hylla_search_description_is_locked_to_the_wire_contract() {
+        let routed = HyllaServer::search_tool_router().list_all();
+        let description = routed
+            .iter()
+            .find(|t| t.name == "hylla_search")
+            .and_then(|t| t.description.clone())
+            .expect("hylla_search is routed and described");
+        let schema =
+            serde_json::to_value(schemars::schema_for!(SearchParams)).expect("schema JSON");
+        for knob in ["mode", "version_range", "cursor"] {
+            assert!(
+                description.contains(knob) && schema["properties"][knob].is_object(),
+                "description names `{knob}` but the wire schema does not expose it: {description}"
+            );
+        }
+        let summary = crate::registry::find("hylla_search")
+            .expect("hylla_search is registered")
+            .summary;
+        assert!(
+            summary.contains("mode") && description.contains("mode"),
+            "summary and description must agree `mode` selects vector: {summary}"
+        );
+    }
+
+    /// `mode` selects the vector path; the typed refusal on a vector-less
+    /// corpus is what the description promises instead of a silent fallback.
     #[tokio::test]
     async fn hylla_search_mode_now_selects_the_vector_path_on_a_vector_less_corpus() {
         let artifact = artifact();

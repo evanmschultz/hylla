@@ -47,7 +47,7 @@ description = "Promotes a shadow workspace to live as one new snapshot."
 
 [tools.hylla_search]
 presence = "keep"
-description = "Hybrid keyword+vector search over the graph (read-only)."
+description = "Keyword search over the graph, or vector nearest-neighbour when `mode` is supplied (read-only)."
 
 [tools.hylla_graph_nav]
 presence = "keep"

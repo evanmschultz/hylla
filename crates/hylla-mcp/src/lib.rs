@@ -53,7 +53,8 @@ pub mod tools {
     /// Version/git-hash RANGE → snapshot-bound resolution (F12): the MCP-layer
     /// join turning release/commit ranges into storage `SnapshotPredicate`s.
     pub mod resolve;
-    /// `hylla_search` — hybrid keyword+vector search.
+    /// `hylla_search` — keyword search, or vector nearest-neighbour when
+    /// `mode` is set.
     pub mod search;
     /// `hylla_settings_model_{set,get,list}` — the ORCH-ONLY settings-admin
     /// family for per-algo model tiering (EM4B/DL-89; `AuthorityClass::Sm`).

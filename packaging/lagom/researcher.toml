@@ -19,7 +19,7 @@ default-presence = "drop"
 
 [tools.hylla_search]
 presence = "keep"
-description = "Ranked keyword search without activation reinforcement; production hybrid query blending remains pending."
+description = "Ranked keyword search by default, or vector nearest-neighbour when `mode` is supplied; without activation reinforcement."
 
 [tools.hylla_search.args.reinforce]
 pin = false
