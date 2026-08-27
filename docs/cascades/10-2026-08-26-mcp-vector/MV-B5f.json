@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Name the unresolvable-route error and map it to 400",
   "objective": "TWO FINDINGS FROM MV-B5c's FALSIFICATION TWIN, which share ONE fix. RE-DERIVE ALL of it. (1) MINOR-but-real: the typed cause is NOT reachable by the idiomatic source() walk. crates/hylla-fe-api/src/api.rs:459-463 boxes Arc<ContentRuntimeError>; std's impl<T: Error + ?Sized> Error for Arc<T> FORWARDS source()/cause()/provide() to the inner error, so Arc<ContentRuntimeError> never appears as a chain link and ContentRuntimeError::source() on ApiKeyEnvVarUnset is None. A caller writing the idiomatic while-let-source loop with downcast_ref::<ContentRuntimeError>() NEVER MATCHES; only downcast_ref::<Arc<ContentRuntimeError>>() works, which requires knowing a private wrapping choice. The existing test locks the LEAKY shape, so it certifies the narrower contract rather than the one a caller tries first. (2) The 500-vs-400 debt MV-B5c deferred, which the twin ruled correctly deferred BUT self-condemning: crates/hylla-fe-api/src/api.rs:98-99 already states 'Missing declaration = CALLER omission; 500 would misreport a user configuration error as a server fault', and this exact mapping is what an unresolvable route now gets. Unreachable TODAY only because crates/hylla-fe-api/src/bin/devserver.rs:470 still hard-fails at startup with ?; it goes live the instant the devserver adopts the deferred shape Tauri now has. (3) FOLD IN the twin's NIT: crates/hylla-fe-api/src/api.rs:297 and :314 both assign UNCONDITIONALLY, so with_unresolvable_content_embedding followed by with_content_embedding silently discards the refusal, and the reverse order silently discards a working runtime. HYLLA.md section 3 forbids silent precedence and shadowing. Unreachable today because the only caller is a match, but no test locks either order.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5e"
@@ -47,5 +47,17 @@
       "body": "FOLD IN ONE MORE, measured and scoped. MV-B5e's builder observed that several docstrings in crates/hylla-fe-api/src/api.rs cite DL numbers as NARRATIVE, which HYLLA.md section 8 bans outright. ORCHESTRATOR CHECKED WHICH ARE OURS: git show 39895c1e and 31e9e54f over that file show EXACTLY ONE DL reference added this session - api.rs:253 'No declaration reached this api; the pipeline's DL-161 guard refuses any ingest carrying eligible content'. Section 8 requires NEW AND TOUCHED material to conform NOW, so that one line is in scope for this droplet. The others (:116, :229, :309, :1181, :1938, :1974, :1977, :2009) are PRE-EXISTING and belong to the roadmap RM24 sweep - DO NOT touch them, and do not widen this droplet to a cleanup. Rewrite :253 to say WHY without the citation: the pipeline guard refuses an ingest carrying eligible content when no declaration reached this api. The rule exists because Hylla ingests this repo and a changelog-laden comment poisons the summary generated from it."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "FeError::UnresolvableContentEmbedding(Arc<ContentRuntimeError>) at dto.rs:118. Caller matches the variant and reads &ContentRuntimeError directly - no source() walk, no downcast_ref, no private wrapping choice to know. The old StorageError::Backend boxing is GONE",
+      "400 MAPPING PROVEN BY MUTATION, not asserted: api.rs:101 maps it with MissingEmbeddingDeclaration to BAD_REQUEST; removing the variant from that arm produced literal 'left 500 / right 400' red, then reverted green. The test drives the real IntoResponse",
+      "PRECEDENCE LOCKED: both builders route through private declare_content_embedding (api.rs:306) which fails loud unless the current state is NotDeclared. TWO should_panic tests, one per order; short-circuiting the assert made BOTH fail, then reverted. Type-level impossibility was REJECTED with a reason - it needs a with_* signature change that breaks the workspace-excluded Tauri crate",
+      "The one in-scope DL-narrative line rewritten (api.rs:254, 'the pipeline guard refuses any ingest'); the eight PRE-EXISTING DL references correctly untouched as RM24 sweep scope",
+      "53/53 -p hylla-fe-api --features devserver (50 baseline +3); cargo check --workspace --all-targets --all-features exit 0; fmt exit 0; Tauri 360/360 - ALL FOUR re-run by the ORCHESTRATOR incl. the workspace-blind Tauri surface",
+      "Audit a3d0725b3228be72c: 0 git mutations, 0 out_of_scope. Two nextest -E filters were DENIED by the command classifier for containing 'overwrite'; equivalent evidence taken from the full crate run",
+      "UNCLOSED, declared: devserver.rs:470 still hard-fails at startup, so no LIVE HTTP request can yet produce the 400 - it is reachable through IntoResponse and tested there. Adopting the Tauri deferred shape in the devserver is a startup behaviour change outside this droplet"
+    ],
+    "ts": "2026-08-27T15:03:06Z"
+  }
 }

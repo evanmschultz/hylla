@@ -26,8 +26,8 @@ pub mod view;
 /// a `tools/mod.rs` file
 /// — Rust resolves `mod tools { mod search; }`'s children against
 /// `src/tools/<name>.rs` regardless of which file the outer `mod tools`
-/// block itself lives in, so this needs no extra file beyond the four
-/// listed below plus this declaration.
+/// block itself lives in, so this needs no `tools/mod.rs` beyond the
+/// per-tool files and this declaration.
 pub mod tools {
     /// Graphify-parity analytics tools: `hylla_god_nodes`,
     /// `hylla_shortest_path`, `hylla_graph_stats`, `hylla_concept_group`.
@@ -41,7 +41,9 @@ pub mod tools {
     /// `hylla_enrichment_context` / `hylla_submit_summary` /
     /// `hylla_enrichment_ready` — the agent-driven enrichment tool trio.
     pub mod enrich;
-    /// `hylla_graph_edit` — the file-first two-phase GDD edit leg.
+    /// The file-first two-phase GDD edit leg: `hylla_graph_edit` +
+    /// `hylla_graph_edit_{add_node,add_edge,update_metadata,remove_edge}`,
+    /// promoted/discarded/adopted through `hylla_gdd_{commit,abandon,resume}`.
     pub mod gdd;
     /// `hylla_ingest` — the privileged, `full`-tier-only ingest tool.
     pub mod ingest;
@@ -1135,6 +1137,65 @@ mod tests {
             McpError::ToolNotEnabled {
                 wire_name: "hylla_ingest".into()
             }
+        );
+    }
+
+    /// `hylla_gdd_{commit,abandon}` shorthand -> the individual wire names the
+    /// registry actually keys on.
+    fn expand_braces(span: &str) -> Vec<String> {
+        match span.split_once('{') {
+            None => vec![span.to_string()],
+            Some((prefix, rest)) => rest
+                .trim_end_matches('}')
+                .split(',')
+                .map(|member| format!("{prefix}{}", member.trim()))
+                .collect(),
+        }
+    }
+
+    /// The [`tools`] module docs assert which `hylla_*` tools each submodule
+    /// ships, and no other test reads that prose — an unoracled surface where
+    /// false claims accumulated. Scans the block's own bytes so a documented
+    /// name that is absent from [`crate::registry::REGISTRY`], or registered
+    /// `planned` (documented, never callable), fails the build.
+    ///
+    /// A `*` glob names no single tool, so it is skipped rather than resolved.
+    #[test]
+    fn every_wire_name_in_the_tools_module_docs_is_a_live_registry_entry() {
+        const SRC: &str = include_str!("lib.rs");
+        let block = SRC
+            .split_once("pub mod tools {")
+            .expect("the tools module block opens")
+            .1
+            .split_once("\n}\n")
+            .expect("the tools module block closes")
+            .0;
+
+        let mut checked = 0usize;
+        for line in block.lines().filter(|l| l.trim_start().starts_with("///")) {
+            for span in line.split('`').skip(1).step_by(2) {
+                if !span.starts_with("hylla_") || span.contains('*') {
+                    continue;
+                }
+                for name in expand_braces(span) {
+                    let spec = crate::registry::find(&name).unwrap_or_else(|| {
+                        panic!(
+                            "tools module doc names `{name}`, which is absent from \
+                             registry::REGISTRY"
+                        )
+                    });
+                    assert!(
+                        !spec.planned,
+                        "tools module doc names `{name}` as shipped, but the registry \
+                         flags it `planned` (never callable)"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(
+            checked >= 20,
+            "the scan must reach the documented wire surface, got {checked} names"
         );
     }
 }

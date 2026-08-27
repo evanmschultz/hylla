@@ -1,0 +1,45 @@
+{
+  "id": "MV-V-g",
+  "cascade": "mcp-vector",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Extend the wire-name oracle over the tools module headers",
+  "objective": "MV-V-e built an oracle for the pub mod tools doc block in crates/hylla-mcp/src/lib.rs and then reported, from a case-INSENSITIVE whole-crate sweep read as a complete list, that unoracled wire-fact prose is NOT ZERO. THE SAME DEFECT IT JUST FIXED SURVIVES ONE FILE AWAY: crates/hylla-mcp/src/tools/gdd.rs:1 reads '//! hylla_graph_edit - the file-first, two-phase GDD edit-leg entrypoint' over a module shipping EIGHT wire tools, hylla_gdd_commit among them - HYLLA.md's sole commit surface. Eleven sibling //! headers make the same class of claim and none is oracled: tools/analytics.rs, audit.rs, concepts.rs, enrich.rs, ingest.rs, link.rs, read.rs, search.rs, settings.rs, shadow.rs, skill.rs. MEASURED ROOT CAUSE: include_str! has exactly ONE consumer in the crate - MV-V-e's new test, on lib.rs - so every other file's prose is unreadable by any test BY CONSTRUCTION. RE-DERIVE all of it before acting; judge each header on its own bytes rather than assuming every one is wrong.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-e"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/gdd.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "The oracle covers the tools/*.rs module headers, not just lib.rs. Generalize MV-V-e's mechanism rather than copying it - two near-identical oracles is the DL-190 divergence defect in test form.",
+    "It DISCRIMINATES per CASCADE_METHODOLOGY 6.1: a fabricated name in a tools/*.rs header goes RED, and a real-but-planned name goes RED for the liveness reason MV-V-e's mutation B established. Paste both, then revert.",
+    "gdd.rs:1 states the module's real surface. Judge every OTHER header on its bytes and say which you changed and which were already accurate - do not rewrite eleven headers to look thorough.",
+    "MV-V-e declared a limitation its oracle could not close: it proves a name is LIVE, not that it sits under the RIGHT submodule. A per-file header oracle CAN close that, because the file IS the module. State plainly whether your version closes it or not.",
+    "SAY what unoracled wire-fact prose still survives in this crate afterwards, by a case-insensitive whole-crate sweep read as a complete list (CASCADE_METHODOLOGY 6.2). Note tools/ingest.rs:26 carries HYLLA.md section 8 decision-history narrative - a DIFFERENT defect class; report it, do not fix it here."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 20,
+    "test_loc": 45,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast, currently 450/450. Plus cargo fmt --all -- --check. NOT concurrent with any sibling editing crates/hylla-mcp."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

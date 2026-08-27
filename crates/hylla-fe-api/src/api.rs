@@ -97,7 +97,8 @@ impl IntoResponse for FeError {
             FeError::InvalidInput(_) => StatusCode::BAD_REQUEST,
             // Missing declaration = CALLER omission; 500 would misreport a user
             // configuration error as a server fault.
-            FeError::MissingEmbeddingDeclaration { .. } => StatusCode::BAD_REQUEST,
+            FeError::MissingEmbeddingDeclaration { .. }
+            | FeError::UnresolvableContentEmbedding(_) => StatusCode::BAD_REQUEST,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         (
@@ -250,8 +251,8 @@ fn ingest_summary(report: hylla_ingest::IngestReport) -> IngestSummary {
 /// and only the route failed — fail-loud with the wrong cause, which the
 /// enforce-the-declaration rule forbids as squarely as a silent downgrade.
 enum ContentEmbedding {
-    /// No declaration reached this api; the pipeline's DL-161 guard refuses any
-    /// ingest carrying eligible content.
+    /// No declaration reached this api; the pipeline guard refuses any ingest
+    /// carrying eligible content.
     NotDeclared,
     /// Host resolved a runtime; ingests embed through it.
     Resolved(ContentEmbeddingRuntime),
@@ -294,8 +295,20 @@ impl LiveFeApi {
     /// with the missing-declaration reject a `new()` would produce.
     #[must_use]
     pub fn with_unresolvable_content_embedding(mut self, error: ContentRuntimeError) -> Self {
-        self.content_embedding = ContentEmbedding::Unresolvable(Arc::new(error));
+        self.declare_content_embedding(ContentEmbedding::Unresolvable(Arc::new(error)));
         self
+    }
+
+    /// Single write point for the content-embedding declaration, so a second
+    /// declaration PANICS instead of silently discarding the first — either
+    /// order loses state a host believed it had installed, and an ingest then
+    /// refuses (or embeds) for a reason the host never chose.
+    fn declare_content_embedding(&mut self, declaration: ContentEmbedding) {
+        assert!(
+            matches!(self.content_embedding, ContentEmbedding::NotDeclared),
+            "content embedding already declared on this LiveFeApi"
+        );
+        self.content_embedding = declaration;
     }
 
     /// Attaches the host's resolved content-embedding runtime, which every
@@ -311,7 +324,7 @@ impl LiveFeApi {
     /// suppresses the refusal.
     #[must_use]
     pub fn with_content_embedding(mut self, runtime: ContentEmbeddingRuntime) -> Self {
-        self.content_embedding = ContentEmbedding::Resolved(runtime);
+        self.declare_content_embedding(ContentEmbedding::Resolved(runtime));
         self
     }
 }
@@ -457,9 +470,7 @@ impl FeApi for LiveFeApi {
             ContentEmbedding::Resolved(runtime) => Some(runtime.clone()),
             ContentEmbedding::NotDeclared => None,
             ContentEmbedding::Unresolvable(error) => {
-                return Err(FeError::Storage(StorageError::Backend(Box::new(
-                    Arc::clone(error),
-                ))));
+                return Err(FeError::UnresolvableContentEmbedding(Arc::clone(error)));
             }
         };
         // Bit-pack the release identity FIRST — before ANY ingest write —
@@ -1344,11 +1355,14 @@ mod tests {
     /// operator to add a declaration that is already there. The error is not
     /// constructed here: the shared resolver produces it from a real cascade
     /// whose provider names an unset key variable.
-    #[tokio::test]
-    async fn unresolvable_declaration_surfaces_its_real_cause_not_the_missing_reject() {
-        // NOT `HYLLA_`-prefixed: that namespace rejects as an invalid NAME
-        // before the unset-variable path is reached.
-        const ABSENT: &str = "FE_API_TEST_ABSENT_EMBED_KEY";
+    /// NOT `HYLLA_`-prefixed: that namespace rejects as an invalid NAME before
+    /// the unset-variable path is reached.
+    const ABSENT: &str = "FE_API_TEST_ABSENT_EMBED_KEY";
+
+    /// The refusal is produced by the SHARED resolver over a real cascade whose
+    /// provider names an unset key variable — never hand-constructed, so a
+    /// resolver that stopped refusing turns every consumer of this red.
+    fn absent_key_resolve_error() -> ContentRuntimeError {
         assert!(std::env::var_os(ABSENT).is_none(), "{ABSENT} must be unset");
         let mut cascade = hylla_config::Cascade::new();
         cascade.push(
@@ -1361,8 +1375,13 @@ mod tests {
             value: std::num::NonZeroU32::new(8).expect("nonzero width"),
             provenance: hylla_config::Provenance::Default,
         };
-        let resolve_error = hylla_ingest::resolve_content_embedding_runtime(&cascade, &corpus_dim)
-            .expect_err("an unset key variable must not resolve a runtime");
+        hylla_ingest::resolve_content_embedding_runtime(&cascade, &corpus_dim)
+            .expect_err("an unset key variable must not resolve a runtime")
+    }
+
+    #[tokio::test]
+    async fn unresolvable_declaration_surfaces_its_real_cause_not_the_missing_reject() {
+        let resolve_error = absent_key_resolve_error();
 
         let storage = embedding_store().await;
         let api =
@@ -1386,17 +1405,15 @@ mod tests {
             !matches!(error, FeError::MissingEmbeddingDeclaration { .. }),
             "the declaration is present; the missing-declaration cause is wrong, got {error:?}"
         );
-        // The TYPED resolver error survives the FE boundary, so a caller branches
-        // on the variant rather than on prose.
-        let source: &(dyn std::error::Error + 'static) = match &error {
-            FeError::Storage(StorageError::Backend(inner)) => inner.as_ref(),
+        // The branch a consumer actually writes: match the purpose-named
+        // variant, read the resolver's own error out of it. No `source()` walk,
+        // no downcast, no knowledge of how this crate carries the cause.
+        let carried: &ContentRuntimeError = match &error {
+            FeError::UnresolvableContentEmbedding(cause) => cause,
             other => panic!("carried resolver error, got {other:?}"),
         };
-        let carried = source
-            .downcast_ref::<Arc<ContentRuntimeError>>()
-            .expect("the resolver's own typed error, not a restated string");
         assert!(
-            matches!(carried.as_ref(), ContentRuntimeError::ApiKeyEnvVarUnset { var } if var == ABSENT),
+            matches!(carried, ContentRuntimeError::ApiKeyEnvVarUnset { var } if var == ABSENT),
             "exact cause, got {carried:?}"
         );
         let rendered = error.to_string();
@@ -1409,6 +1426,42 @@ mod tests {
             storage.get_artifact(&artifact).await.is_err(),
             "a refused ingest publishes nothing"
         );
+    }
+
+    /// Drives the REAL `IntoResponse` conversion: a broken embedding route is
+    /// the host's configuration, so the wire status a client branches on must be
+    /// `400`. Falling into the impl's catch-all reports it as a server fault and
+    /// turns this red.
+    #[test]
+    fn unresolvable_content_embedding_responds_400_not_500() {
+        let error = FeError::UnresolvableContentEmbedding(Arc::new(absent_key_resolve_error()));
+        let response = error.into_response();
+        assert_eq!(
+            response.status(),
+            StatusCode::BAD_REQUEST,
+            "an unresolvable declaration is caller configuration, never a server fault"
+        );
+    }
+
+    /// A second declaration would discard the first with no signal, leaving a
+    /// host embedding (or refusing) for a reason it never chose. Both orders are
+    /// locked; dropping either guard turns one of these red.
+    #[tokio::test]
+    #[should_panic(expected = "content embedding already declared")]
+    async fn resolved_runtime_cannot_silently_overwrite_a_carried_refusal() {
+        let storage = store().await;
+        let _ = LiveFeApi::new(storage)
+            .with_unresolvable_content_embedding(absent_key_resolve_error())
+            .with_content_embedding(hylla_ingest::testing::content_embedding_runtime());
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "content embedding already declared")]
+    async fn carried_refusal_cannot_silently_overwrite_a_resolved_runtime() {
+        let storage = store().await;
+        let _ = LiveFeApi::new(storage)
+            .with_content_embedding(hylla_ingest::testing::content_embedding_runtime())
+            .with_unresolvable_content_embedding(absent_key_resolve_error());
     }
 
     /// G-encoding: a fe-api-recorded release version is bit-packed through the

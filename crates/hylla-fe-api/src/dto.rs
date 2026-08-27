@@ -21,10 +21,12 @@
 //! LLM verdict and their members may share no edges at all.
 
 use camino::Utf8PathBuf;
+use hylla_ingest::ContentRuntimeError;
 use hylla_model::{ArtifactRef, Edge, EdgeFamily, ModelError, Node, NodeId, Scope};
 use hylla_search::analytics::ConceptGroup;
 use hylla_storage::{ArtifactMeta, StorageError};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use thiserror::Error;
 
 /// Every way an [`crate::api::FeApi`] call can fail.
@@ -104,6 +106,16 @@ pub enum FeError {
         /// Nodes carrying embeddable content in the rejected ingest.
         eligible_nodes: usize,
     },
+    /// A content-embedding declaration was PRESENT and its route did not
+    /// resolve. Distinct from [`FeError::MissingEmbeddingDeclaration`]: an
+    /// operator told to add a declaration that already exists chases the wrong
+    /// fix. Caller configuration, not a storage-backend fault. The resolver's
+    /// own typed error is the payload, so a caller branches on it directly
+    /// instead of downcasting it back out of a boxed chain. `Arc` because a
+    /// `&self` ingest hands the SAME non-`Clone` error to every caller. Zero
+    /// nodes published.
+    #[error("content-embedding declaration unresolvable: {0}")]
+    UnresolvableContentEmbedding(Arc<ContentRuntimeError>),
     /// A FE-supplied identifier did not resolve to a known entity.
     ///
     /// NOTE (U8): this variant's name is a historical artifact of the
