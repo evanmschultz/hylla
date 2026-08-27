@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsification twin for MV-B6a: can the truthful reason be false?",
   "objective": "Attack MV-B6a to REFUTE it. Hunt: an eligible node misrouted into NonUtf8Source; a genuinely non-utf8 file that still reports the OLD reason or no reason; a test whose expectation is derived from the value under test rather than from the fixture (CASCADE_METHODOLOGY 6.1 shape 3); the payload-version bump being cosmetic because nothing actually gates on it; and whether the new reason survives SERIALIZATION or dies at the crate boundary. EMBEDDINGS REQUIRED has already survived FOUR consecutive over-claims on this exact invariant - assume the fifth is in front of you and find it.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-B6a"
@@ -35,5 +35,11 @@
   "target_id": "MV-B6a",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED at BLOCKING. Sol HIGH cross-family via headless codex exec. Raw transcript promoted to docs/evidence/MV_B6A_SOL_FALSIFICATION.jsonl, 87 lines, zero turn.failed.\nSOL COULD NOT EXECUTE and said so: the standing gate dir's cargo build lock was held by concurrent agents (Operation not permitted on .cargo-build-lock), so both findings were DERIVED from the equality gate and the fixtures. THE ORCHESTRATOR EXECUTED THEM AFTERWARD AND BOTH HOLD. This is the DL-238 gap in miniature - the lens reasoned correctly and could not run.\nMAJOR, ORCHESTRATOR-EXECUTED AND WORSE THAN DERIVED: cargo nextest run -p hylla-storage-libsql --all-features --no-fail-fast = 381 tests, 376 passed, FIVE FAILED - hydrates_finalized_checkpoint_with_exact_receipt, corrupt_state_and_result_cardinality_fail_loud, hydrates_applied_checkpoint_through_storage_port, multiple_legacy_rows_fail_cardinality_check, unsupported_payload_version_is_typed. MV-B6a SHIPPED A RED SUITE. The fixtures pin literal version 1 as supported and literal version 2 as unsupported; the bump inverted both.\nTHE PROCESS DEFECT IS THE ORCHESTRATOR'S, NOT THE BUILDER'S. MV-B6a's declared paths include crates/hylla-storage/src/traits.rs, which is where the constant lives, yet the dispatch named hylla-model, hylla-ingest, hylla-storage and hylla-test-support as the safe crates and never named the crate that CONSUMES the constant. The build-QA proof twin inherited that same list from me and so ran 524 green tests in two crates while five tests were red in a third. A twin cannot catch what the dispatch scoped out.\nBLOCKING, ORCHESTRATOR BYTE-VERIFIED, AND IT IS AN UPGRADE-PATH DATA HAZARD: a finalized v1 checkpoint retained from a previous binary WEDGES ingest on the upgraded binary. Verified in three parts. Finalization is an UPDATE that sets state to finalized and RETAINS the row - there is no delete. The hydration gate rejects any payload_version not equal to the current constant, returning IngestPayloadVersionUnsupported. And schema.rs carries only a CHECK constraint that payload_version is at least 1, with NO migration and no safe deletion of finalized rows at an older version. So every upgraded artifact holding a finalized v1 checkpoint fails its next ingest.\nTHE BUMP'S INTENT WAS RIGHT AND THE PROOF TWIN CONFIRMED IT: four independent equality gates make an old reader hard-fail rather than silently degrade the whole report through the serde-other Unknown arm. The defect is that the bump was shipped without the other half - what a NEW reader does with an OLD row.\nSOL'S NEGATIVE CHECKS AGREE WITH THE PROOF TWIN, independently: no eligible-node shadowing, the producer mints the matching kind locator-less while the parser sets content None only on invalid UTF-8, no 6.1 shape-3 defect in the model test, and the reason survives internal persistence. MCP projection correctly scoped to MV-B6b and not counted here."
+    ],
+    "ts": "2026-08-27"
+  }
 }

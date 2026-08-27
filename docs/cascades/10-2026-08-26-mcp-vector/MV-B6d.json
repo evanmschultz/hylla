@@ -1,0 +1,41 @@
+{
+  "id": "MV-B6d",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A stale-version checkpoint must be reported and cleaned, never wedge ingest",
+  "objective": "BYTE-VERIFIED UPGRADE HAZARD found by Sol on MV-B6a. A FINALIZED checkpoint written by a previous binary at payload_version 1 is RETAINED - finalization is an UPDATE setting state to finalized, with no delete - and hydration rejects any version not equal to the current constant, while schema.rs carries only a CHECK that the version is at least 1 and NO migration. So every upgraded artifact holding a finalized v1 checkpoint FAILS ITS NEXT INGEST. The bump itself is correct and must stay: four equality gates make an old reader hard-fail rather than silently degrade a whole report through the serde-other Unknown arm. What is missing is the other direction - what a NEW reader does with an OLD row.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "MV-B6c"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/ingest_checkpoint.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "A FINALIZED checkpoint at a superseded payload version is REPORTED and cleaned so ingest proceeds, never a hard failure that wedges the artifact. Precedent is HYLLA.md section 1: ingest is the reconcile path and stranded working rows get a fail-loud report plus auto-clean. Reported is not optional - a silent clean is a NO SILENT CAPS violation.|An APPLIED checkpoint at a superseded version is a DIFFERENT case and MUST still fail loud: it describes an in-flight run that a new binary cannot safely resume, and resuming or discarding it silently risks real data. Treat the two states differently and say why in the code's WHY comment.|A test proves the upgrade path end to end against REAL libsql: write a row at a superseded version, hydrate on the current constant, and assert ingest PROCEEDS with the event reported. Derive the expected version from the constant minus one, never from a literal that a future bump strips of meaning.|The corrupt, cardinality and zero-version rejections all still fail loud and are unchanged - prove it, do not assert it.|No production adapter silently accepts an unreadable receipt as valid data."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 40,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-storage-libsql --all-features --no-fail-fast against real embedded libsql, plus an executed probe writing a superseded-version row and driving a real ingest over it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
