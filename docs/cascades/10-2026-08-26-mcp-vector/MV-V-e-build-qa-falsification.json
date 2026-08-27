@@ -1,0 +1,41 @@
+{
+  "id": "MV-V-e-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "falsification twin for MV-V-e",
+  "objective": "REFUTE MV-V-e. The builder DECLARED a limitation: the oracle proves each documented name is LIVE, not that it sits under the RIGHT submodule - swapping two names between module docs stays green. CONFIRM OR EXTEND that hole: what else does this oracle fail to catch? Consider a name inside a code span that is not a wire name; a name split across a line break; a name in a //! header rather than a /// doc (the oracle slices only the pub mod tools block); brace-expansion producing a name no registry entry matches but the expansion silently dropping it; and the checked>=20 vacuity floor - can the slice go empty or near-empty and still pass? Then judge the builder's ruling that the shadow doc is DEFENSIBLE as written: it argues the doc describes what the MODULE ships and hylla_shadow_delete is planned:true with no implementation. Is that ruling right, or is a reader of that doc left unable to learn the tool exists at all?",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-e"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Enumerate what the oracle fails to catch beyond the declared submodule-attribution hole; demonstrate at least one concretely.",
+    "Attack the vacuity floor - can the extracted slice shrink and still pass?",
+    "Rule on whether leaving the shadow doc unchanged is correct, with reasoning a reader could check."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-e",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

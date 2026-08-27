@@ -1,0 +1,41 @@
+{
+  "id": "MV-V-e-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "proof twin for MV-V-e",
+  "objective": "Confirm MV-V-e. Verify the oracle at crates/hylla-mcp/src/lib.rs resolves each documented wire name through PRODUCTION registry::find rather than a local list, and that it does NOT reuse the fragile view.rs backtick-pair census. Verify the false 'four' count is gone and carries no replacement count. Verify the gdd module doc now names the module's real eight-tool surface by reading crates/hylla-mcp/src/tools/gdd.rs. Re-run the crate suite. You hold NO EDIT TOOL so you cannot re-run the two discrimination mutations - do not attempt a shell write vector; label any conclusion about them SUSPECTED (CASCADE_METHODOLOGY 6.3).",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-e"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "The oracle traced to production registry::find, file:line RE-DERIVED; confirm it is not a count-based census.",
+    "cargo nextest -p hylla-mcp re-run BY YOU, 450/450.",
+    "The gdd doc's eight names checked against the real #[tool] sites in tools/gdd.rs."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-e",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
