@@ -1,0 +1,41 @@
+{
+  "id": "MV-B5g-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "proof twin for MV-B5g",
+  "objective": "Confirm MV-B5g. Verify the basis-vector readback is arithmetically sound: crates/hylla-storage-libsql/src/vector.rs sets score = 1.0 - vector_distance_cos, so a top_k query with e_i returns component i of the normalized stored vector. Confirm SearchHit genuinely exposes no components and that NO test-only accessor was added to production storage. Confirm the expectation derives from the fixture rather than the DB read. Confirm probe_k exceeds expected rows per DL-192 and no external sqlite3 count(*) appears. Re-run the crate suite. You hold NO EDIT TOOL - do not attempt the mutations; label conclusions about them SUSPECTED per CASCADE_METHODOLOGY 6.3.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5g"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/testing.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "The score-is-cosine-similarity arithmetic traced to real bytes, file:line RE-DERIVED, and the basis-vector inference stated explicitly.",
+    "Confirm no production surface gained a cfg(test) accessor; check the whole diff, not just testing.rs.",
+    "cargo nextest -p hylla-ingest --features test-doubles re-run BY YOU, 341/341."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B5g",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

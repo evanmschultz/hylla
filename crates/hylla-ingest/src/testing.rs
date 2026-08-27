@@ -126,8 +126,9 @@ mod tests {
         assert_eq!(vectors[0].len(), DIMENSION as usize);
     }
 
-    #[tokio::test]
-    async fn content_embedding_runtime_ingest_persists_vectors_at_the_declared_width() {
+    /// One real ingest through the shared runtime, yielding the store, the
+    /// scope it wrote under, and the ingest's own reported prepared count.
+    async fn ingest_with_shared_runtime() -> (LibsqlStorage, ArtifactRef, u64) {
         let storage = LibsqlStorage::open_in_memory().await.expect("open libsql");
         storage
             .configure_embedding_dim(dimension())
@@ -165,13 +166,26 @@ mod tests {
         assert!(prepared > 0, "fixture must produce provider-ready content");
         assert_eq!(report.embedding.embedded(), Some(prepared));
 
-        let probe_k = u32::try_from(prepared).expect("prepared count fits u32") + 8;
+        (storage, artifact, prepared)
+    }
+
+    /// Probe width: strictly above the expected row count, because a `k` equal
+    /// to it cannot distinguish "all rows" from "truncated at k".
+    fn probe_k(prepared: u64) -> NonZeroU32 {
+        NonZeroU32::new(u32::try_from(prepared).expect("prepared count fits u32") + 8)
+            .expect("nonzero probe k")
+    }
+
+    #[tokio::test]
+    async fn content_embedding_runtime_ingest_persists_vectors_at_the_declared_width() {
+        let (storage, artifact, prepared) = ingest_with_shared_runtime().await;
+
         let hits = storage
             .vector()
             .expect("configured vector capability")
             .top_k(
                 &expected_vector(),
-                NonZeroU32::new(probe_k).expect("nonzero probe k"),
+                probe_k(prepared),
                 Some(&Scope::Artifact(artifact)),
             )
             .await
@@ -181,5 +195,48 @@ mod tests {
             prepared,
             "every prepared node is queryable as a persisted row"
         );
+    }
+
+    /// Locks the COMPOSITION a count cannot: the components an ingest PERSISTED
+    /// are the ones the runtime PRODUCED, so a path that zeroes or corrupts a
+    /// vector between `Embedder::embed` and the write cannot stay green.
+    ///
+    /// Cosine similarity is the only production read of a stored vector —
+    /// `SearchHit` carries no components — so a probe along each basis
+    /// direction returns exactly that component of the NORMALIZED stored
+    /// vector. Magnitude is unreachable through this surface: cosine is
+    /// scale-invariant.
+    #[tokio::test]
+    async fn content_embedding_runtime_ingest_persists_the_produced_components() {
+        let (storage, artifact, prepared) = ingest_with_shared_runtime().await;
+        let produced = expected_vector();
+        let norm = produced.iter().map(|c| c * c).sum::<f32>().sqrt();
+
+        for axis in 0..DIMENSION as usize {
+            let mut basis = vec![0.0_f32; DIMENSION as usize];
+            basis[axis] = 1.0;
+            let expected = produced[axis] / norm;
+
+            let hits = storage
+                .vector()
+                .expect("configured vector capability")
+                .top_k(
+                    &basis,
+                    probe_k(prepared),
+                    Some(&Scope::Artifact(artifact.clone())),
+                )
+                .await
+                .expect("real vector query");
+            assert_eq!(u64::try_from(hits.len()).expect("hit count"), prepared);
+
+            for hit in hits {
+                assert!(
+                    (hit.score - expected).abs() < 1e-6,
+                    "node {} persisted component {axis} as {} normalized; runtime produced {expected}",
+                    hit.id,
+                    hit.score
+                );
+            }
+        }
     }
 }

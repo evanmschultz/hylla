@@ -915,3 +915,44 @@ refusal condition the tool actually enforces.
 
 **Re-open trigger:** the runtime admission leg gaining a production loader for these profiles, or any
 change to `DescriptionPolicy` in lagom.
+
+## AF50 — no production read returns a stored vector, so embedding MAGNITUDE is unverifiable
+
+**Established 2026-08-27 while closing the composition gap.** A test now proves that every persisted
+embedding row carries, per component, the direction the runtime's `Embedder` produced — read back
+through the production `VectorIndex::top_k` surface by querying with basis vectors, since
+`crates/hylla-storage-libsql/src/vector.rs:1508` sets `score = 1.0 - vector_distance_cos(..)`, i.e.
+cosine similarity, and a query of `e_i` therefore returns component `i` of the NORMALIZED stored
+vector.
+
+**What that leaves unproven: magnitude.** Cosine is scale-invariant. A persistence path that
+multiplied every component by a constant `c > 0` would pass every test in the repo.
+
+**Why it cannot be closed in a test.** `VectorIndex` exposes exactly three methods — `dim`, `top_k`,
+`apply_embedding_outcomes` — and `SearchHit`
+(`crates/hylla-model/src/search_types.rs:83-93`) carries `id`, `kind`, `name`, `language`, `score`,
+`veracity` and no components. **There is no production read that hands back a stored vector or its
+norm.** The builder that found this deliberately refused to add a `cfg(test)` accessor to production
+storage, which HYLLA.md §8 forbids outright — product behaviour must not exist only behind
+`cfg(test)`. That refusal is correct and is why this is a record rather than a patch.
+
+**So this is a PRODUCTION-SURFACE question, not a test gap.** Deciding it means deciding whether the
+storage port should expose stored vectors at all. There are real arguments against: it widens the
+`Storage` trait for a verification-only need, and every adapter must then implement it.
+
+**Does it matter?** Partly. For retrieval it does not — cosine ranking is unaffected by a uniform
+scale. It matters for anything that reads magnitude as signal, for a future metric that is not
+scale-invariant (dot-product or Euclidean), and for detecting a corruption class that currently has
+no oracle anywhere.
+
+**Falsifiable:** an ingest path scaling all components by a constant, published to the corpus, with
+every existing test green.
+
+**Re-open trigger:** a non-cosine distance metric being adopted, `VectorIndex` gaining any read that
+returns components, or a defect suspected in the embed→persist path that direction alone cannot
+localize.
+
+**Adjacent, smaller, same record:** the per-component assertion carries a `1e-6` float tolerance
+(f32 storage, f64 distance, cast back to f32). It is not a similarity threshold — the comparison is
+per-component against an independently derived expected value — but it is not bit-exact, so a
+corruption below tolerance is invisible.

@@ -1,0 +1,41 @@
+{
+  "id": "MV-B5g-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "falsification twin for MV-B5g",
+  "objective": "REFUTE MV-B5g. The builder DECLARED that magnitude is unproven because cosine is scale-invariant. CONFIRM THAT and hunt for MORE. (1) Does the normalization hide anything else - sign flips, a permutation that happens to preserve every basis projection, a zero-magnitude vector where cosine is undefined? Note vector.rs maps NULL distance to score 0.0, ranked last: can a persisted all-zero vector make the test pass or produce a confusing failure? (2) The 1e-6 tolerance: construct a corruption smaller than tolerance that is still semantically wrong, and judge whether it matters. (3) The test loops 8 axes because the fixture width is 8. What happens at a different declared width - does the loop derive its bound from the fixture or hardcode 8? A width-derived bound is right; a hardcoded 8 is a latent break. (4) Does top_k with a basis vector reliably RETURN the target row at all, or could ANN recall drop it and the test silently assert over fewer nodes than expected?",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5g"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/testing.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "Confirm or extend the magnitude residual; report any second invariant the normalization hides.",
+    "Rule on the all-zero-vector case and on sub-tolerance corruption.",
+    "Determine whether the axis loop and probe_k derive from the fixture or hardcode values, and whether ANN recall can silently shrink the assertion set."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B5g",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
