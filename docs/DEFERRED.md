@@ -1069,3 +1069,53 @@ be a tool-level `Ok(CallToolResult::error(..))` rather than a protocol error at 
 
 **Re-open trigger:** a new variant on `StorageError` or `IngestToolError`, or an operator report of an
 unexplained 500 from an ingest surface.
+
+## AF54 — two product bugs the e2e tier was hiding, found the moment it could run
+
+**The FE e2e tier had never been executed in automation.** The moment `playwright test` started its own
+backend, it surfaced defects that had nothing to do with the harness.
+
+**1. The app shell renders an error alert on load, in a plain browser context.** `smoke.spec.ts:35`
+fails at all three breakpoints: `[role="alert"], [data-tone="error"]` count is 1, expected 0. The text
+is *"Theme authority unavailable: Malformed theme authority snapshot."* Not corpus-dependent, not
+config-dependent — **every user sees an error banner on first paint.** HYLLA.md §9 makes error
+surfaces an assertion target precisely so this cannot hide.
+
+**2. A timed-out request's alert survives recovery and never clears.** `transport-timeout.spec.ts:42`,
+desktop only (the artifact pane renders only at that width): the spec hangs `/graph_view` and asserts
+recovery; a `"Artifact list failed / request to /artifacts timed out after 10000ms"` alert from the
+same shim persists after the view recovers. A stale error that never clears teaches users to ignore
+error surfaces.
+
+**3. Order-dependent spec isolation, one rotating failure per run.** Two observed: an artifact-count
+assertion that only passes if another spec's out-of-process ingest already ran, and a WebGL
+`renderer: missing` under 3-worker parallel load. Same class — specs share mutable corpus state.
+
+**Why deferred:** each needs its own droplet against the FE, and the tier stays behind
+`GATE_BLIND_SURFACES` until they close (see AF55 for the blocker that gates the rest).
+
+**Falsifiable:** loading the app shell with no error alert present; a recovered transport error whose
+alert clears.
+
+## AF55 — the search and graph-scale specs assert against a 270 MB developer-local fixture
+
+`search.spec.ts` pins `CANONICAL_NODE_TOTAL = 65_275` / `CANONICAL_EDGE_TOTAL = 72_896` against
+`artifact_id=hylla`, and `graph-scale.spec.ts` names `FIXTURE_ID = "fe3b-e4c0-schema30-v1"` at
+`.hylla/dogfood-fe3b-e4c0.db`. **`--seed-fixture` cannot produce either** — it ingests
+`crates/hylla-model/src` as a different artifact at 4404 nodes, so the specs fail during graph boot on
+an empty scope, before any search call is ever made.
+
+The fixture file exists locally, **270 MB and untracked**. It is the DL-104 developer-ratified
+versioned fixture, and specs in this tier perform out-of-process ingests that would **MUTATE** it.
+
+**This is a corpus-authority question, not a configuration one, and it is the real blocker on an e2e
+tier that is green from a clean checkout.** Three shapes, none free: serve the versioned fixture
+read-only and forbid mutating specs against it; generate a reproducible fixture of comparable scale
+from source; or re-pin the specs to what `--seed-fixture` actually produces and accept a smaller
+corpus, losing the scale claim. `graph-scale.spec.ts` additionally has its own
+`pnpm test:e2e:graph-scale` script and is the DL-107/108 canonical measurement — it arguably does not
+belong in the default project run at all.
+
+**Why deferred:** needs a developer ruling on fixture authority before any droplet can be specced.
+
+**Falsifiable:** a clean checkout running `pnpm test:e2e` green with no developer-local database.
