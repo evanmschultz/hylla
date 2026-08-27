@@ -71,6 +71,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "blocked_by MV-D-b2 PRUNED - that node is superseded by MV-D-b3, which is already in this list. Left in place it would be a dangling edge the checker rejects, and node.py's block subcommand only appends."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "TWO RECORD CORRECTIONS BEFORE DISPATCH, neither changing the work. (1) The validation plan argues test-scope ordering through MV-D-b2, which is SUPERSEDED and no longer in the tree - that sentence is stale. The ORDERING STILL HOLDS, re-derived: every -p hylla-cli sibling (MV-D-b, MV-D-b3) is complete, and every -p hylla-mcp sibling is either complete (MV-D-a, MV-D-a1) or blocked behind this node (MV-D-d). Nothing runs concurrently with it. (2) DL-143 JUSTIFICATION FOR 70 PRODUCTION LOC, which exceeds the 60 that needs one in writing: this is ONE cohesive same-purpose edit cluster - a required constructor parameter and the single call site that must now supply it. Splitting it would land a struct field with no initializer, which does not compile, so the halves are not independently shippable. 2 symbols and 2 files stay well inside budget. BASELINE FOR THE BUILDER, MEASURED ON HEAD: -p hylla-mcp is 431 run / 424 passed / 7 FAILED, and those seven ARE this droplet's target - six in tools/ingest.rs plus tools::skill::tests::full_ingest_pipeline_feeds_trace_dependencies_and_ci_workflow_join. The seventh was found by MV-D-a1 and was NOT in the original scope prose; it is in scope now."
     }
   ],
   "outcome": null

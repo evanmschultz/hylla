@@ -1,0 +1,53 @@
+{
+  "id": "MV-B4-e3",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Restore the vectorless report-shape coverage the inversion dropped",
+  "objective": "Inverting the head case was correct - an eligible-content vectorless ingest can no longer succeed - but it also removed four EXECUTED-PIPELINE assertions about the vectorless REPORT SHAPE: is_vectorless, nodes_seen() == Some(0), prepared_count() == None, embedded() == None. The surviving sibling asserts only files_ingested == 0 and an empty vector query. The constructor/serde test in report.rs is NOT a substitute - it asserts declared behaviour and stays green even if ingest selects the wrong receipt variant. Nothing in the crate currently turns red for a wrong vectorless report shape.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4-e2"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/pipeline.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "The surviving zero-eligible vectorless test asserts the REPORT SHAPE produced by a real executed ingest, covering the four assertions named above. Re-derive them from the removed test rather than trusting this list.",
+    "IT MUST GO RED IF INGEST SELECTS THE WRONG RECEIPT VARIANT. Demonstrate it: change the variant selection temporarily, show the test fail, restore, show it pass. Report both outputs. That is the exact hole the report.rs constructor test cannot cover.",
+    "The DL-161 exemption is PRESERVED, not weakened: a zero-eligible ingest still SUCCEEDS with zero embedding rows. This droplet adds assertions to that success path; it must not turn it into a rejection.",
+    "ZERO production LOC. Test-only, inside the existing cfg(test) module.",
+    "ABSORBED FROM THE MV-B4-b FALSIFICATION - same file, same class, so it lands here rather than in a colliding sibling. The guard test must assert the EXACT eligible count, not merely a positive one; a wrong count currently stays green.",
+    "The node queries that prove nothing was published must not pass snapshot None. That means version_end IS NULL, so CLOSED HISTORICAL ROWS escape the assertion entirely. Query in a way that would catch a closed row.",
+    "Add a NONEMPTY, WHOLLY INELIGIBLE ChangeSet case to the zero-eligible success path. The existing test uses an empty corpus, so its files_ingested == 0 would go red only if empty-directory walking changed - nothing to do with this guard."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 90,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-ingest with CARGO_TARGET_DIR pinned to the standing gate dir. NOT concurrent with any other hylla-ingest lane."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SCOPE WIDENED DELIBERATELY, AND THE ALTERNATIVE WAS WORSE. Two lenses landed findings on the SAME file (crates/hylla-ingest/src/pipeline.rs) in the SAME class - assertions that do not discriminate. Minting a second droplet would have put two builders on one file with no ordering between them, which the seal forbids. DL-143 admits one cohesive same-purpose edit cluster as a single block, and 'make the vectorless and guard tests actually discriminate' is exactly that. Still zero production LOC; test LOC re-estimated 40 -> 90."
+    }
+  ],
+  "outcome": null
+}

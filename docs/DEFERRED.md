@@ -692,3 +692,36 @@ production reader all discriminate; containment does not.
 
 **Method authority for the class:** `docs/CASCADE_METHODOLOGY.md` §6.1 — the falsifying question is
 *could this assertion tell the difference?*, and it is asked before any other build-QA question.
+
+---
+
+## AF43 — a rejected ingest leaves orphan blobs, unreported
+
+**Measured, cross-family lens, byte-verified:** document loading runs at
+`crates/hylla-ingest/src/pipeline.rs:938-947`, BEFORE the missing-declaration guard at `:1125-1128`.
+The PDF loader writes the raw document and rendered page images
+(`crates/hylla-doc/src/loader.rs:170`, `:190`) through `FsBlobStore`, which creates directories and
+files (`crates/hylla-blob-fs/src/store.rs:173-194`). So a PDF carrying nonempty page text stores its
+blobs, builds an eligible `doc.Page`, and then returns `MissingEmbeddingDeclaration` without
+publishing any graph.
+
+**What is NOT wrong here.** The guard's own claim — zero candidate nodes written, no partial
+publication — HOLDS. The same lens confirmed the useful negative: no other pre-guard journal,
+checkpoint, snapshot/version, or activation write exists. Blobs are content-addressed, so an orphan
+is inert and a later successful ingest of the same bytes reuses it rather than duplicating.
+
+**What IS wrong: it is UNREPORTED.** A durable side effect that survives a hard-fail and appears in
+no error, no report, and no journal is precisely the silent behaviour fail-loud exists to prevent.
+The rejection tells the caller nothing was published; it does not tell them bytes were kept.
+
+**Why deferred rather than fixed in a droplet:** the fix is a design choice, not an edit. Either
+blob writes become two-phase and roll back with the ingest, or the rejection carries the blob
+manifest so the caller can decide, or blob GC becomes a real lifecycle with a sweep. All three reach
+well past any droplet budget and touch the blob-store seam that GDD promotion also depends on.
+
+**Falsifiable, so the deferral cannot rot:** ingest a PDF with extractable text and no
+`models.embed_content` declaration; the ingest hard-fails, and the blob root gains files that no
+error, report, or journal names.
+
+**Re-open trigger:** blob GC becoming real work, the two-phase blob commit landing for any other
+reason, or a dogfood corpus accumulating orphans large enough to measure.
