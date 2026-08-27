@@ -1,11 +1,14 @@
 //! `hylla_search` — the search-first MCP tool (SPEC §5.9/§1.1.23): hybrid
 //! keyword search over the graph, scope-filtered server-side per §1.1.16.
 //!
-//! This is a thin `#[tool]` wrapper over [`hylla_search::search`] — it does
-//! not reimplement ranking or the imports facet (both already live in
-//! `hylla-search`), it only translates the wire-shaped [`SearchParams`] into
-//! a [`hylla_model::SearchQuery`], calls through, and drops any hit the
-//! caller's [`crate::ScopeBinding`] does not permit before returning.
+//! This is a thin `#[tool]` wrapper over `hylla-search` — it does not
+//! reimplement ranking or the imports facet (both already live there), it only
+//! translates the wire-shaped [`SearchParams`] into a retrieval call and drops
+//! any hit the caller's [`crate::ScopeBinding`] does not permit before
+//! returning. Absent `mode` selects snapshot-pinned weighted keyword
+//! retrieval; a present one selects [`hylla_search::vector_search`], whose
+//! index is HEAD-only and unpaged — hence the guard that refuses rather than
+//! silently widens.
 //!
 //! This module also defines [`ToolError`] and [`parse_node_id`], shared by
 //! every sibling `tools::*` module in this crate — collecting them here
@@ -36,6 +39,20 @@ pub(crate) enum ToolError {
     /// A `hylla-search` projection call failed.
     #[error(transparent)]
     Search(#[from] hylla_search::SearchError),
+    /// Embedding a caller's query text failed. Surfaced UNCHANGED: SPEC
+    /// §6.3.2's resummarize/split/reject fallback governs CONTENT nodes, and
+    /// rewriting what the user asked for is not a recovery.
+    #[error(transparent)]
+    Llm(#[from] hylla_llm::LlmError),
+    /// Vector retrieval cannot honour some part of the request. The vector
+    /// capability is HEAD-only and unpaged, so a historical pin, a carried
+    /// diff window or a resume cursor could only be silently dropped — the
+    /// input-was-ignored half of SPEC §1.1.22 NO SILENT CAPS.
+    #[error("vector mode cannot honour {detail}")]
+    VectorModeUnsupported {
+        /// Which requested combination was refused.
+        detail: String,
+    },
     /// The caller's [`crate::ScopeBinding`] rejected a write or a listed
     /// tool call.
     #[error(transparent)]
@@ -329,6 +346,8 @@ impl HyllaServer {
         // concrete snapshot BEFORE any storage touch — `bounded.at` (the
         // resolved pin) flows into `SearchQuery.snapshot`, and the bound
         // artifact scope replaces the retired partial-pair widening.
+        let artifact_id = params.artifact_id.clone();
+        let branch = params.branch.clone();
         let bounded = self
             .resolve_authority(
                 params.artifact_id,
@@ -344,37 +363,95 @@ impl HyllaServer {
             hylla_model::SnapshotPredicate::At(snap) => snap,
             other => unreachable!("resolve_bounded_read always yields At(_): {other:?}"),
         };
-        let query = hylla_model::SearchQuery {
-            query: params.query,
-            fields: params.fields.into_iter().map(Into::into).collect(),
-            imports: params.imports.map(Into::into),
-            language: params.language.map(Into::into),
-            kind: params.kind.map(Into::into),
-            scope: Some(hylla_model::Scope::Artifact(bounded.artifact_ref.clone())),
-            snapshot: Some(bounded.at),
-            after: params.cursor.map(hylla_model::Cursor::new),
-        };
-        // Weighted rank (SPEC §14.4): fold the durable veracity + non-versioned
-        // activation axes into the ranking with the server's resolved weights.
-        let weights = {
-            let w = self.weights();
-            hylla_search::BlendWeights {
-                veracity_weight: w.veracity_weight.value,
-                activation_weight: w.activation_weight.value,
-                ucb_c: w.ucb_c.value,
-                decay_half_life_snapshots: w.decay_half_life_snapshots.value,
-                decay_floor: w.decay_floor.value,
+        let artifact_scope = hylla_model::Scope::Artifact(bounded.artifact_ref.clone());
+        let (hits, truncated, next_cursor) = match params.mode {
+            Some(mode) => {
+                // `VectorIndex::top_k` takes no snapshot and no cursor, so every
+                // one of these would be answered from HEAD or dropped outright
+                // while the caller believes it was honoured.
+                if let Some(range) = params.version_range.as_deref() {
+                    return Err(ToolError::VectorModeUnsupported {
+                        detail: format!(
+                            "a version_range (`{range}`) — retrieval is unpaged HEAD-only"
+                        ),
+                    });
+                }
+                if params.cursor.is_some() {
+                    return Err(ToolError::VectorModeUnsupported {
+                        detail: "a resume cursor — top-k retrieval returns one unpaged result set"
+                            .to_string(),
+                    });
+                }
+                // SEMANTIC, not syntactic: re-resolve the SAME artifact+branch at
+                // `@LATEST` through the one authority path, so a pin that already
+                // names HEAD (every lagom-pinned spawn) still succeeds.
+                let head = self
+                    .resolve_authority(artifact_id, branch, "@LATEST", None)
+                    .await?;
+                if head.at != bounded.at {
+                    return Err(ToolError::VectorModeUnsupported {
+                        detail: format!(
+                            "a historical pin (`{}` resolves to {:?}, HEAD is {:?})",
+                            params.version_pin, bounded.at, head.at
+                        ),
+                    });
+                }
+                let k = std::num::NonZeroU32::new(mode.k)
+                    .ok_or(ToolError::ZeroBound { field: "mode.k" })?;
+                let embedded = self
+                    .content_embedding
+                    .embedder()
+                    .embed(&[params.query.as_str()])
+                    .await?;
+                let embedding = embedded.into_iter().next().ok_or_else(|| {
+                    ToolError::VectorModeUnsupported {
+                        detail: "an embedder that returned no vector for the query".to_string(),
+                    }
+                })?;
+                let hits = hylla_search::vector_search(
+                    self.storage(),
+                    &embedding,
+                    k,
+                    Some(&artifact_scope),
+                )
+                .await?;
+                (hits, false, None)
+            }
+            None => {
+                let query = hylla_model::SearchQuery {
+                    query: params.query,
+                    fields: params.fields.into_iter().map(Into::into).collect(),
+                    imports: params.imports.map(Into::into),
+                    language: params.language.map(Into::into),
+                    kind: params.kind.map(Into::into),
+                    scope: Some(artifact_scope),
+                    snapshot: Some(bounded.at),
+                    after: params.cursor.map(hylla_model::Cursor::new),
+                };
+                // Weighted rank (SPEC §14.4): fold the durable veracity + non-versioned
+                // activation axes into the ranking with the server's resolved weights.
+                let weights = {
+                    let w = self.weights();
+                    hylla_search::BlendWeights {
+                        veracity_weight: w.veracity_weight.value,
+                        activation_weight: w.activation_weight.value,
+                        ucb_c: w.ucb_c.value,
+                        decay_half_life_snapshots: w.decay_half_life_snapshots.value,
+                        decay_floor: w.decay_floor.value,
+                    }
+                };
+                let page =
+                    hylla_search::search_weighted(self.storage(), query, &weights, now).await?;
+                (page.items, page.truncated, page.next_cursor)
             }
         };
-        let page = hylla_search::search_weighted(self.storage(), query, &weights, now).await?;
 
         // Scope-filter to the hits the caller may actually see, THEN reinforce
         // (OQ8): usage = what the agent was really served, so a scope-elided or
         // budget-elided hit is never counted — keeps the ranking self-reinforce
         // honest for the audit tier.
         let scope_binding = self.scope();
-        let served: Vec<hylla_model::SearchHit> = page
-            .items
+        let served: Vec<hylla_model::SearchHit> = hits
             .into_iter()
             .filter(|hit| visible(scope_binding, hit.kind.as_str(), hit.language.as_deref()))
             .collect();
@@ -412,8 +489,8 @@ impl HyllaServer {
 
         Ok(SearchOutput {
             items,
-            truncated: page.truncated,
-            next_cursor: page.next_cursor.map(|c| c.to_string()),
+            truncated,
+            next_cursor: next_cursor.map(|c| c.to_string()),
         })
     }
 }
@@ -736,27 +813,246 @@ mod tests {
     /// `mode` is accepted at the wire and not yet dispatched on; locking that
     /// keeps this droplet's no-behaviour-change claim falsifiable.
     #[tokio::test]
-    async fn hylla_search_mode_is_accepted_and_has_no_effect_yet() {
+    async fn hylla_search_mode_now_selects_the_vector_path_on_a_vector_less_corpus() {
         let artifact = artifact();
         let target = node(&artifact, "modeprobe.rs", "code.Function", "modeprobeterm");
+        // `server_with` never configures an embedding width, so this corpus backs
+        // no vector index — the falsifier for "mode reached storage at all".
         let server = server_with(vec![target], ScopeBinding::unrestricted()).await;
 
         let keyword = server
             .run_search(params_at("modeprobeterm", &artifact, "@LATEST"))
             .await
-            .expect("keyword search");
-        let with_mode = server
+            .expect("keyword search still serves this corpus");
+        assert_eq!(keyword.items.len(), 1);
+
+        let err = server
             .run_search(SearchParams {
                 mode: Some(VectorMode { k: 8 }),
                 ..params_at("modeprobeterm", &artifact, "@LATEST")
             })
             .await
-            .expect("mode-carrying search");
+            .expect_err("vector mode on a vector-less corpus fails loud, never empty");
+        assert!(
+            matches!(
+                err,
+                ToolError::Search(hylla_search::SearchError::VectorUnavailable)
+            ),
+            "expected the typed VectorUnavailable, got {err:?}"
+        );
+    }
 
-        let keyword_ids: Vec<String> = keyword.items.iter().map(|h| h.id.clone()).collect();
-        let mode_ids: Vec<String> = with_mode.items.iter().map(|h| h.id.clone()).collect();
-        assert_eq!(keyword_ids, mode_ids);
-        assert_eq!(keyword_ids.len(), 1);
+    /// A corpus INGESTED through the real pipeline at the same declared width the
+    /// server's content-embedding runtime carries, so vector rows really persist.
+    /// Hands back the concrete store for row-level probes.
+    async fn ingested_server(
+        artifact: &ArtifactRef,
+    ) -> (HyllaServer, LibsqlStorage, tempfile::TempDir) {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        // Width BEFORE schema: the vector DDL renders its column from the
+        // configured width, so configuring after leaves an unbuilt index.
+        storage
+            .configure_embedding_dim(crate::testing::dimension())
+            .expect("configure the declared test vector width");
+        storage.ensure_schema().await.expect("ensure_schema");
+        storage
+            .ensure_search_schema()
+            .await
+            .expect("ensure_search_schema");
+
+        let repo = tempfile::tempdir().expect("repo tempdir");
+        std::fs::write(
+            repo.path().join("lib.rs"),
+            "pub fn greet() -> &'static str {\n    \"hello\"\n}\n",
+        )
+        .expect("write fixture");
+        let blobs = tempfile::tempdir().expect("blob tempdir");
+        let pipeline = hylla_ingest::IngestPipeline::<_, hylla_doc::PdfiumDocLoader, _>::new(
+            storage.clone(),
+            None,
+            hylla_blob_fs::FsBlobStore::new(
+                camino::Utf8PathBuf::from_path_buf(blobs.path().to_path_buf()).expect("utf8"),
+            ),
+        )
+        .with_content_embedding(crate::testing::content_embedding_runtime());
+        let report = pipeline
+            .ingest(
+                &camino::Utf8PathBuf::from_path_buf(repo.path().to_path_buf()).expect("utf8"),
+                artifact.clone(),
+                Snapshot::committed(1).unwrap(),
+            )
+            .await
+            .expect("ingest the fixture through the real pipeline");
+        assert!(report.nodes_written > 0, "fixture must be eligible");
+
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), Arc::new(storage.clone()));
+        (server, storage, blobs)
+    }
+
+    /// THE CASCADE'S ACCEPTANCE: ingest → persisted vectors → `run_search` in
+    /// vector mode returns them, and the two modes genuinely DIVERGE.
+    ///
+    /// Divergence is constructed, not hoped for: the query term appears nowhere
+    /// in the fixture, so keyword retrieval is empty while vector retrieval
+    /// still returns the nearest neighbours. Identical id lists would prove
+    /// nothing about which path ran.
+    #[tokio::test]
+    async fn hylla_search_vector_mode_serves_ingested_vectors_where_keyword_finds_nothing() {
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/mcp-vector-fixture", "main").expect("artifact");
+        let (server, storage, _blobs) = ingested_server(&artifact).await;
+
+        // Row-level truth, never a success report: enumerate the persisted
+        // vectors with a `k` strictly greater than any plausible row count.
+        let scope = Scope::Artifact(artifact.clone());
+        let persisted = hylla_storage::Storage::vector(&storage)
+            .expect("corpus opened with vector capability")
+            .top_k(
+                &crate::testing::expected_vector(),
+                std::num::NonZeroU32::new(64).expect("non-zero k"),
+                Some(&scope),
+            )
+            .await
+            .expect("enumerate persisted vectors");
+        assert!(
+            !persisted.is_empty(),
+            "the ingest must have left vector rows to search"
+        );
+
+        let absent = "zzqvectoronlyprobeterm";
+        let keyword = server
+            .run_search(params_at(absent, &artifact, "@LATEST"))
+            .await
+            .expect("keyword search");
+        assert!(
+            keyword.items.is_empty(),
+            "the probe term must be absent from the fixture: {:?}",
+            keyword.items
+        );
+
+        let vector = server
+            .run_search(SearchParams {
+                mode: Some(VectorMode { k: 64 }),
+                ..params_at(absent, &artifact, "@LATEST")
+            })
+            .await
+            .expect("vector search over the ingested corpus");
+
+        let mut got: Vec<String> = vector.items.iter().map(|h| h.id.clone()).collect();
+        let mut want: Vec<String> = persisted.iter().map(|h| h.id.to_string()).collect();
+        got.sort();
+        want.sort();
+        assert_eq!(got, want, "vector mode must serve the persisted rows");
+        assert!(!vector.truncated);
+        assert_eq!(vector.next_cursor, None, "top-k is unpaged");
+    }
+
+    /// A pin spelled `snapshot:N` where N IS head must SUCCEED — a syntactic
+    /// `@LATEST`-only rule would refuse every lagom-pinned spawn.
+    #[tokio::test]
+    async fn hylla_search_vector_mode_accepts_a_head_equivalent_snapshot_pin() {
+        let artifact =
+            ArtifactRef::new("github.com/hylla-io/mcp-vector-headpin", "main").expect("artifact");
+        let (server, _storage, _blobs) = ingested_server(&artifact).await;
+
+        let out = server
+            .run_search(SearchParams {
+                mode: Some(VectorMode { k: 64 }),
+                ..params_at("anything", &artifact, "snapshot:1000000")
+            })
+            .await
+            .expect("a snapshot pin that resolves to HEAD is honoured");
+        assert!(!out.items.is_empty());
+    }
+
+    /// `VectorIndex::top_k` takes no snapshot, so a historical pin could only be
+    /// answered from HEAD while the caller believes it asked for history.
+    #[tokio::test]
+    async fn hylla_search_vector_mode_rejects_a_historical_pin() {
+        let artifact = artifact();
+        let old = node_at(
+            &artifact,
+            "old.rs",
+            "code.Function",
+            "histprobe",
+            Snapshot::committed(1).unwrap(),
+        );
+        let new = node_at(
+            &artifact,
+            "new.rs",
+            "code.Function",
+            "histprobe",
+            Snapshot::committed(2).unwrap(),
+        );
+        let server = server_with_bands(vec![old, new], ScopeBinding::unrestricted()).await;
+
+        let err = server
+            .run_search(SearchParams {
+                mode: Some(VectorMode { k: 4 }),
+                ..params_at("histprobe", &artifact, "snapshot:1000000")
+            })
+            .await
+            .expect_err("a pin older than HEAD must never be answered from HEAD");
+        assert!(
+            matches!(err, ToolError::VectorModeUnsupported { ref detail } if detail.contains("historical pin")),
+            "expected a typed historical-pin refusal, got {err:?}"
+        );
+    }
+
+    /// An unpaged top-k could only DROP a carried range or cursor — the
+    /// input-was-ignored half of NO SILENT CAPS.
+    #[tokio::test]
+    async fn hylla_search_vector_mode_rejects_a_carried_range_and_cursor() {
+        let artifact = artifact();
+        let target = node(&artifact, "t.rs", "code.Function", "combprobe");
+        let server = server_with(vec![target], ScopeBinding::unrestricted()).await;
+
+        let range_err = server
+            .run_search(SearchParams {
+                mode: Some(VectorMode { k: 4 }),
+                version_range: Some("snapshot:1000000..snapshot:1000000".into()),
+                ..params_at("combprobe", &artifact, "@LATEST")
+            })
+            .await
+            .expect_err("a carried version_range must be refused, never dropped");
+        assert!(
+            matches!(range_err, ToolError::VectorModeUnsupported { ref detail } if detail.contains("version_range")),
+            "got {range_err:?}"
+        );
+
+        let cursor_err = server
+            .run_search(SearchParams {
+                mode: Some(VectorMode { k: 4 }),
+                cursor: Some("opaque".into()),
+                ..params_at("combprobe", &artifact, "@LATEST")
+            })
+            .await
+            .expect_err("a carried cursor must be refused, never ignored");
+        assert!(
+            matches!(cursor_err, ToolError::VectorModeUnsupported { ref detail } if detail.contains("cursor")),
+            "got {cursor_err:?}"
+        );
+    }
+
+    /// `k` is the caller's explicit bound: zero is a typed refusal, never a
+    /// defaulted neighbour count.
+    #[tokio::test]
+    async fn hylla_search_vector_mode_zero_k_is_a_typed_zero_bound() {
+        let artifact = artifact();
+        let target = node(&artifact, "t.rs", "code.Function", "kprobe");
+        let server = server_with(vec![target], ScopeBinding::unrestricted()).await;
+
+        let err = server
+            .run_search(SearchParams {
+                mode: Some(VectorMode { k: 0 }),
+                ..params_at("kprobe", &artifact, "@LATEST")
+            })
+            .await
+            .expect_err("k = 0 must be refused");
+        assert!(
+            matches!(err, ToolError::ZeroBound { field: "mode.k" }),
+            "got {err:?}"
+        );
     }
 
     /// AC1/AC6: a request missing the mandatory authority triple is rejected at

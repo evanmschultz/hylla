@@ -1,0 +1,40 @@
+{
+  "id": "MV-V-b-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: MCP vector search serves genuinely persisted rows",
+  "objective": "Confirm each acceptance clause of MV-V-b against PRODUCTION bytes and a re-run. RE-RUN THE END-TO-END TEST AND THE MUTATION YOURSELF - delete the dispatch branch and watch it go red. Verify the row read uses k strictly GREATER than the expected count and never the external sqlite3 count(*). Verify the new caller is genuinely production by locating the cfg(test) boundary, not by trusting a line number. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? The test embedder returns a CONSTANT vector, so nothing here can distinguish nodes by embedding VALUE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The keyword path is unchanged when no mode is supplied - byte-for-byte.",
+    "The zero-bound check FIRES for the mode bound: no clamp, no default, a typed error naming the field.",
+    "No tool description or registry edit - MV-V-c owns those and the shipped description is currently FALSE.",
+    "Sizing re-derived independently from git numstat (DL-152)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp --no-fail-fast with CARGO_TARGET_DIR pinned to the standing gate dir. Expect 447/447."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

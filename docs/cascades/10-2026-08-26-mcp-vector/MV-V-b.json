@@ -7,7 +7,7 @@
   "lens": null,
   "title": "run_search dispatches vector mode and gives vector_search its first production caller",
   "objective": "DL-239 shape, second half: THE DISPATCH. run_search at crates/hylla-mcp/src/tools/search.rs:306 branches on the mode MV-V-a2 landed and, when set, embeds the query and calls hylla_search::vector_search - which today has ZERO PRODUCTION CALLERS. BYTE-VERIFIED PRE-STATE, split per DL-200: the production hits of vector_search are the definition at crates/hylla-search/src/vector.rs:27 and the re-export at crates/hylla-search/src/lib.rs:43, plus doc-comment mentions at crates/hylla-search/src/lib.rs:62 and crates/hylla-search/src/vector.rs:6. EVERY call site is inside the cfg-test module opening at crates/hylla-search/src/vector.rs:54 - test names at crates/hylla-search/src/vector.rs:68, :89, :108, :121 and calls at :82, :84, :114, :176, :178, :204, :206. WHICH ARM IT JOINS, re-derived: the MCP arm. run_search builds BlendWeights at crates/hylla-mcp/src/tools/search.rs:338-347, calls hylla_search::search_weighted at crates/hylla-mcp/src/tools/search.rs:348 and records activation at crates/hylla-mcp/src/tools/search.rs:378. The vector arm reuses the SAME scope filter at crates/hylla-mcp/src/tools/search.rs:354-359, the SAME per-node de-dup at :369-374 and the SAME reinforce call, so activation semantics do not fork. THE OTHER PATH CANNOT REPRESENT THE MODE AT ALL: hylla-fe-api, Tauri and the devserver call plain hylla_search::search - crates/hylla-fe-api/src/api.rs:340 per HYLLA.md section 10, RE-DERIVE the line - taking a hylla_model SearchQuery that has NO mode field, so nothing there can express it and there is no keyword fallback to widen. SearchQuery carries no deny_unknown_fields, so an unknown field there would be silently DROPPED rather than rejected, which is exactly why this droplet promises NO typed error on that surface. NO NEW ERROR TYPE IS NEEDED FOR VectorUnavailable: ToolError at crates/hylla-mcp/src/tools/search.rs:32 already carries Search with a from conversion over hylla_search SearchError at crates/hylla-mcp/src/tools/search.rs:38, and SearchError::VectorUnavailable is raised inside vector_search at crates/hylla-search/src/vector.rs:33. hylla-llm is ALREADY a normal dependency at crates/hylla-mcp/Cargo.toml:26, so NO dep is added.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "MV-V-a2"
@@ -61,7 +61,48 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "UNKNOWN 2 RULED: NO NEW DEPENDENCY AND NO NEW FEATURE. Unit tests in hylla-mcp prove the GUARD behaviour - the historical-pin rejection, the version_range and cursor rejections, the zero-k rejection, and VectorUnavailable via an unreachable base_url through the already-available OpenAiCompat::bounded. They do NOT need to prove a successful vector HIT. THE SUCCESSFUL-HIT EVIDENCE BELONGS TO MV-P1, which is an EXECUTED probe against real embedded libsql and a real configured embedder - and HYLLA.md section 3 requires exactly that for a semantic claim: acceptance for real-adapter and real-model behaviour may NOT rest on a double. So routing the hit to the probe is not a workaround for a missing dep, it is where the evidence was always supposed to live. Enabling hylla-llm/test-doubles as a hylla-mcp dev-dep would buy a controlled vector in a unit test that could NOT be cited as acceptance for the model-dependent claim anyway."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED - THE CASCADE'S ACCEPTANCE HAS NOW BEEN EXECUTED, FOR THE FIRST TIME. hylla_search::vector_search had ZERO production callers this morning; it has one now at crates/hylla-mcp/src/tools/search.rs:411, and the orchestrator confirmed that line sits BEFORE the cfg(test) boundary at :498, so it is genuinely production rather than a test reaching in. 447/447 verified, fmt clean, workspace check clean. Audit: 20 file ops, 25 bash, 2 graphify, ZERO git mutations, ZERO out-of-scope."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE END-TO-END PROOF IS THE REAL THING AND I RAN IT IN ISOLATION. It opens in-memory libsql, configures the width BEFORE ensure_schema, drives a REAL IngestPipeline over a REAL fixture repo so embeddings actually persist, then searches through run_search and asserts the returned set EQUALS the enumerated persisted rows - sorted-equal, not a count. Rows read via top_k at k=64, strictly greater than the 2 written, never the external sqlite3 count(*). That is ingest to vector-search end to end through the MCP surface, executed rather than asserted."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "AND IT SOLVED THE HARD HALF - PROVING THE TWO MODES DIFFER - WITH A CONSTRUCTION RATHER THAN A HOPE. It queries a term that appears NOWHERE in the fixture: keyword returns EMPTY, vector returns both persisted nodes. Same query, same pin, same server, divergent result sets - so the assertion CANNOT pass unless the vector path ran. Its mutation confirms it: deleting the dispatch branch turns all six tests red with the exact empty-versus-two diff."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT NAMED THE LIMIT OF ITS OWN EVIDENCE PRECISELY, WHICH IS WHY I TRUST THE REST. The test embedder returns ONE CONSTANT VECTOR for every input, so all distances are equal and RANKING divergence is not provable here - only SET-MEMBERSHIP divergence. It said so plainly and left real-model recall to MV-P1 rather than implying its green proves retrieval quality. A test that claims exactly what it demonstrates is worth more than one that claims more."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT UPDATED THE SIBLING'S EXPIRING LOCK INSTEAD OF DELETING IT, and the replacement is better than the original: the same request that used to return keyword-identical results now returns a typed VectorUnavailable on a vector-less corpus - locking BOTH that the mode has an effect AND the vector-less refusal in one assertion. The zero-bound guard fires as a typed error naming the field, with no clamp and no default k anywhere on the path, which is the no-silent-caps rule holding at a new surface."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "TWO JUDGEMENT CALLS I RATIFY. It could not reuse the ingest harness because run_ingest is private to its module and that file was out of scope, so it drove the SAME production IngestPipeline construction rather than inventing a parallel path - the right call, and it said which lines it mirrored. And it corrected the module docstring, which had become factually stale the moment dispatch landed, while deliberately NOT touching the tool description or registry that MV-V-c owns. The shipped description is still FALSE; that is a known open defect, not an oversight here."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "vector_search's FIRST production caller at search.rs:411, before cfg(test) at :498",
+      "Orchestrator re-ran -p hylla-mcp: 447/447; fmt clean; workspace check clean",
+      "END TO END EXECUTED: real ingest persists rows, vector mode returns that exact set",
+      "Modes proven divergent: absent term, keyword empty, vector two - cannot pass otherwise",
+      "Mutation deleting dispatch turns all six red with the empty-versus-two diff",
+      "LIMIT NAMED: constant test embedder means set divergence, not ranking - MV-P1 owns that"
+    ],
+    "ts": "2026-08-26"
+  }
 }
