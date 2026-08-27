@@ -27,6 +27,30 @@ use crate::dto::{
     GraphViewQuery, IngestRequest, IngestSummary, NodeDetail, passes_decl_level_filter,
 };
 
+/// Blend tuning the FE ranks with: `hylla-config`'s shipped defaults layer —
+/// the same declaration an MCP server carries until a host injects operator
+/// tuning. Resolved once per process, so a keystroke never re-parses a cascade.
+///
+/// Host-injected override has no FE seam yet: the hosts that own the cascade
+/// are the devserver bin and the Tauri shim, not this contract crate.
+static SEARCH_BLEND_WEIGHTS: std::sync::LazyLock<hylla_search::BlendWeights> =
+    std::sync::LazyLock::new(|| {
+        let mut cascade = hylla_config::Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(hylla_config::WEIGHTS_DEFAULTS_TOML)
+                .expect("WEIGHTS_DEFAULTS_TOML is a valid defaults layer (hylla-config)"),
+        );
+        let w = hylla_config::resolve_weights_config(&cascade)
+            .expect("WEIGHTS_DEFAULTS_TOML resolves all five weights keys in-domain");
+        hylla_search::BlendWeights {
+            veracity_weight: w.veracity_weight.value,
+            activation_weight: w.activation_weight.value,
+            ucb_c: w.ucb_c.value,
+            decay_half_life_snapshots: w.decay_half_life_snapshots.value,
+            decay_floor: w.decay_floor.value,
+        }
+    });
+
 /// The FE-facing capability surface: everything the axum devserver /
 /// (later) Tauri shim exposes to the frontend.
 ///
@@ -42,9 +66,11 @@ pub trait FeApi: Send + Sync {
     /// folding info and (optionally) concept groups.
     async fn graph_view(&self, q: GraphViewQuery) -> Result<GraphView, FeError>;
 
-    /// Runs `q` through `hylla_search::keyword::search` (imports facet +
-    /// qualified-identifier ranking) against the storage-backed search
-    /// capability.
+    /// Runs `q` through `hylla_search::search_weighted` (imports facet +
+    /// qualified-identifier ranking, then the weighted-graph blend) against
+    /// the storage-backed search capability — the SAME ranking leg the MCP
+    /// search tool serves, so one corpus cannot answer two ways depending on
+    /// which surface asked.
     async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, FeError>;
 
     /// One node's full detail: itself plus every incoming/outgoing edge.
@@ -420,7 +446,19 @@ impl FeApi for LiveFeApi {
     }
 
     async fn search(&self, q: SearchQuery) -> Result<Page<SearchHit>, FeError> {
-        Ok(hylla_search::search(self.storage.as_ref(), q).await?)
+        // Weighted rank (SPEC §14.4), identical to the MCP leg: unweighted, a
+        // retracted node (veracity 0) MCP suppresses stays visible here, and
+        // retraction is a correctness feature the UI would silently defeat.
+        let now = match q.snapshot {
+            Some(hylla_model::SnapshotPredicate::At(snap)) => snap,
+            // Unpinned/ranged reads resolve at HEAD; the decay origin is the
+            // live head, never a fabricated constant.
+            _ => Snapshot::new(self.storage.graph_head(q.scope.clone()).await?.max_snapshot),
+        };
+        Ok(
+            hylla_search::search_weighted(self.storage.as_ref(), q, &SEARCH_BLEND_WEIGHTS, now)
+                .await?,
+        )
     }
 
     async fn node_detail(&self, scope: Scope, id: NodeId) -> Result<NodeDetail, FeError> {
@@ -1064,6 +1102,105 @@ mod tests {
             .await
             .expect("search");
         assert!(page.items.iter().any(|hit| hit.id == target.core.id));
+    }
+
+    /// One corpus, one answer: a retracted node (`veracity 0.0`) the MCP leg
+    /// suppresses may not outrank a clean one here. Asserted against the MCP
+    /// leg's own ranking call — same storage, same query, same weights, same
+    /// HEAD-resolved recency origin — and against the unweighted
+    /// `hylla_search::search` this path used to make, which cannot tell the two
+    /// apart at all.
+    #[tokio::test]
+    async fn search_ranks_a_retracted_node_exactly_as_the_mcp_leg_does() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        // Identical FTS text ⇒ identical bm25 relevance; veracity is the only
+        // differentiator either path can key on.
+        let mut retracted = node(&artifact, "retracted.rs", "code.Function", "feveracityterm");
+        retracted.core.veracity = Some(0.0);
+        let clean = node(&artifact, "clean.rs", "code.Function", "feveracityterm");
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![retracted.clone(), clean.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+
+        let query = || SearchQuery {
+            query: "feveracityterm".to_string(),
+            scope: Some(scope.clone()),
+            ..Default::default()
+        };
+        let ids = |page: &Page<SearchHit>| {
+            page.items
+                .iter()
+                .map(|hit| hit.id.clone())
+                .collect::<Vec<_>>()
+        };
+
+        let fe = api.search(query()).await.expect("fe search");
+        let head = storage
+            .graph_head(Some(scope.clone()))
+            .await
+            .expect("graph_head");
+        let mcp = hylla_search::search_weighted(
+            storage.as_ref(),
+            query(),
+            &SEARCH_BLEND_WEIGHTS,
+            Snapshot::new(head.max_snapshot),
+        )
+        .await
+        .expect("weighted search");
+
+        assert_eq!(ids(&fe), ids(&mcp), "FE and MCP must rank one corpus alike");
+        assert_eq!(fe.items.len(), 2);
+        assert_eq!(
+            fe.items[0].id, clean.core.id,
+            "the clean node must outrank the retracted (veracity 0) one"
+        );
+        assert_eq!(fe.items[1].id, retracted.core.id);
+        assert_eq!(
+            fe.items[1].score, 0.0,
+            "veracity 0 gates the score to zero, not merely reorders"
+        );
+
+        // The divergence this closes: unweighted, the retracted node keeps the
+        // clean node's score and can be served ahead of it.
+        let plain = hylla_search::search(storage.as_ref(), query())
+            .await
+            .expect("plain search");
+        let plain_retracted = plain
+            .items
+            .iter()
+            .find(|hit| hit.id == retracted.core.id)
+            .expect("retracted hit");
+        let plain_clean = plain
+            .items
+            .iter()
+            .find(|hit| hit.id == clean.core.id)
+            .expect("clean hit");
+        assert_eq!(
+            plain_retracted.score, plain_clean.score,
+            "unweighted search cannot distinguish a retracted node from a clean one"
+        );
+
+        // Reading the usage signal must never write it: an FE keystroke is not
+        // an agent deliberately pulling context.
+        let acts = storage
+            .activations(&[retracted.core.id.clone(), clean.core.id.clone()])
+            .await
+            .expect("activations read");
+        assert!(
+            acts.is_empty(),
+            "FE search must not reinforce — recorded {} rows",
+            acts.len()
+        );
     }
 
     #[tokio::test]
