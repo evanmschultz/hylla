@@ -1153,13 +1153,56 @@ mod tests {
         }
     }
 
+    /// The `hylla_*` wire names a doc block CLAIMS. A span carrying `::` is a
+    /// Rust path, and a `*` glob names no single tool — neither resolves.
+    fn documented_wire_names(block: &str, doc_marker: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        for line in block
+            .lines()
+            .filter(|l| l.trim_start().starts_with(doc_marker))
+        {
+            for span in line.split('`').skip(1).step_by(2) {
+                if !span.starts_with("hylla_") || span.contains('*') || span.contains("::") {
+                    continue;
+                }
+                names.extend(expand_braces(span));
+            }
+        }
+        names
+    }
+
+    /// Panics unless every name is a registry entry that is actually callable —
+    /// a `planned` entry is documented-but-never-callable (§1.1.26), so prose
+    /// presenting it as shipped is the same defect class as a fabricated name.
+    fn assert_live(names: &[String], origin: &str) {
+        for name in names {
+            let spec = crate::registry::find(name).unwrap_or_else(|| {
+                panic!("{origin} names `{name}`, which is absent from registry::REGISTRY")
+            });
+            assert!(
+                !spec.planned,
+                "{origin} names `{name}` as shipped, but the registry flags it \
+                 `planned` (never callable)"
+            );
+        }
+    }
+
+    /// `#[tool(name = "…")]` IS the routing fact, so the tools a file routes are
+    /// read off its own bytes.
+    fn routed_wire_names(src: &str) -> std::collections::BTreeSet<String> {
+        src.lines()
+            .filter_map(|l| l.trim().strip_prefix("name = \""))
+            .filter_map(|rest| rest.split('"').next())
+            .filter(|n| n.starts_with("hylla_"))
+            .map(str::to_string)
+            .collect()
+    }
+
     /// The [`tools`] module docs assert which `hylla_*` tools each submodule
     /// ships, and no other test reads that prose — an unoracled surface where
     /// false claims accumulated. Scans the block's own bytes so a documented
     /// name that is absent from [`crate::registry::REGISTRY`], or registered
-    /// `planned` (documented, never callable), fails the build.
-    ///
-    /// A `*` glob names no single tool, so it is skipped rather than resolved.
+    /// `planned`, fails the build.
     #[test]
     fn every_wire_name_in_the_tools_module_docs_is_a_live_registry_entry() {
         const SRC: &str = include_str!("lib.rs");
@@ -1171,31 +1214,77 @@ mod tests {
             .expect("the tools module block closes")
             .0;
 
-        let mut checked = 0usize;
-        for line in block.lines().filter(|l| l.trim_start().starts_with("///")) {
-            for span in line.split('`').skip(1).step_by(2) {
-                if !span.starts_with("hylla_") || span.contains('*') {
-                    continue;
-                }
-                for name in expand_braces(span) {
-                    let spec = crate::registry::find(&name).unwrap_or_else(|| {
-                        panic!(
-                            "tools module doc names `{name}`, which is absent from \
-                             registry::REGISTRY"
-                        )
-                    });
-                    assert!(
-                        !spec.planned,
-                        "tools module doc names `{name}` as shipped, but the registry \
-                         flags it `planned` (never callable)"
-                    );
-                    checked += 1;
-                }
-            }
-        }
+        let names = documented_wire_names(block, "///");
+        assert_live(&names, "the tools module docs");
         assert!(
-            checked >= 20,
-            "the scan must reach the documented wire surface, got {checked} names"
+            names.len() >= 20,
+            "the scan must reach the documented wire surface, got {} names",
+            names.len()
+        );
+    }
+
+    /// Same oracle one file deeper, where the FILE IS THE MODULE: a header's
+    /// summary paragraph is checked against the tools that same file routes, so
+    /// a live name filed under the wrong module no longer passes. Bidirectional
+    /// — a routed tool the header omits is the defect `tools/gdd.rs` carried.
+    ///
+    /// Only the summary paragraph binds; later prose may reference sibling
+    /// modules' tools (`tools/shadow.rs` legitimately does).
+    #[test]
+    fn every_tools_module_header_states_exactly_the_wire_surface_that_file_routes() {
+        const HEADERS: &[(&str, &str)] = &[
+            ("tools/analytics.rs", include_str!("tools/analytics.rs")),
+            ("tools/audit.rs", include_str!("tools/audit.rs")),
+            ("tools/concepts.rs", include_str!("tools/concepts.rs")),
+            ("tools/enrich.rs", include_str!("tools/enrich.rs")),
+            ("tools/gdd.rs", include_str!("tools/gdd.rs")),
+            ("tools/ingest.rs", include_str!("tools/ingest.rs")),
+            ("tools/link.rs", include_str!("tools/link.rs")),
+            ("tools/read.rs", include_str!("tools/read.rs")),
+            ("tools/resolve.rs", include_str!("tools/resolve.rs")),
+            ("tools/search.rs", include_str!("tools/search.rs")),
+            ("tools/settings.rs", include_str!("tools/settings.rs")),
+            ("tools/shadow.rs", include_str!("tools/shadow.rs")),
+            ("tools/skill.rs", include_str!("tools/skill.rs")),
+        ];
+
+        let mut swept: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        for (path, src) in HEADERS {
+            let summary = src
+                .lines()
+                .take_while(|l| l.starts_with("//!") && l.trim_end() != "//!")
+                .collect::<Vec<_>>()
+                .join("\n");
+            let documented = documented_wire_names(&summary, "//!");
+            assert_live(&documented, path);
+
+            let routed = routed_wire_names(src);
+            for name in &documented {
+                assert!(
+                    routed.contains(name),
+                    "{path}'s header claims `{name}`, which {path} does not route"
+                );
+            }
+            for name in &routed {
+                assert!(
+                    documented.contains(name),
+                    "{path} routes `{name}`, which its header summary does not state"
+                );
+            }
+            swept.extend(routed);
+        }
+
+        let live: std::collections::BTreeSet<&str> = crate::registry::REGISTRY
+            .iter()
+            .filter(|t| !t.planned)
+            .map(|t| t.wire_name)
+            .collect();
+        let swept_refs: std::collections::BTreeSet<&str> =
+            swept.iter().map(String::as_str).collect();
+        assert_eq!(
+            swept_refs, live,
+            "the header table must cover every live registry tool — a tools/*.rs \
+             file missing from it is an unoracled header"
         );
     }
 }

@@ -83,6 +83,11 @@
       "ts": "2026-08-27T14:32:58Z",
       "author": "orchestrator",
       "body": "THE RULING'S PREMISE WAS FALSE ON THE BYTES AND THE BUILDER MEASURED IT RATHER THAN FORCING A PASS. This node's prior comment asserted 'wiring makes it pass' for hylla::tests::graph_head_command_advances_after_a_real_write, and the orchestrator's dispatch brief repeated that assertion. BOTH WERE WRONG. Orchestrator re-verified: app/src-tauri/src/hylla.rs:363 declares a #[cfg(test)] state() helper that constructs Arc::new(LiveFeApi::new(storage.clone())) directly at :369, and the red test calls state() at :672. It never enters build_state_from, so no amount of production start-up wiring can reach it. The test is STILL RED (359/360). Acceptance clause 1 - Tauri ingest of eligible content SUCCEEDS with embeddings - is therefore NOT demonstrated, so this node is NOT complete. Reaching that test needs hylla_ingest::testing, which is cfg(feature=test-doubles) and not re-exported by fe-api. Split out as MV-B5d."
+    },
+    {
+      "ts": "2026-08-27T15:20:07Z",
+      "author": "orchestrator",
+      "body": "SCOPE CAVEAT FROM THE PROOF TWIN, and it bounds the developer ruling rather than refuting this node. The always-launches ruling is satisfied for the ROUTE case, which is what MV-B5c and MV-B5b built. It is NOT satisfied for a malformed WIDTH declaration: app/src-tauri/src/hylla.rs:261 still ?s models::resolve_optional_embedding_dim, so a bad width propagates out of build_state_from and init_state's expect panics the terax shell. That is the pre-existing DL-88/89 dimension-first design and is TEST-LOCKED by build_state_from_missing_width_fails_before_creating_any_path, which passes - so it is intended behaviour, not a regression. But it means 'the app ALWAYS LAUNCHES' is true of a broken ROUTE and false of a broken WIDTH, and nothing in the ruling or the records said so until now. Recorded as AF51 rather than silently fixed, because reconciling them is a product decision about which declaration errors may legitimately stop a desktop shell from starting."
     }
   ],
   "outcome": {

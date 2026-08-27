@@ -956,3 +956,41 @@ localize.
 (f32 storage, f64 distance, cast back to f32). It is not a similarity threshold — the comparison is
 per-component against an independently derived expected value — but it is not bit-exact, so a
 corruption below tolerance is invisible.
+
+## AF51 — "the desktop app ALWAYS LAUNCHES" is true of a broken ROUTE and false of a broken WIDTH
+
+**Established 2026-08-27 by a build-QA proof twin, orchestrator-confirmed.** The developer ruling
+behind the deferred-typed-refusal leg is that the Tauri shell must always start, and that a
+declared-but-unresolvable content-embedding route surfaces at INGEST carrying its real
+`ContentRuntimeError` rather than aborting startup. That is implemented and verified:
+`app/src-tauri/src/hylla.rs` consumes the resolver's `Err` as a value into
+`with_unresolvable_content_embedding`, with no `?`, no `return` and no `unwrap`/`expect` between the
+resolve and the `Ok(HyllaState { .. })`, so `init_state`'s `expect` cannot fire on that cause.
+
+**But the route is not the only declaration that can be broken.** `app/src-tauri/src/hylla.rs:261`
+still `?`s `models::resolve_optional_embedding_dim`, so a malformed embedding WIDTH declaration
+propagates out of `build_state_from`, `init_state` `expect`s it, and the whole terax shell — terminal,
+editor, git surfaces, all unrelated to embeddings — fails to start, with the real cause only on
+stderr where no desktop user reads it.
+
+**This is intended behaviour, not a regression.** It is the pre-existing dimension-first design
+(DL-88/DL-89): the corpus vector index is rendered at a declared width, so a width that cannot be
+resolved has no safe default to defer to. It is test-locked by
+`build_state_from_missing_width_fails_before_creating_any_path`, which passes.
+
+**What is NOT settled is the inconsistency.** Two declaration errors of the same family now behave
+oppositely: a broken route defers to ingest with a typed cause, a broken width kills the shell. The
+argument that produced the deferred-refusal ruling — that a grafted desktop shell is a different
+product from a devserver, and must not take unrelated surfaces down over one subsystem's
+configuration — applies to the width case verbatim. Nobody has ruled on whether it should.
+
+**Why deferred:** reconciling them is a product decision, not an edit. Deferring the width error means
+deciding what the corpus index is rendered at when the declaration is unusable — open the DB at no
+width and refuse every embedding operation with a typed cause, or refuse to open the corpus while
+still launching the shell. Both are real designs with real consequences for DL-161.
+
+**Falsifiable:** a malformed `models.embed_content.embedding_dim` in the Tauri cascade preventing the
+desktop app from starting at all, while a broken provider route in the same cascade lets it start.
+
+**Re-open trigger:** any change to the dimension-first design, a second declaration error acquiring
+deferred handling, or a user report of the desktop app failing to launch on a config error.

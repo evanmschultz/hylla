@@ -1,0 +1,45 @@
+{
+  "id": "MV-V-h",
+  "cascade": "mcp-vector",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Dotted-form wire names bypass every oracle",
+  "objective": "FINDING THE BRIEF DID NOT PREDICT, surfaced by MV-V-g's whole-crate sweep and ORCHESTRATOR BYTE-CONFIRMED at all five sites. Shipped wire names are UNDERSCORED, but five comment spans use forms that no hylla_ oracle can see. crates/hylla-mcp/src/registry.rs:339 writes 'hylla.graph_edit.*' and :341 writes 'hylla.shadow.delete' with DOTS - those do not even match a hylla_ filter. crates/hylla-mcp/src/error.rs:19, :35 and :146 write the glob form 'hylla_graph_edit.*'. JUDGE EACH ON ITS BYTES rather than assuming all five are defects: the registry.rs pair may be deliberately quoting SPEC section 1.1.3's dotted naming convention rather than claiming wire names, in which case the fix is to make that explicit, not to rewrite them. The error.rs glob may be a legitimate shorthand for the hylla_graph_edit_* family, in which case the question is whether the family shorthand should use the underscore form the registry actually ships. MEASURED CONTEXT, from MV-V-g and not to be re-derived from scratch: 264 comment/doc lines across 20 files name a hylla_* tool; only the lib.rs pub mod tools block and the 13 tools/*.rs header summary paragraphs are oracled; and resolving all 104 distinct backticked hylla_* spans against REGISTRY, ZERO fabricated names survive TODAY. The exposure is that nothing KEEPS it that way.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-g"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/registry.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Rule on each of the five spans and say which you changed and which you left, with the reason. Do not rewrite all five to look thorough - MV-V-g left 11 of 13 headers alone after judging them, and that was correct.",
+    "If any span is a genuine wire-name claim, it becomes visible to an oracle. If it is a SPEC-convention quote or a family shorthand, it says so plainly enough that the next sweep does not re-flag it.",
+    "Extend the oracle to catch the dotted and glob forms, or state precisely why it should not. A filter that cannot see hylla.shadow.delete will miss the next one too.",
+    "MUTATE TO PROVE IT: introduce a fabricated dotted-form name and show the extended oracle goes RED. If you chose not to extend the oracle, mutate to demonstrate the exposure you are accepting instead.",
+    "SAY whether tools/search.rs's backticked bare hylla_model - a CRATE name, not a wire name - would trip your extended filter, and how you excluded it. MV-V-g flagged it as a latent hazard the :: filter cannot see."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 8,
+    "test_loc": 30,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --no-fail-fast, currently 451/451. Plus cargo fmt --all -- --check. NOT concurrent with any sibling editing crates/hylla-mcp."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

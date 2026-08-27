@@ -1,5 +1,8 @@
-//! `hylla_graph_edit` — the file-first, two-phase GDD edit-leg entrypoint
-//! (SPEC §6.7.5/§6.7.6, CLAUDE.md "GDD edit leg ships IN SLICE ONE").
+//! The file-first, two-phase GDD edit leg (SPEC §6.7.5/§6.7.6, CLAUDE.md "GDD
+//! edit leg ships IN SLICE ONE"): `hylla_graph_edit` +
+//! `hylla_graph_edit_{add_node,add_edge,update_metadata,remove_edge}`,
+//! promoted/discarded/adopted through `hylla_gdd_{commit,abandon,resume}` —
+//! `hylla_gdd_commit` being the sole commit surface.
 //!
 //! This module is a thin wire-shape translation over the server-owned
 //! `hylla_gdd::coordinator::Coordinator` (G2): every leg drives the ONE

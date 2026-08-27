@@ -7,7 +7,7 @@
   "lens": null,
   "title": "proof twin for MV-B5b",
   "objective": "Confirm MV-B5b against real bytes. Verify build_state_from resolves through the fe-api re-exported resolver and NOT a Tauri-local copy; verify the shadowing local EMBED_CONTENT_ALGO is gone and the shared one is used. Verify the app cannot panic on an unresolvable route by tracing every path from init_state through build_state_from - name the code that proves the Err is consumed rather than propagated. Re-run the app-scoped nextest yourself with CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri; a workspace command is NOT evidence because app/src-tauri is workspace-EXCLUDED.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5b"
@@ -37,5 +37,16 @@
   "target_id": "MV-B5b",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "360/360 on the APP-SCOPED gate re-run by the twin; filtered hylla::tests 8/8 incl. graph_head_command_advances_after_a_real_write, the test that was red at 359/360",
+      "Resolver reached through the fe-api re-export at hylla.rs:20-22 and :299; rg 'hylla-ingest' app/src-tauri/Cargo.toml re-run by the twin = ZERO. The only new dep is hylla-fe-api with test-doubles under dev-dependencies, feature-gated, not a shipped edge",
+      "Shadowing local const GONE: rg EMBED_CONTENT_ALGO app/src-tauri/src returns only the import and three uses, no const declaration",
+      "NO-PANIC claim VERIFIED BY TRACE with bytes named: the Err binding is consumed as a VALUE into the builder at hylla.rs:305; no ?, no return, no unwrap/expect between :297 and Ok(HyllaState) at :311-315, so init_state's expect at :348 cannot fire on that cause",
+      "Clause 1 correctly ATTRIBUTED to sibling MV-B5d rather than reported missing here, and the reach re-verified: the red test calls state() at hylla.rs:686 which builds LiveFeApi directly at :380-383 and never enters build_state_from",
+      "DL-143 budget re-derived: 1 symbol touched, ~14 prod LOC plus 3 imports - under budget"
+    ],
+    "ts": "2026-08-27T15:20:07Z"
+  }
 }

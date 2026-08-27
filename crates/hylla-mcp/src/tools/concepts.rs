@@ -1,5 +1,6 @@
-//! `hylla_submit_concepts` / `hylla_link_corpus` — the storage-backed halves
-//! of the cross-domain concept-group killer feature (SPEC §1.1.18/§1.1.21,
+//! `hylla_submit_concepts` / `hylla_link_corpus` +
+//! `hylla_concept_extract_{ready,mark_done}` — the storage-backed halves of
+//! the cross-domain concept-group killer feature (SPEC §1.1.18/§1.1.21,
 //! §4.10, §7).
 //!
 //! `hylla_submit_concepts` is a thin wrapper over

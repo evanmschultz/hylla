@@ -1,0 +1,41 @@
+{
+  "id": "MV-V-g-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "falsification twin for MV-V-g",
+  "objective": "REFUTE MV-V-g. It CLAIMS submodule attribution is closed for the per-file headers. Attack that: can a name still appear under the wrong module and pass? Consider a tool routed by a macro rather than a literal #[tool(name=..)]; a name in the summary paragraph of a file that routes it only conditionally behind a cfg; a #[tool] attribute whose name is a const rather than a string literal. The oracle reads name = \"hylla_...\" off the file's own bytes - anything not spelled that way is invisible to it. Then attack the SUMMARY-PARAGRAPH boundary: the builder binds only the leading //! block up to the first blank //! line, deliberately, so cross-references in later prose do not force false edits. Can a genuine ownership claim hide just past that boundary and escape? Finally attack the non-vacuity lock assert_eq!(swept, live REGISTRY): can it pass while the per-file checks are effectively empty - e.g. every file documenting and routing zero?",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-g"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Attempt to place a live name under a wrong module in a way that still passes; demonstrate or refute.",
+    "Attack the summary-paragraph boundary for a hidden ownership claim.",
+    "Attack the non-vacuity lock for a state where it passes while the checks are vacuous."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-g",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
