@@ -1,0 +1,40 @@
+{
+  "id": "MV-B4-e4b-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: the duplicate is gone and its caller is unchanged",
+  "objective": "Confirm each acceptance clause of MV-B4-e4b against real bytes and a re-run. RE-RUN THE ACCEPT-VS-CONTROL PROBE YOURSELF - swap the caller onto the one-shot entry point and watch it fail at connection two. Verify the test body is BYTE-UNTOUCHED apart from the symbol it resolves to, since acceptance clause 2 is that it passes for the same reason on the same bytes. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red?",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4-e4b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The local duplicate is DELETED and hylla-test-support was NOT widened - that file has one owner and widening it in a second place is the defect being retired.",
+    "ZERO production LOC in the shipped crate; every changed line inside cfg(test).",
+    "No comment narrates the removal or describes a prior version of the code.",
+    "Sizing re-derived independently from git numstat (DL-152)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-llm --no-fail-fast with CARGO_TARGET_DIR pinned to the standing gate dir. Expect 44/44 with 2 pre-existing ignored live-tier skips, which require a real provider and are never counted as passes."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B4-e4b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

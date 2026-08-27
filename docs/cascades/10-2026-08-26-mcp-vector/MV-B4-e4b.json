@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Retire the duplicated fixture server in hylla-llm",
   "objective": "crates/hylla-llm/src/guard.rs:292 spawn_repeating_fixture_server is a near-verbatim copy of the shared wire fixture with a loop replacing the single accept. The shared file's own docstring states that copying it anywhere recreates the two-diverged-copies defect it was consolidated to end (DL-190), so this copy IS that defect - documented as a 'sibling' rather than recognised as a duplicate. Once MV-B4-e4a lands multi-connection serving in the shared substrate, this copy has no reason to exist.",
-  "status": "blocked",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B4-e4a",
@@ -70,7 +70,43 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "AND IT FOUND A FALSE COMMENT THAT MV-B4-e4a INTRODUCED AND MY QA ACCEPTANCE DID NOT CATCH - ORCHESTRATOR BYTE-VERIFIED at fixture_server.rs:260-262. It reads 'The DELETED guard.rs copy emitted OK'. THAT COPY IS NOT DELETED; it is live at guard.rs:292 and this droplet is blocked from deleting it. That is worse than a style violation - it is a comment asserting a false fact about the tree. It ALSO violates section 8 twice over: it describes a prior version of the code and names a decision number as narrative. Routed to MV-B4-e4c, which owns that file next."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED - THE DL-190 DIVERGENCE IS RETIRED. ORCHESTRATOR VERIFIED 44/44 with 2 pre-existing ignored live-tier SKIPs, and confirmed ZERO definitions of the duplicate remain in hylla-llm. One insertion against forty-four deletions. Audit: 6 file ops, 8 bash, 2 graphify, ZERO git mutations, ZERO out-of-scope."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT VERIFIED THE REASON-PHRASE CLAIM ITSELF RATHER THAN INHERITING IT, which is exactly what I asked for and the thing most builders would have skipped given a prior review had already said so. Its own finding: the wire bytes DID change - the deleted copy emitted OK unconditionally, the shared substrate emits ERROR for a 400. It then grepped the WHOLE CRATE for any read of a status reason phrase and found zero, with the only hits being unrelated prompt prose. Wire-visible, assertion-invisible - now established by measurement rather than by citation."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "AND IT RAN THE ACCEPT-VS-CONTROL PROBE AGAIN ON THE NEW ARRANGEMENT. Swapping the caller onto the ONE-SHOT server fails at connection two with a transport error; reverted, and the final diff shows the test body BYTE-UNTOUCHED. So the multi-connection property is genuinely load-bearing and the test passes for the SAME reason on the SAME bytes - which was acceptance clause 2, the one that separates a migration from a rewrite."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT ALSO REMOVED THE DEAD IMPORTS THE DELETION ORPHANED, and checked they had no other consumer before doing so rather than assuming. That is the kind of tidiness that is correct precisely because it was VERIFIED - an unchecked import removal is how a migration turns into a compile break in someone else's session."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ONE FMT DIFF ON THE FOLDED IMPORT, caught by the orchestrator BEFORE commit and fixed, with the suite re-verified at 44/44 afterwards. Running fmt as part of acceptance rather than at gate time is now the standing correction, and it has caught something on two consecutive droplets."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "Orchestrator re-ran -p hylla-llm: 44/44 with 2 pre-existing reported skips",
+      "ZERO definitions of the duplicate remain in hylla-llm; +1/-44 diff",
+      "Reason-phrase divergence verified by a crate-wide grep, not inherited",
+      "Accept-vs-control probe: one-shot fails at connection two, test body untouched",
+      "Orphaned imports removed only after confirming they had no other consumer",
+      "fmt diff on the folded import caught and fixed pre-commit; 44/44 re-verified"
+    ],
+    "ts": "2026-08-26"
+  }
 }
