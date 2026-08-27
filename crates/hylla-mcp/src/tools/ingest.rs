@@ -436,6 +436,34 @@ impl From<&hylla_ingest::report::EmbeddingInvalidUtf8> for InvalidUtf8RejectionD
     }
 }
 
+/// One content node the pipeline never admitted to the provider batch,
+/// wire-shaped — mirrors [`hylla_ingest::report::EmbeddingOmission`].
+/// EMBEDDINGS REQUIRED admits an unembedded node only as a REPORTED omission,
+/// and a locator-less node (a whole-file `code.File` over non-UTF-8 bytes) has
+/// no byte range to appear in `content_invalid_utf8`: without this projection it
+/// exits with neither an embedding nor a receipt.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct IneligibleOmissionDto {
+    /// Canonical identity of the omitted node.
+    pub node: String,
+    /// Why it never entered the batch, as a stable tag rather than free text a
+    /// caller would have to substring-match.
+    pub reason: &'static str,
+}
+
+impl From<&hylla_ingest::report::EmbeddingOmission> for IneligibleOmissionDto {
+    fn from(omission: &hylla_ingest::report::EmbeddingOmission) -> Self {
+        Self {
+            node: omission.node().to_string(),
+            reason: match omission.reason() {
+                hylla_ingest::report::EmbeddingOmissionReason::Bookkeeping => "bookkeeping",
+                hylla_ingest::report::EmbeddingOmissionReason::NoContent => "no_content",
+                hylla_ingest::report::EmbeddingOmissionReason::NonUtf8Source => "non_utf8_source",
+            },
+        }
+    }
+}
+
 /// `hylla_ingest` output — real, non-zero counts of what this ingest call
 /// actually did — NO SILENT CAPS — mirroring
 /// [`hylla_ingest::IngestReport`] field-for-field.
@@ -486,6 +514,12 @@ pub struct IngestOutput {
     /// every eligible node yielded text; a non-empty list = the reported
     /// rejections themselves.
     pub content_invalid_utf8: Option<Vec<InvalidUtf8RejectionDto>>,
+    /// Content nodes never admitted to the provider batch, with the typed reason
+    /// each one was withheld. Three states, distinct: `None` = no vector
+    /// capability, so no omission surface exists; `Some([])` = configured and
+    /// every content node was admitted; a non-empty list = the reported
+    /// omissions themselves.
+    pub content_ineligible: Option<Vec<IneligibleOmissionDto>>,
 }
 
 impl From<hylla_ingest::IngestReport> for IngestOutput {
@@ -500,6 +534,10 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
                 .map(InvalidUtf8RejectionDto::from)
                 .collect()
         });
+        let content_ineligible = r
+            .embedding
+            .ineligible()
+            .map(|omissions| omissions.iter().map(IneligibleOmissionDto::from).collect());
         Self {
             files_walked: r.files_walked,
             files_ingested: r.files_ingested,
@@ -514,6 +552,7 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             content_rejected_over_cap: r.embedding.rejected_over_cap(),
             content_rejections,
             content_invalid_utf8,
+            content_ineligible,
         }
     }
 }
@@ -1588,12 +1627,76 @@ mod tests {
             "the reported sequence length must be the real one: {omission}"
         );
 
-        // The all-UTF-8 sibling still embeds in the same run: an omission must
-        // not swallow its batch-mates, and a projection reporting every node as
-        // omitted identifies nothing.
+        // One non-UTF-8 FILE yields TWO unembedded content nodes, and the decl
+        // above accounts for only one. The whole-file node carries no locator,
+        // so it can never appear in `content_invalid_utf8`; counting only the
+        // decl leaves it unaccounted while the report still looks complete.
+        let expected_file_node = NodeIdBuilder::new(&artifact)
+            .segment(broken.clone())
+            .build();
+        let ineligible = json["content_ineligible"]
+            .as_array()
+            .expect("the configured arm reports a list, never null");
+        let non_utf8: Vec<&serde_json::Value> = ineligible
+            .iter()
+            .filter(|record| record["reason"].as_str() == Some("non_utf8_source"))
+            .collect();
+        assert_eq!(
+            non_utf8.len(),
+            1,
+            "the fixture holds exactly one non-UTF-8 file node: {json}"
+        );
+        assert_eq!(
+            non_utf8[0]["node"].as_str(),
+            Some(expected_file_node.as_str()),
+            "the omitted node is broken.rs's whole-file node: {json}"
+        );
+        assert_ne!(
+            expected_file_node.as_str(),
+            expected_node.as_str(),
+            "file node and decl node must be distinct identities: {json}"
+        );
+
+        // Exact count, not "> 0": small.rs contributes its whole-file node and
+        // its decl, and nothing from broken.rs may embed. A regression that
+        // embeds or omits a different set would survive a loose bound.
+        assert_eq!(
+            out.content_embedded,
+            Some(2),
+            "the UTF-8 sibling's two nodes embed alongside the omissions: {out:?}"
+        );
+    }
+
+    /// Vectorless runs must stay distinguishable from configured-and-empty ones:
+    /// `null` is "no omission surface exists", `[]` is "nothing was omitted".
+    /// Collapsing them would make an unreported omission indistinguishable from
+    /// an absent capability.
+    #[test]
+    fn ineligible_projection_keeps_null_and_empty_distinct() {
+        let mut out = IngestOutput::from(hylla_ingest::IngestReport::default());
         assert!(
-            out.content_embedded.is_some_and(|count| count > 0),
-            "the UTF-8 sibling still embeds alongside the omission: {out:?}"
+            serde_json::to_value(&out).expect("serialize")["content_ineligible"].is_null(),
+            "a run with no vector capability reports no omission surface"
+        );
+
+        out.content_ineligible = Some(Vec::new());
+        assert_eq!(
+            serde_json::to_value(&out).expect("serialize")["content_ineligible"]
+                .as_array()
+                .map(Vec::len),
+            Some(0),
+            "configured-and-nothing-omitted must not serialize as null"
+        );
+
+        out.content_ineligible = Some(vec![IneligibleOmissionDto {
+            node: "node".into(),
+            reason: "no_content",
+        }]);
+        assert_eq!(
+            serde_json::to_value(&out).expect("serialize")["content_ineligible"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
         );
     }
 }
