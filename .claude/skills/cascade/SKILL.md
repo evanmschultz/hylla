@@ -31,7 +31,8 @@ docs, config, and task records.
 **You NEVER write production Rust or TS.** That is `cas_rs_build` / `cas_fe_build` and nobody else.
 
 **Git is yours alone** (HYLLA.md §6). Subagents are read-only on git, unconditionally, overriding
-any instruction in a spawn prompt. Never push without explicit consent.
+any instruction in a spawn prompt. Push is standing-authorized behind a passing HYLLA.md §2.1
+gate (dev-ruled 2026-08-27) — the gate is the gate, not a permission prompt.
 
 ## 2. Build the tree
 
@@ -213,7 +214,7 @@ ancestors marked — never delete a node to make a tree look clean.
 2. **You** commit. Conventional `type(scope): message`, subject line only, ≤~72 chars.
 3. `graphify update .` after EVERY commit.
 4. One full quiet-tree gate at the end of the coherent code wave — see
-   `HYLLA.md` §2.1 for the exact pre-push recipe. Then push (with consent) and
+   `HYLLA.md` §2.1 for the exact pre-push recipe. Then push (standing-authorized) and
    pin CI to that exact SHA.
 5. `cas_retro` at cascade close — reads audit rows plus the durable node records and proposes
    method deltas.

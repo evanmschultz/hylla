@@ -559,7 +559,11 @@ rebase, reset, checkout, branch, tag, stash, restore, mv). Subagents: read-only 
 (diff/status/log/show) — unconditional, overrides any spawn instruction. Enforcement lives in
 `.claude/hooks/subagent_gate.py`, persona allowlists, spawn clauses, and the orchestrator's
 complete tool-call stream audit.
-Never push without explicit request. Commit format: conventional `type(scope): message`,
+**PUSH IS STANDING-AUTHORIZED (dev-ruled 2026-08-27).** The orchestrator pushes and watches
+hosted CI without asking each time. The gate is what gates a push, not a permission prompt:
+§2.1 must report `GATE_RESULT: PASS` on a quiet tree first, and CI is then pinned to that exact
+SHA and watched. Every other outward or destructive action still asks.
+Commit format: conventional `type(scope): message`,
 subject-line ONLY, ≤~72 chars, lowercase except proper nouns/acronyms; doesn't fit = split.
 
 **`.claude/hooks/commit_fmt_guard.py` DENIES `git commit` on a rustfmt-dirty tree**, so the miss
@@ -798,7 +802,8 @@ Active sequencing = `docs/HANDOFF.md` §0-START; unit specs/tracks =
   **`--help` is NOT a sufficient oracle** — real flags are hidden from it.
 - **Line numbers from ANY source — graph, handoff, dispatch brief — are hints to RE-DERIVE, never
   facts.**
-- Never run commands outside the project worktree root. Never push without explicit request.
+- Never run commands outside the project worktree root. Push is standing-authorized behind a
+  passing §2.1 gate (dev-ruled 2026-08-27); every other outward or destructive action asks.
 - Secrets out of config — env overrides; key NAMES persist in settings.db, values stay in env.
 - Bare repo one level up = orchestration root; primary worktree `main/`; sibling lanes =
   parallel branches. Confirm `pwd` before edits/tests/commits. Worktree completion
