@@ -13,8 +13,7 @@
     "MV-D-b3a"
   ],
   "paths": [
-    "crates/hylla-test-support/src/fixtures.rs",
-    "crates/hylla-test-support/src/fixture_server.rs"
+    "crates/hylla-test-support/src/fixtures.rs"
   ],
   "crates": [
     "hylla-test-support"
@@ -23,7 +22,6 @@
     "Secret absence is asserted DOCUMENT-WIDE again, not scoped to one table. Prove it: place a key_env_var under [models.embed_content] and show the test goes red, then remove it and show green. Do not simply restore a substring check - the keyed form is correct, it just needs to walk every table.",
     "The guard rejects EXACTLY the set a TOML basic string forbids - quote, backslash, U+0000-0008, U+000A-001F, U+007F - and ADMITS tab and the C1 range U+0080-U+009F. Over-rejection of valid input is a defect, not a safe margin. Keep the fail-loud panic and both should_panic tests.",
     "Leaves whose VALUE is load-bearing assert the value, not merely the key. embedding_dim is required because it is coupled to the fixture server's vector arity; use judgement on the rest and say in the report which you bound and why.",
-    "fixture_server.rs no longer asserts a prefix-satisfiable Content-Length substring. This is a live instance of DEFERRED AF42 - fixing it here does NOT close AF42, which remains the repo-wide sweep.",
     "ZERO production symbols added; embed_content_declaration's signature unchanged."
   ],
   "context_blocks": [],
@@ -41,6 +39,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SCOPE NARROWED TO fixtures.rs. The fixture_server.rs Content-Length item moved to MV-B4-e4a, which REWRITES that file to be request-aware and would otherwise collide here - two droplets on one file with no ordering between them is what the seal forbids. ONE OWNER PER FILE. The AF42 instance is still fixed, just by the droplet that is already rewriting around it."
+    }
+  ],
   "outcome": null
 }

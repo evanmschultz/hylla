@@ -1,0 +1,45 @@
+{
+  "id": "MV-B4-e4a",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A request-aware embeddings wire fixture that echoes N vectors",
+  "objective": "ENABLING DROPLET. hylla-cli ingest tests cannot be migrated onto a declaration because the CLI DIALS the embeddings endpoint - the resolver at crates/hylla-ingest/src/content_runtime.rs:270 always builds an HTTP client and there is no in-process seam. The existing wire fixture at crates/hylla-test-support/src/fixture_server.rs:28 accepts exactly ONE connection and replays a STATIC body, while the embed path sends all inputs in one request and hard-rejects a count mismatch. So the fixture must become request-aware and multi-connection: read the request body, count the inputs, and echo exactly that many vectors at the declared width.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-D-b3a"
+  ],
+  "paths": [
+    "crates/hylla-test-support/src/fixture_server.rs"
+  ],
+  "crates": [
+    "hylla-test-support"
+  ],
+  "acceptance": [
+    "The embeddings fixture PARSES the request body, counts the inputs, and returns exactly that many vectors at the declared width. It must handle a measured 282 inputs in one request without any count pinned into the fixture.",
+    "It serves MULTIPLE sequential connections - at least one CLI test ingests twice - and binds a loopback port a SPAWNED BINARY can dial, since two of the consumer tests run the CLI as a child process.",
+    "THE EXISTING ONE-SHOT STATIC-BODY BEHAVIOUR MUST KEEP WORKING for its current callers, or they must be migrated in the same droplet. Enumerate the callers before you change the signature and say in the report which route you took and why.",
+    "std::net only - no mock-HTTP crate enters the tree. That constraint is stated in the file's own docstring and is not negotiable here. Do NOT edit any Cargo.toml.",
+    "While in this file, remove the prefix-satisfiable Content-Length substring assertion around crates/hylla-test-support/src/fixture_server.rs:141 - a declared length that merely STARTS WITH the expected digits currently passes. It is a live instance of DEFERRED AF42; fixing it here does NOT close AF42, which remains the repo-wide sweep."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 90,
+    "test_loc": 80,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-test-support --no-fail-fast, plus the suites of every caller you touched, with CARGO_TARGET_DIR pinned to the standing gate dir. NOT concurrent with any other hylla-test-support lane."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

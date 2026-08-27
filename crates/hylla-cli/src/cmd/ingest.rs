@@ -183,9 +183,11 @@ pub async fn run(
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), doc_loader, blobs);
     // Content embeddings attach ONLY when `models.embed_content` is configured,
     // at the SAME width storage was just opened at (the runtime re-checks it) —
-    // the corpus and the vectors can never disagree. Unconfigured = the
-    // vector-less corpus above, so ingest proceeds structurally; anything else
-    // wrong with a PRESENT config fails loud here, before a byte is written.
+    // the corpus and the vectors can never disagree. Unconfigured resolves to
+    // `None` and defers to the pipeline guard, the single enforcement point: an
+    // ingest carrying eligible content is REJECTED there, named by eligible-node
+    // count, and only a contentless one publishes. Anything else wrong with a
+    // PRESENT config fails loud here, before a byte is written.
     let pipeline =
         match common::resolve_content_embedding_runtime(config_path, embedding_dim.as_ref())? {
             Some(runtime) => pipeline.with_content_embedding(runtime),

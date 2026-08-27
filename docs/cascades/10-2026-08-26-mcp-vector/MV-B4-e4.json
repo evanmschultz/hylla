@@ -7,10 +7,11 @@
   "lens": null,
   "title": "Migrate the hylla-cli ingest test sites onto a declaration",
   "objective": "UNOWNED GAP IN THIS CASCADE, found by an orchestrator workspace measurement rather than by any node. MV-B4-b's guard turned NINE hylla-cli tests red and NO droplet declares their paths - the plan migrated hylla-ingest's sites and two cfg(test) sites elsewhere, and never accounted for hylla-cli's own fixtures. Measured cause, identical across all nine: 'ingest rejected: N node(s) carry embeddable content but no content-embedding declaration is present'. Seven sit in crates/hylla-cli/src/cmd/ingest.rs under the cfg(test) module opening at :507; two are integration tests, tests/search_after_cli_ingest.rs and tests/fresh_install_e2e.rs.",
-  "status": "pending",
+  "status": "blocked",
   "risky": false,
   "blocked_by": [
-    "MV-B4-e2"
+    "MV-B4-e2",
+    "MV-B4-e4a"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/ingest.rs",
@@ -42,6 +43,32 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "BLOCKED, CORRECTLY, AND MY DROPLET PREMISE WAS WRONG. I told the builder to do what serve_settings_wired.rs did. THAT DOES NOT TRANSFER: serve only RESOLVES a declaration, while INGEST DIALS IT. It probed rather than argued - added the fixture declaration to one test and measured the result: MissingEmbeddingDeclaration became 'llm transport error: error sending request for url (http://127.0.0.1:1/v1/embeddings)'. A declaration alone converts one failure into another. It then REVERTED the probe cleanly and forced nothing green."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THREE CLOSED DOORS, ALL ORCHESTRATOR-VERIFIED, NOT TAKEN ON TRUST. (1) NO INJECTION SEAM EXISTS IN hylla-cli: content_runtime.rs:270 ALWAYS constructs OpenAiCompat::bounded, an HTTP client, and there is no config-declarable in-process provider - confirmed by reading that line. hylla-ingest and hylla-mcp migrated only because they build pipelines PROGRAMMATICALLY and can inject a testing runtime; the CLI builds from the config cascade alone. Adding a seam is production LOC, which my own acceptance forbade. (2) THE SHARED WIRE FIXTURE CANNOT SERVE THIS SHAPE: fixture_server.rs:33 calls listener.accept() exactly ONCE and replays a static body - confirmed by reading it - while the embed path sends ALL inputs in ONE request and OpenAiCompat hard-rejects a count mismatch, so the body must carry exactly N vectors at the declared width. N is fixture-dependent and large: the PDF test reports 282 eligible nodes, and one test ingests TWICE, needing two connections a one-shot server cannot give. (3) STRIPPING ELIGIBLE CONTENT would change what the tests measure - nodes_written thresholds and a search-recall target - which my acceptance also forbade."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE COMMENT CORRECTION DID SHIP AND IS KEPT: crates/hylla-cli/src/cmd/ingest.rs:184-188 no longer claims an unconfigured runtime lets ingest proceed structurally. It now states the None arm defers to the pipeline guard, which rejects an eligible-content ingest by eligible-node count, and that only a CONTENTLESS ingest publishes. +5/-3, one file, zero symbols, no date and no decision number. Counts identical before and after at 112 passed / 9 failed, which is the proof the comment-only change altered no test's meaning."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ITS RECOMMENDATION IS ACCEPTED AND MINTED AS MV-B4-e4a, and it argued the alternative down correctly. Option A - a request-aware, multi-connection openai-compat fixture that ECHOES N vectors for the N inputs it received - is the only route that scales to 282 nodes without pinning a count into a fixture, and the only one that serves the two spawned-binary E2Es, which must dial a loopback port from the parent process. Option B, a config-declarable in-process test provider, touches PRODUCTION to make tests convenient and it explicitly did not recommend it. Agreed - B would put a test-only provider in the resolver that ships in every binary."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ONE OBSERVATION IT LOGGED RATHER THAN RESOLVED, and it is worth carrying: because ingest DEFERS to the guard, its rejection surfaces only AFTER the working-band reconcile sweep has committed. So the serve/ingest asymmetry is precisely 'later guard, better message, NON-ZERO prior mutation', not merely different timing. That is documented and deliberate, and it is the same shape as DEFERRED AF43."
+    }
+  ],
   "outcome": null
 }
