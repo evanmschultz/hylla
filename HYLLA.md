@@ -325,6 +325,17 @@ done
 step coverage env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask coverage
 step size     env CARGO_TARGET_DIR="$GATE_TARGET" cargo xtask size
 
+# THE TWO BLIND SURFACES — inside the run, so a failure reaches the verdict.
+# Set GATE_BLIND_SURFACES=0 to skip, and NAME the skip; they are slow and a
+# Rust-only change does not need them.
+if [ "${GATE_BLIND_SURFACES:-1}" = 1 ]; then
+  step tauri env CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check \
+    --manifest-path app/src-tauri/Cargo.toml --all-targets
+  step e2e   env -C app pnpm test:e2e
+else
+  echo "SKIPPED TIER: tauri + e2e (GATE_BLIND_SURFACES=0)"
+fi
+
 if [ -n "$GATE_FAILURES" ]; then
   printf 'GATE_RESULT: FAIL%b\n' "$GATE_FAILURES"; false
 else
@@ -333,24 +344,22 @@ fi
 ```
 
 **THE WORKSPACE GATE IS BLIND TO TWO SURFACES, AND BOTH HAVE SHIPPED BREAKS BEHIND A GREEN RUN.**
-`app/src-tauri` is EXCLUDED from the cargo workspace (`Cargo.toml` `exclude`), and Playwright is not
-a Cargo target at all. A `LiveFeApi::new` arity change breaks the first; a devserver that refuses to
-start without a declaration breaks the second — and `--workspace --all-features` reports neither.
-**Any change to a `pub` fe-api signature, or to devserver startup, MUST run these two before it is
-called green.** They are separate steps because they are slow and are not needed for a Rust-only
-change; skipping them is a decision to be NAMED, never a default.
+`app/src-tauri` is EXCLUDED from the workspace (`Cargo.toml:5`), and Playwright is not a Cargo
+target at all. A `LiveFeApi::new` arity change breaks the first; a devserver that refuses to start
+without a declaration breaks the second — and `--workspace --all-features` reports neither.
+**Any change to a `pub` fe-api signature, or to devserver startup, MUST run both `GATE_BLIND_SURFACES`
+steps before it is called green.**
 
-```bash
-step tauri env CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check \
-  --manifest-path app/src-tauri/Cargo.toml --all-targets
-step e2e   env -C app pnpm test:e2e     # live backend; never binding-less Vite (§9)
-```
+**`step e2e` HAS A PRECONDITION THE COMMAND DOES NOT SUPPLY.** `test:e2e` is `playwright test`, and
+`playwright.config.ts`'s `webServer` starts **Vite only** — the Rust devserver is a separate process
+the specs dial on a fixed port, and specs assert a POPULATED corpus. Start the backend and seed it
+first, or the step reds for an operator-setup reason and trains the reader to ignore it. §9's
+"never a binding-less standalone Vite" is exactly this hazard.
 
-**NEVER PIPE THE GATE, and never read its exit code through a pipeline or a trailing `echo`** —
-both replace the gate's status with the last command's. Measured twice in one session: `| tail -60`
-returned exit 0 over `GATE_RESULT: FAIL` and also destroyed the failure detail, and `; echo` masked
-it again on the retry. **Redirect to a log, then read the `GATE_RESULT` token out of that log.** The
-token is the verdict; the exit code is a convenience.
+**NEVER READ THE GATE'S STATUS THROUGH A PIPELINE OR A TRAILING `echo`. Redirect to a log and read
+the `GATE_RESULT` token out of it** — the token is the verdict. Note `set -o pipefail` above protects
+a pipeline INSIDE this script; it does NOT protect `bash gate.sh | tail`, because the pipefail
+setting belongs to the shell that owns the pipeline, and there the outer shell owns it.
 
 **A reported SKIP is not a false pass — but it is not a pass either; name every skipped tier.** Then:
 affected non-Rust gates; orchestrator commits and runs `graphify update .` after every commit;
@@ -543,6 +552,18 @@ rebase, reset, checkout, branch, tag, stash, restore, mv). Subagents: read-only 
 complete tool-call stream audit.
 Never push without explicit request. Commit format: conventional `type(scope): message`,
 subject-line ONLY, ≤~72 chars, lowercase except proper nouns/acronyms; doesn't fit = split.
+
+**`.claude/hooks/commit_fmt_guard.py` DENIES `git commit` on a rustfmt-dirty tree**, so the miss
+lands next to its cause instead of surfacing at the wave gate attributed to whichever commit is
+under review. **It denies ONLY on parsed rustfmt diffs**; every other cargo failure — no manifest,
+missing component, broken toolchain — ALLOWS and prints the real error, because denying on an
+unrecognised cause would hard-stop the only actor permitted to commit and would name a cause that is
+not the real one. It is a convenience, NOT a capability boundary: `subagent_gate.py` is the boundary
+and fails closed. **Best-effort by construction** — it reads a command string, so a shell alias or
+function wrapping git is invisible to it; §2.1's `step fmt` remains the authority.
+**The bare orchestration root's `settings.json` lives ABOVE the worktree and is NOT version
+controlled**, so a clone gets this hook wired for `main/` only and the bare-root half must be
+re-added by hand. That divergence is invisible to every check in this repo.
 
 ## 7. Code understanding — GRAPHIFY-FIRST (HARD RULE)
 

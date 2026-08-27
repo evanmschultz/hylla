@@ -6,10 +6,16 @@ A builder's output lands fmt-dirty, the orchestrator commits it, and the miss
 surfaces hours later attributed to whichever commit happens to be under review.
 Binding the check to the commit puts the failure next to its cause.
 
-FAILS OPEN on any internal error, and that is deliberate: this guard is a
-convenience, not a capability boundary. `.claude/hooks/subagent_gate.py` is the
-boundary and fails closed. A bug here that blocked every commit would cost more
-than the fmt-dirty commit the wave gate still catches.
+DENIES only on PARSED rustfmt diffs. Every other outcome — no manifest, absent
+rustfmt component, a broken toolchain, an unreadable payload — ALLOWS and logs
+the real error, because this guard is a convenience and not a capability
+boundary; `subagent_gate.py` is the boundary and fails closed. Denying on an
+unrecognised cargo failure would hard-stop the only actor permitted to commit,
+and would report a cause that is not the real one.
+
+BEST-EFFORT BY CONSTRUCTION: it inspects a command string, so a shell alias or
+function that wraps git is invisible to it. The wave gate's fmt step remains the
+authority; this only moves the common case earlier.
 """
 
 from __future__ import annotations
@@ -33,6 +39,15 @@ VALUE_FLAGS = frozenset(
     {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix"}
 )
 
+# Wrappers that precede the real command. Without these, `env VAR=v git commit`
+# and `xargs git commit` are missed and unformatted bytes land.
+WRAPPERS = frozenset({"env", "command", "nohup", "time", "xargs", "exec", "builtin"})
+
+# shlex with punctuation_chars emits these as standalone tokens and, crucially,
+# leaves quoted text intact — so `rg 'git status; git commit'` is ONE token and
+# cannot be mistaken for a command boundary.
+OPERATORS = frozenset({";", "&&", "||", "|", "&", "(", ")", "{", "}", "$(", "`"})
+
 
 def _log(message: str) -> None:
     try:
@@ -42,16 +57,48 @@ def _log(message: str) -> None:
         pass
 
 
+def _segments(command: str) -> list[list[str]]:
+    """Command text -> token lists, one per shell command.
+
+    Newlines separate commands in a shell script, so each line is lexed on its
+    own; a lexer treating them as whitespace would fuse `git status` and a
+    following `git commit` into one segment and miss the commit.
+    """
+    out: list[list[str]] = []
+    for line in command.splitlines():
+        if not line.strip():
+            continue
+        try:
+            lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            tokens = list(lexer)
+        except ValueError:
+            # Unbalanced quotes. A raw split would turn quoted MENTIONS of a
+            # commit into matches, so skip the line and log rather than guess.
+            _log(f"unlexable segment, not inspected: {line!r}")
+            continue
+        current: list[str] = []
+        for token in tokens:
+            if token in OPERATORS:
+                if current:
+                    out.append(current)
+                current = []
+                continue
+            current.append(token)
+        if current:
+            out.append(current)
+    return out
+
+
 def _segment_is_commit(tokens: list[str]) -> bool:
-    # Structural, never a substring search: `echo "git commit"` must not match,
-    # and after shlex.split its payload is ONE token, so position is what
-    # distinguishes a real invocation from text that merely says one.
     index = 0
-    while index < len(tokens) and ENV_ASSIGN.match(tokens[index]):
-        index += 1
-    if index >= len(tokens):
-        return False
-    if Path(tokens[index]).name != "git":
+    while index < len(tokens):
+        token = tokens[index]
+        if ENV_ASSIGN.match(token) or Path(token).name in WRAPPERS:
+            index += 1
+            continue
+        break
+    if index >= len(tokens) or Path(tokens[index]).name != "git":
         return False
 
     index += 1
@@ -68,20 +115,15 @@ def _segment_is_commit(tokens: list[str]) -> bool:
 
 
 def _is_commit(command: str) -> bool:
-    try:
-        segments = re.split(r"(?:&&|\|\||;|\|)", command)
-    except (TypeError, re.error):
-        return False
-    for segment in segments:
-        try:
-            tokens = shlex.split(segment)
-        except ValueError:
-            # Unbalanced quotes: fall back to a raw split rather than silently
-            # skipping what may be a real commit.
-            tokens = segment.split()
-        if tokens and _segment_is_commit(tokens):
-            return True
-    return False
+    return any(_segment_is_commit(tokens) for tokens in _segments(command))
+
+
+def _rustfmt_diffs(stdout: str) -> list[str]:
+    return sorted({
+        line.split("Diff in ", 1)[1].rsplit(":", 1)[0]
+        for line in stdout.splitlines()
+        if line.startswith("Diff in ")
+    })
 
 
 def main() -> int:
@@ -91,8 +133,7 @@ def main() -> int:
         _log(f"unparseable payload: {exc}")
         return ALLOW
 
-    tool = payload.get("tool_name") or payload.get("tool")
-    if tool != "Bash":
+    if (payload.get("tool_name") or payload.get("tool")) != "Bash":
         return ALLOW
 
     command = (payload.get("tool_input") or {}).get("command") or ""
@@ -109,18 +150,27 @@ def main() -> int:
             timeout=120,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        _log(f"cargo fmt did not run: {exc}")
+        _log(f"cargo fmt did not run in {project}: {exc}")
         return ALLOW
 
     if result.returncode == 0:
         return ALLOW
 
-    files = sorted({
-        line.split("Diff in ", 1)[1].rsplit(":", 1)[0]
-        for line in result.stdout.splitlines()
-        if line.startswith("Diff in ")
-    })
-    listed = "\n".join(f"  {name}" for name in files) or "  (see cargo fmt output)"
+    diffs = _rustfmt_diffs(result.stdout)
+    if not diffs:
+        # Nonzero WITHOUT parsed diffs is not dirt: no manifest (the bare
+        # orchestration root has none), a missing rustfmt component, a broken
+        # toolchain. Surface the real error and let the commit through.
+        detail = (result.stderr or result.stdout).strip().splitlines()
+        _log(f"cargo fmt failed in {project} for a non-dirt reason: {detail[:2]}")
+        print(
+            "commit-fmt-guard: could not determine formatting state; allowing the commit.\n"
+            + "\n".join(f"  {line}" for line in detail[:3]),
+            file=sys.stderr,
+        )
+        return ALLOW
+
+    listed = "\n".join(f"  {name}" for name in diffs)
     print(
         "DENIED: the tree is rustfmt-dirty, so this commit would carry "
         "unformatted bytes into history.\n"

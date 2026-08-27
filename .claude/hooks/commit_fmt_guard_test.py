@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Command-recognition tests for the commit fmt guard.
 
-These lock the DISCRIMINATION of `_is_commit`: a false positive blocks every
-commit whose message mentions git, and a false negative lets unformatted bytes
-into history. Each case names which of the two it guards against.
+These lock the DISCRIMINATION of `_is_commit`. The two failure directions cost
+differently and the labels say which is which: a FALSE POSITIVE hard-stops the
+only actor permitted to commit, a FALSE NEGATIVE lets unformatted bytes into
+history. Cases marked (QA) were supplied by an adversarial review that refuted
+an earlier version of this guard; they are the ones that actually broke it.
 """
 
 from __future__ import annotations
@@ -23,11 +25,19 @@ MUST_MATCH = [
     "git -C /repo commit -m 'z'",
     "/usr/bin/git commit --amend",
     "cd /tmp; git commit -m 'a'",
+    "git status\ngit commit -m 'x'",             # (QA) newline separates commands
+    "cargo fmt --check\ngit commit -m x",        # (QA) commit is not the first line
+    "env GIT_AUTHOR_NAME=x git commit -m 'y'",   # (QA) env wrapper, not a bare assignment
+    "xargs git commit",                          # (QA) wrapper
+    "command git commit",                        # (QA) wrapper
+    "nohup git commit",                          # (QA) wrapper
+    "time git commit",                           # (QA) wrapper
+    "(git commit)",                              # (QA) subshell grouping
+    "{ git commit; }",                           # (QA) brace grouping
+    "git commit &",                              # (QA) backgrounded
+    'git commit -m "fix: a && b"',               # separator inside the MESSAGE, still a commit
 ]
 
-# Every one of these would block real work if it matched. The third is the
-# defect this file was written after finding: joining tokens back together
-# after a split turns a quoted MESSAGE into a matching command.
 MUST_NOT_MATCH = [
     "git status",
     "git log --oneline -5",
@@ -38,6 +48,9 @@ MUST_NOT_MATCH = [
     "printf 'run git commit next'",
     "",
     "cargo nextest run -p hylla-cli",
+    "rg -n 'git status; git commit' docs/",      # (QA) separator INSIDE quotes
+    'echo "a && git commit"',                    # (QA) same family
+    "git log | rg 'fix; git commit'",            # (QA) same family
 ]
 
 
@@ -48,14 +61,15 @@ def main() -> int:
             failures.append(f"FALSE NEGATIVE (unformatted bytes would land): {command!r}")
     for command in MUST_NOT_MATCH:
         if _is_commit(command):
-            failures.append(f"FALSE POSITIVE (would block real work): {command!r}")
+            failures.append(f"FALSE POSITIVE (would hard-stop committing): {command!r}")
 
+    total = len(MUST_MATCH) + len(MUST_NOT_MATCH)
     if failures:
         for line in failures:
             print(line)
-        print(f"FAIL {len(failures)}/{len(MUST_MATCH) + len(MUST_NOT_MATCH)}")
+        print(f"FAIL {len(failures)}/{total}")
         return 1
-    print(f"PASS {len(MUST_MATCH) + len(MUST_NOT_MATCH)}/{len(MUST_MATCH) + len(MUST_NOT_MATCH)}")
+    print(f"PASS {total}/{total}")
     return 0
 
 
