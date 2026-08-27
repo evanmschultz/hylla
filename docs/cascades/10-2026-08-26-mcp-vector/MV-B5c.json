@@ -40,7 +40,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-27T15:15:08Z",
+      "author": "orchestrator",
+      "body": "PROOF TWIN SUPPORTED, with ONE honest observation routed to falsification rather than swallowed: the 'a refused ingest publishes nothing' assertion at api.rs:1425-1428 is a GENUINE read-back through real storage, not a call-count check - but on a FRESH store get_artifact errs vacuously, so it is LOW-POWER. It would pass even if the refusal path were removed and the ingest simply failed for another reason. Strengthening it means seeding the store with a DIFFERENT artifact first, so the assertion distinguishes 'nothing published by THIS ingest' from 'nothing in the store at all'. Not a refutation and not a defect in the shipped code - a test-power finding, same family as the two surviving mutations MV-B1d closed. Routed to MV-B5c's falsification twin to rule on before any droplet is minted."
+    }
+  ],
   "outcome": {
     "verdict": "shipped",
     "evidence": [

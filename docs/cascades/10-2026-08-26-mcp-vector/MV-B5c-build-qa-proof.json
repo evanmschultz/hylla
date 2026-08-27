@@ -7,7 +7,7 @@
   "lens": null,
   "title": "proof twin for MV-B5c",
   "objective": "Confirm each acceptance clause of MV-B5c. Re-run cargo nextest -p hylla-fe-api --features devserver and paste counts. Verify the three states are genuinely distinct at the ingest decision point and that the Unresolvable arm returns BEFORE any corpus write. Verify the test drives the PRODUCTION resolver hylla_ingest::resolve_content_embedding_runtime rather than constructing a ContentRuntimeError, and that the typed error survives downcast through the FeError carrier.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5c"
@@ -37,5 +37,17 @@
   "target_id": "MV-B5c",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "53/53 -p hylla-fe-api --features devserver re-run BY THE TWIN, literal output; the four relevant tests named as PASS by index",
+      "Three states verified distinct at api.rs:253-263 with ingest_start matching all three at :469-475; Unresolvable returns at the FIRST statement :472-474, ahead of parse_semver :481, select_release_candidate :491 and the pipeline :493",
+      "Error confirmed resolver-PRODUCED at api.rs:1365-1380 - real Cascade, asserted-unset key var, expect_err on the same production fn devserver.rs:470 calls",
+      "Clause 4 marked SUPERSEDED by MV-B5f rather than refuted: the Arc-downcast-through-Backend mechanism was replaced by the dedicated variant; no Arc downcast remains. Correct handling of a moved-file review",
+      "Devserver refusal NOT weakened: git show 39895c1e --name-only = ONE file, devserver untouched, and its refusal test passes",
+      "DL-143 budget RE-DERIVED from git show --numstat: ~49 prod LOC, 2 new prod symbols, 1 prod file vs declared 60/3/1 - under budget on every axis",
+      "Mutations correctly labelled SUSPECTED, not verified - the persona holds no edit tool (CASCADE_METHODOLOGY 6.3). It also noted a literal arm DELETION would be a non-exhaustive-match compile error, so the claim must mean collapsing the arm to None"
+    ],
+    "ts": "2026-08-27T15:15:08Z"
+  }
 }
