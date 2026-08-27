@@ -125,8 +125,21 @@ CARGO_TARGET_DIR=/private/tmp/hylla-gate \
 codex exec -m gpt-5.6-sol -c model_reasoning_effort="high" \
   --ignore-user-config --ephemeral --strict-config --skip-git-repo-check \
   -c project_doc_max_bytes=0 \
+  -s workspace-write --add-dir /private/tmp/hylla-gate \
   --json "$(cat <prompt-file>)" < /dev/null
 ```
+
+**`-s workspace-write --add-dir /private/tmp/hylla-gate` IS LOAD-BEARING — without it Sol CANNOT RUN
+CARGO AT ALL.** Sol executes under its own OS sandbox, whose writable root is the workspace; the
+standing gate dir is outside it, so every cargo command dies on `EPERM` opening
+`.cargo-build-lock` — including when nothing holds the lock, which makes it read like contention and
+sends you hunting a phantom. **Measured twice in one session before the flags were found**: both runs
+fell back to DERIVING their findings, and one worked around it by executing an already-built test
+binary. Both sets of findings held when re-run — so the lens was never the problem, the sandbox was.
+**Verified by executed probe at `codex-cli 0.150.1`:** with these flags a write to the gate dir
+succeeds and `cargo nextest run -p hylla-model` reports 183/183.
+`--add-dir` grants write alongside the workspace; `-C/--cd` is a DIFFERENT flag (it moves the working
+root) — do not reach for it here.
 
 **EXECUTED end-to-end at `codex-cli 0.147.0` (DL-209, corrected by execution 2026-08-09).**
 `--ignore-user-config` is the isolation win — without it Sol inherits ALL of
