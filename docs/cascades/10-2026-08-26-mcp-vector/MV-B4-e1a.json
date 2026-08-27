@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Make the shared test runtime actually embed",
   "objective": "The shared helper wraps a real HTTP embedder at an unroutable address, so any ingest that reaches the embed stage fails with a transport error instead of succeeding. Re-point it at a deterministic in-process fake through BoundedEmbedder::from_untimed_for_tests - already enabled for this crate and already used by the existing green fixtures. Also export a dimension-matched vector-store helper, because a migrated site otherwise trips EmbeddingCapabilityUnavailable before it reaches the embedder at all.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B4-e1"
@@ -39,6 +39,31 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED. The helper now wraps a deterministic in-process fake, and its test EXECUTES an embed and asserts on the vector produced - it cannot pass with a broken embedder, which is the whole point. A second test drives a real in-memory libsql ingest of a real fixture and probes the persisted rows with top_k at k strictly greater than expected, never the external sqlite3 count(*). Production unreachability re-verified on both lenses. 'No network' is now a property of the CONSTRUCTION rather than of an address being unroutable - and that reliance on an unroutable address is precisely what made the original defect look like a network condition instead of a design error."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT COULD NOT DELIVER THE VECTOR-STORE CONSTRUCTOR AND THE REASON IS SOUND: hylla-storage-libsql is a DEV-dependency of this crate, while src/testing.rs compiles as part of the LIB target, which never sees dev-deps. Exporting a store constructor there would require promoting that crate to a normal dependency - a manifest edit outside its path and against the no-new-graph-edge constraint. It shipped a width accessor instead, so a migrating site keeps its own local store constructor and the change stays two lines. Correct call; the alternative would have widened the production dependency graph to make a test fixture convenient."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT SURFACED A LATENT COMPILE BREAK THAT THE ORCHESTRATOR HAS NOW FIXED, and the fix was the orchestrator's to make (HYLLA.md section 2 - manifest and dependency edges are never a builder's). The feature was declared as an EMPTY list while the module reaches a constructor gated behind hylla-llm's own feature. It compiled only by feature unification from the dev-dependency, so every command we actually run was green - but `cargo check -p hylla-ingest --features test-doubles --lib` FAILED with E0599. ORCHESTRATOR-REPRODUCED, then fixed by forwarding the edge, and re-verified twice: the feature build now compiles AND a plain lib build still shows no such feature. A feature that only works because something else happens to enable it is a trap for the next person who enables it deliberately."
+    }
+  ],
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "cargo nextest -p hylla-ingest -E test(content_embedding_runtime): 11/11",
+      "Executed-embed assertion plus a real-libsql ingest asserting persisted rows",
+      "Production unreachability re-verified: no feature in lib cfg, only default edges",
+      "Latent feature-edge break found here, reproduced and fixed by the orchestrator"
+    ],
+    "ts": "2026-08-26"
+  }
 }

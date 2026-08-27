@@ -37,11 +37,11 @@ csv = "1.4.0"
 reqwest = { workspace = true }
 hylla-llm = { version = "0.1.0", path = "../hylla-llm" }
 
-# Gates `src/testing.rs`. Empty feature list: the helper needs only ungated
-# hylla-llm ctors. Enabled ONLY through the self dev-dependency below, so a
-# `cargo build` of any binary never compiles the fixture.
+# Gates `src/testing.rs`. Forwards to hylla-llm's own gate because the fixture
+# reaches a ctor that lives behind it. Enabled ONLY through the self
+# dev-dependency below, so a `cargo build` of any binary never compiles it.
 [features]
-test-doubles = []
+test-doubles = ["hylla-llm/test-doubles"]
 
 [dev-dependencies]
 # Self dev-dependency: turns `test-doubles` on for every test target of this

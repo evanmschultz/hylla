@@ -9,9 +9,11 @@
 //! contain it.
 
 use std::num::NonZeroU32;
-use std::time::Duration;
+use std::sync::Arc;
 
-use hylla_llm::{CL100K_BASE, FallbackPolicy, GuardConfig, OpenAiCompat, TokenCounter};
+use hylla_llm::{
+    BoundedEmbedder, CL100K_BASE, Embedder, FallbackPolicy, GuardConfig, LlmError, TokenCounter,
+};
 
 use crate::embedding::ContentEmbeddingRuntime;
 
@@ -22,39 +24,63 @@ pub const MODEL: &str = "hylla-ingest-test-embedding-model";
 /// Declared test vector width.
 pub const DIMENSION: u32 = 8;
 
-/// Unroutable loopback base — a test that reaches the network is a test that
-/// asserts the wrong thing.
-const BASE_URL: &str = "http://127.0.0.1:1/v1";
+/// Value of every component of the fixture vector. One repeated component makes
+/// a persisted row exactly predictable, so a probe can assert identity rather
+/// than proximity.
+const COMPONENT: f32 = 0.125;
 
-/// A resolved [`ContentEmbeddingRuntime`] carrying declared TEST values.
+/// Declared width in the form the libsql vector index is configured with. A
+/// store built at any other width rejects on the runtime/storage dimension
+/// match before an embed is ever attempted, so a migrated site needs this
+/// alongside the runtime.
+#[must_use]
+pub fn dimension() -> NonZeroU32 {
+    NonZeroU32::new(DIMENSION).expect("nonzero test dimension")
+}
+
+/// Exact vector [`content_embedding_runtime`] produces, for probes that query
+/// or assert on persisted rows.
+#[must_use]
+pub fn expected_vector() -> Vec<f32> {
+    vec![COMPONENT; DIMENSION as usize]
+}
+
+/// In-process fixed-vector [`Embedder`].
 ///
-/// No network, no filesystem, no env: [`OpenAiCompat::bounded`] only builds a
-/// reqwest client, so the helper is safe with `HYLLA_*` unset and no route out.
+/// In-process is what makes "reaches no network" a property of the TYPE rather
+/// than a bet on an address being unroutable — there is no client here to make
+/// a request with.
+struct FixedEmbedder;
+
+#[async_trait::async_trait]
+impl Embedder for FixedEmbedder {
+    async fn embed(&self, inputs: &[&str]) -> Result<Vec<Vec<f32>>, LlmError> {
+        Ok(inputs.iter().map(|_| expected_vector()).collect())
+    }
+
+    fn model_id(&self) -> &str {
+        MODEL
+    }
+}
+
+/// A resolved [`ContentEmbeddingRuntime`] carrying declared TEST values that
+/// also EMBEDS: an ingest executes the embedder, so a runtime that only
+/// constructs is not a usable fixture.
 ///
 /// # Panics
 /// On a failure that can only be a defect in this file's own declared values —
-/// a client that cannot be built, an unwired tokenizer, or a model/embedder
-/// mismatch.
+/// an unwired tokenizer, or a model/embedder mismatch.
 #[must_use]
 pub fn content_embedding_runtime() -> ContentEmbeddingRuntime {
-    let embedder = OpenAiCompat::bounded(
-        BASE_URL,
-        MODEL,
-        None,
-        Duration::from_secs(1),
-        Duration::from_secs(1),
-    )
-    .expect("bounded client build");
-
     ContentEmbeddingRuntime::new(
-        embedder,
+        BoundedEmbedder::from_untimed_for_tests(Arc::new(FixedEmbedder)),
         GuardConfig {
             max_input_tokens: 8_192,
             margin: 0,
         },
         TokenCounter::resolve(CL100K_BASE).expect("wired tokenizer"),
         MODEL,
-        NonZeroU32::new(DIMENSION).expect("nonzero test dimension"),
+        dimension(),
         FallbackPolicy::Reject,
     )
     .expect("test runtime values are self-consistent")
@@ -62,7 +88,16 @@ pub fn content_embedding_runtime() -> ContentEmbeddingRuntime {
 
 #[cfg(test)]
 mod tests {
+    use camino::Utf8PathBuf;
+    use hylla_blob_fs::FsBlobStore;
+    use hylla_doc::PdfiumDocLoader;
+    use hylla_model::{ArtifactRef, Scope, Snapshot};
+    use hylla_storage::Storage;
+    use hylla_storage_libsql::LibsqlStorage;
+    use tempfile::TempDir;
+
     use super::*;
+    use crate::IngestPipeline;
     use crate::embedding::ContentFallback;
 
     #[test]
@@ -75,5 +110,76 @@ mod tests {
         assert_eq!(runtime.guard().effective_cap(), 8_192);
         assert_eq!(runtime.token_counter().tokenizer_name(), CL100K_BASE);
         assert_eq!(runtime.fallback(), ContentFallback::Reject);
+    }
+
+    #[tokio::test]
+    async fn content_embedding_runtime_executes_an_embed_at_the_declared_width() {
+        let runtime = content_embedding_runtime();
+
+        let vectors = runtime
+            .embedder()
+            .embed(&["alpha", "beta"])
+            .await
+            .expect("in-process embedder cannot fail");
+
+        assert_eq!(vectors, vec![expected_vector(), expected_vector()]);
+        assert_eq!(vectors[0].len(), DIMENSION as usize);
+    }
+
+    #[tokio::test]
+    async fn content_embedding_runtime_ingest_persists_vectors_at_the_declared_width() {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open libsql");
+        storage
+            .configure_embedding_dim(dimension())
+            .expect("configure embedding dimension before schema");
+        storage.ensure_schema().await.expect("ensure schema");
+
+        let blob_dir = TempDir::new().expect("blob tempdir");
+        let blobs = FsBlobStore::new(
+            Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf()).expect("utf8 blob tempdir"),
+        );
+        let repo_dir = TempDir::new().expect("repo tempdir");
+        std::fs::write(
+            repo_dir.path().join("lib.rs"),
+            "/// A tiny embeddable item.\npub fn answer() -> u32 { 42 }\n",
+        )
+        .expect("write fixture source");
+        let repo =
+            Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).expect("utf8 repo tempdir");
+
+        let artifact = ArtifactRef::new("example/testing-runtime", "main").expect("artifact");
+        let report = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs)
+            .with_content_embedding(content_embedding_runtime())
+            .ingest(
+                &repo,
+                artifact.clone(),
+                Snapshot::committed(1).expect("committed snapshot"),
+            )
+            .await
+            .expect("ingest through the shared runtime succeeds");
+
+        let prepared = report
+            .embedding
+            .prepared_count()
+            .expect("configured runtime reports preparation");
+        assert!(prepared > 0, "fixture must produce provider-ready content");
+        assert_eq!(report.embedding.embedded(), Some(prepared));
+
+        let probe_k = u32::try_from(prepared).expect("prepared count fits u32") + 8;
+        let hits = storage
+            .vector()
+            .expect("configured vector capability")
+            .top_k(
+                &expected_vector(),
+                NonZeroU32::new(probe_k).expect("nonzero probe k"),
+                Some(&Scope::Artifact(artifact)),
+            )
+            .await
+            .expect("real vector query");
+        assert_eq!(
+            u64::try_from(hits.len()).expect("hit count"),
+            prepared,
+            "every prepared node is queryable as a persisted row"
+        );
     }
 }

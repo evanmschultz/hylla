@@ -1,0 +1,44 @@
+{
+  "id": "MV-D-a1",
+  "cascade": "mcp-vector",
+  "parent": "MV-D",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Make the hylla-mcp test runtime actually embed",
+  "objective": "The hylla-mcp test helper wraps a real HTTP embedder at an unroutable address, so it can never produce a vector, and its test reads back declared constants so it cannot notice. Latent today - the helper has no consumer - and live the moment a node attaches it to a path that reaches embed. Mirror the repair already made in hylla-ingest: a deterministic in-process fake through the test-doubles constructor, with a test that EXECUTES an embed.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-D-a"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/testing.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "The test EXECUTES an embed and asserts on the vector produced. It must be impossible to pass with a broken embedder. Delete or rewrite the structurally-unfalsifiable assertion - the runtime's constructor already rejects a model mismatch, so asserting it proves nothing.",
+    "NO NETWORK ASSERTED BY CONSTRUCTION, not by an address being unroutable. That reliance is what made this defect look like a network condition rather than a design error.",
+    "If the fake needs a feature gate, the feature FORWARDS to hylla-llm's own gate rather than being declared empty - an empty declaration compiles only by unification from a dev-dependency and breaks the moment someone enables it deliberately. Verify with a bare cargo check -p hylla-mcp --features <name> --lib.",
+    "Still ZERO production symbols and still unreachable from a production build. Re-verify with cargo rustc --lib --print cfg and cargo tree -e features -i."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 60,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp -E 'test(content_embedding_runtime)' with CARGO_TARGET_DIR pinned to the standing gate dir. Disjoint from the hylla-ingest lane."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
