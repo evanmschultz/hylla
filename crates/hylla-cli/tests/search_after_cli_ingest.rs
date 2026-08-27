@@ -36,11 +36,17 @@ fn hylla_search_finds_a_node_ingested_via_the_cli_binary() {
     let workdir = tempfile::tempdir().expect("tempdir");
     let db_path = workdir.path().join("hylla.sqlite3");
     let config_path = workdir.path().join("hylla.toml");
+    // The endpoint is bound HERE, in the parent, and both spawned `hylla`
+    // processes reach it through the port the declaration below names: ingest
+    // dials it, serve only resolves it. It echoes one vector per posted input,
+    // so nothing pins the node count this real fixture walk decides.
+    let embed_base_url = hylla_test_support::fixture_server::spawn_echo_embeddings_server(8);
     std::fs::write(
         &config_path,
         format!(
-            "[storage]\ndb_path = {:?}\n",
-            db_path.to_str().expect("utf8 tmp path")
+            "[storage]\ndb_path = {:?}\n{}",
+            db_path.to_str().expect("utf8 tmp path"),
+            hylla_test_support::embed_content_declaration(&format!("{embed_base_url}/v1"))
         ),
     )
     .expect("write config");

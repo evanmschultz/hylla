@@ -512,6 +512,24 @@ mod tests {
 
     use super::*;
 
+    /// The width [`hylla_test_support::embed_content_declaration`] declares.
+    /// The endpoint that declaration routes to must answer at exactly this
+    /// width or the corpus vector index rejects every row it is handed.
+    const FIXTURE_EMBED_DIM: usize = 8;
+
+    /// A `models.embed_content` declaration routed at a LIVE loopback echo
+    /// endpoint.
+    ///
+    /// Ingest DIALS the declared route (unlike `serve`, which only resolves
+    /// it), so a declaration pointing nowhere trades the missing-declaration
+    /// reject for a transport error. The endpoint echoes one vector per posted
+    /// input, so no fixture pins a count these real-corpus walks decide.
+    fn embed_declaration() -> String {
+        let base_url =
+            hylla_test_support::fixture_server::spawn_echo_embeddings_server(FIXTURE_EMBED_DIM);
+        hylla_test_support::embed_content_declaration(&format!("{base_url}/v1"))
+    }
+
     /// Real, no-Docker fast-tier smoke test: ingests a tiny real fixture
     /// repo (one Rust source file, real bage parsing — no mocks) into an
     /// in-memory libsql-backed store and asserts real, non-zero counts
@@ -534,8 +552,9 @@ mod tests {
         std::fs::write(
             &config_path,
             format!(
-                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n",
-                config_dir.path().to_str().unwrap()
+                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n{}",
+                config_dir.path().to_str().unwrap(),
+                embed_declaration()
             ),
         )
         .unwrap();
@@ -599,8 +618,9 @@ mod tests {
         std::fs::write(
             &config_path,
             format!(
-                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n",
-                config_dir.path().to_str().unwrap()
+                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n{}",
+                config_dir.path().to_str().unwrap(),
+                embed_declaration()
             ),
         )
         .unwrap();
@@ -695,8 +715,10 @@ mod tests {
 
     /// Writes a `hylla.toml` pointing `storage.db_path` at a real on-disk
     /// libsql file — used so successive `run` calls (and a post-run read-back
-    /// handle) all share ONE database, which `:memory:` cannot provide.
-    fn write_file_db_config(db_path: &std::path::Path) -> camino::Utf8PathBuf {
+    /// handle) all share ONE database, which `:memory:` cannot provide —
+    /// then appends `extra` verbatim (`""` for the arms that reject before any
+    /// content is reached and so declare no embedding route).
+    fn write_file_db_config(db_path: &std::path::Path, extra: &str) -> camino::Utf8PathBuf {
         let config_dir = tempfile::tempdir().unwrap();
         // Leak the tempdir so the config file outlives this helper; the OS
         // reclaims it at process exit (nextest runs each test in its own).
@@ -705,7 +727,7 @@ mod tests {
             camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
         std::fs::write(
             &config_path,
-            format!("[storage]\ndb_path = \"{}\"\n", db_path.display()),
+            format!("[storage]\ndb_path = \"{}\"\n{extra}", db_path.display()),
         )
         .unwrap();
         config_path
@@ -726,7 +748,8 @@ mod tests {
     async fn default_snapshot_is_monotonic_ingest_count_across_repeat_ingests() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path = write_file_db_config(&data_dir.path().join("db.sqlite3"));
+        let config_path =
+            write_file_db_config(&data_dir.path().join("db.sqlite3"), &embed_declaration());
 
         let mk = || IngestArgs {
             repo: repo.clone(),
@@ -770,7 +793,8 @@ mod tests {
     async fn release_version_bitpacks_into_a_write_once_mapping_row() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path = write_file_db_config(&data_dir.path().join("db.sqlite3"));
+        let config_path =
+            write_file_db_config(&data_dir.path().join("db.sqlite3"), &embed_declaration());
 
         run(
             Some(&config_path),
@@ -810,7 +834,8 @@ mod tests {
     async fn release_label_only_records_a_version_null_labelled_row() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path = write_file_db_config(&data_dir.path().join("db.sqlite3"));
+        let config_path =
+            write_file_db_config(&data_dir.path().join("db.sqlite3"), &embed_declaration());
 
         run(
             Some(&config_path),
@@ -845,7 +870,8 @@ mod tests {
     async fn allow_dirty_records_no_mapping_row_even_with_release_version() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path = write_file_db_config(&data_dir.path().join("db.sqlite3"));
+        let config_path =
+            write_file_db_config(&data_dir.path().join("db.sqlite3"), &embed_declaration());
 
         run(
             Some(&config_path),
@@ -881,7 +907,7 @@ mod tests {
     async fn malformed_release_version_rejected_before_any_write_leaves_no_artifact() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path = write_file_db_config(&data_dir.path().join("db.sqlite3"));
+        let config_path = write_file_db_config(&data_dir.path().join("db.sqlite3"), "");
         let artifact = ArtifactRef::new("github.com/hylla-io/overflow", "main").unwrap();
 
         let err = run(
@@ -936,7 +962,7 @@ mod tests {
     async fn non_numeric_release_version_rejected_before_any_write_leaves_no_artifact() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path = write_file_db_config(&data_dir.path().join("db.sqlite3"));
+        let config_path = write_file_db_config(&data_dir.path().join("db.sqlite3"), "");
         let artifact = ArtifactRef::new("github.com/hylla-io/badver", "main").unwrap();
 
         run(
@@ -1406,7 +1432,8 @@ mod tests {
     async fn doi_bind_failure_is_reported_not_fatal_report_prints_but_exits_nonzero() {
         let (_repo_dir, repo) = tiny_repo();
         let data_dir = tempfile::tempdir().unwrap();
-        let config_path = write_file_db_config(&data_dir.path().join("db.sqlite3"));
+        let config_path =
+            write_file_db_config(&data_dir.path().join("db.sqlite3"), &embed_declaration());
 
         // A tiny Rust repo produces NO `doc.Doc` root, so the post-commit
         // `--doi` bind fails NoDocRoot — but the structural ingest already

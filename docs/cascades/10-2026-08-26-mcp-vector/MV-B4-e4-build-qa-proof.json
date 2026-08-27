@@ -1,0 +1,40 @@
+{
+  "id": "MV-B4-e4-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: the hylla-cli ingest migration changed no test's meaning",
+  "objective": "Confirm each acceptance clause of MV-B4-e4 against PRODUCTION bytes and a re-run. ZERO production LOC - re-derive with git diff -U0 and confirm every hunk sits inside mod tests. Then take the harder half: for each migrated site, establish that the assertions still bind the SAME behaviour. A declaration plus a live route was added; confirm that changed only whether the test can RUN, not what it measures. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Declared-value readback and substring containment are both non-locks.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4-e4"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ZERO production LOC. Re-derive; do not inherit the orchestrator's check.",
+    "No test's MEANING changed - no assertion relaxed, no case deleted, no tolerance widened.",
+    "The two deliberately-undeclared reject-path tests are correctly left: verify they reject BEFORE content is reached, rather than taking that on trust.",
+    "Sizing re-derived independently from git numstat (DL-152)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-cli --no-fail-fast with CARGO_TARGET_DIR pinned to the standing gate dir. Expect 121/121 with 1 pre-existing skip."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B4-e4",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

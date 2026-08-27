@@ -91,12 +91,34 @@ fn fresh_install_writes_only_under_data_dir_and_leaves_cwd_untouched() {
     let data_dir = data_root.path().join("hylla-state");
     let workdir = tempfile::tempdir().expect("cwd tempdir");
 
+    // Declared through the ENVIRONMENT, never a `--config` file: a fresh
+    // install has none, and that absence is half of what this test proves.
+    // Ingest DIALS the declared route, so it is bound live in this process and
+    // echoes one vector per posted input; it writes nothing to disk, leaving
+    // every dir-diff below untouched.
+    let embed_base_url = format!(
+        "{}/v1",
+        hylla_test_support::fixture_server::spawn_echo_embeddings_server(8)
+    );
     let env: Vec<(&str, &str)> = vec![
         ("HOME", home.path().to_str().expect("utf8 home tempdir")),
         (
             "HYLLA_DATA_DIR",
             data_dir.to_str().expect("utf8 data-dir tempdir"),
         ),
+        (
+            "HYLLA_MODELS__EMBED_CONTENT__MODEL",
+            "fixture/text-embedding-fixture",
+        ),
+        ("HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM", "8"),
+        ("HYLLA_MODELS__EMBED_CONTENT__MAX_INPUT_TOKENS", "8192"),
+        ("HYLLA_MODELS__EMBED_CONTENT__MARGIN", "0"),
+        ("HYLLA_MODELS__EMBED_CONTENT__TOKENIZER", "cl100k_base"),
+        ("HYLLA_MODELS__EMBED_CONTENT__FALLBACK_POLICY", "split"),
+        ("HYLLA_PROVIDERS__FIXTURE__BASE_URL", &embed_base_url),
+        ("HYLLA_PROVIDERS__FIXTURE__AUTH_MODE", "none"),
+        ("HYLLA_PROVIDERS__FIXTURE__TIMEOUT_MS", "30000"),
+        ("HYLLA_PROVIDERS__FIXTURE__CONNECT_TIMEOUT_MS", "5000"),
     ];
 
     let home_before = snapshot(home.path());

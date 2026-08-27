@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Migrate the hylla-cli ingest test sites onto a declaration",
   "objective": "UNOWNED GAP IN THIS CASCADE, found by an orchestrator workspace measurement rather than by any node. MV-B4-b's guard turned NINE hylla-cli tests red and NO droplet declares their paths - the plan migrated hylla-ingest's sites and two cfg(test) sites elsewhere, and never accounted for hylla-cli's own fixtures. Measured cause, identical across all nine: 'ingest rejected: N node(s) carry embeddable content but no content-embedding declaration is present'. Seven sit in crates/hylla-cli/src/cmd/ingest.rs under the cfg(test) module opening at :507; two are integration tests, tests/search_after_cli_ingest.rs and tests/fresh_install_e2e.rs.",
-  "status": "blocked",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B4-e2",
@@ -68,7 +68,43 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "ONE OBSERVATION IT LOGGED RATHER THAN RESOLVED, and it is worth carrying: because ingest DEFERS to the guard, its rejection surfaces only AFTER the working-band reconcile sweep has committed. So the serve/ingest asymmetry is precisely 'later guard, better message, NON-ZERO prior mutation', not merely different timing. That is documented and deliberate, and it is the same shape as DEFERRED AF43."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED - ALL NINE CLOSED. ORCHESTRATOR VERIFIED: 121 run, 121 passed, 0 failed, 1 pre-existing skip, from a 112/9 baseline. Every diff hunk header in cmd/ingest.rs reads 'mod tests {' with the lowest touched line at 515, so zero production LOC. Audit: 23 file ops, 16 bash, 3 graphify, ZERO git mutations, ZERO out-of-scope."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE PDF TEST IS THE PROOF THE ECHO ROUTE ACTUALLY WORKED, and the builder checked the right thing: it ran for 10 seconds and passed, which means it did NOT take its internal vendored-lib early return - so the 282-eligible-node SINGLE REQUEST really was served by the echo endpoint at the derived arity. A test that early-returns would also have gone green and proved nothing."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ITS DISCRIMINATION ARGUMENT IS THE MEASURED BASELINE ITSELF, which is the strongest available here: identical bytes minus the declaration = nine reds with the exact MissingEmbeddingDeclaration message. And the route cannot paper over a broken ingest, because OpenAiCompat hard-rejects a vector-count mismatch - a server answering the wrong arity turns these RED, not green. No assertion relaxed, no case deleted, no tolerance widened."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT LEFT TWO REJECT-PATH TESTS DELIBERATELY UNDECLARED and that is correct, not an omission: malformed_release_version and non_numeric_release_version reject BEFORE any content is reached, so declaring a route for them would prove less, not more - they exist to show no band is consumed with NO route declared at all."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ONE JUDGMENT CALL I AM RATIFYING RATHER THAN OVERRIDING. fresh_install_e2e declares the fixture as ten env pairs instead of consuming the single-sourced emitter, because that test's own module doc defines its setup as having NO --config file, and the absence of one is part of what 'fresh install' MEANS there. The builder judged preserving the documented shape above single-sourcing, named the cost precisely - if the fixture's leaves or width change, that test does not follow - and established the failure mode is LOUD, a typed config reject or a vector-index width reject, never silent. Loud drift on a test whose whole subject is a pristine environment is the better trade. It offered to switch and I am declining: changing it would falsify the test's own documented premise to buy tidiness."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "Orchestrator re-ran -p hylla-cli: 121/121, was 112/9",
+      "Zero production LOC: every ingest.rs hunk inside mod tests, lowest line 515",
+      "PDF test ran 10s and passed - no early return, 282 nodes served at derived arity",
+      "Two reject-path tests correctly left undeclared - they prove more without a route",
+      "Discriminator is the measured baseline: same bytes minus declaration = 9 reds",
+      "ACCEPTED TRADE: fresh_install_e2e uses env pairs to keep its no-config premise"
+    ],
+    "ts": "2026-08-26"
+  }
 }
