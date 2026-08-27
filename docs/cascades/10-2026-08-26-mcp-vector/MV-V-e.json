@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MV-V-c"
+    "MV-V-c",
+    "MV-D-c1"
   ],
   "paths": [
     "crates/hylla-mcp/src/lib.rs"

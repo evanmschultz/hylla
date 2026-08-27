@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": true,
   "blocked_by": [
-    "MV-D-c"
+    "MV-D-c",
+    "MV-B4-e2"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/ingest.rs",

@@ -103,6 +103,15 @@ def require_twins(nid, phase, why):
         if phase == "build":
             if nid not in blockers:
                 problems.append(f"{want}: must be blocked_by '{nid}'")
+            # EXISTENCE IS NOT EXECUTION. Minting the record satisfied the old rule and
+            # nothing ever read `status`, so a build could sit `complete` with both lenses
+            # pending forever and the cascade still validated GREEN. Measured: 70 twins
+            # accrued that way in one cascade, none forgotten, none run. `complete` on a
+            # BUILD node claims the work was verified, so the lens it names must have run.
+            if q.get("status") != "complete":
+                problems.append(
+                    f"{want}: UNRUN ({q.get('status')!r}) while its target {nid!r} is "
+                    f"complete — build-QA must RUN, not merely exist (DL-213)")
         elif blockers:
             problems.append(f"{want}: plan-QA twin must carry NO blocked_by, got "
                             f"{blockers!r} — its target already exists on disk, and the "
@@ -251,6 +260,29 @@ def downstream_of(root):
             if nxt not in reached:
                 reached.add(nxt); stack.append(nxt)
     return reached
+
+# TWO BUILDERS, ONE FILE, NO ORDER. Sibling droplets sharing a `paths` entry with no blocker
+# between them may dispatch CONCURRENTLY onto the same bytes: one overwrites the other, or each
+# runs the crate suite while the other is mid-edit and reads a tree neither authored. The seal
+# sweep is supposed to catch this, but the seal is an AGENT pass and this is a graph property a
+# checker can decide. Only REACHABILITY binds — either direction is a valid ordering.
+_shares = {}
+for _nid, _n in nodes.items():
+    if _n.get("kind") != "build":
+        continue
+    for _path in (_n.get("paths") or []):
+        _shares.setdefault(_path, []).append(_nid)
+for _path, _owners in sorted(_shares.items()):
+    if len(_owners) < 2:
+        continue
+    for _i, _a in enumerate(sorted(_owners)):
+        for _b in sorted(_owners)[_i + 1:]:
+            if _b in downstream_of(_a) or _a in downstream_of(_b):
+                continue
+            problems.append(
+                f"{_a} and {_b}: both build {_path!r} with NO blocker between them — "
+                f"they may dispatch concurrently onto the same bytes. Order them, or split "
+                f"the file so each owns its own region")
 
 # A builder off the seal's downstream set can dispatch while a plan-QA lens is still open,
 # whatever else blocks it. Distance is irrelevant — a builder may inherit the barrier through

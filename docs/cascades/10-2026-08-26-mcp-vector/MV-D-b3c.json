@@ -10,7 +10,9 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "MV-D-b3b"
+    "MV-D-b3b",
+    "MV-B4-e4",
+    "MV-B4-e4d"
   ],
   "paths": [
     "crates/hylla-test-support/src/fixtures.rs",

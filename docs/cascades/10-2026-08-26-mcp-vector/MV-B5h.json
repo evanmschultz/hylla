@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "MV-B5f"
+    "MV-B5f",
+    "MV-B5j"
   ],
   "paths": [
     "crates/hylla-fe-api/src/api.rs"

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "proof twin for MV-B5d",
   "objective": "Confirm MV-B5d. RE-RUN the app-scoped nextest yourself and confirm 360/360. Verify the runtime is attached via hylla_fe_api::testing and NOT a hylla-ingest dependency. MOST IMPORTANTLY verify the test proves embeddings LAND rather than that the refusal stopped firing: confirm summary.embedded comes from the real IngestReport, that rows are read back through the REAL index via Storage::vector().top_k, that probe_k is STRICTLY GREATER than expected rows per DL-192, and that the assertion is scope-filtered to the fixture artifact rather than a global tally. Confirm no external sqlite3 count(*) is used anywhere.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5d"
@@ -37,5 +37,18 @@
   "target_id": "MV-B5d",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "361/361 app-scoped tauri gate re-run BY THE TWIN with the named test PASS at index 41. Record said 360/360; later droplets added one test, so the count GREW - drift, not regression",
+      "Clause 1 VERIFIED: rg hylla-ingest app/src-tauri/Cargo.toml = ZERO; the seam is fe-api lib.rs:34-35 re-exporting hylla_ingest::testing under cfg(feature), consumed at hylla.rs:357",
+      "Clause 2 VERIFIED: configure_embedding_dim(testing::dimension()) precedes Storage::ensure_schema at hylla.rs:373-378, because the vector column width is rendered there",
+      "Clause 3, THE LOAD-BEARING ONE, VERIFIED at every link: summary.embedded traces to report.embedding.embedded() verbatim at fe-api api.rs:242 so it is a REAL IngestReport not a fixture literal; assert embedded>0 reds a runtime that embedded nothing; probe_k = embedded + 8 is STRICTLY greater per DL-192; read-back goes through the real LibsqlStorage vector index; and the query is scope-filtered to the fixture artifact, not a global tally. rg sqlite3 over the file = ZERO",
+      "Clause 4 bytes VERIFIED, status honestly labelled SUSPECTED because those are workspace-crate tests outside this twin's lane and it declined to hold the main gate lock: the NotDeclared refusal is covered at fe-api api.rs:1318-1349 constructing LiveFeApi::new with NO runtime, and locked deeper at hylla-ingest pipeline.rs:2637 with an exact eligible_nodes==2 plus zero committed rows",
+      "BLAST RADIUS INDEPENDENTLY RE-DERIVED rather than taken from the falsification twin: exactly THREE state() callers, and the third is an empty-scope coverage test that ingests nothing, so attaching a runtime cannot mask a refusal there",
+      "SUPERSESSION correctly identified, not reported as missing: MV-B5i collapsed the two setters into one taking Result, and the Tauri call site migrated to with_content_embedding(Ok(..)). Semantics preserved, three-state enum retained",
+      "THE ORCHESTRATOR'S RETRACTION INDEPENDENTLY CONFIRMED ACCURATE: testing.rs persists_vectors_at_the_declared_width is count-only; the component assertion is a separate later test added by MV-B5g. My original evidence line was wrong and the comment correcting it stands"
+    ],
+    "ts": "2026-08-27T17:15:16Z"
+  }
 }
