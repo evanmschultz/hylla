@@ -10,82 +10,80 @@
 
 ### START HERE — THE NEXT UNIT OF WORK
 
-**THE `mcp-vector` ACCEPTANCE PASSED. Embeddings and vector search work END TO END through MCP.**
-`MV-P1`, executed 2026-08-27: ingest a real fixture through the `hylla_ingest` MCP tool over stdio
-JSON-RPC against a spawned `hylla serve`, then vector-search it through `hylla_search` with `mode`
-set — **9 hits, k=50**. Evidence: `docs/evidence/MV_P1_MCP_VECTOR_E2E.txt`.
+**`mcp-vector`'s BUILD PHASE IS COMPLETE.** Every droplet landed. What remains is the QA twin
+burn-down, and it is large: see below.
 
-**It used a REAL model over the network**, not a fixture embedder: `openrouter/openai/text-embedding-3-small`,
-dim 1536, the canonical §8 route. So the openai-compat provider adapter is proven too. It proves
-NOTHING about other providers, nothing about historical windows (`top_k` is HEAD-only by signature),
-and nothing about corpus scale.
+### WHAT LANDED, AND THE ONE INVARIANT THAT MOVED
 
-**Verified by reading rows, never a success report.** `count(node_id)` = 9, all nine enumerated at
-`length(embedding) = 6144` (1536×4), confirming the declared dimension reached disk. The two
-originally-broken sites are genuinely repaired: `crates/hylla-mcp/src/tools/ingest.rs` chains the
-runtime onto the pipeline (and it is a required, non-optional ctor param, so it cannot be omitted),
-and `crates/hylla-mcp/src/tools/search.rs` is a real production caller of `hylla_search::vector_search`.
-**RE-DERIVE those line numbers.**
+**EMBEDDINGS REQUIRED now reports a truthful reason ON THE WIRE for a non-UTF-8 file.** A non-UTF-8
+source yields TWO nodes — a locator-carrying decl and a locator-less `code.File` — and the file node
+previously reported `NoContent`, which is FALSE: the file HAS content, it is merely not UTF-8. It now
+reports `NonUtf8Source`, and `hylla_ingest`'s MCP output projects the whole `ineligible` population,
+with a test that counts BOTH nodes on the SERIALIZED wire.
+**Four consecutive claims that this invariant was closed had each been refuted; the fifth was
+prevented by demanding the second node be counted.** The projection match is exhaustive with no
+wildcard, so a new upstream reason breaks the build rather than degrading to silence.
+**STILL OPEN, do not describe as closed:** `Vectorless` and `Unknown` collapse to the same `null` on
+the wire, and nothing at the MCP boundary asserts the omission population is COMPLETE.
 
-**DL-192 REPRODUCED LIVE during that probe**, on this corpus, same session, identical rows:
-`count(*)` returned **0** while `count(node_id)` returned **9**. Verifying this invariant the obvious
-way records a false zero and concludes the embeddings leg is broken. It is not.
+**A SUPERSEDED INGEST CHECKPOINT NOW REFUSES IN EVERY STATE, AND `hylla ingest abandon` IS ITS DOOR
+(DL-240).** This took four attempts and each one taught what the last missed:
+1. The bump to payload version 2 shipped without the reverse direction, so a finalized v1 row
+   **wedged every pre-upgrade artifact**.
+2. A tolerant carve-out fixed the wedge; the developer reversed it — fail-loud is the ethos.
+3. The reversal had **no remedy at all**: every path hydrates first, and the only `DELETE` was scoped
+   `AND state = 'applied'`. Widening `abandon` was ruled the door.
+4. The error then named `abandon_ingest_candidate(...)` — **a Rust trait method an operator cannot
+   run**. And fixing one copy of that string left a second copy in the adapter still naming it.
+**Both renderings now come from ONE `abandon_ingest_remedy()` function**, so a third cannot diverge.
+A cross-crate test compares the port and adapter renderings byte for byte, negative-controlled by
+injecting a trailing space.
+**The reusable form is in DL-240: "fail loud" is INCOMPLETE as a specification.** A hard failure is a
+contract with the operator, void unless the recovery path exists and is reachable through the
+product. **Check whether the door exists before deciding to close it.**
 
-### WHAT IS OWED BEFORE `mcp-vector` CAN CLOSE
+**A wedged checkpoint is now a 409 / `invalid_params`, not a 500 / `internal_error`.** Load-bearing,
+not cosmetic: rmcp records that clients render `internal_error` **opaquely**, so the remedy text was
+structurally unreachable to the operator. ~20 further variants remain misclassified — inventoried in
+`docs/DEFERRED.md` AF53.
 
-**1. 89 BUILD-QA TWINS ARE UNRUN, and this is now TOOL-ENFORCED.** `check_nodes.py` previously
-required only that a twin RECORD EXIST; nothing read its `status`, so a build sat `complete` with
-both lenses `pending` and the cascade validated GREEN. That rule now reads status, and the debt is
-visible: **75 `mcp-vector`, 11 `seal-enforce`, 3 `toolgate`**.
-**`seal-enforce` WAS NOT ACTUALLY CLOSED** — it was GREEN and recorded complete while 11 of its
-twins had never run. Reopened.
+### THE ONE DEFECT CLASS THAT PRODUCED MOST OF THIS WAVE
 
-**2. THE BURN-DOWN MINTS NOTHING NEW — dev-ruled 2026-08-27.** Twin findings are parked as records
-on existing nodes, never spun into fresh droplets. Each droplet mints two more twins, so minting
-during a burn-down never converges.
+**A value duplicated across a boundary, fixed in one place.** Three instances, none caught by review:
+the fixture embedding DIMENSION (five sites), the fixture CAP (two sites, and raising one broke a
+consumer suite), and the remedy STRING (two sites). In every case the fix that worked was not better
+review — it was **removing the duplication so divergence became impossible**.
 
-**3. THREE FINDINGS PARKED, all byte-verified, none fixed:**
-- **EMBEDDINGS REQUIRED IS NOT CLOSED AT THE MCP SURFACE — a FOURTH unreported path.** A non-UTF-8
-  file yields TWO affected nodes, not one. The decl node carries a locator and IS reported via
-  `content_invalid_utf8`. The file's `code.File` node is minted locator-less with `content: None`
-  (the parser blanks whole-file content on ANY non-UTF-8 byte), so it classifies as
-  `Ineligible(NoContent)` — a CONFIDENT FALSEHOOD for a file that has bytes — and `ineligible` is
-  never projected onto the wire: the token appears once in the MCP ingest file, inside a DOC
-  COMMENT. Decisive contrast: the over-cap fixture pins its count explicitly counting the large
-  file's WHOLE-FILE node, so `code.File` nodes ARE normally eligible and embeddable — this one
-  vanishes silently in exactly the non-UTF-8 case. Fix directions: give `code.File` a whole-file
-  locator, or project `ineligible`, or emit a distinct non-UTF-8 reason instead of `NoContent`.
-  **This is the FOURTH consecutive over-claim on this invariant. Do not record it closed again
-  without an executed end-to-end case that counts BOTH nodes.**
-- **A CORRECTION, because a previous version of this block was wrong.** It stated the invalid-UTF8
-  reporting path was UNREACHABLE end to end and that its unit tests never exercised the libsql CAS
-  write. **Both halves are byte-refuted.** The MCP harness opens a REAL libsql store and the test
-  drives the full production pipeline and expects `Ok`; a non-zero embedded count proves the
-  fingerprint CAS ran. The path is REACHABLE. The probe's `CasDrift` was misattributed. Carrying
-  the old claim forward would justify deleting live, working code.
-- **Live under-documentation at `crates/hylla-mcp/src/lib.rs`**: the `concepts` module doc names two
-  wire tools while the registry ships four non-`planned` ones. The IDENTICAL defect was found and
-  fixed in `tools/concepts.rs` and missed one file up. No oracle sees it — the `lib.rs` block oracle
-  has no coverage direction and its floor is a slack threshold.
-- **rmcp DEFAULTS a tool's name to its function identifier** when the `name` attribute is omitted
-  (verified in the vendored `rmcp-macros` source). A `#[tool]` without an explicit name is LIVE on
-  the router and invisible to every oracle; with no registry row, nothing catches it at all. There
-  is no router→registry sweep — the parity tests are hand-listed arrays.
+**THE ORCHESTRATOR'S OWN RECURRING ERROR, TWICE MEASURED:** scoping a droplet's validation to the
+crate it EDITS rather than the crates that CONSUME the value it changed. `MV-B6a` shipped five red
+tests that way; `MV-B5a-4` broke a `hylla-cli` suite the same way. **When a droplet changes a shared
+constant, the consuming crates must be named for execution** — an embargo list written for cargo
+contention is a correctness surface.
 
-**4. REMAINING BUILD DROPLETS**, all ordered: `MV-B5h`, `MV-B5j`, `MV-B5k` (gates the doctest seal),
-`MV-D-b3c`, `MV-B5a-4`.
+### OWED — THE BURN-DOWN
 
-### TWO CHECKER RULES LANDED 2026-08-27 — expect RED where you previously saw GREEN
+**~70 build-QA twins are unrun** across `mcp-vector`, plus 11 in `seal-enforce` and 3 in `toolgate`.
+`check_nodes.py` enforces this, and its rule now reads the OUTCOME rather than `status` — a twin that
+REFUTES correctly ends `failed`, and the old rule called that unrun, which was the loudest possible
+false positive.
 
-- **Build-QA must RUN, not merely exist.** See owed-item 1.
-- **Two build droplets sharing a `paths` entry must be ORDERED by the blocker graph.** Unordered
-  siblings may dispatch concurrently onto the same bytes. This caught 10 real pairs, 8 of them still
-  live, including two PENDING droplets both owning `crates/hylla-test-support/src/fixtures.rs`. All
-  are now ordered. **It only sees shared `paths` — cross-crate dependency coupling (editing a crate a
-  sibling dev-depends on) is still orchestrator judgement.**
+**THE BURN-DOWN MINTS NOTHING NEW — dev-ruled.** Twin findings park as records on existing nodes.
 
-**SIZING REMAINS DELIBERATELY UNENFORCED — dev-ruled 2026-08-27.** `sizing` is recorded and read by
-lenses; DL-143's caps are not machine-checked and a proposal to enforce them was declined.
+**SOL COULD NOT RUN CARGO ON EITHER ATTEMPT** — EPERM on the gate build lock, once under contention
+and once with no holder visible. Both times it derived findings that held when executed, and once
+worked around it by running the already-built test binary. **This is the DL-238 cost, measured twice.**
+Run Sol on a genuinely quiet tree, and expect to verify its findings yourself.
+
+### PARKED, ALL BYTE-VERIFIED, NONE FIXED
+
+- **`docs/DEFERRED.md` AF52** — the fe-api `compile_fail` doctest seal passes VACUOUSLY: the control
+  block imports fewer symbols than the sealed arm, so a variant rename breaks it for name resolution
+  while `compile_fail` still reports `ok`. **`cargo xtask ci` now GATES on it**, which makes a vacuous
+  check worse, not better — it is now cited as evidence.
+- **`docs/DEFERRED.md` AF53** — the ~20 misclassified error variants.
+- A `NoContent` rustdoc that still overclaims, in `hylla-model`, contradicting the code one screen up.
+- The `hylla-cli` config-resolver tests carry six more `embedding_dim = 8` literals. They do not route
+  to the fixture endpoint so they are not the divergence class — but they are the same magic number.
 
 ### RUN THESE IN PARALLEL — none blocks the above
 
