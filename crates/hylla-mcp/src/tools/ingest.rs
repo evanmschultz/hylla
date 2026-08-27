@@ -391,6 +391,13 @@ pub struct IngestOutput {
     /// eligible content is a reported rejection, not silence; `None` means the
     /// run carried no vector capability, so no count exists to report.
     pub content_embedded: Option<u64>,
+    /// Eligible content nodes this ingest persisted as terminal over-cap
+    /// rejections — the other half of the receipt: EMBEDDINGS REQUIRED admits a
+    /// rejection only when it is REPORTED, so an unprojected rejection is a
+    /// silent one. `Some(0)` is a positive statement that nothing was rejected;
+    /// `None` means the run carried no vector capability, so no count exists.
+    /// Carries the COUNT only — which node and why stay unobservable here.
+    pub content_rejected_over_cap: Option<u64>,
 }
 
 impl From<hylla_ingest::IngestReport> for IngestOutput {
@@ -406,6 +413,7 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             windows_closed: r.windows_closed,
             reconcile: r.reconcile.into(),
             content_embedded: r.embedding.embedded(),
+            content_rejected_over_cap: r.embedding.rejected_over_cap(),
         }
     }
 }
@@ -807,6 +815,79 @@ mod tests {
             out.content_embedded,
             Some(0),
             "configured-arm zero-eligible run reports a zero receipt: {out:?}"
+        );
+    }
+
+    /// A repo pairing one under-cap file with one whose content genuinely
+    /// exceeds the test runtime's declared 8192-token guard, so the pipeline
+    /// itself decides the rejection. Distinct words defeat any token merging
+    /// that could put the large file back under the cap.
+    fn over_cap_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("small.rs"),
+            "pub fn greet() -> &'static str {\n    \"hello\"\n}\n",
+        )
+        .expect("write small.rs");
+        let corpus: String = (0..20_000).map(|i| format!("word{i} ")).collect();
+        std::fs::write(
+            dir.path().join("huge.rs"),
+            format!("pub const CORPUS: &str = \"{corpus}\";\n"),
+        )
+        .expect("write huge.rs");
+        dir
+    }
+
+    /// The rejection half of EMBEDDINGS REQUIRED: a node the guard REALLY
+    /// rejects for exceeding the configured cap must be observable at the MCP
+    /// surface. The over-cap content is driven through the production pipeline
+    /// rather than asserted as a constructed value — a fabricated rejection
+    /// proves nothing about a real one.
+    ///
+    /// The under-cap sibling embeds in the same run, so this also locks that a
+    /// rejection does not swallow its batch-mates.
+    #[tokio::test]
+    async fn mcp_ingest_reports_a_real_over_cap_rejection() {
+        let (server, _storage, blob_dir) = server_with_storage().await;
+        let repo = over_cap_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+
+        let out = server
+            .run_ingest(IngestParams {
+                repo: repo_path,
+                artifact_id: "github.com/hylla-io/mcp-over-cap-fixture".into(),
+                branch: "main".into(),
+                version: "0.0.1".into(),
+                blob_root: Some(blob_root),
+            })
+            .await
+            .expect("an over-cap rejection is a reported outcome, never a failure");
+
+        // Exact counts, not "> 0": the large file contributes both its
+        // whole-file node and its oversized const, the small file both of its
+        // own — a regression that rejects or embeds a different set keeps a
+        // loose bound and would pass.
+        assert_eq!(
+            out.content_rejected_over_cap,
+            Some(2),
+            "the pipeline must really reject the over-cap nodes: {out:?}"
+        );
+        assert_eq!(
+            out.content_embedded,
+            Some(2),
+            "the under-cap siblings still embed alongside the rejection: {out:?}"
+        );
+        let rejected = out.content_rejected_over_cap.expect("a reported count");
+
+        let json = serde_json::to_value(&out).expect("serialize");
+        assert_eq!(
+            json["content_rejected_over_cap"], rejected,
+            "the rejection must reach the wire, not just the Rust type: {json}"
         );
     }
 

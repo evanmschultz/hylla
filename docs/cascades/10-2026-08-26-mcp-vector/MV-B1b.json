@@ -1,0 +1,45 @@
+{
+  "id": "MV-B1b",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Project the per-node rejection reasons to the MCP caller",
+  "objective": "THE LAST PIECE OF EMBEDDINGS REQUIRED AT THE MCP SURFACE. Two droplets made the embedded count and the over-cap rejection COUNT observable. A caller still cannot see WHICH node was rejected or WHY. The invariant says an eligible node exits with an embedding or with a persisted, REPORTED rejection - and a bare count arguably reports THAT something happened without reporting the rejection itself. Still unprojected, byte-verified: crates/hylla-ingest/src/report.rs:265 ineligible() returns per-node omission records carrying reasons, and :311 fallback_events() returns the policy outcomes. Both are foreign types with no schema derive, which is why the previous droplet correctly refused to widen into them.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B1a"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "The MCP ingest result carries the per-node rejection REASONS, not just counts. A new wire DTO is EXPECTED here and is the reason this is its own droplet - the receipt's own types are foreign and carry no schema derive.",
+    "A NAMED TEST DRIVES A REAL REJECTION and asserts the caller can identify WHICH node and WHY. The sibling droplet already built a fixture that trips the real cap with twenty thousand distinct numbered words - reuse that rather than inventing another, and do NOT assert a constructed value.",
+    "Assert on the SERIALIZED wire, as the sibling did. A field that exists in Rust but does not survive serialization is not observable by an MCP caller, which is the only caller that matters here.",
+    "STATE PRECISELY what remains unobservable afterwards, if anything. Two droplets in a row have had to correct an over-claim on this invariant; the record must say what is true, not what is nearly true.",
+    "cargo check --workspace --all-targets --all-features is green - the output type is pub and a JsonSchema wire type, and --all-features is load-bearing for the required-features devserver bin."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 55,
+    "test_loc": 80,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp --no-fail-fast with CARGO_TARGET_DIR pinned to the standing gate dir. The crate is GREEN at 435/435; any red is a regression. NOT concurrent with any sibling sharing crates/hylla-mcp/src/tools/ingest.rs."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
