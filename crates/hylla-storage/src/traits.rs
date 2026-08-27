@@ -1486,43 +1486,48 @@ pub trait Storage: Send + Sync {
         Err(StorageError::IngestCheckpointUnsupported)
     }
 
-    /// OPERATOR ESCAPE: atomically destroys an `Applied` candidate's every
-    /// effect and its retained checkpoint row, returning the destroyed
-    /// checkpoint as the durable record of what was discarded.
+    /// OPERATOR ESCAPE: atomically destroys the retained checkpoint row for `r`
+    /// at `candidate` in EITHER state, returning the destroyed checkpoint as the
+    /// durable record of what was discarded. An `Applied` candidate's every
+    /// never-published effect is inverted in the same transaction; a `Finalized`
+    /// candidate keeps its published rows and head, so only the receipt slot
+    /// goes.
     ///
-    /// Exists because a crash BETWEEN the two protocol transactions strands an
-    /// `Applied` row, and that row blocks every ordinary artifact mutation —
+    /// Exists because a stranded row blocks every ordinary artifact mutation —
     /// including `delete_artifact` — so the artifact would otherwise have no
-    /// recovery path at all.
+    /// recovery path at all. `Finalized` is cleared rather than refused because a
+    /// terminal row this build cannot decode
+    /// ([`StorageError::IngestPayloadVersionUnsupported`]) wedges the artifact
+    /// exactly the same way, and that refusal's remedy is this operation.
     ///
     /// EXPLICIT ONLY: no port operation calls this, and adapters must not run it
-    /// as a fallback. The caller must name the exact `candidate` it inspected via
-    /// [`Storage::ingest_checkpoint`]; a different retained candidate is a
-    /// typed refusal, not a wider sweep. `Finalized` is refused because head is
-    /// already published and un-publishing would break forward-only. Absence is
-    /// refused so a no-op can never read as a successful rescue.
+    /// as a fallback. `candidate` is an IDENTITY check, NOT a confirmation
+    /// boundary — it must equal the retained candidate, and a `Finalized` one is
+    /// the artifact's published head, readable from [`Storage::get_artifact`]
+    /// without ever consulting the checkpoint. A caller wanting a genuine
+    /// confirmation must build one ABOVE this port. Absence is refused so a
+    /// no-op can never read as a successful rescue.
     ///
-    /// Discards only NEVER-PUBLISHED candidate work: head publication happens
+    /// Only NEVER-PUBLISHED work is discarded: head publication happens
     /// exclusively in finalization, so an `Applied` candidate is by construction
-    /// invisible to every committed read. Callers that want the candidate's work
-    /// KEPT must finalize instead. Full artifact removal composes as
-    /// abandon-then-`delete_artifact`; this op deliberately does not delete
-    /// bookkeeping.
+    /// invisible to every committed read. Callers that want an `Applied`
+    /// candidate's work KEPT must finalize instead. Full artifact removal
+    /// composes as abandon-then-`delete_artifact`; this op deliberately does not
+    /// delete bookkeeping.
     ///
     /// The retained checkpoint slot itself does NOT survive: adapters keep one
     /// row per artifact/branch, so a candidate applied over an older terminal row
     /// already replaced it, and a successful abandon leaves
     /// [`Storage::ingest_checkpoint`] reporting `None`. Nothing in the protocol
     /// requires a retained terminal row afterwards — a fresh candidate is
-    /// authorized by the exact head plus mutation epoch.
+    /// authorized by the exact head plus mutation epoch, which the escape bumps
+    /// FORWARD so any planning token the dead ingest minted fails loud.
     ///
     /// # Errors
     /// - [`StorageError::IngestNothingToAbandon`] when no checkpoint is retained
     ///   (zero writes).
     /// - [`StorageError::IngestInProgress`] when the retained candidate differs
     ///   from `candidate` (zero writes).
-    /// - [`StorageError::IngestStateConflict`] when the retained row is
-    ///   `Finalized` (zero writes).
     /// - [`StorageError::IngestCheckpointUnsupported`] from this DEFAULT.
     /// - Adapter-specific drift/corruption variants when durable state cannot be
     ///   inverted exactly; those roll the whole escape back.

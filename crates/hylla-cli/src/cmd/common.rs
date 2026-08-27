@@ -925,11 +925,12 @@ mod tests {
     }
 
     /// Structural lock: [`open_corpus_storage_at_dim`] is the ONLY corpus
-    /// opener and has exactly TWO non-test callers in this crate —
-    /// [`open_storage`] and `cmd::ingest`. A third (or a resurrected
-    /// dimension-less opener) would reintroduce a vectorless bootstrap path.
+    /// opener and has exactly THREE non-test callers in this crate —
+    /// [`open_storage`], `cmd::ingest::run` and `cmd::ingest::abandon`. A
+    /// fourth (or a resurrected dimension-less opener) would reintroduce a
+    /// vectorless bootstrap path.
     #[test]
-    fn replacement_opener_has_exactly_two_non_test_callers() {
+    fn replacement_opener_has_exactly_three_non_test_callers() {
         // At most ONE split point per file: a second `#[cfg(test)]` module
         // would put real production code AFTER the cut, where this scan can no
         // longer see a resurrected opener call site.
@@ -968,8 +969,8 @@ mod tests {
         }
         assert_eq!(
             sites.len(),
-            3,
-            "the definition plus exactly two production call sites: {sites:?}"
+            4,
+            "the definition plus exactly three production call sites: {sites:?}"
         );
         assert_eq!(
             sites.iter().filter(|p| p.ends_with("common.rs")).count(),
@@ -978,8 +979,8 @@ mod tests {
         );
         assert_eq!(
             sites.iter().filter(|p| p.ends_with("ingest.rs")).count(),
-            1,
-            "ingest.rs is the only other production caller: {sites:?}"
+            2,
+            "ingest.rs holds the repo-ingest and abandon callers: {sites:?}"
         );
         assert!(
             sources

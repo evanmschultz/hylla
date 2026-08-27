@@ -17,6 +17,23 @@ use thiserror::Error;
 
 use crate::traits::{IngestCheckpointState, IngestDigest};
 
+/// The pasteable `hylla` invocation that clears a wedged artifact's retained
+/// ingest checkpoint.
+///
+/// ONE source for a string TWO crates render: this refusal exists in both the
+/// port and the adapter, and a remedy that names an unrunnable door is worse
+/// than none — so the door's spelling is a function call, never a literal a
+/// second variant can drift from. Flag names track
+/// `hylla ingest abandon`; renaming either without the other is the defect this
+/// closes.
+#[must_use]
+pub fn abandon_ingest_remedy(artifact: &ArtifactRef, candidate: i64) -> String {
+    format!(
+        "hylla ingest abandon --artifact-id {} --branch {} --candidate {candidate}",
+        artifact.artifact_id, artifact.branch
+    )
+}
+
 /// Construction error for an [`IngestDigest`].
 ///
 /// The checkpoint schema stores digests as canonical lowercase SHA-256 hex.
@@ -215,12 +232,13 @@ pub enum StorageError {
     ///
     /// A hard failure is a contract with the operator, so the rendered message
     /// carries everything recovery needs: which artifact is stuck, both
-    /// versions, and the Hylla door that clears the row. Recovery runs THROUGH
-    /// the product, never through hand-written SQL against the corpus.
+    /// versions, and a PASTEABLE `hylla` invocation. A remedy naming a Rust
+    /// trait method is no door at all — recovery runs THROUGH the product's own
+    /// command surface, never through hand-written SQL against the corpus.
     #[error(
         "unsupported ingest checkpoint payload version for {artifact} at candidate {candidate}: \
-         found {found}, this build reads {expected}; remedy: \
-         abandon_ingest_candidate({artifact}, {candidate})"
+         found {found}, this build reads {expected}; remedy: {}",
+        abandon_ingest_remedy(artifact, *candidate)
     )]
     IngestPayloadVersionUnsupported {
         /// Artifact+branch whose checkpoint cannot be read.

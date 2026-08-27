@@ -125,6 +125,12 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
             ingest::IngestAction::Retractions(args) => Ok(Some(Report::Retraction(
                 retraction::run(config_path, args).await?,
             ))),
+            // Prints its own typed line (like `skill install`) — see
+            // [`ingest::abandon`].
+            ingest::IngestAction::Abandon(args) => {
+                ingest::abandon(config_path, args, json).await?;
+                Ok(None)
+            }
         },
         Commands::Skill(cmd) => match cmd.action {
             skill::SkillAction::Run(args) => {
@@ -317,6 +323,40 @@ mod tests {
         ])
         .expect_err("empty --branch must be rejected");
         assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
+    }
+
+    /// The refusal's remedy must be a RUNNABLE door, not a string that merely
+    /// mentions one: the rendered text is split and fed to the REAL command
+    /// tree. A Rust trait-method spelling cannot parse, so a regression to one
+    /// fails here rather than at an operator's terminal.
+    #[test]
+    fn payload_version_refusal_remedy_parses_as_a_real_subcommand() {
+        let artifact =
+            hylla_model::ArtifactRef::new("github.com/me/foo", "dev").expect("valid artifact");
+        let rendered = hylla_storage::StorageError::IngestPayloadVersionUnsupported {
+            artifact,
+            candidate: 3_000_000,
+            found: 9,
+            expected: 1,
+        }
+        .to_string();
+        let (_, remedy) = rendered
+            .rsplit_once("remedy: ")
+            .expect("refusal renders a remedy");
+        assert_eq!(
+            remedy,
+            "hylla ingest abandon --artifact-id github.com/me/foo --branch dev --candidate 3000000"
+        );
+        match Cli::parse_from(remedy.split_whitespace()).command {
+            Commands::Ingest {
+                action: ingest::IngestAction::Abandon(args),
+            } => {
+                assert_eq!(args.artifact_id, "github.com/me/foo");
+                assert_eq!(args.branch, "dev");
+                assert_eq!(args.candidate, 3_000_000);
+            }
+            other => panic!("remedy must parse as ingest abandon, got {other:?}"),
+        }
     }
 
     #[test]

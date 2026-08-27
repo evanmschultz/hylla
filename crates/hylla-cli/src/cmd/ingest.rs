@@ -59,6 +59,81 @@ pub enum IngestAction {
     /// Reconcile retraction-source facts into paper `veracity`
     /// (`hylla ingest retractions`) — see [`crate::cmd::retraction`].
     Retractions(RetractionArgs),
+    /// Clear a retained ingest checkpoint wedging an artifact, so a stuck
+    /// artifact recovers without hand-written SQL (`hylla ingest abandon`).
+    ///
+    /// The door
+    /// [`hylla_storage::StorageError::IngestPayloadVersionUnsupported`] names.
+    // `long_about = None`: an operator reading `--help` gets the summary, never
+    // rustdoc intra-doc link syntax.
+    #[command(long_about = None)]
+    Abandon(AbandonArgs),
+}
+
+/// CLI arguments for `hylla ingest abandon`.
+///
+/// Flag spellings are load-bearing: the refusal that sends an operator here
+/// renders this exact invocation, so a rename breaks the only door out of a
+/// wedged artifact.
+#[derive(Debug, Args)]
+pub struct AbandonArgs {
+    /// Stable artifact identifier of the wedged artifact.
+    #[arg(long)]
+    pub artifact_id: String,
+    /// Branch line the retained checkpoint is scoped to.
+    #[arg(long, default_value = "main")]
+    pub branch: String,
+    /// Packed candidate snapshot, copied verbatim from the refusal. An IDENTITY
+    /// match against the retained row, NOT a confirmation — a finalized
+    /// candidate is the artifact's published head and readable without ever
+    /// inspecting the checkpoint.
+    #[arg(long)]
+    pub candidate: i64,
+}
+
+/// Destroys the retained ingest checkpoint blocking `--artifact-id`/`--branch`,
+/// so recovery runs through the product instead of hand-written SQL.
+///
+/// Prints its own report (like `skill install`) rather than joining the shared
+/// `Report` seam, whose enum is outside this unit's file scope.
+///
+/// # Errors
+/// Every storage refusal — absent checkpoint, mismatched candidate — surfaces
+/// as a non-zero exit; a no-op never reads as a rescue.
+pub async fn abandon(
+    config_path: Option<&Utf8Path>,
+    args: AbandonArgs,
+    json: bool,
+) -> anyhow::Result<()> {
+    let (dirs, embedding_dim) = common::resolve_dirs_and_embedding_dim(config_path)?;
+    let storage =
+        common::open_corpus_storage_at_dim(&dirs.corpus_db, embedding_dim.as_ref()).await?;
+    let artifact = ArtifactRef::new(args.artifact_id, args.branch)
+        .context("construct ArtifactRef from --artifact-id/--branch")?;
+    // Through the PORT, never the adapter inherent: the operator-facing refusal
+    // text is `StorageError`'s.
+    let destroyed =
+        Storage::abandon_ingest_candidate(&storage, &artifact, Snapshot::new(args.candidate))
+            .await
+            .with_context(|| {
+                format!("abandon ingest candidate {} for {artifact}", args.candidate)
+            })?;
+    let state = destroyed.state;
+    let candidate = destroyed.candidate_snapshot.value();
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({
+                "artifact_id": destroyed.artifact.artifact_id.as_str(),
+                "branch": destroyed.artifact.branch.as_str(),
+                "candidate": candidate,
+                "state": state.as_str(),
+            })
+        );
+    } else {
+        println!("abandoned {artifact} checkpoint at candidate {candidate} (state {state})");
+    }
+    Ok(())
 }
 
 /// CLI arguments for `hylla ingest repo`.

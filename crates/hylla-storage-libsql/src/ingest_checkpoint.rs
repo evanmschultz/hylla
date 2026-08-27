@@ -63,8 +63,9 @@ impl LibsqlStorage {
     ///   multiple retained rows.
     /// - [`LibsqlError::IngestPayloadVersionUnsupported`] for any payload
     ///   version other than this build's, in EVERY state
-    ///   ([`require_readable_payload_version`]). The rendered message names
-    ///   [`LibsqlStorage::abandon_ingest_candidate`] as the door out.
+    ///   ([`require_readable_payload_version`]). The rendered message names a
+    ///   pasteable `hylla ingest abandon` invocation as the door out — an
+    ///   operator cannot run a trait method.
     /// - [`LibsqlError::Backend`] on query/driver failure.
     pub async fn ingest_checkpoint(
         &self,
@@ -418,9 +419,10 @@ impl LibsqlStorage {
     /// nonetheless the ONLY door out of a checkpoint this build cannot decode
     /// ([`LibsqlError::IngestPayloadVersionUnsupported`]), and a refusal whose
     /// stated remedy does not exist claims a recoverability it cannot deliver.
-    /// The caller must name the exact `candidate` it inspected, which is the
-    /// explicit act guarding the reach — a caller who never read the row cannot
-    /// supply it.
+    /// The exact `candidate` is an IDENTITY check, NOT a confirmation: a
+    /// finalized candidate is the artifact's published head, so `get_artifact`
+    /// supplies it without the caller ever reading the checkpoint. A real
+    /// confirmation belongs above this adapter.
     ///
     /// A crash between the protocol's two transactions leaves an `Applied` row
     /// that [`crate::artifact_mutation::reject_applied_checkpoint`] uses to
@@ -1045,7 +1047,7 @@ fn hydrate_checkpoint(row: &Row, artifact: &ArtifactRef) -> Result<IngestCheckpo
 /// clears the row.
 ///
 /// Applied at the DOORS rather than inside `hydrate_checkpoint`, because
-/// `abandon_ingest_candidate` is the remedy this error names and a gate inside
+/// abandon is the remedy this error sends the operator to, and a gate inside
 /// hydration would refuse the remedy itself. Abandon never decodes
 /// `result_receipt`, so an unreadable encoding does not obstruct it.
 fn require_readable_payload_version(
@@ -3030,10 +3032,19 @@ mod tests {
             artifact().artifact_id.as_str(),
             &superseded.to_string(),
             &INGEST_RECEIPT_PAYLOAD_VERSION.to_string(),
-            "abandon_ingest_candidate",
+            // A RUNNABLE door. A Rust method name satisfies none of this.
+            "hylla ingest abandon --artifact-id",
         ] {
             assert!(rendered.contains(element), "{rendered:?} lacks {element:?}");
         }
+        // TWO crates render this refusal — the port above, the adapter here.
+        // Equality, not overlap: the two drifting apart is what left an
+        // unrunnable remedy standing after the readable one was fixed.
+        let adapter_rendered = LibsqlStorage::ingest_checkpoint(&storage, &artifact())
+            .await
+            .expect_err("the adapter refuses the same superseded receipt")
+            .to_string();
+        assert_eq!(rendered, adapter_rendered);
         // ZERO corpus mutation on the refused path, read back rather than assumed.
         assert_eq!(database_dump(&storage).await, before);
         assert_eq!(epoch_of(&storage, &artifact()).await, epoch_before);

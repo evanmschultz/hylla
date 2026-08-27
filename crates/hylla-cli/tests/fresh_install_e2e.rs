@@ -142,6 +142,7 @@ fn fresh_install_writes_only_under_data_dir_and_leaves_cwd_untouched() {
         )
     );
     let embed_dim = hylla_test_support::fixtures::FIXTURE_EMBEDDING_DIM.to_string();
+    let embed_cap = hylla_test_support::fixtures::FIXTURE_MAX_INPUT_TOKENS.to_string();
     let env: Vec<(&str, &str)> = vec![
         ("HOME", home.path().to_str().expect("utf8 home tempdir")),
         (
@@ -153,7 +154,7 @@ fn fresh_install_writes_only_under_data_dir_and_leaves_cwd_untouched() {
             "fixture/text-embedding-fixture",
         ),
         ("HYLLA_MODELS__EMBED_CONTENT__EMBEDDING_DIM", &embed_dim),
-        ("HYLLA_MODELS__EMBED_CONTENT__MAX_INPUT_TOKENS", "8192"),
+        ("HYLLA_MODELS__EMBED_CONTENT__MAX_INPUT_TOKENS", &embed_cap),
         ("HYLLA_MODELS__EMBED_CONTENT__MARGIN", "0"),
         ("HYLLA_MODELS__EMBED_CONTENT__TOKENIZER", "cl100k_base"),
         ("HYLLA_MODELS__EMBED_CONTENT__FALLBACK_POLICY", "split"),

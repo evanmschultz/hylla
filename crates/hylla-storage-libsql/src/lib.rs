@@ -185,11 +185,14 @@ pub enum LibsqlError {
     ///
     /// Mirrors [`hylla_storage::StorageError::IngestPayloadVersionUnsupported`]:
     /// the rendered message must reach an operator with the artifact, both
-    /// versions, and a door that exists.
+    /// versions, and a door that exists. The remedy comes from the PORT's
+    /// [`hylla_storage::error::abandon_ingest_remedy`] rather than a second
+    /// literal, because two hand-kept copies of one operator instruction is how
+    /// an unrunnable spelling survived a fix.
     #[error(
         "unsupported ingest checkpoint payload version for {artifact} at candidate {candidate}: \
-         found {found}, this build reads {expected}; remedy: \
-         abandon_ingest_candidate({artifact}, {candidate})"
+         found {found}, this build reads {expected}; remedy: {}",
+        hylla_storage::error::abandon_ingest_remedy(artifact, *candidate)
     )]
     IngestPayloadVersionUnsupported {
         /// Artifact+branch whose checkpoint cannot be read.

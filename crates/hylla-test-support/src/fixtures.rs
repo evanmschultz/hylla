@@ -102,6 +102,14 @@ pub fn make_many_nodes(artifact: &ArtifactRef, count: usize, version: i64) -> Ve
 /// consumer derives from here so the divergence cannot be spelled.
 pub const FIXTURE_EMBEDDING_DIM: usize = 8;
 
+/// The pre-flight cap [`embed_content_declaration`] declares.
+///
+/// Same hazard as [`FIXTURE_EMBEDDING_DIM`], different leaf: `fallback_policy =
+/// "split"` is batch-fatal, so a consumer holding its own stale literal aborts a
+/// seeding ingest on a tree the shared declaration accepts. Every consumer
+/// derives from here so the divergence cannot be spelled.
+pub const FIXTURE_MAX_INPUT_TOKENS: u32 = 32768;
+
 /// The COMPLETE `models.embed_content` declaration plus the provider route it
 /// names, routed at `base_url`.
 ///
@@ -141,7 +149,7 @@ pub fn embed_content_declaration(base_url: &str) -> String {
         "[models.embed_content]\n\
          model = \"fixture/text-embedding-fixture\"\n\
          embedding_dim = {FIXTURE_EMBEDDING_DIM}\n\
-         max_input_tokens = 32768\n\
+         max_input_tokens = {FIXTURE_MAX_INPUT_TOKENS}\n\
          margin = 0\n\
          tokenizer = \"cl100k_base\"\n\
          fallback_policy = \"split\"\n\
