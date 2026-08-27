@@ -1,0 +1,40 @@
+{
+  "id": "MV-B4-e3-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: the restored assertions genuinely discriminate",
+  "objective": "Confirm each acceptance clause of MV-B4-e3 against PRODUCTION bytes. RE-RUN BOTH MUTATION DEMONSTRATIONS YOURSELF rather than trusting the captured output - the guard mutation and the receipt-variant mutation. A demonstration you did not reproduce is a claim, not evidence. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? This droplet EXISTS to close that class, so hold it to its own standard.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4-e3"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ZERO production LOC - re-derive with git diff -U0 and confirm every hunk sits inside mod tests.",
+    "The DL-161 exemption is PRESERVED: a zero-eligible ingest still SUCCEEDS with zero embedding rows. Confirm it was not quietly turned into a rejection.",
+    "Embedding rows read with count(node_id) or enumeration, never the external sqlite3 count(*); any top_k passes k strictly greater than the expected count.",
+    "Sizing re-derived independently from git numstat (DL-152)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-ingest with CARGO_TARGET_DIR pinned to the standing gate dir. Expect 340/340 with 3 pre-existing skips."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B4-e3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

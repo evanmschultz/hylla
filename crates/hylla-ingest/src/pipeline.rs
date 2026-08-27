@@ -2606,6 +2606,21 @@ mod tests {
         .await
     }
 
+    /// Every COMMITTED row of the scope, OPEN OR CLOSED. `snapshot: None` reads
+    /// `version_end IS NULL`, so a closed historical row escapes it entirely and
+    /// a nothing-was-published assertion built on it proves only that nothing
+    /// stayed open at HEAD.
+    async fn all_committed_rows(storage: &LibsqlStorage, scope: &Scope) -> Vec<Node> {
+        node_rows(
+            storage,
+            scope,
+            Some(hylla_model::SnapshotPredicate::AtOrAfter(
+                Snapshot::committed(0).expect("band zero"),
+            )),
+        )
+        .await
+    }
+
     /// Rows STAMPED in the working band, not merely open at that snapshot: a
     /// committed row stays open across it and would mask the residue sweep.
     async fn stranded_working_rows(storage: &LibsqlStorage, scope: &Scope, at: Snapshot) -> usize {
@@ -2636,22 +2651,34 @@ mod tests {
         assert!(
             matches!(
                 error,
-                IngestError::MissingEmbeddingDeclaration { eligible_nodes } if eligible_nodes > 0
+                // The file node and `f`'s declaration: an EXACT count, because a
+                // merely-positive one leaves a miscount green.
+                IngestError::MissingEmbeddingDeclaration { eligible_nodes } if eligible_nodes == 2
             ),
             "{error:?}"
         );
         assert_eq!(
-            node_rows(&storage, &Scope::Artifact(artifact), None).await.len(),
+            all_committed_rows(&storage, &Scope::Artifact(artifact))
+                .await
+                .len(),
             0,
-            "a rejected ingest publishes no node"
+            "a rejected ingest publishes no node, closed history included"
         );
     }
 
-    /// The invariant keys on ELIGIBLE CONTENT, never on a row count: a candidate
-    /// carrying nothing embeddable publishes with no vectors, and that is valid.
+    /// The invariant keys on ELIGIBLE CONTENT, never on a row count: a NONEMPTY
+    /// candidate whose every node is structurally ineligible publishes, with no
+    /// vectors, and that is valid. The fixture must carry real nodes — an empty
+    /// walk would satisfy the guard trivially and lock nothing about
+    /// eligibility. Locks the vectorless RECEIPT SHAPE off an executed pipeline:
+    /// a constructor test asserts DECLARED behaviour and stays green when ingest
+    /// selects the wrong receipt variant.
     #[tokio::test]
     async fn vectorless_eligible_free_candidate_publishes_without_vectors() {
         let dir = TempDir::new().expect("tempdir");
+        // Headless markdown: one located file node, no section, zero eligible.
+        std::fs::write(dir.path().join("README.md"), "just some prose text\n")
+            .expect("write fixture");
         let root = utf8_root(&dir);
         let artifact = ArtifactRef::new("github.com/me/vectorless-eligible-free", "main").unwrap();
         let dimension = NonZeroU32::new(2).unwrap();
@@ -2663,7 +2690,19 @@ mod tests {
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
             .expect("a candidate with nothing embeddable stays publishable");
-        assert_eq!(report.files_ingested, 0, "{report:?}");
+        assert_eq!(report.files_ingested, 1, "{report:?}");
+        assert_eq!(report.nodes_written, 1, "{report:?}");
+        assert!(report.embedding.is_vectorless(), "{report:?}");
+        assert_eq!(report.embedding.nodes_seen(), Some(1), "{report:?}");
+        assert_eq!(report.embedding.prepared_count(), None, "{report:?}");
+        assert_eq!(report.embedding.embedded(), None, "{report:?}");
+        assert_eq!(
+            all_committed_rows(&storage, &Scope::Artifact(artifact.clone()))
+                .await
+                .len(),
+            1,
+            "the ineligible candidate is published, not rejected"
+        );
         // k exceeds the expected row count; count(*) on node_embeddings is banned.
         let hits = Storage::vector(&storage)
             .expect("vector capability")
@@ -2714,7 +2753,7 @@ mod tests {
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
             .await
             .expect("declared ingest publishes");
-        let head_before = node_rows(&storage, &scope, None).await.len();
+        let committed_before = all_committed_rows(&storage, &scope).await.len();
 
         // Stranded residue from a crashed edit session.
         let target = LibsqlStorage::nodes(
@@ -2766,9 +2805,9 @@ mod tests {
             "reconcile_working_band already swept the residue before eligibility was knowable"
         );
         assert_eq!(
-            node_rows(&storage, &scope, None).await.len(),
-            head_before,
-            "the rejected ingest wrote no node"
+            all_committed_rows(&storage, &scope).await.len(),
+            committed_before,
+            "the rejected ingest wrote no node, closed history included"
         );
     }
 }
