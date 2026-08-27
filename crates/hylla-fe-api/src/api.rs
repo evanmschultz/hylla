@@ -1609,8 +1609,8 @@ mod tests {
             Some(hylla_ingest::testing::content_embedding_runtime()),
         )
         .ingest(&repo, artifact.clone(), snapshot)
-            .await
-            .expect("legacy no-publication ingest finalizes");
+        .await
+        .expect("legacy no-publication ingest finalizes");
         let checkpoint_before = storage
             .ingest_checkpoint(&artifact)
             .await
@@ -1840,7 +1840,11 @@ mod tests {
             .await
             .expect("a zero-eligible ingest is never refused");
         assert_eq!(summary.nodes_written, 0);
-        assert_eq!(summary.embedded, Some(0), "configured pass, nothing eligible");
+        assert_eq!(
+            summary.embedded,
+            Some(0),
+            "configured pass, nothing eligible"
+        );
         assert_eq!(
             persisted_vector_rows(storage.as_ref(), &artifact, 0).await,
             0,
