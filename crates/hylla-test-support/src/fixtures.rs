@@ -114,6 +114,14 @@ pub const FIXTURE_EMBEDDING_DIM: usize = 8;
 /// `auth_mode = "none"`: no key variable is named, so no fixture ever depends on
 /// a secret or on ambient env.
 ///
+/// `max_input_tokens` bounds the largest REAL in-repo tree a consumer seeds
+/// through this declaration, not any provider's context window — the route is an
+/// echo endpoint with no token limit. `fallback_policy = "split"` is
+/// batch-fatal, so an under-sized cap aborts the whole seeding ingest rather
+/// than publishing a vector-less node. The cap carries headroom over the trees
+/// consumers seed today; keeping the policy at `split` means outgrowing it fails
+/// loud instead of silently dropping the largest node's vector.
+///
 /// Both outbound bounds are DECLARED: Hylla mints no timeout, and an omitted
 /// bound is a reject rather than an unbounded client.
 ///
@@ -133,7 +141,7 @@ pub fn embed_content_declaration(base_url: &str) -> String {
         "[models.embed_content]\n\
          model = \"fixture/text-embedding-fixture\"\n\
          embedding_dim = {FIXTURE_EMBEDDING_DIM}\n\
-         max_input_tokens = 8192\n\
+         max_input_tokens = 32768\n\
          margin = 0\n\
          tokenizer = \"cl100k_base\"\n\
          fallback_policy = \"split\"\n\
@@ -209,15 +217,31 @@ mod tests {
     /// given. The two bounds are the substring-confusable pair, and a
     /// connect bound at or above the request bound would never be reached.
     ///
-    /// `model`, `max_input_tokens`, `tokenizer` and `fallback_policy` stay
-    /// presence-only: nothing outside this emitter pins them, and a drifted
-    /// value reaches consumers as a loud resolver reject rather than silently.
+    /// `model`, `tokenizer` and `fallback_policy` stay presence-only: nothing
+    /// outside this emitter pins them, and a drifted value reaches consumers as a
+    /// loud resolver reject rather than silently.
+    ///
+    /// The cap is bounded, never pinned: a consumer seeding a real in-repo tree
+    /// under the batch-fatal `split` policy needs an EFFECTIVE cap
+    /// (`max_input_tokens - margin`) clear of that tree's largest node. The floor
+    /// is the largest node measured across the trees consumers seed today
+    /// (`crates/hylla-model/src`, 13884 cl100k tokens), doubled — so lowering the
+    /// cap or raising the margin toward it reds here rather than at a devserver
+    /// start nobody runs in CI.
     #[test]
     fn declaration_binds_the_values_a_consumer_cannot_re_derive() {
         let doc = parsed(BASE_URL);
         let embed = doc["models"]["embed_content"].clone();
         assert_eq!(embed["embedding_dim"].as_integer(), Some(8));
         assert_eq!(embed["margin"].as_integer(), Some(0));
+        let effective_cap = embed["max_input_tokens"]
+            .as_integer()
+            .expect("integer max_input_tokens")
+            - embed["margin"].as_integer().expect("integer margin");
+        assert!(
+            effective_cap >= 27_768,
+            "effective cap {effective_cap} leaves no headroom over the largest seeded node"
+        );
         let provider = doc["providers"]["fixture"].clone();
         assert_eq!(provider["timeout_ms"].as_integer(), Some(30_000));
         assert_eq!(provider["connect_timeout_ms"].as_integer(), Some(5_000));
