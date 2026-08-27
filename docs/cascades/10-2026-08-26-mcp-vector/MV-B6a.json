@@ -1,0 +1,45 @@
+{
+  "id": "MV-B6a",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A non-UTF-8 file node gets a truthful ineligible reason",
+  "objective": "FIRST HALF of the ruled fix for the FOURTH unreported path, split from MV-B6 after it returned BLOCKED-OVERSIZE at four production files. THIS HALF IS THE MODEL AND REPORT LAYERS ONLY; the MCP wire projection and the both-nodes acceptance test are MV-B6b, which is blocked on this. BYTE-VERIFIED SHAPE, builder-derived and orchestrator-confirmed: crates/hylla-ingest/src/parser.rs blanks WHOLE-FILE content to None when ANY byte is non-UTF-8; crates/hylla-ingest/src/builder/code.rs mints code.File locator-less, and its own docstring states content is None IF AND ONLY IF the file is not valid UTF-8 - THAT IFF IS WHY A TRUTHFUL REASON IS DERIVABLE PURELY STRUCTURALLY, with no new NodeCore field; crates/hylla-model/src/node.rs then classifies content-None plus locator-None as Ineligible(NoContent), a confident falsehood for a file that has bytes. Required edits, all re-derive: the model gains a reason variant, a code.File kind const and a classifier arm; hylla-ingest/src/report.rs gains the reason variant plus its wire variant plus THREE forced exhaustive arms plus a From arm; hylla-ingest/src/pipeline/checkpoint_digest.rs gains one discriminant arm forced by exhaustiveness.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B1d"
+  ],
+  "paths": [
+    "crates/hylla-model/src/node.rs"
+  ],
+  "crates": [
+    "hylla-model"
+  ],
+  "acceptance": [
+    "The non-UTF-8 file's code.File node is classified with a reason that is TRUE of it, observable in the pipeline's own EmbeddingRunReport ineligible population. NoContent must no longer be claimed for a file that has bytes.",
+    "BUMP INGEST_RECEIPT_PAYLOAD_VERSION, and this is not optional. crates/hylla-ingest/src/report.rs:875 and :891 carry #[serde(other)] Unknown, and :1046 returns Ok(Self::unknown()) - so a checkpoint written by a NEW binary and read by an OLD one does not lose one omission, it degrades the ENTIRE report to Unknown and every embedded/rejected/invalid_utf8/ineligible receipt in it silently returns None. That is the invariant's own failure mode reached through its persistence layer, and it is fail-SOFT where HYLLA.md section 1 demands fail-LOUD. Bumping the version makes validate_checkpoint_payload reject the newer payload loudly instead. SAY what you bumped and show the guard that now fires.",
+    "The partition and bounds arithmetic at report.rs must still hold - the new reason stays INSIDE the ineligible population, so eligible_upper_bound and the partition check should not shift. Verify rather than assume; a shifted partition would be a silent accounting break.",
+    "MUTATE: classify the node with the OLD false reason and show the new test goes RED. Paste it, then revert.",
+    "STATE PLAINLY that this half does NOT close the invariant at the MCP surface - an MCP caller still observes nothing until MV-B6b projects it. Four droplets have over-claimed this invariant; do not become the fifth."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 31,
+    "test_loc": 40,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-model -p hylla-ingest --all-features --no-fail-fast, plus cargo check --workspace --all-targets --all-features and cargo fmt --all -- --check. NEVER mktemp -d (DL-167)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

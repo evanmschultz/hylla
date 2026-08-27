@@ -1,0 +1,45 @@
+{
+  "id": "MV-B6b",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Project the ineligible reason and count both nodes",
+  "objective": "SECOND HALF of the ruled fix, and the half that actually closes the MCP surface. MV-B6a gives the non-UTF-8 code.File node a truthful reason in the pipeline report; until this droplet lands an MCP caller still observes NOTHING, because the entire ineligible population is unprojected: rg for 'ineligible' over crates/hylla-mcp/src/tools/ingest.rs returns exactly ONE hit, at :1484, INSIDE A DOC COMMENT, and the From<IngestReport> conversion never reads r.embedding.ineligible(). Orchestrator byte-verified. THE DECISIVE CONTRAST that proves these nodes are normally embeddable: the over-cap test in that same file asserts content_embedded == Some(2) with the comment that the large file contributes both its whole-file node AND its oversized const.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B6a"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/ingest.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "THE ACCEPTANCE TEST COUNTS BOTH NODES FROM ONE NON-UTF-8 FILE, on the SERIALIZED wire: one content_invalid_utf8 record for the locator-carrying decl AND one new-reason record for the locator-less file node. Derive the expected node ids from the FIXTURE, never read them back out of the record under test - that is CASCADE_METHODOLOGY 6.1 shape 3, and it is exactly how the earlier version of this test was defeated. FOUR CONSECUTIVE OVER-CLAIMS ON THIS INVARIANT ALL SURVIVED BECAUSE NO TEST EVER COUNTED THE SECOND NODE.",
+    "TWO MUTATIONS, both RED, both reverted: suppress the file node's report; and report it with the OLD false reason. A test that catches only the first does not test the reason.",
+    "TIGHTEN THE LOOSE BOUND at the invalid-UTF8 test: it asserts content_embedded greater-than zero where the predicted true value is exactly 2, and the over-cap sibling in the same file explicitly rejects that shape in its own comment. Verify the real value by running it rather than trusting the prediction, then pin it exact.",
+    "Confirm the three-state Option::map shape survives - null, empty list and populated list must stay distinguishable on the wire for the new field, as they are for content_invalid_utf8.",
+    "SAY PLAINLY whether EMBEDDINGS REQUIRED is now closed at the MCP surface and name what remains. A known remaining item to address explicitly: the report.rs Unknown degradation path, which a separate lens flagged and which MV-B6a bumps the payload version to defend."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 25,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --all-features --no-fail-fast, plus cargo check --workspace --all-targets --all-features and cargo fmt --all -- --check. NEVER mktemp -d (DL-167)."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
