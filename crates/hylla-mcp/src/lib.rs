@@ -320,6 +320,14 @@ pub struct HyllaServer {
     /// config-resolved `gdd.commit_*` keys when set; read-only / non-committing
     /// servers (and a serve with the keys unset) leave it `None`.
     commit_identity: Option<CommitIdentity>,
+    /// The resolved content-embedding runtime every ingest served here embeds
+    /// through. RESOLVED, never `Option`: EMBEDDINGS REQUIRED is a
+    /// graph-validity invariant, so a caller holding no declaration must be
+    /// unable to build a server at all — an absent runtime discovered mid-ingest
+    /// would already have published a vector-less result. Cloning shares the
+    /// same `Arc`'d embedder, so it rides the per-connection `Clone` without
+    /// ever meaning a second, differently-declared provider.
+    content_embedding: hylla_ingest::embedding::ContentEmbeddingRuntime,
     /// Per-`(artifact_id, branch)` GDD edit-vs-exclusive-operation gate. Ordinary
     /// mutating legs (`edit_region`, `create_file`, `move_file`,
     /// `run_add_node`/`_edge`/`_remove_edge`/`_update_metadata`) take the SHARED
@@ -430,9 +438,20 @@ impl HyllaServer {
     /// [`with_gdd_wal`](Self::with_gdd_wal) with the durable, config-resolved
     /// `gdd.wal_dir` home and calls [`recover_gdd`](Self::recover_gdd) on
     /// startup.
+    ///
+    /// TEST-ONLY: it supplies the content-embedding runtime from this crate's
+    /// declared test values, so no production caller can reach a server built on
+    /// a declaration nobody made. Production goes through
+    /// [`with_gdd_wal`](Self::with_gdd_wal), which demands the resolved runtime.
+    #[cfg(test)]
     pub fn new(scope: ScopeBinding, storage: std::sync::Arc<dyn hylla_storage::Storage>) -> Self {
         let wal_dir = std::env::temp_dir().join(format!("hylla-gdd-wal-{}", uuid::Uuid::new_v4()));
-        Self::with_gdd_wal(scope, storage, wal_dir)
+        Self::with_gdd_wal(
+            scope,
+            storage,
+            wal_dir,
+            crate::testing::content_embedding_runtime(),
+        )
     }
 
     /// Builds a server whose GDD edit-session WAL lives at the durable
@@ -442,10 +461,16 @@ impl HyllaServer {
     /// The caller owns startup recovery: call `recover_gdd` once before
     /// serving so any intent a prior crashed process left dangling is
     /// converged first.
+    ///
+    /// `content_embedding` is a REQUIRED parameter, not a builder step: a
+    /// builder would have to leave the field absent between construction and the
+    /// call that fills it, which is the vector-less window EMBEDDINGS REQUIRED
+    /// forbids.
     pub fn with_gdd_wal(
         scope: ScopeBinding,
         storage: std::sync::Arc<dyn hylla_storage::Storage>,
         wal_dir: impl Into<std::path::PathBuf>,
+        content_embedding: hylla_ingest::embedding::ContentEmbeddingRuntime,
     ) -> Self {
         Self {
             scope: std::sync::Arc::new(scope),
@@ -456,6 +481,7 @@ impl HyllaServer {
             settings: None,
             weights: default_weights(),
             commit_identity: None,
+            content_embedding,
             gdd_write_locks: std::sync::Arc::new(std::sync::Mutex::new(
                 std::collections::HashMap::new(),
             )),
@@ -762,6 +788,31 @@ mod tests {
     /// unit (which owns the actual `hylla serve` binary).
     fn _assert_server_handler<T: rmcp::ServerHandler>() {}
     const _: fn() = _assert_server_handler::<HyllaServer>;
+
+    /// The runtime the CALLER passed is the one the server holds, and it is
+    /// LIVE: it embeds at its declared width. A field populated with anything
+    /// other than the argument — or with an inert carrier — would let an ingest
+    /// run against a declaration nobody made.
+    #[tokio::test]
+    async fn with_gdd_wal_holds_the_live_runtime_it_was_given() {
+        let declared = crate::testing::content_embedding_runtime();
+        let server = HyllaServer::with_gdd_wal(
+            ScopeBinding::unrestricted(),
+            test_storage().await,
+            std::env::temp_dir().join(format!("hylla-gdd-wal-{}", uuid::Uuid::new_v4())),
+            declared.clone(),
+        );
+
+        assert_eq!(server.content_embedding.model(), declared.model());
+        assert_eq!(server.content_embedding.dimension(), declared.dimension());
+        let vectors = server
+            .content_embedding
+            .embedder()
+            .embed(&["alpha"])
+            .await
+            .expect("the held runtime embeds");
+        assert_eq!(vectors, vec![crate::testing::expected_vector()]);
+    }
 
     #[tokio::test]
     async fn scope_accessor_returns_the_bound_scope() {

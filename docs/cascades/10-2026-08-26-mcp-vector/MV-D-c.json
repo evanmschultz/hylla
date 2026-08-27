@@ -7,7 +7,7 @@
   "lens": null,
   "title": "HyllaServer carries a RESOLVED non-Option ContentEmbeddingRuntime",
   "objective": "DL-162 F1 and DL-239, SETTLED, NOT re-opened here: the field is a RESOLVED ContentEmbeddingRuntime and NEVER an Option. BYTE-VERIFIED PRE-STATE. crates/hylla-mcp/src/lib.rs:282 pub struct HyllaServer, derive Clone at crates/hylla-mcp/src/lib.rs:281. crates/hylla-mcp/src/lib.rs:431 pub fn new delegates to with_gdd_wal at crates/hylla-mcp/src/lib.rs:433. crates/hylla-mcp/src/lib.rs:443 pub fn with_gdd_wal is the SOLE struct-literal site, at crates/hylla-mcp/src/lib.rs:448-463. crates/hylla-cli/src/cmd/serve.rs:158 is the ONLY production caller of with_gdd_wal in the workspace. THE CHANGE, TWO BLOCKS. Block 1, crates/hylla-mcp/src/lib.rs - HyllaServer gains a PRIVATE field content_embedding of type ContentEmbeddingRuntime and with_gdd_wal gains the fourth parameter that initializes it. Block 2, crates/hylla-cli/src/cmd/serve.rs - build_server at crates/hylla-cli/src/cmd/serve.rs:111 takes the Cascade and width from common::open_corpus_with_cascade instead of common::open_storage, calls hylla_ingest::resolve_content_embedding_runtime at crates/hylla-ingest/src/content_runtime.rs:239 with that SAME cascade, fail-loud rejects an ABSENT width rather than downgrading, and passes the runtime at crates/hylla-cli/src/cmd/serve.rs:158. NO NEW ACCESSOR IS NEEDED and none is added: run_ingest lives in impl HyllaServer at crates/hylla-mcp/src/tools/ingest.rs:427 inside the SAME crate, so MV-D-d reads the private field directly. ContentEmbeddingRuntime derives Clone at crates/hylla-ingest/src/embedding.rs:513, so the field rides the per-connection HyllaServer Clone. NEW BECOMES TEST-ONLY, WHICH IS WHY 114 CALL SITES ARE UNTOUCHED. HyllaServer::new has ZERO production callers - all 114 occurrences across 13 files sit under crates/hylla-mcp/src, the ten in crates/hylla-mcp/src/lib.rs are all at or after line 768 and the crate cfg-test split is at crates/hylla-mcp/src/lib.rs:733, and rg over crates/hylla-cli, crates/hylla-fe-api, crates/hylla-runtime, app/src-tauri and xtask finds NO HyllaServer::new at all. It becomes cfg-test and supplies testing::content_embedding_runtime from MV-D-a, so its SIGNATURE IS UNCHANGED and NOT ONE of the 114 sites is edited. BEHAVIOUR CHANGE, DELIBERATE: hylla serve currently boots against a vector-less corpus and after this droplet it FAILS LOUD, which is DL-161 EMBEDDINGS REQUIRED applied to the serve surface.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "MV-D-a",
@@ -76,7 +76,43 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "TWO RECORD CORRECTIONS BEFORE DISPATCH, neither changing the work. (1) The validation plan argues test-scope ordering through MV-D-b2, which is SUPERSEDED and no longer in the tree - that sentence is stale. The ORDERING STILL HOLDS, re-derived: every -p hylla-cli sibling (MV-D-b, MV-D-b3) is complete, and every -p hylla-mcp sibling is either complete (MV-D-a, MV-D-a1) or blocked behind this node (MV-D-d). Nothing runs concurrently with it. (2) DL-143 JUSTIFICATION FOR 70 PRODUCTION LOC, which exceeds the 60 that needs one in writing: this is ONE cohesive same-purpose edit cluster - a required constructor parameter and the single call site that must now supply it. Splitting it would land a struct field with no initializer, which does not compile, so the halves are not independently shippable. 2 symbols and 2 files stay well inside budget. BASELINE FOR THE BUILDER, MEASURED ON HEAD: -p hylla-mcp is 431 run / 424 passed / 7 FAILED, and those seven ARE this droplet's target - six in tools/ingest.rs plus tools::skill::tests::full_ingest_pipeline_feeds_trace_dependencies_and_ci_workflow_join. The seventh was found by MV-D-a1 and was NOT in the original scope prose; it is in scope now."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED. ORCHESTRATOR BYTE-VERIFIED EVERY LOAD-BEARING CLAUSE, not accepted on the report: the field at lib.rs:330 is ContentEmbeddingRuntime and NOT an Option, with no builder and no fallback ctor; rg build_cascade in serve.rs is ZERO, so serve never builds a second cascade; and git diff -U0 | grep 'HyllaServer::new(' is ZERO, so the shared-helper strategy held and not one of the ~114 call sites was edited. Audit: 26 file ops, 28 bash, 4 graphify, ZERO git mutations, ZERO out-of-scope."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT REFUTED THE ORCHESTRATOR'S DISPATCH PREMISE AND WAS RIGHT. My brief said the seven RED tests were this droplet's target. THEY ARE NOT AND CANNOT BE: all seven fail because run_ingest builds its pipeline at tools/ingest.rs:456 without with_content_embedding, and that file is MV-D-d's declared scope, not this one's. Adding a field cannot green them. I conflated the two halves of a split I made myself - MV-D-c makes a vector-less server UNBUILDABLE, MV-D-d makes the runtime REACH the pipeline. The builder read the plan more carefully than the brief did and refused to reach into ingest.rs to satisfy a false premise. That refusal is the correct behaviour."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT REFUSED TO SILENCE A WARNING, AND THAT REFUSAL IS LOAD-BEARING. lib.rs:330 now warns 'field content_embedding is never read' in the non-test lib build, because nothing reads it until MV-D-d chains it. It did NOT add allow(dead_code) - that would be silent suppression plus a comment describing a transient state, which section 8 bans outright. CONSEQUENCE THE ORCHESTRATOR MUST CARRY: clippy -D warnings FAILS on this tree until MV-D-d lands, so the MV-D-c/MV-D-d pair is not independently gate-clean and the wave gate CANNOT run between them."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "PATHS DEFECT, MINE, AND THE FOURTH INSTANCE TODAY. Three hylla-cli integration tests (lagom_compat, serve_settings_wired, serve_stdout_purity) were broken by the required-parameter change and had to be repaired. They are NOT in the record's paths, though planner comment 3 assigns them here - so the record contradicts itself and the builder flagged the mismatch rather than quietly widening scope. Same class as MV-B5, MV-B4-e1 and MV-B4-e2: a node split inherits the parent's shape and loses files. The paths field must be re-derived from the WORK, never inherited."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ONE SECTION 8 VIOLATION OWED, NOT FIXED HERE. crates/hylla-cli/src/cmd/serve.rs:137 carries 'EMBEDDINGS REQUIRED (DL-161)' - a DL reference as narrative, which section 8 bans in every comment because Hylla INGESTS this repo and a summary generated from those bytes learns our changelog instead of our system. The rest of that comment is genuinely WHY and stays. The orchestrator does NOT edit production Rust, including its comments, so this routes to the cascade closeout with any other section 8 hits found there. The fixture const at serve.rs:267 was CHECKED and is clean - it sits after the cfg(test) boundary at :201, so no provider literal entered production."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "Field non-Option at lib.rs:330, no builder, no fallback ctor - byte-verified",
+      "rg build_cascade serve.rs = ZERO; HyllaServer::new sites edited = ZERO",
+      "hylla-mcp 432/425/7 vs 431/424/7 baseline: delta is the one new passing test",
+      "hylla-cli 18/18 serve tests; fail-loud proof asserts settings.db absent",
+      "app/src-tauri re-verified independent of hylla-mcp and hylla-cli - no false green",
+      "OWED: dead_code warning until MV-D-d; serve.rs:137 section 8 DL narrative"
+    ],
+    "ts": "2026-08-26"
+  }
 }

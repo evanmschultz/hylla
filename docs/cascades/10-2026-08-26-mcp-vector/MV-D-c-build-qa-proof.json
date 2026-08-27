@@ -1,0 +1,40 @@
+{
+  "id": "MV-D-c-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-D",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: HyllaServer carries a resolved runtime and serve fails loud without one",
+  "objective": "Confirm each of MV-D-c's eight acceptance clauses against PRODUCTION bytes and a re-run of its named tests. Re-derive every line number. Pay particular attention to the fail-loud clause: prove NO byte is served and NO durable state is created on the rejected path, rather than confirming an Err is returned. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Declared-value readback and substring containment are both non-locks.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-D-c"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The field is ContentEmbeddingRuntime, never Option. No builder, no default, no fallback construction reachable on HyllaServer.",
+    "ZERO of the ~114 HyllaServer::new call sites edited, and its signature byte-identical. Re-derive; a diff touching them means the strategy was abandoned.",
+    "NO provider, model, dimension or timeout literal entered PRODUCTION code. Test fixtures are exempt - verify the cfg(test) boundary rather than assuming it.",
+    "Sizing re-derived independently from git numstat (DL-152). Planner set 2 symbols / 70 prod LOC / 2 files, with a written justification for exceeding 60."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp -p hylla-cli with CARGO_TARGET_DIR pinned to the standing gate dir. KNOWN RED, not this node's: 7 in hylla-mcp and 9 in hylla-cli, all MissingEmbeddingDeclaration at the INGEST surface, owned by MV-D-d. A dead_code warning on the new field is EXPECTED until MV-D-d lands and is not a finding."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-D-c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

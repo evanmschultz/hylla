@@ -32,8 +32,11 @@ fn serve_writes_only_json_rpc_to_stdout_and_logs_go_to_stderr() {
     std::fs::write(
         &config_path,
         format!(
-            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n",
-            data_dir.to_str().expect("utf8 tempdir")
+            "data_dir = {:?}\n\n[storage]\ndb_path = \":memory:\"\n\n{}",
+            data_dir.to_str().expect("utf8 tempdir"),
+            // Serve RESOLVES the declaration; only an ingest would dial the
+            // route, and this run never ingests.
+            hylla_test_support::embed_content_declaration("http://127.0.0.1:1/v1"),
         ),
     )
     .expect("write config");

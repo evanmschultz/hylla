@@ -105,9 +105,10 @@ pub async fn run(config_path: Option<&Utf8Path>, args: &ServeArgs) -> anyhow::Re
 /// unit test cannot exercise without a live client). EVERY fallible resolution
 /// runs HERE, before a byte is served: the authority tuple, storage, WAL home,
 /// weights, the real settings.db (wired to BOTH the trust store and the
-/// orch-only settings-admin family), and the git commit identity — so
-/// any misconfiguration (partial authority, out-of-domain weight, partial/empty
-/// identity, unrecoverable WAL) fails LOUD at construction, never mid-serve.
+/// orch-only settings-admin family), the git commit identity, and the
+/// content-embedding runtime — so any misconfiguration (partial authority,
+/// out-of-domain weight, partial/empty identity, unrecoverable WAL, undeclared
+/// or vector-less embedding) fails LOUD at construction, never mid-serve.
 async fn build_server(
     config_path: Option<&Utf8Path>,
     args: &ServeArgs,
@@ -129,7 +130,19 @@ async fn build_server(
     }
     let scope = ScopeBinding::unrestricted().with_authority(authority);
 
-    let storage = common::open_storage(config_path).await?;
+    // ONE cascade for BOTH the corpus width and the embedding declaration
+    // resolved against it: a second cascade could answer differently after a
+    // mid-run env edit and mint a runtime whose width the open index rejects.
+    let (storage, cascade, embedding_dim) = common::open_corpus_with_cascade(config_path).await?;
+    // EMBEDDINGS REQUIRED (DL-161) at the serve surface: a vector-less corpus
+    // has nowhere for an embedding to land, so serving one is refused HERE,
+    // before a byte is served or a corpus row is touched — never downgraded to a
+    // warn-and-continue.
+    let corpus_dim = embedding_dim
+        .as_ref()
+        .ok_or(hylla_ingest::ContentRuntimeError::CorpusWidthUnresolved)?;
+    let content_embedding = hylla_ingest::resolve_content_embedding_runtime(&cascade, corpus_dim)
+        .context("resolve the content-embedding runtime the served surface ingests through")?;
     // The durable, config-resolved WAL home the GDD edit-session recovers
     // from — one home for the whole process, unlike the retired per-call
     // scratch dir (SPEC §6.7.6, G2).
@@ -155,7 +168,7 @@ async fn build_server(
     // partial/empty identity already failed LOUD inside `resolve_commit_identity`
     // (before serving a byte), never a silent half-signature.
     let commit_identity = common::resolve_commit_identity(config_path)?;
-    let server = HyllaServer::with_gdd_wal(scope, Arc::new(storage), wal_dir)
+    let server = HyllaServer::with_gdd_wal(scope, Arc::new(storage), wal_dir, content_embedding)
         .with_weights(weights)
         .with_trust(TrustGate::new(settings.clone()))
         // Wire the orch-only settings-admin family (EM4B/DL-89) so the
@@ -249,15 +262,35 @@ mod tests {
         assert_eq!(parsed.args.shadow_id.as_deref(), Some("shadow exact"));
     }
 
+    /// Route the fixture embedding declaration names. Never dialled: serve
+    /// RESOLVES the declaration, and only an ingest would issue a request.
+    const FIXTURE_EMBED_BASE_URL: &str = "http://127.0.0.1:1/v1";
+
     /// Writes a serve config under a fresh tmp `data_dir` (so `settings.db` and
-    /// the WAL land in the sandbox, never the cwd), with an in-memory corpus.
-    /// Optional `[gdd] commit_*` lines are appended verbatim.
+    /// the WAL land in the sandbox, never the cwd), with an in-memory corpus and
+    /// the complete embedding declaration serve now requires. Optional
+    /// `[gdd] commit_*` lines are appended verbatim.
     fn write_serve_config(dir: &std::path::Path, identity_lines: &str) -> camino::Utf8PathBuf {
+        write_config_body(
+            dir,
+            identity_lines,
+            &hylla_test_support::embed_content_declaration(FIXTURE_EMBED_BASE_URL),
+        )
+    }
+
+    /// [`write_serve_config`] with the embedding declaration under the caller's
+    /// control, so the undeclared arm is written from the SAME body the declared
+    /// arm uses and differs in exactly that one block.
+    fn write_config_body(
+        dir: &std::path::Path,
+        identity_lines: &str,
+        embed_lines: &str,
+    ) -> camino::Utf8PathBuf {
         let root = dir.join("state");
         let wal = dir.join("gdd-wal");
         let path = camino::Utf8PathBuf::from_path_buf(dir.join("hylla.toml")).unwrap();
         let body = format!(
-            "data_dir = {root:?}\n\n[storage]\ndb_path = \":memory:\"\n\n[gdd]\nwal_dir = {wal:?}\n{identity_lines}",
+            "data_dir = {root:?}\n\n[storage]\ndb_path = \":memory:\"\n\n[gdd]\nwal_dir = {wal:?}\n{identity_lines}\n{embed_lines}",
             root = root.to_str().unwrap(),
             wal = wal.to_str().unwrap(),
         );
@@ -410,6 +443,34 @@ mod tests {
             .await
             .expect("no-identity config still builds");
         assert!(dir.path().join("state").join("settings.db").is_file());
+    }
+
+    /// EMBEDDINGS REQUIRED at the serve surface: an otherwise-complete config
+    /// with NO `models.embed_content` is refused with the typed
+    /// [`hylla_ingest::ContentRuntimeError::CorpusWidthUnresolved`] — never
+    /// downgraded to a vector-less serve. Driven through [`run`], so the refusal
+    /// also proves control never reaches `serve_stdio` and no byte is served.
+    /// The absent `settings.db` is the no-mutation half: every later wiring step
+    /// that would touch durable state is downstream of this reject.
+    #[tokio::test]
+    async fn undeclared_embed_content_refuses_to_serve() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = write_config_body(dir.path(), "", "");
+
+        let err = run(Some(&config), &unrestricted_args())
+            .await
+            .expect_err("a vector-less corpus must not be served");
+        assert!(
+            matches!(
+                err.downcast_ref::<hylla_ingest::ContentRuntimeError>(),
+                Some(hylla_ingest::ContentRuntimeError::CorpusWidthUnresolved)
+            ),
+            "got {err:#}"
+        );
+        assert!(
+            !dir.path().join("state").join("settings.db").exists(),
+            "the reject precedes every durable-state step"
+        );
     }
 
     /// A PARTIAL commit identity (`commit_name` without `commit_email`) fails
