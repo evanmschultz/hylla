@@ -110,12 +110,15 @@ pub fn make_many_nodes(artifact: &ArtifactRef, count: usize, version: i64) -> Ve
 /// bound is a reject rather than an unbounded client.
 ///
 /// # Panics
-/// When `base_url` carries a `"` or `\`, which a TOML basic string cannot hold
-/// verbatim — emitting malformed TOML would surface far from its cause.
+/// When `base_url` carries any character a TOML basic string cannot hold
+/// verbatim — `"`, `\`, or a control character other than tab — because
+/// emitting malformed TOML would surface far from its cause.
 pub fn embed_content_declaration(base_url: &str) -> String {
     assert!(
-        !base_url.contains(['"', '\\']),
-        "base_url is emitted as a TOML basic string: {base_url}"
+        !base_url
+            .chars()
+            .any(|c| matches!(c, '"' | '\\') || (c.is_control() && c != '\t')),
+        "base_url is emitted as a TOML basic string: {base_url:?}"
     );
     format!(
         "[models.embed_content]\n\
@@ -150,43 +153,62 @@ pub fn make_changeset(scope: Scope, nodes: Vec<Node>) -> ChangeSet {
 mod tests {
     use super::*;
 
-    /// Leaf presence is the assertable half here. RESOLUTION is NOT asserted:
-    /// this crate depends on neither `hylla-config` nor `hylla-ingest`, and a
-    /// hand-rolled parser would prove a fixture against itself rather than
-    /// against the production resolver — the consuming crates own that.
+    const BASE_URL: &str = "http://127.0.0.1:1/v1";
+
+    /// SYNTAX is the assertable half here. RESOLUTION is NOT asserted: this
+    /// crate depends on neither `hylla-config` nor `hylla-ingest`, and a
+    /// hand-rolled resolver would prove a fixture against itself rather than
+    /// against the production one — the consuming crates own that.
+    fn parsed(base_url: &str) -> toml::Table {
+        let emitted = embed_content_declaration(base_url);
+        emitted
+            .parse::<toml::Table>()
+            .unwrap_or_else(|e| panic!("emitted declaration is not TOML: {e}\n{emitted}"))
+    }
+
+    /// Keyed, never substring: `connect_timeout_ms = 5000` CONTAINS
+    /// `timeout_ms = `, so a substring table cannot tell the request timeout
+    /// from its absence — the one leaf no-silent-caps cares most about.
     #[test]
     fn declaration_carries_every_leaf_the_resolver_rejects_the_absence_of() {
-        let toml = embed_content_declaration("http://127.0.0.1:1/v1");
+        let doc = parsed(BASE_URL);
+        let embed = doc["models"]["embed_content"].clone();
         for leaf in [
-            "[models.embed_content]",
-            "model = ",
-            "embedding_dim = ",
-            "max_input_tokens = ",
-            "margin = ",
-            "tokenizer = ",
-            "fallback_policy = ",
-            "[providers.fixture]",
-            "base_url = \"http://127.0.0.1:1/v1\"",
-            "timeout_ms = ",
-            "connect_timeout_ms = ",
+            "model",
+            "embedding_dim",
+            "max_input_tokens",
+            "margin",
+            "tokenizer",
+            "fallback_policy",
         ] {
-            assert!(toml.contains(leaf), "missing {leaf} in:\n{toml}");
+            assert!(embed.get(leaf).is_some(), "missing {leaf} in:\n{embed}");
         }
+        let provider = doc["providers"]["fixture"].clone();
+        for leaf in ["base_url", "auth_mode", "timeout_ms", "connect_timeout_ms"] {
+            assert!(provider.get(leaf).is_some(), "missing {leaf} in:\n{provider}");
+        }
+        assert_eq!(provider["base_url"].as_str(), Some(BASE_URL));
     }
 
     /// A fixture that named a key variable would make every consumer depend on
     /// ambient env and put a secret one edit away.
     #[test]
     fn declaration_names_no_secret() {
-        let toml = embed_content_declaration("http://127.0.0.1:1/v1");
-        assert!(toml.contains("auth_mode = \"none\""), "{toml}");
-        assert!(!toml.contains("key_env_var"), "{toml}");
-        assert!(!toml.contains("api_key"), "{toml}");
+        let provider = parsed(BASE_URL)["providers"]["fixture"].clone();
+        assert_eq!(provider["auth_mode"].as_str(), Some("none"));
+        assert!(provider.get("key_env_var").is_none(), "{provider}");
+        assert!(provider.get("api_key").is_none(), "{provider}");
     }
 
     #[test]
     #[should_panic(expected = "TOML basic string")]
     fn a_base_url_unrepresentable_in_a_basic_string_fails_loud() {
         let _ = embed_content_declaration("http://127.0.0.1:1/\"v1");
+    }
+
+    #[test]
+    #[should_panic(expected = "TOML basic string")]
+    fn a_base_url_carrying_a_raw_newline_fails_loud() {
+        let _ = embed_content_declaration("http://127.0.0.1:1/v1\nmodel = \"smuggled\"");
     }
 }

@@ -1958,6 +1958,20 @@ mod tests {
         IngestPipeline::new(storage, None, blobs)
     }
 
+    /// Pipeline carrying the shared fixture embedding declaration, for the tests
+    /// whose subject is downstream of the eligible-content declaration gate.
+    fn embedding_pipeline(
+        storage: LibsqlStorage,
+        blobs: FsBlobStore,
+    ) -> IngestPipeline<LibsqlStorage, PdfiumDocLoader, FsBlobStore> {
+        pipeline(storage, blobs).with_content_embedding(crate::testing::content_embedding_runtime())
+    }
+
+    /// Store matching the shared fixture declaration's width.
+    async fn embedding_store() -> LibsqlStorage {
+        vector_store(crate::testing::dimension()).await
+    }
+
     #[tokio::test]
     async fn applied_checkpoint_retry_finalizes_and_replays_the_exact_report() {
         let repo = TempDir::new().expect("tempdir");
@@ -1966,10 +1980,10 @@ mod tests {
         let root = utf8_root(&repo);
         let artifact = ArtifactRef::new("github.com/me/applied-recovery", "main").unwrap();
         let version = Snapshot::committed(1).unwrap();
-        let storage = store().await;
+        let storage = embedding_store().await;
         let observer = storage.clone();
         let (blobs, _blob_dir) = blob_store();
-        let pipeline = pipeline(storage, blobs);
+        let pipeline = embedding_pipeline(storage, blobs);
         pipeline.arm_test_stop_after_candidate_apply();
 
         let stopped = pipeline
@@ -2024,10 +2038,10 @@ mod tests {
             label: Some("v0.0.42".to_owned()),
             git_hash: Some("0123456789abcdef".to_owned()),
         };
-        let storage = store().await;
+        let storage = embedding_store().await;
         let observer = storage.clone();
         let (blobs, _blob_dir) = blob_store();
-        let pipeline = pipeline(storage, blobs);
+        let pipeline = embedding_pipeline(storage, blobs);
         pipeline.arm_test_stop_after_candidate_apply();
 
         let stopped = pipeline
@@ -2172,7 +2186,7 @@ mod tests {
         let cancel = CancelToken::new();
 
         let (b1, _d1) = blob_store();
-        let serial = pipeline(store().await, b1);
+        let serial = embedding_pipeline(embedding_store().await, b1);
         let serial_report = serial
             .ingest_inner(
                 &root,
@@ -2190,7 +2204,7 @@ mod tests {
             .expect("serial ingest");
 
         let (b8, _d8) = blob_store();
-        let parallel = pipeline(store().await, b8);
+        let parallel = embedding_pipeline(embedding_store().await, b8);
         let parallel_report = parallel
             .ingest_inner(
                 &root,
@@ -2308,9 +2322,9 @@ mod tests {
         .expect("write untracked file");
 
         let artifact = ArtifactRef::new("github.com/me/dirty-ok", "main").unwrap();
-        let storage = store().await;
+        let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
-        let p = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+        let p = embedding_pipeline(storage.clone(), blobs);
 
         let report = p
             .ingest_allow_dirty(
@@ -2353,9 +2367,9 @@ mod tests {
 
         let artifact = ArtifactRef::new("github.com/me/reconcile", "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
-        let storage = store().await;
+        let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
-        let p = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+        let p = embedding_pipeline(storage.clone(), blobs);
 
         // Clean first ingest at committed band 1.
         let first = p
@@ -2431,9 +2445,9 @@ mod tests {
         let root = utf8_root(&dir);
         let artifact = ArtifactRef::new("github.com/me/reingest-surfaces", "main").unwrap();
 
-        let storage = store().await;
+        let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
-        let pl = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs);
+        let pl = embedding_pipeline(storage, blobs);
 
         let first = pl
             .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
@@ -2474,9 +2488,9 @@ mod tests {
         std::fs::write(p.join("sub/lib.go"), "package sub\n\nfunc Lib() {}\n").expect("lib.go");
         let root = utf8_root(&dir);
 
-        let storage = store().await;
+        let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
-        let pl = pipeline(storage, blobs);
+        let pl = embedding_pipeline(storage, blobs);
         let report = pl
             .ingest(
                 &root,
@@ -2512,9 +2526,9 @@ mod tests {
         std::fs::write(p.join("README.md"), "# config only\n").expect("readme");
         let root = utf8_root(&dir);
 
-        let storage = store().await;
+        let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
-        let pl = pipeline(storage, blobs);
+        let pl = embedding_pipeline(storage, blobs);
         let report = pl
             .ingest(
                 &root,
@@ -2549,9 +2563,9 @@ mod tests {
         std::fs::write(p.join("README.md"), "# variants\n").expect("readme");
         let root = utf8_root(&dir);
 
-        let storage = store().await;
+        let storage = embedding_store().await;
         let (blobs, _bd) = blob_store();
-        let pl = pipeline(storage, blobs);
+        let pl = embedding_pipeline(storage, blobs);
         let report = pl
             .ingest(
                 &root,

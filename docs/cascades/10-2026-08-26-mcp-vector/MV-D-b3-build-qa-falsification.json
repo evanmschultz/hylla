@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: a test fixture emitting a complete embedding declaration in hylla-test-support claims more than it proves",
   "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently of MV-D-b3's own account: the fixture's leaf set was derived from the resolver's tests rather than from the resolver's own reject arms, so a leaf whose ABSENCE produces a typed error may be missing while the test still passes - it asserts presence of what was written, not completeness against what the resolver demands. Enumerate every typed rejection the resolver can raise for a missing leaf and check the fixture covers each. Note the builder stated plainly that TOML parse-validity is NOT asserted here; confirm that gap is real and bounded. THE HOUSE DEFECT, and it has now shipped FOUR times in this repo including once today: a test that asserts DECLARED VALUES rather than EXECUTED BEHAVIOUR, and therefore cannot fail for the reason the code exists. MV-B4-e1's helper test read back a model name, a dimension and a cap, passed, and hid an embedder that could not embed. For every assertion in scope, ask what would have to break for it to go red - and if the answer is 'nothing the droplet is about', say so.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-D-b3"
@@ -35,6 +35,37 @@
   "require_children_complete": false,
   "target_id": "MV-D-b3",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "REFUTED, and this is exactly why the cross-family lens is mandatory. The Opus PROOF twin reviewed the same droplet hours earlier, enumerated all twelve resolver rejection variants, mapped each to a covering leaf, and returned SUPPORTED WITH NO FINDINGS. Sol found two BLOCKING defects in the same bytes. Same-family review has a proven blind spot and it just proved itself again."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "BLOCKING 1 - ORCHESTRATOR BYTE-VERIFIED, AND IT IS THE VACUOUS-CONTROL CLASS IN ITS PUREST FORM. The presence table asserts the substring 'timeout_ms = ' (fixtures.rs:170). 'connect_timeout_ms = 5000' (fixtures.rs:133) CONTAINS that substring. So deleting the real request-timeout declaration at fixtures.rs:132 leaves every test GREEN while the resolver hard-rejects the missing key (hylla-config/src/providers.rs:237). The one leaf the no-silent-caps rule cares most about is the one leaf not actually locked. The proof lens checked that each leaf was PRESENT and never asked whether the ASSERTION could distinguish it - a substring is not a lock."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "BLOCKING 2 IS HALF MINE. Sol is right that nothing parses the emitted TOML, so appending an unterminated string preserves every assertion, and the public guard (fixtures.rs:116) rejects only quote and backslash - a base_url carrying a RAW NEWLINE passes it and emits invalid TOML. That hole is real and fixable here. But my acceptance clause demanded the fixture prove RESOLUTION, and this crate depends on neither hylla-config nor hylla-ingest; the builder said so plainly at fixtures.rs:153-156 and was right. I CONFLATED SYNTAX WITH RESOLUTION IN ONE CLAUSE. Syntax is assertable here and is now owed; resolution belongs to the consuming crate and moves to MV-D-c. The dev-only toml dependency is an ORCHESTRATOR decision, already made - manifests are never a builder's."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "MAJOR ACCEPTED AND ROUTED, NOT FIXED HERE: no assertion executes the parser or resolver, so model = \"\", tokenizer = \"unknown\", fallback_policy = \"resummarize\", or either timeout at 0 all retain every asserted substring and stay green. Those reject through EmptyModelId, TokenizerUnresolved, RuntimeInvalid and Deserialize respectively. Correctly a CONSUMER assertion - MV-D-c owns it. Sol also confirmed the useful negative: no required leaf is actually OMITTED, so the fixture's CONTENT is right and only its PROOF is weak."
+    }
+  ],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol HIGH, cross-family. Raw: scratchpad/sol_b3.jsonl, 48 lines, zero turn.failed",
+      "BLOCKING substring trap byte-verified by the orchestrator at fixtures.rs:170 vs :133",
+      "BLOCKING parse gap real; the resolution half was an unsatisfiable clause I wrote",
+      "Full rejection audit: no required leaf omitted - content correct, proof weak",
+      "Opus proof twin returned SUPPORTED with no findings on these same bytes"
+    ],
+    "ts": "2026-08-26"
+  }
 }

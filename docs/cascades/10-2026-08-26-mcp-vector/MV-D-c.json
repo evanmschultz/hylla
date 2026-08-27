@@ -12,7 +12,8 @@
   "blocked_by": [
     "MV-D-a",
     "MV-D-b3",
-    "MV-D-a1"
+    "MV-D-a1",
+    "MV-D-b3a"
   ],
   "paths": [
     "crates/hylla-mcp/src/lib.rs",

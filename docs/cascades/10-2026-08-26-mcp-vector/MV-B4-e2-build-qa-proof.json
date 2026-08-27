@@ -1,0 +1,40 @@
+{
+  "id": "MV-B4-e2-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: the migration of ~57 ingest test sites onto the shared embedding runtime does what its acceptance claims",
+  "objective": "Confirm each acceptance clause of MV-B4-e2 against PRODUCTION bytes and a re-run of its named tests. Re-derive every line number. Ask FIRST, per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion in scope to go red? A test asserting DECLARED VALUES rather than EXECUTED BEHAVIOUR cannot fail for the reason the code exists. Containment is not a lock.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4-e2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ZERO production LOC. Re-derive with git diff -U0 and confirm every src/pipeline.rs hunk header sits inside mod tests. Do not inherit the orchestrator's check - redo it.",
+    "NO TEST'S MEANING CHANGED. A migration adds a declaration; it must not relax an assertion, delete a case, or widen a tolerance. The head case was INVERTED deliberately - judge whether the inversion preserves the invariant or quietly weakens it.",
+    "The five deliberately-unmigrated sites in src/pipeline.rs are correctly left: two reject above the guard, three ARE the guard's own locks. Verify each claim against real bytes.",
+    "Sizing re-derived independently from git numstat (DL-152)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-ingest with CARGO_TARGET_DIR pinned to the standing gate dir."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B4-e2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

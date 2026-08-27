@@ -1,0 +1,40 @@
+{
+  "id": "MV-B4-e2-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "Falsify: the migration of ~57 ingest test sites onto the shared embedding runtime claims more than it proves",
+  "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently of MV-B4-e2's own account: the migration touched 42 sites across six files, and the highest-risk outcome is a site that now PASSES FOR A DIFFERENT REASON than it used to. Attaching a working embedder to a test changes what executes: an assertion that used to be reached via one path may now be reached via another, or short-circuit earlier. Find a migrated test that is green for a new reason. Second line: the head-case inversion replaced an assertion about vectorless report shape - establish whether the surviving free-candidate test genuinely covers what was removed, or whether coverage was lost and relabelled as refuted. Ask FIRST, per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion in scope to go red? A test asserting DECLARED VALUES rather than EXECUTED BEHAVIOUR cannot fail for the reason the code exists. Containment is not a lock.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4-e2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ZERO production LOC. Re-derive with git diff -U0 and confirm every src/pipeline.rs hunk header sits inside mod tests. Do not inherit the orchestrator's check - redo it.",
+    "NO TEST'S MEANING CHANGED. A migration adds a declaration; it must not relax an assertion, delete a case, or widen a tolerance. The head case was INVERTED deliberately - judge whether the inversion preserves the invariant or quietly weakens it.",
+    "The five deliberately-unmigrated sites in src/pipeline.rs are correctly left: two reject above the guard, three ARE the guard's own locks. Verify each claim against real bytes.",
+    "Sizing re-derived independently from git numstat (DL-152)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-ingest with CARGO_TARGET_DIR pinned to the standing gate dir."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B4-e2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

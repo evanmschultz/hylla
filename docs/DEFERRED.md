@@ -663,3 +663,32 @@ ingestion explicitly targets untrusted sources and this stops being adversary-mo
 prefixes bypassing the reference regex, unchecked tail boundaries accepting `SPEC.md:5x`, and a head
 wrong-bind through `(`. Those fire on an ordinary typo with no attacker present, and they are fix
 droplets, not deferrals.
+
+---
+
+## AF42 — non-discriminating substring assertions, repo-wide sweep
+
+**Class:** `assert!(x.contains("some_key = "))` locks nothing when a LONGER key in the same document
+contains that substring. Measured instance: `contains("timeout_ms = ")` was satisfied by
+`connect_timeout_ms = 5000`, so deleting the real request-timeout declaration left every test green
+while the production resolver hard-rejects the missing key.
+
+**Why deferred rather than swept now:** 185 `assert!(…contains(…))` sites exist across `crates/`, and
+the overwhelming majority are legitimate — error-message and rendered-output checks, where
+containment is exactly the intended semantics. The at-risk subset is narrow and specific: an asserted
+KEY-LIKE substring in a document that also declares a longer key sharing that prefix. Sweeping all
+185 by hand is neither droplet-sized nor honest work; most would be touched for nothing.
+
+**Falsifiable predicate for the sweep:** for each asserted substring `S` in a test over a generated
+document `D`, flag the site when some other line of `D` contains `S`. That is mechanically decidable
+and does not need a human to read all 185.
+
+**What would close it:** a check that applies the predicate above across the test corpus, plus fixes
+at whatever it flags. Anchoring on the whole line, on a parse, or on a value read back through the
+production reader all discriminate; containment does not.
+
+**Already fixed, do not re-open for these:** the `hylla-test-support` embedding-declaration fixture
+(MV-D-b3a).
+
+**Method authority for the class:** `docs/CASCADE_METHODOLOGY.md` §6.1 — the falsifying question is
+*could this assertion tell the difference?*, and it is asked before any other build-QA question.

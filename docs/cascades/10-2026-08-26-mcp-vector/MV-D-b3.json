@@ -63,6 +63,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "WAVE-GATE EVIDENCE, RUN BY THIS DROPLET: cargo check --workspace --all-targets --all-features exits 0 with exactly ONE warning - the dead_code on the MV-B4-a helper that has no caller until MV-B4-b lands. So the workspace type-checks clean today; it is the clippy -D warnings row that will be red until that chain closes. Stated as a measurement rather than an expectation."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ITS FALSIFICATION TWIN REFUTED IT AFTER THIS NODE WAS MARKED COMPLETE. The fixture's CONTENT is correct - Sol's full rejection audit found no required leaf omitted - but two of its assertions do not discriminate: the request-timeout check is satisfied by the connect-timeout line, and nothing parses the emitted TOML. Remedy is MV-D-b3a, which now also blocks MV-D-c. This node stays complete because what it BUILT was right; what it PROVED was not."
     }
   ],
   "outcome": {

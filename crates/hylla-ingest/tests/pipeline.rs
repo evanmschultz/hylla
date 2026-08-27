@@ -9,6 +9,7 @@ use camino::Utf8PathBuf;
 use hylla_blob_fs::FsBlobStore;
 use hylla_doc::PdfiumDocLoader;
 use hylla_ingest::pipeline::{IngestError, IngestPipeline};
+use hylla_ingest::testing;
 use hylla_model::{ArtifactRef, Snapshot};
 use hylla_storage::{ArtifactMeta, Storage, StorageError, WorkingOpen, WorkingSetOp};
 use hylla_storage_libsql::LibsqlStorage;
@@ -19,6 +20,26 @@ async fn store() -> LibsqlStorage {
     let storage = LibsqlStorage::open_in_memory().await.expect("open");
     storage.ensure_schema().await.expect("ensure_schema");
     storage
+}
+
+/// Store matching the shared fixture declaration's vector width.
+async fn embedding_store() -> LibsqlStorage {
+    let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    storage
+        .configure_embedding_dim(testing::dimension())
+        .expect("configure embedding dimension before schema");
+    storage.ensure_schema().await.expect("ensure_schema");
+    storage
+}
+
+/// Pipeline carrying the shared fixture embedding declaration, for the tests
+/// whose subject is downstream of the eligible-content declaration gate.
+fn embedding_pipeline(
+    storage: LibsqlStorage,
+    blobs: FsBlobStore,
+) -> IngestPipeline<LibsqlStorage, PdfiumDocLoader, FsBlobStore> {
+    IngestPipeline::new(storage, None, blobs)
+        .with_content_embedding(testing::content_embedding_runtime())
 }
 
 /// A small, real multi-language fixture repo: Rust source, a Markdown doc,
@@ -59,13 +80,13 @@ fn utf8_root(dir: &TempDir) -> Utf8PathBuf {
 
 #[tokio::test]
 async fn ingest_pipeline_ingests_a_real_multi_lang_fixture_repo_with_non_zero_counts() {
-    let storage = store().await;
+    let storage = embedding_store().await;
     let (blobs, _blob_dir) = blob_store();
     // No native pdfium library is bound in this test — `None` here proves a
     // code+markdown-only repo ingests without one (SPEC "no doc loader
     // configured" -> reported skip, not a hard failure, and this fixture has
     // no PDF/EPUB to even trigger that path).
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs);
+    let pipeline = embedding_pipeline(storage, blobs);
 
     let repo = fixture_repo();
     let root = utf8_root(&repo);
@@ -103,9 +124,9 @@ async fn ingest_pipeline_ingests_a_real_multi_lang_fixture_repo_with_non_zero_co
 
 #[tokio::test]
 async fn ingest_pipeline_rejects_a_re_ingest_at_a_non_forward_version() {
-    let storage = store().await;
+    let storage = embedding_store().await;
     let (blobs, _blob_dir) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs);
+    let pipeline = embedding_pipeline(storage, blobs);
 
     let repo = fixture_repo();
     let root = utf8_root(&repo);
@@ -138,9 +159,9 @@ async fn ingest_pipeline_rejects_a_re_ingest_at_a_non_forward_version() {
 /// or leave stray graph content behind).
 #[tokio::test]
 async fn rejected_reingest_is_a_pure_no_op_against_storage() {
-    let storage = store().await;
+    let storage = embedding_store().await;
     let (blobs, _blob_dir) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs);
+    let pipeline = embedding_pipeline(storage, blobs);
 
     let repo = fixture_repo();
     let root = utf8_root(&repo);
@@ -177,9 +198,9 @@ async fn rejected_reingest_is_a_pure_no_op_against_storage() {
 /// pipeline.rs's advance call to a blind upsert MUST fail this assertion.
 #[tokio::test]
 async fn display_name_is_preserved_through_a_reingest() {
-    let storage = store().await;
+    let storage = embedding_store().await;
     let (blobs, _blob_dir) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+    let pipeline = embedding_pipeline(storage.clone(), blobs);
 
     let repo = fixture_repo();
     let root = utf8_root(&repo);
@@ -321,9 +342,9 @@ async fn negative_multiple_of_scale_is_rejected_through_the_pipeline() {
 /// post-check would be clean.
 #[tokio::test]
 async fn non_committed_ingest_rejects_above_reconcile() {
-    let storage = store().await;
+    let storage = embedding_store().await;
     let (blobs, _blob_dir) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+    let pipeline = embedding_pipeline(storage.clone(), blobs);
 
     let repo = fixture_repo();
     let root = utf8_root(&repo);

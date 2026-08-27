@@ -28,6 +28,7 @@ use hylla_blob_fs::FsBlobStore;
 use hylla_doc::PdfiumDocLoader;
 use hylla_ingest::builder::build_id;
 use hylla_ingest::pipeline::IngestPipeline;
+use hylla_ingest::testing;
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, EdgeQuery, NodeId, NodeQuery, Scope, Snapshot,
 };
@@ -48,8 +49,21 @@ const REFERENCES_PROVENANCE: &str = "hylla-ingest.xfile_references@0.1.0";
 
 async fn store() -> LibsqlStorage {
     let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    storage
+        .configure_embedding_dim(testing::dimension())
+        .expect("configure embedding dimension before schema");
     storage.ensure_schema().await.expect("ensure_schema");
     storage
+}
+
+/// Every corpus here carries eligible content, so each ingest needs the shared
+/// fixture embedding declaration.
+fn pipeline(
+    storage: LibsqlStorage,
+    blobs: FsBlobStore,
+) -> IngestPipeline<LibsqlStorage, PdfiumDocLoader, FsBlobStore> {
+    IngestPipeline::new(storage, None, blobs)
+        .with_content_embedding(testing::content_embedding_runtime())
 }
 
 fn blob_store() -> (FsBlobStore, TempDir) {
@@ -144,7 +158,7 @@ async fn ingest_inline(
     let (_c, root) = write_corpus(files);
     let storage = store().await;
     let (blobs, _b) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+    let pipeline = pipeline(storage.clone(), blobs);
     let artifact = ArtifactRef::new(artifact_id, "main").unwrap();
     pipeline
         .ingest(&root, artifact.clone(), Snapshot::committed(1).unwrap())
@@ -178,7 +192,7 @@ async fn ingest_corpus(
     let (_c, root) = copy_corpus(lang);
     let storage = store().await;
     let (blobs, _b) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+    let pipeline = pipeline(storage.clone(), blobs);
     let artifact = ArtifactRef::new(artifact_id, "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     pipeline
@@ -335,7 +349,7 @@ async fn rust_references_idempotent_and_bind_by_import_graph() {
     let (_c, root) = copy_corpus("rust");
     let storage = store().await;
     let (blobs, _b) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+    let pipeline = pipeline(storage.clone(), blobs);
     let artifact = ArtifactRef::new("github.com/me/xref-rust-idem", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
 
@@ -433,7 +447,7 @@ async fn qualified_path_collision_emits_no_reference() {
     ]);
     let storage = store().await;
     let (blobs, _b) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+    let pipeline = pipeline(storage.clone(), blobs);
     let artifact = ArtifactRef::new("github.com/me/xref-qualcollide", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     pipeline
@@ -471,7 +485,7 @@ async fn fn_body_use_only_emits_no_reference() {
     ]);
     let storage = store().await;
     let (blobs, _b) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+    let pipeline = pipeline(storage.clone(), blobs);
     let artifact = ArtifactRef::new("github.com/me/xref-bodyuse", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     pipeline
@@ -502,7 +516,7 @@ async fn self_reference_via_reexport_is_dropped() {
     ]);
     let storage = store().await;
     let (blobs, _b) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+    let pipeline = pipeline(storage.clone(), blobs);
     let artifact = ArtifactRef::new("github.com/me/xref-selfref", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     pipeline

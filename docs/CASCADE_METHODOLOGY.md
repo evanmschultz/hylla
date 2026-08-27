@@ -589,6 +589,34 @@ the build with findings injected.
 found a false root cause round 1 had passed over. Sol owns falsification; never run falsification
 on the same family as the builder.
 
+### 6.1 THE FIRST QUESTION EVERY FALSIFICATION TWIN ASKS — can this test fail at all?
+
+**A test that asserts DECLARED VALUES rather than EXECUTED BEHAVIOUR cannot fail for the reason the
+code exists.** It is green from birth and stays green through the defect it was written to catch.
+This is the highest-yield question available to a build-QA lens, so it is asked FIRST, on every
+assertion in scope: *what would have to break for this to go red?* An answer of "nothing the droplet
+is about" is a finding.
+
+**Two measured shapes, both of which reached `complete` before a lens caught them:**
+
+1. **Declared-value readback.** A test constructs a fixture and asserts the constants the same file
+   declares. One such test passed while the embedder it wrapped could not embed at all — the
+   assertions never executed an embed. A *consumer* found it, not QA.
+2. **Substring containment that another line satisfies.** Asserting `contains("timeout_ms = ")`
+   against a document that also holds `connect_timeout_ms = 5000` locks NOTHING: delete the real
+   declaration and the test stays green. **Containment is not a lock.** Anchor on the whole line, or
+   on a parse, or on a value read back through the production reader.
+
+**The general rule: prove the assertion DISCRIMINATES.** Delete or corrupt the one thing it claims
+to lock and show it goes red. A fix that is asserted but not demonstrated belongs to the same class
+as the defect it repairs.
+
+**Note the asymmetry — this is why the twins are structurally different, not two reviewers.** A
+proof lens can verify every leaf is PRESENT, enumerate every rejection arm, and correctly return
+SUPPORTED, because presence is genuinely what it checks. Only the falsifying question — *could this
+assertion tell the difference?* — reaches the defect. Both shapes above were returned SUPPORTED with
+no findings by a proof lens over the same bytes.
+
 ## 7. `blocked_by` — the ONLY ordering primitive
 
 Planners set `blocked_by` at creation on every child depending on a sibling. A child cannot start

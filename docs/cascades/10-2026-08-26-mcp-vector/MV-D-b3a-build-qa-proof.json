@@ -1,0 +1,40 @@
+{
+  "id": "MV-D-b3a-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-D",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": null,
+  "title": "Proof: the repair locking the fixture's timeouts and TOML validity does what its acceptance claims",
+  "objective": "Confirm each acceptance clause of MV-D-b3a against PRODUCTION bytes and a re-run of its named tests. Re-derive every line number. Ask FIRST, per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion in scope to go red? A test asserting DECLARED VALUES rather than EXECUTED BEHAVIOUR cannot fail for the reason the code exists. Containment is not a lock.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-D-b3a"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "EVERY leaf assertion DISCRIMINATES. Re-run the discrimination proof yourself for at least one leaf the builder did NOT demonstrate - it proved the request timeout; pick another.",
+    "The widened guard rejects every character illegal in a TOML basic string and still ADMITS tab, which is legal. An over-broad guard that rejects valid input is also a defect.",
+    "SYNTAX only. No hylla-config or hylla-ingest dependency entered this crate.",
+    "Sizing re-derived independently from git numstat (DL-152)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-test-support with CARGO_TARGET_DIR pinned to the standing gate dir."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-D-b3a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

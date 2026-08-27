@@ -1,0 +1,69 @@
+{
+  "id": "MV-D-b3a",
+  "cascade": "mcp-vector",
+  "parent": "MV-D",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Lock the fixture's timeouts and its TOML validity",
+  "objective": "Two defects in the embedding-declaration fixture's own tests. (1) The presence assertion for the request timeout is a SUBSTRING of the connect-timeout line, so the request timeout is not locked at all - deleting it leaves every test green while the resolver rejects it. (2) Nothing parses the emitted TOML, and the public guard rejects only quote and backslash, so a base_url carrying a raw newline emits malformed TOML that every assertion still accepts.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "MV-D-b3"
+  ],
+  "paths": [
+    "crates/hylla-test-support/src/fixtures.rs"
+  ],
+  "crates": [
+    "hylla-test-support"
+  ],
+  "acceptance": [
+    "EVERY leaf assertion DISCRIMINATES. Deleting any single declared line must turn a test red. Prove it for the timeout pair specifically - that is the pair that failed. Substring containment is not a lock; anchor on the line, not on a fragment another line satisfies.",
+    "The emitted declaration is PARSED as TOML and the parse is asserted to succeed. This is SYNTAX validity only. Do NOT attempt to assert RESOLUTION here - this crate depends on neither hylla-config nor hylla-ingest, and resolution belongs to the consuming crate. The prior docstring's reasoning on that point was correct and stands.",
+    "The base_url guard rejects any character that cannot sit in a TOML basic string, not just quote and backslash. A raw newline currently passes and emits invalid TOML. Keep the fail-loud panic and its should_panic test.",
+    "toml is ALREADY added as a dev-dependency by the orchestrator. Do NOT edit any Cargo.toml. Zero production symbols; the fixture's public signature is unchanged."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 6,
+    "test_loc": 50,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-test-support with CARGO_TARGET_DIR pinned to the standing gate dir. Disjoint from every other lane in flight."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED WITH A REAL DEMONSTRATION, which is what the droplet asked for and what the original defect lacked. The builder deleted the request-timeout line, ran the test, and captured it going RED - and the captured failure text shows 'connect_timeout_ms = 5000' still present in the parsed table while the assertion fires. That is precisely what the old substring table could not do. Restored, GREEN at 13/13. ORCHESTRATOR-VERIFIED on a quiet tree: 353/353 across both crates."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE FIX IS STRUCTURAL, NOT A PATCHED STRING. It stopped grepping the emitted text entirely and now parses into a toml::Table, asserting KEYED presence per table. connect_timeout_ms is a distinct KEY and can never contain timeout_ms, so the whole class is designed out rather than the one instance fixed - which is the \u00a711.3 rule 3 standard. The parse assertion closes the second BLOCKING at the same time: malformed TOML can no longer pass any fixture test."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "GUARD WIDENED CORRECTLY AND WITH A REASON: was quote-and-backslash, now also every control character EXCEPT tab, because tab IS legal in a TOML basic string. The builder got that carve-out right rather than banning all control characters. New newline test smuggles a model = \"smuggled\" payload, so it proves the guard blocks INJECTION and not merely malformed output. The boundary held: no hylla-config or hylla-ingest dependency, syntax only. The MAJOR - that nothing executes the resolver - stays owed by MV-D-c, correctly untouched."
+    }
+  ],
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "Discrimination proof: RED with connect_timeout_ms present, GREEN after restore",
+      "hylla-test-support 13/13 (was 12, +1 newline should_panic)",
+      "Keyed toml::Table assertions replace substring greps - class designed out",
+      "Audit: 0 git mutations, 0 out-of-scope; no Cargo.toml touched by the builder"
+    ],
+    "ts": "2026-08-26"
+  }
+}

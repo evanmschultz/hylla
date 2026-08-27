@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Migrate the test sites the hard-fail guard invalidates",
   "objective": "Attach a runtime at every existing test site that ingests ELIGIBLE content without one, and INVERT the standing test that asserts a vector-less ingest of a real fixture repo SUCCEEDS - that assertion is what the guard directly refutes, and it must flip rather than be deleted. Add the DL-161 sibling proving a ZERO-ELIGIBLE ingest still succeeds with zero rows. THE SITE SET IS MV-B4-P0'S ENUMERATED TABLE, not the inherited estimate.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B4-e1",
@@ -91,7 +91,37 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "PATHS RE-DERIVED FROM THE MEASURED SITE SET - eight files, not three. The previous list was inherited from the parent at split time and could not cover the work. Only the cfg(test) sites in hylla-mcp and hylla-fe-api are in scope; the PRODUCTION error mapping in that fe-api file belongs to MV-B4-d and must not be touched here. Two things the next builder must NOT redo: the DL-161 zero-eligible exemption and the reconcile-ordering lock both already landed with MV-B4-b. One thing that is NOT a fixture swap: the publication-intent test fails because the guard preempts an arming path, which needs a decision rather than a one-line change."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED, and it closed the deliberate red state: hylla-ingest 340/340 (3 pre-existing ignores), from a 283/57 baseline. ORCHESTRATOR-VERIFIED INDEPENDENTLY, not accepted on the report - re-ran -p hylla-test-support -p hylla-ingest on a quiet tree, 353/353. Tool-call audit: 50 file ops, 28 bash, 3 graphify, ZERO git mutations, ZERO out-of-scope calls. Zero production LOC: every diff hunk header in src/pipeline.rs reads 'mod tests {', orchestrator-verified with git diff -U0."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT RECONCILED THE 51-vs-57 DISCREPANCY THAT THREE PRIOR PASSES LEFT OPEN, and the answer is that BOTH NUMBERS WERE RIGHT AND NEITHER BOUNDS THE OTHER - they count DIFFERENT UNITS. 51 = no-runtime ingest CALL SITES; 57 = FAILING TESTS. The mapping is many-to-many in both directions: tests/xfile_references.rs has 7 call sites behind 24 failing tests because two helpers fan out, while tests/pipeline.rs has 14 call sites inside 8 tests. Per-file failures 9+5+18+24+1 = 57 exactly. THE INVENTORY IS STILL THE DEFECT: it publishes three aggregate integers and no per-file rows, so an aggregate reconciliation remains impossible from the document alone. Rows owed there."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE HEAD CASE WAS INVERTED, NOT DELETED, and the builder made the right distinction: the old 'nonzero nodes without embedding' assertion is not LOST coverage, it is REFUTED coverage - an eligible-content vectorless ingest can no longer complete by construction, so a test asserting that it does would be asserting a state the guard forbids. The vectorless REPORT SHAPE stays covered by the free-candidate test. Five sites deliberately left undeclared and named: two reject above the guard, three ARE the guard's and DL-161's own locks and would be self-defeating to migrate."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "AND IT FOUND THE THING THIS WHOLE CASCADE EXISTS TO FIX - a PRODUCTION gap, not a test gap, ORCHESTRATOR BYTE-VERIFIED. hylla-fe-api/src/api.rs:406 calls code_only_pipeline(storage) with NO embedding declaration, and hylla-mcp/src/tools/ingest.rs:456 builds IngestPipeline::new(adapter, doc_loader, blobs) with no runtime. hylla-cli/src/cmd/ingest.rs:190 is the ONLY wired production surface. Sharpest detail: hylla-fe-api/src/lib.rs:31 RE-EXPORTS resolve_content_embedding_runtime and api.rs never calls it - the resolver is in hand and unused. So the guard did not BREAK those surfaces, it REVEALED they never satisfied EMBEDDINGS REQUIRED. 20 red tests (14 fe-api, 6 mcp) are the honest signal of that, and they stay red until MV-B5a and MV-D-c land. THOSE DROPLETS ALREADY EXIST AND ALREADY OWN THESE EXACT PATHS - the builder's two BLOCKED items are planned work, not new defects, and it correctly refused to reach outside its scope to paper over either."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "hylla-ingest 340/340 from 283/57; orchestrator re-ran 353/353 across both crates",
+      "Zero production LOC: every src/pipeline.rs hunk header inside mod tests",
+      "Audit: 0 git mutations, 0 out-of-scope, 3 graphify calls",
+      "51-vs-57 reconciled: call sites vs failing tests, many-to-many, 9+5+18+24+1=57",
+      "Production gap found and byte-verified: fe-api api.rs:406, mcp ingest.rs:456"
+    ],
+    "ts": "2026-08-26"
+  }
 }

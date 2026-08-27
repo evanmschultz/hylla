@@ -24,6 +24,7 @@ use hylla_blob_fs::FsBlobStore;
 use hylla_doc::PdfiumDocLoader;
 use hylla_ingest::builder::{build_id, file_node_id};
 use hylla_ingest::pipeline::IngestPipeline;
+use hylla_ingest::testing;
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeQuery, NodeId, NodeQuery, Scope, Snapshot,
 };
@@ -32,8 +33,21 @@ use tempfile::TempDir;
 
 async fn store() -> LibsqlStorage {
     let storage = LibsqlStorage::open_in_memory().await.expect("open");
+    storage
+        .configure_embedding_dim(testing::dimension())
+        .expect("configure embedding dimension before schema");
     storage.ensure_schema().await.expect("ensure_schema");
     storage
+}
+
+/// Every corpus here carries eligible content, so each ingest needs the shared
+/// fixture embedding declaration.
+fn pipeline(
+    storage: LibsqlStorage,
+    blobs: FsBlobStore,
+) -> IngestPipeline<LibsqlStorage, PdfiumDocLoader, FsBlobStore> {
+    IngestPipeline::new(storage, None, blobs)
+        .with_content_embedding(testing::content_embedding_runtime())
 }
 
 fn blob_store() -> (FsBlobStore, TempDir) {
@@ -130,7 +144,7 @@ async fn golden_rust_resolved_rows_present_and_conditional_gap_skip_reported() {
 
     let storage = store().await;
     let (blobs, _b) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+    let pipeline = pipeline(storage.clone(), blobs);
     let artifact = ArtifactRef::new("github.com/me/xgold-rust", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     pipeline
@@ -224,7 +238,7 @@ async fn golden_other_langs_negative_half_hard_positive_rows_skip_reported() {
 
         let storage = store().await;
         let (blobs, _b) = blob_store();
-        let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+        let pipeline = pipeline(storage.clone(), blobs);
         let artifact = ArtifactRef::new(format!("github.com/me/xgold-{lang}"), "main").unwrap();
         let scope = Scope::Artifact(artifact.clone());
         pipeline
@@ -316,7 +330,7 @@ async fn python_import_colliding_with_tier2_site_never_binds_the_substrate_node(
 
     let storage = store().await;
     let (blobs, _bd) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+    let pipeline = pipeline(storage.clone(), blobs);
     let artifact = ArtifactRef::new("github.com/me/tier2collide", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     pipeline
@@ -357,7 +371,7 @@ async fn cross_file_imports_bind_real_targets_and_never_the_distractor() {
     // shares the same underlying db (per the pipeline's own dirty-tree test).
     let storage = store().await;
     let (blobs, _blob_dir) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+    let pipeline = pipeline(storage.clone(), blobs);
 
     let artifact = ArtifactRef::new("github.com/me/xfile", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
@@ -439,7 +453,7 @@ async fn reingest_unchanged_corpus_is_idempotent() {
     let (_corpus, root) = copy_rust_corpus();
     let storage = store().await;
     let (blobs, _blob_dir) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+    let pipeline = pipeline(storage.clone(), blobs);
 
     let artifact = ArtifactRef::new("github.com/me/xfile-idem", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
@@ -504,7 +518,7 @@ async fn impl_method_never_shadows_top_level_fn_of_same_name() {
 
     let storage = store().await;
     let (blobs, _bd) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+    let pipeline = pipeline(storage.clone(), blobs);
     let artifact = ArtifactRef::new("github.com/me/implshadow", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     pipeline
@@ -561,7 +575,7 @@ async fn decorated_python_def_binds_inner_fn_never_the_decorator_wrapper() {
 
     let storage = store().await;
     let (blobs, _bd) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+    let pipeline = pipeline(storage.clone(), blobs);
     let artifact = ArtifactRef::new("github.com/me/decorated", "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     pipeline
@@ -640,7 +654,7 @@ async fn ingest_probe(
     let root = Utf8PathBuf::from_path_buf(p.to_path_buf()).expect("utf8 root");
     let storage = store().await;
     let (blobs, _bd) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
+    let pipeline = pipeline(storage.clone(), blobs);
     let artifact = ArtifactRef::new(artifact_id, "main").unwrap();
     let scope = Scope::Artifact(artifact.clone());
     pipeline

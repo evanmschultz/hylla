@@ -94,33 +94,37 @@ fn utf8_root(dir: &TempDir) -> Utf8PathBuf {
     Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 repo tempdir")
 }
 
+/// A graph containing eligible content may not publish without vectors
+/// (DL-161), so the undeclared ingest of a content-bearing fixture is a typed
+/// reject naming the eligible count — never a vectorless success report.
 #[tokio::test]
-async fn vectorless_pipeline_reports_nonzero_nodes_without_embedding() {
+async fn vectorless_pipeline_rejects_eligible_content_without_a_declaration() {
     let storage = store(None).await;
     let (blobs, _blob_dir) = blob_store();
-    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage, None, blobs);
+    let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), None, blobs);
     let repo = fixture_repo();
+    let artifact = ArtifactRef::new("example/vectorless", "main").expect("artifact");
 
-    let report = pipeline
+    let error = pipeline
         .ingest(
             &utf8_root(&repo),
-            ArtifactRef::new("example/vectorless", "main").expect("artifact"),
+            artifact.clone(),
             Snapshot::committed(1).expect("committed snapshot"),
         )
         .await
-        .expect("vectorless ingest succeeds");
+        .expect_err("undeclared ingest of eligible content must reject");
 
-    assert!(report.embedding.is_vectorless());
     assert!(
-        report
-            .embedding
-            .nodes_seen()
-            .expect("known vectorless count")
-            > 0,
-        "the real structural ingest must observe nodes"
+        matches!(
+            error,
+            IngestError::MissingEmbeddingDeclaration { eligible_nodes } if eligible_nodes > 0
+        ),
+        "expected MissingEmbeddingDeclaration with a real eligible count, got {error:?}"
     );
-    assert_eq!(report.embedding.prepared_count(), None);
-    assert_eq!(report.embedding.embedded(), None);
+    assert!(matches!(
+        Storage::get_artifact(&storage, &artifact).await,
+        Err(StorageError::ArtifactNotFound(_))
+    ));
 }
 
 #[tokio::test]
