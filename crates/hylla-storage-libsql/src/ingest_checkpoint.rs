@@ -2648,7 +2648,14 @@ mod tests {
     async fn hydrates_applied_checkpoint_through_storage_port() {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
-        insert_row(&storage, "applied", 1, vec![1, 2, 3], None).await;
+        insert_row(
+            &storage,
+            "applied",
+            i64::from(INGEST_RECEIPT_PAYLOAD_VERSION),
+            vec![1, 2, 3],
+            None,
+        )
+        .await;
 
         let checkpoint = Storage::ingest_checkpoint(&storage, &artifact())
             .await
@@ -2684,7 +2691,14 @@ mod tests {
     async fn hydrates_finalized_checkpoint_with_exact_receipt() {
         let storage = LibsqlStorage::open_in_memory().await.expect("open");
         storage.ensure_schema().await.expect("schema");
-        insert_row(&storage, "finalized", 1, vec![1], Some(vec![9, 8, 7])).await;
+        insert_row(
+            &storage,
+            "finalized",
+            i64::from(INGEST_RECEIPT_PAYLOAD_VERSION),
+            vec![1],
+            Some(vec![9, 8, 7]),
+        )
+        .await;
 
         let checkpoint = storage
             .ingest_checkpoint(&artifact())
@@ -2801,7 +2815,14 @@ mod tests {
 
         for (values, needle) in corruptions {
             let storage = permissive_storage().await;
-            insert_row(&storage, "applied", 1, vec![1], None).await;
+            insert_row(
+                &storage,
+                "applied",
+                i64::from(INGEST_RECEIPT_PAYLOAD_VERSION),
+                vec![1],
+                None,
+            )
+            .await;
             storage
                 .conn
                 .execute(
@@ -2851,7 +2872,14 @@ mod tests {
             ),
         ] {
             let storage = permissive_storage().await;
-            insert_row(&storage, state, 1, vec![1], result).await;
+            insert_row(
+                &storage,
+                state,
+                i64::from(INGEST_RECEIPT_PAYLOAD_VERSION),
+                vec![1],
+                result,
+            )
+            .await;
             let error = Storage::ingest_checkpoint(&storage, &artifact())
                 .await
                 .expect_err("corrupt checkpoint");
@@ -2867,11 +2895,14 @@ mod tests {
     #[tokio::test]
     async fn unsupported_payload_version_is_typed() {
         let storage = permissive_storage().await;
-        insert_row(&storage, "applied", 2, vec![1], None).await;
+        // Subject is a version the binary does NOT support, so it must track the
+        // constant rather than pin a literal that a bump turns into the current one.
+        let unsupported = INGEST_RECEIPT_PAYLOAD_VERSION + 1;
+        insert_row(&storage, "applied", i64::from(unsupported), vec![1], None).await;
 
         assert!(matches!(
             Storage::ingest_checkpoint(&storage, &artifact()).await,
-            Err(StorageError::IngestPayloadVersionUnsupported { version: 2 })
+            Err(StorageError::IngestPayloadVersionUnsupported { version }) if version == unsupported
         ));
     }
 
@@ -2886,7 +2917,14 @@ mod tests {
             ("nodes_written", Value::Integer(-1), "nodes_written"),
         ] {
             let storage = permissive_storage().await;
-            insert_row(&storage, "applied", 1, vec![1], None).await;
+            insert_row(
+                &storage,
+                "applied",
+                i64::from(INGEST_RECEIPT_PAYLOAD_VERSION),
+                vec![1],
+                None,
+            )
+            .await;
             storage
                 .conn
                 .execute(
@@ -2917,8 +2955,22 @@ mod tests {
     #[tokio::test]
     async fn multiple_legacy_rows_fail_cardinality_check() {
         let storage = permissive_storage().await;
-        insert_row(&storage, "applied", 1, vec![1], None).await;
-        insert_row(&storage, "applied", 1, vec![2], None).await;
+        insert_row(
+            &storage,
+            "applied",
+            i64::from(INGEST_RECEIPT_PAYLOAD_VERSION),
+            vec![1],
+            None,
+        )
+        .await;
+        insert_row(
+            &storage,
+            "applied",
+            i64::from(INGEST_RECEIPT_PAYLOAD_VERSION),
+            vec![2],
+            None,
+        )
+        .await;
 
         let error = Storage::ingest_checkpoint(&storage, &artifact())
             .await
