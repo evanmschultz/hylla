@@ -22,6 +22,13 @@ use crate::plan::EnrichmentPlan;
 /// [`crate::policy::Eligibility::satisfies_containment`] is the same rule
 /// applied to the containment gate) — this type doesn't distinguish which of
 /// the two applies because no caller of `ready()` needs to.
+///
+/// Carries no lifetime beyond one `ready()` call, and holds no completion
+/// record of its own: completion is durable on the node itself
+/// (`Node::enrichment`, written by `hylla_submit_summary`), so
+/// [`crate::handlers::ready::enrichment_ready`] rebuilds this set from a store
+/// read every call. Caching it, or tracking completion anywhere but the graph,
+/// would re-spend tokens on already-written summaries after a restart.
 #[derive(Debug, Default, Clone)]
 pub struct EnrichState {
     satisfied: HashSet<NodeId>,
@@ -186,5 +193,139 @@ mod tests {
         let mut expected = vec![a, b];
         expected.sort();
         assert_eq!(node_ids, expected);
+    }
+}
+
+/// Crash-recovery leg (HYLLA.md §1): a restart must re-emit ONLY the nodes
+/// still lacking a summary. Real on-disk libsql, connection dropped and
+/// reopened — an in-memory store cannot falsify durability, and a reasoned
+/// argument is not the evidence this contract asks for.
+#[cfg(test)]
+mod durable_completion_survives_restart {
+    use std::collections::BTreeSet;
+
+    use hylla_model::{
+        ChangeSet, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus, Node, NodeCore,
+        NodeId, NodeIdBuilder, Scope, Snapshot, SnapshotPredicate, SnapshotWindow,
+    };
+    use hylla_storage_libsql::LibsqlStorage;
+    use hylla_test_support::fixtures::test_artifact;
+    use pretty_assertions::assert_eq;
+
+    use crate::handlers::ready::enrichment_ready;
+    use crate::policy::DefaultEligibilityPolicy;
+
+    const PIN: i64 = 1;
+
+    fn node(artifact: &hylla_model::ArtifactRef, segment: &str, kind: &str) -> Node {
+        Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(artifact).segment(segment).build(),
+                scope: Scope::Artifact(artifact.clone()),
+                kind: kind.into(),
+                name: segment.into(),
+                locator: None,
+                content: None,
+                veracity: None,
+                embedding_rejected: false,
+            },
+            version: SnapshotWindow::open(Snapshot::committed(PIN).unwrap()),
+            enrichment: None,
+        }
+    }
+
+    fn contains(artifact: &hylla_model::ArtifactRef, from: &str, to: &str) -> Edge {
+        Edge {
+            from: NodeIdBuilder::new(artifact).segment(from).build(),
+            to: NodeIdBuilder::new(artifact).segment(to).build(),
+            edge_family: EdgeFamily::Contains,
+            relation_kind: None,
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "structural-ingest@v1".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            version: SnapshotWindow::open(Snapshot::committed(PIN).unwrap()),
+        }
+    }
+
+    async fn ready_ids(storage: &LibsqlStorage, scope: &Scope) -> BTreeSet<NodeId> {
+        enrichment_ready(
+            storage,
+            &DefaultEligibilityPolicy,
+            scope,
+            SnapshotPredicate::at(Snapshot::committed(PIN).unwrap()),
+        )
+        .await
+        .expect("ready feed")
+        .units
+        .into_iter()
+        .flat_map(|u| u.node_ids)
+        .collect()
+    }
+
+    #[tokio::test]
+    async fn restart_re_emits_only_the_unsummarized_node() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("corpus.db");
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let file = node(&artifact, "file", "code.File");
+        let a = node(&artifact, "a", "code.Function");
+        let b = node(&artifact, "b", "code.Function");
+
+        {
+            let storage = LibsqlStorage::open_local(&db).await.expect("open");
+            storage.ensure_schema().await.expect("schema");
+            storage
+                .apply(ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![file.clone(), a.clone(), b.clone()],
+                    edges: vec![
+                        contains(&artifact, "file", "a"),
+                        contains(&artifact, "file", "b"),
+                    ],
+                })
+                .await
+                .expect("apply fixture");
+
+            assert_eq!(
+                ready_ids(&storage, &scope).await,
+                BTreeSet::from([a.core.id.clone(), b.core.id.clone()])
+            );
+
+            let mut summarized = a.clone();
+            summarized.enrichment = Some(Enrichment {
+                algo_provenance: "summarize@0.1.0".into(),
+                algo_version: "v1".into(),
+                review_due: false,
+                last_reviewed_at: None,
+                review_pass: 1,
+                status: EnrichmentStatus::Enriched,
+                summary: "tokens already spent on this one".to_string(),
+            });
+            storage
+                .apply(ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![summarized],
+                    edges: Vec::new(),
+                })
+                .await
+                .expect("apply summary");
+        }
+
+        // Connection dropped: every in-process readiness set is gone.
+        let storage = LibsqlStorage::open_local(&db).await.expect("reopen");
+        storage.ensure_schema().await.expect("schema");
+
+        // `a` is not re-offered (its summary is durable); `file` is still
+        // blocked on `b`, so exactly one node is re-emitted, not three.
+        assert_eq!(
+            ready_ids(&storage, &scope).await,
+            BTreeSet::from([b.core.id.clone()])
+        );
     }
 }
