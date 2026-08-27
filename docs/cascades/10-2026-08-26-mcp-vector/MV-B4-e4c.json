@@ -1,0 +1,45 @@
+{
+  "id": "MV-B4-e4c",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Multi-connection static replay in the shared wire fixture",
+  "objective": "The shared substrate now offers static-body ONE-SHOT (single accept) or multi-connection SYNTHESIZED-ARITY echo. The duplicate in hylla-llm needs a THIRD combination that has no shared home: multi-connection REPLAY OF A CALLER-SUPPLIED STATIC BODY. An executed accept-vs-control probe proved the one-shot path cannot serve it - request 2 fails with a transport error because the thread returns after connection 1 and drops the listener - and the echo path answers 200 with vectors, so a test expecting a length rejection would assert the wrong outcome entirely. The consumer needs five connections: a bisect recursion splits three inputs into five sub-batches, one request each, with Connection: close.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4-e4a"
+  ],
+  "paths": [
+    "crates/hylla-test-support/src/fixture_server.rs"
+  ],
+  "crates": [
+    "hylla-test-support"
+  ],
+  "acceptance": [
+    "A multi-connection static-body entry point exists, replaying the CALLER-SUPPLIED bytes verbatim to every connection, and using the shared ERROR reason branch for non-2xx rather than the unconditional OK the duplicate emits.",
+    "THE EXISTING ONE-SHOT ENTRY POINT IS UNCHANGED. Eleven call sites depend on it and some may rely on the port closing after one request. Prefer adding an entry point over changing one. If you believe they should be unified, REPORT that rather than doing it - the blast radius is the reason this is a separate droplet.",
+    "FIX THE FALSE COMMENT at crates/hylla-test-support/src/fixture_server.rs:260-262. It states 'The DELETED guard.rs copy emitted OK'. THAT COPY IS NOT DELETED - it is live at crates/hylla-llm/src/guard.rs:292. A comment asserting a false fact about the tree is worse than a style violation. It also breaks section 8 twice: it describes a prior version of the code and names a decision number as narrative. Re-derive the line numbers. State what the test locks and why, in the present tense, or say nothing.",
+    "std::net plus already-present dependencies only. No mock-HTTP crate, no Cargo.toml edit. The WIRE-fixture boundary holds: replay caller bytes, never synthesize provider-shaped data.",
+    "A test proves MULTIPLE connections each receive the SAME caller-supplied bytes. Make it impossible to pass with a one-shot server - a single-connection test would pass against either."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 55,
+    "test_loc": 50,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-test-support -p hylla-llm --no-fail-fast with CARGO_TARGET_DIR pinned to the standing gate dir. Expect 59/59 with 2 pre-existing ignored live-tier SKIPs. NOT concurrent with any other hylla-test-support lane."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

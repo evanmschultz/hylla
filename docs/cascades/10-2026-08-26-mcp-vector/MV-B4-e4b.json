@@ -7,10 +7,11 @@
   "lens": null,
   "title": "Retire the duplicated fixture server in hylla-llm",
   "objective": "crates/hylla-llm/src/guard.rs:292 spawn_repeating_fixture_server is a near-verbatim copy of the shared wire fixture with a loop replacing the single accept. The shared file's own docstring states that copying it anywhere recreates the two-diverged-copies defect it was consolidated to end (DL-190), so this copy IS that defect - documented as a 'sibling' rather than recognised as a duplicate. Once MV-B4-e4a lands multi-connection serving in the shared substrate, this copy has no reason to exist.",
-  "status": "pending",
+  "status": "blocked",
   "risky": false,
   "blocked_by": [
-    "MV-B4-e4a"
+    "MV-B4-e4a",
+    "MV-B4-e4c"
   ],
   "paths": [
     "crates/hylla-llm/src/guard.rs"
@@ -44,6 +45,31 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "MOTIVATING EVIDENCE UPGRADED FROM PREDICTED TO MEASURED. MV-B4-e4a's builder found the two copies have ALREADY DIVERGED IN BEHAVIOUR: crates/hylla-llm/src/guard.rs:292's duplicate emits 'HTTP/1.1 {status} OK' for NON-2XX statuses, while the shared substrate emits 'ERROR' for the same input. So this is not a tidiness droplet - the duplicate is already lying about a status line, and any test relying on the reason phrase would behave differently depending on which server it happened to call. WATCH FOR THAT WHEN MIGRATING: a caller that currently gets 'OK' on a 500 will get 'ERROR' after the switch. If any assertion depends on it, that is a REAL behavioural change to report, not to paper over."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "BLOCKED CORRECTLY, WITH AN EXECUTED ACCEPT-VS-CONTROL PROBE RATHER THAN AN ARGUMENT. It swapped the caller onto the shared one-shot server and RAN it: request #2 failed with Transport(error sending request), because the one-shot thread returns after connection #1 and drops the listener. It reverted via Edit and the orchestrator verified the tree is byte-identical to HEAD. It also measured WHY five connections are needed, not one: the bisect recursion splits three inputs into five sub-batches, one HTTP request each, and the server sends Connection: close."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE BLOCKER IS A GAP IN MV-B4-e4a'S DELIVERY AND THE ROOT CAUSE IS MY SPLIT. ORCHESTRATOR BYTE-VERIFIED: fixture_server.rs:57 is still a SINGLE accept for the static-body path, and the loop at :112 belongs to the ECHO entry point only. So the substrate now offers static-one-shot OR multi-connection-synthesized-arity, and the duplicate's actual capability - MULTI-CONNECTION REPLAY OF A CALLER-SUPPLIED STATIC BODY - is a THIRD combination that has no shared home. When I split e4a from e4b I assumed e4a's multi-connection work would serve e4b. It does not, because I specified multi-connection in the context of the echo mode and never stated the replay case. That is a planning defect, not a builder gap."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT REFUSED THE TWO AVAILABLE SHORTCUTS AND NAMED WHY. Using the echo server instead would answer 200 with vectors, so the length-error classifier never fires and the test would assert Embedded rather than TooLong - destroying acceptance 2 outright rather than migrating anything. And it did NOT widen hylla-test-support, because that is another droplet's file and widening it in a second place IS the defect being retired. Both are the right call."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "ON THE REASON-PHRASE DIVERGENCE I FLAGGED: it checked and the answer is NO ASSERTION DEPENDS ON IT. The sole caller asserts an outcome length and a TooLong classification, and classification runs through the response BODY - the reason phrase never reaches an assertion. So the OK-to-ERROR change would have been wire-visible but assertion-invisible. Checking rather than assuming is the point; the answer being benign does not make the check wasted."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "AND IT FOUND A FALSE COMMENT THAT MV-B4-e4a INTRODUCED AND MY QA ACCEPTANCE DID NOT CATCH - ORCHESTRATOR BYTE-VERIFIED at fixture_server.rs:260-262. It reads 'The DELETED guard.rs copy emitted OK'. THAT COPY IS NOT DELETED; it is live at guard.rs:292 and this droplet is blocked from deleting it. That is worse than a style violation - it is a comment asserting a false fact about the tree. It ALSO violates section 8 twice over: it describes a prior version of the code and names a decision number as narrative. Routed to MV-B4-e4c, which owns that file next."
     }
   ],
   "outcome": null
