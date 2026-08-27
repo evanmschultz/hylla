@@ -400,6 +400,42 @@ impl From<&hylla_ingest::report::EmbeddingFallback> for ContentRejectionDto {
     }
 }
 
+/// One eligible content node whose anchored source bytes were not UTF-8,
+/// wire-shaped — mirrors [`hylla_ingest::report::EmbeddingInvalidUtf8`].
+/// The node PASSED eligibility and then yielded no embeddable text, so
+/// EMBEDDINGS REQUIRED admits it only as a REPORTED rejection; without this
+/// projection it is an eligible node exiting with neither an embedding nor a
+/// receipt. The byte facts are the WHY: they locate the offending sequence
+/// exactly, so a caller can fix the source rather than guess.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct InvalidUtf8RejectionDto {
+    /// Canonical identity of the omitted node.
+    pub node: String,
+    /// Source path of the anchored bytes — never the bytes themselves.
+    pub path: String,
+    /// Inclusive start byte of the anchored range.
+    pub start_byte: u64,
+    /// Exclusive end byte of the anchored range.
+    pub end_byte: u64,
+    /// First invalid byte offset, relative to the anchored range.
+    pub valid_up_to: u64,
+    /// Invalid sequence length when UTF-8 decoding can determine one.
+    pub error_len: Option<u64>,
+}
+
+impl From<&hylla_ingest::report::EmbeddingInvalidUtf8> for InvalidUtf8RejectionDto {
+    fn from(omission: &hylla_ingest::report::EmbeddingInvalidUtf8) -> Self {
+        Self {
+            node: omission.node().to_string(),
+            path: omission.path().to_string(),
+            start_byte: omission.start_byte(),
+            end_byte: omission.end_byte(),
+            valid_up_to: omission.valid_up_to(),
+            error_len: omission.error_len(),
+        }
+    }
+}
+
 /// `hylla_ingest` output — real, non-zero counts of what this ingest call
 /// actually did — NO SILENT CAPS — mirroring
 /// [`hylla_ingest::IngestReport`] field-for-field.
@@ -443,6 +479,13 @@ pub struct IngestOutput {
     /// no rejection surface exists; `Some([])` = configured and nothing
     /// rejected; a non-empty list = the reported rejections themselves.
     pub content_rejections: Option<Vec<ContentRejectionDto>>,
+    /// Eligible content nodes omitted because their anchored source bytes were
+    /// not UTF-8 — a rejection distinct from the over-cap one, and separately
+    /// counted by the pipeline. Three states, distinct: `None` = no vector
+    /// capability, so no rejection surface exists; `Some([])` = configured and
+    /// every eligible node yielded text; a non-empty list = the reported
+    /// rejections themselves.
+    pub content_invalid_utf8: Option<Vec<InvalidUtf8RejectionDto>>,
 }
 
 impl From<hylla_ingest::IngestReport> for IngestOutput {
@@ -451,6 +494,12 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             .embedding
             .fallback_events()
             .map(|events| events.iter().map(ContentRejectionDto::from).collect());
+        let content_invalid_utf8 = r.embedding.invalid_utf8().map(|omissions| {
+            omissions
+                .iter()
+                .map(InvalidUtf8RejectionDto::from)
+                .collect()
+        });
         Self {
             files_walked: r.files_walked,
             files_ingested: r.files_ingested,
@@ -464,6 +513,7 @@ impl From<hylla_ingest::IngestReport> for IngestOutput {
             content_embedded: r.embedding.embedded(),
             content_rejected_over_cap: r.embedding.rejected_over_cap(),
             content_rejections,
+            content_invalid_utf8,
         }
     }
 }
@@ -1409,6 +1459,101 @@ mod tests {
         assert!(
             mcp_1_0_0 < cli_1_1_0 && cli_1_1_0 < mcp_1_2_0,
             "mixed CLI+MCP encodings order by release: {mcp_1_0_0} < {cli_1_1_0} < {mcp_1_2_0}"
+        );
+    }
+
+    /// A repo pairing one all-UTF-8 file with one carrying a raw `0xFF` byte —
+    /// a byte no UTF-8 sequence may contain at any position — so the pipeline
+    /// itself, not the test, decides the omission.
+    fn invalid_utf8_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("small.rs"),
+            "pub fn greet() -> &'static str {\n    \"hello\"\n}\n",
+        )
+        .expect("write small.rs");
+        let mut bytes = b"pub fn tag() -> &'static str {\n    \"".to_vec();
+        bytes.extend_from_slice(&[0xFF, 0xFE]);
+        bytes.extend_from_slice(b"\"\n}\n");
+        std::fs::write(dir.path().join("broken.rs"), &bytes).expect("write broken.rs");
+        dir
+    }
+
+    /// The invalid-UTF-8 half of EMBEDDINGS REQUIRED: `prepared_count`
+    /// subtracts these SEPARATELY from the ineligible ones, so such a node
+    /// PASSED eligibility and still exits with no embedding. Unreported, it is
+    /// exactly the silence the invariant forbids.
+    ///
+    /// Every reported reason is re-derived from the fixture's own bytes through
+    /// `std::str::from_utf8`, so a record carrying a confident but wrong offset
+    /// fails here — a count, or a plausible-looking wrong range, identifies
+    /// nothing. Asserted on the SERIALIZED wire, since a field existing only in
+    /// Rust is unobservable to the MCP caller.
+    #[tokio::test]
+    async fn mcp_ingest_reports_a_real_invalid_utf8_rejection() {
+        let (server, _storage, blob_dir) = server_with_storage().await;
+        let repo = invalid_utf8_repo();
+        let repo_path = Utf8PathBuf::from_path_buf(repo.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+        let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
+            .expect("utf8 tempdir")
+            .to_string();
+
+        let out = server
+            .run_ingest(IngestParams {
+                repo: repo_path,
+                artifact_id: "github.com/hylla-io/mcp-invalid-utf8-fixture".into(),
+                branch: "main".into(),
+                version: "0.0.1".into(),
+                blob_root: Some(blob_root),
+            })
+            .await
+            .expect("an invalid-UTF-8 omission is a reported outcome, never a failure");
+
+        let json = serde_json::to_value(&out).expect("serialize");
+        let omissions = json["content_invalid_utf8"]
+            .as_array()
+            .expect("the configured arm reports a list, never null");
+        assert!(
+            !omissions.is_empty(),
+            "the pipeline must really omit the non-UTF-8 node: {json}"
+        );
+
+        for omission in omissions {
+            let node = omission["node"].as_str().expect("a node identity");
+            assert!(
+                node.contains("broken.rs"),
+                "only the non-UTF-8 file's nodes may be omitted: {node}"
+            );
+            let path = omission["path"].as_str().expect("a source path");
+            let start = usize::try_from(omission["start_byte"].as_u64().expect("a start byte"))
+                .expect("offset fits usize");
+            let end = usize::try_from(omission["end_byte"].as_u64().expect("an end byte"))
+                .expect("offset fits usize");
+            let source = std::fs::read(path).expect("the reported path names the real file");
+            let error = std::str::from_utf8(&source[start..end])
+                .expect_err("the reported range must be the really-undecodable one");
+            assert_eq!(
+                omission["valid_up_to"].as_u64().expect("a valid_up_to"),
+                u64::try_from(error.valid_up_to()).expect("offset fits u64"),
+                "the reported reason must be the real decode failure: {omission}"
+            );
+            assert_eq!(
+                omission["error_len"].as_u64(),
+                error
+                    .error_len()
+                    .map(|len| u64::try_from(len).expect("length fits u64")),
+                "the reported sequence length must be the real one: {omission}"
+            );
+        }
+
+        // The all-UTF-8 sibling still embeds in the same run: an omission must
+        // not swallow its batch-mates, and a projection reporting every node as
+        // omitted identifies nothing.
+        assert!(
+            out.content_embedded.is_some_and(|count| count > 0),
+            "the UTF-8 sibling still embeds alongside the omission: {out:?}"
         );
     }
 }
