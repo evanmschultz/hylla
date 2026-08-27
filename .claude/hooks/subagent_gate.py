@@ -15,11 +15,14 @@ denied via permissionDecision=deny with a reason the agent can act on
 Non-git/gh commands pass through untouched (cargo/pnpm/etc. stay usable).
 Main-session calls (no agent_id) pass through untouched.
 
-Fail-safe: unexpected exceptions log to .claude/hooks/subagent_gate_errors.log.
-For a write-confined persona they then DENY — a crash inside the gate is not
-evidence the command was safe. Everyone else exits 0 (no decision), so a
-malformed payload cannot brick the main session. Malformed GIT segments
-(unparseable) are DENIED, not allowed.
+Fail-CLOSED: once the payload names a subagent, ANY unexpected exception DENIES
+with the real error in the reason — a crash inside the gate is not evidence the
+command was safe, and a subagent can report BLOCKED. A payload that never gets
+that far (undecodable stdin, unparseable JSON, non-object) identifies no actor,
+so it exits 0 with the traceback surfaced rather than swallowed: the gate makes
+no decision for the main session, and cannot deny an actor it never gates.
+Exceptions log to .claude/hooks/subagent_gate_errors.log; a log write that fails
+falls through to stderr. Malformed GIT segments (unparseable) are DENIED.
 
 Wired in .claude/settings.json: PreToolUse, matcher "Bash".
 """
@@ -430,6 +433,7 @@ def main() -> int:
     # The handler below decides on these, so they must be bound whatever
     # raises: an unbound local would escape main() as a traceback on exactly
     # the malformed-payload path that must stay open.
+    subagent = False
     write_confined = False
     cwd = ""
     try:
@@ -452,6 +456,9 @@ def main() -> int:
         # Subagent detection: agent_id/agent_type present ONLY for subagents.
         if not (hook_input.get("agent_id") or hook_input.get("agent_type")):
             return 0  # main session (orchestrator) — unrestricted
+        # From here every exception is the confined actor's, so the handler can
+        # fail closed on it.
+        subagent = True
         # Identity must be known before anything else in the decision path can
         # raise: the handler can only fail closed for a persona it can name.
         # An unnameable subagent is confined — a missing or empty type carries
@@ -498,19 +505,33 @@ def main() -> int:
                     return deny(reason)
         return 0
     except Exception:
+        detail = traceback.format_exc()
+        logged = False
         try:
             lp = Path(cwd) / ".claude" / "hooks" / "subagent_gate_errors.log"
             lp.parent.mkdir(parents=True, exist_ok=True)
             with lp.open("a", encoding="utf-8") as f:
-                f.write(traceback.format_exc() + "\n")
+                f.write(detail + "\n")
+            logged = True
         except Exception:
             pass
-        if write_confined:
-            return deny("the write gate failed internally, so this command "
-                        "cannot be shown to stay inside "
-                        f"{WRITE_ROOT}/ — denied. See "
-                        ".claude/hooks/subagent_gate_errors.log and report "
-                        "BLOCKED to the orchestrator.")
+        where = (".claude/hooks/subagent_gate_errors.log" if logged
+                 else "NOWHERE — the log write failed too")
+        if subagent:
+            # An error class the gate does not understand is not evidence the
+            # command was permitted, and the reason carries the real error so
+            # the escalation names the actual cause.
+            scope = (f"stay inside {WRITE_ROOT}/" if write_confined
+                     else "be shown permitted")
+            return deny(f"the subagent gate failed internally, so this command "
+                        f"cannot {scope} — denied. Real error: "
+                        f"{detail.strip().splitlines()[-1]}. Full traceback: "
+                        f"{where}. Report BLOCKED to the orchestrator.")
+        # No actor is identified yet, so denying would hard-stop the main
+        # session — the one actor this gate never gates — and name a cause that
+        # is not the real one. Surface the error instead of swallowing it.
+        if not logged:
+            sys.stderr.write(detail)
         return 0
 
 

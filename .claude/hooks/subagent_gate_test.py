@@ -330,16 +330,32 @@ def _cwd_gone_verdict(command, agent_type):
             os.rmdir(d)
 
 
+def _broken(agent_type):
+    return _invoke(json.dumps(_payload(
+        "git push", agent_type, "test-agent", BROKEN_TOOL_INPUT)))
+
+
+def _names_real_error(agent_type):
+    """DENY is half the contract: the reason must carry the real exception, or
+    the escalation names a cause the agent cannot act on."""
+    got, reason = _broken(agent_type)
+    return (got + ("+named" if "AttributeError" in reason else "+MUTE"), reason)
+
+
 EXTRA = [
-    # --- fail-CLOSED on internal error, for confined personas only ---
+    # --- fail-CLOSED on internal error, for EVERY subagent ---
     ("injected internal error DENIES for a confined persona",
      lambda: _invoke(json.dumps(_payload(
          "cat > docs/cascades/x.txt", PLAN, "test-agent", BROKEN_TOOL_INPUT))),
      "DENY"),
-    ("injected internal error still ALLOWS a non-confined persona",
-     lambda: _invoke(json.dumps(_payload(
-         "cat > /tmp/x", BUILD, "test-agent", BROKEN_TOOL_INPUT))),
-     "ALLOW"),
+    # A boundary that ALLOWS what it could not parse is not a boundary. The
+    # builder is unconfined for WRITES and still orchestrator-only for git.
+    ("injected internal error DENIES a non-confined persona — THE FAIL-OPEN",
+     lambda: _broken(BUILD), "DENY"),
+    ("injected internal error DENIES a non-cas_ persona",
+     lambda: _broken(EXPLORE), "DENY"),
+    ("the deny reason carries the real exception",
+     lambda: _names_real_error(BUILD), "DENY+named"),
     # --- confine-by-default inside the cas_ namespace ---
     ("an unrecognised cas_* persona is confined",
      lambda: _invoke(json.dumps(_payload(
