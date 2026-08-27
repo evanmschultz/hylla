@@ -1,0 +1,41 @@
+{
+  "id": "MV-V-f-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": null,
+  "title": "falsification twin for MV-V-f",
+  "objective": "REFUTE MV-V-f. The new text makes TWO claims: never mutates the graph, and records activation for served nodes. Attack both. (1) Is 'never mutates the graph' true for EVERY path hylla_search can take, including the vector arm and any error path - or can some arm write a versioned row? (2) Is 'the nodes it serves' accurate, or can activation be recorded for nodes NOT returned to the caller - e.g. filtered after the write, truncated by a limit, or de-duped differently? Read the served_ids construction and the ordering of the write relative to any filtering or truncation. (3) The droplet asserts hylla_search is the SOLE activation-write surface on the strength of a CODE COMMENT at crates/hylla-mcp/src/tools/search.rs:482-483. Verify that independently against every record_activation call site in the repo - a comment is a claim. (4) Check the OTHER tools in these two profiles that still say read-only and confirm none of them writes anything.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-f"
+  ],
+  "paths": [
+    "packaging/lagom/enrichment.toml"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "Enumerate every record_activation call site repo-wide; confirm or refute the sole-surface claim WITHOUT relying on the comment.",
+    "Determine whether activation can be recorded for nodes not actually served; demonstrate or refute.",
+    "Check the remaining read-only claims in both profiles and report any that is false."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-f",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

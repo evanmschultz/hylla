@@ -27,7 +27,7 @@ description = "Returns the current dep-leveled ready-queue frontier for enrichme
 
 [tools.hylla_search]
 presence = "keep"
-description = "Keyword search over the graph, or vector nearest-neighbour when `mode` is supplied (read-only)."
+description = "Keyword search over the graph, or vector nearest-neighbour when `mode` is supplied; never mutates the graph, but records activation for the nodes it serves."
 
 [tools.hylla_node_full]
 presence = "keep"

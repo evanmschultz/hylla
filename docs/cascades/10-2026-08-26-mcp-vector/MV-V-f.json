@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Say which read-only the search profiles mean",
   "objective": "ORCHESTRATOR-RULED, from MV-V-d's falsification twin F1. packaging/lagom/enrichment.toml and packaging/lagom/gdd-editor.toml both end their hylla_search description '(read-only)'. NEITHER pins reinforce. crates/hylla-mcp/src/tools/search.rs defaults reinforce TRUE and the tool then calls storage().record_activation on the served ids, so agents spawned under those two profiles DO write activation rows and the parenthetical is false as literally read. packaging/lagom/researcher.toml is NOT affected - it pins reinforce=false at :24-25, so its 'without activation reinforcement' clause is true and STAYS. THE RULING IS: FIX THE TEXT, NOT THE BEHAVIOUR. Pinning reinforce=false in the other two would remove a usage signal from enrichment and gdd agents - a behaviour change made to rescue a parenthetical. Activation is per HYLLA.md section 1 a NON-versioned side-table that never passes through apply(), so read-only is TRUE of the graph and FALSE of the process; the text must say which it means. RE-DERIVE all line numbers.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-V-d"
@@ -40,5 +40,16 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "Two lines retexted, identical in both files: 'never mutates the graph, but records activation for the nodes it serves'. States which read-only it means, per the orchestrator ruling",
+      "Behaviour verified at bytes and QUOTED by the builder, orchestrator re-confirmed: search.rs:207-211 reinforce_by_default() returns true; :259-264 wires it with serde(default); :481-485 calls record_activation on served ids when params.reinforce",
+      "git diff --stat -- packaging = exactly 2 files, 2 insertions, 2 deletions (orchestrator re-ran). No args table added; researcher.toml absent from the diff, its reinforce pin and reinforcement clause stand",
+      "Remaining 'read-only' claims on OTHER tools in these profiles are ACCURATE, not overlooked: search.rs:482-483 states hylla_search is the SOLE activation-write surface and plain search/Storage::search never record",
+      "Both files parse as TOML; all tool keys reconcile against live REGISTRY wire names",
+      "Audit abb0573d2e029db2c: 0 git mutations, 0 out_of_scope, 0 errors, 0 cargo"
+    ],
+    "ts": "2026-08-27T14:51:52Z"
+  }
 }
