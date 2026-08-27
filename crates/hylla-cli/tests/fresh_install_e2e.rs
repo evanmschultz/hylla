@@ -14,7 +14,7 @@
 //! loudly instead of silently passing because the *expected* files happened
 //! to also be present.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -51,30 +51,69 @@ fn json_stdout(output: &Output) -> Value {
     })
 }
 
-/// A recursive snapshot of every file/dir under `root`, as paths relative to
-/// `root` (root itself excluded). Used as a before/after dir-diff: an empty
-/// diff means literally nothing changed under `root` — no new file, no new
-/// (even empty) directory.
-fn snapshot(root: &Path) -> BTreeSet<PathBuf> {
-    let mut out = BTreeSet::new();
-    fn walk(dir: &Path, root: &Path, out: &mut BTreeSet<PathBuf>) {
+/// A recursive snapshot of every file/dir under `root`: path relative to
+/// `root` (root itself excluded) mapped to its CONTENT, `None` for a
+/// directory. Used as a before/after dir-diff: an empty diff means literally
+/// nothing changed under `root` — no new file, no new (even empty) directory,
+/// and no in-place rewrite of a file that was already there. Content is the
+/// load-bearing half: an overwrite changes no directory listing, so a
+/// name-only diff would call a clobbered pre-existing file untouched.
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut out = BTreeMap::new();
+    fn walk(dir: &Path, root: &Path, out: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+            let content = (!is_dir).then(|| {
+                std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+            });
             out.insert(
                 path.strip_prefix(root)
                     .expect("walked path is under root")
                     .to_path_buf(),
+                content,
             );
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            if is_dir {
                 walk(&path, root, out);
             }
         }
     }
     walk(root, root, &mut out);
     out
+}
+
+/// Leaf-keyed (`section.key` → value) view of a flat declaration emitted by
+/// [`hylla_test_support::embed_content_declaration`]. Keyed, never substring:
+/// `connect_timeout_ms = 5000` contains `timeout_ms = `, so a substring test
+/// cannot tell one leaf from another.
+fn declared_leaves(declaration: &str) -> BTreeMap<String, String> {
+    let mut section = String::new();
+    let mut out = BTreeMap::new();
+    for line in declaration.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name.to_owned();
+            continue;
+        }
+        let (key, value) = line
+            .split_once('=')
+            .unwrap_or_else(|| panic!("`key = value` expected, got {line:?}"));
+        out.insert(
+            format!("{section}.{}", key.trim()),
+            value.trim().trim_matches('"').to_owned(),
+        );
+    }
+    out
+}
+
+/// `HYLLA_MODELS__EMBED_CONTENT__MODEL` → `models.embed_content.model`; `None`
+/// for a var that declares no nested leaf (`HOME`, `HYLLA_DATA_DIR`).
+fn leaf_key(var: &str) -> Option<String> {
+    let rest = var.strip_prefix("HYLLA_")?;
+    rest.contains("__")
+        .then(|| rest.to_lowercase().replace("__", "."))
 }
 
 /// `hylla config show`, `hylla ingest`, and `hylla data migrate` — driven
@@ -120,6 +159,21 @@ fn fresh_install_writes_only_under_data_dir_and_leaves_cwd_untouched() {
         ("HYLLA_PROVIDERS__FIXTURE__TIMEOUT_MS", "30000"),
         ("HYLLA_PROVIDERS__FIXTURE__CONNECT_TIMEOUT_MS", "5000"),
     ];
+
+    // The env pairs above and the shared emitter must declare the SAME thing.
+    // A fresh install has no `--config` file, so this test cannot consume the
+    // emitter's TOML — it consumes its VALUES instead, keyed and total in both
+    // directions, so a widened dimension, a swapped model or an added leaf on
+    // the shared side fails here instead of drifting silently.
+    assert_eq!(
+        declared_leaves(&hylla_test_support::embed_content_declaration(
+            &embed_base_url
+        )),
+        env.iter()
+            .filter_map(|(k, v)| leaf_key(k).map(|key| (key, (*v).to_owned())))
+            .collect::<BTreeMap<_, _>>(),
+        "env-declared fixture has drifted from hylla_test_support::embed_content_declaration"
+    );
 
     let home_before = snapshot(home.path());
     let cwd_before = snapshot(workdir.path());
@@ -204,7 +258,7 @@ fn fresh_install_writes_only_under_data_dir_and_leaves_cwd_untouched() {
     // data_dir specifically (data_root is data_dir's own parent tempdir, so
     // this also catches a sibling-of-data_dir write).
     let data_root_entries = snapshot(data_root.path());
-    for entry in &data_root_entries {
+    for entry in data_root_entries.keys() {
         assert!(
             entry.starts_with("hylla-state"),
             "unexpected path created outside HYLLA_DATA_DIR: {}",

@@ -965,7 +965,7 @@ mod tests {
         let config_path = write_file_db_config(&data_dir.path().join("db.sqlite3"), "");
         let artifact = ArtifactRef::new("github.com/hylla-io/badver", "main").unwrap();
 
-        run(
+        let err = run(
             Some(&config_path),
             IngestArgs {
                 repo,
@@ -979,6 +979,18 @@ mod tests {
         )
         .await
         .expect_err("non-numeric component must be rejected up-front");
+        // IDENTITY, not merely "some error": a FOREIGN reject (this config
+        // declares no embedding route, so the pipeline guard is one ordering
+        // regression away from firing first) leaves the artifact absent too, and
+        // the absence assertion below would stay green over a broken ordering.
+        assert_eq!(
+            err.downcast_ref::<hylla_model::release::SemverParseError>(),
+            Some(&hylla_model::release::SemverParseError::Component {
+                component: "patch",
+                value: "x".to_owned(),
+            }),
+            "reject must be the up-front release-version parse: {err:#}"
+        );
 
         let storage = common::open_storage(Some(&config_path)).await.unwrap();
         assert!(
@@ -1458,15 +1470,15 @@ mod tests {
             report.ingest.nodes_written > 0,
             "committed ingest counts survive a bind failure: {report:?}"
         );
-        // The typed NoDocRoot line rides on the reported field.
-        let bind_err = report
-            .doi_bind_error
-            .as_deref()
-            .expect("bind failure is reported");
-        assert!(
-            bind_err.contains("--doi 10.5/z binds a doc.Doc root")
-                && bind_err.contains("produced none"),
-            "reported bind error is the typed NoDocRoot line: {bind_err}"
+        // WHOLE line, never fragments: a substring pair is satisfied by any
+        // longer or decorated string, so it cannot tell the typed NoDocRoot line
+        // from an error that merely quotes it.
+        let expected_bind_err = "--doi 10.5/z binds a doc.Doc root, but ingest of \
+             github.com/hylla-io/doi-nofatal/main produced none";
+        assert_eq!(
+            report.doi_bind_error.as_deref(),
+            Some(expected_bind_err),
+            "reported bind error is exactly the typed NoDocRoot line"
         );
 
         // The committed graph actually persisted (band 1 recorded).
@@ -1497,12 +1509,10 @@ mod tests {
             v["nodes_written"].as_u64().unwrap() > 0,
             "committed counts flatten to the top level: {json}"
         );
-        assert!(
-            v["doi_bind_error"]
-                .as_str()
-                .unwrap()
-                .contains("produced none"),
-            "the bind error is additive on the JSON: {json}"
+        assert_eq!(
+            v["doi_bind_error"].as_str(),
+            Some(expected_bind_err),
+            "the bind error is additive on the JSON, verbatim: {json}"
         );
     }
 }
