@@ -7,7 +7,7 @@
   "lens": null,
   "title": "A request-aware embeddings wire fixture that echoes N vectors",
   "objective": "ENABLING DROPLET. hylla-cli ingest tests cannot be migrated onto a declaration because the CLI DIALS the embeddings endpoint - the resolver at crates/hylla-ingest/src/content_runtime.rs:270 always builds an HTTP client and there is no in-process seam. The existing wire fixture at crates/hylla-test-support/src/fixture_server.rs:28 accepts exactly ONE connection and replays a STATIC body, while the embed path sends all inputs in one request and hard-rejects a count mismatch. So the fixture must become request-aware and multi-connection: read the request body, count the inputs, and echo exactly that many vectors at the declared width.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-D-b3a"
@@ -45,7 +45,43 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "PRE-DISPATCH FINDING BY THE ORCHESTRATOR - A SECOND FIXTURE SERVER ALREADY EXISTS AND IT IS A LIVE DL-190 VIOLATION. crates/hylla-llm/src/guard.rs:292 spawn_repeating_fixture_server is a near-verbatim copy of the shared substrate with `while let Ok(...)` replacing the single accept, and its own docstring calls it the 'multi-request sibling'. The shared file's docstring says copying it anywhere RECREATES the two-diverged-copies defect it was consolidated to end - so the defect is already here, documented rather than noticed. I found this only because a docstring claiming the shared server 'loops accept' contradicted the builder's report; I read the bytes to resolve it and the builder was right about the shared one. THE MULTI-CONNECTION HALF THEREFORE ALREADY EXISTS and must be CONSOLIDATED rather than written twice - but consolidating guard.rs is a separate concern from adding request-awareness, and bundling both would exceed the DL-143 budget. SPLIT: this node adds the capability, MV-B4-e4b removes the divergence. e4 is blocked on THIS node only, so the critical path stays short."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "SHIPPED, ADDITIVE, ZERO MIGRATIONS - the right route of the two I offered. It enumerated every caller FIRST (twelve sites across openai_compat.rs and guard.rs, including 500 and 503 statuses and deliberately malformed bodies that exist to prove the adapter's error branches) and then chose a NEW entry point rather than changing a signature twelve tests depend on. ORCHESTRATOR VERIFIED: 59/59 across hylla-test-support and hylla-llm, 2 pre-existing ignored live-tier skips reported as SKIP rather than counted as passes. Audit: 12 file ops, 10 bash, 2 graphify, ZERO git mutations, ZERO out-of-scope."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE ARITY DEMONSTRATION IS CONSTRUCTED SO A CONSTANT-BODY SERVER CANNOT PASS IT. One server at width 7; first connection posts 2 inputs and gets 2 back, SECOND connection to the SAME server posts 291 and gets 291, with every embedding width asserted across the whole vector rather than spot-checked. That single test proves request-awareness AND the multi-connection loop at once, and no constant response satisfies both halves. It also locked the 400 branch for an uncountable input so that arm is not dead code."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "IT RESPECTED THE WIRE-FIXTURE BOUNDARY EXACTLY WHERE IT MATTERED. The module docstring forbids this becoming a behavioural fake of provider semantics. It emits a CONSTANT vector repeated N times - arity, not content-varying synthesis - which is the line I drew and it held it without being reminded in the moment. It also DEDUPLICATED WITHIN the file: the socket-drain logic now exists once and returns what it used to discard, rather than being written twice."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "AND IT FOUND EVIDENCE THAT THE DL-190 CONCERN IS NOT THEORETICAL - THE TWO COPIES HAVE ALREADY DIVERGED IN BEHAVIOUR. guard.rs:292's duplicate emits 'HTTP/1.1 {status} OK' for NON-2XX statuses, while the shared substrate emits 'ERROR'. That is exactly the two-diverged-copies defect the shared file's docstring warns about, now measured rather than predicted. It left the duplicate untouched by design. MV-B4-e4b inherits this as its motivating evidence."
+    },
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "THE Content-Length FIX IS A REAL LOCK, NOT A RELABEL: it now asserts exactly ONE Content-Length header line and parses the WHOLE value before comparing numerically, so 102400 can no longer satisfy an expectation of 1024. AF42 stays OPEN as the repo-wide sweep - one instance closed is not the class closed, and the builder said so itself."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "Orchestrator re-ran: 59/59 across hylla-test-support and hylla-llm, 2 reported skips",
+      "Additive entry point; zero signature changes, zero of 12 callers migrated",
+      "Arity proven 2 then 291 on ONE server - a constant body cannot pass it",
+      "Wire-fixture boundary held: constant vector repeated, no content-varying synthesis",
+      "MEASURED: the guard.rs duplicate has ALREADY diverged - emits OK for non-2xx vs ERROR",
+      "Content-Length assertion now exact-parses; AF42 stays open as the class"
+    ],
+    "ts": "2026-08-26"
+  }
 }

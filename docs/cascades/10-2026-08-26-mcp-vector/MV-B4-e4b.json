@@ -39,6 +39,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-26",
+      "author": "orchestrator",
+      "body": "MOTIVATING EVIDENCE UPGRADED FROM PREDICTED TO MEASURED. MV-B4-e4a's builder found the two copies have ALREADY DIVERGED IN BEHAVIOUR: crates/hylla-llm/src/guard.rs:292's duplicate emits 'HTTP/1.1 {status} OK' for NON-2XX statuses, while the shared substrate emits 'ERROR' for the same input. So this is not a tidiness droplet - the duplicate is already lying about a status line, and any test relying on the reason phrase would behave differently depending on which server it happened to call. WATCH FOR THAT WHEN MIGRATING: a caller that currently gets 'OK' on a 500 will get 'ERROR' after the switch. If any assertion depends on it, that is a REAL behavioural change to report, not to paper over."
+    }
+  ],
   "outcome": null
 }
