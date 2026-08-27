@@ -1027,3 +1027,45 @@ droplet that found it, and the burn-down in progress mints nothing new.
 
 **Re-open trigger:** any edit to `dto.rs`'s error surface, or any claim that the compile_fail seal
 proves the constructor is unreachable from outside the crate.
+
+## AF53 — ~20 storage error variants are still classified as server faults at the FE and MCP surfaces
+
+**Swept and enumerated by the droplet that fixed the first one; deliberately NOT fixed there.**
+
+`crates/hylla-fe-api/src/api.rs` ends its error-to-status match in `_ => INTERNAL_SERVER_ERROR`, and
+`crates/hylla-mcp/src/tools/ingest.rs` maps every unnamed ingest tool error to rmcp `internal_error`.
+Both wildcards are CORRECT as defaults — an exhaustive match over a public error enum would break on
+every upstream addition — but a large set of caller-actionable variants falls through them.
+
+**Should be a client error (malformed caller input):** `FeError::ReleaseVersion`,
+`FeError::NonCommittedSnapshot`, `StorageError::Validation`, `SnapshotVersionNotCommitted`,
+`EmbeddingNonFinite`; at MCP additionally `IngestToolError::InvalidArtifactRef` and
+`IngestToolError::ReleaseVersion`.
+
+**Should be a conflict (persisted state the caller can resolve and retry):** `IngestInProgress`,
+`ArtifactMutationBlockedByIngest`, `IngestDigestConflict`, `IngestStateConflict`,
+`IngestNothingToAbandon`, `IngestHeadDrift`, `IngestMutationEpochDrift`, `IngestUnpublishedStateDrift`,
+`IngestWorkingStateDrift`, `DuplicateGitHash`, `SnapshotVersionConflict`, `DuplicateBatchIdentity`,
+`CasDrift`, `ArtifactAdvanceWorkingBand`, `WorkingBandApply`, `PromoteBandInvalid`,
+`PromoteBandLeapfrog`.
+
+**Correctly a server fault today, for contrast:** `IngestCheckpointUnsupported`,
+`IngestCheckpointCorrupt`, `ArtifactMutationEpochOverflow`, the capability `*Unsupported` variants,
+`Backend`, `FeError::Search(VectorUnavailable)`.
+
+**WHY THIS IS NOT COSMETIC.** rmcp's own guidance records that clients typically render
+`INTERNAL_ERROR` **opaquely** — the message is not shown. So an error carrying a remedy the operator
+could act on becomes structurally unreachable when misclassified. The status is not decoration; it
+decides whether the body is read at all.
+
+**Why deferred:** roughly twenty named arms across two files, and the FE half needs a per-variant
+judgement rather than a mechanical sweep. Its own droplet, or two.
+
+**Also parked, larger:** rmcp's stronger recommendation is that "the tool ran and did not work" should
+be a tool-level `Ok(CallToolResult::error(..))` rather than a protocol error at all. That changes the
+`#[tool]` return shape and every ingest error path.
+
+**Falsifiable:** any variant in the first two lists rendering as `500` or rmcp `internal_error`.
+
+**Re-open trigger:** a new variant on `StorageError` or `IngestToolError`, or an operator report of an
+unexplained 500 from an ingest surface.
