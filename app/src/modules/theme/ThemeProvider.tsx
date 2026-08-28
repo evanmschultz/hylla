@@ -15,6 +15,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { isTauriRuntime } from "@/lib/hylla";
 import { applyTheme, clearTheme } from "./applyTheme";
 import {
   type CustomThemeConflict,
@@ -172,7 +173,7 @@ export async function loadAndAdoptThemeAuthority(
   ops: ThemeAuthorityRefreshOps,
 ): Promise<string> {
   const snapshot = await ops.load();
-  ops.adopt(projectThemeAuthoritySnapshot(snapshot));
+  if (snapshot !== null) ops.adopt(projectThemeAuthoritySnapshot(snapshot));
   return ops.current();
 }
 
@@ -182,7 +183,9 @@ type ThemeAuthorityFeedOps = {
 };
 
 const themeAuthorityFeedOps: ThemeAuthorityFeedOps = {
-  load: loadThemeAuthoritySnapshot,
+  // Outside the desktop shell there is no IPC to carry a theme authority, so
+  // asking for one raises a bridge error the user can do nothing about.
+  load: async () => (isTauriRuntime() ? loadThemeAuthoritySnapshot() : null),
   subscribe: onCustomThemesChange,
 };
 
@@ -209,7 +212,10 @@ export class ThemeAuthorityFeed {
       const sequence = ++this.loadSequence;
       try {
         const snapshot = await this.ops.load();
-        if (current(sequence)) publish(projectThemeAuthoritySnapshot(snapshot));
+        if (!current(sequence)) return;
+        // Absent authority (browser leg) is a supported state, not a failure:
+        // built-in themes stand and no error surfaces.
+        if (snapshot !== null) publish(projectThemeAuthoritySnapshot(snapshot));
       } catch (error) {
         if (current(sequence)) publishError(errorMessage(error));
       }

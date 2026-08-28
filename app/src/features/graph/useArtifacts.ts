@@ -36,6 +36,7 @@ import {
 } from "@/lib/hylla";
 import { useEffect, useRef, useState } from "react";
 import { useGraphStore } from "./store";
+import { POLL_INTERVAL_MS } from "./useGraphData";
 
 /** One artifact-picker row: identity + best-effort stats/coverage. */
 export interface ArtifactRow {
@@ -105,6 +106,7 @@ export function useArtifacts(client?: HyllaClient): {
 
   useEffect(() => {
     const ac = new AbortController();
+    let retry: ReturnType<typeof setTimeout> | null = null;
     // StrictMode double-invokes THIS effect (mount, cleanup, mount again) on
     // the SAME component instance — the cleanup below flips this true, so it
     // MUST be reset here on every (re-)run, else the surviving second mount's
@@ -127,16 +129,19 @@ export function useArtifacts(client?: HyllaClient): {
         );
         setStatus("ready");
       } catch (err) {
-        if (!ac.signal.aborted) {
-          setError(describeError(err));
-          setStatus("error");
-        }
+        if (ac.signal.aborted) return;
+        setError(describeError(err));
+        setStatus("error");
+        // Re-arm: a one-shot load latches its alert forever, so a transient
+        // devserver blip would leave a stale error the user can never clear.
+        retry = setTimeout(() => void load(), POLL_INTERVAL_MS);
       }
     }
     void load();
     return () => {
       ac.abort();
       abortedRef.current = true;
+      if (retry) clearTimeout(retry);
     };
   }, [api]);
 

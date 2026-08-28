@@ -760,9 +760,24 @@ function installSnapshot(
   return cloneSnapshot(installedSnapshot);
 }
 
-export async function loadThemeAuthoritySnapshot(): Promise<ThemeAuthoritySnapshot> {
+/**
+ * Reads the durable theme authority, or `null` when NO authority sits behind
+ * the bridge. WHY the null arm: the authority is a desktop-shell capability and
+ * the app also runs a browser leg, where the command is unserved and answers
+ * nothing. A serving command always yields an object, so nullish = absent, not
+ * corrupt — a present-but-wrong payload still throws and reaches the user.
+ */
+export async function loadThemeAuthoritySnapshot(): Promise<ThemeAuthoritySnapshot | null> {
   const response = await invoke<unknown>(SNAPSHOT_COMMAND);
+  if (response === null || response === undefined) return null;
   return installSnapshot(decodeSnapshot(response));
+}
+
+/** Snapshot for paths that cannot proceed without an authority to act on. */
+async function requireThemeAuthoritySnapshot(): Promise<ThemeAuthoritySnapshot> {
+  const snapshot = await loadThemeAuthoritySnapshot();
+  if (snapshot === null) throw new Error("Theme authority is unavailable.");
+  return snapshot;
 }
 
 function builtinIds(builtinThemes: readonly Theme[]): Set<string> {
@@ -832,7 +847,7 @@ function inventoryFromSnapshot(
 
 /** Returns safe runtime themes plus exact diagnostics for quarantined records. */
 export async function getCustomThemeInventory(): Promise<CustomThemeInventory> {
-  return inventoryFromSnapshot(await loadThemeAuthoritySnapshot());
+  return inventoryFromSnapshot(await requireThemeAuthoritySnapshot());
 }
 
 /** Compatibility view used by runtime callers; quarantined records stay stored. */
@@ -1000,7 +1015,7 @@ export async function saveCustomTheme(
   const record = normalizeJsonValue(clonedRecord);
   const decodedTheme = decodeTheme(record, "upsert record");
   assertCustomThemeIdNotReserved(decodedTheme.id);
-  const snapshot = await loadThemeAuthoritySnapshot();
+  const snapshot = await requireThemeAuthoritySnapshot();
   return mutateAuthority(snapshot.revision, {
     kind: "upsert",
     record,
@@ -1017,7 +1032,7 @@ export async function deleteCustomTheme(
   const operation = { kind: "delete", themeId: id } as const;
   assertPortableOperation(operation);
   assertCustomThemeIdNotReserved(id);
-  const before = await loadThemeAuthoritySnapshot();
+  const before = await requireThemeAuthoritySnapshot();
   const deleted = before.usableRecords.find((theme) => theme.id === id);
   const deletedRecord = before.records.find(
     (record) => isObject(record) && record.id === id,
@@ -1209,7 +1224,7 @@ export async function restoreCustomThemeDeletion(
       "Custom theme deletion receipt no longer matches the restore authority.",
     );
   }
-  const before = await loadThemeAuthoritySnapshot();
+  const before = await requireThemeAuthoritySnapshot();
   if (
     before.revision !== revision ||
     before.records.some(
@@ -1272,7 +1287,7 @@ export async function restoreCustomThemeDeletion(
 export async function repairCustomThemeIdentityConflicts(): Promise<CustomThemeRepairResult> {
   const operation = { kind: "repairIds" } as const;
   assertPortableOperation(operation);
-  const snapshot = await loadThemeAuthoritySnapshot();
+  const snapshot = await requireThemeAuthoritySnapshot();
   const result = await mutateAuthority(snapshot.revision, operation);
   return { repairs: result.repairs };
 }
@@ -1283,7 +1298,7 @@ export async function selectAuthoritativeTheme(
 ): Promise<ThemeAuthorityMutationResult> {
   const operation = { kind: "select", themeId: id } as const;
   assertPortableOperation(operation);
-  const snapshot = await loadThemeAuthoritySnapshot();
+  const snapshot = await requireThemeAuthoritySnapshot();
   return mutateAuthority(snapshot.revision, operation);
 }
 
