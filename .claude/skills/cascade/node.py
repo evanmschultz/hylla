@@ -35,6 +35,14 @@ SETTABLE = {"status", "title", "objective", "risky", "require_children_complete"
 SEALING = {"supported", "sealed", "sealed-pre-fork", "supported-pre-fork"}
 
 
+def _split(vals) -> list:
+    """Flatten repeated and comma-separated list args into one element per item."""
+    out = []
+    for v in vals or []:
+        out.extend(p.strip() for p in v.split(",") if p.strip())
+    return out
+
+
 def die(msg: str):
     print(f"REFUSED: {msg}", file=sys.stderr)
     raise SystemExit(2)
@@ -80,7 +88,10 @@ def cmd_create(a):
         "structural_type": a.structural_type, "kind": a.kind, "lens": a.lens,
         "title": a.title, "objective": a.objective, "status": "pending",
         "risky": a.risky, "blocked_by": a.blocked_by or [],
-        "paths": a.paths or [], "crates": a.crates or [],
+        # ONE path per element. A comma-packed "a.rs,b.rs" never equals a sibling's "b.rs",
+        # so the concurrent-write detector goes blind and the checker reports GREEN over a
+        # genuine hazard. Measured: 15 droplets in one cascade.
+        "paths": _split(a.paths), "crates": _split(a.crates),
         "acceptance": a.acceptance or [], "context_blocks": [],
         "sizing": {"prod_symbols": a.prod_symbols, "prod_loc": a.prod_loc,
                    "test_loc": a.test_loc, "prod_files": a.prod_files},

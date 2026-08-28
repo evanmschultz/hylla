@@ -15,10 +15,25 @@
     "TP-2-A-3"
   ],
   "paths": [
-    "crates/hylla-storage/src/traits.rs,crates/hylla-mcp/src/tools/ingest.rs,crates/hylla-mcp/src/tools/skill.rs"
+    "crates/hylla-storage/src/traits.rs",
+    "crates/hylla-mcp/src/tools/ingest.rs",
+    "crates/hylla-mcp/src/tools/skill.rs",
+    "crates/hylla-ingest/src/retraction/apply.rs",
+    "crates/hylla-fe-api/src/api.rs",
+    "crates/hylla-test-support/tests/self_test.rs",
+    "crates/hylla-checks/tests/support/mod.rs",
+    "crates/hylla-concept/tests/handlers_libsql.rs",
+    "crates/hylla-enrich/tests/real_ingest_regression.rs"
   ],
   "crates": [
-    "hylla-storage,hylla-mcp"
+    "hylla-storage",
+    "hylla-mcp",
+    "hylla-ingest",
+    "hylla-fe-api",
+    "hylla-test-support",
+    "hylla-checks",
+    "hylla-concept",
+    "hylla-enrich"
   ],
   "acceptance": [
     "The default body is DELETED - the end state has no defaulted method.|FALSIFIER: the default-only test store must be FORCED to gain an explicit impl. If it compiles untouched, the default survived and this droplet FAILS.|Every remaining impl site is explicit. ENUMERATE them from real bytes before starting - three independent counts of this set have disagreed (12/7, 10/9, 11/9)."
@@ -28,7 +43,7 @@
     "prod_symbols": 1,
     "prod_loc": 20,
     "test_loc": 60,
-    "prod_files": 3
+    "prod_files": 4
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run --workspace --all-features|CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets"
@@ -38,6 +53,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F-2 CONFIRMED: paths named 3 of the 11 impl sites, so deleting the default would have been a compile error in six files the builder was not scoped to touch - two of them production. Its own validation is a full-workspace run, which could not have gone green. This is the SAME defect already found on TP-2-A-3, in the same session, on the other trait: I fixed the instance and not the class AGAIN. All eleven sites now in scope; prod_files corrected 3 to 4, which is over the DL-143 file cap for the same mechanical reason the sibling node declares - eleven near-identical forwarders, one symbol, ~20 LOC."
+    }
+  ],
   "outcome": null
 }

@@ -13,7 +13,8 @@
     "TP-SEAL"
   ],
   "paths": [
-    "crates/hylla-test-support/src/git_fixture.rs,crates/hylla-test-support/src/lib.rs"
+    "crates/hylla-test-support/src/git_fixture.rs",
+    "crates/hylla-test-support/src/lib.rs"
   ],
   "crates": [
     "hylla-test-support"

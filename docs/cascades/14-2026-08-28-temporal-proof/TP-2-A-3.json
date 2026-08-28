@@ -15,7 +15,9 @@
     "TP-SEAL"
   ],
   "paths": [
-    "crates/hylla-storage/src/traits.rs,crates/hylla-mcp/src/tools/ingest.rs,crates/hylla-mcp/src/tools/skill.rs"
+    "crates/hylla-storage/src/traits.rs",
+    "crates/hylla-mcp/src/tools/ingest.rs",
+    "crates/hylla-mcp/src/tools/skill.rs"
   ],
   "crates": [
     "hylla-storage",

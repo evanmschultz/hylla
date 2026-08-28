@@ -14,10 +14,21 @@
     "TP-3-A-2b"
   ],
   "paths": [
-    "crates/hylla-storage-libsql/src/vector.rs,crates/hylla-ingest/src/pipeline.rs,crates/hylla-ingest/src/testing.rs,crates/hylla-mcp/src/tools/search.rs,crates/hylla-mcp/src/tools/ingest.rs,crates/hylla-fe-api/src/api.rs,crates/hylla-cli/src/cmd/common.rs,app/src-tauri/src/hylla.rs"
+    "crates/hylla-storage-libsql/src/vector.rs",
+    "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/src/testing.rs",
+    "crates/hylla-mcp/src/tools/search.rs",
+    "crates/hylla-mcp/src/tools/ingest.rs",
+    "crates/hylla-fe-api/src/api.rs",
+    "crates/hylla-cli/src/cmd/common.rs",
+    "app/src-tauri/src/hylla.rs"
   ],
   "crates": [
-    "hylla-storage-libsql,hylla-ingest,hylla-mcp,hylla-fe-api,hylla-cli"
+    "hylla-storage-libsql",
+    "hylla-ingest",
+    "hylla-mcp",
+    "hylla-fe-api",
+    "hylla-cli"
   ],
   "acceptance": [
     "Every migrated site passes Head EXPLICITLY.|Zero sites remain on the old method.|The tauri crate COMPILES and its suite RUNS - a check that compiles test targets without running them has previously reported green over a red suite."

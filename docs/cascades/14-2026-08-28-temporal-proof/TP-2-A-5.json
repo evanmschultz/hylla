@@ -13,7 +13,8 @@
     "TP-SEAL"
   ],
   "paths": [
-    "crates/hylla-config/src/invalidation.rs,crates/hylla-config/src/lib.rs"
+    "crates/hylla-config/src/invalidation.rs",
+    "crates/hylla-config/src/lib.rs"
   ],
   "crates": [
     "hylla-config"

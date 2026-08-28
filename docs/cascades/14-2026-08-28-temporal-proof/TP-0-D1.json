@@ -31,7 +31,7 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-test-support -E 'test(temporal)'"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-test-support -E 'test(git_fixture)'"
   ],
   "unknowns": [],
   "seams": [],
@@ -53,6 +53,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "F-B BLOCKING: require_children_complete was false, so TP-0-D2's blocker on this node would have cleared the moment the sub-plan record closed rather than when TP-0-D1c landed. Identical to the defect already fixed on TP-3-A. That the orchestrator hand-minted TP-3-D2c's blocker directly onto TP-0-D1c proves it already knew closure was insufficient here and did not generalise it."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F-6: the validation filter said test(temporal) while all three children name test(git_fixture), so the planner-level command selected NONE of its children's tests and would have reported a vacuous green."
     }
   ],
   "outcome": null

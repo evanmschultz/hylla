@@ -14,10 +14,13 @@
     "TP-SEAL"
   ],
   "paths": [
-    "crates/hylla-storage/src/traits.rs,crates/hylla-storage-libsql/src/review_due.rs,crates/hylla-storage-libsql/src/lib.rs"
+    "crates/hylla-storage/src/traits.rs",
+    "crates/hylla-storage-libsql/src/review_due.rs",
+    "crates/hylla-storage-libsql/src/lib.rs"
   ],
   "crates": [
-    "hylla-storage,hylla-storage-libsql"
+    "hylla-storage",
+    "hylla-storage-libsql"
   ],
   "acceptance": [
     "Sets review_due on OPEN rows only.|Patches BOTH the enrichment JSON and the projected column, so the two stay byte-consistent. A column-only write is the FALSIFIER - the projection would then disagree with its source.|A node with no enrichment is NOT flagged and NOT counted.|A working-band row is never touched.|Empty input is a no-op success.|Marks stale, NEVER regenerates, and NEVER opens or closes a window. INV-217 is mark-stale.|The default body returns the typed refusal and is EXPLICITLY TEMPORARY - TP-2-A-3 deletes it."

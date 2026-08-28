@@ -14,10 +14,12 @@
     "TP-0-D1c"
   ],
   "paths": [
-    "crates/hylla-search/src/vector.rs,crates/hylla-test-support/src/contract.rs"
+    "crates/hylla-search/src/vector.rs",
+    "crates/hylla-test-support/src/contract.rs"
   ],
   "crates": [
-    "hylla-search,hylla-test-support"
+    "hylla-search",
+    "hylla-test-support"
   ],
   "acceptance": [
     "vector_search gains the temporal parameter and FORWARDS it. It never substitutes Head on its caller's behalf - that would put the silent default back one layer up.|The contract suite gains a case asserting a pinned value is refused THROUGH the port, so the port double and the real adapter are held to the same refusal."

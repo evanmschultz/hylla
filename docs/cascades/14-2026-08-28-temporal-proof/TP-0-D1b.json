@@ -13,7 +13,8 @@
     "TP-0-D1a"
   ],
   "paths": [
-    "crates/hylla-test-support/src/git_fixture.rs,crates/hylla-test-support/Cargo.toml"
+    "crates/hylla-test-support/src/git_fixture.rs",
+    "crates/hylla-test-support/Cargo.toml"
   ],
   "crates": [
     "hylla-test-support"

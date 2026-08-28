@@ -11,13 +11,16 @@
   "risky": false,
   "blocked_by": [
     "TP-3-D2c",
-    "TP-3-D2d"
+    "TP-3-D2d",
+    "TP-3-D2b"
   ],
   "paths": [
-    "crates/hylla-storage/src/traits.rs,crates/hylla-storage-libsql/src/vector.rs"
+    "crates/hylla-storage/src/traits.rs",
+    "crates/hylla-storage-libsql/src/vector.rs"
   ],
   "crates": [
-    "hylla-storage,hylla-storage-libsql"
+    "hylla-storage",
+    "hylla-storage-libsql"
   ],
   "acceptance": [
     "A search for the old method across crates and app/src-tauri/src returns ZERO.|The existing MCP-boundary refusals stay UNTOUCHED. This is defense in depth, not a replacement - re-derive their location before touching anything near them."

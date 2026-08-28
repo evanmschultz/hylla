@@ -14,10 +14,12 @@
     "TP-SEAL"
   ],
   "paths": [
-    "crates/hylla-ingest/src/invalidate.rs,crates/hylla-ingest/src/lib.rs"
+    "crates/hylla-ingest/src/invalidate.rs",
+    "crates/hylla-ingest/src/lib.rs"
   ],
   "crates": [
-    "hylla-ingest,hylla-config"
+    "hylla-ingest",
+    "hylla-config"
   ],
   "acceptance": [
     "Returns the transitive set reached UPWARD through frontier-declared relations only.|Cycle-safe.|SEEDS ARE EXCLUDED from the returned set - a retracted paper root is not its own stale ancestor.|A frontier declaring no relations returns empty.|Cursor-drained, no implicit cap.|Orientation matches the existing containment-edge convention - re-derive it, do not assume."

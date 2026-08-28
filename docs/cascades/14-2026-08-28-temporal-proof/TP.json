@@ -53,6 +53,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "F5/F6: require_children_complete was false on SIX lane planners and two sub-plans. Any blocker onto them cleared when the RECORD closed rather than when the CHILDREN landed. I diagnosed exactly this on TP-3-A and fixed it in ONE place. Fixing an instance and not the class is now the repeated failure of this planning session - it produced F1, F5 and F6 independently. Swept across every planner in the cascade."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "PLAN-QA FINDING F-1 REJECTED, with reasoning. The lens flagged that seven targets have a round-2 FALSIFICATION twin and no round-2 PROOF twin, calling it a paired-lens violation. It is not: round-2 twins were minted only for twins whose round-1 verdict was REFUTED, and those seven targets' proof lenses returned SUPPORTED. A supported lens needs no re-run of itself. BUT the lens's instinct points at something real that I am acting on separately: a proof verdict recorded BEFORE a target's acceptance changed may now be stale, so proof-r2 twins are minted for the targets whose records materially changed after their supported verdict."
     }
   ],
   "outcome": null

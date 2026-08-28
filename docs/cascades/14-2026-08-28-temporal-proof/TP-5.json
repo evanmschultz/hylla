@@ -39,6 +39,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "F1 BLOCKING, and it is MY defect twice over. TP-5 carried require_children_complete true while TP-5-A1 and TP-5-A2 were blocked_by TP-5 - so the confluence could not complete until its children ran, and its children could not start until it completed. TP-5-C1 waits on both, so the entire confluence was dead. The acyclic blocker check reports GREEN because parent-to-child is not a blocker edge, which is structurally IDENTICAL to the acceptance-level cycle I fixed on TP-SEAL this morning. I fixed the instance and not the class. The children's blockers are removed; the require_children_complete flag is what orders them."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F-3 CONFIRMED: my deadlock fix OVER-CORRECTED. Emptying the children's blocked_by removed the cycle and the ordering together, and my comment claiming require_children_complete would order them was WRONG - it is a CLOSE gate on the parent, and a parent's blockers do not gate its children. blocked_by is the only ordering primitive. Both audit droplets were dispatchable immediately, before a single lane diff existed for them to audit. They now carry the lane blockers directly."
     }
   ],
   "outcome": null
