@@ -20,11 +20,12 @@
     "hylla-mcp"
   ],
   "acceptance": [
-    "Each of the four filters is honoured or refused by a typed error whose payload NAMES the offending parameter. Four separate assertions, one per parameter, each supplying that parameter alone alongside a mode.",
+    "Each of the four filters is REFUSED by a typed error - honouring is ruled out of scope and a builder shipping the honour arm has ignored the ruling whose payload NAMES the offending parameter. Four separate assertions, one per parameter, each supplying that parameter alone alongside a mode.",
     "A vector call carrying NONE of the four filters behaves exactly as today. Assert the existing vector-mode test set stays green unmodified and name it.",
     "A vector-mode request carrying any of the four discarded predicates returns a TYPED refusal naming WHICH predicate was rejected - one variant per predicate, so the caller learns the specific cause.",
     "THE DESCRIPTION IS CHECKED AGAINST THE TYPED ERROR ENUM, NOT AGAINST A HARDCODED LIST. There is no refusal set today - refusals are inline returns - so a list-versus-string comparison would be exactly the SPELLING oracle this cascade exists to kill. The enum is the enumerable, and adding a variant without documenting it must fail.",
-    "The refusal fires BEFORE any embedding call and before any storage read, asserted by a fixture embedder that panics if invoked."
+    "The refusal fires BEFORE any embedding call and before any storage read, asserted by a fixture embedder that panics if invoked.",
+    "THE ENUMERATION MECHANISM IS AN EXHAUSTIVE MATCH over the refusal enum, which is the only compiler-enforced enumeration Rust offers - there is no variant reflection. Unstated, a builder reaches for a hardcoded list, which is the spelling oracle this clause exists to kill."
   ],
   "context_blocks": [],
   "sizing": {

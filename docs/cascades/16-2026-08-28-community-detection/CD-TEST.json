@@ -5,7 +5,7 @@
   "structural_type": "droplet",
   "kind": "research",
   "lens": null,
-  "title": "probe of the writer",
+  "title": "cargo nextest run -p hylla-config -E 'test(community)'",
   "objective": "checking arg handling",
   "status": "pending",
   "risky": false,

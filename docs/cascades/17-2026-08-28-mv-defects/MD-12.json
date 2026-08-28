@@ -23,7 +23,7 @@
     "A test constructs HyllaState through build_state_from with an explicit cascade, never through the cfg-test injection helper, and an ingest of eligible content through that state persists embedding rows read back through the real vector index.",
     "The proof discriminates. Removing the embedding declaration from the explicit cascade must produce the typed refusal rather than a silent pass, and removing resolve_content_embedding_runtime's result from build_state_from must turn the positive test RED. State both observed failures from actual mutated runs, because a QA twin cannot execute a discrimination mutation.",
     "The cfg-test injection helper is not deleted. State which remaining tests still legitimately use it and why they cannot go through build_state_from.",
-    "No process environment variable is mutated by any test here. The assert_hermetic_env_unset discipline at hylla.rs:494-501 continues to hold."
+    "No process environment variable is mutated by any test here. The assert_hermetic_env_unset discipline at app/src-tauri/src/hylla.rs:509 continues to hold."
   ],
   "context_blocks": [],
   "sizing": {
@@ -45,6 +45,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "F13: assert_hermetic_env_unset is at app/src-tauri/src/hylla.rs:509, not the 494-501 the record cites, and four sibling line numbers are off by three to four. Line numbers in a record are hints to re-derive; these are now re-derived."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F9: my correction comment said the citations were re-derived; the OBJECTIVE's were, the ACCEPTANCE's was not. Acceptance is write-once through the agent path, which is exactly why I have to repair it deliberately rather than assume a comment covered it."
     }
   ],
   "outcome": null

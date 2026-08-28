@@ -1,0 +1,38 @@
+{
+  "id": "MD-1a-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: MD-1a",
+  "objective": "Attack to REFUTE. Hunt: a clause no test can fail; a vacuous shape; a clause that grades a SPELLING rather than a semantic; a clause with no PLACEABLE site inside the declared paths - measured here, a fail-loud clause was put on a Display impl that cannot fail; a validity narrowing whose blast radius is understated; a droplet over DL-143 budget or the RISKY four-file cap. TARGET OBJECTIVE: THE PARSE BOUNDARY, which is where HYLLA section 3 puts typed input validation. ArtifactRef::new at crates/hylla-model/src/artifact.rs:39-49 (anchor_state existing) validates NON-EMPTY ONLY, so a control character or a nul reaches every downstream surface including the pasteable remedy. shlex cannot escape 0x00-0x1f or 0x7f and upstream calls that SEVERE for a pty destination, so quoting alone leaves the band open - rejecting at construction is what closes it, and it closes it for every consumer at once rather than one renderer at a time.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-1a"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A control character - 0x00 through 0x1f, or 0x7f - in either artifact_id or branch is a TYPED rejection at construction, naming which field and which byte class, never a silent strip.",
+    "TAB IS TESTED EXPLICITLY and its treatment is DECIDED rather than inherited: shlex admits tab while rejecting the other C0 bytes. Whichever way it goes, the record says which and why.",
+    "A BENIGN ID IS UNAFFECTED - ordinary paths, dots, slashes, hyphens and unicode all still construct. FALSIFIER: a real fixture artifact id from the existing suites failing to construct.",
+    "EVERY EXISTING CONSTRUCTION SITE STILL COMPILES AND ITS SUITE PASSES. This is a validity narrowing on a type the whole workspace builds, so the blast radius is the point, not a footnote."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-1a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

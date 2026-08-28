@@ -17,7 +17,7 @@
   "acceptance": [
     "Under an ISOLATED data dir, mint through the built binary, then read the admission row back THROUGH LIBSQL (DL-192 bans the external sqlite3 binary here) and assert the printed token appears in no column while its hash matches.",
     "Raw stdout and the row dump preserved as evidence. Zero mutation outside the isolated dir.",
-    "The printed line is fed to workflow run --capability WITHOUT transformation - no trimming, no unquoting, no editing - and is ACCEPTED. 'Capture the operator UX' passed regardless of the answer, which made it an observation rather than an acceptance clause."
+    "THE PRINTED LINE HAS THE EXACT EXPECTED STDOUT SHAPE and the token it carries is found by an INDEPENDENT SHA-256 lookup against the admission row. Asserting that workflow run ACCEPTS it proves nothing: the run surface takes any non-empty string and reads it nowhere, so the clause passed before this cascade existed. Whether a token ADMITS is d2-5's A4b, not this probe's."
   ],
   "context_blocks": [],
   "sizing": {
@@ -32,6 +32,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SECOND INSTANCE OF THE SAME VACUOUS SHAPE IN THIS CASCADE, AND I FIXED ONLY THE FIRST. Round 1 refuted the root clause that said workflow run ACCEPTS the token; I corrected the root and left the identical claim standing in the probe. The run surface accepts any non-empty string and reads it nowhere, so acceptance is satisfied by a token this cascade never minted. Replaced with an exact stdout shape plus an independent hash lookup - the two things minting actually has to deliver."
+    }
+  ],
   "outcome": null
 }

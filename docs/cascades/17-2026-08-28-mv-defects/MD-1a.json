@@ -1,0 +1,44 @@
+{
+  "id": "MD-1a",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Reject control characters where the artifact ref is constructed",
+  "objective": "THE PARSE BOUNDARY, which is where HYLLA section 3 puts typed input validation. ArtifactRef::new at crates/hylla-model/src/artifact.rs:39-49 (anchor_state existing) validates NON-EMPTY ONLY, so a control character or a nul reaches every downstream surface including the pasteable remedy. shlex cannot escape 0x00-0x1f or 0x7f and upstream calls that SEVERE for a pty destination, so quoting alone leaves the band open - rejecting at construction is what closes it, and it closes it for every consumer at once rather than one renderer at a time.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "MD-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-model/src/artifact.rs"
+  ],
+  "crates": [
+    "hylla-model"
+  ],
+  "acceptance": [
+    "A control character - 0x00 through 0x1f, or 0x7f - in either artifact_id or branch is a TYPED rejection at construction, naming which field and which byte class, never a silent strip.",
+    "TAB IS TESTED EXPLICITLY and its treatment is DECIDED rather than inherited: shlex admits tab while rejecting the other C0 bytes. Whichever way it goes, the record says which and why.",
+    "A BENIGN ID IS UNAFFECTED - ordinary paths, dots, slashes, hyphens and unicode all still construct. FALSIFIER: a real fixture artifact id from the existing suites failing to construct.",
+    "EVERY EXISTING CONSTRUCTION SITE STILL COMPILES AND ITS SUITE PASSES. This is a validity narrowing on a type the whole workspace builds, so the blast radius is the point, not a footnote."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 35,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-model -E 'test(artifact_ref_rejects)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

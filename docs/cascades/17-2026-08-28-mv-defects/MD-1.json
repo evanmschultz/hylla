@@ -6,11 +6,12 @@
   "kind": "build",
   "lens": null,
   "title": "Shell-safe abandon remedy",
-  "objective": "SECURITY, and it leads because it is the only defect here that can execute code. abandon_ingest_remedy at crates/hylla-storage/src/error.rs:30-35 (anchor_state existing, byte-verified) interpolates artifact.artifact_id and artifact.branch raw into a pasteable shell command. Artifact ids arrive from ingest input, which HYLLA.md section 1 treats as UNTRUSTED, so an id carrying a space splits into extra argv and an id carrying a metacharacter executes when the operator pastes it. TWO renderers consume the fn and both inherit the fix with no edit. The port Display at crates/hylla-storage/src/error.rs:238-242 and the adapter Display at crates/hylla-storage-libsql/src/lib.rs:189-195, both anchor_state existing. FIX. Add a POSIX single-quote escaper and quote both interpolated values. NEW SYMBOL shell_quote_arg, anchor_state new, rg -n shell_quote crates returns ZERO. CHANGED SYMBOL abandon_ingest_remedy, anchor_state existing. DESIGN FORK FOR ORCH, do not pick silently. Option A quotes inside the returned String, narrowest, no manifest change, and is the default this record assumes. Option B returns a structured argv Vec and renders it quoted at each Display site, which rewrites two call sites in two crates. SUPERSEDED ORCH ITEM. The strengthened referent test needs a POSIX word splitter. The former do-not-add-shlex instruction is WITHDRAWN, builders never edit manifests. Hand-roll the splitter in the hylla-cli test module or escalate. The existing referent test at crates/hylla-cli/src/cmd/mod.rs:361-388, anchor_state existing, calls remedy.split_whitespace at crates/hylla-cli/src/cmd/mod.rs:378, which proves flag NAMES only and would silently mis-parse a quoted value, so it is strengthened here.",
+  "objective": "SECURITY, and it leads because it is the only defect here that can execute code. abandon_ingest_remedy at crates/hylla-storage/src/error.rs:30 (anchor_state existing) interpolates artifact_id and branch raw into a pasteable shell command. Those values arrive from ingest input, which HYLLA section 1 treats as UNTRUSTED: a space splits into extra argv and a metacharacter executes when the operator pastes. TWO renderers consume the fn and both inherit the fix - the port Display at crates/hylla-storage/src/error.rs:238-242 and the adapter Display at crates/hylla-storage-libsql/src/lib.rs:189-195, both anchor_state existing. FIX: quote both interpolated values with shlex::try_quote, which IS the POSIX escaper - shlex 2.0.1 is already pinned at crates/hylla-storage/Cargo.toml:12 and resolved in Cargo.lock via cc, so no manifest edit is owed. NO shell_quote_arg symbol is minted; using the crate is the point. The strengthened referent test likewise uses shlex::split rather than a hand-rolled splitter. REJECTION OF CONTROL CHARACTERS IS NOT THIS DROPLET'S - it belongs at the PARSE BOUNDARY where the value enters, and MD-1a owns it. A Display impl cannot fail loud, so placing it here was unbuildable.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "MD-SEAL"
+    "MD-SEAL",
+    "MD-1a"
   ],
   "paths": [
     "crates/hylla-storage/src/error.rs",
@@ -23,10 +24,11 @@
   "acceptance": [
     "The strengthened referent test parses the rendered remedy with a POSIX-quote-aware splitter rather than split_whitespace and feeds the result to the real clap tree. args.artifact_id equals the hostile input exactly. Reverting abandon_ingest_remedy to raw interpolation must turn this test RED. State the observed failure.",
     "A benign artifact id with no shell-special byte renders with NO added quoting, so the operator-facing common case is unchanged. Assert the exact expected string.",
-    "CONTROL CHARACTERS AND NUL ARE REJECTED FAIL-LOUD, BEFORE QUOTING, and this clause outranks the quoting one. shlex's own documentation states try_quote CANNOT escape the bytes 0x00-0x1f and 0x7f and calls this SEVERE when the destination is an interactive shell or a pty - which is exactly an operator pasting into a terminal. Quoting alone would look like a fix and not be one.",
     "Every dynamic argument goes through shlex::try_quote, whose QuoteError::Nul arm is HANDLED rather than unwrapped. The free quote and join functions do not exist at 2.x.",
     "TESTED against a space, a single quote, a double quote, a backslash, a dollar-brace, a backtick, a semicolon, a newline, a 0x01, and a nul - each asserted individually, not as one blob.",
-    "THE REFERENT TEST IS STRENGTHENED, not merely kept: splitting the rendered remedy on whitespace and feeding it to the clap tree proves the FLAG NAMES for a benign id and proves nothing about a hostile one. It must round-trip an id containing a space."
+    "THE REFERENT TEST IS STRENGTHENED, not merely kept: splitting the rendered remedy on whitespace and feeding it to the clap tree proves the FLAG NAMES for a benign id and proves nothing about a hostile one. It must round-trip an id containing a space.",
+    "THE VALIDATION SEAM IS NAMED, NOT ASSUMED: this droplet quotes, MD-1a rejects control characters at construction, and neither alone closes the band. shlex's own documentation says try_quote CANNOT escape 0x00-0x1f or 0x7f and calls that SEVERE for a pty destination - which is exactly an operator pasting into a terminal.",
+    "A TEST NAMED SO THE FILTER SELECTS IT. test(remedy) currently selects ZERO tests in either crate; a droplet whose validation plan runs nothing reports green having proven nothing."
   ],
   "context_blocks": [],
   "sizing": {
@@ -36,8 +38,8 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage -E 'test(remedy)'",
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(remedy)'"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage -E 'test(remedy_quoting)'",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(remedy_referent)'"
   ],
   "unknowns": [],
   "seams": [],
@@ -59,7 +61,36 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "F4: the port-versus-adapter Display equality clause is UNPLACEABLE inside this droplet's own paths. The adapter lives in hylla-storage-libsql, which DEPENDS ON hylla-storage, so a dev-dependency back-edge to assert it from here is a cycle; and the only existing site for that assertion is a file MD-5 owns, whose own acceptance says the assertion survives unmodified. Removed here rather than forcing an undeclared cross-file write."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THIRD INSTANCE OF THE SAME CLASS, AND THE LENS WAS RIGHT TO CALL IT BLOCKING. My targeted edit did not match the live text, so the objective still told a builder to hand-roll a POSIX splitter and mint shell_quote_arg while shlex was already pinned - I recorded the withdrawal in a comment and left the instruction standing. The objective is what a builder reads. Rewritten outright rather than patched. SECOND, AND MORE IMPORTANT: the fail-loud control-character clause was UNBUILDABLE where I put it. abandon_ingest_remedy returns String and is invoked from thiserror Display attributes, and a Display render cannot fail - so the clause had no placeable site and contradicted the very next clause, which requires the nul arm be HANDLED. Validation belongs at the PARSE BOUNDARY, which is what HYLLA section 3 asks for anyway. MD-1a owns it."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F3: a THIRD consumer exists at crates/hylla-fe-api/src/api.rs:1600, which MD-6 owns and which carries no ordering edge to this node. Under the quote-in-place shape it needs no edit, which is the reason the shape was chosen; if a builder reaches for a structured-argv return instead, that file changes and prod_files is wrong. Recorded so the choice is visible rather than discovered mid-build."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "plan-qa-proof",
+      "basis": "Re-derived after the re-cut. The shell_quote_arg symbol is withdrawn - shlex::try_quote supplies it - so one changed symbol remains, abandon_ingest_remedy. Control-character rejection moved to MD-1a at the parse boundary, which is why prod_files stays at one.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 25,
+        "test_loc": 90,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 2,
+          "measured": 1
+        }
+      }
+    }
+  ]
 }

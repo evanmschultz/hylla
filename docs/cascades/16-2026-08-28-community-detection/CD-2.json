@@ -1,0 +1,41 @@
+{
+  "id": "CD-2",
+  "cascade": "community-detection",
+  "parent": "CD",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "Capture the graphify parity floor as a retained baseline artifact",
+  "objective": "Parity with graphify community output is the FLOOR the CD root acceptance measures against, and a parity claim with no retained artifact is not evidence. Capture the floor now, before any Hylla code exists, so the later comparison is against a preserved capture rather than a re-run that may drift. The reference implementation is real and readable at /Users/evanschultz/.local/share/uv/tools/graphifyy/lib/python3.10/site-packages/graphify/cluster.py. Re-derive every line number: at read time it runs Leiden via graspologic when importable with random_seed 42 and trials 1, else falls back to networkx louvain_communities with seed 42, threshold 1e-4 and max_level 10. Both take a resolution argument defaulting to 1.0. Directed graphs are converted to undirected. Isolates become singleton communities. Communities larger than 0.25 of the graph and at least 10 nodes are split by a second pass. Communities of at least 50 nodes scoring below 0.05 cohesion are re-split. Final ids are reindexed by size descending with a sorted-member tiebreak. cohesion_score is intra-community edges over n times n minus 1 over 2. This session read graph_stats on this repo as 16966 nodes, 44706 edges, 689 communities. Every one of those figures is a HINT to re-derive.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "docs/evidence/CD_PARITY_BASELINE.txt"
+  ],
+  "crates": [],
+  "acceptance": [
+    "The artifact records which partitioner actually executed, Leiden via graspologic or the networkx Louvain fallback, established by inspecting the importability of graspologic in the graphify tool environment and not by reading the preference order in the source. Recording the preferred branch when the fallback ran is the exact failure this clause exists to catch.",
+    "The artifact records the full partition as a member list per community id, plus the per-community cohesion score, plus the node and edge counts of the graph the partition was computed over. A community-count summary alone fails, because a count cannot discriminate two different partitions of the same size.",
+    "The artifact records the exact graphify version and the graph.json build identity the partition was computed from, so a later comparison can prove it compared against this capture and not a silently rebuilt graph.",
+    "The artifact states which of the graphify structural steps are policy rather than algorithm, naming at minimum the oversize split fraction, the minimum split size, the cohesion re-split threshold and its minimum size, and the resolution default. These are the constants Hylla may NOT copy in compiled, and an artifact that presents them as part of the algorithm misleads the design that follows.",
+    "The artifact states, as a named UNKNOWN, that graphify partitions ITS OWN extraction of this repo and not the Hylla corpus graph, so node identity does not correspond one-to-one. A comparison method that assumes matching node ids without saying so is unfalsifiable."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "No Cargo invocation. Runs the installed graphify tool and reads graphify-out/graph.json. Disjoint from every sibling test selection by construction."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

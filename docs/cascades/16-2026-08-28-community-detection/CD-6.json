@@ -1,0 +1,46 @@
+{
+  "id": "CD-6",
+  "cascade": "community-detection",
+  "parent": "CD",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "Executed parity measurement against the retained graphify floor",
+  "objective": "Execute detection over a REAL ingested Hylla corpus of this repository and compare the resulting partition against the CD-2 retained baseline, recording method and data per the HYLLA section 1 comms and metrics rigor rule. This is the CD root fifth acceptance clause and the executed probe HYLLA section 5 requires of a RISKY unit. It is a measurement, not a pass or fail gate: parity is the floor and a miss is a reported number that the developer rules on, never a silent adjustment of the partition until the numbers agree. The comparison is across two different extractions of the same repository, so node identity does not correspond one-to-one and the method must state how it bridges that or state that it cannot. Real libsql, real bage, real ingest - a fixture corpus does not answer this question.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CD-2",
+    "CD-5"
+  ],
+  "paths": [
+    "docs/evidence/CD_PARITY_MEASURED.txt"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "The comparison reports a partition-similarity measure computed over the node set the two extractions genuinely share, and separately reports how many nodes each side holds that the other does not. Reporting only a similarity figure hides the coverage question and fails this clause.",
+    "The raw partition Hylla produced is retained as an artifact alongside the CD-2 baseline, so the number can be recomputed by a third party. A recorded figure with no retained partition is not evidence.",
+    "The record names the exact declared configuration the run used - algorithm, resolution, edge set, bounds and seed - and the corpus identity, snapshot pin and branch it ran against. A number with no declaration attached cannot be reproduced and fails this clause.",
+    "The record states, as measured wall-clock and peak memory over the real corpus, what detection cost at this scale. SPEC DES-140 records that cost and scale claims are currently extrapolated rather than measured at Hylla scale, so this probe is where that gap closes or is explicitly reported as still open.",
+    "Where the two partitions disagree, the record names at least one concrete disagreement and its structural cause, rather than reporting an aggregate alone. An aggregate cannot distinguish a systematic difference in objective from a defect in the projection, and that distinction is the whole point of measuring."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-mcp -E 'test(community_parity)' against a real ingested corpus, plus the retained artifact diff against docs/evidence/CD_PARITY_BASELINE.txt. Shares the hylla-mcp selection with a CD-5 child and is therefore ordered strictly after CD-5, never concurrent with it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

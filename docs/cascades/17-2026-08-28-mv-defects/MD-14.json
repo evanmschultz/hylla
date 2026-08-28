@@ -20,7 +20,7 @@
     "Every process the README says Playwright starts is one playwright.config.ts actually starts, and every process it starts is named. Falsifiable in both directions against the config's webServer array.",
     "The port and override-variable claims are re-derived from playwright.config.ts and vite.config.ts rather than copied from the current README text.",
     "The embeddings-declaration section survives with its declaration leaves and the seed-fixture line intact, and still states why startup refuses without models.embed_content.",
-    "The rewritten text contains no correction narrative and no date. A single grep for the pattern 20 followed by two digits over the changed hunk returns ZERO."
+    "THE CHANGED TEXT STATES ONLY WHAT IS TRUE NOW - no correction narrative, dated or undated. A year-pattern grep is a proxy that undated narrative walks straight past; this clause is graded by reading the hunk, and it is the one clause here a human lens owns rather than a filter."
   ],
   "context_blocks": [],
   "sizing": {

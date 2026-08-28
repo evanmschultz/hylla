@@ -1,0 +1,41 @@
+{
+  "id": "CD-1",
+  "cascade": "community-detection",
+  "parent": "CD",
+  "structural_type": "droplet",
+  "kind": "research",
+  "lens": null,
+  "title": "Algorithm fork and Rust crate admissibility for topological detection",
+  "objective": "SPEC DES-140 at SPEC.md:443-449 names Infomap and the map equation as the objective. Determine whether a Rust implementation is admissible under HYLLA.md section 2, and surface the Infomap-versus-Leiden choice to the developer as an evidenced FORK rather than resolving it. Web search in this planning session found NO dedicated Infomap crate. Only scirs2-graph claims one among many algorithms, and crates.io API calls returned empty output from the sandbox, so version, release date, yank flag, licence and RUSTSEC status are all UNVERIFIED. Leiden has several candidates such as leiden-rs, single-clustering, xgraph and graphrs, and Leiden is ALSO what the parity floor itself runs, so a Leiden choice makes the CD-2 baseline an apples-to-apples comparison while Infomap partitions a flow model and will systematically differ from graphify output. The DES-140 counter-argument is on the record: modularity carries a resolution limit, so a fixed gamma is not a neutral default. Produce a per-candidate ledger and a fork memo. Resolve nothing.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "docs/DEPENDENCIES.md"
+  ],
+  "crates": [],
+  "acceptance": [
+    "For every candidate crate the ledger records exact version, publish date with the older-than-72h test applied, yank flag, licence, RUSTSEC advisory-db result, transitive dep count, and whether the partition is seed-deterministic. A row with any of those unverified is written UNVERIFIED naming the exact command that failed, never omitted and never inferred from a search-result snippet.",
+    "The ledger reports whether a dedicated Infomap crate exists, decided by an accept-versus-control registry probe in which a known-present crate resolves and the Infomap query does not, not by absence of a search hit. Capability-absence claims are gated by HYLLA.md section 12.",
+    "The memo states, citing real bytes of the candidate API, whether it can be driven from a caller-declared resolution and a caller-declared iteration bound at all. A crate that fixes its own stopping rule internally cannot satisfy the CD root no-compiled-constant clause regardless of licence.",
+    "The memo gives the binary-size delta the candidate adds measured against the 38 MiB CLI goal, or states UNVERIFIED and names why. HYLLA.md section 3 makes that a measured goal and not a veto, so an unstated number is the defect rather than a large one.",
+    "The fork is delivered UNRESOLVED with both arms argued from evidence. A memo that silently substitutes Leiden for the Infomap SPEC naming, or that recommends Infomap with no admissible implementation, fails this clause."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "No Cargo invocation. Read-only research: crates.io registry probes, RUSTSEC advisory-db lookup, docs.rs reads. Disjoint from every sibling test selection by construction."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
