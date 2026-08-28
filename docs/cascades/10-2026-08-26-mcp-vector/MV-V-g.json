@@ -45,6 +45,11 @@
       "ts": "2026-08-27T15:20:07Z",
       "author": "orchestrator",
       "body": "SURVIVING PROSE MEASURED, NOT ASSERTED, AND ONE FINDING THE BRIEF DID NOT PREDICT. Case-insensitive whole-crate sweep read as a full list: 264 comment/doc lines across 20 files name a hylla_* wire tool; oracled are the lib.rs pub mod tools block plus the 13 header summary paragraphs, and everything else survives. THE UNPREDICTED FINDING IS DOTTED-FORM NAMES, which bypass EVERY oracle including the new one because they do not match a hylla_ filter: registry.rs:339 and :341 write 'hylla.graph_edit.*' and 'hylla.shadow.delete' with DOTS, and error.rs:19,:35,:146 write the glob 'hylla_graph_edit.*'. Orchestrator byte-confirmed all five. Real wire names are underscored. MEASURED REASSURANCE, also not asserted: resolving all 104 distinct backticked hylla_* spans in the crate against REGISTRY, ZERO fabricated names survive today - every span is a live entry, with hylla_shadow_delete appearing only in registry.rs where planned is the correct fact. The exposure is that nothing KEEPS it that way outside the two oracled surfaces. Routed to MV-V-h. HONEST SCOPE LIMIT DECLARED: the lib.rs pub mod tools block's per-module attribution is NOT closed - each /// there does sit above one pub mod X so it is closable, but it needs a doc-comment-to-following-mod parse the builder did not write."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THREE MUTANTS, ALL RED, each at a distinct named assertion: a fabricated name at the registry lookup, a planned-but-not-live name at the planned check, and a live name in the wrong module at the documented-implies-routed direction. This oracle is sound - and it is the one that carries the coverage direction its sibling lacks."
     }
   ],
   "outcome": {

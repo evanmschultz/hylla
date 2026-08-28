@@ -55,6 +55,11 @@
       "ts": "2026-08-27T17:57:32Z",
       "author": "orchestrator",
       "body": "MY SCOPED ANSWER ON THIS NODE IS REFUTED AND I AM CORRECTING IT. I recorded that 'every eligible content node exiting hylla_ingest without an embedding is now reported per-node - the invalid-UTF8 LEG is closed'. That is FALSE. A non-UTF-8 file yields TWO affected nodes, not one: the decl node carries a locator and IS reported via content_invalid_utf8, but the file's code.File node is minted locator-less with content None, classified Ineligible(NoContent) - a false reason for a file that has bytes - and ineligible is never projected onto the wire. The droplet's own fixture proves the arithmetic: its test asserts omissions.len() == 1 over a repo whose non-UTF-8 file contributes TWO nodes. The DROPLET is not at fault - the defect lives in builder/code.rs, parser.rs and the absent ineligible projection - but its CLAIM was wider than its delivery, which is the fourth consecutive over-claim on this invariant."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "ITS TWO PRESCRIBED MUTANTS ARE BYTE-IDENTICAL TO THE SIBLING'S A AND B, against the same file and the same test, and were executed there with literal red output. Both remain killed after the sibling strengthened the test - which is the thing worth checking, since a later droplet editing the same assertions could have blunted them."
     }
   ],
   "outcome": {

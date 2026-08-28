@@ -39,7 +39,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE RECORD'S OWN PRESCRIBED MUTANT WAS CORRECTLY NOT RE-RUN - it is absorbed by a typed-cause assertion 24 lines earlier. The substitute, an over-reaching cleanup inside the refusal arm, got PAST all six pre-existing assertions and died on the neighbour-survival check at api.rs:1792. That is the assertion whose power was in question, and it is now the one measured to kill it - which is exactly what METHODOLOGY section 6.4 asks for and could not be obtained by inspection."
+    }
+  ],
   "outcome": {
     "verdict": "shipped",
     "evidence": [

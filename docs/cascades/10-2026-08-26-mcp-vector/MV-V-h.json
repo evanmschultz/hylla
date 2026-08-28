@@ -55,6 +55,11 @@
       "ts": "2026-08-27T17:18:08Z",
       "author": "orchestrator",
       "body": "TWO FINDINGS PARKED HERE, NOT MINTED AS DROPLETS - the developer ruled the twin burn-down mints nothing new. Both came from MV-V-g's falsification lens and both are orchestrator byte-verified. (1) LIVE UNDER-DOCUMENTATION at crates/hylla-mcp/src/lib.rs:38-39, which names only hylla_submit_concepts and hylla_link_corpus while registry.rs:300 and :308 ship hylla_concept_extract_ready and hylla_concept_extract_mark_done as non-planned. This is the SAME defect MV-V-g fixed at tools/concepts.rs and missed one file up, and no oracle sees it because the lib.rs block oracle has no coverage direction and its floor is a slack threshold, 33 documented against 35 live. (2) F5: the glob branch this droplet added continues WITHOUT calling assert_live, so appending one character to a planned tool name evades the liveness mutation. Both belong to this node's surviving-unoracled-prose surface when the burn-down ends."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE MUTANT STAYED GREEN, CONFIRMING THE SCOPE LIMIT THIS NODE DECLARED HONESTLY. A fabricated dotted name planted at the exact registry.rs span the droplet was minted to fix passes 458 of 458, because the oracle reads only the lib.rs module block and the thirteen file headers. The five spans it corrected remain unoracled and can silently regress. The node's own outcome predicted this; execution turned a declared limit into a measured one."
     }
   ],
   "outcome": {

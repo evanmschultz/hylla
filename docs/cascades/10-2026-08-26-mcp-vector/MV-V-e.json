@@ -41,7 +41,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE MUTANT STAYED GREEN AND ACCEPTANCE CLAUSE 2 WAS NEVER SATISFIED. The clause required removing a real name and showing it goes red; the recorded evidence claims two mutations red, but BOTH WERE ADDITIONS - a fabricated name and a planned one. Removal is structurally invisible: the oracle has only a documented-implies-live direction plus a count floor of twenty, and no coverage direction at all. Deleting a real wire name left 458 of 458 green. The header oracle in the sibling node HAS the missing direction; this one does not. Inference said supported; execution says otherwise."
+    }
+  ],
   "outcome": {
     "verdict": "shipped",
     "evidence": [

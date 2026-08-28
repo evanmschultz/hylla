@@ -44,6 +44,11 @@
       "ts": "2026-08-27T15:10:25Z",
       "author": "orchestrator",
       "body": "THE HONESTY CLAUSE WORKED AND THE RESIDUAL IS REAL. MAGNITUDE IS NOT PROVEN. Cosine similarity is SCALE-INVARIANT, so a persistence path multiplying every component by a constant c>0 still passes this test. Closing that needs a production read returning the stored vector's components or its norm, and VectorIndex has none - the builder correctly REFUSED to invent a cfg(test) accessor on production storage, which HYLLA.md section 8 forbids. That makes magnitude fidelity a PRODUCTION-SURFACE question for the orchestrator, not a test change. Deferred as AF50. Second, smaller residual: the per-component assertion carries a 1e-6 float tolerance (f32 storage, f64 distance, cast back to f32) - not a similarity threshold, since the comparison is per-component against an independently derived value, but not bit-exact either."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "MUTATION EXECUTED, both mutants RED at the named assertion. Zeroing the components and perturbing one axis each panicked at the per-axis comparison in testing.rs:233, reporting the persisted value against the runtime's. Restored green, file diff empty."
     }
   ],
   "outcome": {

@@ -746,6 +746,16 @@ literal GREEN, and proves the restore with an empty `git diff` — and the twin 
 evidence. Writing such a clause into a droplet without also scheduling the build lane leaves it
 permanently unverifiable.
 
+**MEASURED, and it settled the question.** Nine such clauses were routed to a build lane in one
+pass. **Seven mutants went RED at a named assertion; TWO STAYED GREEN.** Both survivors were clauses
+a QA twin had graded SUPPORTED by byte-derivation — a documented-name oracle where DELETING a real
+name is structurally invisible, and a wire-name claim sitting outside every scanned surface. A third
+went further: a guard whose test rejects the literal string `debug_assert!` is passed by
+`if cfg!(debug_assertions) { assert!(..) }`, which is compiled out in release — so the exact
+condition the guard exists to prevent is restorable by a mutation the guard calls clean.
+**A test that grades a SPELLING rather than a SEMANTIC reads as sound under inspection and dies
+under execution.** That is the whole argument for the lane.
+
 **Falsifiable:** any acceptance clause naming a mutation without stating which assertion must catch
 it. Any mutation evidence that reports RED without naming the assertion that fired.
 

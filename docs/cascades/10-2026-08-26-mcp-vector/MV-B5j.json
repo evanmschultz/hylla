@@ -39,7 +39,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SOL'S BYPASS IS CONFIRMED BY EXECUTION AND IT IS WORSE THAN A VACUOUS ORACLE. Rewriting the guard as an assert inside a cfg debug-assertions block passes BOTH source-form assertions and BOTH should-panic locks - three of three green. Then, built with debug assertions off, the guard test still PASSED while both locks FAILED with test-did-not-panic. So the exact silent-overwrite condition this node exists to prevent is fully restorable by a mutation the guard calls clean. THE TEST GRADES A SPELLING, NOT A SEMANTIC. Owned by cascade 17."
+    }
+  ],
   "outcome": {
     "verdict": "shipped",
     "evidence": [

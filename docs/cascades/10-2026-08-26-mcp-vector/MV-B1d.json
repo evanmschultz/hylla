@@ -45,6 +45,11 @@
       "ts": "2026-08-27T14:55:05Z",
       "author": "orchestrator",
       "body": "MY ACCEPTANCE CLAUSE WAS WRONG AND THE BUILDER FLAGGED IT RATHER THAN REINTERPRETING IT. I required 'git status --porcelain and git diff -- crates/ both EMPTY' as the revert proof. That is impossible as written: the builder's own intended test change is present by design, and the tree carried sibling and orchestrator WIP (hylla-fe-api/src/api.rs, two packaging TOMLs, cascade JSONs) at dispatch time. The clause assumed a clean baseline that did not hold. THE CORRECT PREDICATE IS SCOPED: zero PRODUCTION hunks in the mutated file, which the orchestrator verified independently - mod tests opens at ingest.rs:663 and the lowest changed hunk is :665. Future mutation dispatches must state the revert predicate against the mutated file's production region, never against a whole-tree clean status."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "FOUR MUTANTS, ALL RED, each naming the assertion that caught it: presence collapse at the exactly-one check, wrong reason at the valid-up-to equality, file node instead of decl node at the independently built identity, and a shortened end byte at the fixture-measured range. The identity assertion is built from ingest INPUTS, which is why the third mutant cannot satisfy it."
     }
   ],
   "outcome": {
