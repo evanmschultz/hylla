@@ -31,9 +31,10 @@ mod model;
 pub use error::AuditError;
 pub use migrate::SCHEMA_VERSION;
 pub use model::{
-    AdmissionRecord, Contribution, DEFAULT_RETENTION_DAYS, GcReport, LifecycleRun,
-    LifecycleToolCall, Listing, LiveRunFinish, LiveRunStart, LiveToolCallFinish, LiveToolCallStart,
-    PromoteReport, Retention, RunLifecycle, RunMeta, ToolCallLifecycle, ToolCallRecord,
+    AdmissionLineage, AdmissionRecord, Contribution, DEFAULT_RETENTION_DAYS, GcReport,
+    LifecycleRun, LifecycleToolCall, Listing, LiveRunFinish, LiveRunStart, LiveToolCallFinish,
+    LiveToolCallStart, PromoteReport, Retention, RunLifecycle, RunMeta, ToolCallLifecycle,
+    ToolCallRecord,
 };
 
 use std::sync::Arc;
@@ -781,9 +782,9 @@ impl AuditDb {
     /// ([`AdmissionRecord`], SPEC §14.2.1). Fail-CLOSED: the existence probe and
     /// the INSERT share one `IMMEDIATE` transaction, and the statement is a plain
     /// `INSERT` (never `OR REPLACE`), so a replayed admission can NEVER rewrite the
-    /// lineage or `capability_hash` already on disk. Write-only by design — nothing
-    /// here decodes a persisted column, so no stored content can surface in an
-    /// error (DL-169).
+    /// lineage or `capability_hash` already on disk. This path itself decodes no
+    /// persisted column, so no stored content can surface through its errors;
+    /// lineage is read back only via [`AuditDb::admission_by_capability_hash`].
     ///
     /// No depth ceiling is applied: `depth` is stored data and the budget is
     /// DECLARED per definition (HYLLA §1).
@@ -833,6 +834,54 @@ impl AuditDb {
         .await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Reads the spawn lineage bound to `capability_hash` — what admission needs
+    /// to check a DECLARED budget across a fresh child PROCESS.
+    ///
+    /// Zero / one / many never guesses: the column has no `UNIQUE` constraint and
+    /// no index, so a collision is representable and returns
+    /// [`AdmissionLineage::Ambiguous`] carrying every colliding identity. Cursor
+    /// is drained (no `LIMIT`), so ambiguity cannot hide behind a cap.
+    ///
+    /// # Errors
+    /// Backend failures, or [`AuditError::CorruptRow`] — this crate is the sole
+    /// writer of every column, so an unreadable row is real corruption.
+    pub async fn admission_by_capability_hash(
+        &self,
+        capability_hash: &str,
+    ) -> Result<AdmissionLineage, AuditError> {
+        let conn = self.acquire().await?;
+        let mut rows = conn
+            .query(
+                "SELECT workflow_run_id, root_workflow_run_id, parent_workflow_run_id, \
+                 parent_agent_run_id, depth, definition_ancestry, capability_hash, created_ms \
+                 FROM workflow_admissions WHERE capability_hash = ?1 ORDER BY workflow_run_id",
+                [text(capability_hash)],
+            )
+            .await?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next().await? {
+            found.push(AdmissionRecord {
+                workflow_run_id: row.get(0)?,
+                root_workflow_run_id: row.get(1)?,
+                parent_workflow_run_id: row.get::<Option<String>>(2)?,
+                parent_agent_run_id: row.get::<Option<String>>(3)?,
+                depth: row.get(4)?,
+                definition_ancestry: row.get(5)?,
+                capability_hash: row.get(6)?,
+                created_ms: row.get(7)?,
+            });
+        }
+        if found.len() > 1 {
+            return Ok(AdmissionLineage::Ambiguous {
+                workflow_run_ids: found.into_iter().map(|r| r.workflow_run_id).collect(),
+            });
+        }
+        Ok(match found.pop() {
+            Some(record) => AdmissionLineage::Unique(record),
+            None => AdmissionLineage::Absent,
+        })
     }
 
     /// Borrows the shared in-memory connection (tests only). Memory-substrate
@@ -2423,6 +2472,58 @@ mod tests {
         assert_eq!(
             admission_row(&db, "wf-deep").await.expect("row").depth,
             4096
+        );
+    }
+
+    /// Lineage written through the production writer reads back byte-equal by
+    /// capability hash, and an unbound hash is `Absent` rather than a nearby row.
+    #[tokio::test]
+    async fn admission_round_trips_by_capability_hash() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = file_db(&dir).await;
+        let mut other = admission("wf-2", 3);
+        other.capability_hash = "xxh64:other".to_owned();
+        let wanted = admission("wf-1", 2);
+        db.record_admission(&wanted).await.expect("admit wanted");
+        db.record_admission(&other).await.expect("admit other");
+
+        assert_eq!(
+            db.admission_by_capability_hash(&wanted.capability_hash)
+                .await
+                .expect("lookup"),
+            AdmissionLineage::Unique(wanted)
+        );
+        assert_eq!(
+            db.admission_by_capability_hash("xxh64:never-admitted")
+                .await
+                .expect("lookup"),
+            AdmissionLineage::Absent
+        );
+    }
+
+    /// The hash column has no `UNIQUE` constraint, so two runs CAN bind one hash:
+    /// the lookup must refuse with every colliding identity, never pick a row.
+    #[tokio::test]
+    async fn colliding_capability_hash_is_typed_refusal_not_first_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = file_db(&dir).await;
+        db.record_admission(&admission("wf-b", 1))
+            .await
+            .expect("first");
+        db.record_admission(&admission("wf-a", 2))
+            .await
+            .expect("second");
+
+        let lineage = db
+            .admission_by_capability_hash("xxh64:abc123")
+            .await
+            .expect("lookup");
+        assert_eq!(
+            lineage,
+            AdmissionLineage::Ambiguous {
+                workflow_run_ids: vec!["wf-a".to_owned(), "wf-b".to_owned()],
+            },
+            "both identities reported, no arbitrary winner"
         );
     }
 

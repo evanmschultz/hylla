@@ -224,6 +224,27 @@ pub struct AdmissionRecord {
     pub created_ms: i64,
 }
 
+/// Outcome of a lineage lookup keyed by `capability_hash`
+/// ([`AuditDb::admission_by_capability_hash`]). Three arms because the column
+/// carries no `UNIQUE` constraint and no index, so MANY is representable on
+/// disk: collapsing it to `Option` would hand a caller an arbitrary row as
+/// though it were THE capability's lineage.
+///
+/// [`AuditDb::admission_by_capability_hash`]: crate::AuditDb::admission_by_capability_hash
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdmissionLineage {
+    /// No admission bound that hash.
+    Absent,
+    /// Exactly one admission bound that hash.
+    Unique(AdmissionRecord),
+    /// Two or more admissions share the hash — a refusal, never a result.
+    Ambiguous {
+        /// Every colliding `workflow_run_id`, ascending: the caller needs the
+        /// identities to say which lineage it meant.
+        workflow_run_ids: Vec<String>,
+    },
+}
+
 /// The retention policy handed to [`AuditDb::gc`]. Default = a 30-day window
 /// ([`DEFAULT_RETENTION_DAYS`]); `Forever` disables pruning entirely.
 ///
