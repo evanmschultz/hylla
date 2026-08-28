@@ -1,0 +1,33 @@
+{
+  "id": "TP-3-A-3-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-3-A-3",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: Migrate the two git-hash call sites, leaving the resolver untouched",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: ORCH RULING on the planner's fork: assemble the matched rows in the caller and feed the UNCHANGED resolver, rather than rewriting the resolver to take pre-resolved endpoints. That changes the resolver by zero lines, keeps its ~25 existing tests valid as regression evidence, and preserves the not-found and empty-window semantics by construction.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Neither git-hash arm calls the full-artifact fetch any more, and that fetch SURVIVES for the two release arms - do not delete it.|The pure resolver is called with the SAME signature and an unmodified body. FALSIFIER: its existing endpoint-identity and inverted-range tests stay GREEN untouched.|The resolver's own non-injectivity guard is NOT deleted. ORCH RULING: keep both. The point lookup makes it unreachable via THIS path, but the fn is pub and callable from elsewhere, and the storage-side CorruptRow is a backstop, not a replacement.|A hash matching no row still yields the typed authority-missing error - never a silent unbounded read."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-3-A-3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,35 @@
+{
+  "id": "TP-3-A-P1",
+  "cascade": "temporal-proof",
+  "parent": "TP-3-A",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "Does libsql pick the partial index the way sqlite3 does",
+  "objective": "A HARD GATE on TP-3-A-1. The EXPLAIN QUERY PLAN evidence for the equality operator was produced against the SYSTEM sqlite3 binary, not libsql. libsql is a FORK and its planner is the one that ships. The whole point-lookup design rests on the partial index being selected, so that must be proven on the engine we actually run.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Against a REAL libsql connection carrying the exact snapshot_versions DDL, EXPLAIN QUERY PLAN for the equality form names idx_snapshot_versions_git_hash, and the IS form does NOT. Raw stdout preserved as evidence.|If libsql DIVERGES from the sqlite3 result, HALT and report. Do not proceed to TP-3-A-1 - the operator choice would be built on a planner we did not test.|Zero repo writes. A scratch crate outside the worktree, pinning the workspace's exact libsql version - re-derive it from the root manifest, never assume."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

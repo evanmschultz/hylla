@@ -35,7 +35,7 @@
   "validation_plan": [],
   "unknowns": [],
   "seams": [],
-  "require_children_complete": false,
+  "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
   "comments": [
@@ -53,6 +53,16 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "SOL: supported, with two corrections that change the build. (1) The point query must select ALL columns and reuse the existing hydration, or a corrupt row that the current full read fails loud on would resolve silently - a correctness regression hiding inside a performance fix. (2) The equality operator is load-bearing: Sol executed EXPLAIN QUERY PLAN and the IS form does not use the partial index. Sol sizes this at 4 droplets including a deliberately coordinated transient-red trait fan-out."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "PLANNER FLAG ACTIONED: require_children_complete set true. TP-3-D2a is blocked_by TP-3-A and edits traits.rs, which TP-3-A-2 also edits. Without this flag the blocker was satisfied the moment the sub-plan itself closed, so D2a could have opened traits.rs while A-2 had it open. Their validation scopes overlap too."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "IMPL COUNT CORRECTED BY EXECUTION: 11 sites across 9 crates - 4 production (including the trait declaration) and 7 test or fixture. BOTH earlier counts were wrong (one said 12 across 7, another 10 across 9). Also reported, not actioned: hylla-test-support's InMemoryStorage lives in tests/self_test.rs, not src/, so it is NOT reusable by other crates - which contradicts how HYLLA.md section 10 describes it."
     }
   ],
   "outcome": null
