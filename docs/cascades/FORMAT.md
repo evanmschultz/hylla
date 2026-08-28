@@ -82,6 +82,11 @@ One JSON object per file. Unknown keys are a validation error, not a warning —
       "importance": "primary", "anchor_state": "existing", "label": "the eviction predicate" }
   ],
   "sizing": { "prod_symbols": 1, "prod_loc": 40, "test_loc": 55, "prod_files": 1 },
+  "sizing_rederived": [
+    { "ts": "2026-08-28", "by": "build-qa-proof", "basis": "re-derived from the commit diff",
+      "derived": { "prod_symbols": 4, "prod_loc": 51, "test_loc": 80, "prod_files": 1 },
+      "drift": { "prod_symbols": { "recorded": 3, "measured": 4 } } }
+  ],
   "validation_plan": ["CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E 'test(evict)'"],
   "unknowns": [],
   "seams": [
@@ -111,6 +116,11 @@ One JSON object per file. Unknown keys are a validation error, not a warning —
   **`anchor_state` is REQUIRED on every block: `"existing"` or `"new"`.** `"existing"` MUST resolve
   against real bytes; the checker enforces it. Never encode this in prose — the first planner under
   a prose marker wrote an ASCII variant and the validator, which read no labels, passed it (§11.1b).
+- **`sizing_rederived`** — append-only, written ONLY by `node.py sizing`. QA's measured value lands
+  BESIDE the planner's, never over it: the disagreement is the signal a silent overwrite would erase.
+  Each entry carries the measuring lens, its basis, the derived block, and a `drift` map naming every
+  field that moved. `node.py sizing` also prints an `OVER-BUDGET` line per DL-143 threshold crossed,
+  including the RISKY four-production-file cap.
 - **`sizing`** — planner-authored, plan-QA and build-QA re-derive. The builder never writes it
   (DL-152).
 - **`unknowns`** — empty array legal; **key absent is a validation error** (§12).

@@ -341,6 +341,9 @@ if len(seals) == 1:
 
 # FORMAT.md: unknown keys are a validation error, not a warning.
 KNOWN = set(REQUIRED) | set(PLANNER_FIELDS) | {
+    # QA appends its measured size here rather than overwriting `sizing`;
+    # the disagreement between the two is the drift signal.
+    "sizing_rederived",
     "parent","lens","risky","multiplicity","require_children_complete",
     "target_id","qa_phase","comments","outcome","seams",
 }
