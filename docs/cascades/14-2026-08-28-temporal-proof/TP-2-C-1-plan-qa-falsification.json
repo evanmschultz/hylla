@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Plan-QA falsification: TP-2-C-1",
   "objective": "Attack to REFUTE. Hunt: a test that cannot fail; a vacuous shape (declared-value readback, substring containment, an expectation derived from the value under test); a mutation that never reaches the assertion it grades; a silent cap; a fabricated symbol; an over-budget droplet. TARGET OBJECTIVE: ONE fingerprint over exactly the fields a summary is derived from - kind, name, content, and when located file_path plus region_hash. It DELIBERATELY EXCLUDES start_byte, end_byte, file_raw_hash and file_norm_hash, which is the whole difference from content_fingerprint and the whole reason the probe measured a false positive. It sits beside content_fingerprint so the contrast is readable and neither is reachable by accident.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -34,5 +34,12 @@
   "target_id": "TP-2-C-1",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Sol round 7, HIGH, cross-family: docs/evidence/TP_R7_SOL_FALSIFICATION.jsonl",
+      "Verdict line for TP-2-C-1 in that capture's final agent_message"
+    ],
+    "ts": "2026-08-28"
+  }
 }

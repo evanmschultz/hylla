@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Plan-QA falsification: TP-2-C-3",
   "objective": "Attack to REFUTE. Hunt: a test that cannot fail; a vacuous shape (declared-value readback, substring containment, an expectation derived from the value under test); a mutation that never reaches the assertion it grades; a silent cap; a fabricated symbol; an over-budget droplet. TARGET OBJECTIVE: Widen the extracted graft to read the open row's kind, name, content and locator, compute both summary fingerprints, and set review_due on the grafted enrichment when they differ. Gated by an explicit flag so the CAS path stays byte-identical and this droplet cannot regress GDD structural re-ingest.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -34,5 +34,12 @@
   "target_id": "TP-2-C-3",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Sol round 7, HIGH, cross-family: docs/evidence/TP_R7_SOL_FALSIFICATION.jsonl",
+      "Verdict line for TP-2-C-3 in that capture's final agent_message"
+    ],
+    "ts": "2026-08-28"
+  }
 }

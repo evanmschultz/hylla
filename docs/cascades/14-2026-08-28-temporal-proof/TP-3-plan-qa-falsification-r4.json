@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Falsification rerun r4: TP-3",
   "objective": "RE-RUN after correction. Round 2 (TP-3-plan-qa-falsification-r2) REFUTED this target; its findings have been applied and the lens must run again against the CORRECTED bytes. A fix is not evidence - the re-run is. The prior round is terminal per DL-212 and stays visible in history. TARGET OBJECTIVE: The three-tier filter itself is PROOF. The git-hash walk is a real BUILD, over budget, sub-planned. The vector fork was RULED by the developer: typed refusal now, real push-down as its own cascade later.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -31,5 +31,12 @@
   "target_id": "TP-3",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol round 7, HIGH, cross-family: docs/evidence/TP_R7_SOL_FALSIFICATION.jsonl",
+      "Verdict line for TP-3 in that capture's final agent_message"
+    ],
+    "ts": "2026-08-28"
+  }
 }

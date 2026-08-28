@@ -24,7 +24,8 @@
   "acceptance": [
     "UNCONDITIONAL PREDECESSOR RE-MARK. Every commit re-derives its predecessor snapshot from snapshot_versions and marks predecessor union self. No oracle, idempotent, bounded, ZERO new persisted state.",
     "THE COST IS NAMED AND REPORTED: an ancestor legitimately re-enriched inside the window is re-flagged. That is a FALSE-STALE, and it is the direction we choose deliberately.",
-    "The re-derivation reads only snapshot_versions - no new table, no new column, no new index."
+    "The re-derivation reads only snapshot_versions - no new table, no new column, no new index.",
+    "THE CRASH WINDOW IS NARROWED, NOT CLOSED, AND THE RECORD SAYS SO. Unconditional predecessor re-mark repairs a missed mark only when a LATER commit arrives; a repository whose last commit crashed mid-mark stays unmarked indefinitely. Closing it needs a pending-mark row persisted atomically with promotion, which is new persisted state this droplet's zero-new-state constraint forbids. The residual is DOCUMENTED as a known bound, never implied to be absent."
   ],
   "context_blocks": [],
   "sizing": {
@@ -46,6 +47,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "THE DROPLET AS WRITTEN IS NOT BUILDABLE AND THE PROBE PROVED IT. Its trigger required deciding whether a predecessor snapshot was ever mark-processed, and no such signal exists with zero new persisted state: the schema carries no per-snapshot mark, review_due carries no snapshot, and submit.rs:146 clears it - so review_due false is ambiguous between never-marked after a crash and marked-then-re-enriched. RULED: unconditional predecessor re-mark. THE REASON IS CONSTITUTIONAL, NOT TASTE. A false-stale re-offers a node that did not need it and costs tokens, reported. A missed-stale leaves a summary silently out of date, and a silent wrong answer is what NO SILENT CAPS and FAIL LOUD exist to forbid. Choosing the reported over-approximation over the silent miss is what the first rule requires. The frontier is already a hylla-config declaration under INV-217, so an operator who wants the other trade declares it. FLAGGED FOR THE DEVELOPER: this is a ruling I made from the constitution rather than one I was given."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "MY RULING WAS RIGHT IN DIRECTION AND OVERSTATED IN REACH. Unconditional predecessor re-mark needs a NEXT commit to do its repairing, so a repo whose final commit crashed mid-mark is never repaired. I framed this as closing the crash window; it narrows it. Actually closing it requires a pending-mark row written atomically with promotion - new persisted state, which is precisely what the zero-new-state constraint rules out. The honest move is to bound the claim in the record rather than let a reader infer coverage that is not there."
     }
   ],
   "outcome": null

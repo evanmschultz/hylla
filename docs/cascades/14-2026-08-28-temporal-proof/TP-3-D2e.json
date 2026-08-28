@@ -23,8 +23,8 @@
     "hylla-storage-libsql"
   ],
   "acceptance": [
-    "A search for the old method across crates and app/src-tauri/src returns ZERO.",
-    "The existing MCP-boundary refusals stay UNTOUCHED. This is defense in depth, not a replacement - re-derive their location before touching anything near them."
+    "The existing MCP-boundary refusals stay UNTOUCHED. This is defense in depth, not a replacement - re-derive their location before touching anything near them.",
+    "EVERY VECTOR-QUERY ENTRY POINT IS INVENTORIED AND EACH ACCEPTS THE TEMPORAL ARGUMENT. A zero-result search for the OLD NAME proves only that one spelling is gone - it cannot see an equivalent silent-HEAD API introduced under another name, which is the regression that matters."
   ],
   "context_blocks": [],
   "sizing": {

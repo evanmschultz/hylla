@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "Promotion and abandon leave no residue",
-  "objective": "Shares a file with TP-4-D1, hence the blocker. Atomicity is asserted by observing no intermediate state, never by reading a success report.",
+  "objective": "Shares a file with TP-4-D1, hence the blocker. Promotion is graded on FINAL COMMITTED STATE - closed rows at the right snapshot, zero working residue. ATOMICITY IS CONSTRUCTION-ONLY and explicitly not test-proven: unknowns[] records that no reachable post-first-mutation failure can be arranged, so a no-intermediate-state assertion would pass without evidence.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -55,6 +55,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "BLOCKING, and it was MY correction that introduced it. Round 2 flagged 'observe no intermediate state' as nondeterministic and I replaced it with a deterministic fault - without checking whether a fault could be injected at all. It cannot: zero failpoint crates in the workspace, and every typed reject on the promote path fires BEFORE the first physical mutation, so no reachable post-mutation failure exists for a test to arrange. I wrote acceptance a builder could not satisfy at zero production LOC. Moved to unknowns[] with a discharge condition, which is the shape TP-2-A-2 already used correctly and which I did not carry across. FOURTH time this session a fix of mine became the next finding."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE OBJECTIVE CLAIMED WHAT THE ACCEPTANCE DISCLAIMS. Acceptance says atomicity is construction-only because no reachable fault can be injected; the objective still said atomicity is asserted by observing no intermediate state. A reader takes the objective as the contract, so the contradiction is not cosmetic. The objective now states the committed-state bar and labels atomicity construction-only."
     }
   ],
   "outcome": null
