@@ -1,0 +1,33 @@
+{
+  "id": "TP-3-A-plan-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-3-A",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof: Sub-plan: indexed git-hash point lookup",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: MANDATORY SUB-PLAN. snapshot_versions() SELECTs every mapping row for the artifact and the hash walk happens in Rust, even though a partial UNIQUE index on git_hash already exists. A narrow storage method plus its libsql impl plus caller changes plus every impl Storage double is at least three symbols across more than three files.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The git-hash arm becomes WHERE git_hash = ? against the existing partial UNIQUE index.|A DEFAULTED trait method is BANNED here - HYLLA.md section 11 records the measured trap of five defaulted methods, two missed forwarders, a green cargo check and a red CI. Every impl Storage double is updated explicitly.|resolve_version_range genuinely needs the full row set because it folds on the version axis - only the git-hash arm is point-lookupable. Do not break it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-3-A",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,42 @@
+{
+  "id": "TP-3-D1",
+  "cascade": "temporal-proof",
+  "parent": "TP-3",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Snapshot, semver and git-hash each return the graph as of that point",
+  "objective": "Exercises all four inequality predicates through push_snapshot_predicate over the three-commit fixture. Expectation independently derived from the recipe.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-0-D4",
+    "TP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/tests/temporal_filters.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "Each of the three tiers returns exactly the graph as of that point, no more and no less.|All four inequalities are exercised, not just the equality case.|The expectation is derived from the fixture recipe, never from a prior query's output."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 150,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --test temporal_filters"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

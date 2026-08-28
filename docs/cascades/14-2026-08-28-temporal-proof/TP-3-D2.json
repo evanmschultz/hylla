@@ -1,0 +1,42 @@
+{
+  "id": "TP-3-D2",
+  "cascade": "temporal-proof",
+  "parent": "TP-3",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Vector top_k takes a temporal parameter and refuses non-HEAD",
+  "objective": "DEV-RULED. The MCP boundary already refuses a version_range, a cursor and a historical pin with a typed VectorModeUnsupported, so vector search never silently answers a temporal question today. But the refusal lives at ONE caller; the storage signature cannot enforce it, so a future non-MCP caller would silently get HEAD. This pushes the refusal into the signature. Real push-down is a separate cascade per DL-201.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-3-A",
+    "TP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-storage/src/traits.rs,crates/hylla-storage-libsql/src/vector.rs"
+  ],
+  "crates": [
+    "hylla-storage,hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "top_k takes an explicit temporal parameter; a non-HEAD value returns a typed refusal, never a HEAD answer.|The existing MCP-boundary refusals keep working - this is defense in depth, not a replacement.|No silent fallback anywhere on the path."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 55,
+    "test_loc": 70,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -p hylla-search -p hylla-mcp"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

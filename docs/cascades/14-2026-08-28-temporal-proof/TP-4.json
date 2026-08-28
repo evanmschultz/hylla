@@ -1,0 +1,33 @@
+{
+  "id": "TP-4",
+  "cascade": "temporal-proof",
+  "parent": "TP",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "GDD working-band interaction",
+  "objective": "PROOF ONLY. This is the scope expected to be weakest and it turned out strongest - reads.rs already restricts historical reads to the committed band carefully, with a correlated NOT-EXISTS for the hard cases. One probe on the HEAD-read gap.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Working rows are invisible to every historical committed read, proven through the production path.|Promotion closes pre-session rows at the right snapshot and deletes residue in ONE transaction.|Abandon leaves zero residue."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

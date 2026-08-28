@@ -1,0 +1,42 @@
+{
+  "id": "TP-4-D2",
+  "cascade": "temporal-proof",
+  "parent": "TP-4-D1",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Promotion and abandon leave no residue",
+  "objective": "Shares a file with TP-4-D1, hence the blocker. Atomicity is asserted by observing no intermediate state, never by reading a success report.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-4-D1",
+    "TP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-gdd/tests/temporal_working_band.rs"
+  ],
+  "crates": [
+    "hylla-gdd"
+  ],
+  "acceptance": [
+    "Promotion closes pre-session rows at (N+1)*SCALE and deletes working residue in ONE transaction, asserted by observing no intermediate state.|Abandon leaves zero working residue."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 130,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-gdd --test temporal_working_band"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

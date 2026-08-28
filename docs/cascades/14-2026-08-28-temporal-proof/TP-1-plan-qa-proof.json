@@ -1,0 +1,33 @@
+{
+  "id": "TP-1-plan-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-1",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof: Multi-version code ingest - close and reopen lineage",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: PROOF lane plus one probe recording a known RED. Dev ruled the fix for the RED belongs to cascade 01-t0-eviction, not here.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The sound half is proven green against real libsql and real bage.|The broken half is captured as executed RED output, recorded as evidence, and NOT fixed here."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-1",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

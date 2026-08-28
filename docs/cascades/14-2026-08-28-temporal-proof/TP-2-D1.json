@@ -1,0 +1,42 @@
+{
+  "id": "TP-2-D1",
+  "cascade": "temporal-proof",
+  "parent": "TP-2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A DOI-keyed retraction retains the row and gates both surfaces",
+  "objective": "Retraction PROOF. The blocked_by on TP-1-D2 is a SCHEDULING edge, not a code dependency: both run under -p hylla-ingest against one gate dir, and concurrent Cargo there blocks on the build lock.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-1-D2",
+    "TP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-ingest/tests/temporal_retraction.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "A DOI-keyed retraction on edition 2 sets veracity to the retracted value and the row is RETAINED, not deleted.|The retracted node is suppressed on BOTH search surfaces - MCP and fe-api now both rank through search_weighted, which SPEC INV-006 requires."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 120,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --test temporal_retraction"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

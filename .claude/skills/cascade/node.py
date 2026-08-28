@@ -14,8 +14,10 @@ both this and its hook exemption once Hylla writes its own nodes (RM25).
 """
 import argparse, json, pathlib, re, sys
 
+# `seal` is required by check_nodes.py on every cascade; omitting it here made the
+# only write path unable to create the node the validator demands.
 KINDS = {"plan", "build", "probe", "research", "qa-proof", "qa-falsification",
-         "audit", "retro", "closeout", "human-verify"}
+         "audit", "retro", "closeout", "human-verify", "seal"}
 STRUCTURAL = {"cascade", "drop", "segment", "confluence", "droplet"}
 STATUSES = {"pending", "in_progress", "complete", "failed", "blocked"}
 # Terminal states are terminal. Reopening rewrites history the audit trail rests on.

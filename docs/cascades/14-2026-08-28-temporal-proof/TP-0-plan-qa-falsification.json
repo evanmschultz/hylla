@@ -1,0 +1,33 @@
+{
+  "id": "TP-0-plan-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-0",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification: Reproducible temporal corpus and fixture generator",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: Everything downstream is blocked on this. A temporal proof over a non-reproducible history proves nothing, so the git fixture must predetermine file bytes and modes, parent topology, author and committer identity, timestamps and timezone, and refs, then ASSERT the resulting commit hashes. The corpus must be isolated: an isolated HYLLA_DATA_DIR that refuses to run if it resolves to the G12 dogfood root or the versioned FE3b fixture.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Two builds in two temp dirs produce byte-identical commit hashes, asserted not claimed.|The corpus refuses to run unless its resolved path is provably neither the dogfood root nor the FE3b fixture.|A missing embedding declaration makes ingest reject BEFORE mutation (DL-161), asserted as a negative case."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-0",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

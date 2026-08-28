@@ -1,0 +1,35 @@
+{
+  "id": "TP-1-P1",
+  "cascade": "temporal-proof",
+  "parent": "TP-1",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "Executed capture of the DL-198 deletion gap",
+  "objective": "Ingest c2 then c3, which deletes a symbol. DL-198 says its nodes and edges stay open at HEAD forever while the CLI reports success. EXPECTED RED. Record it; do not fix it - the fix belongs to 01-t0-eviction.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-0-D4"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Captures whether the deleted symbol's nodes and edges retain version_end IS NULL, with literal output.|Rows are read through libsql's own engine, never the external sqlite3 binary (DL-192)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

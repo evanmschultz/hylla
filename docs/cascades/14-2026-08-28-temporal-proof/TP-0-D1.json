@@ -1,0 +1,41 @@
+{
+  "id": "TP-0-D1",
+  "cascade": "temporal-proof",
+  "parent": "TP-0",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "TemporalGitFixture builds a hash-stable git repo from a recipe",
+  "objective": "A reusable generator that leaves NOTHING to the environment. Reuse the gix dependency already in hylla-ingest rather than shelling out to git, consistent with the V1c-gix ruling at crates/hylla-ingest/src/git.rs.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-test-support/src/fixtures.rs"
+  ],
+  "crates": [
+    "hylla-test-support"
+  ],
+  "acceptance": [
+    "Two builds in two separate temp dirs produce byte-identical commit hashes - asserted against each other, not against a hardcoded constant.|The build FAILS LOUD if any identity or time field is left to the environment rather than pinned by the recipe."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 55,
+    "test_loc": 90,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-test-support -E 'test(temporal)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

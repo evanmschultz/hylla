@@ -1,0 +1,33 @@
+{
+  "id": "TP-0-D4-build-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-0-D4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification: Isolated temporal corpus that refuses to resolve onto real state",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: RISKY: a wrong resolution writes the developer's real corpus. The guard is the point of the droplet, not an afterthought - it must refuse rather than warn.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Allocates an isolated HYLLA_DATA_DIR and ASSERTS the resolved corpus path is none of: the G12 dogfood root, the io.hylla.app-dev leaf, or .hylla/dogfood-fe3b-e4c0.db. Refuses to run otherwise - a warning is not acceptance.|Carries a DECLARED embedding route per DL-161.|A MISSING embedding declaration makes ingest reject BEFORE any mutation, asserted as an explicit negative case."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-0-D4",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

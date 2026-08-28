@@ -1,0 +1,33 @@
+{
+  "id": "TP-1-plan-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-1",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification: Multi-version code ingest - close and reopen lineage",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: PROOF lane plus one probe recording a known RED. Dev ruled the fix for the RED belongs to cascade 01-t0-eviction, not here.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The sound half is proven green against real libsql and real bage.|The broken half is captured as executed RED output, recorded as evidence, and NOT fixed here."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-1",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-D1-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-D1",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: A DOI-keyed retraction retains the row and gates both surfaces",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: Retraction PROOF. The blocked_by on TP-1-D2 is a SCHEDULING edge, not a code dependency: both run under -p hylla-ingest against one gate dir, and concurrent Cargo there blocks on the build lock.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A DOI-keyed retraction on edition 2 sets veracity to the retracted value and the row is RETAINED, not deleted.|The retracted node is suppressed on BOTH search surfaces - MCP and fe-api now both rank through search_weighted, which SPEC INV-006 requires."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-D1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

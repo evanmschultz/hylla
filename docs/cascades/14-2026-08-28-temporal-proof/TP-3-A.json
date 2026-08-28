@@ -1,0 +1,39 @@
+{
+  "id": "TP-3-A",
+  "cascade": "temporal-proof",
+  "parent": "TP-3",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "Sub-plan: indexed git-hash point lookup",
+  "objective": "MANDATORY SUB-PLAN. snapshot_versions() SELECTs every mapping row for the artifact and the hash walk happens in Rust, even though a partial UNIQUE index on git_hash already exists. A narrow storage method plus its libsql impl plus caller changes plus every impl Storage double is at least three symbols across more than three files.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TP-3-D1"
+  ],
+  "paths": [
+    "crates/hylla-storage/src/traits.rs,crates/hylla-storage-libsql/src/mapping.rs,crates/hylla-mcp/src/authority_gate.rs"
+  ],
+  "crates": [
+    "hylla-storage,hylla-storage-libsql,hylla-mcp"
+  ],
+  "acceptance": [
+    "The git-hash arm becomes WHERE git_hash = ? against the existing partial UNIQUE index.|A DEFAULTED trait method is BANNED here - HYLLA.md section 11 records the measured trap of five defaulted methods, two missed forwarders, a green cargo check and a red CI. Every impl Storage double is updated explicitly.|resolve_version_range genuinely needs the full row set because it folds on the version axis - only the git-hash arm is point-lookupable. Do not break it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

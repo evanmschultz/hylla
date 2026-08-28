@@ -1,0 +1,33 @@
+{
+  "id": "TP-0-D2-build-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-0-D2",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification: temporal_code_recipe yields three commits with asserted hashes",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: The code history the lineage proofs run against: c1 adds two symbols, c2 modifies one body, c3 deletes the other. c3 is what exercises the DL-198 deletion gap.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Exactly three commits: c1 adds alpha and beta, c2 modifies alpha's body, c3 deletes beta.|All three commit hashes are asserted as constants - the test reds if any hash drifts."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-0-D2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

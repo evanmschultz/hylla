@@ -1,0 +1,33 @@
+{
+  "id": "TP-0-D1-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-0-D1",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: TemporalGitFixture builds a hash-stable git repo from a recipe",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: A reusable generator that leaves NOTHING to the environment. Reuse the gix dependency already in hylla-ingest rather than shelling out to git, consistent with the V1c-gix ruling at crates/hylla-ingest/src/git.rs.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Two builds in two separate temp dirs produce byte-identical commit hashes - asserted against each other, not against a hardcoded constant.|The build FAILS LOUD if any identity or time field is left to the environment rather than pinned by the recipe."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-0-D1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

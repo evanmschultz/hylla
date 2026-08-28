@@ -1,0 +1,33 @@
+{
+  "id": "TP-0",
+  "cascade": "temporal-proof",
+  "parent": "TP",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "Reproducible temporal corpus and fixture generator",
+  "objective": "Everything downstream is blocked on this. A temporal proof over a non-reproducible history proves nothing, so the git fixture must predetermine file bytes and modes, parent topology, author and committer identity, timestamps and timezone, and refs, then ASSERT the resulting commit hashes. The corpus must be isolated: an isolated HYLLA_DATA_DIR that refuses to run if it resolves to the G12 dogfood root or the versioned FE3b fixture.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Two builds in two temp dirs produce byte-identical commit hashes, asserted not claimed.|The corpus refuses to run unless its resolved path is provably neither the dogfood root nor the FE3b fixture.|A missing embedding declaration makes ingest reject BEFORE mutation (DL-161), asserted as a negative case."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

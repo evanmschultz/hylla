@@ -1,0 +1,42 @@
+{
+  "id": "TP-0-D2",
+  "cascade": "temporal-proof",
+  "parent": "TP-0",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "temporal_code_recipe yields three commits with asserted hashes",
+  "objective": "The code history the lineage proofs run against: c1 adds two symbols, c2 modifies one body, c3 deletes the other. c3 is what exercises the DL-198 deletion gap.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-0-D1",
+    "TP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-test-support/src/fixtures.rs"
+  ],
+  "crates": [
+    "hylla-test-support"
+  ],
+  "acceptance": [
+    "Exactly three commits: c1 adds alpha and beta, c2 modifies alpha's body, c3 deletes beta.|All three commit hashes are asserted as constants - the test reds if any hash drifts."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 40,
+    "test_loc": 50,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-test-support -E 'test(temporal)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

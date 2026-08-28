@@ -1,0 +1,35 @@
+{
+  "id": "TP-5-A1",
+  "cascade": "temporal-proof",
+  "parent": "TP-5",
+  "structural_type": "droplet",
+  "kind": "audit",
+  "lens": null,
+  "title": "Cross-lane duplication audit",
+  "objective": "Pre-declared shared abstractions that no second lane may re-invent: TemporalGitFixture, temporal_code_recipe, temporal_doc_recipe, the isolated corpus allocator, and whatever TP-2-A and TP-3-A mint.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-5"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every shared abstraction has exactly one definition across the union of lane diffs."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

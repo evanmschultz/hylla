@@ -1,0 +1,52 @@
+{
+  "id": "TP-SEAL",
+  "cascade": "temporal-proof",
+  "parent": "TP",
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "The seal: whole-tree sweep before any builder moves",
+  "objective": "DL-212. No builder dispatches anywhere until both lenses pass on the WHOLE tree, however green a local subtree looks. The sweep: acyclic blocker graph; no two sibling droplets sharing a file without a blocked_by; leaf acceptance composes into the cascade outcome; no orphan droplets; every blocked_by resolves; no duplicate id; and a seam-deferral hunt.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-0-plan-qa-falsification",
+    "TP-0-plan-qa-proof",
+    "TP-1-plan-qa-falsification",
+    "TP-1-plan-qa-proof",
+    "TP-2-A-plan-qa-falsification",
+    "TP-2-A-plan-qa-proof",
+    "TP-2-plan-qa-falsification",
+    "TP-2-plan-qa-proof",
+    "TP-3-A-plan-qa-falsification",
+    "TP-3-A-plan-qa-proof",
+    "TP-3-plan-qa-falsification",
+    "TP-3-plan-qa-proof",
+    "TP-4-plan-qa-falsification",
+    "TP-4-plan-qa-proof",
+    "TP-5-plan-qa-falsification",
+    "TP-5-plan-qa-proof",
+    "TP-plan-qa-falsification",
+    "TP-plan-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The blocker graph is acyclic and every edge resolves.|No two sibling droplets share a file without a blocked_by between them - the known shared-file pairs are TP-0-D1/D2/D3 on fixtures.rs, TP-1-D1/D2 and TP-2-D1 under hylla-ingest, and TP-4-D1/D2 on one test file.|Every leaf's acceptance composes into the cascade root's outcome - nothing proves a thing nobody asked for.|Seam-deferral hunt: no droplet defers a decision to a node that will not exist.|The two RISKY sub-plans (TP-2-A, TP-3-A) are decomposed to droplets within DL-143 budget before the seal lifts."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

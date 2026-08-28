@@ -1,0 +1,33 @@
+{
+  "id": "TP-1",
+  "cascade": "temporal-proof",
+  "parent": "TP",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "Multi-version code ingest - close and reopen lineage",
+  "objective": "PROOF lane plus one probe recording a known RED. Dev ruled the fix for the RED belongs to cascade 01-t0-eviction, not here.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The sound half is proven green against real libsql and real bage.|The broken half is captured as executed RED output, recorded as evidence, and NOT fixed here."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

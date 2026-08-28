@@ -1,0 +1,39 @@
+{
+  "id": "TP-2-A",
+  "cascade": "temporal-proof",
+  "parent": "TP-2",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "Sub-plan: summary invalidation writer and ready-feed re-offer",
+  "objective": "MANDATORY SUB-PLAN - over budget by inspection: a new production writer, a change to the ready feed's satisfied predicate, and a declaration surface for the invalidation frontier means at least three symbols across at least two crates. The sub-planner decides the cut.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TP-0-D4"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/retraction/apply.rs,crates/hylla-enrich/src/handlers/ready.rs,crates/hylla-config/src"
+  ],
+  "crates": [
+    "hylla-ingest,hylla-enrich,hylla-config"
+  ],
+  "acceptance": [
+    "The writer sets review_due on containment ancestors of a changed or retracted node.|handlers/ready.rs must stop treating a review_due node as satisfied - today it computes enriched = node.enrichment.is_some() and marks it satisfied, so a flagged node would never be re-offered.|apply.rs already REJECTS a submit carrying review_due - do not weaken that guard, work with it.|The frontier choice is declared through hylla-config, never compiled in (DL-196, DL-197).|Decide explicitly what GDD reingest does - it currently carries the pre-edit summary forward."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,33 @@
+{
+  "id": "TP-1-D1-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-1-D1",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: A modified symbol closes its old row and opens a new one",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: The core lineage claim. Expectation is derived from the FIXTURE recipe, never from the ingest report - deriving the expectation from the value under test is a vacuous shape.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "After ingest at c1 then c2, the modified symbol's c1 row has version_end SET and a NEW row is open.|Total row count never DECREASES across the two ingests - nothing is physically deleted.|The expected values come from the recipe, not from the ingest report."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-1-D1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

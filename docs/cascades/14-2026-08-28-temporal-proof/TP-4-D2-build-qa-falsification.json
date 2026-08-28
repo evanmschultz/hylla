@@ -1,0 +1,33 @@
+{
+  "id": "TP-4-D2-build-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-4-D2",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification: Promotion and abandon leave no residue",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: Shares a file with TP-4-D1, hence the blocker. Atomicity is asserted by observing no intermediate state, never by reading a success report.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Promotion closes pre-session rows at (N+1)*SCALE and deletes working residue in ONE transaction, asserted by observing no intermediate state.|Abandon leaves zero working residue."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-4-D2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

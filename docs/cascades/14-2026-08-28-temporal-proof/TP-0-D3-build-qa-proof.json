@@ -1,0 +1,33 @@
+{
+  "id": "TP-0-D3-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-0-D3",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: temporal_doc_recipe yields two PDF editions plus a retraction",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: The document history the revision, retraction and invalidation proofs run against. PDF only - .epub remains unloadable per DL-202, so an ebook leg would fail for an unrelated reason and muddy the evidence.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Edition 1 and edition 2 of one PDF differ in page count, so re-ingest genuinely re-chunks.|Source-byte SHA-256 is asserted per edition.|A retraction row keyed by a fixed DOI accompanies them."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-0-D3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

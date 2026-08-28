@@ -1,0 +1,42 @@
+{
+  "id": "TP-4-D1",
+  "cascade": "temporal-proof",
+  "parent": "TP-4",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Historical committed reads never surface a live working row",
+  "objective": "Carries a designed discrimination mutation so the test cannot pass vacuously: remove push_committed_only and it must go RED.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-0-D4",
+    "TP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-gdd/tests/temporal_working_band.rs"
+  ],
+  "crates": [
+    "hylla-gdd"
+  ],
+  "acceptance": [
+    "With a live working row, every historical committed read - Before, AtOrBefore, After, AtOrAfter and committed At - returns ZERO working rows.|Read through the PRODUCTION path, never a hand-built query.|Mutation-tested: removing push_committed_only makes it RED, with literal output for both states."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 130,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-gdd --test temporal_working_band"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

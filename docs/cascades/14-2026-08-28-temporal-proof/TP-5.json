@@ -1,0 +1,39 @@
+{
+  "id": "TP-5",
+  "cascade": "temporal-proof",
+  "parent": "TP",
+  "structural_type": "confluence",
+  "kind": "plan",
+  "lens": null,
+  "title": "Confluence: duplication audit, stream audit, closeout",
+  "objective": "Where the four lanes converge and the evidence is promoted.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-0",
+    "TP-1",
+    "TP-2",
+    "TP-3",
+    "TP-4"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "No lane re-invented another lane's abstraction.|Every RISKY dispatch has a reconciled tool-call stream.|HANDOFF section 4b carries measured state, naming every leg that stayed RED."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
