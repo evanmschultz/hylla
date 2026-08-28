@@ -27,12 +27,9 @@ use crate::dto::{
     GraphViewQuery, IngestRequest, IngestSummary, NodeDetail, passes_decl_level_filter,
 };
 
-/// Blend tuning the FE ranks with: `hylla-config`'s shipped defaults layer —
-/// the same declaration an MCP server carries until a host injects operator
-/// tuning. Resolved once per process, so a keystroke never re-parses a cascade.
-///
-/// Host-injected override has no FE seam yet: the hosts that own the cascade
-/// are the devserver bin and the Tauri shim, not this contract crate.
+/// Fallback blend tuning: `hylla-config`'s shipped defaults layer, used only
+/// until a host calls [`LiveFeApi::with_blend_weights`]. Resolved once per
+/// process, so a keystroke never re-parses a cascade.
 static SEARCH_BLEND_WEIGHTS: std::sync::LazyLock<hylla_search::BlendWeights> =
     std::sync::LazyLock::new(|| {
         let mut cascade = hylla_config::Cascade::new();
@@ -307,6 +304,7 @@ enum ContentEmbedding {
 pub struct LiveFeApi {
     storage: Arc<dyn Storage>,
     content_embedding: ContentEmbedding,
+    weights: hylla_search::BlendWeights,
 }
 
 impl LiveFeApi {
@@ -316,7 +314,22 @@ impl LiveFeApi {
         Self {
             storage,
             content_embedding: ContentEmbedding::NotDeclared,
+            weights: *SEARCH_BLEND_WEIGHTS,
         }
+    }
+
+    /// Takes the host's OPERATOR-RESOLVED blend weights.
+    ///
+    /// Without this the FE ranks on the shipped defaults while an MCP server
+    /// over the same corpus ranks on the operator's cascade — declared
+    /// `veracity_weight = 0.0` would be honoured on one surface and ignored on
+    /// the other, and one corpus would answer two ways. Resolution stays with
+    /// the HOST (devserver bin, Tauri shim): this contract crate owns no second
+    /// reading of the cascade.
+    #[must_use]
+    pub fn with_blend_weights(mut self, weights: hylla_search::BlendWeights) -> Self {
+        self.weights = weights;
+        self
     }
 
     /// Takes the host's content-embedding OUTCOME verbatim: whatever the ONE
@@ -449,16 +462,19 @@ impl FeApi for LiveFeApi {
         // Weighted rank (SPEC §14.4), identical to the MCP leg: unweighted, a
         // retracted node (veracity 0) MCP suppresses stays visible here, and
         // retraction is a correctness feature the UI would silently defeat.
+        // Recency is measured from the query's OWN upper bound wherever it has
+        // one: decaying a fixed historical read from live HEAD would re-rank it
+        // every time anyone ingests. Lower-bounded and unpinned reads have no
+        // bound to decay from and resolve at HEAD, never a fabricated constant.
         let now = match q.snapshot {
-            Some(hylla_model::SnapshotPredicate::At(snap)) => snap,
-            // Unpinned/ranged reads resolve at HEAD; the decay origin is the
-            // live head, never a fabricated constant.
+            Some(
+                hylla_model::SnapshotPredicate::At(snap)
+                | hylla_model::SnapshotPredicate::Before(snap)
+                | hylla_model::SnapshotPredicate::AtOrBefore(snap),
+            ) => snap,
             _ => Snapshot::new(self.storage.graph_head(q.scope.clone()).await?.max_snapshot),
         };
-        Ok(
-            hylla_search::search_weighted(self.storage.as_ref(), q, &SEARCH_BLEND_WEIGHTS, now)
-                .await?,
-        )
+        Ok(hylla_search::search_weighted(self.storage.as_ref(), q, &self.weights, now).await?)
     }
 
     async fn node_detail(&self, scope: Scope, id: NodeId) -> Result<NodeDetail, FeError> {
@@ -1200,6 +1216,157 @@ mod tests {
             acts.is_empty(),
             "FE search must not reinforce — recorded {} rows",
             acts.len()
+        );
+    }
+
+    /// A fixed historical read is FIXED: its activation recency is measured
+    /// from the query's own upper bound, so an unrelated ingest advancing HEAD
+    /// cannot re-rank yesterday's answer. Locked with a real seeded activation
+    /// row — with none, any origin scores alike and the assertions are vacuous.
+    #[tokio::test]
+    async fn upper_bounded_search_decays_from_the_query_bound_not_live_head() {
+        let storage = store().await;
+        let api = LiveFeApi::new(storage.clone());
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        // Committed-band stamps: an inequality (history) read is committed-only,
+        // so a working-band fixture would return nothing and assert vacuously.
+        let mut hot = node(&artifact, "hot.rs", "code.Function", "fedecayterm");
+        hot.version = SnapshotWindow::open(Snapshot::committed(1).unwrap());
+        let mut cold = node(&artifact, "cold.rs", "code.Function", "fedecayterm");
+        cold.version = SnapshotWindow::open(Snapshot::committed(1).unwrap());
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![hot.clone(), cold.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+        for _ in 0..3 {
+            storage
+                .record_activation(&[hot.core.id.clone()], Snapshot::committed(1).unwrap())
+                .await
+                .expect("record_activation");
+        }
+
+        let bound = Snapshot::committed(2).unwrap();
+        let query = || SearchQuery {
+            query: "fedecayterm".to_string(),
+            scope: Some(scope.clone()),
+            snapshot: Some(hylla_model::SnapshotPredicate::AtOrBefore(bound)),
+            ..Default::default()
+        };
+        let ranked = |page: &Page<SearchHit>| {
+            page.items
+                .iter()
+                .map(|hit| (hit.id.clone(), hit.score))
+                .collect::<Vec<_>>()
+        };
+
+        let before = api.search(query()).await.expect("historical search");
+        assert_eq!(before.items.len(), 2);
+
+        // Edge-only advance: HEAD moves without disturbing the FTS corpus
+        // statistics that decide the pre-blend relevance.
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: Vec::new(),
+                edges: vec![hylla_model::Edge {
+                    from: hot.core.id.clone(),
+                    to: cold.core.id.clone(),
+                    edge_family: hylla_model::EdgeFamily::DependsOn,
+                    relation_kind: Some("calls".into()),
+                    scope: scope.clone(),
+                    algo_provenance: "tree-sitter@0.1.0".into(),
+                    confidence: 0.9,
+                    confidence_tier: hylla_model::ConfidenceTier::Extracted,
+                    veracity: None,
+                    version: SnapshotWindow::open(Snapshot::committed(9).unwrap()),
+                }],
+            })
+            .await
+            .expect("apply edge");
+        let head = storage
+            .graph_head(Some(scope.clone()))
+            .await
+            .expect("graph_head");
+        assert_eq!(head.max_snapshot, Snapshot::committed(9).unwrap().value());
+
+        let after = api.search(query()).await.expect("historical search");
+        assert_eq!(
+            ranked(&before),
+            ranked(&after),
+            "a fixed historical query must not re-rank when HEAD advances"
+        );
+
+        let at_bound =
+            hylla_search::search_weighted(storage.as_ref(), query(), &api.weights, bound)
+                .await
+                .expect("bound-origin search");
+        assert_eq!(
+            ranked(&after),
+            ranked(&at_bound),
+            "the decay origin must be the query's bound"
+        );
+
+        // Control: the origin is observable at all. Without this, an arbitrary
+        // constant origin would satisfy every assertion above.
+        let at_head = hylla_search::search_weighted(
+            storage.as_ref(),
+            query(),
+            &api.weights,
+            Snapshot::new(head.max_snapshot),
+        )
+        .await
+        .expect("head-origin search");
+        assert_ne!(
+            ranked(&at_bound),
+            ranked(&at_head),
+            "fixture must make the two origins score differently"
+        );
+    }
+
+    /// The FE ranks on the HOST's resolved weights, not only the shipped
+    /// defaults: with `veracity_weight = 0.0` declared, veracity is ignored
+    /// here exactly as it is on the MCP leg over the same corpus.
+    #[tokio::test]
+    async fn search_honours_host_injected_blend_weights() {
+        let storage = store().await;
+        let operator = hylla_search::BlendWeights {
+            veracity_weight: 0.0,
+            ..*SEARCH_BLEND_WEIGHTS
+        };
+        let api = LiveFeApi::new(storage.clone()).with_blend_weights(operator);
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let mut retracted = node(&artifact, "retracted.rs", "code.Function", "feweightsterm");
+        retracted.core.veracity = Some(0.0);
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![retracted.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+
+        let page = api
+            .search(SearchQuery {
+                query: "feweightsterm".to_string(),
+                scope: Some(scope),
+                ..Default::default()
+            })
+            .await
+            .expect("search");
+        assert_eq!(page.items.len(), 1);
+        assert_ne!(
+            page.items[0].score, 0.0,
+            "declared veracity_weight = 0.0 must be honoured, not overridden by the defaults"
         );
     }
 
