@@ -13,7 +13,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A structural re-ingest CARRIES FORWARD prior enrichment onto the rows it rewrites, rather than opening them NULL.|The carry-forward reuses the EXISTING graft rather than a second copy - it is already correct on the CAS path and its subtleties were paid for once.|A node whose content genuinely changed is carried forward AND marked review_due, so the ready feed re-offers it. Carrying forward without marking would be worse than the wipe: a stale summary presented as current.|PROVEN by token cost, not by inspection: ingest a corpus, summarize it, re-ingest, and show the ready feed offers only genuinely-changed nodes rather than all of them."
+    "A structural re-ingest CARRIES FORWARD prior enrichment onto the rows it rewrites, rather than opening them NULL.",
+    "The carry-forward reuses the EXISTING graft rather than a second copy - it is already correct on the CAS path and its subtleties were paid for once.",
+    "A node whose content genuinely changed is carried forward AND marked review_due. Carrying forward without marking would be WORSE than the wipe: a stale summary presented as current, and - because the ready feed's satisfied predicate reads only whether enrichment is present - a node that is never re-offered at all.",
+    "ORDERED BEHIND TP-2-A-10, which makes that predicate consult review_due. This node does NOT own that change and must not duplicate it; without it landing first, this sub-plan would ship a second write-only flag - exactly the DL-217 pathology it exists to end.",
+    "PROVEN by token cost against an INDEPENDENTLY DEFINED expected set: ingest a corpus, summarize it, re-ingest with a known edit, and show the ready feed offers exactly the nodes the FIXTURE says changed - not a set derived from the value under test. The executed probe gives the baseline this must beat: 9 of 9 summaries destroyed, of which only 2 had genuinely changed source text."
   ],
   "context_blocks": [],
   "sizing": {
@@ -25,9 +29,25 @@
   "validation_plan": [],
   "unknowns": [],
   "seams": [],
-  "require_children_complete": false,
+  "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F1 BLOCKING, and it would have made the fix ACTIVELY WORSE. The ready feed's satisfied predicate reads only whether enrichment is present; review_due is never consulted in production. So carrying enrichment forward flips that predicate true and the node is marked SATISFIED - never re-offered, review_due or not. Carry-forward alone would have turned a wasteful wipe into a silent staleness. TP-2-A-10 already makes the predicate consult review_due; this node is now ordered behind it and explicitly does not duplicate it."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "PROBE TP-2-C-P1 EXECUTED against real on-disk libsql at c45e0d2f, through the production pipeline and the production submit handler. DL-217 HOLDS IN WHOLE. Measured: 9 of 9 nodes lost their summary, 0 kept it. Of those 9, only 2 had genuinely changed source text - so SEVEN OF NINE summaries (78%) were destroyed with no text change, six of them in files that were byte-identical. version_start advanced for unchanged nodes too: 12 of 18 surviving identical-fingerprint rows moved forward, and windows_closed=21 closed the entire prior open band. My earlier estimate of six was LOW - the probe corrected it upward, because content_fingerprint includes the locator and so moves on an offset shift alone."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "I ordered this PLAN node behind the build droplet TP-2-A-10 and created a CYCLE - the fourth time today I have ordered planning behind building. The requirement is real and stays in acceptance: TP-2-A-10 must land before carry-forward, or carry-forward makes staleness silent. But the edge belongs on this sub-plan's DROPLETS, which do not exist yet, not on the sub-plan itself - decomposition reads code, it does not need built code. The sub-planner inherits this as a binding constraint on every droplet it emits."
+    }
+  ],
   "outcome": null
 }

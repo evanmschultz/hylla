@@ -6,14 +6,18 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: temporal_doc_recipe yields two PDF editions plus a retraction",
-  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: The document history the revision, retraction and invalidation proofs run against. PDF only - .epub remains unloadable per DL-202, so an ebook leg would fail for an unrelated reason and muddy the evidence.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: The document history the revision, retraction and invalidation proofs run against. PDF only - .epub remains unloadable per DL-202, so an ebook leg would fail for an unrelated reason and muddy the evidence.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Edition 1 and edition 2 of one PDF differ in page count, so re-ingest genuinely re-chunks.|Source-byte SHA-256 is asserted per edition.|A retraction row keyed by a fixed DOI accompanies them."
+    "Edition 1 and edition 2 of one PDF differ in PAGE COUNT, and the page count is established by the PRODUCTION parser rather than read back from the recipe's declared value.",
+    "TWO FIXED, INDEPENDENTLY GENERATED SHA-256 LITERALS are asserted, one per edition. 'Source-byte SHA-256 is asserted per edition' was satisfied by sha(bytes) == sha(bytes) - an expectation derived from the value under test.",
+    "A one-byte mutation of either edition makes the assertion FAIL, proven by executing it.",
+    "The hashing dependency is explicitly in scope - the crate carries none today.",
+    "BOTH new dependencies are named and their blast radius acknowledged: a SHA-256 crate, and hylla-doc for the production page-count parse. hylla-doc pulls pdfium's process-global loader into the crate that nearly every other crate dev-depends on - if that is judged too wide, the page-count assertion moves to a droplet in a crate that already carries hylla-doc rather than being quietly dropped."
   ],
   "context_blocks": [],
   "sizing": {

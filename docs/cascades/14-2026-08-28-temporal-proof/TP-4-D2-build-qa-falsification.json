@@ -6,14 +6,15 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification: Promotion and abandon leave no residue",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: Shares a file with TP-4-D1, hence the blocker. Atomicity is asserted by observing no intermediate state, never by reading a success report.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; a droplet over DL-143 budget; an over-budget justification a sibling node already contradicts; a crate whose acceptance names an unreachable surface. TARGET OBJECTIVE: Shares a file with TP-4-D1, hence the blocker. Atomicity is asserted by observing no intermediate state, never by reading a success report.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Promotion closes pre-session rows at (N+1)*SCALE and deletes working residue in ONE transaction, asserted by observing no intermediate state.|Abandon leaves zero working residue."
+    "Promotion closes pre-session rows at the right snapshot and deletes working residue, and abandon leaves zero working residue - both asserted on committed state.",
+    "ATOMICITY IS NOT CLAIMED AS A TEST OUTCOME HERE. See unknowns[]: there is no reachable post-first-mutation failure a test can arrange, so any 'no intermediate state' assertion would pass without evidence."
   ],
   "context_blocks": [],
   "sizing": {

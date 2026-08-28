@@ -6,14 +6,16 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: The required trait method and its eleven-site fan-out",
-  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: OVER THE DL-143 FILE CAP AT 4 PRODUCTION FILES, DECLARED NOT DISGUISED. No legal cut exists: a required Rust trait method forces the declaration and every impl to change in ONE compiling step, and both escapes are closed - a defaulted method is banned by this sub-plan, and a declaration-then-impls split is a transient red across nine crates. LOC (~40) and symbol count (1) are far inside budget; only the file count is over, and it is over for a mechanical reason: eleven near-identical three-line forwarders.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: RE-CUT after plan-QA REFUTED the 'no legal cut exists' justification, using this cascade's OWN pattern: TP-2-A-2 into TP-2-A-3 already does temporary-default then delete, for the identical operation. Two prod files here, three in the delete droplet, identical end state, no transient red, both inside budget. The four-file version was never forced by DL-143 - it was forced by a self-imposed reading of the no-default rule that this split honours anyway, because the default is deleted before the sub-plan closes.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The trait method has NO DEFAULT BODY. FALSIFIER: the default-only test store must be FORCED to gain an explicit impl - if it compiles untouched, the method was defaulted and this droplet FAILS. That store exists precisely to catch this.|All eleven sites are explicit; the three wrapper forwarders match the shape of their existing sibling forwarders.|The committed-only wrapper forwards verbatim with a why-comment: a mapping row carries no node or edge rows, so the committed-only filter has nothing to suppress.|ZERO behaviour change at any existing call site. This droplet adds a method and wires it; no caller migrates - that is TP-3-A-3."
+    "The trait method carries a TEMPORARY default returning a typed unsupported error, and the record says so - it is deleted by TP-3-A-2b before this sub-plan closes.",
+    "The libsql impl forwards to the inherent point-lookup method from TP-3-A-1.",
+    "This droplet compiles green alone and changes no existing call site's behaviour."
   ],
   "context_blocks": [],
   "sizing": {

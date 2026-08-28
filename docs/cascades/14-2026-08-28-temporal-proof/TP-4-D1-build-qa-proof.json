@@ -6,14 +6,14 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: Historical committed reads never surface a live working row",
-  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: Carries a designed discrimination mutation so the test cannot pass vacuously: remove push_committed_only and it must go RED.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: Carries a designed discrimination mutation so the test cannot pass vacuously: remove push_committed_only and it must go RED.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "With a live working row, every historical committed read - Before, AtOrBefore, After, AtOrAfter and committed At - returns ZERO working rows.|Read through the PRODUCTION path, never a hand-built query.|Mutation-tested: removing push_committed_only makes it RED, with literal output for both states."
+    "With a live working row, every historical committed read - Before, AtOrBefore, After, AtOrAfter and committed At - returns ZERO working rows.|Read through the PRODUCTION path, never a hand-built query.|TWO prescribed mutants, because ONE guard does not cover all five arms. Mutant A: make the four push_committed_only CALL SITES no-ops in reads.rs (Before, AtOrBefore, After, AtOrAfter) - deleting the fn itself is a compile error, not a RED test, and a same-named fn also exists in search.rs, so name the file. The four inequality assertions must go RED. Mutant B: make the push_exclude_working_band call site a no-op - the committed-At assertion must go RED. Each mutant NAMES the assertion it must catch, and literal output is captured for both RED and restored-GREEN."
   ],
   "context_blocks": [],
   "sizing": {

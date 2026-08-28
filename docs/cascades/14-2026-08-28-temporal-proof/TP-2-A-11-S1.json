@@ -10,8 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "TP-2-A-11-P1",
-    "TP-2-A-11-D1"
+    "TP-2-A-11-P1"
   ],
   "paths": [],
   "crates": [],
@@ -31,6 +30,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "Finding 4: this PLAN node was blocked by the build droplet TP-2-A-11-D1, so its plan-QA could seal a contract before the build result that determines it exists. Edge removed; the sub-planner inherits D1 as a binding constraint on the droplets it emits. Fourth instance today of ordering planning behind building, all mine."
+    }
+  ],
   "outcome": null
 }

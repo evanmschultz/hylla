@@ -1,0 +1,33 @@
+{
+  "id": "TP-3-A-plan-qa-falsification-r2",
+  "cascade": "temporal-proof",
+  "parent": "TP-3-A",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "ROUND 2 \u2014 Sub-plan: indexed git-hash point lookup",
+  "objective": "RE-RUN because the TARGET'S CONTRACT CHANGED after round 1 graded it. A twin authored at mint time and never refreshed grades the plan as it was, not as it is - a lens measured four twins still grading a compile-red plan QA had already rejected. Round 1 stays in history; its verdict was about a superseded contract. TARGET OBJECTIVE: MANDATORY SUB-PLAN. snapshot_versions() SELECTs every mapping row for the artifact and the hash walk happens in Rust, even though a partial UNIQUE index on git_hash already exists. A narrow storage method plus its libsql impl plus caller changes plus every impl Storage double is at least three symbols across more than three files.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The git-hash arm becomes a point lookup using the EXACT `=` operator. Sol executed EXPLAIN QUERY PLAN: `WHERE artifact_id=? AND branch=? AND git_hash=?` uses idx_snapshot_versions_git_hash, but `git_hash IS ?` does NOT - equality is what implies IS NOT NULL and matches the partial index predicate. The operator is load-bearing, not style.|THE POINT QUERY MUST PRESERVE THE FULL-ROW CORRUPTION CHECKS. mapping.rs validates committed snapshot shape and the version/scheme pairing and fails loud on a stale or corrupt discriminator. A query selecting only `snapshot` would let a corrupt matched row resolve successfully where the full read fails loud - a silent correctness regression. Select every column and reuse the existing hydration.|A DEFAULTED trait method is BANNED. The trait already carries defaults and a DefaultOnlyStore exists solely to invoke them, so the trap is live. Every impl is updated explicitly; price the seven fixture and test implementations separately from the production ones.|resolve_version_range is NOT touched. Sol verified it genuinely folds all in-scheme rows on the version axis, and mappings may be non-monotonic so snapshot ordering cannot replace it. There is also no (artifact_id, branch, scheme, version) index, so pushing it down is outside this existing-index correction."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-3-A",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

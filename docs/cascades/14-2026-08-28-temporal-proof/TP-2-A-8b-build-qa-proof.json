@@ -6,14 +6,15 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: The CLI cascade carries the frontier defaults layer",
-  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: SOL BLOCKER: the shared CLI cascade pushes CLI defaults, weight defaults, file and env - and nothing else. The resolver makes a missing frontier key a typed error, so the retraction command cannot resolve one without this layer, and appending it later would override the user's own layers.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: SOL BLOCKER: the shared CLI cascade pushes CLI defaults, weight defaults, file and env - and nothing else. The resolver makes a missing frontier key a typed error, so the retraction command cannot resolve one without this layer, and appending it later would override the user's own layers.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The frontier defaults layer is inserted BEFORE the file and environment layers, so a user declaration still wins - appending it would invert the cascade's precedence.|Every existing caller of the shared helper is unaffected."
+    "The frontier defaults layer is inserted BEFORE the file and environment layers, so a user declaration still wins - appending it would invert the cascade's precedence.|Every existing caller of the shared helper is unaffected.",
+    "The frontier defaults TOML const is IMPORTED from hylla-config, where TP-2-A-5 mints it - exactly as the weights defaults const is imported today. This droplet does NOT define a second const in hylla-cli; a defaults value living in two crates is the rival-source-of-truth defect."
   ],
   "context_blocks": [],
   "sizing": {

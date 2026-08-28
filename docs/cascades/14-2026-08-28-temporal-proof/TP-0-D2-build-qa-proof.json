@@ -6,14 +6,14 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: temporal_code_recipe yields three commits with asserted hashes",
-  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: The code history the lineage proofs run against: c1 adds two symbols, c2 modifies one body, c3 deletes the other. c3 is what exercises the DL-198 deletion gap.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: The code history the lineage proofs run against: c1 adds two symbols, c2 modifies one body, c3 deletes the other. c3 is what exercises the DL-198 deletion gap.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Exactly three commits: c1 adds alpha and beta, c2 modifies alpha's body, c3 deletes beta.|All three commit hashes are asserted as constants - the test reds if any hash drifts."
+    "Exactly three commits: c1 adds alpha and beta, c2 modifies alpha's body, c3 deletes beta.|All three commit hashes are asserted as constants - the test reds if any hash drifts.|The recipe ALSO carries a release stamp per commit so the semver tier has an input: at least two distinct SemverBitpack values across the three ingests, recorded in snapshot_versions alongside the git hashes. Without this TP-3-D1's semver assertions have no fixture and would pass vacuously."
   ],
   "context_blocks": [],
   "sizing": {

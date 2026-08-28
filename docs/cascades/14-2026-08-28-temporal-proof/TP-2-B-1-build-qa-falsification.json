@@ -6,14 +6,15 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification: Derive the set of nodes a promotion published",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: Published rows open at the new committed snapshot; re-stamped closes set an end bound instead, so the two are discriminable. Shares a file with the retraction lane's writer, hence the ordering edge.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; a droplet over DL-143 budget; an over-budget justification a sibling node already contradicts; a crate whose acceptance names an unreachable surface. TARGET OBJECTIVE: Published rows open at the new committed snapshot; re-stamped closes set an end bound instead, so the two are discriminable. Shares a file with the retraction lane's writer, hence the ordering edge.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Returns the node ids a given committed snapshot published for one artifact.|Cursor-drained, NO implicit cap.|Re-stamped closes - the closed pre-edit originals - are EXCLUDED. Only rows that OPENED at that snapshot.|The over-selection band the probe measured is either eliminated or REPORTED, never silently absorbed.|Real on-disk libsql; enumerate rows, never count(*)."
+    "Returns the node ids a given committed snapshot published for one artifact.|Cursor-drained, NO implicit cap.|Re-stamped closes - the closed pre-edit originals - are EXCLUDED. Only rows that OPENED at that snapshot.|The over-selection band the probe measured is either eliminated or REPORTED, never silently absorbed.|Real on-disk libsql; enumerate rows, never count(*).",
+    "RE-PRICING IS MANDATORY, NOT OPTIONAL. The exclusion of re-stamped closes is NOT expressible as a single shipped query: there is no exact-version_start comparator and a node query carries one predicate, not a range. Three honest options, and the probe decides which: cursor-drain the at-or-after predicate and filter client-side in this file, which stays in path but reads all history at-or-after that snapshot and gets worse as the corpus ages; a two-read set difference, same over-read plus a round trip; or a new predicate variant, cheapest at read time but it forces the exhaustive match in the adapter AND the in-memory contract backend, which re-prices this droplet out of one file and 35 LOC. If the probe selects the third, this droplet is RE-PLANNED rather than widened."
   ],
   "context_blocks": [],
   "sizing": {

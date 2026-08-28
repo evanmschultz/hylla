@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "TP-3-D2b",
-    "TP-3-A-2b"
+    "TP-3-A-2b",
+    "TP-2-A-8b"
   ],
   "paths": [
     "app/src-tauri/src/hylla.rs",

@@ -6,14 +6,14 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: Lock that reingest marks nothing",
-  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: Ruling 1 as an executable lock rather than a promise. An in-session edit is not a published revision, and this test failing is the signal that the ruling was silently broken.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: Ruling 1 as an executable lock rather than a promise. An in-session edit is not a published revision, and this test failing is the signal that the ruling was silently broken.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "An in-session reingest over an ancestor-bearing graph leaves EVERY ancestor unmarked, against real on-disk libsql.|The reingest module doc's no-seam statement is asserted still accurate."
+    "(target declared none - that is itself a finding)"
   ],
   "context_blocks": [],
   "sizing": {

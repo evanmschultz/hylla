@@ -63,6 +63,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "SOL: the cascade ROOT carried require_children_complete false while having open descendants - the same defect I swept across eight planners without checking the root itself. Instance, not class, one more time."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F5 folded in as a standing note for every builder in this cascade: the nextest -E filters in validation_plan match TEST FUNCTION NAMES, not file or binary names. A builder whose tests are named otherwise will see the filter select ZERO tests and report a vacuous green. Name the tests to match the filter, or change the filter and say so."
     }
   ],
   "outcome": null

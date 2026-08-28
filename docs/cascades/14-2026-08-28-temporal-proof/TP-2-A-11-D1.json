@@ -24,7 +24,11 @@
     "hylla-model"
   ],
   "acceptance": [
-    "One pub fn returning the ids whose node differs from its prior entry, plus ids present in prior and absent from the batch.|An unchanged node is ABSENT from the set.|An empty prior - a first ingest - yields an EMPTY set, never 'everything'.|Pure: no storage, no LLM. It marks nothing itself."
+    "One pub fn returning the ids whose SUMMARY-RELEVANT CONTENT differs from its prior entry, plus ids present in prior and absent from the batch.",
+    "DEFINE SUMMARY-RELEVANT EQUALITY EXPLICITLY, and do NOT use Node's derived equality: it spans version and enrichment, and every re-ingest advances version_start while every builder submits enrichment None - so a naive prior != candidate marks EVERY re-emitted node, which is the churn this whole leg exists to end. content_fingerprint is ALSO wrong alone: the executed probe showed it includes the locator, so it moves when a sibling's edit shifts byte offsets and nothing about the node's own text changed.",
+    "FALSIFIER, and it must be a fixture fact rather than a derived value: an unchanged sibling IN THE SAME CHANGED FILE, across two snapshots, with prior enrichment present, is ABSENT from the returned set. The probe measured exactly this case - one such node was wiped - so a test that passes while production over-selects is the specific failure to design out.",
+    "An empty prior - a first ingest - yields an EMPTY set, never 'everything'.",
+    "Pure: no storage, no LLM. It marks nothing itself."
   ],
   "context_blocks": [],
   "sizing": {
@@ -41,6 +45,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "Finding 5: 'differs from its prior entry' was under-specified in the dangerous direction. Node derives equality across version and enrichment, so the naive comparison marks everything and reproduces the churn. The probe independently showed content_fingerprint is also insufficient, because it includes the locator - one node with byte-identical source text was wiped purely because a sibling's edit shifted its offsets. The oracle is now named and its falsifier is a fixture fact."
+    }
+  ],
   "outcome": null
 }

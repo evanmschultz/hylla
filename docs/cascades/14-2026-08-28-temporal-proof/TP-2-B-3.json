@@ -12,7 +12,8 @@
   "blocked_by": [
     "TP-2-B-2",
     "TP-SEAL",
-    "TP-3-D2d"
+    "TP-3-D2d",
+    "TP-2-A-8b"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/serve.rs",

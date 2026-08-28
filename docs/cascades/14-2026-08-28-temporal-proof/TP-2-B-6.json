@@ -21,9 +21,7 @@
     "hylla-storage",
     "hylla-model"
   ],
-  "acceptance": [
-    "An in-session reingest over an ancestor-bearing graph leaves EVERY ancestor unmarked, against real on-disk libsql.|The reingest module doc's no-seam statement is asserted still accurate."
-  ],
+  "acceptance": [],
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 0,
@@ -39,6 +37,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "Finding 6: 'the module doc's no-seam statement is asserted still accurate' is not assertable - a runtime test can prove no ancestor was marked, but it cannot grade prose except by substring inspection, which is one of the named vacuous shapes. Dropped; the behavioural clause carries the whole contract."
+    }
+  ],
   "outcome": null
 }

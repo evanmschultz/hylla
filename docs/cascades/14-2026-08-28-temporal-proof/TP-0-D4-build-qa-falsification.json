@@ -6,14 +6,14 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification: Isolated temporal corpus that refuses to resolve onto real state",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: RISKY: a wrong resolution writes the developer's real corpus. The guard is the point of the droplet, not an afterthought - it must refuse rather than warn.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; a droplet over DL-143 budget; an over-budget justification a sibling node already contradicts; a crate whose acceptance names an unreachable surface. TARGET OBJECTIVE: Syntax only. hylla-test-support states in its own manifest that it must NOT depend on hylla-config - resolution belongs to the consuming crate, syntax belongs here. So this node mints the declaration helpers and the recipe for an isolated HYLLA_DATA_DIR; the ASSERTIONS about what a path resolves to move to TP-0-D5, which lives where hylla-config is reachable.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Allocates an isolated HYLLA_DATA_DIR and ASSERTS the resolved corpus path is none of: the G12 dogfood root, the io.hylla.app-dev leaf, or .hylla/dogfood-fe3b-e4c0.db. Refuses to run otherwise - a warning is not acceptance.|Carries a DECLARED embedding route per DL-161.|A MISSING embedding declaration makes ingest reject BEFORE any mutation, asserted as an explicit negative case."
+    "Mints an isolated HYLLA_DATA_DIR declaration plus a DECLARED embedding route, reusing the existing embed_content_declaration helper rather than a second copy.|Adds NO dependency on hylla-config - the crate's manifest forbids it, and that boundary is deliberate."
   ],
   "context_blocks": [],
   "sizing": {

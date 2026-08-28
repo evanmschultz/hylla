@@ -6,14 +6,15 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: Delete the default so every remaining impl is compiler-forced",
-  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: The second half of the re-cut. With the default gone, a missed forwarder is a compile error rather than a runtime unsupported.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: RE-CUT on a cross-family finding. Widening an over-budget deletion droplet was the wrong fix; the legal shape is migrate-while-defaulted, then delete. This droplet compiles green because the temporary default still covers every impl that has not migrated yet.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The default body is DELETED - the end state has no defaulted method.|FALSIFIER: the default-only test store must be FORCED to gain an explicit impl. If it compiles untouched, the default survived and this droplet FAILS.|Every remaining impl site is explicit. ENUMERATE them from real bytes before starting - three independent counts of this set have disagreed (12/7, 10/9, 11/9)."
+    "Both MCP wrappers gain an explicit forwarder.",
+    "The temporary default is UNTOUCHED here - it still covers every unmigrated impl, which is what makes this droplet compile green alone."
   ],
   "context_blocks": [],
   "sizing": {

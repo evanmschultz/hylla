@@ -21,7 +21,8 @@
     "hylla-config"
   ],
   "acceptance": [
-    "The frontier defaults layer is inserted BEFORE the file and environment layers, so a user declaration still wins - appending it would invert the cascade's precedence.|Every existing caller of the shared helper is unaffected."
+    "The frontier defaults layer is inserted BEFORE the file and environment layers, so a user declaration still wins - appending it would invert the cascade's precedence.|Every existing caller of the shared helper is unaffected.",
+    "The frontier defaults TOML const is IMPORTED from hylla-config, where TP-2-A-5 mints it - exactly as the weights defaults const is imported today. This droplet does NOT define a second const in hylla-cli; a defaults value living in two crates is the rival-source-of-truth defect."
   ],
   "context_blocks": [],
   "sizing": {
@@ -38,6 +39,17 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F2 BLOCKING: three droplets own crates/hylla-cli/src/cmd/common.rs and only one of the three ordering edges existed. This node and TP-2-B-3 both mutate the same cascade builder. Total order now placed: TP-3-D2d, then this, then TP-2-B-3."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "The common.rs total order I placed pointed the WRONG WAY and closed a cycle: TP-3-D2d already depends transitively on TP-2-A-9, which depends on this node, so ordering this node behind TP-3-D2d made the graph unsatisfiable. Correct order is this node FIRST, then TP-3-D2d, then TP-2-B-3. Placing an ordering edge without checking it against the lane order already in the graph is how a total order becomes a deadlock."
+    }
+  ],
   "outcome": null
 }
