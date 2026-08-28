@@ -2,8 +2,8 @@
   "id": "TP-3-D2",
   "cascade": "temporal-proof",
   "parent": "TP-3",
-  "structural_type": "droplet",
-  "kind": "build",
+  "structural_type": "segment",
+  "kind": "plan",
   "lens": null,
   "title": "Vector top_k takes a temporal parameter and refuses non-HEAD",
   "objective": "DEV-RULED. The MCP boundary already refuses a version_range, a cursor and a historical pin with a typed VectorModeUnsupported, so vector search never silently answers a temporal question today. But the refusal lives at ONE caller; the storage signature cannot enforce it, so a future non-MCP caller would silently get HEAD. This pushes the refusal into the signature. Real push-down is a separate cascade per DL-201.",
@@ -33,10 +33,10 @@
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 3,
-    "prod_loc": 55,
-    "test_loc": 70,
-    "prod_files": 5
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run --workspace --all-features",
@@ -53,6 +53,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "M1 CONFIRMED: ~30 top_k call sites across 11 files. contract.rs has NO cfg(test) at all, so its three call sites are production-visible; app/src-tauri is the workspace-EXCLUDED blind surface and the old validation_plan could not see it. Now 3 symbols / 5 prod files = OVER DL-143 budget. This is no longer a droplet: it must be sub-planned. Mitigating and worth keeping: exactly ONE impl VectorIndex and ONE production caller exist."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "Converted droplet -> sub-plan: 3 symbols across 5 prod files exceeds both DL-143 axes; the true atomic form is worse still - 4 production caller files, not the 1 assumed. Record retained in place per FORMAT.md - a node record is never deleted, not even to make a tree look clean."
     }
   ],
   "outcome": null

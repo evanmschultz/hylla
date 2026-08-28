@@ -1,0 +1,33 @@
+{
+  "id": "TP-3-D2a-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-3-D2a",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: An explicit temporal parameter type and its typed refusal",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: ORCH RULING on the planner's second fork: a dedicated enum, NOT Option<SnapshotPredicate> with None meaning HEAD. None-means-HEAD is a silent default, and the ruling asked for an EXPLICIT parameter - a caller must say Head out loud.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "VectorTemporal has exactly two variants and NO Default impl - a Default would reintroduce the silent HEAD this node exists to remove.|The refusal variant CARRIES the refused pin, so a caller sees WHAT was refused rather than a bare unit."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-3-D2a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

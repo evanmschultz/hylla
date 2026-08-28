@@ -1,0 +1,41 @@
+{
+  "id": "TP-0-D1b",
+  "cascade": "temporal-proof",
+  "parent": "TP-0-D1",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Write one commit through gix with every field pinned",
+  "objective": "gix 0.85.0 ships no porcelain commit, so blob write, tree upsert per path and mode, signature construction and the ref edit are four distinct calls. That is why this exceeds 60 prod LOC and the justification is recorded here rather than left implicit.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-0-D1a"
+  ],
+  "paths": [
+    "crates/hylla-test-support/src/git_fixture.rs,crates/hylla-test-support/Cargo.toml"
+  ],
+  "crates": [
+    "hylla-test-support"
+  ],
+  "acceptance": [
+    "A commit is written as blobs, then a tree via the tree editor, then commit_as against an EXPLICIT refs/heads/<branch>.|Repository::commit is NEVER called - it sources identity from gitconfig, which is exactly the environment leak this fixture exists to exclude. Only commit_as, which takes explicit author and committer signatures.|Executable-mode files map to the executable blob entry kind, so modes are pinned."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 70,
+    "test_loc": 35,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-test-support -E 'test(git_fixture)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

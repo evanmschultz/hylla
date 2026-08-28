@@ -1,0 +1,33 @@
+{
+  "id": "TP-0-D1c-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-0-D1c",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: Hash stability proven with an accept-vs-control pair",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: The control arm is the point: identical hashes under deliberately divergent environment variables is what proves nothing leaks in. Two identical runs alone would not.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ACCEPT: two builds of the same recipe in two separate temp dirs yield byte-identical commit hashes, asserted against each other, never against a hardcoded constant.|CONTROL: the same recipe built with GIT_AUTHOR_NAME, GIT_AUTHOR_DATE, GIT_COMMITTER_* and TZ set to divergent garbage yields the SAME hashes.|Comparison is over COMMIT HASHES, never directory bytes: commit_as writes a reflog whose bytes embed local wall-clock and are not part of the commit hash, so a directory-bytes assertion would go RED for an irrelevant reason."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-0-D1c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

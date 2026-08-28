@@ -1,0 +1,41 @@
+{
+  "id": "TP-3-D2b",
+  "cascade": "temporal-proof",
+  "parent": "TP-3-D2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Additive top_k_at with no default body, refusing non-HEAD",
+  "objective": "ORCH RULING on the planner's first fork: top_k_at is the FINAL name. No rename droplet - a rename would buy a nicer name for a second four-file touch across a blind surface.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-3-D2a"
+  ],
+  "paths": [
+    "crates/hylla-storage/src/traits.rs,crates/hylla-storage-libsql/src/vector.rs"
+  ],
+  "crates": [
+    "hylla-storage,hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "The method has NO DEFAULT BODY. The trait must not compile until every impl supplies one - HYLLA.md section 11 records five defaulted methods, two missed forwarders, a green cargo check and a red CI.|A pinned value returns the typed refusal with ZERO query executed.|Head returns exactly what top_k returns today, proven by an equivalence test over one fixture rather than asserted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 55,
+    "test_loc": 60,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E 'test(vector)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

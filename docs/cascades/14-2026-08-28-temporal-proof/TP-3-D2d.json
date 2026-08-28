@@ -1,0 +1,41 @@
+{
+  "id": "TP-3-D2d",
+  "cascade": "temporal-proof",
+  "parent": "TP-3-D2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Migrate the 28 test call sites including the blind surface",
+  "objective": "Ten workspace files plus app/src-tauri, which is EXCLUDED from the workspace - cargo check --workspace cannot see a break there, so both blind-surface commands are mandatory rather than optional.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-3-D2b"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/vector.rs,crates/hylla-ingest/src/pipeline.rs,crates/hylla-ingest/src/testing.rs,crates/hylla-mcp/src/tools/search.rs,crates/hylla-mcp/src/tools/ingest.rs,crates/hylla-fe-api/src/api.rs,crates/hylla-cli/src/cmd/common.rs,app/src-tauri/src/hylla.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql,hylla-ingest,hylla-mcp,hylla-fe-api,hylla-cli"
+  ],
+  "acceptance": [
+    "Every migrated site passes Head EXPLICITLY.|Zero sites remain on the old method.|The tauri crate COMPILES and its suite RUNS - a check that compiles test targets without running them has previously reported green over a red suite."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 40,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run --workspace --all-features|CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets|CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

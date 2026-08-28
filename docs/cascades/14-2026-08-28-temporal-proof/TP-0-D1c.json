@@ -1,0 +1,41 @@
+{
+  "id": "TP-0-D1c",
+  "cascade": "temporal-proof",
+  "parent": "TP-0-D1",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Hash stability proven with an accept-vs-control pair",
+  "objective": "The control arm is the point: identical hashes under deliberately divergent environment variables is what proves nothing leaks in. Two identical runs alone would not.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-0-D1b"
+  ],
+  "paths": [
+    "crates/hylla-test-support/src/git_fixture.rs"
+  ],
+  "crates": [
+    "hylla-test-support"
+  ],
+  "acceptance": [
+    "ACCEPT: two builds of the same recipe in two separate temp dirs yield byte-identical commit hashes, asserted against each other, never against a hardcoded constant.|CONTROL: the same recipe built with GIT_AUTHOR_NAME, GIT_AUTHOR_DATE, GIT_COMMITTER_* and TZ set to divergent garbage yields the SAME hashes.|Comparison is over COMMIT HASHES, never directory bytes: commit_as writes a reflog whose bytes embed local wall-clock and are not part of the commit hash, so a directory-bytes assertion would go RED for an irrelevant reason."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 55,
+    "test_loc": 90,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-test-support -E 'test(git_fixture)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

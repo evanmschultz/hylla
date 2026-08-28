@@ -1,0 +1,33 @@
+{
+  "id": "TP-3-D2b-build-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-3-D2b",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification: Additive top_k_at with no default body, refusing non-HEAD",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: ORCH RULING on the planner's first fork: top_k_at is the FINAL name. No rename droplet - a rename would buy a nicer name for a second four-file touch across a blind surface.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The method has NO DEFAULT BODY. The trait must not compile until every impl supplies one - HYLLA.md section 11 records five defaulted methods, two missed forwarders, a green cargo check and a red CI.|A pinned value returns the typed refusal with ZERO query executed.|Head returns exactly what top_k returns today, proven by an equivalence test over one fixture rather than asserted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-3-D2b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

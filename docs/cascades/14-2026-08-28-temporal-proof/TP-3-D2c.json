@@ -1,0 +1,48 @@
+{
+  "id": "TP-3-D2c",
+  "cascade": "temporal-proof",
+  "parent": "TP-3-D2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Migrate the four production-visible callers",
+  "objective": "contract.rs has NO cfg(test) boundary at all, so its three call sites are production-visible to the compiler. The brief's 'exactly one production caller' was refuted by the planner and this node carries the corrected count.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-3-D2b",
+    "TP-0-D1c"
+  ],
+  "paths": [
+    "crates/hylla-search/src/vector.rs,crates/hylla-test-support/src/contract.rs"
+  ],
+  "crates": [
+    "hylla-search,hylla-test-support"
+  ],
+  "acceptance": [
+    "vector_search gains the temporal parameter and FORWARDS it. It never substitutes Head on its caller's behalf - that would put the silent default back one layer up.|The contract suite gains a case asserting a pinned value is refused THROUGH the port, so the port double and the real adapter are held to the same refusal."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 15,
+    "test_loc": 90,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-search -p hylla-test-support -p hylla-storage-libsql"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "CROSS-DROP BLOCKER PLACED BY ORCH, as the planner asked. This node edits hylla-test-support/src/contract.rs while the whole TP-0-D1 chain edits that same crate and runs that same suite. The planner flagged the collision rather than minting the edge because it crosses drops. Blocked on TP-0-D1c. Honest consequence: realistic concurrency across these two subtrees is 1, not 2 - the fan-out buys budget compliance and reviewability, not wall-clock."
+    }
+  ],
+  "outcome": null
+}

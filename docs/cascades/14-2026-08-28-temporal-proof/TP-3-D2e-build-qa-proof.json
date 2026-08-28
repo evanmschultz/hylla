@@ -1,0 +1,33 @@
+{
+  "id": "TP-3-D2e-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-3-D2e",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: Delete the callerless top_k so HEAD cannot be reached silently",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: The whole point of the sub-plan: after this, the only vector entry point takes a temporal parameter, so a future non-MCP caller cannot get HEAD without saying Head.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A search for the old method across crates and app/src-tauri/src returns ZERO.|The existing MCP-boundary refusals stay UNTOUCHED. This is defense in depth, not a replacement - re-derive their location before touching anything near them."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-3-D2e",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

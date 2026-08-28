@@ -1,0 +1,41 @@
+{
+  "id": "TP-0-D1a",
+  "cascade": "temporal-proof",
+  "parent": "TP-0-D1",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Recipe types where an unset identity field is unrepresentable",
+  "objective": "Pure data, no gix. New module git_fixture.rs rather than fixtures.rs, because siblings TP-0-D2 and TP-0-D3 both own fixtures.rs and would collide.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-test-support/src/git_fixture.rs,crates/hylla-test-support/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-test-support"
+  ],
+  "acceptance": [
+    "File bytes AND mode are carried, ordered deterministically - BTreeMap, never HashMap.|Author AND committer identity, epoch seconds AND timezone offset, and the target ref name are NON-Option fields. An unset field is UNREPRESENTABLE, not a runtime check.|No field reads the environment."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 50,
+    "test_loc": 25,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-test-support -E 'test(git_fixture)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,33 @@
+{
+  "id": "TP-0-D1b-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-0-D1b",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: Write one commit through gix with every field pinned",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: gix 0.85.0 ships no porcelain commit, so blob write, tree upsert per path and mode, signature construction and the ref edit are four distinct calls. That is why this exceeds 60 prod LOC and the justification is recorded here rather than left implicit.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A commit is written as blobs, then a tree via the tree editor, then commit_as against an EXPLICIT refs/heads/<branch>.|Repository::commit is NEVER called - it sources identity from gitconfig, which is exactly the environment leak this fixture exists to exclude. Only commit_as, which takes explicit author and committer signatures.|Executable-mode files map to the executable blob entry kind, so modes are pinned."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-0-D1b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

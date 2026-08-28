@@ -1,0 +1,33 @@
+{
+  "id": "TP-3-D2c-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-3-D2c",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: Migrate the four production-visible callers",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: contract.rs has NO cfg(test) boundary at all, so its three call sites are production-visible to the compiler. The brief's 'exactly one production caller' was refuted by the planner and this node carries the corrected count.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "vector_search gains the temporal parameter and FORWARDS it. It never substitutes Head on its caller's behalf - that would put the silent default back one layer up.|The contract suite gains a case asserting a pinned value is refused THROUGH the port, so the port double and the real adapter are held to the same refusal."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-3-D2c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

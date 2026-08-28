@@ -2,8 +2,8 @@
   "id": "TP-0-D1",
   "cascade": "temporal-proof",
   "parent": "TP-0",
-  "structural_type": "droplet",
-  "kind": "build",
+  "structural_type": "segment",
+  "kind": "plan",
   "lens": null,
   "title": "TemporalGitFixture builds a hash-stable git repo from a recipe",
   "objective": "A reusable generator that leaves NOTHING to the environment. Reuse the gix dependency already in hylla-ingest rather than shelling out to git, consistent with the V1c-gix ruling at crates/hylla-ingest/src/git.rs.",
@@ -24,10 +24,10 @@
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 1,
-    "prod_loc": 160,
-    "test_loc": 90,
-    "prod_files": 1
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-test-support -E 'test(temporal)'"
@@ -42,6 +42,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "B3 CONFIRMED: hylla-test-support has no gix dependency, so the objective was unbuildable within the declared scope. Cargo.toml added to paths. P1: prod_loc raised 55 -> 160 - gix has no porcelain commit, so pinning bytes, modes, parent topology, both identities, timestamps with timezone and refs, then writing blob/tree/commit objects by hand, is routinely 120-200 LOC. That EXCEEDS the DL-143 hard bound of 100, so this is now over budget and MUST be split by a sub-planner rather than forced through."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "Converted droplet -> sub-plan: 160 prod LOC exceeds the DL-143 hard bound of 100. Record retained in place per FORMAT.md - a node record is never deleted, not even to make a tree look clean."
     }
   ],
   "outcome": null
