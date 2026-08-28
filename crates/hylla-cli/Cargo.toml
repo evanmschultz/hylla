@@ -29,6 +29,10 @@ hylla-llm = { path = "../hylla-llm" }
 hylla-mcp = { path = "../hylla-mcp" }
 hylla-config = { path = "../hylla-config" }
 hylla-settings = { path = "../hylla-settings" }
+# `hylla capability mint` — the CLI is the ONLY mint surface, because DL-186 rests
+# unforgeability on the tool allowlist and an MCP-reachable mint would dissolve it.
+hylla-runtime = { path = "../hylla-runtime" }
+hylla-audit = { path = "../hylla-audit" }
 clap = { workspace = true }
 anyhow = { workspace = true }
 tokio = { workspace = true }

@@ -2343,6 +2343,7 @@ dependencies = [
  "anyhow",
  "camino",
  "clap",
+ "hylla-audit",
  "hylla-blob-fs",
  "hylla-concept",
  "hylla-config",
@@ -2353,6 +2354,7 @@ dependencies = [
  "hylla-llm",
  "hylla-mcp",
  "hylla-model",
+ "hylla-runtime",
  "hylla-search",
  "hylla-settings",
  "hylla-skill",
@@ -2677,10 +2679,13 @@ dependencies = [
  "hylla-workflow",
  "lagom-config",
  "pretty_assertions",
+ "serde_json",
+ "sha2",
  "thiserror 2.0.18",
  "time",
  "tokio",
  "url",
+ "uuid",
 ]
 
 [[package]]

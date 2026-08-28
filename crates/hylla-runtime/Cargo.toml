@@ -29,6 +29,14 @@ lagom-config = { workspace = true }
 # `base_url` crosses the settings→harness seam as String→Url; parsing it here is FALLIBLE, so the
 # parser's own typed error must be nameable rather than flattened to a string (§8).
 url = { workspace = true }
+# capability hash. SHA-256 is the ONE definition both mint and admit read; xxHash64 is a
+# non-cryptographic digest and is forbidden on this path.
+sha2 = { workspace = true }
+# the admission record's ancestry crosses the store boundary as JSON; hand-built JSON loses a
+# workflow id containing a quote.
+serde_json = { workspace = true }
+# capability token. v4 draws 122 bits from a CSPRNG; the token is never the run id.
+uuid = { workspace = true }
 
 [dev-dependencies]
 # The round-trip lock drives the REAL `RunDir::seed()` (async, tokio::fs) and the REAL
