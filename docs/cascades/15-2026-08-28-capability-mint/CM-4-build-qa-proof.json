@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof: Persist the admission without persisting the secret",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Use rg -n, never rg -r. TARGET OBJECTIVE: The D2-alpha secret lock, as an executable assertion rather than a promise.",
-  "status": "failed",
+  "status": "pending",
   "risky": false,
   "blocked_by": [
     "CM-4"
@@ -32,13 +32,12 @@
   "require_children_complete": false,
   "target_id": "CM-4",
   "qa_phase": "build",
-  "comments": [],
-  "outcome": {
-    "verdict": "refuted",
-    "evidence": [
-      "cas_rs_qa_proof round 2, opus: verdict recorded in this node's comments",
-      "Verdict line for CM-4 in that capture."
-    ],
-    "ts": "2026-08-28"
-  }
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "FALSE VERDICT CLEARED. This BUILD-phase twin was closed with PLAN-round evidence by a recording script of mine that matched every QA node instead of the plan-phase ones. The target's code does not exist yet, so no build-QA could have run - and the consequence was worse than a wrong record: with the twin pre-marked done, no build-QA would have been OWED when the droplet finally built, and check_nodes reported GREEN because of it. Reset to pending. The plan-round verdict it borrowed still stands on the plan-phase twin where it belongs."
+    }
+  ],
+  "outcome": null
 }

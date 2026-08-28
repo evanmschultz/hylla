@@ -704,6 +704,23 @@ propose it and a build persona execute it.
 **Falsifiable:** any brief instructing a `cas_*_qa_*` persona to edit, mutate, patch or revert a
 file. Any node whose mutation evidence traces only to the builder that wrote the test.
 
+### 5.4 A SPLIT VERDICT IS NOT A PASS
+
+**The twins are asymmetric so that one can refute the other. Taking the half that agrees throws the
+instrument away.**
+
+**MEASURED, and it is the largest single defect the record has produced.** Two oracles were closed
+with proof SUPPORTED and falsification REFUTED on the same contract. An executed mutant later proved
+both defective — and the falsification twin had already named the exact failure mode, in an earlier
+commit. Sweeping for the shape afterwards found **23 more in one cascade and 17 in another**: forty
+targets where a named defect was recorded by one lens and the node closed on the other.
+
+**The rule: one lens refuting IS the verdict.** A refuted target is `failed` (DL-212, terminal) and
+earns a fix droplet; it does not become complete because the other lens agreed with something else.
+The two lenses usually are not even answering the same question — proof asks *does the code match
+the record*, falsification asks *can this be false* — so agreement on the first says nothing about
+the second. `check_nodes.py` fails on any target carrying both.
+
 ### 6.4 A PRESCRIBED MUTATION MUST BE PROVEN TO REACH THE ASSERTION IT GRADES
 
 §6.1 through §6.3 establish that mutation is the instrument. This is the trap one level down: **an
@@ -754,10 +771,15 @@ literal GREEN, and proves the restore with an empty `git diff` — and the twin 
 evidence. Writing such a clause into a droplet without also scheduling the build lane leaves it
 permanently unverifiable.
 
-**MEASURED, and it settled the question.** Nine such clauses were routed to a build lane in one
-pass. **Seven mutants went RED at a named assertion; TWO STAYED GREEN.** Both survivors were clauses
-a QA twin had graded SUPPORTED by byte-derivation — a documented-name oracle where DELETING a real
-name is structurally invisible, and a wire-name claim sitting outside every scanned surface. A third
+**MEASURED.** Nine such clauses were routed to a build lane in one pass: **seven mutants went RED at
+a named assertion; TWO STAYED GREEN** — a documented-name oracle where DELETING a real name is
+structurally invisible, and a wire-name claim sitting outside every scanned surface.
+**But do NOT read those two as proof that a twin cannot infer.** A review refuted that reading
+against real bytes: the FALSIFICATION twin had already REFUTED both targets, naming the exact failure
+mode, in a commit PRECEDING the execution. The proof twin said supported, the falsification twin said
+refuted, and the node closed on the half that agreed. **The hole was accepting a split verdict** —
+see §5.4. Routing mutation clauses to a build lane remains correct and cheap; it is simply not what
+let those two through, and a fix aimed at the wrong cause leaves the real one open. A third case
 went further: a guard whose test rejects the literal string `debug_assert!` is passed by
 `if cfg!(debug_assertions) { assert!(..) }`, which is compiled out in release — so the exact
 condition the guard exists to prevent is restorable by a mutation the guard calls clean.

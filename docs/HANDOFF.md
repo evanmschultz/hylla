@@ -10,10 +10,12 @@
 
 ### START HERE — THE NEXT UNIT OF WORK
 
-**`mcp-vector` IS CLOSED: 190 nodes, 123 QA nodes, ZERO problems.** Every owed build-QA twin ran
-under both lenses, including nine that were structurally missing and had to be minted. What the
-burn-down produced is not a clean bill — it is a defect inventory, and that inventory is now
-**cascade `17-2026-08-28-mv-defects`**, sealed at 27 nodes.
+**`mcp-vector`'s BUILD-QA BURN-DOWN IS RUN, AND THE CASCADE IS NOT CLOSED.** Every owed twin
+executed under both lenses, including nine that were structurally missing. It is RED, and correctly
+so: **23 targets carry a SPLIT VERDICT** — proof SUPPORTED standing beside falsification REFUTED on
+the same contract. Each split is a named defect that was waved through. The inventory is cascade
+`17-2026-08-28-mv-defects` (35 nodes, seal minted, seal NOT passed); the splits stay red until their
+fixes land.
 
 **THREE CASCADES ARE IN THE PLANNING PHASE, NONE PAST ITS SEAL.** No builder has dispatched in any
 of them, which is the barrier working, not a stall:
@@ -21,15 +23,24 @@ of them, which is the barrier working, not a stall:
 - `15-2026-08-28-capability-mint` — the live product hole where `hylla workflow run` REQUIRES a
   `--capability` that nothing mints.
 - `17-2026-08-28-mv-defects` — the confirmed defects above.
+**THREE OLDER CASCADES ARE RED AND WERE INVISIBLE HERE:** `11-2026-08-27-gdd-reach` (9 problems, and
+it has NO SEAL NODE AT ALL), `12-2026-08-27-mvp-parallel` (9), `13-2026-08-27-d25-slice` (3) — 13
+unrun build-QA twins on already-shipped code. Re-derive with `check_nodes.py` before trusting any
+count in this file.
 `16-2026-08-28-community-detection` holds only its root; topological community detection is the
 last MVP feature and is sequenced last by developer ruling.
 
-**THE MEASUREMENT THAT SHOULD CHANGE HOW YOU READ EVERY `SUPPORTED` VERDICT IN THIS REPO.** Nine
-acceptance clauses prescribing a discrimination mutation were routed to a build lane and EXECUTED.
-Seven mutants died at a named assertion. **TWO STAYED GREEN — and both had been graded SUPPORTED by
-a QA twin reasoning from bytes.** A QA persona holds no write tool, so it can only INFER a mutant's
-fate; `docs/CASCADE_METHODOLOGY.md` §6.4 now routes such clauses to a build lane. A third case went
-further: a guard whose test rejects the literal string `debug_assert!` is passed by
+**THE MEASUREMENT THAT SHOULD CHANGE HOW YOU READ EVERY `SUPPORTED` VERDICT IN THIS REPO — AND THE
+ROOT CAUSE IS NOT THE ONE THIS FILE FIRST NAMED.** Nine acceptance clauses prescribing a
+discrimination mutation were routed to a build lane and EXECUTED. Seven mutants died at a named
+assertion; **TWO STAYED GREEN.** The first reading was that a QA twin cannot execute a mutant and so
+could only infer. **That reading is FALSE and a review refuted it against real bytes: the
+FALSIFICATION twin had already REFUTED both targets, naming the exact failure mode, in a commit that
+PRECEDES the execution.** The proof twin said supported, the falsification twin said refuted, and
+the node was closed on the half that agreed. **The hole is ACCEPTING A SPLIT VERDICT, not an
+inability to infer** — `check_nodes.py` now fails on it, and it fires 23 times in `mcp-vector`, 17
+in `temporal-proof`. Routing mutation clauses to a build lane is still right and still cheap; it is
+simply not what let these two through. A third case went further: a guard whose test rejects the literal string `debug_assert!` is passed by
 `if cfg!(debug_assertions) { assert!(..) }`, which is compiled out in release — so the exact
 condition the guard exists to prevent is restorable by a mutation the guard calls clean.
 **A test that grades a SPELLING rather than a SEMANTIC reads as sound under inspection and dies
@@ -41,9 +52,11 @@ invariant — the write-once property the whole git-hash lookup rests on — wit
 every summary. Executed against real on-disk libsql: one file changed → 9 of 9 summaries destroyed,
 only 2 nodes with genuinely changed source text, **7 wasted**. The control arm is the stronger
 result: **a re-ingest changing NOTHING still destroys all 9** — the wipe is not keyed to change at
-all. A third false loss sits inside the changed file: a node kept a byte-identical content hash and
-lost its summary purely because `content_fingerprint` folds the LOCATOR span, which moved when a
-sibling two lines above grew by two bytes. `TP-2-C` owns the carry-forward.
+all. `TP-2-C` owns the carry-forward. **What the fingerprint does NOT explain:** `content_fingerprint`
+folds `file_raw_hash` and `file_norm_hash` as well as the byte extent, and its own docstring says so
+— so ANY edit anywhere in a file drifts every node's fingerprint in it, and narrowing the fix to the
+locator span would buy nothing. The control arm settles it: with zero files changed, nothing drifted
+and all nine summaries died anyway.
 
 **AND THE HAZARD CARRY-FORWARD EXPOSED, WHICH IS WORSE THAN THE WIPE.** The ingest path never
 re-reads the open row, so it does not only drop enrichment — it would drop `veracity` too. **A
@@ -99,12 +112,15 @@ contention is a correctness surface.
 
 ### OWED — THE BURN-DOWN
 
-**~70 build-QA twins are unrun** across `mcp-vector`, plus 11 in `seal-enforce` and 3 in `toolgate`.
+`mcp-vector`'s twins have all RUN; what it now carries is 23 split verdicts, not unrun work. Still
+unrun: 11 in `seal-enforce`, 3 in `toolgate`, and 13 across `gdd-reach` / `mvp-parallel` / `d25-slice`.
 `check_nodes.py` enforces this, and its rule now reads the OUTCOME rather than `status` — a twin that
 REFUTES correctly ends `failed`, and the old rule called that unrun, which was the loudest possible
 false positive.
 
-**THE BURN-DOWN MINTS NOTHING NEW — dev-ruled.** Twin findings park as records on existing nodes.
+**THE BURN-DOWN ITSELF MINTS NO FIX WORK** — a twin finding parks as a record on the node it grades.
+Structurally MISSING twins and the fix droplets a finding earns are a different thing and are minted:
+nine twins and cascade 17 came out of this burn-down.
 
 **SOL COULD NOT RUN CARGO ON EITHER ATTEMPT** — EPERM on the gate build lock, once under contention
 and once with no holder visible. Both times it derived findings that held when executed, and once

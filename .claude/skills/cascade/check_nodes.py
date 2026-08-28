@@ -577,6 +577,37 @@ for nid, n in nodes.items():
                                 f"resolves and is in range while pointing at code it does not "
                                 f"describe. RE-DERIVE the line, or correct the anchor_text")
 
+# A SPLIT VERDICT IS NOT A PASS. Measured: two oracles were closed with proof SUPPORTED and
+# falsification REFUTED on the same contract, and an executed mutant later proved both defective —
+# the falsification twin had named the exact failure mode first. Asymmetric twins exist so one can
+# refute the other; taking the half that agrees discards the instrument.
+SEALING_VERDICTS = {"supported", "sealed", "sealed-pre-fork", "supported-pre-fork",
+                    "hypothesis-supported", "hypothesis-refuted"}
+
+
+def check_split_verdicts(nodes):
+    problems = []
+    by_target = {}
+    for nid, n in nodes.items():
+        if not str(n.get("kind", "")).startswith("qa"):
+            continue
+        verdict = str(((n.get("outcome") or {}).get("verdict") or "")).strip().lower()
+        if not verdict:
+            continue
+        by_target.setdefault((n.get("target_id"), n.get("qa_phase")), []).append(
+            (nid, verdict, n.get("status")))
+    for (tgt, phase), lenses in sorted(by_target.items()):
+        refuters = sorted(nid for nid, v, _ in lenses if v not in SEALING_VERDICTS)
+        sealers = sorted(nid for nid, v, st in lenses
+                         if v in SEALING_VERDICTS and st != "failed")
+        if refuters and sealers:
+            problems.append(
+                f"{tgt}: SPLIT VERDICT at {phase}-QA — {', '.join(sealers)} stands sealing while "
+                f"{', '.join(refuters)} refuted the same contract. One lens refuting IS the "
+                f"verdict; the agreeing half is not a pass")
+    return problems
+
+
 # CRATE REACHABILITY. A droplet's acceptance can only be written where its dependencies reach.
 # Measured FIVE times in one cascade, every instance caught by a human lens and none by a tool:
 # graph shape, budgets and shared-file ordering are all properties of the RECORDS, while
@@ -617,6 +648,8 @@ for nid, n in nodes.items():
                 f"there. Add the manifest to paths, or restate against a reachable surface")
 
 qa = [k for k, n in nodes.items() if n.get("kind","").startswith("qa")]
+problems.extend(check_split_verdicts(nodes))
+
 print(f"nodes={len(nodes)}  qa_nodes={len(qa)}  problems={len(problems)}")
 for p in problems: print("  FAIL:", p)
 print("RESULT:", "GREEN" if not problems else "RED")
