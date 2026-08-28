@@ -23,7 +23,7 @@
     "hylla-storage-libsql"
   ],
   "acceptance": [
-    "The trait method carries a TEMPORARY default returning a typed unsupported error, and the record says so - it is deleted by TP-3-A-2b before this sub-plan closes.",
+    "The trait method carries a TEMPORARY default returning a typed unsupported error, and the record says so - it is deleted by TP-3-A-2d before this sub-plan closes - TP-3-A-2b MIGRATES the impls while the default still covers them.",
     "The libsql impl forwards to the inherent point-lookup method from TP-3-A-1.",
     "This droplet compiles green alone and changes no existing call site's behaviour."
   ],
@@ -62,6 +62,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "LOW: said the temporary default is deleted by TP-3-A-2b. After the re-cut, 2b is the MCP migration and the deleter is TP-3-A-2d."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "FALSE DELETER ATTRIBUTION on both legs, mine. Splitting the over-budget deletion into migrate-then-delete created TP-2-A-3c and TP-3-A-2d, and I left the parent clauses naming the MIGRATE droplets as the deleters. A reader following the record would have waited on a node that never deletes anything."
     }
   ],
   "outcome": null

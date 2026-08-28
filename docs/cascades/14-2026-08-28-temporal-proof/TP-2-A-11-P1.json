@@ -9,9 +9,7 @@
   "objective": "The changed-node set IS available pre-apply - the pipeline already materializes the prior node map for the artifact and holds it live at the candidate apply, so a diff needs zero new storage reads. But the apply report carries counts and no ids, so a POST-apply site cannot tell you what changed. Which side of the apply the mark sits on is a probe question, not a planning assumption - and two replay early-returns bracket the site, so a mark on the wrong side either double-marks or silently skips.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "TP-2-C"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

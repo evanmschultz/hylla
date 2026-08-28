@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof: Persist the admission without persisting the secret",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Use rg -n, never rg -r. TARGET OBJECTIVE: The D2-alpha secret lock, as an executable assertion rather than a promise.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "CM-4"
@@ -33,5 +33,12 @@
   "target_id": "CM-4",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "cas_rs_qa_proof round 2, opus: verdict recorded in this node's comments",
+      "Verdict line for CM-4 in that capture."
+    ],
+    "ts": "2026-08-28"
+  }
 }

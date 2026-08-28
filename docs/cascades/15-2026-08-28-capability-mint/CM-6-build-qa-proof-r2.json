@@ -1,0 +1,35 @@
+{
+  "id": "CM-6-build-qa-proof-r2",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof rerun r2: CM-6",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: A handler nothing dispatches is not a surface.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The command parses through the REAL command tree, not a test harness.",
+    "The dispatch arm adds NO Report variant - the secret must not become serializable.",
+    "The new test calls Cli::command().debug_assert() ITSELF, under a name test(capability_subcommand) selects. cli_command_tree_is_well_formed (crates/hylla-cli/src/cmd/mod.rs:180) already asserts this and the filter will NOT select it, so relying on it would grade the clause by a test that never runs."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CM-6",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -10,10 +10,10 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "CM-7-plan-qa-falsification-r2",
+    "CM-7-plan-qa-falsification-r3",
     "CM-7-plan-qa-proof",
-    "CM-plan-qa-falsification-r2",
-    "CM-plan-qa-proof"
+    "CM-plan-qa-falsification-r3",
+    "CM-plan-qa-proof-r2"
   ],
   "paths": [],
   "crates": [],
@@ -21,7 +21,10 @@
     "The blocker graph is acyclic and every edge resolves.",
     "No two droplets share a file without a blocked_by between them.",
     "Every plan-QA twin carries a RECORDED outcome verdict.",
-    "The cross-cascade adoption is reconciled: d2-5's A2 is struck outright and D0's ADMISSION HALF is struck, with run.rs deliberately RETAINED there because lane R presumes it. Striking D0 whole would strand run.rs, so 'D0 is struck' would be the wrong bar."
+    "The cross-cascade adoption is reconciled: d2-5's A2 is struck outright and D0's ADMISSION HALF is struck, with run.rs deliberately RETAINED there because lane R presumes it. Striking D0 whole would strand run.rs, so 'D0 is struck' would be the wrong bar.",
+    "No two droplets whose validation filters can select the same tests run concurrently - a shared FILE is not the only shared resource.",
+    "Leaf acceptance COMPOSES into the cascade outcome: every root clause is discharged by at least one leaf, and every leaf contributes to at least one root clause.",
+    "No orphan droplets, and no duplicate id."
   ],
   "context_blocks": [],
   "sizing": {

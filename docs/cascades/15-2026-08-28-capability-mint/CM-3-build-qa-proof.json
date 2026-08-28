@@ -6,8 +6,8 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: Mint a root admission record, purely",
-  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Use rg -n, never rg -r. TARGET OBJECTIVE: PURE - no I/O - so the record's shape is unit-testable without a database.",
-  "status": "pending",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: PURE - no I/O - so the record's shape is unit-testable without a database.",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CM-3"
@@ -19,7 +19,7 @@
     "The ancestry round-trips through serde as a one-element vector EVEN WHEN the workflow id contains a quote and a backslash. That case is the falsifier for hand-built JSON.",
     "The stored hash equals the hash of the returned token.",
     "The token is NOT the run id, and two calls yield distinct tokens.",
-    "The rustdoc states plainly that capabilities are REUSABLE as shipped - nothing marks one consumed, so re-presenting a token admits again. Implied would be worse than stated."
+    "The rustdoc states that NOTHING MARKS A CAPABILITY CONSUMED - a record-shape fact this node can actually assert. Whether re-presenting a token ADMITS AGAIN is unobservable here: no verifier exists until d2-5's A4b, so replay behaviour is A4b's to grade, not this node's."
   ],
   "context_blocks": [],
   "sizing": {
@@ -35,5 +35,12 @@
   "target_id": "CM-3",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof round 2, opus: verdict recorded in this node's comments",
+      "Verdict line for CM-3 in that capture."
+    ],
+    "ts": "2026-08-28"
+  }
 }

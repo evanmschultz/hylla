@@ -6,7 +6,7 @@
   "kind": "plan",
   "lens": null,
   "title": "Sub-plan: pin the capability to a scope",
-  "objective": "ORCH RULING on the planner's fork M1, and the constitution decides it rather than taste. The admission table carries NO artifact, branch or snapshot column, so a capability authorises ANY artifact and ANY branch. HYLLA section 1's lagom rule is explicit: policies pin branch and snapshot bounds as FIXED arguments so an agent structurally cannot reach outside them, and deny-by-name is NOT a capability boundary - that is measured. A scope-free capability is therefore 'looks like security', which is worse than none. This is REQUIRED, not optional. It is a sub-plan because it is a schema migration widening a shipped type another cascade consumes - that is not a droplet.",
+  "objective": "DEVELOPER RULING SOUGHT, not a decision made. The admission table carries NO artifact, branch or snapshot column, so one capability authorises ANY artifact and ANY branch. Pinning them is DEFENSE IN DEPTH and I favour it, but the constitution does NOT compel it: HYLLA section 1's lagom rule governs MCP tool-arg policy for spawned agents, not the admission schema, and DL-186 places unforgeability in the TOOL ALLOWLIST. The residual is narrow - ONE token replayed against a different --branch, since the run surface already takes artifact, branch and snapshot as mandatory arguments. It is a sub-plan because the change is a schema migration widening a shipped type another cascade consumes.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -30,7 +30,7 @@
   "validation_plan": [],
   "unknowns": [],
   "seams": [],
-  "require_children_complete": false,
+  "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
   "comments": [
@@ -38,6 +38,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "I OVERSTEPPED AND THE LENS WAS RIGHT. I wrote that HYLLA section 1's lagom rule makes scope-pinning REQUIRED rather than optional, 'the constitution decides it'. It does not. That rule governs LAGOM MCP TOOL-ARG POLICY FOR SPAWNED AGENTS - it says nothing about the admission table's columns - and DL-186 places unforgeability in the TOOL ALLOWLIST, not in the row's contents. Scope-pinning is defensible DEFENSE-IN-DEPTH and I still favour it, but citing the constitution to compel it was an extrapolation, and dressing a preference as a constitutional requirement is exactly the move I would refuse from anyone else. The residual hazard is real and narrower than I said: ONE token replayed against a different --branch, since the run surface already takes artifact, branch and snapshot as mandatory arguments. This is now a DEVELOPER RULING to seek, not a settled one."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "I LEFT THE WITHDRAWN CLAIM LIVE. Round 1 refuted 'the constitution decides it rather than taste' and 'This is REQUIRED, not optional', and I recorded a correction COMMENT while leaving both sentences in the objective. A comment does not retract an objective - the objective is what every downstream QA twin regenerates from, which is exactly how two twins ended up asserting the retracted premise. Objective rewritten; twins regenerated from it."
     }
   ],
   "outcome": null

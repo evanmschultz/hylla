@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "ROUND 3 \u2014 Sub-plan: summary invalidation writer and ready-feed re-offer",
   "objective": "RE-RUN after correction. Round 2 (TP-2-A-plan-qa-falsification-r2) REFUTED this target; its findings have been applied and the lens must run again against the CORRECTED bytes. A fix is not evidence - the re-run is. The prior round is terminal per DL-212 and stays visible in history. TARGET OBJECTIVE: MANDATORY SUB-PLAN - over budget by inspection: a new production writer, a change to the ready feed's satisfied predicate, and a declaration surface for the invalidation frontier means at least three symbols across at least two crates. The sub-planner decides the cut.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -36,5 +36,12 @@
   "target_id": "TP-2-A",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol round 6, HIGH, cross-family: docs/evidence/TP_R6_SOL_FALSIFICATION.jsonl",
+      "Verdict line for TP-2-A in that capture's final agent_message."
+    ],
+    "ts": "2026-08-28"
+  }
 }

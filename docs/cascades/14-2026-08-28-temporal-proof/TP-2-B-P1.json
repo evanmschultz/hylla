@@ -9,9 +9,7 @@
   "objective": "REQUIRED FIRST ACT, and it exists because the planner found the seam may not be EXPRESSIBLE. The temporal predicate type has no exact-version_start comparator and a node query holds ONE predicate, not a range - so 'nodes published at exactly snapshot S' has no obvious encoding. The containment predicate selects every unchanged node too; the at-or-after predicate is correct ONLY while that snapshot is head, and over-selects afterwards. That over-selection is exactly the case a crash-window recovery run hits. So the RE-DERIVATION the ruling requires is not obviously possible with the shipped read surface, and sizing droplets over it would be inferring over an unestablished seam.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "TP-2-A-8"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -41,6 +39,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "THE ARCHITECTURAL FINDING THIS PROBE EXISTS FOR, worth stating plainly: the shipped read surface may not be able to express the query this ruling requires. The temporal predicate type has no exact-version_start comparator, and a node query carries ONE predicate rather than a range, so there is no at-or-after AND before encoding. That means 'the nodes published at exactly snapshot S' is expressible only while S is head. A crash-window recovery run is precisely the case where it is not. If the probe confirms this, the honest outcomes are a new predicate variant or a documented bounded residual - not a droplet built on a query that silently over-selects."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "UNBLOCKED FROM TP-2-A-8. A read-only probe that writes zero production code was ordered behind a BUILD droplet, so the answer that re-prices two droplets could only arrive after the seal it was meant to inform. Same shape as TP-2-A-11-P1 behind TP-2-C. Both edges removed; both probes run now, pre-seal."
     }
   ],
   "outcome": null

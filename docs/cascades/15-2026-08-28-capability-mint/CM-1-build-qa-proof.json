@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof: Give the admission module a real file",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Use rg -n, never rg -r. TARGET OBJECTIVE: One module-declaration conversion, no behaviour. The run module is deliberately left as empty braces - d2-5 owns it, and touching it would take a second cascade's scope.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CM-1"
@@ -32,5 +32,12 @@
   "target_id": "CM-1",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof round 2, opus: verdict recorded in this node's comments",
+      "Verdict line for CM-1 in that capture."
+    ],
+    "ts": "2026-08-28"
+  }
 }

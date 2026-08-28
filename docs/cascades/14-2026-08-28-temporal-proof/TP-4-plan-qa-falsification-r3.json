@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "ROUND 3 \u2014 GDD working-band interaction",
   "objective": "RE-RUN after correction. Round 2 (TP-4-plan-qa-falsification-r2) REFUTED this target; its findings have been applied and the lens must run again against the CORRECTED bytes. A fix is not evidence - the re-run is. The prior round is terminal per DL-212 and stays visible in history. TARGET OBJECTIVE: PROOF ONLY. This is the scope expected to be weakest and it turned out strongest - reads.rs already restricts historical reads to the committed band carefully, with a correlated NOT-EXISTS for the hard cases. One probe on the HEAD-read gap.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -31,5 +31,12 @@
   "target_id": "TP-4",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol round 6, HIGH, cross-family: docs/evidence/TP_R6_SOL_FALSIFICATION.jsonl",
+      "Verdict line for TP-4 in that capture's final agent_message."
+    ],
+    "ts": "2026-08-28"
+  }
 }

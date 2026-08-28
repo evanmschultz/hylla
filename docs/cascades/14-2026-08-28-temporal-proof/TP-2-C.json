@@ -17,7 +17,7 @@
     "The carry-forward reuses the EXISTING graft rather than a second copy - it is already correct on the CAS path and its subtleties were paid for once.",
     "A node whose content genuinely changed is carried forward AND marked review_due. Carrying forward without marking would be WORSE than the wipe: a stale summary presented as current, and - because the ready feed's satisfied predicate reads only whether enrichment is present - a node that is never re-offered at all.",
     "ORDERED BEHIND TP-2-A-10, which makes that predicate consult review_due. This node does NOT own that change and must not duplicate it; without it landing first, this sub-plan would ship a second write-only flag - exactly the DL-217 pathology it exists to end.",
-    "PROVEN by token cost against an INDEPENDENTLY DEFINED expected set: ingest a corpus, summarize it, re-ingest with a known edit, and show the ready feed offers exactly the nodes the FIXTURE says changed - not a set derived from the value under test. The executed probe gives the baseline this must beat: 9 of 9 summaries destroyed, of which only 2 had genuinely changed source text."
+    "PROVEN by token cost against an INDEPENDENTLY DEFINED expected set: ingest a corpus, summarize it, re-ingest with a known edit, and show the ready feed offers exactly the nodes the FIXTURE says changed - not a set derived from the value under test. TP-2-C-P1 establishes the baseline this must beat, RE-DERIVED against current bytes. A prior probe measured 9 of 9 summaries destroyed with only 2 genuinely changed, but that figure is inherited and TP-2-C-P1 has not yet reported."
   ],
   "context_blocks": [],
   "sizing": {

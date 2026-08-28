@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "ROUND 3 \u2014 Vector top_k takes a temporal parameter and refuses non-HEAD",
   "objective": "RE-RUN after correction. Round 2 (TP-3-D2-plan-qa-falsification-r2) REFUTED this target; its findings have been applied and the lens must run again against the CORRECTED bytes. A fix is not evidence - the re-run is. The prior round is terminal per DL-212 and stays visible in history. TARGET OBJECTIVE: DEV-RULED. The MCP boundary already refuses a version_range, a cursor and a historical pin with a typed VectorModeUnsupported, so vector search never silently answers a temporal question today. But the refusal lives at ONE caller; the storage signature cannot enforce it, so a future non-MCP caller would silently get HEAD. This pushes the refusal into the signature. Real push-down is a separate cascade per DL-201.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -31,5 +31,12 @@
   "target_id": "TP-3-D2",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol round 6, HIGH, cross-family: docs/evidence/TP_R6_SOL_FALSIFICATION.jsonl",
+      "Verdict line for TP-3-D2 in that capture's final agent_message."
+    ],
+    "ts": "2026-08-28"
+  }
 }

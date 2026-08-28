@@ -14,8 +14,8 @@
   "crates": [],
   "acceptance": [
     "Working rows are invisible to every historical committed read, proven through the production path.",
-    "Promotion closes pre-session rows at the right snapshot and deletes residue in ONE transaction.",
-    "Abandon leaves zero residue."
+    "Abandon leaves zero residue.",
+    "Promotion closes pre-session rows at the right snapshot and deletes working residue, both asserted on committed state. ONE-TRANSACTION ATOMICITY IS NOT CLAIMED AS A TEST OUTCOME: TP-4-D2 records in unknowns[] that no reachable post-first-mutation failure can be arranged, so an assertion of 'no intermediate state' would pass without evidence. Atomicity here is construction-only, and the record says so rather than implying otherwise."
   ],
   "context_blocks": [],
   "sizing": {

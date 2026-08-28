@@ -26,7 +26,7 @@
   "validation_plan": [],
   "unknowns": [],
   "seams": [],
-  "require_children_complete": false,
+  "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
   "comments": [
@@ -39,6 +39,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "PLANNER SELF-DISCLOSURE worth keeping: it ran rg -r once, got a corrupted result that read as 'edition does not appear anywhere', caught it, re-ran with rg -n and found the real hit. Third instance of that flag confusion today, and the first where the agent caught its own."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "require_children_complete was FALSE on three more sub-plans - TP-2-A-11, TP-2-A-11-S1 and TP-2-B - so each could report complete while its own children stayed pending, and the seal's clause asserting every such node carries it true was simply wrong. This is the same class I diagnosed on one node and then failed to sweep, and it has now recurred often enough that the sweep is the fix, not the individual correction: any node whose children are blockers for anything carries it true, checked mechanically."
     }
   ],
   "outcome": null

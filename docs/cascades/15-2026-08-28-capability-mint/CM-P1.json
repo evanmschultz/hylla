@@ -16,8 +16,8 @@
   "crates": [],
   "acceptance": [
     "Under an ISOLATED data dir, mint through the built binary, then read the admission row back THROUGH LIBSQL (DL-192 bans the external sqlite3 binary here) and assert the printed token appears in no column while its hash matches.",
-    "Capture the operator UX: does the printed line feed workflow run verbatim.",
-    "Raw stdout and the row dump preserved as evidence. Zero mutation outside the isolated dir."
+    "Raw stdout and the row dump preserved as evidence. Zero mutation outside the isolated dir.",
+    "The printed line is fed to workflow run --capability WITHOUT transformation - no trimming, no unquoting, no editing - and is ACCEPTED. 'Capture the operator UX' passed regardless of the answer, which made it an observation rather than an acceptance clause."
   ],
   "context_blocks": [],
   "sizing": {

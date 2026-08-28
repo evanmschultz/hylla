@@ -16,7 +16,7 @@
     "Every scope has either a green proof or an executed RED probe with captured output - never an untested assertion.",
     "The corpus is reproducible from source with asserted hashes, and refuses to run if it resolves to the G12 dogfood root or the versioned FE3b fixture.",
     "INV-217 summary invalidation has a production writer and the ready feed re-offers a review_due node.",
-    "HANDOFF section 4b carve-out bullets are rewritten with measured state, naming every leg that stayed RED."
+    "Every temporal leg carries a RECORDED verdict with a machine-checkable evidence id, and every leg that stayed RED is named in that record. Rewriting HANDOFF section 4b's prose is CLOSEOUT work that follows from those verdicts - it is not itself acceptance, because a rewritten paragraph is not something a test can grade."
   ],
   "context_blocks": [],
   "sizing": {

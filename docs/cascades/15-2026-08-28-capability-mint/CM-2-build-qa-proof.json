@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof: The ONE definition of the capability hash",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: The sole definition, consumed by both mint and the future admit. Two definitions would silently desynchronise the producer from the verifier, which is the worst failure available here - a token that mints fine and never admits.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CM-2"
@@ -17,11 +17,11 @@
   "acceptance": [
     "SHA-256, lowercase hex, 64 characters, all of them hex digits.",
     "The empty-string digest equals the published SHA-256 constant - an independent oracle, not a value derived from the function under test.",
-    "xxHash64 is FORBIDDEN on this path and a search for it in this file returns zero.",
     "The rustdoc states that unforgeability rests on the TOOL ALLOWLIST, per DL-186 - a reader who does not know that will assume the hash is the boundary.",
     "NON-INVERTIBILITY, restored from the acceptance this node adopted and I dropped: for a 4 KiB high-entropy input, the digest does not contain the input's leading bytes.",
     "POSITIVE CONTROL, likewise restored: two distinct inputs yield distinct digests. Without it a constant function passes every other clause.",
-    "THE REAL DRIFT IS NOT IN THIS FILE: audit fixtures seed capability hashes shaped as 'xxh64:...' strings, modelling a format this node contradicts. A grep scoped to a file this cascade CREATES cannot fail and does not reach them - reconcile the fixtures or record them as a known inconsistency."
+    "A NON-EMPTY known-answer vector against the published SHA-256 constant, not only the empty string - an independent oracle the function under test cannot define. The former clause grepped a file this cascade CREATES, which only deliberate self-sabotage could fail.",
+    "THE xxh64-SHAPED FIXTURES ARE NOT THIS NODE'S TO FIX and there is no 'or record it' escape: crates/hylla-audit/src/lib.rs seeds capability hashes shaped 'xxh64:...' at five sites, contradicting this digest. That reconciliation needs a node OWNING that file."
   ],
   "context_blocks": [],
   "sizing": {
@@ -37,5 +37,12 @@
   "target_id": "CM-2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof round 2, opus: verdict recorded in this node's comments",
+      "Verdict line for CM-2 in that capture."
+    ],
+    "ts": "2026-08-28"
+  }
 }

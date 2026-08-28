@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "Migrate the 28 test call sites including the blind surface",
-  "objective": "Ten workspace files plus app/src-tauri, which is EXCLUDED from the workspace - cargo check --workspace cannot see a break there, so both blind-surface commands are mandatory rather than optional.",
+  "objective": "Nine workspace files plus app/src-tauri - ten paths in total, which is EXCLUDED from the workspace - cargo check --workspace cannot see a break there, so both blind-surface commands are mandatory rather than optional.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

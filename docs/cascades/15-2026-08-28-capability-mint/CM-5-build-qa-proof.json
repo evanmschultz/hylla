@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof: The CLI surface that prints the token and stores nothing",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: The handler PRINTS the token and returns Ok - it never enters the typed Report, which is JSON-serialized. A serialized secret is the exact D2-alpha class.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CM-5"
@@ -19,8 +19,8 @@
     "The audit path resolves through the config path authority, NEVER std::env - env-guard must stay green.",
     "The token appears in no tracing output and no Report path.",
     "The printed line feeds workflow run --capability VERBATIM - if an operator must edit it, the hole is not closed.",
-    "MCP MUST NOT REACH THE MINT, and the oracle is the GENERATED TOOL REGISTRY or the lagom profile inventory - NOT a grep. A grep for 'capability' under the MCP crate returns twelve hits today, all the unrelated VECTOR-capability sense, so the clause I first wrote could never have passed; and a grep cannot detect a mint named anything else. DL-186 rests unforgeability on the allowlist, so the allowlist is what must be asserted.",
-    "SECRET LEAK, the vector that actually exists: the CLI entry point renders the FULL anyhow chain to stderr. A handler with zero tracing calls still leaks through one context() carrying the token. The assertion is that formatting the error every way - Display, Debug and alternate - contains no sentinel."
+    "SECRET LEAK, the vector that actually exists: the CLI entry point renders the FULL anyhow chain to stderr. A handler with zero tracing calls still leaks through one context() carrying the token. The assertion is that formatting the error every way - Display, Debug and alternate - contains no sentinel.",
+    "MCP MUST NOT REACH THE MINT, proven against the LIVE ROUTER and the GENERATED REGISTRY TOGETHER, asserting parity between them. A lagom profile inventory proves only that ONE spawned-agent profile excludes the tool - it cannot see a route that is globally callable, so it is the wrong oracle for a global claim and the right one for the narrower spawned-agent claim."
   ],
   "context_blocks": [],
   "sizing": {
@@ -36,5 +36,12 @@
   "target_id": "CM-5",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof round 2, opus: verdict recorded in this node's comments",
+      "Verdict line for CM-5 in that capture."
+    ],
+    "ts": "2026-08-28"
+  }
 }

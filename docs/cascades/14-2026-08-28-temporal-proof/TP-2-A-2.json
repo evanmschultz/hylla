@@ -29,7 +29,7 @@
     "A working-band row is never touched.",
     "Empty input is a no-op success.",
     "Marks stale, NEVER regenerates, and NEVER opens or closes a window. INV-217 is mark-stale.",
-    "The default body returns the typed refusal and is EXPLICITLY TEMPORARY - TP-2-A-3 deletes it."
+    "The default body returns the typed refusal and is EXPLICITLY TEMPORARY - TP-2-A-3c deletes it - TP-2-A-3 MIGRATES the impls while the default still covers them, which is why the deletion is a separate droplet."
   ],
   "context_blocks": [],
   "sizing": {
