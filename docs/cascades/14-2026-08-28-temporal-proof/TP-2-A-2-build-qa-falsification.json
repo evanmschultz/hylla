@@ -9,9 +9,7 @@
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: THE BLOCKING FINDING MADE BUILDABLE. Every CAS intent except EnrichmentSubmit hydrates and OVERWRITES node.enrichment, so a flag set in a retraction payload is silently discarded. Additive with a temporary default so this droplet compiles green alone; TP-2-A-3 deletes the default.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "TP-2-A-2"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

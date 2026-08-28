@@ -45,7 +45,7 @@
   ],
   "unknowns": [],
   "seams": [],
-  "require_children_complete": false,
+  "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
   "comments": [
@@ -58,6 +58,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "Converted droplet -> sub-plan: 3 symbols across 5 prod files exceeds both DL-143 axes; the true atomic form is worse still - 4 production caller files, not the 1 assumed. Record retained in place per FORMAT.md - a node record is never deleted, not even to make a tree look clean."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F4: the TP-3-R1 edge was placed on this node when it was still a droplet. After conversion its children never inherited it, so a builder could still have run against the unmeasured caller table - the exact hazard the edge was added to prevent. Edge moved onto the children that actually build."
     }
   ],
   "outcome": null

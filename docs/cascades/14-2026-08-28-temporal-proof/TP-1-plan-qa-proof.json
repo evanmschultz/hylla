@@ -28,7 +28,13 @@
   "require_children_complete": false,
   "target_id": "TP-1",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "qa-proof",
+      "body": "RE-RUN. Verdict supported. M3 correction byte-verified - close_incident_edges has exactly ONE call site at apply.rs:1680, guarded by the eviction leg predicate on evicted and readded_present, and is defined at apply.rs:1836, so no endpoint-version-change trigger exists and the EXPECTED RED is the correct outcome. The pinned predicate is observable - a test reading the edge row's version_end fails with actual None versus expected Some, which a setup panic cannot mimic. hylla-ingest dev-deps carry hylla-storage-libsql and hylla-test-support at Cargo.toml:55-56 so the lineage test runs on real libsql and real bage. Node already terminal failed so no outcome write was possible"
+    }
+  ],
   "outcome": {
     "verdict": "refuted",
     "evidence": [

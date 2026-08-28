@@ -9,9 +9,7 @@
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: Pure data, no gix. New module git_fixture.rs rather than fixtures.rs, because siblings TP-0-D2 and TP-0-D3 both own fixtures.rs and would collide.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "TP-0-D1a"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

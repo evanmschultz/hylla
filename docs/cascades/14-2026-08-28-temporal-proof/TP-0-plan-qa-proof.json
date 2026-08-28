@@ -28,7 +28,13 @@
   "require_children_complete": false,
   "target_id": "TP-0",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "qa-proof",
+      "body": "RE-RUN. Verdict REFUTED, new structural findings. Corrections themselves hold - hylla-test-support/Cargo.toml:26-27 states verbatim that the crate must not depend on hylla-config, hylla-ingest carries hylla-config at Cargo.toml:20 plus hylla-storage-libsql and hylla-test-support at :55-56 so TP-0-D5 is reachable, VersionScheme::SemverBitpack at release.rs:247 with snapshot_versions version and scheme columns at schema.rs:131-132 gives the semver tier a real fixture, and the pdfium gate is real at hylla-ingest/tests/builder_doc.rs:298-309 with HYLLA_PDFIUM_LIB_DIR where nextest reports SKIPPED never PASS. BLOCKING - TP-0-D1 is now a sub-plan with require_children_complete false at TP-0-D1.json:37 while TP-0-D2 blocks on it, so the edge clears before D1c lands. BLOCKING - TP-0-D4 and TP-0-D1a both edit crates/hylla-test-support/src/lib.rs with no effective ordering, same root cause. MEDIUM - TP-0-D4 acceptance names embed_content_declaration which is not a symbol anywhere, the real helper is hylla_test_support::n at fixtures.rs:141 re-exported lib.rs:23. Node already terminal failed so no outcome write was possible"
+    }
+  ],
   "outcome": {
     "verdict": "refuted",
     "evidence": [

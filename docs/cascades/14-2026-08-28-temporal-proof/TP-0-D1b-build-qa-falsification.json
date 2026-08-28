@@ -9,9 +9,7 @@
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: gix 0.85.0 ships no porcelain commit, so blob write, tree upsert per path and mode, signature construction and the ref edit are four distinct calls. That is why this exceeds 60 prod LOC and the justification is recorded here rather than left implicit.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "TP-0-D1b"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

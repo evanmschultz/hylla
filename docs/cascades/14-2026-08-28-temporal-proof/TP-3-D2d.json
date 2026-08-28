@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "TP-3-D2b"
+    "TP-3-D2b",
+    "TP-3-A-2b"
   ],
   "paths": [
     "crates/hylla-storage-libsql/src/vector.rs,crates/hylla-ingest/src/pipeline.rs,crates/hylla-ingest/src/testing.rs,crates/hylla-mcp/src/tools/search.rs,crates/hylla-mcp/src/tools/ingest.rs,crates/hylla-fe-api/src/api.rs,crates/hylla-cli/src/cmd/common.rs,app/src-tauri/src/hylla.rs"

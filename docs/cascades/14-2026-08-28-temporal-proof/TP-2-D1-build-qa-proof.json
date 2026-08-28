@@ -9,9 +9,7 @@
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: Retraction PROOF. The blocked_by on TP-1-D2 is a SCHEDULING edge, not a code dependency: both run under -p hylla-ingest against one gate dir, and concurrent Cargo there blocks on the build lock.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "TP-2-D1"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

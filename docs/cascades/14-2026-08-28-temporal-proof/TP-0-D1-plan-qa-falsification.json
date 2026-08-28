@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification: TemporalGitFixture builds a hash-stable git repo from a recipe",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: A reusable generator that leaves NOTHING to the environment. Reuse the gix dependency already in hylla-ingest rather than shelling out to git, consistent with the V1c-gix ruling at crates/hylla-ingest/src/git.rs.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -29,5 +29,11 @@
   "target_id": "TP-0-D1",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "TP-0-D1.json:37 require_children_complete false while TP-0-D2.json:12-15 and TP-0-D3 are blocked_by TP-0-D1 and consume the fixture - the blocker satisfies the moment the sub-plan closes, before TP-0-D1a-c write git_fixture.rs. TP-3-A.json:60 applied exactly this fix and TP-0-D1 did not get it. TP-0-D1.json:16-17 paths still name fixtures.rs which no child touches, and the TP-SEAL shared-FILE enumeration rests on that stale list. TP-0-D1a and TP-0-D4 both edit crates/hylla-test-support/src/lib.rs with no blocked_by between them."
+    ],
+    "ts": "2026-08-28"
+  }
 }

@@ -9,9 +9,7 @@
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: The whole point of the sub-plan: after this, the only vector entry point takes a temporal parameter, so a future non-MCP caller cannot get HEAD without saying Head.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "TP-3-D2e"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

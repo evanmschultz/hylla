@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification: Sub-plan: the GDD-commit revision trigger",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: ORCH RULING, raised by the planner as fork 2 and NOT covered anywhere else. The planner correctly ruled that GDD REINGEST gets no change: an in-session edit is not a published revision, and marking ancestors stale on every keystroke-level edit would flood the ready feed with work enrichment has no reason to redo. But that leaves the GDD leg unbound by INV-217 entirely, and a GDD COMMIT is a published revision by any reading - it is how the product expects agents to edit code. So the trigger belongs at promotion, which is also where the atomic seam already exists. The planner said this needs an eleventh node as a SIBLING rather than inside the retraction sub-plan; this is that node.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -29,5 +29,11 @@
   "target_id": "TP-2-B",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Acceptance clauses 1 and 3 are mutually unsatisfiable under TP-2-A.json:73 fork-1 ruling. Clause 1 demands the SAME writer as the retraction leg, which that ruling makes a NARROW TYPED trait method deliberately outside the atomicity machinery. Clause 3 demands the mark participate in the promotion transaction, and promote_working is one txn - hylla-storage-libsql/src/promote.rs:91 - that a separate narrow call cannot join without the very relaxation fork 1 rejected. The promotion SEAM ITSELF survives attack and is right. Also inherits the post-seal escape - TP-2-B.json:12-14 blocked_by TP-2-A-8, droplets minted after TP-SEAL lifts."
+    ],
+    "ts": "2026-08-28"
+  }
 }

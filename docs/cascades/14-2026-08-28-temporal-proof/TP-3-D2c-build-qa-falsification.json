@@ -9,9 +9,7 @@
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: contract.rs has NO cfg(test) boundary at all, so its three call sites are production-visible to the compiler. The brief's 'exactly one production caller' was refuted by the planner and this node carries the corrected count.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "TP-3-D2c"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

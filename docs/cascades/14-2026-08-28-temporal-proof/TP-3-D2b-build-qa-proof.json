@@ -9,9 +9,7 @@
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: ORCH RULING on the planner's first fork: top_k_at is the FINAL name. No rename droplet - a rename would buy a nicer name for a second four-file touch across a blind surface.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "TP-3-D2b"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

@@ -9,9 +9,7 @@
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: contract.rs has NO cfg(test) boundary at all, so its three call sites are production-visible to the compiler. The brief's 'exactly one production caller' was refuted by the planner and this node carries the corrected count.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "TP-3-D2c"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

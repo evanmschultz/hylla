@@ -9,9 +9,7 @@
   "objective": "HYLLA.md section 5 hard rule. A missing, truncated or unmatched stream FAILS CLOSED.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "TP-5"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

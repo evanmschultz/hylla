@@ -11,7 +11,9 @@
   "risky": false,
   "blocked_by": [
     "TP-3-A",
-    "TP-SEAL"
+    "TP-SEAL",
+    "TP-2-A-1",
+    "TP-3-R1"
   ],
   "paths": [
     "crates/hylla-storage/src/traits.rs,crates/hylla-storage/src/error.rs"

@@ -42,6 +42,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "UNKNOWN carried for the builder, not asserted by the planner: whether patching the JSON field and the projected column can be ONE statement or needs two, and if two, whether the existing write lock plus an immediate transaction is sufficient or a torn column-and-blob pair is reachable. That is a real atomicity question and it belongs to the builder to answer with an executed check, not to anyone to assume."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F12: 62 prod LOC is past the 60-LOC written-justification threshold and the record carried none. JUSTIFICATION: roughly half is the trait rustdoc this crate's own precedent requires - its nearest sibling method carries 21 rustdoc lines for a 10-line body. Splitting the declaration from the implementation would leave a droplet whose only artifact is documentation, which is not a smaller unit of work, only a smaller diff."
     }
   ],
   "outcome": null

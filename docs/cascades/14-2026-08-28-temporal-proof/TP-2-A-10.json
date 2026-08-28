@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "TP-SEAL"
+    "TP-SEAL",
+    "TP-2-A-2"
   ],
   "paths": [
     "crates/hylla-enrich/src/handlers/ready.rs"
@@ -36,6 +37,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F10 + P2: this node was blocked only by the seal, so no test could PERSIST a stale flag before the seam landed - leaving only a test that constructs the flag itself and asserts the predicate it just wrote, which is the declared-value readback shape. Edge to TP-2-A-2 added; with it, and real libsql, the assertion is real."
+    }
+  ],
   "outcome": null
 }

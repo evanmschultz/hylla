@@ -9,9 +9,7 @@
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: Ten workspace files plus app/src-tauri, which is EXCLUDED from the workspace - cargo check --workspace cannot see a break there, so both blind-surface commands are mandatory rather than optional.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "TP-3-D2d"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

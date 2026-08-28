@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification: Vector top_k takes a temporal parameter and refuses non-HEAD",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: DEV-RULED. The MCP boundary already refuses a version_range, a cursor and a historical pin with a typed VectorModeUnsupported, so vector search never silently answers a temporal question today. But the refusal lives at ONE caller; the storage signature cannot enforce it, so a future non-MCP caller would silently get HEAD. This pushes the refusal into the signature. Real push-down is a separate cascade per DL-201.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -29,5 +29,11 @@
   "target_id": "TP-3-D2",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "The F5 fix REGRESSED in decomposition. TP-3-D2.json:12-16 carries blocked_by TP-3-R1 but TP-3-D2.json:48 is require_children_complete false and NONE of TP-3-D2a-e lists TP-3-R1. TP-3-D2a.json:12-15 is blocked_by TP-3-A and TP-SEAL only, so the builder can still run against the unmeasured caller set the F5 comment says the edge exists to prevent. Also an orphan TP-3-D2-build-qa pair survives for a node that no longer builds, and TP-5-C1 does not list it."
+    ],
+    "ts": "2026-08-28"
+  }
 }

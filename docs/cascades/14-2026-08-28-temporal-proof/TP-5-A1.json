@@ -9,9 +9,7 @@
   "objective": "Pre-declared shared abstractions that no second lane may re-invent: TemporalGitFixture, temporal_code_recipe, temporal_doc_recipe, the isolated corpus allocator, and whatever TP-2-A and TP-3-A mint.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "TP-5"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

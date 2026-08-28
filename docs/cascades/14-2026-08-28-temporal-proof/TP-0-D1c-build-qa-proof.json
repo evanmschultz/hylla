@@ -9,9 +9,7 @@
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: The control arm is the point: identical hashes under deliberately divergent environment variables is what proves nothing leaks in. Two identical runs alone would not.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "TP-0-D1c"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

@@ -1,0 +1,43 @@
+{
+  "id": "TP-3-A-2b",
+  "cascade": "temporal-proof",
+  "parent": "TP-3-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Delete the default so every remaining impl is compiler-forced",
+  "objective": "The second half of the re-cut. With the default gone, a missed forwarder is a compile error rather than a runtime unsupported.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TP-3-A-2",
+    "TP-SEAL",
+    "TP-2-A-3"
+  ],
+  "paths": [
+    "crates/hylla-storage/src/traits.rs,crates/hylla-mcp/src/tools/ingest.rs,crates/hylla-mcp/src/tools/skill.rs"
+  ],
+  "crates": [
+    "hylla-storage,hylla-mcp"
+  ],
+  "acceptance": [
+    "The default body is DELETED - the end state has no defaulted method.|FALSIFIER: the default-only test store must be FORCED to gain an explicit impl. If it compiles untouched, the default survived and this droplet FAILS.|Every remaining impl site is explicit. ENUMERATE them from real bytes before starting - three independent counts of this set have disagreed (12/7, 10/9, 11/9)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 20,
+    "test_loc": 60,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run --workspace --all-features|CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

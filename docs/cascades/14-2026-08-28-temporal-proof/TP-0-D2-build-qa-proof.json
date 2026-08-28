@@ -9,9 +9,7 @@
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: The code history the lineage proofs run against: c1 adds two symbols, c2 modifies one body, c3 deletes the other. c3 is what exercises the DL-198 deletion gap.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "TP-0-D2"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

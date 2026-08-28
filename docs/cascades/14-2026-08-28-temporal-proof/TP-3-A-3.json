@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "TP-3-A-2"
+    "TP-3-A-2",
+    "TP-3-A-2b"
   ],
   "paths": [
     "crates/hylla-mcp/src/authority_gate.rs"

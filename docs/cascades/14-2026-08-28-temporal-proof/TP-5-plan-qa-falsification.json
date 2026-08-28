@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification: Confluence: duplication audit, stream audit, closeout",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: Where the four lanes converge and the evidence is promoted.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -29,5 +29,11 @@
   "target_id": "TP-5",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "DEADLOCK. TP-5.json:34 require_children_complete true while both children TP-5-A1.json:12-14 and TP-5-A2.json:12-14 are blocked_by TP-5. Neither can start, TP-5 can never complete, TP-5-C1 is dead behind them. The acyclic blocker check cannot see it because parent-child is not a blocker edge - second instance of the class TP-SEAL was rewritten to catch. Also TP-0 through TP-4 all carry require_children_complete false, so TP-5 unblocks over unfinished lanes, and TP-5-C1 omits the TP-0-D1 and TP-3-D2 build-QA pairs."
+    ],
+    "ts": "2026-08-28"
+  }
 }

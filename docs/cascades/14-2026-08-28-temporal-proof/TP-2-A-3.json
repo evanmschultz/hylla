@@ -18,7 +18,14 @@
     "crates/hylla-storage/src/traits.rs,crates/hylla-mcp/src/tools/ingest.rs,crates/hylla-mcp/src/tools/skill.rs"
   ],
   "crates": [
-    "hylla-storage,hylla-mcp"
+    "hylla-storage",
+    "hylla-mcp",
+    "hylla-ingest",
+    "hylla-fe-api",
+    "hylla-test-support",
+    "hylla-checks",
+    "hylla-concept",
+    "hylla-enrich"
   ],
   "acceptance": [
     "The end state has NO defaulted mark-review-due. The default body is DELETED.|Both MCP wrappers forward verbatim. A missed forwarder is a COMPILE error - that is the whole point of this droplet.|The typed refusal survives only as what a non-libsql adapter may return from its OWN impl."
@@ -43,6 +50,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "SCHEDULING HAZARD FOR THE WHOLE CASCADE: deleting a trait default forces a full-workspace discovery build, which takes the single gate dir's lock for everything. It runs in a quiet window. The planner deliberately did NOT express this as blocked_by against the unrelated lanes, because there is no dependency there and a fake edge would misrepresent the graph. Correct call - the orchestrator schedules it."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F-E CONFIRMED: deleting the default forces EVERY impl, and paths named only three files while omitting six test-impl sites across six crates. TP-3-A-2b performs the identical operation and enumerates all of them. Crates widened so the blast radius is declared; the builder ENUMERATES the sites from real bytes rather than trusting any recorded count - three independent counts of this set have already disagreed."
     }
   ],
   "outcome": null

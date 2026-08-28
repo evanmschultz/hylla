@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "TP-3-D2a"
+    "TP-3-D2a",
+    "TP-3-R1"
   ],
   "paths": [
     "crates/hylla-storage/src/traits.rs,crates/hylla-storage-libsql/src/vector.rs"

@@ -9,9 +9,7 @@
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: ORCH RULING on the planner's third fork: the shipped default is CONTAINMENT ONLY, user-widenable. INV-217 reads containment as obligatory and the rest as declarable; and widening to imports by default would enlarge every retraction's blast radius while R5's imports frontier is only half-delivered - the ready feed waits on imports but then hands the agent containment children only, so an imports-marked node would be re-offered with context that does not explain why it was marked.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "TP-2-A-5"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

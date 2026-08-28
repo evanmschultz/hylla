@@ -11,7 +11,8 @@
   "risky": true,
   "blocked_by": [
     "TP-2-A-8",
-    "TP-SEAL"
+    "TP-SEAL",
+    "TP-3-A-2b"
   ],
   "paths": [
     "crates/hylla-ingest/src/retraction/apply.rs,crates/hylla-cli/src/cmd/retraction.rs"

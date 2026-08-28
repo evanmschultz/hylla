@@ -43,6 +43,16 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "CORRECTION to my earlier M5 note, which was WRONG in half. I said CASCADE_METHODOLOGY section 5.3's twin-placement table was stale and the checker superseded it. Only the PLAN-QA half of that is true: a plan-QA twin carries no blocked_by, because its target already exists on disk. For a BUILD-QA twin the methodology is RIGHT and I was wrong - the checker requires it to be blocked_by its target AND forbids that target from being its parent, which is satisfiable only if the twin's parent is the target's PARENT, exactly as the table says. My authoring put parent=target on 90 twins across three cascades and could not satisfy both rules. Reparented. The lesson is the one I keep relearning: I inferred a document was stale instead of reading it against the tool that enforces it."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "PLAN-QA FINDING F-F REJECTED, and the reason is worth keeping. The lens reported BLOCKING that TP-0-D4 names a nonexistent symbol embed_content_declaration, citing a zero-hit search. I verified directly: it is defined at crates/hylla-test-support/src/fixtures.rs:141 and re-exported at lib.rs:23. The lens's search output was CORRUPTED - the same rg flag confusion that mangled another agent's read earlier today, where -r consumes the next token as a replacement string rather than meaning recursive. A fabricated-symbol finding sourced from a mangled read is exactly the class that must be byte-verified before acting, and this is the second instance today."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F5/F6: require_children_complete was false on SIX lane planners and two sub-plans. Any blocker onto them cleared when the RECORD closed rather than when the CHILDREN landed. I diagnosed exactly this on TP-3-A and fixed it in ONE place. Fixing an instance and not the class is now the repeated failure of this planning session - it produced F1, F5 and F6 independently. Swept across every planner in the cascade."
     }
   ],
   "outcome": null

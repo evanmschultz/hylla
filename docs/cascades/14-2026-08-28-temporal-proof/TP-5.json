@@ -34,6 +34,12 @@
   "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F1 BLOCKING, and it is MY defect twice over. TP-5 carried require_children_complete true while TP-5-A1 and TP-5-A2 were blocked_by TP-5 - so the confluence could not complete until its children ran, and its children could not start until it completed. TP-5-C1 waits on both, so the entire confluence was dead. The acyclic blocker check reports GREEN because parent-to-child is not a blocker edge, which is structurally IDENTICAL to the acceptance-level cycle I fixed on TP-SEAL this morning. I fixed the instance and not the class. The children's blockers are removed; the require_children_complete flag is what orders them."
+    }
+  ],
   "outcome": null
 }

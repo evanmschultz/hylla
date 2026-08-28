@@ -9,9 +9,7 @@
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: ORCH RULING on the planner's second fork: a dedicated enum, NOT Option<SnapshotPredicate> with None meaning HEAD. None-means-HEAD is a silent default, and the ruling asked for an EXPLICIT parameter - a caller must say Head out loud.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "TP-3-D2a"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

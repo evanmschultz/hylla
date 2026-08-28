@@ -1,0 +1,33 @@
+{
+  "id": "TP-3-A-2b-build-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-3-A-2b",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification: Delete the default so every remaining impl is compiler-forced",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: The second half of the re-cut. With the default gone, a missed forwarder is a compile error rather than a runtime unsupported.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The default body is DELETED - the end state has no defaulted method.|FALSIFIER: the default-only test store must be FORCED to gain an explicit impl. If it compiles untouched, the default survived and this droplet FAILS.|Every remaining impl site is explicit. ENUMERATE them from real bytes before starting - three independent counts of this set have disagreed (12/7, 10/9, 11/9)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-3-A-2b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

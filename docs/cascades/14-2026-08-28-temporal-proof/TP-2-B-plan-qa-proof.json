@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "plan-QA proof: Sub-plan: the GDD-commit revision trigger",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: ORCH RULING, raised by the planner as fork 2 and NOT covered anywhere else. The planner correctly ruled that GDD REINGEST gets no change: an in-session edit is not a published revision, and marking ancestors stale on every keystroke-level edit would flood the ready feed with work enrichment has no reason to redo. But that leaves the GDD leg unbound by INV-217 entirely, and a GDD COMMIT is a published revision by any reading - it is how the product expects agents to edit code. So the trigger belongs at promotion, which is also where the atomic seam already exists. The planner said this needs an eleventh node as a SIBLING rather than inside the retraction sub-plan; this is that node.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -29,5 +29,11 @@
   "target_id": "TP-2-B",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Promotion-is-the-published-revision claim holds - LibsqlStorage::promote_working at promote.rs:91 is one atomic band N to N+1 transaction with re-stamp, residue delete and mapping insert, and hylla-mcp/src/tools/gdd.rs owns hylla_gdd_commit as the sole commit surface. GDD reingest correctly left untouched. Minor - the node names no file:line for the seam and mints no locating probe for the published-node set"
+    ],
+    "ts": "2026-08-28"
+  }
 }

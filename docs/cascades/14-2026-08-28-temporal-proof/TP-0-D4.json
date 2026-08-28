@@ -11,7 +11,8 @@
   "risky": true,
   "blocked_by": [
     "TP-0-D3",
-    "TP-SEAL"
+    "TP-SEAL",
+    "TP-0-D1c"
   ],
   "paths": [
     "crates/hylla-test-support/src/temporal_corpus.rs",
@@ -43,6 +44,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "F1 BLOCKING CONFIRMED: crates/hylla-test-support/Cargo.toml states verbatim that this crate must not depend on hylla-config. The old acceptance required asserting a RESOLVED corpus path and a reject-before-mutation on a missing declaration - neither is reachable from here. Split; resolution assertions moved to TP-0-D5."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F-C BLOCKING: this node and TP-0-D1a both edit crates/hylla-test-support/src/lib.rs to add a module line, and the only ordering between them ran through TP-0-D1, whose decorative blocker (F-B) did not hold. Ordered directly behind TP-0-D1c."
     }
   ],
   "outcome": null

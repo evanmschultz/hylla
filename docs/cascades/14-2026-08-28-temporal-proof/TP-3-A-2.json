@@ -5,31 +5,36 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "The required trait method and its eleven-site fan-out",
-  "objective": "OVER THE DL-143 FILE CAP AT 4 PRODUCTION FILES, DECLARED NOT DISGUISED. No legal cut exists: a required Rust trait method forces the declaration and every impl to change in ONE compiling step, and both escapes are closed - a defaulted method is banned by this sub-plan, and a declaration-then-impls split is a transient red across nine crates. LOC (~40) and symbol count (1) are far inside budget; only the file count is over, and it is over for a mechanical reason: eleven near-identical three-line forwarders.",
+  "title": "Additive trait method with a temporary default, plus the libsql impl",
+  "objective": "RE-CUT after plan-QA REFUTED the 'no legal cut exists' justification, using this cascade's OWN pattern: TP-2-A-2 into TP-2-A-3 already does temporary-default then delete, for the identical operation. Two prod files here, three in the delete droplet, identical end state, no transient red, both inside budget. The four-file version was never forced by DL-143 - it was forced by a self-imposed reading of the no-default rule that this split honours anyway, because the default is deleted before the sub-plan closes.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "TP-3-A-1"
+    "TP-3-A-1",
+    "TP-2-A-3"
   ],
   "paths": [
-    "crates/hylla-storage/src/traits.rs,crates/hylla-storage-libsql/src/lib.rs,crates/hylla-mcp/src/tools/ingest.rs,crates/hylla-mcp/src/tools/skill.rs,crates/hylla-ingest/src/retraction/apply.rs,crates/hylla-fe-api/src/api.rs,crates/hylla-test-support/tests/self_test.rs,crates/hylla-checks/tests/support/mod.rs,crates/hylla-concept/tests/handlers_libsql.rs,crates/hylla-enrich/tests/real_ingest_regression.rs"
+    "crates/hylla-storage/src/traits.rs",
+    "crates/hylla-storage-libsql/src/lib.rs"
   ],
   "crates": [
-    "hylla-storage,hylla-storage-libsql,hylla-mcp,hylla-ingest,hylla-fe-api,hylla-test-support,hylla-checks,hylla-concept,hylla-enrich"
+    "hylla-storage",
+    "hylla-storage-libsql"
   ],
   "acceptance": [
-    "The trait method has NO DEFAULT BODY. FALSIFIER: the default-only test store must be FORCED to gain an explicit impl - if it compiles untouched, the method was defaulted and this droplet FAILS. That store exists precisely to catch this.|All eleven sites are explicit; the three wrapper forwarders match the shape of their existing sibling forwarders.|The committed-only wrapper forwards verbatim with a why-comment: a mapping row carries no node or edge rows, so the committed-only filter has nothing to suppress.|ZERO behaviour change at any existing call site. This droplet adds a method and wires it; no caller migrates - that is TP-3-A-3."
+    "The trait method carries a TEMPORARY default returning a typed unsupported error, and the record says so - it is deleted by TP-3-A-2b before this sub-plan closes.",
+    "The libsql impl forwards to the inherent point-lookup method from TP-3-A-1.",
+    "This droplet compiles green alone and changes no existing call site's behaviour."
   ],
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 1,
-    "prod_loc": 40,
-    "test_loc": 60,
-    "prod_files": 4
+    "prod_loc": 25,
+    "test_loc": 30,
+    "prod_files": 2
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage -p hylla-storage-libsql -p hylla-mcp -p hylla-ingest -p hylla-fe-api -p hylla-test-support -p hylla-checks -p hylla-concept -p hylla-enrich"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage -p hylla-storage-libsql"
   ],
   "unknowns": [],
   "seams": [],
@@ -41,6 +46,16 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "SCHEDULING CONSTRAINT, not a preference: this node's validation spans NINE crates and therefore collides with the test scope of essentially every other droplet in this cascade. It runs ALONE - no concurrent TP droplet anywhere in the tree. That is the cost of the coordinated fan-out and it is the second reason it is flagged rather than buried."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F-A BLOCKING: crates/hylla-storage/src/traits.rs is in the paths of SIX droplets across BOTH legs, and crates/hylla-storage-libsql/src/lib.rs in two, with no blocker connecting the TP-2-A leg to the TP-3 leg. Ordered behind TP-2-A-3, which is the last TP-2-A droplet to touch traits.rs. The seal enumerated only the intra-leg pair and would have reported GREEN over a genuine concurrent-write hazard - exactly the failure its own earlier correction warned about."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F-D CONFIRMED and ACTIONED. The planner wrote 'no DL-143-legal cut exists' and I accepted it. Plan-QA refuted it by pointing at this cascade's own TP-2-A-2 -> TP-2-A-3 pair, which performs the identical operation with temporary-default-then-delete and stays inside budget at every step. A justification that a sibling node contradicts is a rationalization, not a justification. Re-cut into TP-3-A-2 and TP-3-A-2b."
     }
   ],
   "outcome": null

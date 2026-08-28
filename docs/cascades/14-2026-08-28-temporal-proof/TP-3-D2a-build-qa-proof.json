@@ -9,9 +9,7 @@
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: ORCH RULING on the planner's second fork: a dedicated enum, NOT Option<SnapshotPredicate> with None meaning HEAD. None-means-HEAD is a silent default, and the ruling asked for an EXPLICIT parameter - a caller must say Head out loud.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "TP-3-D2a"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
