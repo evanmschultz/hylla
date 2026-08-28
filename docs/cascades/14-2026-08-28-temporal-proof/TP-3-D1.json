@@ -11,13 +11,14 @@
   "risky": false,
   "blocked_by": [
     "TP-0-D4",
-    "TP-SEAL"
+    "TP-SEAL",
+    "TP-0-D5"
   ],
   "paths": [
-    "crates/hylla-storage-libsql/tests/temporal_filters.rs"
+    "crates/hylla-mcp/tests/temporal_filters.rs"
   ],
   "crates": [
-    "hylla-storage-libsql"
+    "hylla-mcp"
   ],
   "acceptance": [
     "Each of the three tiers returns exactly the graph as of that point, no more and no less.|All four inequalities are exercised, not just the equality case.|The expectation is derived from the fixture recipe, never from a prior query's output."
@@ -30,13 +31,19 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql --test temporal_filters"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --test temporal_filters"
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F2 BLOCKING CONFIRMED: semver and git-hash resolution live in hylla-mcp/src/tools/resolve.rs, and hylla-storage-libsql's dev-deps are only hylla-test-support, tempfile and pretty_assertions - two of the three tiers were unreachable from the declared crate, so the semver and git-hash assertions could not have been written at all. Moved to hylla-mcp/tests, whose dev-deps already carry hylla-storage-libsql and hylla-test-support and which owns the resolvers."
+    }
+  ],
   "outcome": null
 }

@@ -23,11 +23,19 @@
     "prod_files": 0
   },
   "validation_plan": [],
-  "unknowns": [],
+  "unknowns": [
+    "The PDF legs need the native pdfium library; an existing doc-builder test is #[ignore]d for exactly that reason. Whether this tier runs or reports SKIP on a given machine is UNRESOLVED. HYLLA.md section 3 requires an env-gated tier to report SKIP, never a false PASS - so the closeout must NAME this tier if it skipped, and must not count a skipped PDF leg as proof of the doc lineage."
+  ],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F10 CONFIRMED: no unknowns[] entry recorded the pdfium env gate anywhere in the cascade, so a skipped PDF tier could have been silently counted as a pass."
+    }
+  ],
   "outcome": null
 }

@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "TP-0-D4",
-    "TP-SEAL"
+    "TP-SEAL",
+    "TP-0-D5"
   ],
   "paths": [
     "crates/hylla-ingest/tests/temporal_lineage.rs"

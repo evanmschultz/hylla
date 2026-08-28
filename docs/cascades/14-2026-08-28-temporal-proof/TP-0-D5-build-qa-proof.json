@@ -1,0 +1,33 @@
+{
+  "id": "TP-0-D5-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-0-D5",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: The corpus refuses to resolve onto real developer state",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: RISKY: a wrong resolution writes the developer's real corpus. Lives in hylla-ingest's test target because that is where hylla-config AND the ingest path are both reachable - hylla-test-support is forbidden hylla-config by its own manifest.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ASSERTS the resolved corpus path is none of: the G12 dogfood root, the io.hylla.app-dev leaf, or .hylla/dogfood-fe3b-e4c0.db. REFUSES to run otherwise - a warning is not acceptance.|A MISSING embedding declaration makes ingest reject BEFORE any mutation (DL-161), asserted as an explicit negative case: the assertion is that no row was written, not merely that an error was returned."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-0-D5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

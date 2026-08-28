@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "TP-0-D4"
+    "TP-0-D4",
+    "TP-0-D5"
   ],
   "paths": [],
   "crates": [],

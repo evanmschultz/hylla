@@ -24,8 +24,8 @@
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 1,
-    "prod_loc": 35,
+    "prod_symbols": 2,
+    "prod_loc": 85,
     "test_loc": 45,
     "prod_files": 1
   },
@@ -37,6 +37,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F9 CONFIRMED: the existing SINGLE-page PDF writer in hylla-ingest/tests/builder_doc.rs is already ~40 LOC, and this node needs two editions with DIFFERING page counts. Re-derived 2 symbols / 85 prod LOC - over the 60-LOC written-justification threshold, under the 100 hard bound. Justification: the bytes must survive the pre-parse gate AND yield real per-page text, or the re-chunk this fixture exists to trigger does not happen."
+    }
+  ],
   "outcome": null
 }

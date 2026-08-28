@@ -5,8 +5,8 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "Isolated temporal corpus that refuses to resolve onto real state",
-  "objective": "RISKY: a wrong resolution writes the developer's real corpus. The guard is the point of the droplet, not an afterthought - it must refuse rather than warn.",
+  "title": "Isolated temporal corpus DECLARATION helpers",
+  "objective": "Syntax only. hylla-test-support states in its own manifest that it must NOT depend on hylla-config - resolution belongs to the consuming crate, syntax belongs here. So this node mints the declaration helpers and the recipe for an isolated HYLLA_DATA_DIR; the ASSERTIONS about what a path resolves to move to TP-0-D5, which lives where hylla-config is reachable.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -14,20 +14,21 @@
     "TP-SEAL"
   ],
   "paths": [
-    "crates/hylla-test-support/src/temporal_corpus.rs,crates/hylla-test-support/src/lib.rs"
+    "crates/hylla-test-support/src/temporal_corpus.rs",
+    "crates/hylla-test-support/src/lib.rs"
   ],
   "crates": [
     "hylla-test-support"
   ],
   "acceptance": [
-    "Allocates an isolated HYLLA_DATA_DIR and ASSERTS the resolved corpus path is none of: the G12 dogfood root, the io.hylla.app-dev leaf, or .hylla/dogfood-fe3b-e4c0.db. Refuses to run otherwise - a warning is not acceptance.|Carries a DECLARED embedding route per DL-161.|A MISSING embedding declaration makes ingest reject BEFORE any mutation, asserted as an explicit negative case."
+    "Mints an isolated HYLLA_DATA_DIR declaration plus a DECLARED embedding route, reusing the existing embed_content_declaration helper rather than a second copy.|Adds NO dependency on hylla-config - the crate's manifest forbids it, and that boundary is deliberate."
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 2,
-    "prod_loc": 50,
-    "test_loc": 70,
-    "prod_files": 2
+    "prod_symbols": 1,
+    "prod_loc": 40,
+    "test_loc": 40,
+    "prod_files": 1
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-test-support -E 'test(temporal)'"
@@ -37,6 +38,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F1 BLOCKING CONFIRMED: crates/hylla-test-support/Cargo.toml states verbatim that this crate must not depend on hylla-config. The old acceptance required asserting a RESOLVED corpus path and a reject-before-mutation on a missing declaration - neither is reachable from here. Split; resolution assertions moved to TP-0-D5."
+    }
+  ],
   "outcome": null
 }

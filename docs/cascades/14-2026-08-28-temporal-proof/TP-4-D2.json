@@ -1,7 +1,7 @@
 {
   "id": "TP-4-D2",
   "cascade": "temporal-proof",
-  "parent": "TP-4-D1",
+  "parent": "TP-4",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
@@ -37,6 +37,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F7 CONFIRMED: parent was TP-4-D1, giving a droplet a child, which CASCADE_METHODOLOGY forbids - a droplet is an atomic unit with zero children. Ordering was already carried correctly by blocked_by, so the parent edge was redundant as well as illegal. Reparented to TP-4. check_nodes.py does not catch this."
+    }
+  ],
   "outcome": null
 }

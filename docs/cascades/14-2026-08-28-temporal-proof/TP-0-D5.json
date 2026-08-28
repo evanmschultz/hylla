@@ -1,0 +1,42 @@
+{
+  "id": "TP-0-D5",
+  "cascade": "temporal-proof",
+  "parent": "TP-0",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The corpus refuses to resolve onto real developer state",
+  "objective": "RISKY: a wrong resolution writes the developer's real corpus. Lives in hylla-ingest's test target because that is where hylla-config AND the ingest path are both reachable - hylla-test-support is forbidden hylla-config by its own manifest.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TP-0-D4",
+    "TP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-ingest/tests/temporal_corpus_guard.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ASSERTS the resolved corpus path is none of: the G12 dogfood root, the io.hylla.app-dev leaf, or .hylla/dogfood-fe3b-e4c0.db. REFUSES to run otherwise - a warning is not acceptance.|A MISSING embedding declaration makes ingest reject BEFORE any mutation (DL-161), asserted as an explicit negative case: the assertion is that no row was written, not merely that an error was returned."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 110,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --test temporal_corpus_guard"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
