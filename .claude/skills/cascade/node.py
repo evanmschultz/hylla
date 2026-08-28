@@ -11,6 +11,7 @@ both this and its hook exemption once Hylla writes its own nodes (RM25).
     node.py comment <dir> --id X --author orchestrator --body "..."
     node.py outcome <dir> --id X --verdict supported --status complete [--evidence E ...]
     node.py block   <dir> --id X --on Y
+    node.py sizing  <dir> --id X --by build-qa --prod-symbols 4 ... --why "re-derived from the diff"
 """
 import argparse, json, pathlib, re, sys
 
@@ -184,6 +185,44 @@ def cmd_outcome(a):
     save(f, n)
 
 
+def cmd_sizing(a):
+    """Record a RE-DERIVED size beside the planner's, never over it.
+
+    DL-152 makes the planner author the size and QA re-derive it. Overwriting
+    would erase the disagreement, and the disagreement is the signal: measured
+    repeatedly, a node recorded 3 production symbols and shipped 4. Appending
+    keeps both numbers visible so drift is detectable rather than silently
+    corrected.
+    """
+    f, n = load(pathlib.Path(a.dir), a.id)
+    claimed = n.get("sizing") or {}
+    derived = {"prod_symbols": a.prod_symbols, "prod_loc": a.prod_loc,
+               "test_loc": a.test_loc, "prod_files": a.prod_files}
+    drift = {k: (claimed.get(k), v) for k, v in derived.items() if claimed.get(k) != v}
+    n.setdefault("sizing_rederived", []).append(
+        {"ts": a.ts, "by": a.by, "basis": prose(a.why, a.why_file, "why"),
+         "derived": derived,
+         "drift": {k: {"recorded": c, "measured": m} for k, (c, m) in drift.items()}})
+    save(f, n)
+    if drift:
+        for k, (c, m) in sorted(drift.items()):
+            print(f"DRIFT {k}: recorded {c} -> measured {m}")
+        over = []
+        if a.prod_symbols >= 3:
+            over.append(f"prod_symbols {a.prod_symbols} >= 3 (DL-143 hard)")
+        if a.prod_loc > 100:
+            over.append(f"prod_loc {a.prod_loc} > 100 (DL-143 hard)")
+        elif a.prod_loc > 60:
+            over.append(f"prod_loc {a.prod_loc} > 60 (needs written justification)")
+        cap = 4 if n.get("risky") else None
+        if a.prod_files > 3:
+            over.append(f"prod_files {a.prod_files} > 3 (DL-143 hard)")
+        if cap and a.prod_files > cap:
+            over.append(f"prod_files {a.prod_files} > {cap} (RISKY cap, HYLLA §5)")
+        for o in over:
+            print(f"OVER-BUDGET {o}")
+
+
 def cmd_block(a):
     d = pathlib.Path(a.dir)
     f, n = load(d, a.id)
@@ -249,6 +288,17 @@ o.add_argument("--ts", required=True)
 o.add_argument("--evidence", action="append")
 o.add_argument("--evidence-file", dest="evidence_file", action="append")
 o.set_defaults(fn=cmd_outcome)
+
+z = common(sub.add_parser("sizing"))
+z.add_argument("--prod-symbols", dest="prod_symbols", type=int, required=True)
+z.add_argument("--prod-loc", dest="prod_loc", type=int, required=True)
+z.add_argument("--test-loc", dest="test_loc", type=int, required=True)
+z.add_argument("--prod-files", dest="prod_files", type=int, required=True)
+z.add_argument("--by", required=True)
+z.add_argument("--why", default=None)
+z.add_argument("--why-file", dest="why_file", default=None)
+z.add_argument("--ts", required=True)
+z.set_defaults(fn=cmd_sizing)
 
 b = common(sub.add_parser("block"))
 b.add_argument("--on", required=True)

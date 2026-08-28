@@ -74,5 +74,32 @@
       "Audit a241edddcd60a9e77: 0 git mutations, 0 out_of_scope, 3 graphify calls; edits confined to the three authorized files"
     ],
     "ts": "2026-08-27T14:28:24Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "build-qa-proof",
+      "basis": "SIX production files shipped against a declared paths list of two. The three packaging lagom TOML edits were correct and necessary - they carried the same false description text - but they went unrecorded, which is why a later droplet re-edited two of the same lines with no visible history.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 30,
+        "test_loc": 40,
+        "prod_files": 6
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 16,
+          "measured": 30
+        },
+        "test_loc": {
+          "recorded": 70,
+          "measured": 40
+        },
+        "prod_files": {
+          "recorded": 2,
+          "measured": 6
+        }
+      }
+    }
+  ]
 }

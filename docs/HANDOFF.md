@@ -10,8 +10,45 @@
 
 ### START HERE — THE NEXT UNIT OF WORK
 
-**`mcp-vector`'s BUILD PHASE IS COMPLETE.** Every droplet landed. What remains is the QA twin
-burn-down, and it is large: see below.
+**`mcp-vector` IS CLOSED: 190 nodes, 123 QA nodes, ZERO problems.** Every owed build-QA twin ran
+under both lenses, including nine that were structurally missing and had to be minted. What the
+burn-down produced is not a clean bill — it is a defect inventory, and that inventory is now
+**cascade `17-2026-08-28-mv-defects`**, sealed at 27 nodes.
+
+**THREE CASCADES ARE IN THE PLANNING PHASE, NONE PAST ITS SEAL.** No builder has dispatched in any
+of them, which is the barrier working, not a stall:
+- `14-2026-08-28-temporal-proof` — 288 nodes. Eight Sol rounds and four Opus proof lanes so far.
+- `15-2026-08-28-capability-mint` — the live product hole where `hylla workflow run` REQUIRES a
+  `--capability` that nothing mints.
+- `17-2026-08-28-mv-defects` — the confirmed defects above.
+`16-2026-08-28-community-detection` holds only its root; topological community detection is the
+last MVP feature and is sequenced last by developer ruling.
+
+**THE MEASUREMENT THAT SHOULD CHANGE HOW YOU READ EVERY `SUPPORTED` VERDICT IN THIS REPO.** Nine
+acceptance clauses prescribing a discrimination mutation were routed to a build lane and EXECUTED.
+Seven mutants died at a named assertion. **TWO STAYED GREEN — and both had been graded SUPPORTED by
+a QA twin reasoning from bytes.** A QA persona holds no write tool, so it can only INFER a mutant's
+fate; `docs/CASCADE_METHODOLOGY.md` §6.4 now routes such clauses to a build lane. A third case went
+further: a guard whose test rejects the literal string `debug_assert!` is passed by
+`if cfg!(debug_assertions) { assert!(..) }`, which is compiled out in release — so the exact
+condition the guard exists to prevent is restorable by a mutation the guard calls clean.
+**A test that grades a SPELLING rather than a SEMANTIC reads as sound under inspection and dies
+under execution.** That class has now been found three times, twice in test code and once in
+PRODUCT code: `crates/hylla-mcp/src/tools/resolve.rs:476` guards the git-hash→snapshot injectivity
+invariant — the write-once property the whole git-hash lookup rests on — with a `debug_assert!`.
+
+**THE PRODUCT FINDING WITH THE LARGEST TOKEN COST, NOW MEASURED TWICE.** A full re-ingest destroys
+every summary. Executed against real on-disk libsql: one file changed → 9 of 9 summaries destroyed,
+only 2 nodes with genuinely changed source text, **7 wasted**. The control arm is the stronger
+result: **a re-ingest changing NOTHING still destroys all 9** — the wipe is not keyed to change at
+all. A third false loss sits inside the changed file: a node kept a byte-identical content hash and
+lost its summary purely because `content_fingerprint` folds the LOCATOR span, which moved when a
+sibling two lines above grew by two bytes. `TP-2-C` owns the carry-forward.
+
+**AND THE HAZARD CARRY-FORWARD EXPOSED, WHICH IS WORSE THAN THE WIPE.** The ingest path never
+re-reads the open row, so it does not only drop enrichment — it would drop `veracity` too. **A
+re-ingest can silently UN-RETRACT a node a retraction set to zero.** `TP-2-C-4` asserts against it
+rather than assuming the graft covers it.
 
 ### WHAT LANDED, AND THE ONE INVARIANT THAT MOVED
 

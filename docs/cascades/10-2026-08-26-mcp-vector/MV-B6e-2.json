@@ -63,5 +63,36 @@
       "SHIPPED at 57645002. Nine files, 207 insertions / 45 deletions. Orchestrator re-verified 545 passed 1 skipped across cli, storage-libsql, storage and test-support, workspace check clean, fmt clean.\nIT RETURNED BLOCKED-SCOPE FIRST, AND THAT CALL WAS THE MOST VALUABLE THING IT DID. My declared four files could not close the defect, because a SECOND copy of the remedy string lived in the adapter's own error enum and still named the unrunnable Rust method. Fixing one copy of a duplicated string while another kept the broken door is THE EXACT DEFECT THAT REFUTED MV-B6e-1 - so my re-plan reproduced the original failure one layer down, and the builder refused to ship it rather than going green within its scope.\nTHE FIX IS STRUCTURAL, NOT A WATCHER. Asked what would catch a future divergence, it answered that nothing did and removed the POSSIBILITY instead: a shared abandon_ingest_remedy function in the storage crate, called by BOTH error attributes. A third variant can only obtain the string by calling the same function. That is the right answer to a duplicated-constant defect and it is better than the monitoring I would have accepted.\nTHE THIRD-COPY SWEEP WAS RUN AND REPORTED AS A COUNT: exactly two renderings existed, no third, with the only other hits being Sol's own transcript in the evidence directory rather than code.\nTHE DIVERGENCE ASSERTION IS REAL AND NEGATIVE-CONTROLLED. The test now compares the port-level rendering against the ADAPTER-level rendering byte for byte - two crates, two Display implementations - and the builder proved it discriminates by injecting a single trailing space into the libsql format string and showing the test red, then reverting and verifying the revert with a file comparison. It also swapped the element check to a string neither old spelling satisfies, so the refuted wording cannot pass.\nIT FOUND THREE MORE FALSE-CONTRACT SITES in the newly-scoped file, all restating what Sol found in the trait: a docstring naming the Rust method as the door, a second verbatim statement of the confirmation-boundary overclaim, and a third calling the Rust method the remedy the error names. Acceptance 4 said the stronger claim must not stand ANYWHERE, and it hunted the other places it stood rather than fixing only the one I cited.\nTHE FIXTURE DRIFT WAS SINGLE-SOURCED RATHER THAN RE-COPIED. That drift was MY fallout - a sibling raised the emitter's cap while a consumer kept the old literal, and I validated that sibling against the crate it edited rather than the crate that consumes the value. The builder exported the cap beside the dimension constant and had the consumer derive from it, noting that copying the new literal would have re-armed the same trap at the next bump.\nTHE CALLER-COUNT LOCK WAS UPDATED, NOT DELETED. It fired on the new corpus-opening path, which is exactly its purpose; the count and the docstring naming the callers were corrected and the dimension-less-opener assertion left untouched.\nTHE CONFIRMATION-BOUNDARY QUESTION WAS ANSWERED HONESTLY rather than papered over: the candidate argument is documented as an IDENTITY check and explicitly not a confirmation, with the reason - a finalized row's candidate is the published head, readable without touching the checkpoint. It declined to ADD a confirmation because that would change refusal semantics, which the acceptance forbade.\nTHE OPERATOR LOOP IS EXECUTED AND REACHABLE: ingest, abandon via the new subcommand, a typed nothing-to-abandon refusal on the second attempt, and a successful re-ingest. The command appears in hylla ingest --help.\nAND IT CORRECTED ITS OWN EVIDENCE UNPROMPTED, twice: it flagged that its first probe script's reported exit status was grep's rather than hylla's and therefore proved nothing, then fixed the script so the second run reports the real status. It also declared the one file it touched beyond the widened scope and explained why single-sourcing required it."
     ],
     "ts": "2026-08-27"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "build-qa-proof",
+      "basis": "SEVEN production-bearing files on a RISKY node, against HYLLA section 5's cap of four; and five production symbols against a recorded three, crossing the DL-143 threshold without the written justification its sibling carried. The widening was narrated in the outcome but paths was never corrected - and paths is what the concurrent-write detector reads.",
+      "derived": {
+        "prod_symbols": 5,
+        "prod_loc": 60,
+        "test_loc": 90,
+        "prod_files": 7
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 3,
+          "measured": 5
+        },
+        "prod_loc": {
+          "recorded": 80,
+          "measured": 60
+        },
+        "test_loc": {
+          "recorded": 50,
+          "measured": 90
+        },
+        "prod_files": {
+          "recorded": 4,
+          "measured": 7
+        }
+      }
+    }
+  ]
 }

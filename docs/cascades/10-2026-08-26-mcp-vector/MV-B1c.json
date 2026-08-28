@@ -73,5 +73,32 @@
       "Audit a3e9405859b8d1e0b: 0 git mutations, 0 out_of_scope, 0 errors, 3 graphify calls, single file"
     ],
     "ts": "2026-08-27T14:35:35Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "build-qa-proof",
+      "basis": "Re-derived from the commit diff: four production symbols, same shape as its sibling - the DTO, its From impl, the field, and the From IngestReport arm.",
+      "derived": {
+        "prod_symbols": 4,
+        "prod_loc": 49,
+        "test_loc": 95,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 3,
+          "measured": 4
+        },
+        "prod_loc": {
+          "recorded": 50,
+          "measured": 49
+        },
+        "test_loc": {
+          "recorded": 80,
+          "measured": 95
+        }
+      }
+    }
+  ]
 }

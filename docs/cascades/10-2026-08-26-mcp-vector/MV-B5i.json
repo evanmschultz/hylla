@@ -76,5 +76,32 @@
       "Audit a8241431f0cc7746a: 0 git mutations, 0 out_of_scope, 2 context7 lookups for the non_exhaustive semantics"
     ],
     "ts": "2026-08-27T15:32:37Z"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "build-qa-proof",
+      "basis": "Six production files, recorded as three. Two belong to a sibling droplet co-staged into the same commit, which makes per-droplet attribution unrecoverable from the diff alone. Staging is mine.",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 59,
+        "test_loc": 60,
+        "prod_files": 6
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 55,
+          "measured": 59
+        },
+        "test_loc": {
+          "recorded": 50,
+          "measured": 60
+        },
+        "prod_files": {
+          "recorded": 3,
+          "measured": 6
+        }
+      }
+    }
+  ]
 }

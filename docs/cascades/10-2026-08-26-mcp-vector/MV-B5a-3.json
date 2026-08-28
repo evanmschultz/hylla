@@ -83,5 +83,24 @@
       "RESIDUAL: nine specs need a runbook declaration; seed-fixture cap - MV-B5a-4"
     ],
     "ts": "2026-08-26"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "build-qa-proof",
+      "basis": "One hundred eighteen test LOC against a recorded forty. Test LOC carries no DL-143 hard cap, so this is an accuracy finding, not an overrun.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 118,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 40,
+          "measured": 118
+        }
+      }
+    }
+  ]
 }

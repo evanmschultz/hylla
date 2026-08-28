@@ -47,5 +47,28 @@
       "SHIPPED at 8fcd6326. One production file: crates/hylla-mcp/src/tools/ingest.rs, 108 insertions / 5 deletions. Orchestrator-verified by git diff --stat: the only other tree changes were the orchestrator's own checker and node records.\nBOTH NODES COUNTED ON THE SERIALIZED WIRE. The test reads json content_ineligible, filters to reason == non_utf8_source, asserts exactly ONE record, and asserts its node equals expected_file_node. expected_file_node is built by NodeIdBuilder from the artifact plus the fixture path the test itself wrote - derived from the FIXTURE, never read back out of the record under test, so CASCADE_METHODOLOGY 6.1 shape 3 is avoided. An assert_ne locks the file node and the decl node as distinct identities, so a projection that collapsed them could not pass. The filter is applied before counting because the same run legitimately emits four bookkeeping omissions; a raw array length would have been a bound that says nothing.\nLOOSE BOUND TIGHTENED. content_embedded was is_some_and(count > 0) and is now pinned exact at Some(2), measured from the real run, with the reason recorded: the UTF-8 sibling contributes its whole-file node and its decl, and nothing from broken.rs may embed.\nTWO MUTATIONS, BOTH RED, BOTH REVERTED. M1 suppressed the file node from the projection: the count assertion failed 0 vs 1, and the payload confirmed content_ineligible held four bookkeeping records and no broken.rs file node. M2 reported the file node with the OLD false reason no_content: the record was PRESENT in the payload and the test still failed, proving the test binds the REASON and not merely presence. Orchestrator byte-verified both reverts - the shipped bytes map NonUtf8Source to non_utf8_source and the projection carries no filter.\nEXHAUSTIVE BY CONSTRUCTION. The reason match carries no wildcard arm, so a new EmbeddingOmissionReason variant added upstream breaks this build rather than degrading silently to an unreported omission. The projection covers the whole ineligible population, not only the new reason - four bookkeeping records now reach the wire that previously reached nothing.\nTHREE-STATE SHAPE LOCKED by ineligible_projection_keeps_null_and_empty_distinct: null from a real vectorless report, Some(empty) and a populated list all serialize distinguishably.\nGATES RE-RUN BY THE ORCHESTRATOR, not taken on the builder's word: cargo nextest run -p hylla-mcp --all-features --no-fail-fast = 452 tests run, 452 passed, 0 skipped; cargo fmt --all -- --check = clean.\nAUDIT CLEAN: agent_audit.py reports git_mutations 0, out_of_scope 0, three graphify calls first, every Edit confined to the declared file.\nTWO RESIDUALS NAMED BY THE BUILDER, both accepted as real and NEITHER closed here. First, report.rs ineligible() returns None for BOTH the vectorless and the unknown-receipt cases, so on the wire those two collapse into the same null and an MCP caller cannot tell absent capability from uninterpretable receipt. Not a regression - content_invalid_utf8 and content_rejections already share it - and MV-B6a's payload-version bump defends the cross-version case only. Second, nothing at the MCP surface asserts the omission population is COMPLETE; a conservation check exists inside hylla-ingest but is not asserted at the boundary."
     ],
     "ts": "2026-08-27"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "build-qa-proof",
+      "basis": "Thirty-nine production LOC against a recorded twenty-five. Inside DL-143, but the recorded number is wrong and plan-QA re-derivation is the control that is supposed to catch it.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 39,
+        "test_loc": 69,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 25,
+          "measured": 39
+        },
+        "test_loc": {
+          "recorded": 60,
+          "measured": 69
+        }
+      }
+    }
+  ]
 }

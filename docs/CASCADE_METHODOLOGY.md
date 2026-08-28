@@ -734,6 +734,14 @@ about control flow, subject to the same re-derivation as any cited line number. 
 mutation this assertion kills that the others survive" over naming one — the builder reads the
 control flow, the clause author usually has not.
 
+**QA RECORDS ITS RE-DERIVED SIZE, IT DOES NOT REPORT IT IN PROSE.** `node.py sizing` appends the
+measured value BESIDE the planner's rather than over it, prints every drifting field, and prints an
+`OVER-BUDGET` line for each DL-143 threshold crossed — including the RISKY four-production-file cap.
+**Appending is the point: the disagreement is the signal.** Measured across one cascade, eight nodes
+had drifted — one recorded 3 production symbols and shipped 5, another declared 4 files and shipped
+7 on a RISKY node. Every one had been narrated in a comment and none was visible to any tool, because
+`paths` and `sizing` were never corrected and `paths` is what the concurrent-write detector reads.
+
 **A MUTATION CLAUSE IS NOT GRADEABLE BY A QA TWIN. Route it to a lane that holds `Edit`.**
 The `cas_*_qa_proof` and `cas_*_qa_falsification` personas hold no write tool, and `subagent_gate.py`
 denies shell writes outside `docs/cascades/`. A twin sent to grade a mutation clause can only derive

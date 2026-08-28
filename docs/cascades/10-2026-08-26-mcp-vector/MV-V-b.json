@@ -109,5 +109,28 @@
       "LIMIT NAMED: constant test embedder means set divergence, not ranking - MV-P1 owns that"
     ],
     "ts": "2026-08-26"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "build-qa-proof",
+      "basis": "Seventy-seven NET production LOC - 107 insertions less 30 deletions - against a recorded 72. NET is the ruled measure: insertions-only would price a rename as new work and would have pushed this node past the hard hundred-line cap for changing lines it also removed.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 77,
+        "test_loc": 226,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 72,
+          "measured": 77
+        },
+        "test_loc": {
+          "recorded": 200,
+          "measured": 226
+        }
+      }
+    }
+  ]
 }

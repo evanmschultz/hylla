@@ -63,6 +63,9 @@ Read those there. What you must ACT on here:
   they do, add a `blocked_by`; they are serial work that has not been ordered yet. Concurrent Cargo
   on one target dir blocks on `.cargo-lock`, so an unordered pair does not run faster, it just waits
   where nobody is looking.
+- **QA re-derives sizing through `node.py sizing`, never in prose.** It appends beside the planner's
+  number and prints `DRIFT` and `OVER-BUDGET` lines. A size reported only in a verdict is invisible
+  to every tool, and eight measured drifts in one cascade all lived in comments.
 - **Validate before treating a plan as closed:**
   `python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/<id>`.
 

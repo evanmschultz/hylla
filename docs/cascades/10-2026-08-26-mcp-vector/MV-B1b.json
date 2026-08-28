@@ -83,5 +83,28 @@
       "CLOSES the over-cap leg only; invalid_utf8 leg re-derived as still open - MV-B1c"
     ],
     "ts": "2026-08-26"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "build-qa-proof",
+      "basis": "Re-derived from the commit diff. Four production symbols shipped: the DTO, its From impl, the IngestOutput field, and the From IngestReport arm - the record said three, which is exactly the DL-143 threshold, so the node was AT the line as planned and past it as shipped.",
+      "derived": {
+        "prod_symbols": 4,
+        "prod_loc": 51,
+        "test_loc": 80,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 3,
+          "measured": 4
+        },
+        "prod_loc": {
+          "recorded": 55,
+          "measured": 51
+        }
+      }
+    }
+  ]
 }
