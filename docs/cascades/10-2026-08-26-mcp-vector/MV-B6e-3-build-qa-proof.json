@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: MV-B6e-3",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Use rg -n, never rg -r - the latter consumes the next token as a REPLACEMENT string. TARGET OBJECTIVE: TWO CATCH-ALLS ABSORB THE SAME ERROR, one found by the orchestrator and one by Sol. At the FE, the error-to-status mapping ends in a wildcard returning INTERNAL SERVER ERROR, so a superseded checkpoint renders as a 500. At MCP, every ingest tool error becomes an rmcp internal error. Both tell the caller the SERVER broke, when the condition is operator-actionable and the message carries a remedy - the status and the body disagree about whose problem it is. The comment beside the FE wildcard already states the principle for the embedding variants, saying a 500 would misreport a user configuration error as a server fault; it simply was not extended. This is the DL-239 class: a public enum gains a variant, a downstream wildcard absorbs it, and neither the compiler nor any test objects.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B6e-3"
@@ -34,5 +34,12 @@
   "target_id": "MV-B6e-3",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal suite output in this node's comments",
+      "storage-libsql 384/384, cli+storage 515/515, mcp+fe-api 517/517, test-support 20/20, test-support+cli 151/151"
+    ],
+    "ts": "2026-08-28"
+  }
 }

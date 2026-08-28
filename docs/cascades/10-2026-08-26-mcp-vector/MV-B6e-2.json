@@ -45,6 +45,16 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "SHELL-INJECTION HAZARD IN A STRING WE TELL OPERATORS TO PASTE. abandon_ingest_remedy at crates/hylla-storage/src/error.rs:29-34 interpolates artifact_id and branch straight into a command line with no escaping. An artifact path containing a space becomes extra arguments, and a metacharacter EXECUTES when pasted. Artifact ids come from ingest input, which HYLLA section 1 treats as an UNTRUSTED surface, so this is not a hypothetical. The fix is structured argv or real escaping, tested against spaces, quotes and metacharacters - not a prettier format string."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE TWO LENSES ARE BOTH RIGHT AND THEY LOOKED AT DIFFERENT THINGS. The proof lane verified the remedy names a REAL subcommand and is referent-checked by splitting the rendered string and feeding it to the live clap tree. Sol verified the SAME string interpolates artifact_id and branch with no escaping. A referent check on a well-behaved id proves the flag names are right; it proves nothing about an id containing a space or a metacharacter, and whitespace splitting is exactly what breaks on the first one. The injection finding stands."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "BUDGET AND SCOPE BOOKKEEPING, both understated on a RISKY node. Declared paths list four files; seven production-bearing files shipped, against HYLLA section 5's four-file cap for RISKY units. Recorded three production symbols; five shipped, crossing DL-143's threshold without the written justification its sibling carried. The widening is narrated in the outcome but the paths field was never corrected, so the record does not carry the scope it shipped - and paths is what the concurrent-write detector reads."
     }
   ],
   "outcome": {

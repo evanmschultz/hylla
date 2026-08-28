@@ -44,6 +44,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "THE REMEDY IS BEING WRITTEN WHERE THE CALLER CANNOT SEE IT. Returning ErrorData::invalid_params puts the text in a protocol-error field rmcp does not surface, so a client shows a generic missing-result error and the operator never reads the door we carefully spelled. The test inspects the hidden field, which is why it passes. Ok(CallToolResult::error) with the remedy as caller-visible CONTENT is the shape that actually reaches a human."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SAME SHAPE: the proof lane confirmed the code matches the record and the negative control is real; Sol asked whether the text REACHES A HUMAN and found it does not, because rmcp does not surface protocol-error messages. Matching the record is not the same as satisfying the acceptance, which says caller-actionable. Sol's finding is the deeper one and stands."
     }
   ],
   "outcome": {

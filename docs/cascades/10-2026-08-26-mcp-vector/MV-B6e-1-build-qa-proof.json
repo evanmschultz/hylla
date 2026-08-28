@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: MV-B6e-1",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Use rg -n, never rg -r - the latter consumes the next token as a REPLACEMENT string. TARGET OBJECTIVE: DL-240. Reverses MV-B6d's state carve-out AND ships the remedy in the SAME droplet, because DL-240 forbids the refusal landing alone. The prior attempt returned BLOCKED-OVERSIZE correctly: the typed error carries only a version field, and its shape and Display string live in two files outside that droplet's paths. Sizing here is DELIBERATELY over the DL-143 three-symbol threshold with written justification - the refusal and its remedy are ONE contract with the operator and splitting them would ship an error naming a door that does not exist, which DL-240 names as worse than the tolerance it replaces. LOC stays under the hundred-line hard cap.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B6e-1"
@@ -37,5 +37,12 @@
   "target_id": "MV-B6e-1",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal suite output in this node's comments",
+      "storage-libsql 384/384, cli+storage 515/515, mcp+fe-api 517/517, test-support 20/20, test-support+cli 151/151"
+    ],
+    "ts": "2026-08-28"
+  }
 }
