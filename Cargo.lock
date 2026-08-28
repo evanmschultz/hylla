@@ -2754,6 +2754,7 @@ dependencies = [
  "pretty_assertions",
  "serde",
  "serde_json",
+ "shlex 2.0.1",
  "thiserror 2.0.18",
  "tokio",
 ]

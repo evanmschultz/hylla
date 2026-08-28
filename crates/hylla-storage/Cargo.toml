@@ -9,6 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+shlex = { workspace = true }
 hylla-model = { path = "../hylla-model" }
 async-trait = { workspace = true }
 futures = { workspace = true }

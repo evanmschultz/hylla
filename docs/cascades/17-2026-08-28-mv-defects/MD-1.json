@@ -24,7 +24,11 @@
     "For an artifact_id containing a space, a single-quote character, a double-quote character, a semicolon character, a backtick character, a dollar character and a command-substitution sequence, the rendered remedy splits under a POSIX word splitter into EXACTLY four argv elements after the two-word command, and the artifact-id value equals the original id byte-for-byte. Failing shape is any splitter output with a different element count, or a value that lost or gained bytes.",
     "The strengthened referent test parses the rendered remedy with a POSIX-quote-aware splitter rather than split_whitespace and feeds the result to the real clap tree. args.artifact_id equals the hostile input exactly. Reverting abandon_ingest_remedy to raw interpolation must turn this test RED. State the observed failure.",
     "The port Display and the adapter Display render byte-IDENTICAL strings for a hostile artifact id, asserted by equality between the two rendered values, never by both containing a fragment.",
-    "A benign artifact id with no shell-special byte renders with NO added quoting, so the operator-facing common case is unchanged. Assert the exact expected string."
+    "A benign artifact id with no shell-special byte renders with NO added quoting, so the operator-facing common case is unchanged. Assert the exact expected string.",
+    "CONTROL CHARACTERS AND NUL ARE REJECTED FAIL-LOUD, BEFORE QUOTING, and this clause outranks the quoting one. shlex's own documentation states try_quote CANNOT escape the bytes 0x00-0x1f and 0x7f and calls this SEVERE when the destination is an interactive shell or a pty - which is exactly an operator pasting into a terminal. Quoting alone would look like a fix and not be one.",
+    "Every dynamic argument goes through shlex::try_quote, whose QuoteError::Nul arm is HANDLED rather than unwrapped. The free quote and join functions do not exist at 2.x.",
+    "TESTED against a space, a single quote, a double quote, a backslash, a dollar-brace, a backtick, a semicolon, a newline, a 0x01, and a nul - each asserted individually, not as one blob.",
+    "THE REFERENT TEST IS STRENGTHENED, not merely kept: splitting the rendered remedy on whitespace and feeding it to the clap tree proves the FLAG NAMES for a benign id and proves nothing about a hostile one. It must round-trip an id containing a space."
   ],
   "context_blocks": [],
   "sizing": {
@@ -42,6 +46,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SHLEX RULED IN, OVERRULING THE PLANNER - AND THE RESEARCH FOUND THAT THE CRATE ALONE IS NOT THE FIX. The planner said do not add shlex, hand-roll the splitter. I overrule that: hand-rolling shell escaping is a known footgun and this is the one defect in this cascade that can EXECUTE CODE. 2.0.1 verified against HYLLA section 2 - 103 days old, never yanked, zero transitive deps, above the patch line of its single advisory, and ALREADY in Cargo.lock at exactly 2.0.1 via cc, so it adds no new compiled artifact. THE IMPORTANT PART IS THE CAVEAT: shlex's own documentation says try_quote CANNOT escape control characters and calls that SEVERE for an interactive shell or pty destination - which is precisely an operator pasting into a terminal. So quoting alone would have LOOKED like a fix while leaving the severe band open. The acceptance now leads with a fail-loud rejection of control characters and nul, and quoting is second."
+    }
+  ],
   "outcome": null
 }

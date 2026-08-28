@@ -248,3 +248,34 @@ rather than prose, so an empty cell is visible.
 **Scope caveat, stated rather than implied:** `app/` and `app/src-tauri/` are workspace-EXCLUDED and
 were NOT enumerated in this audit, while the MCP+FE table above mixes them in. **The true missing
 count may exceed 16** once `app/package.json` and `app/src-tauri/Cargo.toml` are diffed.
+
+## shlex 2.0.1
+
+Pinned for the operator-paste abandon remedy, which interpolates an `artifact_id` and a `branch`
+that both originate in ingest input — an UNTRUSTED surface under HYLLA §1.
+
+- Released 2026-05-17T18:56:12Z. Verified 2026-08-28 against the crates.io API; 103 days old, so
+  the >72h freshness window is satisfied.
+- Never yanked: all nine published versions report `yanked=false`.
+- `MIT OR Apache-2.0`. Zero transitive dependencies. `no_std`-capable without default features.
+- Checksum `f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba`, identical across the
+  crates.io API, a locally hashed tarball, and `Cargo.lock`.
+- **RUSTSEC-2024-0006** / CVE-2024-58266 / GHSA-r7qv-8r2h-pg27, severity LOW: `<1.3.0` left `{` and
+  `\xa0` unquoted, so one argument could split into several. Patched at `>=1.3.0`; 2.0.1 is not
+  affected. It is the ONLY advisory against this crate.
+- Already resolved in-tree at exactly 2.0.1 via `cc`, so the direct dependency adds no new compiled
+  artifact. `shlex 1.3.0` is also present via `bindgen`, likewise unaffected.
+- **API:** the free `quote`/`join` do NOT exist at 2.x. Use
+  `try_quote(&str) -> Result<Cow<'_, str>, QuoteError>`.
+- **SAFETY CAVEAT, upstream and unfixable:** `try_quote` cannot escape control characters `\x00`-
+  `\x1f` and `\x7f`, and upstream calls this **severe** when the destination is an interactive
+  shell or a pty — which is exactly what an operator pasting into a terminal is. Quoting alone is
+  therefore NOT the fix. A paste-destined string MUST fail loud on a control character or nul in
+  `artifact_id`/`branch` BEFORE quoting.
+- Rejected alternative: hand-rolling the escaper. Shell escaping is a well-known footgun and this is
+  the one defect in its cascade that can execute code; a zero-dependency crate already in the lock
+  at the same version is the smaller risk.
+- Re-evaluate on: any new `shlex` 2.x release, or any new `crates/shlex/RUSTSEC-*.md` in
+  rustsec/advisory-db.
+- UNVERIFIED: upstream maintenance recency was not queried, and the changelog naming the release
+  that removed `quote`/`join` was not fetched — only the end state at 2.0.1 is verified.
