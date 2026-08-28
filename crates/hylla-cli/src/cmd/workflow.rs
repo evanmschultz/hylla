@@ -41,14 +41,16 @@ pub struct WorkflowArgs {
     /// Snapshot (ingest-count band) this run's graph reads pin to.
     #[arg(long)]
     pub snapshot: i64,
-    /// Optional capability VALUE authorizing the run.
+    /// Capability VALUE authorizing the run. MANDATORY and non-empty:
+    /// admission is T1-strict, so a run with no capability has no authority to
+    /// be admitted under, and an empty string would be authority in name only.
     ///
     /// SECRET-CLASS (D2-α): it is never logged, never persisted, and never
     /// interpolated into an error message — only a hash of it may ever reach
     /// disk. A value that reaches disk is a breach, so this module reads the
     /// field nowhere.
-    #[arg(long)]
-    pub capability: Option<String>,
+    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+    pub capability: String,
 }
 
 /// Resolves `args.workflow_id` to its declared [`WorkflowDef`] under the
@@ -109,12 +111,14 @@ mod tests {
             "main",
             "--snapshot",
             "1",
+            "--capability",
+            "cap-token",
         ]);
         assert_eq!(parsed.args.workflow_id, "wf1");
         assert_eq!(parsed.args.artifact_id, "a");
         assert_eq!(parsed.args.branch, "main");
         assert_eq!(parsed.args.snapshot, 1);
-        assert_eq!(parsed.args.capability, None);
+        assert_eq!(parsed.args.capability, "cap-token");
     }
 
     /// An empty `--branch` is a typed clap rejection, NOT a silent default to
@@ -130,6 +134,8 @@ mod tests {
             "",
             "--snapshot",
             "1",
+            "--capability",
+            "cap-token",
         ])
         .expect_err("empty --branch must be rejected");
         // clap 4.6 `NonEmptyStringValueParser` → `Error::empty_value` →
@@ -138,11 +144,29 @@ mod tests {
         assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
     }
 
-    /// `--capability` is a secret-class VALUE: it parses, but this module must
-    /// never surface it. Locks the arg exists without asserting any leak path.
+    /// T1-strict admission: omitting `--capability` is a typed clap refusal,
+    /// never an unauthorized run.
     #[test]
-    fn capability_is_optional_and_parsed() {
-        let parsed = Harness::parse_from([
+    fn missing_capability_is_rejected() {
+        let err = Harness::try_parse_from([
+            "hylla-workflow-run",
+            "wf1",
+            "--artifact-id",
+            "a",
+            "--branch",
+            "dev",
+            "--snapshot",
+            "7",
+        ])
+        .expect_err("absent --capability must be rejected");
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+    }
+
+    /// An empty `--capability` is a typed refusal, not an accepted value — a
+    /// required flag that accepts `""` is required in name only.
+    #[test]
+    fn empty_capability_is_rejected() {
+        let err = Harness::try_parse_from([
             "hylla-workflow-run",
             "wf1",
             "--artifact-id",
@@ -152,9 +176,10 @@ mod tests {
             "--snapshot",
             "7",
             "--capability",
-            "cap-token",
-        ]);
-        assert_eq!(parsed.args.capability.as_deref(), Some("cap-token"));
+            "",
+        ])
+        .expect_err("empty --capability must be rejected");
+        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
     }
 
     /// clap tree well-formedness for the fragment (mirrors `cmd::mod`'s

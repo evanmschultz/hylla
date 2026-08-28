@@ -294,6 +294,8 @@ mod tests {
             "main",
             "--snapshot",
             "1",
+            "--capability",
+            "cap-token",
         ]);
         match cli.command {
             Commands::Workflow {
@@ -303,7 +305,7 @@ mod tests {
                 assert_eq!(args.artifact_id, "a");
                 assert_eq!(args.branch, "main");
                 assert_eq!(args.snapshot, 1);
-                assert_eq!(args.capability, None);
+                assert_eq!(args.capability, "cap-token");
             }
             other => panic!("expected Workflow/Run, got {other:?}"),
         }
@@ -324,9 +326,31 @@ mod tests {
             "",
             "--snapshot",
             "1",
+            "--capability",
+            "cap-token",
         ])
         .expect_err("empty --branch must be rejected");
         assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
+    }
+
+    /// T1-strict admission through the REAL command tree: no `--capability`
+    /// means no authority to run under, so clap refuses.
+    #[test]
+    fn workflow_run_requires_a_capability_through_the_command_tree() {
+        let err = Cli::try_parse_from([
+            "hylla",
+            "workflow",
+            "run",
+            "wf1",
+            "--artifact-id",
+            "a",
+            "--branch",
+            "main",
+            "--snapshot",
+            "1",
+        ])
+        .expect_err("absent --capability must be rejected");
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
     }
 
     /// The refusal's remedy must be a RUNNABLE door, not a string that merely
