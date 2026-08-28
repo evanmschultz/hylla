@@ -1,0 +1,38 @@
+{
+  "id": "TP-2-A-8c-build-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: TP-2-A-8c",
+  "objective": "Attack to REFUTE. Hunt: a clause no test can fail; a vacuous shape; a clause that grades a SPELLING rather than a semantic; a compiled default reintroduced to keep a test green; a droplet over DL-143 budget or over the RISKY four-file cap. TARGET OBJECTIVE: THE DELIVERY PATH THE FRONTIER CLAUSE LACKED. TP-2-A-8b already resolves the frontier through the shared CLI cascade, so the DECLARATION exists; nothing carries it into IngestPipeline, so the writer would read a compiled constant and the first rule would be violated by omission. The shape is the one this pipeline already uses for its other resolved declaration: a builder method taking the resolved value, which leaves every existing construction site compiling untouched.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-2-A-8c"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A builder method takes the RESOLVED frontier and stores it; the pipeline chooses no default and names no relation kind of its own.",
+    "EVERY EXISTING CONSTRUCTION SITE COMPILES UNTOUCHED - 31 references across the workspace, and the builder shape is what makes that true. A constructor-signature change would be a different, larger droplet.",
+    "THE PRODUCTION CLI PATH PASSES THE RESOLVED VALUE, asserted by reading it back off a constructed pipeline rather than by inspecting the call site.",
+    "AN ABSENT FRONTIER IS A TYPED ERROR, NEVER A DEFAULT. The resolver already makes a missing key a typed error; this droplet must not reintroduce a fallback to keep a test green. FALSIFIER: a pipeline built with no frontier declaration ingests successfully."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-8c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
