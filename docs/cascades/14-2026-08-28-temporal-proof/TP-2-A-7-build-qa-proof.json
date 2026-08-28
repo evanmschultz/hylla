@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-A-7-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-7",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: The pure ancestor walk",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: Pure and separately testable, so the traversal can be falsified without a database.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Returns the transitive set reached UPWARD through frontier-declared relations only.|Cycle-safe.|SEEDS ARE EXCLUDED from the returned set - a retracted paper root is not its own stale ancestor.|A frontier declaring no relations returns empty.|Cursor-drained, no implicit cap.|Orientation matches the existing containment-edge convention - re-derive it, do not assume."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-7",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

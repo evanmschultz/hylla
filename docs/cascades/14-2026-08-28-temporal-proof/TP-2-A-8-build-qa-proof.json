@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-A-8-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-8",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: The writer that walks then marks, and reports what it did not mark",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: Where the walk and the seam meet. The report is the NO-SILENT-CAPS surface.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Walks, then calls the seam ONCE with the whole id set - not once per node.|The report carries candidates versus marked. A candidate with no enrichment is a REPORTED non-mark, never a silent drop.|It NEVER regenerates a summary and never touches any LLM surface. INV-217 is mark-stale.|Runs against real on-disk libsql: after the call, BOTH the column and the JSON field read true for every marked ancestor.|count(*) is BANNED as the oracle - enumerate, or count a named column (DL-192)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-8",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

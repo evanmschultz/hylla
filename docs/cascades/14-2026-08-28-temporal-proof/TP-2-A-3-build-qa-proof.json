@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-A-3-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-3",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: Delete the default so a missed forwarder is a compile error",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: The point of the droplet: with no default body, rustc finds a missing impl instead of a user finding a runtime Unsupported.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The end state has NO defaulted mark-review-due. The default body is DELETED.|Both MCP wrappers forward verbatim. A missed forwarder is a COMPILE error - that is the whole point of this droplet.|The typed refusal survives only as what a non-libsql adapter may return from its OWN impl."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

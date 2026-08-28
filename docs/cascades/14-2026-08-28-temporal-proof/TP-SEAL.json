@@ -31,7 +31,11 @@
     "TP-0-D1-plan-qa-falsification",
     "TP-0-D1-plan-qa-proof",
     "TP-3-D2-plan-qa-falsification",
-    "TP-3-D2-plan-qa-proof"
+    "TP-3-D2-plan-qa-proof",
+    "TP-2-A-11-plan-qa-falsification",
+    "TP-2-A-11-plan-qa-proof",
+    "TP-2-B-plan-qa-falsification",
+    "TP-2-B-plan-qa-proof"
   ],
   "paths": [],
   "crates": [],

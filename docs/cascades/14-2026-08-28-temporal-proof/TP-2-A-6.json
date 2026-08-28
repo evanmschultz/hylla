@@ -1,0 +1,42 @@
+{
+  "id": "TP-2-A-6",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Frontier resolver with a typed out-of-domain refusal",
+  "objective": "Follows the weights precedent exactly rather than inventing a second config idiom.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-2-A-5",
+    "TP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-config/src/invalidation.rs,crates/hylla-config/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "An unrecognised relation name is a TYPED error naming the exact key, the value, and the accepted set - never a silent drop or coercion.|An EMPTY declared frontier is ACCEPTED and means seed-nodes-only. It must NOT silently fall back to the default - that would be Hylla overriding a declaration.|A missing key is the typed missing-key error, never an in-code fallback."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 55,
+    "test_loc": 95,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config -E 'test(invalidation)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

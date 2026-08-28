@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-A-3-build-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-3",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification: Delete the default so a missed forwarder is a compile error",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: The point of the droplet: with no default body, rustc finds a missing impl instead of a user finding a runtime Unsupported.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The end state has NO defaulted mark-review-due. The default body is DELETED.|Both MCP wrappers forward verbatim. A missed forwarder is a COMPILE error - that is the whole point of this droplet.|The typed refusal survives only as what a non-libsql adapter may return from its OWN impl."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

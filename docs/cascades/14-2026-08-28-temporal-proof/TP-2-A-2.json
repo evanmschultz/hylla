@@ -1,0 +1,48 @@
+{
+  "id": "TP-2-A-2",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The atomic seam that can actually author the flag",
+  "objective": "THE BLOCKING FINDING MADE BUILDABLE. Every CAS intent except EnrichmentSubmit hydrates and OVERWRITES node.enrichment, so a flag set in a retraction payload is silently discarded. Additive with a temporary default so this droplet compiles green alone; TP-2-A-3 deletes the default.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TP-2-A-1",
+    "TP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-storage/src/traits.rs,crates/hylla-storage-libsql/src/review_due.rs,crates/hylla-storage-libsql/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-storage,hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "Sets review_due on OPEN rows only.|Patches BOTH the enrichment JSON and the projected column, so the two stay byte-consistent. A column-only write is the FALSIFIER - the projection would then disagree with its source.|A node with no enrichment is NOT flagged and NOT counted.|A working-band row is never touched.|Empty input is a no-op success.|Marks stale, NEVER regenerates, and NEVER opens or closes a window. INV-217 is mark-stale.|The default body returns the typed refusal and is EXPLICITLY TEMPORARY - TP-2-A-3 deletes it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 62,
+    "test_loc": 110,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E 'test(mark_review_due)'|CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-storage"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "UNKNOWN carried for the builder, not asserted by the planner: whether patching the JSON field and the projected column can be ONE statement or needs two, and if two, whether the existing write lock plus an immediate transaction is sufficient or a torn column-and-blob pair is reachable. That is a real atomicity question and it belongs to the builder to answer with an executed check, not to anyone to assume."
+    }
+  ],
+  "outcome": null
+}

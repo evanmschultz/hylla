@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-A-5-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-5",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: Frontier declaration types shipped as an editable definition",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: ORCH RULING on the planner's third fork: the shipped default is CONTAINMENT ONLY, user-widenable. INV-217 reads containment as obligatory and the rest as declarable; and widening to imports by default would enlarge every retraction's blast radius while R5's imports frontier is only half-delivered - the ready feed waits on imports but then hands the agent containment children only, so an imports-marked node would be re-offered with context that does not explain why it was marked.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The defaults ship as a user-editable DEFINITION, not a compiled constant a user cannot override. HYLLA.md's first rule governs here.|The resolved type carries provenance, mirroring the weights module's shape."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

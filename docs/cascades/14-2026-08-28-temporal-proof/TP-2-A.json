@@ -66,6 +66,16 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "SOL BLOCKING, and neither Opus lens found it: apply.rs hydrates and overwrites node.enrichment for every CAS intent except EnrichmentSubmit, so a review_due flag set in a retraction or structural payload is silently discarded. The sub-plan as written would have produced a green test and a flag that never persists. Paths widened from 3 to 8 files across 8 crates. Sol sizes this at 6-8 droplets. Sol ALSO corrected my own claim: 'all five review_due=true sites are past a cfg(test) boundary' is FALSE for hylla-test-support/src/contract.rs, which has no cfg boundary at all - it is exempt because the whole crate is test support. And the correct phrasing is that no production PRODUCER constructs review_due=true; a production persistence SINK does exist at apply.rs, so the producer/sink distinction must be stated rather than a bare absence."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "FORK 1 RULED (a), the narrow trait method, agreeing with the planner. HYLLA.md section 1 says the committed band has exactly three general write units and everything else on the trait is a NARROW TYPED operation - a stale-mark is exactly that, not a fourth CAS intent. Option (b) was cheaper by file count but bought it by borrowing atomicity machinery whose anti-smuggling guards would then have to be relaxed to admit a bulk unanchored mark. Option (c), keeping the fail-loud default permanently, was rejected because the two MCP wrappers would then return Unsupported at RUNTIME - a product hole found in production instead of by rustc."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SIZING DISPUTE RESOLVED IN THE PLANNER'S FAVOUR: Sol priced this at 6-8 droplets; the planner says 10, and it is right. Sol priced the seam as one droplet without pricing COMPILE-GREENNESS - a required trait method is 6 production files and ~95 LOC in one shot, over both DL-143 and the RISKY four-file cap. The additive-then-migrate-then-delete shape is what makes each droplet compile green alone."
     }
   ],
   "outcome": null

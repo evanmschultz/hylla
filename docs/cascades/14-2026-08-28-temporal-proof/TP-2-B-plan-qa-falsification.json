@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-B-plan-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-B",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification: Sub-plan: the GDD-commit revision trigger",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: ORCH RULING, raised by the planner as fork 2 and NOT covered anywhere else. The planner correctly ruled that GDD REINGEST gets no change: an in-session edit is not a published revision, and marking ancestors stale on every keystroke-level edit would flood the ready feed with work enrichment has no reason to redo. But that leaves the GDD leg unbound by INV-217 entirely, and a GDD COMMIT is a published revision by any reading - it is how the product expects agents to edit code. So the trigger belongs at promotion, which is also where the atomic seam already exists. The planner said this needs an eleventh node as a SIBLING rather than inside the retraction sub-plan; this is that node.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A GDD commit marks the containment ancestors of the nodes it published stale, through the SAME writer the retraction leg uses.|GDD REINGEST still marks nothing - the in-session edit path is deliberately untouched and its module doc stays accurate.|The mark participates in the promotion transaction rather than racing it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-B",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

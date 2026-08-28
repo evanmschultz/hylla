@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-A-1-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-1",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: A typed refusal for an adapter that cannot mark review-due",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: Mirrors the crate's own ActivationUnsupported precedent rather than inventing a shape.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The variant's Display names the adapter-lacks-the-op condition.|An unused pub variant emits no warning under -D warnings."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

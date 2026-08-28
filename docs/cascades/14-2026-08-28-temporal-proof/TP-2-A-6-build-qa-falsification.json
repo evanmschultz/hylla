@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-A-6-build-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-6",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification: Frontier resolver with a typed out-of-domain refusal",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: Follows the weights precedent exactly rather than inventing a second config idiom.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "An unrecognised relation name is a TYPED error naming the exact key, the value, and the accepted set - never a silent drop or coercion.|An EMPTY declared frontier is ACCEPTED and means seed-nodes-only. It must NOT silently fall back to the default - that would be Hylla overriding a declaration.|A missing key is the typed missing-key error, never an in-code fallback."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-6",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

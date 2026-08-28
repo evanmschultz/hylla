@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-A-8-build-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-8",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification: The writer that walks then marks, and reports what it did not mark",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: Where the walk and the seam meet. The report is the NO-SILENT-CAPS surface.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Walks, then calls the seam ONCE with the whole id set - not once per node.|The report carries candidates versus marked. A candidate with no enrichment is a REPORTED non-mark, never a silent drop.|It NEVER regenerates a summary and never touches any LLM surface. INV-217 is mark-stale.|Runs against real on-disk libsql: after the call, BOTH the column and the JSON field read true for every marked ancestor.|count(*) is BANNED as the oracle - enumerate, or count a named column (DL-192)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-8",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

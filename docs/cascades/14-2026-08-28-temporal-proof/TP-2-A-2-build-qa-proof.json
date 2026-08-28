@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-A-2-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-2",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: The atomic seam that can actually author the flag",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: THE BLOCKING FINDING MADE BUILDABLE. Every CAS intent except EnrichmentSubmit hydrates and OVERWRITES node.enrichment, so a flag set in a retraction payload is silently discarded. Additive with a temporary default so this droplet compiles green alone; TP-2-A-3 deletes the default.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Sets review_due on OPEN rows only.|Patches BOTH the enrichment JSON and the projected column, so the two stay byte-consistent. A column-only write is the FALSIFIER - the projection would then disagree with its source.|A node with no enrichment is NOT flagged and NOT counted.|A working-band row is never touched.|Empty input is a no-op success.|Marks stale, NEVER regenerates, and NEVER opens or closes a window. INV-217 is mark-stale.|The default body returns the typed refusal and is EXPLICITLY TEMPORARY - TP-2-A-3 deletes it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

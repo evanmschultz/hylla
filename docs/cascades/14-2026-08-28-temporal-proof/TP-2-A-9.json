@@ -1,0 +1,48 @@
+{
+  "id": "TP-2-A-9",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Retraction wiring, and the CLI stops discarding the declaration",
+  "objective": "Today the CLI destructures the cascade away and the retraction entry point receives no declaration at all, so a frontier could never reach the writer.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TP-2-A-8",
+    "TP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/retraction/apply.rs,crates/hylla-cli/src/cmd/retraction.rs"
+  ],
+  "crates": [
+    "hylla-ingest,hylla-cli"
+  ],
+  "acceptance": [
+    "Marks only for a paper root whose veracity ACTUALLY FLIPPED - never for an idempotent-skip group, and never for a drift or retry-exhausted group.|The apply report gains the mark counts.|The CLI resolves the frontier from the cascade it already builds. The shared open_storage helper is NOT edited - its other callers stay untouched."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 42,
+    "test_loc": 70,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(retraction)'|CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(retraction)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "The planner flagged that this node's 15 mechanical test call-site edits dwarf its 42 production lines, and judged it NOT worth re-cutting because splitting would require a two-entry-point migration leaving a second public surface behind. Accepted."
+    }
+  ],
+  "outcome": null
+}

@@ -1,0 +1,42 @@
+{
+  "id": "TP-2-A-4",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The review_due index INV-029 requires",
+  "objective": "A field Hylla filters on is an indexed column. Without this the re-offer predicate scans.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-2-A-2",
+    "TP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/schema.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "Created AFTER the enrichment-column upgrade, for the same ALTER TABLE reason that ordering already documents.|EXPLAIN QUERY PLAN over a review_due filter NAMES the index. A scan is the falsifier.|Idempotent on a database created before the column existed."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 9,
+    "test_loc": 55,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E 'test(review_due_index)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

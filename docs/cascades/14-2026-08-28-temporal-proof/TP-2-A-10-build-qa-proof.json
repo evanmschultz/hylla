@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-A-10-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-10",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: The ready feed re-offers a stale node",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: Four lines of production change, and without them every other droplet in this sub-plan writes a flag nothing ever reads.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A review_due node is RE-OFFERED. FALSIFIER: a review_due node absent from the ready batch.|A non-stale enriched node is still satisfied.|The node stays in the core set so the SCC and level derivation is byte-identical.|A partially-satisfied cycle still strips only its satisfied members.|The submit guard is NOT weakened - the submit handler already clears the flag before CAS, so a completed re-summarization never trips it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-10",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

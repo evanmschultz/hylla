@@ -1,0 +1,49 @@
+{
+  "id": "TP-2-A-3",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Delete the default so a missed forwarder is a compile error",
+  "objective": "The point of the droplet: with no default body, rustc finds a missing impl instead of a user finding a runtime Unsupported.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TP-2-A-2",
+    "TP-2-A-4",
+    "TP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-storage/src/traits.rs,crates/hylla-mcp/src/tools/ingest.rs,crates/hylla-mcp/src/tools/skill.rs"
+  ],
+  "crates": [
+    "hylla-storage,hylla-mcp"
+  ],
+  "acceptance": [
+    "The end state has NO defaulted mark-review-due. The default body is DELETED.|Both MCP wrappers forward verbatim. A missed forwarder is a COMPILE error - that is the whole point of this droplet.|The typed refusal survives only as what a non-libsql adapter may return from its OWN impl."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 14,
+    "test_loc": 70,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E 'test(review_due)'|CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run --workspace --all-features --no-run|CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SCHEDULING HAZARD FOR THE WHOLE CASCADE: deleting a trait default forces a full-workspace discovery build, which takes the single gate dir's lock for everything. It runs in a quiet window. The planner deliberately did NOT express this as blocked_by against the unrelated lanes, because there is no dependency there and a fake edge would misrepresent the graph. Correct call - the orchestrator schedules it."
+    }
+  ],
+  "outcome": null
+}
