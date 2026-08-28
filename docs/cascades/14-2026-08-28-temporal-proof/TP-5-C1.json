@@ -99,7 +99,11 @@
     "TP-3-D2e-build-qa-proof",
     "TP-3-D2e-build-qa-falsification",
     "TP-3-A-2c-build-qa-proof",
-    "TP-3-A-2c-build-qa-falsification"
+    "TP-3-A-2c-build-qa-falsification",
+    "TP-2-A-11-S1-D1-build-qa-proof",
+    "TP-2-A-11-S1-D1-build-qa-falsification",
+    "TP-2-A-11-S1-D2-build-qa-proof",
+    "TP-2-A-11-S1-D2-build-qa-falsification"
   ],
   "paths": [],
   "crates": [],

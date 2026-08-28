@@ -1,0 +1,37 @@
+{
+  "id": "TP-2-A-11-S1-D1-build-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-11-S1-D1",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: TP-2-A-11-S1-D1",
+  "objective": "Attack to REFUTE. Hunt: a test that cannot fail; a vacuous shape; a mutation that never reaches the assertion it grades; a silent cap; a fabricated symbol; an over-budget droplet. TARGET OBJECTIVE: PURE, no storage, no LLM - so the predicate is unit-testable without a database. The probe named the oracle: Locator.file_raw_hash inequality between the prior node map and the candidate set.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "One pub fn returning the ids whose Locator.file_raw_hash DIFFERS from the prior entry for the same id.",
+    "PRESENCE IN THE CANDIDATE SET IS NOT A CHANGE SIGNAL, and the falsifier is a fixture fact: the probe measured a node carrying an IDENTICAL file_raw_hash across two snapshots that still re-opened at a new version. Such a node MUST be absent from the returned set.",
+    "LOCATOR-LESS NODES ARE REPORTED, NEVER SILENTLY DROPPED. The pdfium route mints doc.Doc with locator None, so it carries no byte-derived field; the fn returns those ids as an explicitly UNDETECTABLE set. Omitting them silently is the NO SILENT CAPS violation this clause exists to prevent.",
+    "An empty prior - a first ingest - yields an EMPTY changed set, never everything.",
+    "Pure: no storage read, no LLM call. It marks nothing itself."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-11-S1-D1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

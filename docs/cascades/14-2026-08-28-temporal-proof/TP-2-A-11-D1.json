@@ -50,6 +50,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "Finding 5: 'differs from its prior entry' was under-specified in the dangerous direction. Node derives equality across version and enrichment, so the naive comparison marks everything and reproduces the churn. The probe independently showed content_fingerprint is also insufficient, because it includes the locator - one node with byte-identical source text was wiped purely because a sibling's edit shifted its offsets. The oracle is now named and its falsifier is a fixture fact."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE REVOKE CONDITION DID NOT TRIGGER - this droplet stands. The probe located the changed-node set as an IN-MEMORY diff at pipeline.rs:1119-1296, not a post-apply readback, which is the case the revoke clause was written to catch. It also names the oracle the acceptance asked for and could not name: Locator.file_raw_hash. And it kills the naive alternative with a measurement - a node whose file_raw_hash was IDENTICAL across snapshots still re-opened at a new version, so presence in the candidate set is not a change signal."
     }
   ],
   "outcome": null
