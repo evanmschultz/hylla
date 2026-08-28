@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-A-3b-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-3b",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: Migrate the remaining review-due impls",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: Second migration slice. Two production impls and four test impls; the default still covers anything not yet migrated, so this compiles green alone.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every remaining impl gains an explicit method - ENUMERATE the sites from real bytes first; four independent counts of this set have now disagreed.|The temporary default is UNTOUCHED here."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-3b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

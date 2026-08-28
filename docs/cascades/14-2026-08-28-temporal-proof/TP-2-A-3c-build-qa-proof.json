@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-A-3c-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-3c",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: Delete the review-due default",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: ONE file. With every impl migrated, deleting the default is a one-line change that cannot break anything - and if it does, that is precisely the missing forwarder it exists to catch.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The default body is DELETED; the end state has no defaulted method.|FALSIFIER: the default-only test store must already carry an explicit impl from TP-2-A-3b. If deleting the default breaks compilation anywhere, an impl was missed and this droplet FAILS rather than being widened."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-3c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

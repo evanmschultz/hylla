@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "TP-3-A-2",
-    "TP-3-A-2b"
+    "TP-3-A-2b",
+    "TP-3-A-2d"
   ],
   "paths": [
     "crates/hylla-mcp/src/authority_gate.rs"

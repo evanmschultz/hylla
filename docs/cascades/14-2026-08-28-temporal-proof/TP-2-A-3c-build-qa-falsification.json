@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-A-3c-build-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-3c",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification: Delete the review-due default",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: ONE file. With every impl migrated, deleting the default is a one-line change that cannot break anything - and if it does, that is precisely the missing forwarder it exists to catch.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The default body is DELETED; the end state has no defaulted method.|FALSIFIER: the default-only test store must already carry an explicit impl from TP-2-A-3b. If deleting the default breaks compilation anywhere, an impl was missed and this droplet FAILS rather than being widened."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-3c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

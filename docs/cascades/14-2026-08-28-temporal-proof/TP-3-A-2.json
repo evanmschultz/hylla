@@ -11,7 +11,8 @@
   "risky": true,
   "blocked_by": [
     "TP-3-A-1",
-    "TP-2-A-3"
+    "TP-2-A-3",
+    "TP-2-A-3c"
   ],
   "paths": [
     "crates/hylla-storage/src/traits.rs",

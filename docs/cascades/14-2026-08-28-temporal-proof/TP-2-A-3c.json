@@ -1,0 +1,41 @@
+{
+  "id": "TP-2-A-3c",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Delete the review-due default",
+  "objective": "ONE file. With every impl migrated, deleting the default is a one-line change that cannot break anything - and if it does, that is precisely the missing forwarder it exists to catch.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-2-A-3b"
+  ],
+  "paths": [
+    "crates/hylla-storage/src/traits.rs"
+  ],
+  "crates": [
+    "hylla-storage"
+  ],
+  "acceptance": [
+    "The default body is DELETED; the end state has no defaulted method.|FALSIFIER: the default-only test store must already carry an explicit impl from TP-2-A-3b. If deleting the default breaks compilation anywhere, an impl was missed and this droplet FAILS rather than being widened."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 4,
+    "test_loc": 10,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run --workspace --all-features|CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

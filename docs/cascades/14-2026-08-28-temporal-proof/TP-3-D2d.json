@@ -14,14 +14,16 @@
     "TP-3-A-2b"
   ],
   "paths": [
-    "crates/hylla-storage-libsql/src/vector.rs",
-    "crates/hylla-ingest/src/pipeline.rs",
-    "crates/hylla-ingest/src/testing.rs",
-    "crates/hylla-mcp/src/tools/search.rs",
-    "crates/hylla-mcp/src/tools/ingest.rs",
-    "crates/hylla-fe-api/src/api.rs",
+    "app/src-tauri/src/hylla.rs",
     "crates/hylla-cli/src/cmd/common.rs",
-    "app/src-tauri/src/hylla.rs"
+    "crates/hylla-fe-api/src/api.rs",
+    "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/src/pipeline/vector_apply_retry_tests.rs",
+    "crates/hylla-ingest/src/testing.rs",
+    "crates/hylla-ingest/tests/embedding_pipeline.rs",
+    "crates/hylla-mcp/src/tools/ingest.rs",
+    "crates/hylla-mcp/src/tools/search.rs",
+    "crates/hylla-storage-libsql/src/vector.rs"
   ],
   "crates": [
     "hylla-storage-libsql",
@@ -48,6 +50,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SOL BLOCKER, byte-verified by me: two live callers were omitted - pipeline/vector_apply_retry_tests.rs:223 and tests/embedding_pipeline.rs:190. After the delete droplet removes the old method, both would have failed to compile outside every declared scope. The objective said 'ten workspace files' while paths enumerated eight; the count and the list disagreed and nothing checked them against each other."
+    }
+  ],
   "outcome": null
 }

@@ -35,7 +35,9 @@
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E 'test(mark_review_due)'|CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-storage"
   ],
-  "unknowns": [],
+  "unknowns": [
+    "Whether patching the enrichment JSON and its projected column can be ONE statement or needs two, and if two, whether a torn column-and-blob pair is reachable. A serializing write lock does NOT prove crash atomicity, and the acceptance as written observes only successful final consistency - it cannot distinguish one atomic statement from two unprotected successful ones. DISCHARGE: either one SQL statement, or a deterministic fault injected after the first mutation proving BOTH representations roll back. A builder reporting 'not reachable' is not evidence."
+  ],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
@@ -50,6 +52,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "F12: 62 prod LOC is past the 60-LOC written-justification threshold and the record carried none. JUSTIFICATION: roughly half is the trait rustdoc this crate's own precedent requires - its nearest sibling method carries 21 rustdoc lines for a 10-line body. Splitting the declaration from the implementation would leave a droplet whose only artifact is documentation, which is not a smaller unit of work, only a smaller diff."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SOL: the atomicity question was recorded in a comment while unknowns[] was empty, so nothing gated on it. Moved into unknowns[] with an explicit discharge condition, because an unfalsifiable 'not reachable' is exactly what a comment invites."
     }
   ],
   "outcome": null

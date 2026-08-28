@@ -12,7 +12,8 @@
   "blocked_by": [
     "TP-2-A-7",
     "TP-2-A-3",
-    "TP-SEAL"
+    "TP-SEAL",
+    "TP-2-A-3c"
   ],
   "paths": [
     "crates/hylla-ingest/src/invalidate.rs"

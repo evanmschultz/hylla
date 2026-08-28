@@ -20,7 +20,8 @@
     "hylla-gdd"
   ],
   "acceptance": [
-    "Promotion closes pre-session rows at (N+1)*SCALE and deletes working residue in ONE transaction, asserted by observing no intermediate state.|Abandon leaves zero working residue."
+    "Promotion closes pre-session rows at the right snapshot and deletes working residue in ONE transaction, proven by a DETERMINISTIC FAULT injected after the first physical mutation: the whole transaction must roll back, leaving neither half. Then restore and assert the commit. Polling for an intermediate state proves nothing - a short commit window can be missed, and absence of observation is not evidence.",
+    "Abandon leaves zero working residue."
   ],
   "context_blocks": [],
   "sizing": {
@@ -42,6 +43,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "F7 CONFIRMED: parent was TP-4-D1, giving a droplet a child, which CASCADE_METHODOLOGY forbids - a droplet is an atomic unit with zero children. Ordering was already carried correctly by blocked_by, so the parent edge was redundant as well as illegal. Reparented to TP-4. check_nodes.py does not catch this."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SOL: 'asserted by observing no intermediate state' was nondeterministic - a polling reader can miss a short window, so a passing run proved nothing. Replaced with a deterministic fault after the first mutation asserting both halves roll back."
     }
   ],
   "outcome": null

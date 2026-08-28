@@ -1,0 +1,52 @@
+{
+  "id": "TP-3-A-2c",
+  "cascade": "temporal-proof",
+  "parent": "TP-3-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Migrate the remaining git-hash impls",
+  "objective": "Second migration slice.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-3-A-2b",
+    "TP-2-A-9"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/retraction/apply.rs",
+    "crates/hylla-fe-api/src/api.rs",
+    "crates/hylla-test-support/tests/self_test.rs",
+    "crates/hylla-checks/tests/support/mod.rs",
+    "crates/hylla-concept/tests/handlers_libsql.rs",
+    "crates/hylla-enrich/tests/real_ingest_regression.rs"
+  ],
+  "crates": [
+    "hylla-ingest",
+    "hylla-fe-api",
+    "hylla-test-support",
+    "hylla-checks",
+    "hylla-concept",
+    "hylla-enrich"
+  ],
+  "acceptance": [
+    "Every remaining impl gains an explicit method, enumerated from real bytes.|The temporary default is UNTOUCHED here."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "test_loc": 40,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run --workspace --all-features"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

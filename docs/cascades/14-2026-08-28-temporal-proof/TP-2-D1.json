@@ -14,10 +14,10 @@
     "TP-SEAL"
   ],
   "paths": [
-    "crates/hylla-ingest/tests/temporal_retraction.rs"
+    "crates/hylla-mcp/tests/temporal_retraction.rs"
   ],
   "crates": [
-    "hylla-ingest"
+    "hylla-mcp"
   ],
   "acceptance": [
     "A DOI-keyed retraction on edition 2 sets veracity to the retracted value and the row is RETAINED, not deleted.|The retracted node is suppressed on BOTH search surfaces - MCP and fe-api now both rank through search_weighted, which SPEC INV-006 requires."
@@ -30,13 +30,19 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest --test temporal_retraction"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp --test temporal_retraction"
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SOL BLOCKER: this asserted a retracted node is suppressed on BOTH search surfaces while scoped to hylla-ingest, whose dev-dependencies include none of hylla-search, hylla-mcp or hylla-fe-api. The assertion could not have been written at all. Moved to hylla-mcp/tests, which owns the MCP surface and can reach storage - the same reseating already applied to TP-3-D1 for the same reason, which I did not generalise."
+    }
+  ],
   "outcome": null
 }
