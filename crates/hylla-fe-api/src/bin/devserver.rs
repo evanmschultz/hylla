@@ -110,6 +110,27 @@ fn resolve_addr(cascade: &Cascade) -> Result<SocketAddr, BoxError> {
     Ok(addr.parse()?)
 }
 
+/// Binds `storage` to the FE surface with the OPERATOR's rank tuning, resolved
+/// off the SAME cascade as the bind address and the corpus width.
+///
+/// The FE leg and an MCP server over one corpus must blend on ONE declaration:
+/// ranking here on compiled defaults while MCP ranks on the cascade makes a
+/// retracted node (veracity 0.0) suppressed on one surface and surfaced on the
+/// other. A malformed declaration is the typed `hylla-config` refusal — the
+/// server never starts on defaults it silently substituted.
+fn live_api(cascade: &Cascade, storage: Arc<dyn Storage>) -> Result<LiveFeApi, BoxError> {
+    let w = hylla_config::resolve_weights_config(cascade)?;
+    Ok(
+        LiveFeApi::new(storage).with_blend_weights(hylla_search::BlendWeights {
+            veracity_weight: w.veracity_weight.value,
+            activation_weight: w.activation_weight.value,
+            ucb_c: w.ucb_c.value,
+            decay_half_life_snapshots: w.decay_half_life_snapshots.value,
+            decay_floor: w.decay_floor.value,
+        }),
+    )
+}
+
 /// The ONE algorithm id whose configured vector width bootstraps the devserver
 /// corpus index.
 const EMBED_CONTENT_ALGO: &str = "embed_content";
@@ -457,7 +478,10 @@ async fn main() -> Result<(), BoxError> {
     // width resolve off the identical layer stack, so two independently-built
     // cascades can never disagree after a mid-run env change. Built FIRST, so
     // an invalid `fe_api_addr` now fails before any storage is opened.
-    let cascade = Cascade::standard(DEFAULT_ADDR_TOML, None)?;
+    let cascade = Cascade::standard(
+        &format!("{DEFAULT_ADDR_TOML}{}", hylla_config::WEIGHTS_DEFAULTS_TOML),
+        None,
+    )?;
     let addr = resolve_addr(&cascade)?;
 
     // `--db <path>` (D1): a persistent on-disk corpus surviving restarts,
@@ -470,7 +494,7 @@ async fn main() -> Result<(), BoxError> {
     let content_embedding = hylla_ingest::resolve_content_embedding_runtime(&cascade, &corpus_dim)?;
     let storage: Arc<dyn Storage> = Arc::new(storage);
     let api: Arc<dyn FeApi> =
-        Arc::new(LiveFeApi::new(storage).with_content_embedding(Ok(content_embedding)));
+        Arc::new(live_api(&cascade, storage)?.with_content_embedding(Ok(content_embedding)));
 
     if std::env::args().any(|arg| arg == "--seed-fixture") {
         seed_fixture(api.as_ref()).await?;
@@ -1538,6 +1562,95 @@ mod tests {
                 .expect("valid toml"),
         );
         cascade
+    }
+
+    /// The shipped weights layer under the pinned address, plus an optional
+    /// operator override layer on top — the stack `main` builds, minus env.
+    fn weights_cascade(override_toml: &str) -> Cascade {
+        let mut cascade = Cascade::new();
+        cascade.push(
+            hylla_config::Layer::defaults(&format!(
+                "{DEFAULT_ADDR_TOML}{}",
+                hylla_config::WEIGHTS_DEFAULTS_TOML
+            ))
+            .expect("shipped weights layer"),
+        );
+        if !override_toml.is_empty() {
+            cascade.push(hylla_config::Layer::defaults(override_toml).expect("operator override"));
+        }
+        cascade
+    }
+
+    /// One retracted node (veracity 0.0) carrying a unique FTS term.
+    async fn retracted_corpus(term: &str) -> Arc<dyn Storage> {
+        use hylla_model::{ChangeSet, Node, NodeCore, NodeIdBuilder, Snapshot, SnapshotWindow};
+
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        Storage::ensure_schema(&storage)
+            .await
+            .expect("ensure_schema");
+        let artifact = ArtifactRef::new("github.com/hylla-io/devserver-weights", "main").unwrap();
+        let scope = Scope::Artifact(artifact.clone());
+        storage
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![Node {
+                    core: NodeCore {
+                        id: NodeIdBuilder::new(&artifact)
+                            .segment("retracted.rs")
+                            .build(),
+                        scope: scope.clone(),
+                        kind: "code.Function".into(),
+                        name: term.into(),
+                        locator: None,
+                        content: None,
+                        veracity: Some(0.0),
+                        embedding_rejected: false,
+                    },
+                    version: SnapshotWindow::open(Snapshot::new(1)),
+                    enrichment: None,
+                }],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply");
+        Arc::new(storage)
+    }
+
+    /// The devserver's FE surface blends on the OPERATOR's cascade: a declared
+    /// `veracity_weight = 0.0` reaches ranking, so a retracted node keeps a
+    /// non-zero score here exactly as it does on the MCP leg over one corpus.
+    #[tokio::test]
+    async fn live_api_ranks_on_the_declared_weights_not_the_shipped_defaults() {
+        let term = "devserverweightsterm";
+        let storage = retracted_corpus(term).await;
+        let query = || SearchQuery {
+            query: term.to_string(),
+            ..Default::default()
+        };
+        let score = |page: Page<SearchHit>| {
+            assert_eq!(page.items.len(), 1, "fixture must yield exactly one hit");
+            page.items[0].score
+        };
+
+        let shipped = live_api(&weights_cascade(""), storage.clone()).expect("shipped weights");
+        assert_eq!(
+            score(shipped.search(query()).await.expect("search")),
+            0.0,
+            "control: the shipped veracity_weight fully suppresses a retracted node"
+        );
+
+        let declared = live_api(
+            &weights_cascade("[weights]\nveracity_weight = 0.0\n"),
+            storage,
+        )
+        .expect("declared weights");
+        assert_ne!(
+            score(declared.search(query()).await.expect("search")),
+            0.0,
+            "declared veracity_weight = 0.0 must reach ranking, not the compiled default"
+        );
     }
 
     /// The shared cascade resolves the pinned default bind address; an invalid

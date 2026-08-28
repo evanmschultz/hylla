@@ -214,6 +214,13 @@ pub async fn hylla_enrichment_coverage(
 /// consequence of this layer stack, not a fallback to some other source.
 fn build_cascade() -> Cascade {
     let mut cascade = Cascade::new();
+    // Rank tuning has no settings.db/TOML source in this shell yet, so the
+    // shipped weights layer is what `HYLLA_WEIGHTS__*` overrides; without it
+    // every startup would be a loud MissingKey.
+    cascade.push(
+        Layer::defaults(hylla_config::WEIGHTS_DEFAULTS_TOML)
+            .expect("WEIGHTS_DEFAULTS_TOML is a valid defaults layer (hylla-config)"),
+    );
     cascade.push(Layer::from_env());
     cascade
 }
@@ -294,7 +301,18 @@ async fn build_state_from(
     // `expect`s this result, so an abort would take terax's unrelated terminal,
     // editor and git surfaces down and print the cause only to stderr. The
     // typed error surfaces at the ingest that needs it.
-    let api = LiveFeApi::new(storage);
+    //
+    // Rank tuning comes from the SAME cascade: an FE leg blending on compiled
+    // defaults while MCP blends on the declaration makes one corpus answer two
+    // ways. Malformed = the typed refusal, never a silent default.
+    let w = hylla_config::resolve_weights_config(cascade)?;
+    let api = LiveFeApi::new(storage).with_blend_weights(hylla_search::BlendWeights {
+        veracity_weight: w.veracity_weight.value,
+        activation_weight: w.activation_weight.value,
+        ucb_c: w.ucb_c.value,
+        decay_half_life_snapshots: w.decay_half_life_snapshots.value,
+        decay_floor: w.decay_floor.value,
+    });
     let api = match &embedding_dim {
         Some(dim) => {
             let resolved = resolve_content_embedding_runtime(cascade, dim);
@@ -468,6 +486,9 @@ mod tests {
     /// what the test declares.
     fn explicit_cascade(toml: &str) -> Cascade {
         let mut cascade = Cascade::new();
+        cascade.push(
+            Layer::defaults(hylla_config::WEIGHTS_DEFAULTS_TOML).expect("shipped weights layer"),
+        );
         cascade.push(Layer::defaults(toml).expect("valid toml"));
         cascade
     }
