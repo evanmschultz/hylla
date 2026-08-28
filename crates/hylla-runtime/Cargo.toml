@@ -45,6 +45,9 @@ uuid = { workspace = true }
 tokio = { workspace = true }
 time = { workspace = true }
 pretty_assertions = { workspace = true }
+# a REAL on-disk audit db is the only admissible evidence for the persisted-mint lock;
+# in-memory would not prove the row survives a reopen.
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

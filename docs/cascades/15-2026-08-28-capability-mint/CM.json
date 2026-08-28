@@ -61,6 +61,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "M5: my first acceptance clause could not fail. The run surface takes any non-empty string and never reads it, so 'a token workflow run accepts' was satisfied before this cascade existed. Replaced with the persisted-and-readable bar, which is what minting actually has to deliver."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "PRECEDENT CORRECTED: I cited hylla-concept for uuid v4 GENERATION. It only VALIDATES a caller-supplied v4 (sense.rs:599). The generation precedent is hylla-mcp/src/lib.rs:451 Uuid::new_v4(). The ruling stands; the citation was wrong."
     }
   ],
   "outcome": null

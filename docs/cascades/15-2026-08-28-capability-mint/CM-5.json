@@ -47,6 +47,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "B2 and M4: both of my clauses named the wrong thing. The MCP exclusion was a substring check masquerading as a boundary AND was already false - twelve pre-existing hits, all the vector-capability sense. And the leak vector I named (tracing, Report) is not the one that exists: main.rs renders the whole anyhow chain to stderr, so a single context() string is the real hole. Both replaced with oracles that can actually fail."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SIZED AT THE DL-143 THRESHOLD, not under it: 60 prod LOC is the last legal value before a written justification is owed, and this node owes an args struct, rustdoc, resolve_dirs plus AuditDb::open plus mint plus the print, and a mod declaration in a second file. If it lands at 70, that is BLOCKED-OVERSIZE and a planning defect of mine to re-cut - not something to wave through."
     }
   ],
   "outcome": null

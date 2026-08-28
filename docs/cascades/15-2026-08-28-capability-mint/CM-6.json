@@ -20,8 +20,8 @@
   ],
   "acceptance": [
     "The command parses through the REAL command tree, not a test harness.",
-    "The clap debug assertion passes.",
-    "The dispatch arm adds NO Report variant - the secret must not become serializable."
+    "The dispatch arm adds NO Report variant - the secret must not become serializable.",
+    "The new test calls Cli::command().debug_assert() ITSELF, under a name test(capability_subcommand) selects. cli_command_tree_is_well_formed (crates/hylla-cli/src/cmd/mod.rs:180) already asserts this and the filter will NOT select it, so relying on it would grade the clause by a test that never runs."
   ],
   "context_blocks": [],
   "sizing": {

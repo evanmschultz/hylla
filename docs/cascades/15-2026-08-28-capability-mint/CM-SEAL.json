@@ -21,7 +21,7 @@
     "The blocker graph is acyclic and every edge resolves.",
     "No two droplets share a file without a blocked_by between them.",
     "Every plan-QA twin carries a RECORDED outcome verdict.",
-    "The cross-cascade adoption is reconciled: d2-5's D0 and A2 are struck there before any builder here touches admission.rs, or two cascades mint two definitions of one hash."
+    "The cross-cascade adoption is reconciled: d2-5's A2 is struck outright and D0's ADMISSION HALF is struck, with run.rs deliberately RETAINED there because lane R presumes it. Striking D0 whole would strand run.rs, so 'D0 is struck' would be the wrong bar."
   ],
   "context_blocks": [],
   "sizing": {
