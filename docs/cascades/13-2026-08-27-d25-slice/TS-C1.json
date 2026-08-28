@@ -1,0 +1,37 @@
+{
+  "id": "TS-C1",
+  "cascade": "d25-slice",
+  "parent": "TS",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A declared env var NAME can reach the secret resolver",
+  "objective": "BLOCKER FOUND IN PLANNING, in a crate no prior plan touched. resolve_secret_from_env takes an EnvVarName, whose tuple field is PRIVATE and whose only constructor is a private validator. Existing callers receive one from a cascade-produced provider config, so a NAME read out of settings.db CANNOT become an EnvVarName - and xtask env-guard forbids the std::env::var workaround because hylla-config is the sole permitted env reader. Without this, FORK-3's injection cannot be written at all.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-config/src/providers.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "A public fallible constructor turns a declared NAME string into an EnvVarName, applying the SAME validation the private path applies. Do not weaken or duplicate that validation - reuse it.|An invalid name is REFUSED with a typed error naming the offending variable, never coerced.|hylla-config remains the sole reader of std::env - this adds a constructor, not a second reader. cargo xtask env-guard must stay green.|No VALUE is accepted, stored, logged or rendered anywhere on this path."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
