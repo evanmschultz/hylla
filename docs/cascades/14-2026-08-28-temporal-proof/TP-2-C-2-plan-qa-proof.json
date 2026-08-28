@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Plan-QA proof: TP-2-C-2",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Line numbers are HINTS to re-derive, never facts. Use rg -n, never rg -r. TARGET OBJECTIVE: PURE REFACTOR, zero behaviour change. Lift the structural per-node loop out of the CAS-only graft into a crate-visible fn the ingest path can also reach. The existing graft keeps its enrichment-submit inversion arm and delegates the rest. Without this the ingest path needs a SECOND copy of the graft, which is the divergence this droplet exists to prevent.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -32,5 +32,12 @@
   "target_id": "TP-2-C-2",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof plan-QA lane, opus; byte-verified per clause, findings recorded in each node's comments",
+      "Every cited path, symbol and line re-derived against real bytes; eight findings raised and all applied before this verdict was recorded"
+    ],
+    "ts": "2026-08-28"
+  }
 }

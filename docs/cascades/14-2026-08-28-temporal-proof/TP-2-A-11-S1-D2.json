@@ -21,11 +21,12 @@
     "hylla-ingest"
   ],
   "acceptance": [
-    "The diff is called where prior_nodes and the candidate set are BOTH live, and the resulting ids are bound to a local that survives the cs move.",
+    "The diff is called where the prior-state READER and the candidate set are both live. The prior map is MOVED into the reader before the call site, so a builder hunting the original binding by name will not find it there, and the resulting ids are bound to a local that survives the cs move.",
     "The mark fires POST-apply, GATED ON outcome.newly_applied. A pre-apply mark double-marks: the probe measured the replay path returning a digest conflict carrying a freshly computed digest, which proves the candidate set is rebuilt on that path.",
     "GATING ON CHECKPOINT-ABSENCE IS INSUFFICIENT AND THE PROBE PROVED IT: newly_applied false is reachable even when the earlier read saw no checkpoint. Only the flag discriminates.",
     "REPLAY MARKS ONCE, NOT TWICE - asserted by running the identical ingest twice and observing the mark count unchanged, on committed state.",
-    "THE DIGEST-CONFLICT PATH MARKS ZERO."
+    "THE DIGEST-CONFLICT PATH MARKS ZERO.",
+    "IT CALLS THE RETRACTION LANE'S WRITER, NEVER A SECOND COPY - observable as zero new production symbols on the write path, so a duplicate would show up as an added symbol rather than as a reviewer's impression."
   ],
   "context_blocks": [],
   "sizing": {

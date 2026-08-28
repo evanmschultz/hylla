@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "TP-2-C-3"
+    "TP-2-C-3",
+    "TP-2-A-10"
   ],
   "paths": [
     "crates/hylla-storage-libsql/src/ingest_checkpoint.rs"
@@ -42,6 +43,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "MISSING BLOCKER, AND MY OWN PARENT RECORD ALREADY SAID WHY. TP-2-C says this sub-plan is ordered behind TP-2-A-10 because carry-forward without the ready-predicate fix turns a wasteful wipe into a SILENT STALENESS - and I then wired that edge onto TP-2-C-5 only, while TP-2-C-4 is where the behaviour actually flips. Byte proof the hazard is live: ready.rs:95-102 marks any node with an enrichment satisfied, and review_due is consulted in that crate's production paths NOWHERE. Landing this droplet first would leave every CHANGED node permanently un-offered, which is worse than the wipe it replaces. Edge added."
+    }
+  ],
   "outcome": null
 }

@@ -43,6 +43,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "PROBE REPORTED; DECOMPOSING, AND ONE ARM NEEDED A RULING. The pdfium route mints doc.Doc with locator None and content None, so it carries NO byte-derived field at all - the prior edition's blob hash never reaches prior_nodes, and the Q3 answer INVERTS on that route. Two ways out: persist the Layer0 BlobRef onto NodeCore, which is hylla-model schema work well outside this segment's budget; or scope the trigger to LOCATED nodes. RULED: scope it, AND REPORT the undetectable set rather than silently omitting it. Silently skipping locator-less nodes is exactly the NO SILENT CAPS violation, whereas a reported gap is an honest bounded residual. SEPARATELY, and this is not a droplet: 'edition' has NO representation anywhere in production - the only document identity is a DOI bound to a single doc.Doc root, carrying no edition discriminator. If INV-217's trigger means literally a new EDITION rather than new bytes at the same path, that needs a declaration surface and is its own segment."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THIS SUB-PLAN'S OWN ACCEPTANCE WAS NOT FULLY COMPOSED BY ITS TWO LEAVES. The no-second-copy clause is now observable on D2 as a symbol count. The frontier-as-resolved-declaration clause and the no-LLM-surface clause are owned by NEITHER leaf: the frontier is TP-2-A-8's, and touching no LLM surface is a property of both leaves rather than a thing either delivers. Both are recorded here as parent-level facts a build-QA lens checks against the diff, not as leaf work I invented a droplet for."
     }
   ],
   "outcome": null

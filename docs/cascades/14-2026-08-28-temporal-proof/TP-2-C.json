@@ -58,6 +58,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "THREE FORKS RULED. (1) ONE DEFINITION OF THE ORACLE, AND IT LIVES IN hylla-model. The planner is right that two definitions produce a silent divergence between what ingest marks stale and what storage carries forward, and the crate graph decides which way it collapses: hylla-storage-libsql cannot depend on hylla-ingest, so the primitive must sit in the leaf both reach. TP-2-C-1 lands; TP-2-A-11-D1 narrows to the SET DIFF and consumes it. (2) THE GRAFT CARRIES VERACITY AND THE EMBEDDING REJECTION FORWARD, not enrichment alone - and this is the wider scope on purpose. If a re-ingest wipes veracity, a node a retraction set to zero comes back un-retracted, which is a silent correctness failure strictly worse than the summary wipe this sub-plan was chartered for. The existing graft body already preserves exactly those three fields, so reusing it is also the smaller change. TP-2-C-4 ASSERTS it rather than assuming it. (3) The drift-marking flag stays, conservative default. It is an internal storage parameter, not a user-facing policy, so HARDCODES-NOTHING does not bite; and it keeps the CAS path byte-identical so this leg is not also a GDD change."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "MY CRATE-GRAPH ARGUMENT WAS REFUTED AND THE RULING SURVIVES ON A DIFFERENT ONE. I wrote that hylla-storage-libsql CANNOT depend on hylla-ingest, and used that impossibility to decide where the summary-relevance oracle lives. It is not an impossibility: every reverse edge today is a DEV-dependency, and Cargo permits a cycle whose reverse edge is dev-only, so the direction would compile. THE RULING STANDS ON LAYERING INSTEAD, which is the argument I should have made: hylla-model is the leaf both crates already depend on normally, and an adapter depending on the ingest layer inverts the port-and-adapter direction section 3 requires. A convenient impossibility is worth checking precisely because it ends the argument."
     }
   ],
   "outcome": null
