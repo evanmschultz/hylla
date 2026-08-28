@@ -1,0 +1,33 @@
+{
+  "id": "TP-SEAL-2-plan-qa-falsification-r3",
+  "cascade": "temporal-proof",
+  "parent": "TP-SEAL-2",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "ROUND 3 \u2014 SUPERSEDED: the second-seal approach to late subtrees",
+  "objective": "RE-RUN after correction. Round 2 (TP-SEAL-2-plan-qa-falsification-r2) REFUTED this target; its findings have been applied and the lens must run again against the CORRECTED bytes. A fix is not evidence - the re-run is. The prior round is terminal per DL-212 and stays visible in history. TARGET OBJECTIVE: F8: TP-2-A-11 and TP-2-B are sub-plans blocked on TP-2-A-8, which is itself post-TP-SEAL. Their droplets therefore come into existence AFTER the first barrier has lifted, and DL-212's rule that no builder dispatches until both lenses pass on the WHOLE tree would not have held for them. The first seal's gates are scoped to the nodes present when it ran. A seal is a barrier over a tree, so a tree that grows afterwards needs another.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "No droplet minted by TP-2-A-11 or TP-2-B dispatches until BOTH lenses pass over the tree AS IT STANDS THEN - not as it stood at the first seal.|The shared-file enumeration is RE-DERIVED at this point, not inherited. The first seal's enumeration was wrong twice; an inherited one would be wrong a third time.|Every over-budget justification in the new subtrees is checked against whether a sibling node already contradicts it - that check has now caught two rationalizations."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-SEAL-2",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

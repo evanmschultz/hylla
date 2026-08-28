@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "ROUND 2 \u2014 plan-QA falsification: Three-tier filter proof plus the git-hash point lookup",
   "objective": "RE-RUN after correction. Round 1 (TP-3-plan-qa-falsification) REFUTED this target and its findings have been applied; the blocker-failure re-QA invariant requires the lens to run again against the CORRECTED bytes, because a fix is not evidence - the re-run is. Round 1 is terminal per DL-212 and cannot be reopened, so this is a fresh node and round 1's refutation stays visible in history. TARGET OBJECTIVE: The three-tier filter itself is PROOF. The git-hash walk is a real BUILD, over budget, sub-planned. The vector fork was RULED by the developer: typed refusal now, real push-down as its own cascade later.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -29,5 +29,11 @@
   "target_id": "TP-3",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol HIGH cross-family round 2. BLOCKER: the seal was blocked_by 17 FAILED round-1 twins, which are terminal, so it could never start - resolution and acyclicity both held, which is all the checker examined. Further: two trait-default deletions scoped to 3 of 11 impl sites; a vector migration omitting two live callers; a retraction proof that cannot reach either surface it asserts; two over-budget justifications refuted by sibling nodes."
+    ],
+    "ts": "2026-08-28"
+  }
 }

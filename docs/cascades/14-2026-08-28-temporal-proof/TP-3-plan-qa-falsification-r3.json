@@ -1,0 +1,33 @@
+{
+  "id": "TP-3-plan-qa-falsification-r3",
+  "cascade": "temporal-proof",
+  "parent": "TP-3",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "ROUND 3 \u2014 Three-tier filter proof plus the git-hash point lookup",
+  "objective": "RE-RUN after correction. Round 2 (TP-3-plan-qa-falsification-r2) REFUTED this target; its findings have been applied and the lens must run again against the CORRECTED bytes. A fix is not evidence - the re-run is. The prior round is terminal per DL-212 and stays visible in history. TARGET OBJECTIVE: The three-tier filter itself is PROOF. The git-hash walk is a real BUILD, over budget, sub-planned. The vector fork was RULED by the developer: typed refusal now, real push-down as its own cascade later.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Snapshot, semver and git-hash each return exactly the graph as of that point.|The git-hash arm becomes an indexed point lookup rather than a full-artifact scan walked in Rust.|Vector top_k gains an explicit temporal parameter whose non-HEAD value is a typed refusal - never a silent HEAD answer."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-3",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

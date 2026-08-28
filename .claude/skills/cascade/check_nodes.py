@@ -238,7 +238,15 @@ seals = []
 for nid, n in nodes.items():
     if n.get("structural_type") != "confluence" or n.get("kind") != "seal":
         continue
-    missing = plan_twins - set(n.get("blocked_by") or [])
+    # A seal waits on the CURRENT round, never a superseded one. A refuting twin ends `failed`
+    # and is terminal (DL-212), so keeping it as a blocker would make the seal unliftable — but
+    # dropping it unconditionally would let a refutation be discarded rather than answered. The
+    # discharge is a REPLACEMENT rerun: `X` superseded by `X-r2`, `X-rN` by `X-r(N+1)`.
+    superseded = {t for t in plan_twins
+                  if nodes.get(t, {}).get("status") == "failed"
+                  and (f"{t}-r2" in nodes
+                       or re.sub(r"-r(\d+)$", lambda m: f"-r{int(m.group(1)) + 1}", t) in nodes)}
+    missing = plan_twins - superseded - set(n.get("blocked_by") or [])
     if missing:
         problems.append(f"{nid}: seal must be blocked_by EVERY plan-QA twin in its cascade — "
                         f"missing {sorted(missing)}. A partial seal opens while a lens is still "
@@ -267,6 +275,17 @@ def downstream_of(root):
             if nxt not in reached:
                 reached.add(nxt); stack.append(nxt)
     return reached
+
+# A FAILED BLOCKER NEVER CLEARS. `failed` is terminal (DL-212), so a node blocked by one can
+# never start — and resolution plus acyclicity, which is all this file checked before, both hold
+# for that graph. Measured: a seal blocked_by 17 failed round-1 QA twins, reported GREEN.
+# Retain failed records in history; block on their REPLACEMENT reruns instead.
+for nid, n in nodes.items():
+    for dep in n.get("blocked_by", []):
+        if dep in nodes and nodes[dep].get("status") == "failed":
+            problems.append(
+                f"{nid}: blocked_by {dep!r}, which is FAILED and therefore terminal — this node "
+                f"can never start. Block on the replacement rerun, not the failed record")
 
 # A DROPLET IS ATOMIC AND HAS ZERO CHILDREN (§4.1). Parenting one droplet under another reads as
 # decomposition the tree does not have, and ordering already has its own primitive — `blocked_by`.

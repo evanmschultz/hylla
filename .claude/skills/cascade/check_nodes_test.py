@@ -118,6 +118,12 @@ def build_twins(target, blocked):
             n["target_id"] = target
             n["qa_phase"] = "build"
             n["blocked_by"] = [target] if blocked else []
+            # The target below is set `complete`, and DL-213 makes an UNRUN twin over a complete
+            # target RED. This fixture is about BLOCKER LEGALITY, so give the twins a verdict —
+            # otherwise the case reds for a reason it does not test.
+            n["status"] = "complete"
+            n["outcome"] = {"verdict": "supported", "ts": "2026-08-28",
+                            "evidence": "fixture: twin ran"}
             (d / f"{n['id']}.json").write_text(json.dumps(n, indent=2))
         edit(d, f"{target}.json", lambda n: n.__setitem__("status", "complete"))
     return mutate

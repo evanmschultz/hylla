@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification: SUPERSEDED: the second-seal approach to late subtrees",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: F8: TP-2-A-11 and TP-2-B are sub-plans blocked on TP-2-A-8, which is itself post-TP-SEAL. Their droplets therefore come into existence AFTER the first barrier has lifted, and DL-212's rule that no builder dispatches until both lenses pass on the WHOLE tree would not have held for them. The first seal's gates are scoped to the nodes present when it ran. A seal is a barrier over a tree, so a tree that grows afterwards needs another.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -29,5 +29,11 @@
   "target_id": "TP-SEAL-2",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol HIGH cross-family round 2. BLOCKER: the seal was blocked_by 17 FAILED round-1 twins, which are terminal, so it could never start - resolution and acyclicity both held, which is all the checker examined. Further: two trait-default deletions scoped to 3 of 11 impl sites; a vector migration omitting two live callers; a retraction proof that cannot reach either surface it asserts; two over-budget justifications refuted by sibling nodes."
+    ],
+    "ts": "2026-08-28"
+  }
 }
