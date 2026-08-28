@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "plan-QA proof: Multi-version code ingest - close and reopen lineage",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: PROOF lane plus one probe recording a known RED. Dev ruled the fix for the RED belongs to cascade 01-t0-eviction, not here.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -29,5 +29,11 @@
   "target_id": "TP-1",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Premises CONFIRMED: close_incident_edges has exactly ONE call site, hylla-storage-libsql/src/apply.rs:1680, inside evict_paths, and both seed sets are empty unless cs.evict_file_paths is non-empty - apply.rs:1602-1606 and :1608 - so no endpoint-version-change trigger exists. close_open_node_window RETAINS the prior row via UPDATE nodes SET version_end at apply.rs:3186-3199. NodeIdBuilder is a deterministic path join, hylla-model/src/ids.rs:63-76, so lineage identity is stable. MAJOR: TP-1-D2 acceptance is not falsifiable - it says the record must not weaken the assertion but never states the assertion, so a weak assertion authored from the start satisfies it and the expected RED is unpinned. Fix: state the literal predicate, e.g. the pre-existing edge row carries version_end equal to the c2 snapshot and a new open row exists at that snapshot. MINOR: prod_files=1 with prod_loc=0 on pure-test droplets D1/D2 misuses the sizing field."
+    ],
+    "ts": "2026-08-28T00:00:00Z"
+  }
 }

@@ -20,7 +20,7 @@
     "hylla-gdd"
   ],
   "acceptance": [
-    "With a live working row, every historical committed read - Before, AtOrBefore, After, AtOrAfter and committed At - returns ZERO working rows.|Read through the PRODUCTION path, never a hand-built query.|Mutation-tested: removing push_committed_only makes it RED, with literal output for both states."
+    "With a live working row, every historical committed read - Before, AtOrBefore, After, AtOrAfter and committed At - returns ZERO working rows.|Read through the PRODUCTION path, never a hand-built query.|TWO prescribed mutants, because ONE guard does not cover all five arms. Mutant A: make the four push_committed_only CALL SITES no-ops in reads.rs (Before, AtOrBefore, After, AtOrAfter) - deleting the fn itself is a compile error, not a RED test, and a same-named fn also exists in search.rs, so name the file. The four inequality assertions must go RED. Mutant B: make the push_exclude_working_band call site a no-op - the committed-At assertion must go RED. Each mutant NAMES the assertion it must catch, and literal output is captured for both RED and restored-GREEN."
   ],
   "context_blocks": [],
   "sizing": {
@@ -37,6 +37,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "B2 CONFIRMED by falsification: push_committed_only guards only the four inequality arms; committed At is guarded by push_exclude_working_band, which is deliberately less strict. A test covering At would have stayed GREEN under the originally prescribed mutation. Acceptance rewritten with two mutants, each naming the assertion it must catch."
+    }
+  ],
   "outcome": null
 }

@@ -9,9 +9,7 @@
   "objective": "MANDATORY SUB-PLAN - over budget by inspection: a new production writer, a change to the ready feed's satisfied predicate, and a declaration surface for the invalidation frontier means at least three symbols across at least two crates. The sub-planner decides the cut.",
   "status": "pending",
   "risky": true,
-  "blocked_by": [
-    "TP-0-D4"
-  ],
+  "blocked_by": [],
   "paths": [
     "crates/hylla-ingest/src/retraction/apply.rs,crates/hylla-enrich/src/handlers/ready.rs,crates/hylla-config/src"
   ],
@@ -34,6 +32,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "B1: dropped blocked_by TP-0-D4. Decomposition is PLANNING and needs no corpus. The old edge made this node transitively blocked by TP-SEAL while TP-SEAL's acceptance required this node to be decomposed first - an acceptance-level cycle the acyclic blocker check cannot see."
+    }
+  ],
   "outcome": null
 }

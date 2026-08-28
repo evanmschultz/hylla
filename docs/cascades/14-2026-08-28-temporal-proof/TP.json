@@ -28,6 +28,17 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "M4 CONFIRMED: 01-t0-eviction is listed DO-NOT-START in HANDOFF and is unmigrated to DL-236, so the RED evidence this cascade produces has NO LIVE OWNER on arrival. That does not block recording the RED - it is still the right place for the fix - but the closeout MUST say the receiving cascade is parked and needs DL-236 migration first, rather than implying the defect is routed to active work."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "M5 routed, NOT a defect in these records: the falsification lens read CASCADE_METHODOLOGY section 5.3's table, which puts a plan-QA twin's parent at the target's PARENT and blocked_by at [target]. check_nodes.py enforces the OPPOSITE and names DL-236 as the reason - a plan-QA twin must carry NO blocked_by because its target already exists on disk and the blocker is what closes the seal cycle. The checker is the newer authority and the records follow it. METHODOLOGY section 5.3's table is STALE and is the thing to correct."
+    }
+  ],
   "outcome": null
 }

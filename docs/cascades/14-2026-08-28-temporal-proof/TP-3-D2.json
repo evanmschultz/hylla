@@ -14,29 +14,45 @@
     "TP-SEAL"
   ],
   "paths": [
-    "crates/hylla-storage/src/traits.rs,crates/hylla-storage-libsql/src/vector.rs"
+    "crates/hylla-storage/src/traits.rs",
+    "crates/hylla-storage-libsql/src/vector.rs",
+    "crates/hylla-search/src/vector.rs",
+    "crates/hylla-test-support/src/contract.rs",
+    "app/src-tauri/src/hylla.rs"
   ],
   "crates": [
-    "hylla-storage,hylla-storage-libsql"
+    "hylla-storage",
+    "hylla-storage-libsql",
+    "hylla-search",
+    "hylla-test-support",
+    "hylla-mcp"
   ],
   "acceptance": [
     "top_k takes an explicit temporal parameter; a non-HEAD value returns a typed refusal, never a HEAD answer.|The existing MCP-boundary refusals keep working - this is defense in depth, not a replacement.|No silent fallback anywhere on the path."
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 2,
+    "prod_symbols": 3,
     "prod_loc": 55,
     "test_loc": 70,
-    "prod_files": 2
+    "prod_files": 5
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -p hylla-search -p hylla-mcp"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run --workspace --all-features",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast"
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "M1 CONFIRMED: ~30 top_k call sites across 11 files. contract.rs has NO cfg(test) at all, so its three call sites are production-visible; app/src-tauri is the workspace-EXCLUDED blind surface and the old validation_plan could not see it. Now 3 symbols / 5 prod files = OVER DL-143 budget. This is no longer a droplet: it must be sub-planned. Mitigating and worth keeping: exactly ONE impl VectorIndex and ONE production caller exist."
+    }
+  ],
   "outcome": null
 }

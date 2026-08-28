@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification: Three-tier filter proof plus the git-hash point lookup",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: The three-tier filter itself is PROOF. The git-hash walk is a real BUILD, over budget, sub-planned. The vector fork was RULED by the developer: typed refusal now, real push-down as its own cascade later.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -29,5 +29,11 @@
   "target_id": "TP-3",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "TP-3-D2 sizing understates scope. crates/hylla-test-support/src/contract.rs has ZERO cfg-test markers and calls top_k at lines 5095 5132 5145 so it is a third non-test production file absent from paths. An arity change breaks about 30 call sites in 11 files including app/src-tauri/src/hylla.rs line 768 on the workspace-excluded blind surface, while validation_plan names only hylla-storage-libsql hylla-search hylla-mcp. TP-3-A is caught in the TP-SEAL decomposition cycle. TP-3-D1 must prove the semver tier which no TP-0 fixture stamps."
+    ],
+    "ts": "2026-08-28T00:00:00Z"
+  }
 }

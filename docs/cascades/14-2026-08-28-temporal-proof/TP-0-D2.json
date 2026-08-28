@@ -20,7 +20,7 @@
     "hylla-test-support"
   ],
   "acceptance": [
-    "Exactly three commits: c1 adds alpha and beta, c2 modifies alpha's body, c3 deletes beta.|All three commit hashes are asserted as constants - the test reds if any hash drifts."
+    "Exactly three commits: c1 adds alpha and beta, c2 modifies alpha's body, c3 deletes beta.|All three commit hashes are asserted as constants - the test reds if any hash drifts.|The recipe ALSO carries a release stamp per commit so the semver tier has an input: at least two distinct SemverBitpack values across the three ingests, recorded in snapshot_versions alongside the git hashes. Without this TP-3-D1's semver assertions have no fixture and would pass vacuously."
   ],
   "context_blocks": [],
   "sizing": {
@@ -37,6 +37,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "M2 CONFIRMED: TP-3-D1 asserts snapshot, semver AND git-hash tiers, but this recipe produced only git hashes and snapshots. The semver tier had no input, so its assertions could not have failed. Release stamps added here rather than in TP-3-D1, because the fixture owns the fixture."
+    }
+  ],
   "outcome": null
 }

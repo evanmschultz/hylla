@@ -20,7 +20,7 @@
     "hylla-ingest"
   ],
   "acceptance": [
-    "The test states the DL-217 contract honestly and its result - green or red - is recorded with literal output.|If it refutes, the record says so plainly and does NOT weaken the assertion to make it pass."
+    "The test asserts the DL-217 contract directly: after the endpoint's version changes, the incident edge's OLD row carries version_end SET and a NEW edge row is open.|EXPECTED RED, and the record must pin WHICH failure counts: the captured output must show the assertion line with actual-vs-expected values proving the edge stayed OPEN. A setup panic, a wrong NodeId, or a missing artifact row is NOT the expected failure and does NOT satisfy this node - it means the test is broken, not the product.|The assertion is never weakened to make it pass."
   ],
   "context_blocks": [],
   "sizing": {
@@ -37,6 +37,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "M3 CONFIRMED: the old acceptance graded any RED as success, so a fixture-setup panic would have passed. Now pins the exact failure. TP-1-P1 and TP-2-P1 survived this attack because they are value-capture probes rather than red/green grades."
+    }
+  ],
   "outcome": null
 }

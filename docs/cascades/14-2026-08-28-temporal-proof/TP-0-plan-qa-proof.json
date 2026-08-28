@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "plan-QA proof: Reproducible temporal corpus and fixture generator",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: Everything downstream is blocked on this. A temporal proof over a non-reproducible history proves nothing, so the git fixture must predetermine file bytes and modes, parent topology, author and committer identity, timestamps and timezone, and refs, then ASSERT the resulting commit hashes. The corpus must be isolated: an isolated HYLLA_DATA_DIR that refuses to run if it resolves to the G12 dogfood root or the versioned FE3b fixture.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -29,5 +29,11 @@
   "target_id": "TP-0",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "BLOCKING. TP-0-D4 acceptance unbuildable in its declared crate: hylla-test-support/Cargo.toml:11-21 has no hylla-config and no hylla-ingest, and :26-27 states this crate must not depend on hylla-config, so neither the RESOLVED corpus path assertion nor the ingest-rejects-before-mutation negative case can live there. MAJOR: TP-0-D1 needs gix added to hylla-test-support/Cargo.toml - gix is a workspace dep at Cargo.toml:61 and used by hylla-ingest/src/git.rs, but is absent from hylla-test-support - and that manifest is not in D1 paths. MAJOR: sizing understated - D1 re-derived at 2-3 symbols / 70-110 prod LOC / 2 files vs recorded 1/55/1, D3 at 1-2 symbols / 60-90 LOC vs 1/35 given the existing single-page PDF writer at hylla-ingest/tests/builder_doc.rs:252-292 is already 40 LOC. MINOR: PDF legs need native pdfium, builder_doc.rs:303 is ignore-gated for exactly that, and no unknowns entry records it."
+    ],
+    "ts": "2026-08-28T00:00:00Z"
+  }
 }

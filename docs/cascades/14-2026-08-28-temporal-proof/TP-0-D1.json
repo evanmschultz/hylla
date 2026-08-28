@@ -13,7 +13,8 @@
     "TP-SEAL"
   ],
   "paths": [
-    "crates/hylla-test-support/src/fixtures.rs"
+    "crates/hylla-test-support/src/fixtures.rs",
+    "crates/hylla-test-support/Cargo.toml"
   ],
   "crates": [
     "hylla-test-support"
@@ -24,7 +25,7 @@
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 1,
-    "prod_loc": 55,
+    "prod_loc": 160,
     "test_loc": 90,
     "prod_files": 1
   },
@@ -36,6 +37,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "B3 CONFIRMED: hylla-test-support has no gix dependency, so the objective was unbuildable within the declared scope. Cargo.toml added to paths. P1: prod_loc raised 55 -> 160 - gix has no porcelain commit, so pinning bytes, modes, parent topology, both identities, timestamps with timezone and refs, then writing blob/tree/commit objects by hand, is routinely 120-200 LOC. That EXCEEDS the DL-143 hard bound of 100, so this is now over budget and MUST be split by a sub-planner rather than forced through."
+    }
+  ],
   "outcome": null
 }

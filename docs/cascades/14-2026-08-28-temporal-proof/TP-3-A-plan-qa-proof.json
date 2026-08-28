@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "plan-QA proof: Sub-plan: indexed git-hash point lookup",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: MANDATORY SUB-PLAN. snapshot_versions() SELECTs every mapping row for the artifact and the hash walk happens in Rust, even though a partial UNIQUE index on git_hash already exists. A narrow storage method plus its libsql impl plus caller changes plus every impl Storage double is at least three symbols across more than three files.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -29,5 +29,11 @@
   "target_id": "TP-3-A",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "mapping.rs:97-114 full artifact scan, no git_hash filter, hydrated in Rust - CONFIRMED. schema.rs:149-151 partial UNIQUE index - CONFIRMED. resolve_version_range resolve.rs:233-276 genuinely needs the full row set: resolve_scheme :348-355 scans every row for scheme inference and ambiguity, resolve_release_bound :398-433 folds on the version axis. Only resolve_git_hash_range :298-317 resolves by identity - CONFIRMED. authority_gate.rs:188-193 and :272-280 are the two git-hash caller sites, both via fetch_mappings :335-343 - CONFIRMED. Trait already carries defaulted methods, traits.rs:2628-2638 DefaultOnlyStore exists to invoke them, so the ban on a defaulted method is well-founded. MEDIUM FINDING: impl Storage count is 10 across 9 crates, not 12 across 7. Sites: traits.rs:2638, storage-libsql lib.rs:1060, mcp ingest.rs:148, mcp skill.rs:155, fe-api api.rs:641, ingest retraction apply.rs:1940, checkpoint support mod.rs:62, concept handlers_libsql.rs:495, enrich real_ingest_regression.rs:51, test-support self_test.rs:1174. crates lists only three, leaving six crates of blast radius undeclared."
+    ],
+    "ts": "2026-08-28T09:02:46Z"
+  }
 }

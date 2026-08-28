@@ -9,9 +9,7 @@
   "objective": "MANDATORY SUB-PLAN. snapshot_versions() SELECTs every mapping row for the artifact and the hash walk happens in Rust, even though a partial UNIQUE index on git_hash already exists. A narrow storage method plus its libsql impl plus caller changes plus every impl Storage double is at least three symbols across more than three files.",
   "status": "pending",
   "risky": true,
-  "blocked_by": [
-    "TP-3-D1"
-  ],
+  "blocked_by": [],
   "paths": [
     "crates/hylla-storage/src/traits.rs,crates/hylla-storage-libsql/src/mapping.rs,crates/hylla-mcp/src/authority_gate.rs"
   ],
@@ -34,6 +32,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "B1: dropped blocked_by TP-3-D1, same acceptance-level cycle as TP-2-A. Its DROPLETS carry the ordering; the sub-plan itself does not."
+    }
+  ],
   "outcome": null
 }

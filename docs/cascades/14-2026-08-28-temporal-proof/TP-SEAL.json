@@ -32,7 +32,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The blocker graph is acyclic and every edge resolves.|No two sibling droplets share a file without a blocked_by between them - the known shared-file pairs are TP-0-D1/D2/D3 on fixtures.rs, TP-1-D1/D2 and TP-2-D1 under hylla-ingest, and TP-4-D1/D2 on one test file.|Every leaf's acceptance composes into the cascade root's outcome - nothing proves a thing nobody asked for.|Seam-deferral hunt: no droplet defers a decision to a node that will not exist.|The two RISKY sub-plans (TP-2-A, TP-3-A) are decomposed to droplets within DL-143 budget before the seal lifts."
+    "The blocker graph is acyclic and every edge resolves.|No two sibling droplets share a FILE without a blocked_by between them. Shared-FILE pairs: TP-0-D1/D2/D3 on fixtures.rs; TP-4-D1/D2 on temporal_working_band.rs; TP-3-A/TP-3-D2 on crates/hylla-storage/src/traits.rs. Shared-CRATE-only, which is a Cargo-contention scheduling concern and not a file conflict: TP-1-D1/D2 and TP-2-D1 under hylla-ingest.|Every leaf's acceptance composes into the cascade root's outcome.|Seam-deferral hunt: no droplet defers a decision to a node that will not exist. Note that 01-t0-eviction IS parked, so deferrals to it must be recorded as parked.|Every node exceeding DL-143 budget has been decomposed: TP-2-A, TP-3-A, TP-0-D1 (160 prod LOC, over the hard bound) and TP-3-D2 (3 symbols across 5 prod files).|Every plan-QA twin has a RECORDED outcome verdict - not merely a record on disk."
   ],
   "context_blocks": [],
   "sizing": {
@@ -47,6 +47,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "M6 CONFIRMED: the old enumeration called TP-1-D1/D2 and TP-2-D1 shared-FILE when they are shared-CRATE, and OMITTED the genuine shared-file pair TP-3-A/TP-3-D2 on traits.rs. A seal that checks against a wrong enumeration is worse than one that checks nothing, because it reports GREEN. Also added the over-budget decomposition gate and an explicit requirement that plan-QA twins have RUN, not merely exist."
+    }
+  ],
   "outcome": null
 }

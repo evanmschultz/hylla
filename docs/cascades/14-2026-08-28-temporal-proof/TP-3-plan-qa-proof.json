@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "plan-QA proof: Three-tier filter proof plus the git-hash point lookup",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: The three-tier filter itself is PROOF. The git-hash walk is a real BUILD, over budget, sub-planned. The vector fork was RULED by the developer: typed refusal now, real push-down as its own cascade later.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -29,5 +29,11 @@
   "target_id": "TP-3",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Premises CONFIRMED. mapping.rs:97-114 SELECTs every snapshot_versions row for the artifact with no hash filter, the walk is Rust-side in hylla-mcp/src/tools/resolve.rs:298-317, and the partial UNIQUE index exists at schema.rs:149-151. top_k takes no snapshot argument, traits.rs:2352 and vector.rs:750-755. BLOCKING. TP-3-D1 cannot reach two of its three tiers from crates/hylla-storage-libsql/tests, whose dev-deps are only hylla-test-support, tempfile and pretty_assertions at Cargo.toml:22-25, while semver and commit-hash resolution live in hylla-mcp. Precedent composition is hylla-cli/src/cmd/ingest.rs:1243-1288. MAJOR. TP-3-D2 is over DL-143 as re-derived, trait signature plus libsql impl plus a new typed refusal variant is 3 or more symbols, and the production call chain adds hylla-search/src/vector.rs:34 and hylla-mcp/src/tools/search.rs:419, neither in its paths or crates. MAJOR. TP-3-R1 exists so TP-3-D2 builds against measured reality but D2 blocked_by is TP-3-A plus TP-SEAL only, the ordering edge to R1 is missing. MINOR. TP-3-A paths omit hylla-mcp/src/tools/resolve.rs and the 12 impl Storage sites its own acceptance says must be updated explicitly."
+    ],
+    "ts": "2026-08-28T00:00:00Z"
+  }
 }
