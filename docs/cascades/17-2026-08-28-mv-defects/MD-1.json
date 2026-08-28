@@ -1,0 +1,47 @@
+{
+  "id": "MD-1",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Shell-safe abandon remedy",
+  "objective": "SECURITY, and it leads because it is the only defect here that can execute code. abandon_ingest_remedy at crates/hylla-storage/src/error.rs:30-35 (anchor_state existing, byte-verified) interpolates artifact.artifact_id and artifact.branch raw into a pasteable shell command. Artifact ids arrive from ingest input, which HYLLA.md section 1 treats as UNTRUSTED, so an id carrying a space splits into extra argv and an id carrying a metacharacter executes when the operator pastes it. TWO renderers consume the fn and both inherit the fix with no edit. The port Display at crates/hylla-storage/src/error.rs:238-242 and the adapter Display at crates/hylla-storage-libsql/src/lib.rs:189-195, both anchor_state existing. FIX. Add a POSIX single-quote escaper and quote both interpolated values. NEW SYMBOL shell_quote_arg, anchor_state new, rg -n shell_quote crates returns ZERO. CHANGED SYMBOL abandon_ingest_remedy, anchor_state existing. DESIGN FORK FOR ORCH, do not pick silently. Option A quotes inside the returned String, narrowest, no manifest change, and is the default this record assumes. Option B returns a structured argv Vec and renders it quoted at each Display site, which rewrites two call sites in two crates. SECOND ORCH ITEM. The strengthened referent test needs a POSIX word splitter. Do NOT add the shlex crate, builders never edit manifests. Hand-roll the splitter in the hylla-cli test module or escalate. The existing referent test at crates/hylla-cli/src/cmd/mod.rs:361-388, anchor_state existing, calls remedy.split_whitespace at crates/hylla-cli/src/cmd/mod.rs:378, which proves flag NAMES only and would silently mis-parse a quoted value, so it is strengthened here.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "MD-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-storage/src/error.rs",
+    "crates/hylla-cli/src/cmd/mod.rs"
+  ],
+  "crates": [
+    "hylla-storage",
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "For an artifact_id containing a space, a single-quote character, a double-quote character, a semicolon character, a backtick character, a dollar character and a command-substitution sequence, the rendered remedy splits under a POSIX word splitter into EXACTLY four argv elements after the two-word command, and the artifact-id value equals the original id byte-for-byte. Failing shape is any splitter output with a different element count, or a value that lost or gained bytes.",
+    "The strengthened referent test parses the rendered remedy with a POSIX-quote-aware splitter rather than split_whitespace and feeds the result to the real clap tree. args.artifact_id equals the hostile input exactly. Reverting abandon_ingest_remedy to raw interpolation must turn this test RED. State the observed failure.",
+    "The port Display and the adapter Display render byte-IDENTICAL strings for a hostile artifact id, asserted by equality between the two rendered values, never by both containing a fragment.",
+    "A benign artifact id with no shell-special byte renders with NO added quoting, so the operator-facing common case is unchanged. Assert the exact expected string."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 25,
+    "test_loc": 90,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage -E 'test(remedy)'",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(remedy)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

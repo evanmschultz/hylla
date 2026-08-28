@@ -1,0 +1,45 @@
+{
+  "id": "MD-9",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Residue proof reads the schema and every table, not one empty page",
+  "objective": "VACUOUS ORACLE, replace, never delete and never reword. crates/hylla-cli/src/cmd/serve.rs:499-535, anchor_state existing, is undeclared_embed_content_refuses_to_serve_on_an_on_disk_corpus. Its doc comment at :489-498 claims reading a page back is the schema proof and that the reject writes no corpus rows. It reads ONE nodes_page at :522-529 and asserts it is empty at :530. An empty node page proves neither that the FULL schema was created nor that any OTHER corpus table is rowless. A residue with a nodes table and nothing else, or with rows in edges or node_embeddings, passes unchanged. FIX. Enumerate the residue's actual table set out of sqlite_master and assert it equals the expected full corpus schema, then assert rowlessness per table by enumeration. DL-192 APPLIES. Never count-star or count-rowid on node_embeddings through the external sqlite3 binary. Read through libsql, and where a count is unavoidable use a named column. ORDERING. Shares -p hylla-cli with MD-1 and MD-8, serial behind MD-8.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-8",
+    "MD-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/serve.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "The residue's table set is read from sqlite_master and asserted EQUAL to the expected corpus schema set. A residue missing any expected table must turn this RED, proven by a control that opens a bare file and observes the difference.",
+    "Every corpus table is asserted rowless, not just nodes. Seeding one row into any one of them must turn this RED. State the observed failure from an actual mutated run, because a QA twin cannot execute a discrimination mutation.",
+    "No assertion uses the external sqlite3 binary and none uses count-star or count-rowid on node_embeddings. rg over the changed hunk shows zero of either.",
+    "The typed CorpusWidthUnresolved assertion at serve.rs:508-514 and the settings.db absence assertion at :531-534 survive unmodified."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 60,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(undeclared_embed_content)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,39 @@
+{
+  "id": "MD-plan-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Plan-QA proof: MD",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Re-derive DL-143 sizing independently - do not accept the recorded sizing block. Use rg -n, never rg -r. TARGET OBJECTIVE: Cascade 10's build-QA ran both lenses over every droplet and closed GREEN at 190 nodes. This cascade fixes what they FOUND. These are confirmed defects in shipped code, each byte-verified by me before it reached this record - not a re-litigation of the QA verdicts.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "SECURITY, and it leads because it is the only one that can execute code: the pasteable abandon remedy no longer interpolates artifact id and branch into a shell command unescaped. Tested against spaces, quotes and metacharacters, not a prettier format string.",
+    "A caller-actionable error actually REACHES the caller. An MCP remedy written into a protocol-error field rmcp does not surface is not caller-actionable, however carefully spelled.",
+    "The vector-mode wire description matches the code: fields, imports, language and kind are either honoured or REPORTED as discarded. A shipped description contradicting the code is a NO SILENT CAPS violation on the surface agents read.",
+    "Test doubles are not reachable from a production build through a public cargo feature.",
+    "Every oracle that a lens found vacuous is replaced by one that can fail - not deleted, and not reworded.",
+    "Fixture servers do not leak uncancellable threads, and one stalled request does not block every later connection.",
+    "Records carry the scope they shipped: declared paths and symbol counts match the diff, because paths is what the concurrent-write detector reads."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

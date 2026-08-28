@@ -1,0 +1,45 @@
+{
+  "id": "MD-3",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Vector mode stops silently discarding fields, imports, language and kind",
+  "objective": "LIVE DEFECT IN MAIN. Byte-verified at crates/hylla-mcp/src/tools/search.rs. The vector arm at :375-427, anchor_state existing, refuses a version_range at :380-386 and a cursor at :387-392, then never reads params.fields, params.imports, params.language or params.kind. All four are declared SearchParams fields at :244-258, anchor_state existing, so serde deny_unknown_fields at :238 accepts them and the arm discards them. The keyword arm at :428-438 consumes all four. The imports case is the sharpest. Without a mode it selects a dedicated import-site reverse lookup, with a mode it is dropped and a free-text nearest-neighbour search answers a different question silently. The shipped wire description at :330-338, anchor_state existing, enumerates exactly four refusals and none of them is this. That is a NO SILENT CAPS violation on the surface agents read. FIX. Honour them or REFUSE them with a typed ToolError::VectorModeUnsupported naming which one, and correct the wire description to match. CHANGED SYMBOLS. run_search vector arm, anchor_state existing, and the tool attribute description string, anchor_state existing. This record mirrors the still-pending MV-V-b2 in cascade 10, which specifies the same fix and was never built. Read it. THIS IS THE FIRST hylla-mcp DROPLET AFTER MD-2 IN A SERIAL LANE. MD-2, MD-3, MD-10, MD-11 and MD-15 all run cargo against -p hylla-mcp and share one target directory, so they are ordered, never concurrent.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "MD-2",
+    "MD-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/search.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Each of the four filters is honoured or refused by a typed error whose payload NAMES the offending parameter. Four separate assertions, one per parameter, each supplying that parameter alone alongside a mode.",
+    "FALSIFIER, and it must be executed. Seed a corpus with two nodes of DIFFERENT language and DIFFERENT kind, both embedded. A vector query pinned to one language must not return the other. If the chosen fix is refusal, the same seeded corpus proves the refusal fires before any storage touch by asserting zero vector queries reached storage.",
+    "The wire description string enumerates exactly the refusals the code performs, checked by a test that compares the description against the refusal set rather than by reading it. A description that omits a live refusal, or names one the code does not perform, fails in either direction.",
+    "A vector call carrying NONE of the four filters behaves exactly as today. Assert the existing vector-mode test set stays green unmodified and name it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 45,
+    "test_loc": 120,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E 'test(search)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

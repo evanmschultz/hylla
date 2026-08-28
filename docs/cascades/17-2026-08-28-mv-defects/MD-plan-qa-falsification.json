@@ -1,0 +1,39 @@
+{
+  "id": "MD-plan-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Plan-QA falsification: MD",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, an expectation derived from the value under test); a clause that grades a SPELLING rather than a semantic - measured in this repo, a guard test rejecting the literal debug_assert is passed by an assert inside a cfg block that compiles out in release; a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a RISKY droplet over the four-production-file cap. TARGET OBJECTIVE: Cascade 10's build-QA ran both lenses over every droplet and closed GREEN at 190 nodes. This cascade fixes what they FOUND. These are confirmed defects in shipped code, each byte-verified by me before it reached this record - not a re-litigation of the QA verdicts.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "SECURITY, and it leads because it is the only one that can execute code: the pasteable abandon remedy no longer interpolates artifact id and branch into a shell command unescaped. Tested against spaces, quotes and metacharacters, not a prettier format string.",
+    "A caller-actionable error actually REACHES the caller. An MCP remedy written into a protocol-error field rmcp does not surface is not caller-actionable, however carefully spelled.",
+    "The vector-mode wire description matches the code: fields, imports, language and kind are either honoured or REPORTED as discarded. A shipped description contradicting the code is a NO SILENT CAPS violation on the surface agents read.",
+    "Test doubles are not reachable from a production build through a public cargo feature.",
+    "Every oracle that a lens found vacuous is replaced by one that can fail - not deleted, and not reworded.",
+    "Fixture servers do not leak uncancellable threads, and one stalled request does not block every later connection.",
+    "Records carry the scope they shipped: declared paths and symbol counts match the diff, because paths is what the concurrent-write detector reads."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

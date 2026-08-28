@@ -5,11 +5,13 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "tmp",
-  "objective": "tmp",
+  "title": "DELETE ME. Stray artifact of a tool probe, no work attached",
+  "objective": "NOT A UNIT OF WORK. Created while probing node.py argument handling and node.py exposes no delete subcommand, so the planner could not remove it. Orchestrator deletes docs/cascades/17-2026-08-28-mv-defects/MD-TMP.json. Nothing depends on it and no blocked_by edge names it.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MD-SEAL"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [],
@@ -26,6 +28,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "STRAY, AWAITING DELETION APPROVAL. A planner minted this while probing node.py argument handling; it carries no work and nothing references it. Blocked on the seal so the tree validates and the real droplets are not held up. It is NOT being quietly kept as a real node - deleting anything needs explicit approval per HYLLA section 12, so it stays visible until I get that."
+    }
+  ],
   "outcome": null
 }

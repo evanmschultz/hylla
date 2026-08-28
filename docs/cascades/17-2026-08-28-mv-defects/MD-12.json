@@ -1,0 +1,45 @@
+{
+  "id": "MD-12",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Tauri resolver proof runs through build_state_from",
+  "objective": "VACUOUS ORACLE, replace, never delete and never reword. The Tauri embedding proof never enters production wiring. app/src-tauri/src/hylla.rs:387-412, anchor_state existing, is a cfg-test state helper that constructs LiveFeApi::new directly at :398-401 and injects testing::content_embedding_runtime. graph_head_command_advances_after_a_real_write calls it at :735, anchor_state existing. Production start-up resolves the runtime inside build_state_from at :260-334, anchor_state existing, specifically at :316-327 where resolve_content_embedding_runtime runs against the cascade. The injection route structurally cannot reach that code, so the acceptance clause it was written for stays undemonstrated. FIX. Drive build_state_from with an explicit cascade whose declared route resolves against a loopback embeddings fixture, and assert embeddings land through the production path. The existing explicit_cascade helper at :487-494, anchor_state existing, is the seam, and the sibling proofs at :536, :608, :643 and :673 already use it, so this is the established idiom rather than a new one. ORCH ACTION, FLAG BEFORE DISPATCH. The loopback fixture spawn_echo_embeddings_server lives in crates/hylla-test-support/src/fixture_server.rs:167, anchor_state existing, and app/src-tauri may not currently take hylla-test-support as a dev-dependency. Any manifest edit is orch's, never the builder's. If orch declines the dev-dependency, escalate rather than reverting to injection. ORDERING. Serial behind MD-7, same file and same command. ALSO INTERACTS WITH MD-13, which owns the fixture server's lifecycle, so if MD-13 changes that function's signature this record re-derives against the shipped one.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-7",
+    "MD-SEAL"
+  ],
+  "paths": [
+    "app/src-tauri/src/hylla.rs"
+  ],
+  "crates": [
+    "app/src-tauri"
+  ],
+  "acceptance": [
+    "A test constructs HyllaState through build_state_from with an explicit cascade, never through the cfg-test injection helper, and an ingest of eligible content through that state persists embedding rows read back through the real vector index.",
+    "The proof discriminates. Removing the embedding declaration from the explicit cascade must produce the typed refusal rather than a silent pass, and removing resolve_content_embedding_runtime's result from build_state_from must turn the positive test RED. State both observed failures from actual mutated runs, because a QA twin cannot execute a discrimination mutation.",
+    "The cfg-test injection helper is not deleted. State which remaining tests still legitimately use it and why they cannot go through build_state_from.",
+    "No process environment variable is mutated by any test here. The assert_hermetic_env_unset discipline at hylla.rs:494-501 continues to hold."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 90,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast. A workspace command is NOT evidence because app/src-tauri is workspace-excluded."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

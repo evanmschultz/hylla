@@ -1,0 +1,45 @@
+{
+  "id": "MD-8",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Single-cascade agreement test learns to fail",
+  "objective": "VACUOUS ORACLE, replace, never delete and never reword. crates/hylla-cli/src/cmd/common.rs:780-815, anchor_state existing, is returned_cascade_re_resolves_the_width_the_corpus_opened_at. It opens the corpus through open_corpus_with_cascade at :439, anchor_state existing, then re-resolves the width off the returned cascade at :803-809. Over an unchanged config file a SECOND independently built cascade resolves the identical width too, so the test passes whether one cascade or two were used. It cannot observe the property it names, which the doc comment at :775-779 states as the whole point of returning the cascade. FIX. Introduce the discrimination that makes the two cases differ. MUTATE THE PINNED CONFIG FILE ON DISK between the open and the re-resolve, then assert the RETURNED cascade still yields the ORIGINAL width and provenance. A rebuilt cascade would read the mutated file and answer differently, so the assertion now separates the two. NO PROCESS ENVIRONMENT IS TOUCHED, the file is inside the test's own tempdir and assert_hermetic_env_unset at :494 stays. THIS NEEDS A DISCRIMINATION MUTATION AND IS THEREFORE SCHEDULED TO THE BUILD LANE. A QA twin cannot execute one. ORDERING. Shares -p hylla-cli with MD-1 and MD-9, so all three are serial on that crate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-1",
+    "MD-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/common.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "The config file is rewritten with a different embedding_dim after open_corpus_with_cascade returns, and the returned cascade still re-resolves the ORIGINAL value AND the original Provenance::File. Building a fresh cascade from the same path at that moment must resolve the NEW value. Assert both, so the test proves the two differ rather than asserting only that one holds.",
+    "Replacing the returned cascade with a freshly built one inside the assertion must turn this RED. State the observed failure from an actual mutated run.",
+    "The live-index-width assertion at common.rs:795-801 survives unmodified, so the mutation cannot be mistaken for a width change in the corpus itself.",
+    "No test in this module mutates the process environment. rg -n set_var crates/hylla-cli/src/cmd/common.rs returns ZERO."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 45,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(returned_cascade)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
