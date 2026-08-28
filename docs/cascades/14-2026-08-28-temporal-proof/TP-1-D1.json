@@ -21,7 +21,9 @@
     "hylla-ingest"
   ],
   "acceptance": [
-    "After ingest at c1 then c2, the modified symbol's c1 row has version_end SET and a NEW row is open.|Total row count never DECREASES across the two ingests - nothing is physically deleted.|The expected values come from the recipe, not from the ingest report."
+    "After ingest at c1 then c2, the modified symbol's c1 row has version_end SET and a NEW row is open.",
+    "Total row count never DECREASES across the two ingests - nothing is physically deleted.",
+    "The expected values come from the recipe, not from the ingest report."
   ],
   "context_blocks": [],
   "sizing": {

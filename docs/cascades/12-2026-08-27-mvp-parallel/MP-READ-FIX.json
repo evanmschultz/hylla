@@ -20,7 +20,11 @@
     "hylla-mcp"
   ],
   "acceptance": [
-    "A session bound to the artifact but NOT owning the working band is REFUSED a read of that band's in-flight bytes. Prove it with two distinct session identities against one artifact - the shipped tests are all single-session and structurally cannot see this.|The whole-file arm passes the SAME trust gate as the located arm. A locator-less node has no file path to canonicalize, so decide deliberately what trust is checked against and say why - if the honest answer is that the node's artifact must be trusted, say that.|BOTH new tests must FAIL on the pre-fix bytes. Run them red first and paste it.|Do not weaken the located arm's existing trust or scope checks, and keep registry-router parity green.|If closing the cross-session gap means a read now needs the band owner, state plainly which legitimate callers that refuses - a fix that locks out the intended agent is not a fix."
+    "A session bound to the artifact but NOT owning the working band is REFUSED a read of that band's in-flight bytes. Prove it with two distinct session identities against one artifact - the shipped tests are all single-session and structurally cannot see this.",
+    "The whole-file arm passes the SAME trust gate as the located arm. A locator-less node has no file path to canonicalize, so decide deliberately what trust is checked against and say why - if the honest answer is that the node's artifact must be trusted, say that.",
+    "BOTH new tests must FAIL on the pre-fix bytes. Run them red first and paste it.",
+    "Do not weaken the located arm's existing trust or scope checks, and keep registry-router parity green.",
+    "If closing the cross-session gap means a read now needs the band owner, state plainly which legitimate callers that refuses - a fix that locks out the intended agent is not a fix."
   ],
   "context_blocks": [],
   "sizing": {

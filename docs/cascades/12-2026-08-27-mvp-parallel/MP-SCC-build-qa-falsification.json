@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification: A partially enriched cycle stops re-offering its finished members",
   "objective": "Attack to REFUTE the shipped work. Hunt: a vacuous test shape; an acceptance clause no test can fail; a claim in the record the diff does not support; scope the builder exceeded; a validation run that did not cover a crate consuming what changed. TARGET OBJECTIVE: SOL REFUTED THE RESTART PROOF AT MAJOR, and the counterexample is a real token-re-spend hole. With eligible nodes A and B in a dependency CYCLE - A depends on B and B depends on A - where A is already enriched and B is not, readiness marks A satisfied, but the SCC unit is not FULLY satisfied so ready() emits ALL unit members, A included. The final projection strips only policy-INELIGIBLE ids, never already-ENRICHED ones. So A is re-offered and its tokens may be spent again - exactly the harm the crash-recovery contract exists to prevent. The shipped restart test used an ACYCLIC fixture and structurally could not see this.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MP-SCC"
@@ -15,7 +15,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "An already-enriched member of a partially complete cycle is NOT re-offered. Prove it with the concrete A-B cycle Sol named, against real libsql.|The unit must still be emitted for its UNFINISHED members - do not fix this by suppressing the whole unit, which would deadlock the cycle.|The new test FAILS on pre-fix bytes. Run it red first and paste it.|Do not consult enrichment LEVEL - readiness is a per-unit dependency predicate.|State what a restart costs before and after, in nodes re-summarized, for the cyclic case."
+    "An already-enriched member of a partially complete cycle is NOT re-offered. Prove it with the concrete A-B cycle Sol named, against real libsql.",
+    "The unit must still be emitted for its UNFINISHED members - do not fix this by suppressing the whole unit, which would deadlock the cycle.",
+    "The new test FAILS on pre-fix bytes. Run it red first and paste it.",
+    "Do not consult enrichment LEVEL - readiness is a per-unit dependency predicate.",
+    "State what a restart costs before and after, in nodes re-summarized, for the cyclic case."
   ],
   "context_blocks": [],
   "sizing": {
@@ -31,5 +35,11 @@
   "target_id": "MP-SCC",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "b59fd2c3 verified"
+    ],
+    "ts": "2026-08-28"
+  }
 }

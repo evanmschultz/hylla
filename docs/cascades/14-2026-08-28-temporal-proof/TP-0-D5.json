@@ -20,7 +20,8 @@
     "hylla-ingest"
   ],
   "acceptance": [
-    "ASSERTS the resolved corpus path is none of: the G12 dogfood root, the io.hylla.app-dev leaf, or .hylla/dogfood-fe3b-e4c0.db. REFUSES to run otherwise - a warning is not acceptance.|A MISSING embedding declaration makes ingest reject BEFORE any mutation (DL-161), asserted as an explicit negative case: the assertion is that no row was written, not merely that an error was returned."
+    "ASSERTS the resolved corpus path is none of: the G12 dogfood root, the io.hylla.app-dev leaf, or .hylla/dogfood-fe3b-e4c0.db. REFUSES to run otherwise - a warning is not acceptance.",
+    "A MISSING embedding declaration makes ingest reject BEFORE any mutation (DL-161), asserted as an explicit negative case: the assertion is that no row was written, not merely that an error was returned."
   ],
   "context_blocks": [],
   "sizing": {

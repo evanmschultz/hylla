@@ -21,7 +21,8 @@
     "hylla-test-support"
   ],
   "acceptance": [
-    "Two builds in two separate temp dirs produce byte-identical commit hashes - asserted against each other, not against a hardcoded constant.|The build FAILS LOUD if any identity or time field is left to the environment rather than pinned by the recipe."
+    "Two builds in two separate temp dirs produce byte-identical commit hashes - asserted against each other, not against a hardcoded constant.",
+    "The build FAILS LOUD if any identity or time field is left to the environment rather than pinned by the recipe."
   ],
   "context_blocks": [],
   "sizing": {

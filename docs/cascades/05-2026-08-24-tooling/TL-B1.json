@@ -21,7 +21,8 @@
     "A persona with NO declaration FAILS CLOSED, not open. Absence of policy is not permission. This closes the fail-open-by-omission residual documented at docs/cascades/FORMAT.md:138-143, where five personas were unconfined purely because nobody added their names.",
     "Enforcement stays PATH-BASED (realpath containment), never a verb denylist. HYLLA.md section 1 records why deny-by-name is not a capability boundary, and ta's verb denylist was bypassed by a planner writing 11 node records through the shell.",
     "Existing behaviour is preserved for the six already-confined personas: same allow/deny outcomes, proven by the existing suite still passing unmodified except where a case now asserts the declaration path.",
-    "subagent_gate_test.py covers: a valid declaration enforced; a MISSING declaration failing closed; a MALFORMED declaration hard-failing with the persona named; both spaced and attached redirect forms (>path, >>path, N>path, >|path) - the attached form is load-bearing, the suite was 32/32 green while two attached-form bypasses were live.",
+    "subagent_gate_test.py covers: a valid declaration enforced; a MISSING declaration failing closed; a MALFORMED declaration hard-failing with the persona named; both spaced and attached redirect forms (>path, >>path, N>path, >",
+    "path) - the attached form is load-bearing, the suite was 32/32 green while two attached-form bypasses were live.",
     "Each new case is demonstrated RED against the pre-change gate and GREEN after. Report the literal output of both runs. A case green both before and after proves nothing."
   ],
   "context_blocks": [

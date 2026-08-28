@@ -23,7 +23,11 @@
     "hylla-storage"
   ],
   "acceptance": [
-    "Walks, then calls the seam ONCE with the whole id set - not once per node.|The report carries candidates versus marked. A candidate with no enrichment is a REPORTED non-mark, never a silent drop.|It NEVER regenerates a summary and never touches any LLM surface. INV-217 is mark-stale.|Runs against real on-disk libsql: after the call, BOTH the column and the JSON field read true for every marked ancestor.|count(*) is BANNED as the oracle - enumerate, or count a named column (DL-192)."
+    "Walks, then calls the seam ONCE with the whole id set - not once per node.",
+    "The report carries candidates versus marked. A candidate with no enrichment is a REPORTED non-mark, never a silent drop.",
+    "It NEVER regenerates a summary and never touches any LLM surface. INV-217 is mark-stale.",
+    "Runs against real on-disk libsql: after the call, BOTH the column and the JSON field read true for every marked ancestor.",
+    "count(*) is BANNED as the oracle - enumerate, or count a named column (DL-192)."
   ],
   "context_blocks": [],
   "sizing": {

@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification: The FE stops surfacing retracted nodes that MCP suppresses",
   "objective": "Attack to REFUTE the shipped work. Hunt: a vacuous test shape; an acceptance clause no test can fail; a claim in the record the diff does not support; scope the builder exceeded; a validation run that did not cover a crate consuming what changed. TARGET OBJECTIVE: TWO DIVERGENT PRODUCTION SEARCH PATHS WITH NO SHARED CONTRACT, and the divergence is user-visible. MCP calls search_weighted with blend weights and records activation; fe-api calls plain search with NO veracity gating, NO activation decay, NO UCB and NO reinforcement. Byte-verified consequence: A RETRACTED NODE at veracity zero is SUPPRESSED in MCP and SURFACED in the FE. Same corpus, same query, two answers - and the FE gives the wrong one.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MP-SEARCH"
@@ -15,7 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The FE search path applies the same veracity gating as MCP, so a retracted node is not surfaced. Prove it with a retracted node in a real corpus queried through BOTH paths, asserting the same answer.|Decide deliberately whether the FE should also RECORD ACTIVATION, and justify it. Reinforcing on every FE keystroke may be wrong; suppressing a retracted node is not optional. These are separate questions and the acceptance only forces the second.|If the honest fix is a shared helper both paths call, say so - two paths with no shared contract is the root cause and a third divergent copy would be worse."
+    "The FE search path applies the same veracity gating as MCP, so a retracted node is not surfaced. Prove it with a retracted node in a real corpus queried through BOTH paths, asserting the same answer.",
+    "Decide deliberately whether the FE should also RECORD ACTIVATION, and justify it. Reinforcing on every FE keystroke may be wrong; suppressing a retracted node is not optional. These are separate questions and the acceptance only forces the second.",
+    "If the honest fix is a shared helper both paths call, say so - two paths with no shared contract is the root cause and a third divergent copy would be worse."
   ],
   "context_blocks": [],
   "sizing": {
@@ -31,5 +33,11 @@
   "target_id": "MP-SEARCH",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "823a5116 api.rs now calls search_weighted. Test asserts clean outranks retracted, retracted score exactly 0.0, FE order equals the weighted call, AND the unweighted hylla_search::search gives both hits EQUAL scores, which is a real divergence control that reds if the weighted call is deleted. Activation-not-recorded is locked by an empty-activations assertion. MINOR, the second arm is the ranking leg with identical weights, not the MCP tool itself, disclosed in the record. 854 tests green across the six touched crates."
+    ],
+    "ts": "2026-08-28"
+  }
 }

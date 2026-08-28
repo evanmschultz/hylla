@@ -20,7 +20,8 @@
     "hylla-config"
   ],
   "acceptance": [
-    "The defaults ship as a user-editable DEFINITION, not a compiled constant a user cannot override. HYLLA.md's first rule governs here.|The resolved type carries provenance, mirroring the weights module's shape."
+    "The defaults ship as a user-editable DEFINITION, not a compiled constant a user cannot override. HYLLA.md's first rule governs here.",
+    "The resolved type carries provenance, mirroring the weights module's shape."
   ],
   "context_blocks": [],
   "sizing": {

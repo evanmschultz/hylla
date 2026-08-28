@@ -13,7 +13,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A review_due node is RE-OFFERED. FALSIFIER: a review_due node absent from the ready batch.|A non-stale enriched node is still satisfied.|The node stays in the core set so the SCC and level derivation is byte-identical.|A partially-satisfied cycle still strips only its satisfied members.|The submit guard is NOT weakened - the submit handler already clears the flag before CAS, so a completed re-summarization never trips it."
+    "A review_due node is RE-OFFERED. FALSIFIER: a review_due node absent from the ready batch.",
+    "A non-stale enriched node is still satisfied.",
+    "The node stays in the core set so the SCC and level derivation is byte-identical.",
+    "A partially-satisfied cycle still strips only its satisfied members.",
+    "The submit guard is NOT weakened - the submit handler already clears the flag before CAS, so a completed re-summarization never trips it."
   ],
   "context_blocks": [],
   "sizing": {

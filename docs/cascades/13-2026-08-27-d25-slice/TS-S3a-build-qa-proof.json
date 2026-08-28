@@ -15,7 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "--capability is REQUIRED and non-empty; an empty string is a typed refusal, not an accepted value.|The three invalidated tests are RE-DERIVED and updated to the required shape, never deleted.|SCOPE HONESTY: this droplet does NOT make the command execute anything - the handler still ends at a definition lookup. Do not wire execution here; that is a later node."
+    "--capability is REQUIRED and non-empty; an empty string is a typed refusal, not an accepted value.",
+    "The three invalidated tests are RE-DERIVED and updated to the required shape, never deleted.",
+    "SCOPE HONESTY: this droplet does NOT make the command execute anything - the handler still ends at a definition lookup. Do not wire execution here; that is a later node."
   ],
   "context_blocks": [],
   "sizing": {

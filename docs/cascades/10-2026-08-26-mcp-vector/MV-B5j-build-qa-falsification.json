@@ -19,7 +19,9 @@
     "hylla-fe-api"
   ],
   "acceptance": [
-    "Every finding names a concrete failing input or state, tagged BLOCKING / MAJOR / MINOR.|Specifically probe whether rustfmt or an ordinary rename can red the source-form test, and whether that is a false-positive cost worth naming.|State whether any OTHER production guard in this file has the same debug_assert exposure and is unpinned."
+    "Every finding names a concrete failing input or state, tagged BLOCKING / MAJOR / MINOR.",
+    "Specifically probe whether rustfmt or an ordinary rename can red the source-form test, and whether that is a false-positive cost worth naming.",
+    "State whether any OTHER production guard in this file has the same debug_assert exposure and is unpinned."
   ],
   "context_blocks": [],
   "sizing": {

@@ -19,7 +19,10 @@
     "hylla-mcp"
   ],
   "acceptance": [
-    "A superseded-checkpoint refusal is classified as a CALLER-actionable condition at BOTH surfaces, not a server fault. Choose the status deliberately and say why - a conflict and a bad-request read differently to an operator.|A test asserts the STATUS and the MCP error classification, not only the body. A body-only assertion passes today and would have caught neither defect.|Say whether OTHER variants are wrongly absorbed by either wildcard, and list them. Do not fix them here unless trivial - the sweep is the deliverable, the parked list is fine.|Do not remove either wildcard. An exhaustive match over a public error enum would break on every upstream addition; the wildcard is the right default and the named arms are the fix."
+    "A superseded-checkpoint refusal is classified as a CALLER-actionable condition at BOTH surfaces, not a server fault. Choose the status deliberately and say why - a conflict and a bad-request read differently to an operator.",
+    "A test asserts the STATUS and the MCP error classification, not only the body. A body-only assertion passes today and would have caught neither defect.",
+    "Say whether OTHER variants are wrongly absorbed by either wildcard, and list them. Do not fix them here unless trivial - the sweep is the deliverable, the parked list is fine.",
+    "Do not remove either wildcard. An exhaustive match over a public error enum would break on every upstream addition; the wildcard is the right default and the named arms are the fix."
   ],
   "context_blocks": [],
   "sizing": {

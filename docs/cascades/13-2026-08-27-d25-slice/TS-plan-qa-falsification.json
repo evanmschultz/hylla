@@ -13,7 +13,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "One real agent spawns through the production path and its audit row is READ BACK, never inferred.|An unbound capability refuses with ZERO audit run-row delta - admission precedes assembly and the ordering IS the invariant.|The slice does not claim authority pinning: it keeps zero tools by declaration, so it pins nothing. Named residual."
+    "One real agent spawns through the production path and its audit row is READ BACK, never inferred.",
+    "An unbound capability refuses with ZERO audit run-row delta - admission precedes assembly and the ordering IS the invariant.",
+    "The slice does not claim authority pinning: it keeps zero tools by declaration, so it pins nothing. Named residual."
   ],
   "context_blocks": [],
   "sizing": {

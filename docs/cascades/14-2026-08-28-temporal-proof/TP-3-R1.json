@@ -13,7 +13,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "An enumerated call-site table separating production from test callers, each verified against its file's cfg(test) boundary.|No bare absence claim - every negative is qualified and evidenced."
+    "An enumerated call-site table separating production from test callers, each verified against its file's cfg(test) boundary.",
+    "No bare absence claim - every negative is qualified and evidenced."
   ],
   "context_blocks": [],
   "sizing": {

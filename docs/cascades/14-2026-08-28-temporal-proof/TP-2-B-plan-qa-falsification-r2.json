@@ -13,7 +13,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A GDD commit marks the containment ancestors of the nodes it published stale, through the SAME writer the retraction leg uses.|GDD REINGEST still marks nothing - the in-session edit path is deliberately untouched and its module doc stays accurate.|THE MARK RUNS AFTER PROMOTION COMMITS, NOT INSIDE ITS TRANSACTION. Promotion is ONE atomic transaction and the stale-mark is a separate narrow operation; joining them would require relaxing exactly the anti-smuggling guards that fork 1 refused to relax. The consequence is explicit and must be handled, not hidden: a crash between promotion and mark leaves ancestors unmarked. The mark MUST therefore be IDEMPOTENT and RE-DERIVABLE from committed state, so a later run reaches the same set - never a fire-and-forget whose loss is silent."
+    "A GDD commit marks the containment ancestors of the nodes it published stale, through the SAME writer the retraction leg uses.",
+    "GDD REINGEST still marks nothing - the in-session edit path is deliberately untouched and its module doc stays accurate.",
+    "THE MARK RUNS AFTER PROMOTION COMMITS, NOT INSIDE ITS TRANSACTION. Promotion is ONE atomic transaction and the stale-mark is a separate narrow operation; joining them would require relaxing exactly the anti-smuggling guards that fork 1 refused to relax. The consequence is explicit and must be handled, not hidden: a crash between promotion and mark leaves ancestors unmarked. The mark MUST therefore be IDEMPOTENT and RE-DERIVABLE from committed state, so a later run reaches the same set - never a fire-and-forget whose loss is silent."
   ],
   "context_blocks": [],
   "sizing": {

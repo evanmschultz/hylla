@@ -19,7 +19,9 @@
     "hylla-model"
   ],
   "acceptance": [
-    "Every finding names a concrete failing input or state, not a style objection.|The version-gate claim is EXECUTED, not argued: show what an old reader does with a new payload, or say plainly it was not executed.|State whether the reason reaches a SERIALIZED consumer or stops inside the process - MV-B6b owns the wire, so a gap here is scope, not a defect, and must be labelled as such."
+    "Every finding names a concrete failing input or state, not a style objection.",
+    "The version-gate claim is EXECUTED, not argued: show what an old reader does with a new payload, or say plainly it was not executed.",
+    "State whether the reason reaches a SERIALIZED consumer or stops inside the process - MV-B6b owns the wire, so a gap here is scope, not a defect, and must be labelled as such."
   ],
   "context_blocks": [],
   "sizing": {

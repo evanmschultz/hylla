@@ -13,7 +13,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The git-hash arm becomes WHERE git_hash = ? against the existing partial UNIQUE index.|A DEFAULTED trait method is BANNED here - HYLLA.md section 11 records the measured trap of five defaulted methods, two missed forwarders, a green cargo check and a red CI. Every impl Storage double is updated explicitly.|resolve_version_range genuinely needs the full row set because it folds on the version axis - only the git-hash arm is point-lookupable. Do not break it."
+    "The git-hash arm becomes WHERE git_hash = ? against the existing partial UNIQUE index.",
+    "A DEFAULTED trait method is BANNED here - HYLLA.md section 11 records the measured trap of five defaulted methods, two missed forwarders, a green cargo check and a red CI. Every impl Storage double is updated explicitly.",
+    "resolve_version_range genuinely needs the full row set because it folds on the version axis - only the git-hash arm is point-lookupable. Do not break it."
   ],
   "context_blocks": [],
   "sizing": {

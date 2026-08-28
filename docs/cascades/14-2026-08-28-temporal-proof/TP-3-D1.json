@@ -21,7 +21,9 @@
     "hylla-mcp"
   ],
   "acceptance": [
-    "Each of the three tiers returns exactly the graph as of that point, no more and no less.|All four inequalities are exercised, not just the equality case.|The expectation is derived from the fixture recipe, never from a prior query's output."
+    "Each of the three tiers returns exactly the graph as of that point, no more and no less.",
+    "All four inequalities are exercised, not just the equality case.",
+    "The expectation is derived from the fixture recipe, never from a prior query's output."
   ],
   "context_blocks": [],
   "sizing": {

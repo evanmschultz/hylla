@@ -15,7 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Under an ISOLATED data dir, mint through the built binary, then read the admission row back THROUGH LIBSQL (DL-192 bans the external sqlite3 binary here) and assert the printed token appears in no column while its hash matches.|Capture the operator UX: does the printed line feed workflow run verbatim.|Raw stdout and the row dump preserved as evidence. Zero mutation outside the isolated dir."
+    "Under an ISOLATED data dir, mint through the built binary, then read the admission row back THROUGH LIBSQL (DL-192 bans the external sqlite3 binary here) and assert the printed token appears in no column while its hash matches.",
+    "Capture the operator UX: does the printed line feed workflow run verbatim.",
+    "Raw stdout and the row dump preserved as evidence. Zero mutation outside the isolated dir."
   ],
   "context_blocks": [],
   "sizing": {

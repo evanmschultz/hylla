@@ -13,7 +13,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Working rows are invisible to every historical committed read, proven through the production path.|Promotion closes pre-session rows at the right snapshot and deletes residue in ONE transaction.|Abandon leaves zero residue."
+    "Working rows are invisible to every historical committed read, proven through the production path.",
+    "Promotion closes pre-session rows at the right snapshot and deletes residue in ONE transaction.",
+    "Abandon leaves zero residue."
   ],
   "context_blocks": [],
   "sizing": {

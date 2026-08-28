@@ -13,7 +13,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "No droplet minted by TP-2-A-11 or TP-2-B dispatches until BOTH lenses pass over the tree AS IT STANDS THEN - not as it stood at the first seal.|The shared-file enumeration is RE-DERIVED at this point, not inherited. The first seal's enumeration was wrong twice; an inherited one would be wrong a third time.|Every over-budget justification in the new subtrees is checked against whether a sibling node already contradicts it - that check has now caught two rationalizations."
+    "No droplet minted by TP-2-A-11 or TP-2-B dispatches until BOTH lenses pass over the tree AS IT STANDS THEN - not as it stood at the first seal.",
+    "The shared-file enumeration is RE-DERIVED at this point, not inherited. The first seal's enumeration was wrong twice; an inherited one would be wrong a third time.",
+    "Every over-budget justification in the new subtrees is checked against whether a sibling node already contradicts it - that check has now caught two rationalizations."
   ],
   "context_blocks": [],
   "sizing": {

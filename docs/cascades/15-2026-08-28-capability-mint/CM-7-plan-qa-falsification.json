@@ -13,7 +13,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The admission schema carries artifact, branch and snapshot, NOT NULL.|Mint pins them; the future admit compares them.|Single-use is decided EXPLICITLY here rather than left implied - a consumed marker, or a stated and documented decision that capabilities are reusable."
+    "The admission schema carries artifact, branch and snapshot, NOT NULL.",
+    "Mint pins them; the future admit compares them.",
+    "Single-use is decided EXPLICITLY here rather than left implied - a consumed marker, or a stated and documented decision that capabilities are reusable."
   ],
   "context_blocks": [],
   "sizing": {

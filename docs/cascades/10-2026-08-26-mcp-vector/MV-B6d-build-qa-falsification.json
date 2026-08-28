@@ -19,7 +19,10 @@
     "hylla-storage-libsql"
   ],
   "acceptance": [
-    "Every finding names a concrete failing input or state, tagged BLOCKING / MAJOR / MINOR.|Specifically probe whether the loosened gate now lets a CORRUPT row reach a check that previously never saw it, and whether that check is sufficient.|State whether any path can DECODE a superseded receipt rather than merely report its version.|Assess the orchestrator's ruling itself - finalized cleans, applied fails loud - and say whether the state distinction is sound or whether a hostile row can straddle it."
+    "Every finding names a concrete failing input or state, tagged BLOCKING / MAJOR / MINOR.",
+    "Specifically probe whether the loosened gate now lets a CORRUPT row reach a check that previously never saw it, and whether that check is sufficient.",
+    "State whether any path can DECODE a superseded receipt rather than merely report its version.",
+    "Assess the orchestrator's ruling itself - finalized cleans, applied fails loud - and say whether the state distinction is sound or whether a hostile row can straddle it."
   ],
   "context_blocks": [],
   "sizing": {

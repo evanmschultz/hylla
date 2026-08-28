@@ -19,7 +19,12 @@
     "hylla-storage-libsql"
   ],
   "acceptance": [
-    "A superseded payload version fails loud in EVERY state - finalized and applied alike - with ZERO corpus mutation on that path. The state-based carve-out is gone.|The typed error carries the artifact, the version found, the version expected, and a stated remedy. Assert the rendered message contains all four; a test that only matches the error VARIANT does not satisfy this clause.|MV-B6d's two tests are INVERTED rather than deleted - the finalized case must now assert refusal, and it keeps proving there was NO mutation. Deleting a test to make a suite green buries the case it covered.|The superseded version stays DERIVED from the constant, never a literal, in every test. The sibling's future-version plus-one case stays untouched.|Zero-version and corrupt rejections still precede the version gate and still fail loud - RUN them, do not assert them.|The bump direction is unchanged: nothing about how an OLD reader treats a NEW row may move in this droplet."
+    "A superseded payload version fails loud in EVERY state - finalized and applied alike - with ZERO corpus mutation on that path. The state-based carve-out is gone.",
+    "The typed error carries the artifact, the version found, the version expected, and a stated remedy. Assert the rendered message contains all four; a test that only matches the error VARIANT does not satisfy this clause.",
+    "MV-B6d's two tests are INVERTED rather than deleted - the finalized case must now assert refusal, and it keeps proving there was NO mutation. Deleting a test to make a suite green buries the case it covered.",
+    "The superseded version stays DERIVED from the constant, never a literal, in every test. The sibling's future-version plus-one case stays untouched.",
+    "Zero-version and corrupt rejections still precede the version gate and still fail loud - RUN them, do not assert them.",
+    "The bump direction is unchanged: nothing about how an OLD reader treats a NEW row may move in this droplet."
   ],
   "context_blocks": [],
   "sizing": {

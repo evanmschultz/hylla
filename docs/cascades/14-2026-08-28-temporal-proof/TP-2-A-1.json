@@ -19,7 +19,8 @@
     "hylla-storage"
   ],
   "acceptance": [
-    "The variant's Display names the adapter-lacks-the-op condition.|An unused pub variant emits no warning under -D warnings."
+    "The variant's Display names the adapter-lacks-the-op condition.",
+    "An unused pub variant emits no warning under -D warnings."
   ],
   "context_blocks": [],
   "sizing": {

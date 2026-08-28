@@ -19,7 +19,11 @@
     "hylla-mcp"
   ],
   "acceptance": [
-    "The both-nodes count is verified on the SERIALIZED json, not on an in-process struct, and the expected node ids are shown to derive from the fixture inputs.|Both mutations independently re-run by you with literal RED output, then reverted; state how you confirmed the revert.|The reason match is proven exhaustive - name what happens to the build if a new EmbeddingOmissionReason variant is added upstream.|The three-state null / empty / populated distinction is verified on serialized output.|Sizing re-derived from the real diff."
+    "The both-nodes count is verified on the SERIALIZED json, not on an in-process struct, and the expected node ids are shown to derive from the fixture inputs.",
+    "Both mutations independently re-run by you with literal RED output, then reverted; state how you confirmed the revert.",
+    "The reason match is proven exhaustive - name what happens to the build if a new EmbeddingOmissionReason variant is added upstream.",
+    "The three-state null / empty / populated distinction is verified on serialized output.",
+    "Sizing re-derived from the real diff."
   ],
   "context_blocks": [],
   "sizing": {

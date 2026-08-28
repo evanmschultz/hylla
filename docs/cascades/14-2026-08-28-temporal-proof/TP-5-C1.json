@@ -104,7 +104,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Raw artifacts promoted to docs/evidence/.|HANDOFF section 4b carve-out bullets rewritten with measured state.|Every leg that stayed RED is named, with why, and is not described as closed."
+    "Raw artifacts promoted to docs/evidence/.",
+    "HANDOFF section 4b carve-out bullets rewritten with measured state.",
+    "Every leg that stayed RED is named, with why, and is not described as closed."
   ],
   "context_blocks": [],
   "sizing": {

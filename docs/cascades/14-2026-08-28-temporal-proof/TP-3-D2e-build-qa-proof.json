@@ -13,7 +13,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A search for the old method across crates and app/src-tauri/src returns ZERO.|The existing MCP-boundary refusals stay UNTOUCHED. This is defense in depth, not a replacement - re-derive their location before touching anything near them."
+    "A search for the old method across crates and app/src-tauri/src returns ZERO.",
+    "The existing MCP-boundary refusals stay UNTOUCHED. This is defense in depth, not a replacement - re-derive their location before touching anything near them."
   ],
   "context_blocks": [],
   "sizing": {

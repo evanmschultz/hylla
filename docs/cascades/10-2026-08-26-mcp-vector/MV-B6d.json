@@ -19,7 +19,11 @@
     "hylla-storage-libsql"
   ],
   "acceptance": [
-    "A FINALIZED checkpoint at a superseded payload version is REPORTED and cleaned so ingest proceeds, never a hard failure that wedges the artifact. Precedent is HYLLA.md section 1: ingest is the reconcile path and stranded working rows get a fail-loud report plus auto-clean. Reported is not optional - a silent clean is a NO SILENT CAPS violation.|An APPLIED checkpoint at a superseded version is a DIFFERENT case and MUST still fail loud: it describes an in-flight run that a new binary cannot safely resume, and resuming or discarding it silently risks real data. Treat the two states differently and say why in the code's WHY comment.|A test proves the upgrade path end to end against REAL libsql: write a row at a superseded version, hydrate on the current constant, and assert ingest PROCEEDS with the event reported. Derive the expected version from the constant minus one, never from a literal that a future bump strips of meaning.|The corrupt, cardinality and zero-version rejections all still fail loud and are unchanged - prove it, do not assert it.|No production adapter silently accepts an unreadable receipt as valid data."
+    "A FINALIZED checkpoint at a superseded payload version is REPORTED and cleaned so ingest proceeds, never a hard failure that wedges the artifact. Precedent is HYLLA.md section 1: ingest is the reconcile path and stranded working rows get a fail-loud report plus auto-clean. Reported is not optional - a silent clean is a NO SILENT CAPS violation.",
+    "An APPLIED checkpoint at a superseded version is a DIFFERENT case and MUST still fail loud: it describes an in-flight run that a new binary cannot safely resume, and resuming or discarding it silently risks real data. Treat the two states differently and say why in the code's WHY comment.",
+    "A test proves the upgrade path end to end against REAL libsql: write a row at a superseded version, hydrate on the current constant, and assert ingest PROCEEDS with the event reported. Derive the expected version from the constant minus one, never from a literal that a future bump strips of meaning.",
+    "The corrupt, cardinality and zero-version rejections all still fail loud and are unchanged - prove it, do not assert it.",
+    "No production adapter silently accepts an unreadable receipt as valid data."
   ],
   "context_blocks": [],
   "sizing": {

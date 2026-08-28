@@ -35,11 +35,11 @@ SETTABLE = {"status", "title", "objective", "risky", "require_children_complete"
 SEALING = {"supported", "sealed", "sealed-pre-fork", "supported-pre-fork"}
 
 
-def _split(vals) -> list:
-    """Flatten repeated and comma-separated list args into one element per item."""
+def _split(vals, sep: str = ",") -> list:
+    """Flatten repeated and `sep`-separated list args into one element per item."""
     out = []
     for v in vals or []:
-        out.extend(p.strip() for p in v.split(",") if p.strip())
+        out.extend(p.strip() for p in v.split(sep) if p.strip())
     return out
 
 
@@ -92,7 +92,10 @@ def cmd_create(a):
         # so the concurrent-write detector goes blind and the checker reports GREEN over a
         # genuine hazard. Measured: 15 droplets in one cascade.
         "paths": _split(a.paths), "crates": _split(a.crates),
-        "acceptance": a.acceptance or [], "context_blocks": [],
+        # ONE clause per element, same reason as paths: a pipe-packed clause is one opaque string
+        # to every consumer, so a QA twin minted from a target's clause LIST stops being an exact
+        # copy of the contract it grades. Measured on a seal-gating twin.
+        "acceptance": _split(a.acceptance, "|"), "context_blocks": [],
         "sizing": {"prod_symbols": a.prod_symbols, "prod_loc": a.prod_loc,
                    "test_loc": a.test_loc, "prod_files": a.prod_files},
         "validation_plan": a.validation_plan or [], "unknowns": [], "seams": [],

@@ -19,7 +19,9 @@
     "hylla-mcp"
   ],
   "acceptance": [
-    "Every finding names a concrete failing input or state and is tagged BLOCKING / MAJOR / MINOR.|Address the two residuals the builder named - the vectorless-versus-unknown null collapse, and the absence of a completeness assertion at the MCP surface - and say whether either is worse than recorded.|State plainly whether an unembedded eligible node can still reach a caller unreported through ANY path in this file."
+    "Every finding names a concrete failing input or state and is tagged BLOCKING / MAJOR / MINOR.",
+    "Address the two residuals the builder named - the vectorless-versus-unknown null collapse, and the absence of a completeness assertion at the MCP surface - and say whether either is worse than recorded.",
+    "State plainly whether an unembedded eligible node can still reach a caller unreported through ANY path in this file."
   ],
   "context_blocks": [],
   "sizing": {

@@ -19,7 +19,10 @@
     "hylla-cli"
   ],
   "acceptance": [
-    "EXECUTED, both directions, over a real hylla serve stdio session: the edit REFUSES with the lsp-unavailable tag before registration and SUCCEEDS after. Paste both literal payloads.|The refusal is matched on the typed WIRE TAG, never on message prose - a substring of an error message is not a contract.|The registration goes through the SHIPPED hylla lsp command, not a direct settings write. Proving the gate lifts via a back door proves nothing about the operator path.|State plainly what this test does NOT cover."
+    "EXECUTED, both directions, over a real hylla serve stdio session: the edit REFUSES with the lsp-unavailable tag before registration and SUCCEEDS after. Paste both literal payloads.",
+    "The refusal is matched on the typed WIRE TAG, never on message prose - a substring of an error message is not a contract.",
+    "The registration goes through the SHIPPED hylla lsp command, not a direct settings write. Proving the gate lifts via a back door proves nothing about the operator path.",
+    "State plainly what this test does NOT cover."
   ],
   "context_blocks": [],
   "sizing": {

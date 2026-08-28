@@ -25,7 +25,12 @@
     "hylla-storage"
   ],
   "acceptance": [
-    "The mark runs at ONE site after settle, covering all three promote paths, still under the exclusive guard. It is NOT inside the promote transaction.|It uses the retraction lane's writer via the derivation droplet - NO second copy of the walk-then-mark.|IDEMPOTENT: re-running for the same committed snapshot marks the same set and changes nothing already marked.|The commit output gains a REPORTED mark outcome - candidates versus marked, or the typed failure. A mark failure does NOT fail the commit, because promotion already landed - but it is NEVER silent, and the field carries the snapshot so a later run can act on it.|It NEVER regenerates a summary and never touches an LLM surface.|Real on-disk libsql: after a commit, BOTH the column and the JSON field read true for every ancestor. Enumerate; count(*) banned."
+    "The mark runs at ONE site after settle, covering all three promote paths, still under the exclusive guard. It is NOT inside the promote transaction.",
+    "It uses the retraction lane's writer via the derivation droplet - NO second copy of the walk-then-mark.",
+    "IDEMPOTENT: re-running for the same committed snapshot marks the same set and changes nothing already marked.",
+    "The commit output gains a REPORTED mark outcome - candidates versus marked, or the typed failure. A mark failure does NOT fail the commit, because promotion already landed - but it is NEVER silent, and the field carries the snapshot so a later run can act on it.",
+    "It NEVER regenerates a summary and never touches an LLM surface.",
+    "Real on-disk libsql: after a commit, BOTH the column and the JSON field read true for every ancestor. Enumerate; count(*) banned."
   ],
   "context_blocks": [],
   "sizing": {

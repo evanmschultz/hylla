@@ -15,7 +15,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Names the exact line at which a changed-node id set is computable, and which of the three paths the mark sits on - replay, first application, or finalized replay. PROVES a replay neither double-marks nor silently skips.|Re-derives what identifies 'same document, new edition'. Do not infer it from a docstring - show a production surface, or report that none exists.|Names the exact field and site at which a document's byte change is detectable pre-apply, or states that it requires a read the pipeline does not perform.|Discloses which document route was exercised - the markdown builder or the pdfium loader - and names the residual the other route leaves unmeasured.|Zero production edits."
+    "Names the exact line at which a changed-node id set is computable, and which of the three paths the mark sits on - replay, first application, or finalized replay. PROVES a replay neither double-marks nor silently skips.",
+    "Re-derives what identifies 'same document, new edition'. Do not infer it from a docstring - show a production surface, or report that none exists.",
+    "Names the exact field and site at which a document's byte change is detectable pre-apply, or states that it requires a read the pipeline does not perform.",
+    "Discloses which document route was exercised - the markdown builder or the pdfium loader - and names the residual the other route leaves unmeasured.",
+    "Zero production edits."
   ],
   "context_blocks": [],
   "sizing": {

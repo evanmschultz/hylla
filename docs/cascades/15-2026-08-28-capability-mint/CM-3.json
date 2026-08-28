@@ -19,7 +19,11 @@
     "hylla-runtime"
   ],
   "acceptance": [
-    "The record is a ROOT: its root id equals its own run id, both parent fields are None, depth is zero.|The ancestry round-trips through serde as a one-element vector EVEN WHEN the workflow id contains a quote and a backslash. That case is the falsifier for hand-built JSON.|The stored hash equals the hash of the returned token.|The token is NOT the run id, and two calls yield distinct tokens.|The rustdoc states plainly that capabilities are REUSABLE as shipped - nothing marks one consumed, so re-presenting a token admits again. Implied would be worse than stated."
+    "The record is a ROOT: its root id equals its own run id, both parent fields are None, depth is zero.",
+    "The ancestry round-trips through serde as a one-element vector EVEN WHEN the workflow id contains a quote and a backslash. That case is the falsifier for hand-built JSON.",
+    "The stored hash equals the hash of the returned token.",
+    "The token is NOT the run id, and two calls yield distinct tokens.",
+    "The rustdoc states plainly that capabilities are REUSABLE as shipped - nothing marks one consumed, so re-presenting a token admits again. Implied would be worse than stated."
   ],
   "context_blocks": [],
   "sizing": {

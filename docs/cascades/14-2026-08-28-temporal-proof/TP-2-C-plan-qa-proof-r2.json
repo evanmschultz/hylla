@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "ROUND 2 \u2014 Sub-plan: a re-ingest must PRESERVE enrichment, not wipe it",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: DEV-RULED. DL-217 already records this verbatim: every builder mints enrichment None and a full ingest gives every node a new version_start regardless of byte change, so EVERY SUMMARY IS WIPED TO NULL - 'churn, not cascade'. The graft that carries enrichment forward EXISTS and is correct, but is wired only to the CAS path, never to ingest or to the candidate apply. Two consequences, both bad: re-ingesting a repo re-spends every summary token from scratch, and INV-217's document trigger is a no-op because marking a destroyed summary stale does nothing. This is the prerequisite for the whole document-revision leg.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -33,5 +33,11 @@
   "target_id": "TP-2-C",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "acceptance EXACT-MATCH to TP-2-C, verified by jq equality against the target record. Premises byte-verified. The graft exists and is CAS-only, graft_open_carryforward at apply.rs:2020 with its only call at apply.rs:482 inside apply_cas and its doc at apply.rs:1995 naming apply_cas. The ready feed satisfied predicate reads presence alone at ready.rs:95 and ready.rs:100, which is exactly why carry-forward alone would be worse than the wipe. TP-2-A-10 exists and its acceptance makes the predicate consult review_due at 1 symbol and 4 prod LOC. require_children_complete is true at TP-2-C.json:32. Probe source retained at docs/evidence/probes/tp2c_probe_enrichment_reingest.rs.txt. UNKNOWN routed up: TP-2-C still has ZERO build droplets, so the TP-2-A-10 ordering it requires is prose-only and check_nodes shared-paths cannot enforce it, ready.rs does not overlap the ingest paths its droplets will take"
+    ],
+    "ts": "2026-08-28"
+  }
 }

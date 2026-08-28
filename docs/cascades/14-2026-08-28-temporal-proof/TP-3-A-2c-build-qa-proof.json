@@ -13,7 +13,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every remaining impl gains an explicit method, enumerated from real bytes.|The temporary default is UNTOUCHED here."
+    "Every remaining impl gains an explicit method, enumerated from real bytes.",
+    "The temporary default is UNTOUCHED here."
   ],
   "context_blocks": [],
   "sizing": {

@@ -13,7 +13,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "An operator can obtain a token that hylla workflow run accepts.|The token NEVER lands in any persisted column, any log, or any serialized report - only its hash is stored.|The mint surface is CLI-ONLY. Never an MCP tool, never a workflow node: DL-186 rests unforgeability on the tool allowlist, so an MCP-reachable mint would dissolve the model.|HONEST LIMIT, stated in the closeout rather than implied: after this cascade --capability is still accepted and DISCARDED. Verification is d2-5's A4b. Minting a token nothing checks is a strictly better state than a flag nothing can satisfy, but it is not authority."
+    "An operator can obtain a token that hylla workflow run accepts.",
+    "The token NEVER lands in any persisted column, any log, or any serialized report - only its hash is stored.",
+    "The mint surface is CLI-ONLY. Never an MCP tool, never a workflow node: DL-186 rests unforgeability on the tool allowlist, so an MCP-reachable mint would dissolve the model.",
+    "HONEST LIMIT, stated in the closeout rather than implied: after this cascade --capability is still accepted and DISCARDED. Verification is d2-5's A4b. Minting a token nothing checks is a strictly better state than a flag nothing can satisfy, but it is not authority."
   ],
   "context_blocks": [],
   "sizing": {

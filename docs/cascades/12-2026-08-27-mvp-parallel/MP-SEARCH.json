@@ -19,7 +19,9 @@
     "hylla-fe-api"
   ],
   "acceptance": [
-    "The FE search path applies the same veracity gating as MCP, so a retracted node is not surfaced. Prove it with a retracted node in a real corpus queried through BOTH paths, asserting the same answer.|Decide deliberately whether the FE should also RECORD ACTIVATION, and justify it. Reinforcing on every FE keystroke may be wrong; suppressing a retracted node is not optional. These are separate questions and the acceptance only forces the second.|If the honest fix is a shared helper both paths call, say so - two paths with no shared contract is the root cause and a third divergent copy would be worse."
+    "The FE search path applies the same veracity gating as MCP, so a retracted node is not surfaced. Prove it with a retracted node in a real corpus queried through BOTH paths, asserting the same answer.",
+    "Decide deliberately whether the FE should also RECORD ACTIVATION, and justify it. Reinforcing on every FE keystroke may be wrong; suppressing a retracted node is not optional. These are separate questions and the acceptance only forces the second.",
+    "If the honest fix is a shared helper both paths call, say so - two paths with no shared contract is the root cause and a third divergent copy would be worse."
   ],
   "context_blocks": [],
   "sizing": {

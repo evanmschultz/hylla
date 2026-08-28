@@ -13,7 +13,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "File bytes AND mode are carried, ordered deterministically - BTreeMap, never HashMap.|Author AND committer identity, epoch seconds AND timezone offset, and the target ref name are NON-Option fields. An unset field is UNREPRESENTABLE, not a runtime check.|No field reads the environment."
+    "File bytes AND mode are carried, ordered deterministically - BTreeMap, never HashMap.",
+    "Author AND committer identity, epoch seconds AND timezone offset, and the target ref name are NON-Option fields. An unset field is UNREPRESENTABLE, not a runtime check.",
+    "No field reads the environment."
   ],
   "context_blocks": [],
   "sizing": {

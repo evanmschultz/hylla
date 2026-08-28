@@ -19,7 +19,10 @@
     "hylla-fe-api"
   ],
   "acceptance": [
-    "Both mutation stages re-executed by you with literal output, and the revert proven.|An explicit judgement on the source-form test as an instrument, including what benign edit would red it and whether that is acceptable.|The 400 body assertion is shown to discriminate between the two embedding variants, not merely to be longer than before.|Sizing re-derived from the real diff, and the zero-production-LOC claim independently verified."
+    "Both mutation stages re-executed by you with literal output, and the revert proven.",
+    "An explicit judgement on the source-form test as an instrument, including what benign edit would red it and whether that is acceptable.",
+    "The 400 body assertion is shown to discriminate between the two embedding variants, not merely to be longer than before.",
+    "Sizing re-derived from the real diff, and the zero-production-LOC claim independently verified."
   ],
   "context_blocks": [],
   "sizing": {

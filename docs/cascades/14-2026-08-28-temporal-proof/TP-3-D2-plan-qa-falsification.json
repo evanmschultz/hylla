@@ -13,7 +13,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "top_k takes an explicit temporal parameter; a non-HEAD value returns a typed refusal, never a HEAD answer.|The existing MCP-boundary refusals keep working - this is defense in depth, not a replacement.|No silent fallback anywhere on the path."
+    "top_k takes an explicit temporal parameter; a non-HEAD value returns a typed refusal, never a HEAD answer.",
+    "The existing MCP-boundary refusals keep working - this is defense in depth, not a replacement.",
+    "No silent fallback anywhere on the path."
   ],
   "context_blocks": [],
   "sizing": {

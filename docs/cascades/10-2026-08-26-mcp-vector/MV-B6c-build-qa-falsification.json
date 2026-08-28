@@ -19,7 +19,9 @@
     "hylla-storage-libsql"
   ],
   "acceptance": [
-    "Every finding names a concrete failing input or state, tagged BLOCKING / MAJOR / MINOR.|Sweep for remaining bare version literals anywhere in the file and classify each as correct-by-subject or latent.|State plainly whether any assertion became TAUTOLOGICAL by deriving both sides from the same constant."
+    "Every finding names a concrete failing input or state, tagged BLOCKING / MAJOR / MINOR.",
+    "Sweep for remaining bare version literals anywhere in the file and classify each as correct-by-subject or latent.",
+    "State plainly whether any assertion became TAUTOLOGICAL by deriving both sides from the same constant."
   ],
   "context_blocks": [],
   "sizing": {

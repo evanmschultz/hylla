@@ -25,7 +25,9 @@
     "hylla-config"
   ],
   "acceptance": [
-    "Serve resolves the frontier from the cascade it already builds and injects it.|A resolve failure is a fail-loud STARTUP refusal, never a silently unwired server.|The existing shared resolver helper is EXTENDED, not duplicated; its other callers are untouched."
+    "Serve resolves the frontier from the cascade it already builds and injects it.",
+    "A resolve failure is a fail-loud STARTUP refusal, never a silently unwired server.",
+    "The existing shared resolver helper is EXTENDED, not duplicated; its other callers are untouched."
   ],
   "context_blocks": [],
   "sizing": {

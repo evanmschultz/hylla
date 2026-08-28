@@ -19,7 +19,10 @@
     "hylla-mcp"
   ],
   "acceptance": [
-    "An agent can read a REGION and a WHOLE FILE through MCP, so the edit loop never requires a builtin file tool. Prove the loop closes: read a region, edit it using what was read, and show the edit apply.|The read surface honours the SAME authority gating as the write legs - trust, and the lagom-pinned scope. A read tool that escapes the boundary the write tools respect is a security defect, not a convenience.|Whole-file read must work for a locator-less code.File node, since that is what a whole-file node carries.|Registry and router stay in bidirectional parity - that pairing is test-locked; keep it green."
+    "An agent can read a REGION and a WHOLE FILE through MCP, so the edit loop never requires a builtin file tool. Prove the loop closes: read a region, edit it using what was read, and show the edit apply.",
+    "The read surface honours the SAME authority gating as the write legs - trust, and the lagom-pinned scope. A read tool that escapes the boundary the write tools respect is a security defect, not a convenience.",
+    "Whole-file read must work for a locator-less code.File node, since that is what a whole-file node carries.",
+    "Registry and router stay in bidirectional parity - that pairing is test-locked; keep it green."
   ],
   "context_blocks": [],
   "sizing": {

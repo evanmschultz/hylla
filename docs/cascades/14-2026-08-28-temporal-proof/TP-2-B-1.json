@@ -23,7 +23,11 @@
     "hylla-model"
   ],
   "acceptance": [
-    "Returns the node ids a given committed snapshot published for one artifact.|Cursor-drained, NO implicit cap.|Re-stamped closes - the closed pre-edit originals - are EXCLUDED. Only rows that OPENED at that snapshot.|The over-selection band the probe measured is either eliminated or REPORTED, never silently absorbed.|Real on-disk libsql; enumerate rows, never count(*).",
+    "Returns the node ids a given committed snapshot published for one artifact.",
+    "Cursor-drained, NO implicit cap.",
+    "Re-stamped closes - the closed pre-edit originals - are EXCLUDED. Only rows that OPENED at that snapshot.",
+    "The over-selection band the probe measured is either eliminated or REPORTED, never silently absorbed.",
+    "Real on-disk libsql; enumerate rows, never count(*).",
     "RE-PRICING IS MANDATORY, NOT OPTIONAL. The exclusion of re-stamped closes is NOT expressible as a single shipped query: there is no exact-version_start comparator and a node query carries one predicate, not a range. Three honest options, and the probe decides which: cursor-drain the at-or-after predicate and filter client-side in this file, which stays in path but reads all history at-or-after that snapshot and gets worse as the corpus ages; a two-read set difference, same over-read plus a round trip; or a new predicate variant, cheapest at read time but it forces the exhaustive match in the adapter AND the in-memory contract backend, which re-prices this droplet out of one file and 35 LOC. If the probe selects the third, this droplet is RE-PLANNED rather than widened."
   ],
   "context_blocks": [],

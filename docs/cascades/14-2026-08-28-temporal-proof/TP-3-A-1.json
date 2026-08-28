@@ -19,7 +19,11 @@
     "hylla-storage-libsql"
   ],
   "acceptance": [
-    "The WHERE clause uses EQUALITY on git_hash. The IS form is FORBIDDEN - executed EXPLAIN QUERY PLAN shows it drops to the primary-key autoindex and reads the whole artifact.|SELECT every column and hydrate through the EXISTING hydration fn. FALSIFIER: seed a row with a non-NULL version and a NULL scheme and a matching hash; the lookup MUST return the typed scheme-missing error, not Ok(Some). A snapshot-only implementation passes the happy path and fails exactly this case.|A second matching row is a typed CorruptRow, mirroring the existing multi-row precedent. The index makes this unreachable in a healthy database, so the guard is the corrupt-db backstop rather than dead code.|Rows with a NULL git_hash never match - that is the partial index's scope.|An in-test EXPLAIN QUERY PLAN over the REAL libsql connection asserts the index is selected. The index claim is test-locked, never asserted in prose."
+    "The WHERE clause uses EQUALITY on git_hash. The IS form is FORBIDDEN - executed EXPLAIN QUERY PLAN shows it drops to the primary-key autoindex and reads the whole artifact.",
+    "SELECT every column and hydrate through the EXISTING hydration fn. FALSIFIER: seed a row with a non-NULL version and a NULL scheme and a matching hash; the lookup MUST return the typed scheme-missing error, not Ok(Some). A snapshot-only implementation passes the happy path and fails exactly this case.",
+    "A second matching row is a typed CorruptRow, mirroring the existing multi-row precedent. The index makes this unreachable in a healthy database, so the guard is the corrupt-db backstop rather than dead code.",
+    "Rows with a NULL git_hash never match - that is the partial index's scope.",
+    "An in-test EXPLAIN QUERY PLAN over the REAL libsql connection asserts the index is selected. The index claim is test-locked, never asserted in prose."
   ],
   "context_blocks": [],
   "sizing": {

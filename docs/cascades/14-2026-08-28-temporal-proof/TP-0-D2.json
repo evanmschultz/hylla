@@ -20,7 +20,9 @@
     "hylla-test-support"
   ],
   "acceptance": [
-    "Exactly three commits: c1 adds alpha and beta, c2 modifies alpha's body, c3 deletes beta.|All three commit hashes are asserted as constants - the test reds if any hash drifts.|The recipe ALSO carries a release stamp per commit so the semver tier has an input: at least two distinct SemverBitpack values across the three ingests, recorded in snapshot_versions alongside the git hashes. Without this TP-3-D1's semver assertions have no fixture and would pass vacuously."
+    "Exactly three commits: c1 adds alpha and beta, c2 modifies alpha's body, c3 deletes beta.",
+    "All three commit hashes are asserted as constants - the test reds if any hash drifts.",
+    "The recipe ALSO carries a release stamp per commit so the semver tier has an input: at least two distinct SemverBitpack values across the three ingests, recorded in snapshot_versions alongside the git hashes. Without this TP-3-D1's semver assertions have no fixture and would pass vacuously."
   ],
   "context_blocks": [],
   "sizing": {

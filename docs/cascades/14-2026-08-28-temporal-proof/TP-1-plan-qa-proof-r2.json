@@ -13,7 +13,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The sound half is proven green against real libsql and real bage.|The broken half is captured as executed RED output, recorded as evidence, and NOT fixed here."
+    "The sound half is proven green against real libsql and real bage.",
+    "The broken half is captured as executed RED output, recorded as evidence, and NOT fixed here."
   ],
   "context_blocks": [],
   "sizing": {

@@ -38,8 +38,6 @@
     "TP-4-plan-qa-proof",
     "TP-5-plan-qa-falsification-r2",
     "TP-5-plan-qa-proof",
-    "TP-SEAL-2-plan-qa-falsification-r3",
-    "TP-SEAL-2-plan-qa-proof",
     "TP-plan-qa-falsification-r3",
     "TP-plan-qa-proof",
     "TP-2-A-plan-qa-falsification-r4",
@@ -53,7 +51,14 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The blocker graph is acyclic and every edge resolves.|SHARED-FILE PAIRS, re-derived from every droplet's paths rather than from memory. crates/hylla-storage/src/traits.rs is shared by SEVEN droplets ACROSS BOTH LEGS: TP-2-A-2, TP-2-A-3, TP-3-A-2, TP-3-A-2b, TP-3-D2a, TP-3-D2b, TP-3-D2e - the cross-leg edge TP-3-A-2 <- TP-2-A-3 is what makes that chain total. crates/hylla-storage-libsql/src/lib.rs: TP-2-A-2 and TP-3-A-2, ordered by the same edge. crates/hylla-test-support/src/lib.rs: TP-0-D1a and TP-0-D4. crates/hylla-test-support/src/git_fixture.rs: TP-0-D1a, D1b, D1c. crates/hylla-config/src/invalidation.rs: TP-2-A-5 and TP-2-A-6. crates/hylla-ingest/src/invalidate.rs: TP-2-A-7 and TP-2-A-8. crates/hylla-gdd/tests/temporal_working_band.rs: TP-4-D1 and TP-4-D2. crates/hylla-mcp/src/tools/skill.rs and tools/ingest.rs: TP-2-A-3 and TP-3-A-2b.|SHARED-CRATE-ONLY, which is Cargo-lock scheduling rather than a file conflict, and must not be confused with the above: TP-1-D1, TP-1-D2 and TP-2-D1 under hylla-ingest.|Every leaf's acceptance composes into the cascade root's outcome.|Seam-deferral hunt: no droplet defers to a node that will not exist. 01-t0-eviction IS parked and unmigrated, so deferrals to it are recorded as parked.|Every node exceeding DL-143 budget is decomposed, and every over-budget justification has been checked against whether a sibling node in this same cascade already contradicts it.|Every plan-QA twin carries a RECORDED outcome verdict - not merely a record on disk.|Every sub-plan whose children are blockers for anything carries require_children_complete true. A blocker that clears when the RECORD closes rather than when the CHILDREN land is decorative, and this cascade has already shipped that defect twice."
+    "The blocker graph is acyclic and every edge resolves.",
+    "SHARED-FILE PAIRS, re-derived from every droplet's paths rather than from memory. crates/hylla-storage/src/traits.rs is shared by SEVEN droplets ACROSS BOTH LEGS: TP-2-A-2, TP-2-A-3, TP-3-A-2, TP-3-A-2b, TP-3-D2a, TP-3-D2b, TP-3-D2e - the cross-leg edge TP-3-A-2 <- TP-2-A-3 is what makes that chain total. crates/hylla-storage-libsql/src/lib.rs: TP-2-A-2 and TP-3-A-2, ordered by the same edge. crates/hylla-test-support/src/lib.rs: TP-0-D1a and TP-0-D4. crates/hylla-test-support/src/git_fixture.rs: TP-0-D1a, D1b, D1c. crates/hylla-config/src/invalidation.rs: TP-2-A-5 and TP-2-A-6. crates/hylla-ingest/src/invalidate.rs: TP-2-A-7 and TP-2-A-8. crates/hylla-gdd/tests/temporal_working_band.rs: TP-4-D1 and TP-4-D2. crates/hylla-mcp/src/tools/skill.rs and tools/ingest.rs: TP-2-A-3 and TP-3-A-2b.",
+    "SHARED-CRATE-ONLY, which is Cargo-lock scheduling rather than a file conflict, and must not be confused with the above: TP-1-D1, TP-1-D2 and TP-2-D1 under hylla-ingest.",
+    "Every leaf's acceptance composes into the cascade root's outcome.",
+    "Seam-deferral hunt: no droplet defers to a node that will not exist. 01-t0-eviction IS parked and unmigrated, so deferrals to it are recorded as parked.",
+    "Every node exceeding DL-143 budget is decomposed, and every over-budget justification has been checked against whether a sibling node in this same cascade already contradicts it.",
+    "Every plan-QA twin carries a RECORDED outcome verdict - not merely a record on disk.",
+    "Every sub-plan whose children are blockers for anything carries require_children_complete true. A blocker that clears when the RECORD closes rather than when the CHILDREN land is decorative, and this cascade has already shipped that defect twice."
   ],
   "context_blocks": [],
   "sizing": {

@@ -19,7 +19,10 @@
     "hylla-storage-libsql"
   ],
   "acceptance": [
-    "Zero production LOC independently verified by hunk position, not by the builder's word.|Suite re-run with the literal summary line.|For at least the two corruption tests, the validation ORDER is verified in real bytes and the accidental-pass argument is either confirmed or refuted.|The derived plus-one value is confirmed guaranteed-unsupported by construction, and its equality guard is confirmed to bind the offending version rather than merely the error type."
+    "Zero production LOC independently verified by hunk position, not by the builder's word.",
+    "Suite re-run with the literal summary line.",
+    "For at least the two corruption tests, the validation ORDER is verified in real bytes and the accidental-pass argument is either confirmed or refuted.",
+    "The derived plus-one value is confirmed guaranteed-unsupported by construction, and its equality guard is confirmed to bind the offending version rather than merely the error type."
   ],
   "context_blocks": [],
   "sizing": {

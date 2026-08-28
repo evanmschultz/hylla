@@ -13,7 +13,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A commit whose predecessor snapshot was never mark-processed re-derives that predecessor's published set from committed state and marks it, before marking its own.|The re-derivation is BOUNDED by the snapshot mapping and REPORTS what it re-marked.|Re-running is a no-op.|NOT DISPATCHABLE until the probe reports. If the probe finds no zero-new-state trigger, this becomes a sub-plan or an orchestrator ruling on a documented bounded residual - it does NOT get built on a guess."
+    "A commit whose predecessor snapshot was never mark-processed re-derives that predecessor's published set from committed state and marks it, before marking its own.",
+    "The re-derivation is BOUNDED by the snapshot mapping and REPORTS what it re-marked.",
+    "Re-running is a no-op.",
+    "NOT DISPATCHABLE until the probe reports. If the probe finds no zero-new-state trigger, this becomes a sub-plan or an orchestrator ruling on a documented bounded residual - it does NOT get built on a guess."
   ],
   "context_blocks": [],
   "sizing": {

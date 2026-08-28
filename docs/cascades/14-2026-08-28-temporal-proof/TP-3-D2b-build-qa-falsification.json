@@ -13,7 +13,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The method has NO DEFAULT BODY. The trait must not compile until every impl supplies one - HYLLA.md section 11 records five defaulted methods, two missed forwarders, a green cargo check and a red CI.|A pinned value returns the typed refusal with ZERO query executed.|Head returns exactly what top_k returns today, proven by an equivalence test over one fixture rather than asserted."
+    "The method has NO DEFAULT BODY. The trait must not compile until every impl supplies one - HYLLA.md section 11 records five defaulted methods, two missed forwarders, a green cargo check and a red CI.",
+    "A pinned value returns the typed refusal with ZERO query executed.",
+    "Head returns exactly what top_k returns today, proven by an equivalence test over one fixture rather than asserted."
   ],
   "context_blocks": [],
   "sizing": {

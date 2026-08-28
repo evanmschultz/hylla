@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification: workflow run requires a capability",
   "objective": "Attack to REFUTE the shipped work. Hunt: a vacuous test shape; an acceptance clause no test can fail; a claim in the record the diff does not support; scope the builder exceeded; a validation run that did not cover a crate consuming what changed. TARGET OBJECTIVE: DL-186 rules admission T1-strict, so the capability is not optional. The CLI currently declares it Option and three tests assert the None shape. RE-DERIVE the sites: the prior plan's line hints have DRIFTED - the authority-tuple test asserts capability None at crates/hylla-cli/src/cmd/mod.rs:306, not :296 as recorded.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "TS-S3a"
@@ -15,7 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "--capability is REQUIRED and non-empty; an empty string is a typed refusal, not an accepted value.|The three invalidated tests are RE-DERIVED and updated to the required shape, never deleted.|SCOPE HONESTY: this droplet does NOT make the command execute anything - the handler still ends at a definition lookup. Do not wire execution here; that is a later node."
+    "--capability is REQUIRED and non-empty; an empty string is a typed refusal, not an accepted value.",
+    "The three invalidated tests are RE-DERIVED and updated to the required shape, never deleted.",
+    "SCOPE HONESTY: this droplet does NOT make the command execute anything - the handler still ends at a definition lookup. Do not wire execution here; that is a later node."
   ],
   "context_blocks": [],
   "sizing": {
@@ -31,5 +33,11 @@
   "target_id": "TS-S3a",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "a2ebc3f1 workflow.rs:52 capability is String with NonEmptyStringValueParser, so absent is MissingRequiredArgument and empty string is InvalidValue, both asserted, and the empty-string test is the clause that stops required-in-name-only. All three invalidated tests were re-derived not deleted, and the mod.rs authority-tuple test now asserts cap-token through the REAL command tree rather than None. rg WorkflowArgs shows no consumer outside hylla-cli so no unvalidated consumer crate exists. Scope honesty held, the handler still ends at a definition lookup. 854 tests green."
+    ],
+    "ts": "2026-08-28"
+  }
 }

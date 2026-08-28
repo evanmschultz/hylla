@@ -16,7 +16,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Captures the stranded open-node and open-edge counts with literal output.|Reports which node kinds stranded, so the DL-208 scope widening is measured rather than assumed."
+    "Captures the stranded open-node and open-edge counts with literal output.",
+    "Reports which node kinds stranded, so the DL-208 scope widening is measured rather than assumed."
   ],
   "context_blocks": [],
   "sizing": {

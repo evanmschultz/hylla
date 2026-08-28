@@ -21,7 +21,8 @@
     "hylla-config"
   ],
   "acceptance": [
-    "The frontier defaults layer is inserted BEFORE the file and environment layers, so a user declaration still wins - appending it would invert the cascade's precedence.|Every existing caller of the shared helper is unaffected.",
+    "The frontier defaults layer is inserted BEFORE the file and environment layers, so a user declaration still wins - appending it would invert the cascade's precedence.",
+    "Every existing caller of the shared helper is unaffected.",
     "The frontier defaults TOML const is IMPORTED from hylla-config, where TP-2-A-5 mints it - exactly as the weights defaults const is imported today. This droplet does NOT define a second const in hylla-cli; a defaults value living in two crates is the rival-source-of-truth defect."
   ],
   "context_blocks": [],

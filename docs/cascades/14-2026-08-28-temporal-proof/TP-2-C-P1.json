@@ -13,7 +13,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Real on-disk libsql. Ingest a fixture, write enrichment through the PRODUCTION submit path, re-ingest the same artifact with one file changed, then ENUMERATE the open rows and report enrichment_json, enrichment_status and review_due verbatim.|Reports how many nodes lost a summary they had, and how many of those actually changed bytes - the gap between those two numbers is the wasted token cost.|count(*) is BANNED as the oracle (DL-192) - enumerate, or count a named column.|Writes NO production code."
+    "Real on-disk libsql. Ingest a fixture, write enrichment through the PRODUCTION submit path, re-ingest the same artifact with one file changed, then ENUMERATE the open rows and report enrichment_json, enrichment_status and review_due verbatim.",
+    "Reports how many nodes lost a summary they had, and how many of those actually changed bytes - the gap between those two numbers is the wasted token cost.",
+    "count(*) is BANNED as the oracle (DL-192) - enumerate, or count a named column.",
+    "Writes NO production code."
   ],
   "context_blocks": [],
   "sizing": {

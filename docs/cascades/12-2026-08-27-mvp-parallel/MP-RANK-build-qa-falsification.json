@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification: FE ranking honours operator weights and the query's own time bound",
   "objective": "Attack to REFUTE the shipped work. Hunt: a vacuous test shape; an acceptance clause no test can fail; a claim in the record the diff does not support; scope the builder exceeded; a validation run that did not cover a crate consuming what changed. TARGET OBJECTIVE: SOL REFUTED THE FE RANKING CHANGE ON TWO COUNTS, both byte-traced. FIRST: the FE builds a DEFAULTS-ONLY weights static while production MCP resolves OPERATOR-INJECTED config, so with veracity_weight declared 0.0 the two surfaces answer DIFFERENTLY - the same-ranking claim fails under any operator tuning, and the shipped test calls search_weighted directly with the FE's own static so it is structurally incapable of detecting the divergence. SECOND: only the exact-snapshot predicate uses the query's own snapshot; the upper-bounded historical predicates decay activation from LIVE HEAD instead of the query's upper bound, so advancing HEAD changes the ranking of a FIXED historical query.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MP-RANK"
@@ -15,7 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Upper-bounded historical predicates decay from the QUERY'S bound, not live HEAD. Prove it: the same historical query returns the same order after HEAD advances.|The FE accepts operator-resolved weights rather than only the shipped defaults. The seam is the host - if wiring it needs the devserver bin or the Tauri shim, report BLOCKED-SCOPE with the design rather than faking a seam inside this file.|The activation-decay origin must be LOCKED by a test. Sol showed the current fixture has zero activation rows, so replacing the computed origin with any arbitrary snapshot leaves every assertion green - that is the vacuous class.|Keep the retracted-node suppression and its unweighted-divergence control green."
+    "Upper-bounded historical predicates decay from the QUERY'S bound, not live HEAD. Prove it: the same historical query returns the same order after HEAD advances.",
+    "The FE accepts operator-resolved weights rather than only the shipped defaults. The seam is the host - if wiring it needs the devserver bin or the Tauri shim, report BLOCKED-SCOPE with the design rather than faking a seam inside this file.",
+    "The activation-decay origin must be LOCKED by a test. Sol showed the current fixture has zero activation rows, so replacing the computed origin with any arbitrary snapshot leaves every assertion green - that is the vacuous class.",
+    "Keep the retracted-node suppression and its unweighted-divergence control green."
   ],
   "context_blocks": [],
   "sizing": {
@@ -31,5 +34,11 @@
   "target_id": "MP-RANK",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "dce9507a api.rs:465-472 maps At, Before and AtOrBefore to the query bound. hylla-model/src/query.rs:46-58 has exactly five SnapshotPredicate variants so only the lower-bounded arms fall to HEAD, clause fully covered. api.rs:1318-1330 at_head control asserts the two origins score differently, so the decay origin is observable and the test is not vacuous. MINOR, the host-injection clause was satisfied only by a LATER commit 25315dcd at devserver.rs:124 and app/src-tauri/src/hylla.rs:309, which the record does not cite. That commit carries a shipped-defaults control scoring 0.0, which also proves api.rs:1367 non-vacuous. MCP origin at tools/search.rs:370 is always At so no reverse divergence. tauri check clean and 361 tauri tests green."
+    ],
+    "ts": "2026-08-28"
+  }
 }

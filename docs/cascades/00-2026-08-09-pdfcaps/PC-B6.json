@@ -22,7 +22,8 @@
     "hylla-config"
   ],
   "acceptance": [
-    "`rg -n 'consumes this cascade|Until hylla-doc' crates/hylla-config/src/pdf_gate.rs` returns ZERO hits.",
+    "`rg -n 'consumes this cascade",
+    "Until hylla-doc' crates/hylla-config/src/pdf_gate.rs` returns ZERO hits.",
     "The module doc at :17-23 states accurately that hylla-config carries no hylla dependencies and that the mapping to hylla_doc::gate::PdfGateCaps now happens at the site PC-FORK ruled, naming that site by path.",
     "The lockstep guard test config_defaults_mirror_hylla_doc_gate_constants (:148) is KEPT and its docstring's 'a QA finding until hylla-doc consumes this cascade' is rewritten to state what divergence means now.",
     "ZERO executable lines change: the diff shows only comment and doc lines, and cargo nextest run -p hylla-config is green with no assertion edits."

@@ -21,7 +21,9 @@
     "hylla-config"
   ],
   "acceptance": [
-    "An unrecognised relation name is a TYPED error naming the exact key, the value, and the accepted set - never a silent drop or coercion.|An EMPTY declared frontier is ACCEPTED and means seed-nodes-only. It must NOT silently fall back to the default - that would be Hylla overriding a declaration.|A missing key is the typed missing-key error, never an in-code fallback."
+    "An unrecognised relation name is a TYPED error naming the exact key, the value, and the accepted set - never a silent drop or coercion.",
+    "An EMPTY declared frontier is ACCEPTED and means seed-nodes-only. It must NOT silently fall back to the default - that would be Hylla overriding a declaration.",
+    "A missing key is the typed missing-key error, never an in-code fallback."
   ],
   "context_blocks": [],
   "sizing": {

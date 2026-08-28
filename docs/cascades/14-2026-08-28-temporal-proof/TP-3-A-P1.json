@@ -15,7 +15,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Against a REAL libsql connection carrying the exact snapshot_versions DDL, EXPLAIN QUERY PLAN for the equality form names idx_snapshot_versions_git_hash, and the IS form does NOT. Raw stdout preserved as evidence.|If libsql DIVERGES from the sqlite3 result, HALT and report. Do not proceed to TP-3-A-1 - the operator choice would be built on a planner we did not test.|Zero repo writes. A scratch crate outside the worktree, pinning the workspace's exact libsql version - re-derive it from the root manifest, never assume."
+    "Against a REAL libsql connection carrying the exact snapshot_versions DDL, EXPLAIN QUERY PLAN for the equality form names idx_snapshot_versions_git_hash, and the IS form does NOT. Raw stdout preserved as evidence.",
+    "If libsql DIVERGES from the sqlite3 result, HALT and report. Do not proceed to TP-3-A-1 - the operator choice would be built on a planner we did not test.",
+    "Zero repo writes. A scratch crate outside the worktree, pinning the workspace's exact libsql version - re-derive it from the root manifest, never assume."
   ],
   "context_blocks": [],
   "sizing": {

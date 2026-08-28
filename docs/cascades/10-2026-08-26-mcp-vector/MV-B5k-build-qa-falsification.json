@@ -19,7 +19,9 @@
     "xtask"
   ],
   "acceptance": [
-    "Every finding names a concrete failing input or state, tagged BLOCKING / MAJOR / MINOR.|State explicitly whether a workspace-EXCLUDED crate's doctests are gated by anything at all.|State whether a zero-doctest outcome would be distinguishable from a passing one in the gate's output."
+    "Every finding names a concrete failing input or state, tagged BLOCKING / MAJOR / MINOR.",
+    "State explicitly whether a workspace-EXCLUDED crate's doctests are gated by anything at all.",
+    "State whether a zero-doctest outcome would be distinguishable from a passing one in the gate's output."
   ],
   "context_blocks": [],
   "sizing": {

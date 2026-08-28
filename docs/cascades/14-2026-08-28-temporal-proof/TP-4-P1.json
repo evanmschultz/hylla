@@ -16,7 +16,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Answers the question with executed output, not reasoning.|States plainly whether this is a defect or an intended overlay, and on what evidence."
+    "Answers the question with executed output, not reasoning.",
+    "States plainly whether this is a defect or an intended overlay, and on what evidence."
   ],
   "context_blocks": [],
   "sizing": {

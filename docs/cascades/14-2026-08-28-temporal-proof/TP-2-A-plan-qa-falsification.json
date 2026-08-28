@@ -13,7 +13,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The writer sets review_due on containment ancestors of a changed or retracted node.|handlers/ready.rs must stop treating a review_due node as satisfied - today it computes enriched = node.enrichment.is_some() and marks it satisfied, so a flagged node would never be re-offered.|apply.rs already REJECTS a submit carrying review_due - do not weaken that guard, work with it.|The frontier choice is declared through hylla-config, never compiled in (DL-196, DL-197).|Decide explicitly what GDD reingest does - it currently carries the pre-edit summary forward."
+    "The writer sets review_due on containment ancestors of a changed or retracted node.",
+    "handlers/ready.rs must stop treating a review_due node as satisfied - today it computes enriched = node.enrichment.is_some() and marks it satisfied, so a flagged node would never be re-offered.",
+    "apply.rs already REJECTS a submit carrying review_due - do not weaken that guard, work with it.",
+    "The frontier choice is declared through hylla-config, never compiled in (DL-196, DL-197).",
+    "Decide explicitly what GDD reingest does - it currently carries the pre-edit summary forward."
   ],
   "context_blocks": [],
   "sizing": {

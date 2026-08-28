@@ -19,7 +19,11 @@
     "hylla-cli"
   ],
   "acceptance": [
-    "A hylla lsp subcommand registers, lists and removes a language server through the EXISTING hylla-settings lsp API. Do not reshape that API - it is complete; this droplet is the missing surface.|EXECUTED END-TO-END PROOF, and it is the acceptance: show hylla_graph_edit REFUSING a Rust target with lsp-unavailable BEFORE registration, then SUCCEEDING after. A test that only asserts the row was written does not prove the gate lifted.|Follow the existing subcommand shape in hylla-cli - read how trust or skill is structured before inventing one. The command must read naturally to an operator.|Hylla selects NO language server binary, path or argv the user did not declare. No compiled default server, no bundled path - the first rule.|The refusal for an UNREGISTERED language is unchanged and still typed - prove it, do not assert it."
+    "A hylla lsp subcommand registers, lists and removes a language server through the EXISTING hylla-settings lsp API. Do not reshape that API - it is complete; this droplet is the missing surface.",
+    "EXECUTED END-TO-END PROOF, and it is the acceptance: show hylla_graph_edit REFUSING a Rust target with lsp-unavailable BEFORE registration, then SUCCEEDING after. A test that only asserts the row was written does not prove the gate lifted.",
+    "Follow the existing subcommand shape in hylla-cli - read how trust or skill is structured before inventing one. The command must read naturally to an operator.",
+    "Hylla selects NO language server binary, path or argv the user did not declare. No compiled default server, no bundled path - the first rule.",
+    "The refusal for an UNREGISTERED language is unchanged and still typed - prove it, do not assert it."
   ],
   "context_blocks": [],
   "sizing": {

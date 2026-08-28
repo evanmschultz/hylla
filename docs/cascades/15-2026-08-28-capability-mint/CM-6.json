@@ -19,7 +19,9 @@
     "hylla-cli"
   ],
   "acceptance": [
-    "The command parses through the REAL command tree, not a test harness.|The clap debug assertion passes.|The dispatch arm adds NO Report variant - the secret must not become serializable."
+    "The command parses through the REAL command tree, not a test harness.",
+    "The clap debug assertion passes.",
+    "The dispatch arm adds NO Report variant - the secret must not become serializable."
   ],
   "context_blocks": [],
   "sizing": {

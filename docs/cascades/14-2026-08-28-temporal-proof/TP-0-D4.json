@@ -22,7 +22,8 @@
     "hylla-test-support"
   ],
   "acceptance": [
-    "Mints an isolated HYLLA_DATA_DIR declaration plus a DECLARED embedding route, reusing the existing embed_content_declaration helper rather than a second copy.|Adds NO dependency on hylla-config - the crate's manifest forbids it, and that boundary is deliberate."
+    "Mints an isolated HYLLA_DATA_DIR declaration plus a DECLARED embedding route, reusing the existing embed_content_declaration helper rather than a second copy.",
+    "Adds NO dependency on hylla-config - the crate's manifest forbids it, and that boundary is deliberate."
   ],
   "context_blocks": [],
   "sizing": {

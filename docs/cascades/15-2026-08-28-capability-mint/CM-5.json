@@ -20,7 +20,11 @@
     "hylla-cli"
   ],
   "acceptance": [
-    "A missing workflow id is a typed missing-argument error; an empty one is a typed invalid-value error.|The audit path resolves through the config path authority, NEVER std::env - env-guard must stay green.|MCP REMAINS FREE OF THIS SURFACE: a search for capability under the MCP crate returns zero. DL-186 rests unforgeability on the tool allowlist, so an MCP-reachable mint dissolves it.|The token appears in no tracing output and no Report path.|The printed line feeds workflow run --capability VERBATIM - if an operator must edit it, the hole is not closed."
+    "A missing workflow id is a typed missing-argument error; an empty one is a typed invalid-value error.",
+    "The audit path resolves through the config path authority, NEVER std::env - env-guard must stay green.",
+    "MCP REMAINS FREE OF THIS SURFACE: a search for capability under the MCP crate returns zero. DL-186 rests unforgeability on the tool allowlist, so an MCP-reachable mint dissolves it.",
+    "The token appears in no tracing output and no Report path.",
+    "The printed line feeds workflow run --capability VERBATIM - if an operator must edit it, the hole is not closed."
   ],
   "context_blocks": [],
   "sizing": {

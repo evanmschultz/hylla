@@ -13,7 +13,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every migrated site passes Head EXPLICITLY.|Zero sites remain on the old method.|The tauri crate COMPILES and its suite RUNS - a check that compiles test targets without running them has previously reported green over a red suite."
+    "Every migrated site passes Head EXPLICITLY.",
+    "Zero sites remain on the old method.",
+    "The tauri crate COMPILES and its suite RUNS - a check that compiles test targets without running them has previously reported green over a red suite."
   ],
   "context_blocks": [],
   "sizing": {

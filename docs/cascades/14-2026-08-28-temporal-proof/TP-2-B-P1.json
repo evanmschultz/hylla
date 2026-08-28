@@ -15,7 +15,13 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Establishes the EXACT read yielding the nodes a promotion published, from committed state, against real on-disk libsql. Reports literally what the at-or-after predicate returns immediately after promotion AND after a SECOND commit advances head.|Reports whether an exact-version_start selection is reachable WITHOUT a new predicate variant. If it is not, that is a finding that re-prices the derivation droplet.|Confirms ONE post-settle call site covers all three promote paths and still holds the exclusive guard, and whether the settled result carries the committed snapshot there.|Reports whether a crash-window re-derivation trigger exists with ZERO new persisted state. If it does NOT, the re-mark droplet is not sized and the residual comes to the orchestrator as a ruling.|Enumerates every server construction site so the field add is priced against real bytes.|Rows read through libsql's own engine; count(*) is BANNED as the oracle (DL-192).|Writes NO production code."
+    "Establishes the EXACT read yielding the nodes a promotion published, from committed state, against real on-disk libsql. Reports literally what the at-or-after predicate returns immediately after promotion AND after a SECOND commit advances head.",
+    "Reports whether an exact-version_start selection is reachable WITHOUT a new predicate variant. If it is not, that is a finding that re-prices the derivation droplet.",
+    "Confirms ONE post-settle call site covers all three promote paths and still holds the exclusive guard, and whether the settled result carries the committed snapshot there.",
+    "Reports whether a crash-window re-derivation trigger exists with ZERO new persisted state. If it does NOT, the re-mark droplet is not sized and the residual comes to the orchestrator as a ruling.",
+    "Enumerates every server construction site so the field add is priced against real bytes.",
+    "Rows read through libsql's own engine; count(*) is BANNED as the oracle (DL-192).",
+    "Writes NO production code."
   ],
   "context_blocks": [],
   "sizing": {

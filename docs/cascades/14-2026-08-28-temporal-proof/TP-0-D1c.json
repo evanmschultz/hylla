@@ -19,7 +19,9 @@
     "hylla-test-support"
   ],
   "acceptance": [
-    "ACCEPT: two builds of the same recipe in two separate temp dirs yield byte-identical commit hashes, asserted against each other, never against a hardcoded constant.|CONTROL: the same recipe built with GIT_AUTHOR_NAME, GIT_AUTHOR_DATE, GIT_COMMITTER_* and TZ set to divergent garbage yields the SAME hashes.|Comparison is over COMMIT HASHES, never directory bytes: commit_as writes a reflog whose bytes embed local wall-clock and are not part of the commit hash, so a directory-bytes assertion would go RED for an irrelevant reason."
+    "ACCEPT: two builds of the same recipe in two separate temp dirs yield byte-identical commit hashes, asserted against each other, never against a hardcoded constant.",
+    "CONTROL: the same recipe built with GIT_AUTHOR_NAME, GIT_AUTHOR_DATE, GIT_COMMITTER_* and TZ set to divergent garbage yields the SAME hashes.",
+    "Comparison is over COMMIT HASHES, never directory bytes: commit_as writes a reflog whose bytes embed local wall-clock and are not part of the commit hash, so a directory-bytes assertion would go RED for an irrelevant reason."
   ],
   "context_blocks": [],
   "sizing": {

@@ -20,7 +20,9 @@
     "hylla-storage-libsql"
   ],
   "acceptance": [
-    "Created AFTER the enrichment-column upgrade, for the same ALTER TABLE reason that ordering already documents.|EXPLAIN QUERY PLAN over a review_due filter NAMES the index. A scan is the falsifier.|Idempotent on a database created before the column existed."
+    "Created AFTER the enrichment-column upgrade, for the same ALTER TABLE reason that ordering already documents.",
+    "EXPLAIN QUERY PLAN over a review_due filter NAMES the index. A scan is the falsifier.",
+    "Idempotent on a database created before the column existed."
   ],
   "context_blocks": [],
   "sizing": {

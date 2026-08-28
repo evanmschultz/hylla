@@ -19,7 +19,10 @@
     "hylla-model"
   ],
   "acceptance": [
-    "The NonUtf8Source arm is proven reachable for a locator-less code-file node and proven UNREACHABLE for an ordinary contentless node; state which test executes each direction.|The locator guard adjacent to the new arm is byte-proven pre-existing by reading the parent commit, not inferred from the diff hunk.|The payload-version bump is verified in real bytes and its effect on an old binary reading a new checkpoint is stated concretely, naming the degradation path it forecloses.|Sizing re-derived from the real diff against the four declared paths."
+    "The NonUtf8Source arm is proven reachable for a locator-less code-file node and proven UNREACHABLE for an ordinary contentless node; state which test executes each direction.",
+    "The locator guard adjacent to the new arm is byte-proven pre-existing by reading the parent commit, not inferred from the diff hunk.",
+    "The payload-version bump is verified in real bytes and its effect on an old binary reading a new checkpoint is stated concretely, naming the degradation path it forecloses.",
+    "Sizing re-derived from the real diff against the four declared paths."
   ],
   "context_blocks": [],
   "sizing": {

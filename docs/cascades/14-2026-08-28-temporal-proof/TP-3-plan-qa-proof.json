@@ -13,7 +13,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Snapshot, semver and git-hash each return exactly the graph as of that point.|The git-hash arm becomes an indexed point lookup rather than a full-artifact scan walked in Rust.|Vector top_k gains an explicit temporal parameter whose non-HEAD value is a typed refusal - never a silent HEAD answer."
+    "Snapshot, semver and git-hash each return exactly the graph as of that point.",
+    "The git-hash arm becomes an indexed point lookup rather than a full-artifact scan walked in Rust.",
+    "Vector top_k gains an explicit temporal parameter whose non-HEAD value is a typed refusal - never a silent HEAD answer."
   ],
   "context_blocks": [],
   "sizing": {

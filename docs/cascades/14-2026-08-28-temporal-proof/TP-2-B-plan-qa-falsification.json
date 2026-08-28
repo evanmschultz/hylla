@@ -13,7 +13,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A GDD commit marks the containment ancestors of the nodes it published stale, through the SAME writer the retraction leg uses.|GDD REINGEST still marks nothing - the in-session edit path is deliberately untouched and its module doc stays accurate.|The mark participates in the promotion transaction rather than racing it."
+    "A GDD commit marks the containment ancestors of the nodes it published stale, through the SAME writer the retraction leg uses.",
+    "GDD REINGEST still marks nothing - the in-session edit path is deliberately untouched and its module doc stays accurate.",
+    "The mark participates in the promotion transaction rather than racing it."
   ],
   "context_blocks": [],
   "sizing": {

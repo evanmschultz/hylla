@@ -7,13 +7,15 @@
   "lens": "proof",
   "title": "ROUND 2 \u2014 Sub-plan: the GDD-commit revision trigger",
   "objective": "RE-RUN because the TARGET'S CONTRACT CHANGED after round 1 graded it. A twin authored at mint time and never refreshed grades the plan as it was, not as it is - a lens measured four twins still grading a compile-red plan QA had already rejected. Round 1 stays in history; its verdict was about a superseded contract. TARGET OBJECTIVE: ORCH RULING, raised by the planner as fork 2 and NOT covered anywhere else. The planner correctly ruled that GDD REINGEST gets no change: an in-session edit is not a published revision, and marking ancestors stale on every keystroke-level edit would flood the ready feed with work enrichment has no reason to redo. But that leaves the GDD leg unbound by INV-217 entirely, and a GDD COMMIT is a published revision by any reading - it is how the product expects agents to edit code. So the trigger belongs at promotion, which is also where the atomic seam already exists. The planner said this needs an eleventh node as a SIBLING rather than inside the retraction sub-plan; this is that node.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A GDD commit marks the containment ancestors of the nodes it published stale, through the SAME writer the retraction leg uses.|GDD REINGEST still marks nothing - the in-session edit path is deliberately untouched and its module doc stays accurate.|THE MARK RUNS AFTER PROMOTION COMMITS, NOT INSIDE ITS TRANSACTION. Promotion is ONE atomic transaction and the stale-mark is a separate narrow operation; joining them would require relaxing exactly the anti-smuggling guards that fork 1 refused to relax. The consequence is explicit and must be handled, not hidden: a crash between promotion and mark leaves ancestors unmarked. The mark MUST therefore be IDEMPOTENT and RE-DERIVABLE from committed state, so a later run reaches the same set - never a fire-and-forget whose loss is silent."
+    "A GDD commit marks the containment ancestors of the nodes it published stale, through the SAME writer the retraction leg uses.",
+    "GDD REINGEST still marks nothing - the in-session edit path is deliberately untouched and its module doc stays accurate.",
+    "THE MARK RUNS AFTER PROMOTION COMMITS, NOT INSIDE ITS TRANSACTION. Promotion is ONE atomic transaction and the stale-mark is a separate narrow operation; joining them would require relaxing exactly the anti-smuggling guards that fork 1 refused to relax. The consequence is explicit and must be handled, not hidden: a crash between promotion and mark leaves ancestors unmarked. The mark MUST therefore be IDEMPOTENT and RE-DERIVABLE from committed state, so a later run reaches the same set - never a fire-and-forget whose loss is silent."
   ],
   "context_blocks": [],
   "sizing": {
@@ -29,5 +31,11 @@
   "target_id": "TP-2-B",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "acceptance EXACT-MATCH to TP-2-B. Clause 1 composes with the TP-2-A-2 seam. Clause 2 verified at gdd/reingest.rs:20-24 verbatim, and no droplet anywhere in the cascade lists hylla-gdd/src/reingest.rs in paths, so the untouched-reingest clause holds structurally. Clause 3 verified, promote_working is one atomic transaction at libsql/promote.rs:91 reached via libsql/lib.rs:1256, and TP-2-B-5 carries the idempotent re-derivable remark. Six droplets, all inside DL-143, max 2 symbols and 45 prod LOC and 1 prod file. NON-BLOCKING FINDING recorded to the parent: TP-2-B-6.json:24 ships acceptance as an empty array, so build-QA has no criterion to grade. Not refuted on it because its regen twins already carry the placeholder clause target declared none that is itself a finding, so build-QA catches it by construction"
+    ],
+    "ts": "2026-08-28"
+  }
 }

@@ -19,7 +19,11 @@
     "hylla-storage-libsql"
   ],
   "acceptance": [
-    "The readability predicate is read in real bytes and its four cases enumerated: current version any state, finalized older, applied older, any future version.|The test is confirmed to prove ingest PROCEEDS - candidate advanced AND the checkpoint now carries the current version - not merely that hydration stopped erroring.|The superseded value is confirmed DERIVED from the constant, and the sibling's future-version case confirmed untouched.|Confirm no new DELETE or destructive path entered the adapter.|Verify the zero-version and corrupt rejections still precede the new gate."
+    "The readability predicate is read in real bytes and its four cases enumerated: current version any state, finalized older, applied older, any future version.",
+    "The test is confirmed to prove ingest PROCEEDS - candidate advanced AND the checkpoint now carries the current version - not merely that hydration stopped erroring.",
+    "The superseded value is confirmed DERIVED from the constant, and the sibling's future-version case confirmed untouched.",
+    "Confirm no new DELETE or destructive path entered the adapter.",
+    "Verify the zero-version and corrupt rejections still precede the new gate."
   ],
   "context_blocks": [],
   "sizing": {

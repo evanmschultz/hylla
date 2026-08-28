@@ -19,7 +19,11 @@
     "hylla-cli"
   ],
   "acceptance": [
-    "A hylla lsp subcommand adds, lists and removes a language server through the EXISTING hylla-settings API - LspServer, lsp_set, lsp_remove, lsp_list, lsp_get. Do NOT reshape that API.|Follow the trust subcommand shape - TrustArgs, TrustAction, TrustReport, run, dispatch - rather than inventing a new one. Confirm whether report.rs needs an arm; GR-B1 flagged it as possibly-owed and in neither original scope.|command, args and root_markers are ALL REQUIRED user declarations. ZERO compiled defaults, no bundled server path, no autodetect - the first rule, and this is exactly the surface where breaking it would feel helpful.|In-crate tests prove the round trip through a real SettingsDb, AND that lsp_get still returns the typed LspNotRegistered for an unregistered language.|SCOPE HONESTY: this droplet does NOT prove the GDD gate lifts. That is GR-B1b. Do not claim it and do not reach for it."
+    "A hylla lsp subcommand adds, lists and removes a language server through the EXISTING hylla-settings API - LspServer, lsp_set, lsp_remove, lsp_list, lsp_get. Do NOT reshape that API.",
+    "Follow the trust subcommand shape - TrustArgs, TrustAction, TrustReport, run, dispatch - rather than inventing a new one. Confirm whether report.rs needs an arm; GR-B1 flagged it as possibly-owed and in neither original scope.",
+    "command, args and root_markers are ALL REQUIRED user declarations. ZERO compiled defaults, no bundled server path, no autodetect - the first rule, and this is exactly the surface where breaking it would feel helpful.",
+    "In-crate tests prove the round trip through a real SettingsDb, AND that lsp_get still returns the typed LspNotRegistered for an unregistered language.",
+    "SCOPE HONESTY: this droplet does NOT prove the GDD gate lifts. That is GR-B1b. Do not claim it and do not reach for it."
   ],
   "context_blocks": [],
   "sizing": {

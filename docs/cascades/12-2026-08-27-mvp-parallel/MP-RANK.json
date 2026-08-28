@@ -20,7 +20,10 @@
     "hylla-fe-api"
   ],
   "acceptance": [
-    "Upper-bounded historical predicates decay from the QUERY'S bound, not live HEAD. Prove it: the same historical query returns the same order after HEAD advances.|The FE accepts operator-resolved weights rather than only the shipped defaults. The seam is the host - if wiring it needs the devserver bin or the Tauri shim, report BLOCKED-SCOPE with the design rather than faking a seam inside this file.|The activation-decay origin must be LOCKED by a test. Sol showed the current fixture has zero activation rows, so replacing the computed origin with any arbitrary snapshot leaves every assertion green - that is the vacuous class.|Keep the retracted-node suppression and its unweighted-divergence control green."
+    "Upper-bounded historical predicates decay from the QUERY'S bound, not live HEAD. Prove it: the same historical query returns the same order after HEAD advances.",
+    "The FE accepts operator-resolved weights rather than only the shipped defaults. The seam is the host - if wiring it needs the devserver bin or the Tauri shim, report BLOCKED-SCOPE with the design rather than faking a seam inside this file.",
+    "The activation-decay origin must be LOCKED by a test. Sol showed the current fixture has zero activation rows, so replacing the computed origin with any arbitrary snapshot leaves every assertion green - that is the vacuous class.",
+    "Keep the retracted-node suppression and its unweighted-divergence control green."
   ],
   "context_blocks": [],
   "sizing": {

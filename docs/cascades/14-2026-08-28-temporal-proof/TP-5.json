@@ -19,7 +19,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "No lane re-invented another lane's abstraction.|Every RISKY dispatch has a reconciled tool-call stream.|HANDOFF section 4b carries measured state, naming every leg that stayed RED."
+    "No lane re-invented another lane's abstraction.",
+    "Every RISKY dispatch has a reconciled tool-call stream.",
+    "HANDOFF section 4b carries measured state, naming every leg that stayed RED."
   ],
   "context_blocks": [],
   "sizing": {

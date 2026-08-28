@@ -29,7 +29,8 @@
     "hylla-enrich"
   ],
   "acceptance": [
-    "Every remaining impl gains an explicit method - ENUMERATE the sites from real bytes first; four independent counts of this set have now disagreed.|The temporary default is UNTOUCHED here."
+    "Every remaining impl gains an explicit method - ENUMERATE the sites from real bytes first; four independent counts of this set have now disagreed.",
+    "The temporary default is UNTOUCHED here."
   ],
   "context_blocks": [],
   "sizing": {

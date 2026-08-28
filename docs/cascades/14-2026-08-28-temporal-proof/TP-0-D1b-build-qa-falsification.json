@@ -13,7 +13,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A commit is written as blobs, then a tree via the tree editor, then commit_as against an EXPLICIT refs/heads/<branch>.|Repository::commit is NEVER called - it sources identity from gitconfig, which is exactly the environment leak this fixture exists to exclude. Only commit_as, which takes explicit author and committer signatures.|Executable-mode files map to the executable blob entry kind, so modes are pinned."
+    "A commit is written as blobs, then a tree via the tree editor, then commit_as against an EXPLICIT refs/heads/<branch>.",
+    "Repository::commit is NEVER called - it sources identity from gitconfig, which is exactly the environment leak this fixture exists to exclude. Only commit_as, which takes explicit author and committer signatures.",
+    "Executable-mode files map to the executable blob entry kind, so modes are pinned."
   ],
   "context_blocks": [],
   "sizing": {

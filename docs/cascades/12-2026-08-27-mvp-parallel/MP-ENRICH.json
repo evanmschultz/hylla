@@ -19,7 +19,10 @@
     "hylla-enrich"
   ],
   "acceptance": [
-    "FIRST, ANSWER THE DESIGN QUESTION IN THE REPORT: is per-node completion already derivable from persisted graph state, or is a new store genuinely required? Show the bytes either way. If a new store IS required, STOP AND REPORT rather than adding a storage table - that is a storage-seam change and the orchestrator's call.|A restart re-emits ONLY incomplete nodes. Prove it by executing a real interrupted run against real libsql and showing the completed node is NOT re-emitted.|Token re-spend is the harm the contract exists to prevent - state plainly what a restart costs before and after.|Do not consult enrichment LEVEL anywhere; readiness is a per-unit dependency predicate and level is never consulted."
+    "FIRST, ANSWER THE DESIGN QUESTION IN THE REPORT: is per-node completion already derivable from persisted graph state, or is a new store genuinely required? Show the bytes either way. If a new store IS required, STOP AND REPORT rather than adding a storage table - that is a storage-seam change and the orchestrator's call.",
+    "A restart re-emits ONLY incomplete nodes. Prove it by executing a real interrupted run against real libsql and showing the completed node is NOT re-emitted.",
+    "Token re-spend is the harm the contract exists to prevent - state plainly what a restart costs before and after.",
+    "Do not consult enrichment LEVEL anywhere; readiness is a per-unit dependency predicate and level is never consulted."
   ],
   "context_blocks": [],
   "sizing": {

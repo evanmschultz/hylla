@@ -13,7 +13,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A structural re-ingest CARRIES FORWARD prior enrichment onto the rows it rewrites, rather than opening them NULL.|The carry-forward reuses the EXISTING graft rather than a second copy - it is already correct on the CAS path and its subtleties were paid for once.|A node whose content genuinely changed is carried forward AND marked review_due, so the ready feed re-offers it. Carrying forward without marking would be worse than the wipe: a stale summary presented as current.|PROVEN by token cost, not by inspection: ingest a corpus, summarize it, re-ingest, and show the ready feed offers only genuinely-changed nodes rather than all of them."
+    "A structural re-ingest CARRIES FORWARD prior enrichment onto the rows it rewrites, rather than opening them NULL.",
+    "The carry-forward reuses the EXISTING graft rather than a second copy - it is already correct on the CAS path and its subtleties were paid for once.",
+    "A node whose content genuinely changed is carried forward AND marked review_due, so the ready feed re-offers it. Carrying forward without marking would be worse than the wipe: a stale summary presented as current.",
+    "PROVEN by token cost, not by inspection: ingest a corpus, summarize it, re-ingest, and show the ready feed offers only genuinely-changed nodes rather than all of them."
   ],
   "context_blocks": [],
   "sizing": {

@@ -13,7 +13,13 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Sets review_due on OPEN rows only.|Patches BOTH the enrichment JSON and the projected column, so the two stay byte-consistent. A column-only write is the FALSIFIER - the projection would then disagree with its source.|A node with no enrichment is NOT flagged and NOT counted.|A working-band row is never touched.|Empty input is a no-op success.|Marks stale, NEVER regenerates, and NEVER opens or closes a window. INV-217 is mark-stale.|The default body returns the typed refusal and is EXPLICITLY TEMPORARY - TP-2-A-3 deletes it."
+    "Sets review_due on OPEN rows only.",
+    "Patches BOTH the enrichment JSON and the projected column, so the two stay byte-consistent. A column-only write is the FALSIFIER - the projection would then disagree with its source.",
+    "A node with no enrichment is NOT flagged and NOT counted.",
+    "A working-band row is never touched.",
+    "Empty input is a no-op success.",
+    "Marks stale, NEVER regenerates, and NEVER opens or closes a window. INV-217 is mark-stale.",
+    "The default body returns the typed refusal and is EXPLICITLY TEMPORARY - TP-2-A-3 deletes it."
   ],
   "context_blocks": [],
   "sizing": {

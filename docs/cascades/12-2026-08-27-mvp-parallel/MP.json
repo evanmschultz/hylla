@@ -13,7 +13,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Each stream lands independently with its own executed proof.|No two streams touch the same file."
+    "Each stream lands independently with its own executed proof.",
+    "No two streams touch the same file."
   ],
   "context_blocks": [],
   "sizing": {

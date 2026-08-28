@@ -13,7 +13,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Two builds in two temp dirs produce byte-identical commit hashes, asserted not claimed.|The corpus refuses to run unless its resolved path is provably neither the dogfood root nor the FE3b fixture.|A missing embedding declaration makes ingest reject BEFORE mutation (DL-161), asserted as a negative case."
+    "Two builds in two temp dirs produce byte-identical commit hashes, asserted not claimed.",
+    "The corpus refuses to run unless its resolved path is provably neither the dogfood root nor the FE3b fixture.",
+    "A missing embedding declaration makes ingest reject BEFORE mutation (DL-161), asserted as a negative case."
   ],
   "context_blocks": [],
   "sizing": {

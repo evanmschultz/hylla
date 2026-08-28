@@ -16,7 +16,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Both hash sets captured and compared, output preserved.|The resolved data-dir path is captured and shown to be isolated.|Embedding rows counted with count(node_id) or enumeration, NEVER count(*) on node_embeddings (DL-192); any top_k probe passes k strictly greater than the expected row count."
+    "Both hash sets captured and compared, output preserved.",
+    "The resolved data-dir path is captured and shown to be isolated.",
+    "Embedding rows counted with count(node_id) or enumeration, NEVER count(*) on node_embeddings (DL-192); any top_k probe passes k strictly greater than the expected row count."
   ],
   "context_blocks": [],
   "sizing": {

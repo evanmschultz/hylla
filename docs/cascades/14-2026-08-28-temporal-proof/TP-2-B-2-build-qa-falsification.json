@@ -13,7 +13,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A builder and accessor mirroring the existing weights plumbing in shape, but Option with a typed refusal when unset - following the audit-db and settings-db precedent in the same file.|NO compiled default frontier in this crate. An unwired server REFUSES with a typed error rather than marking against a frontier nobody declared.|Every construction site the probe enumerated compiles unchanged."
+    "A builder and accessor mirroring the existing weights plumbing in shape, but Option with a typed refusal when unset - following the audit-db and settings-db precedent in the same file.",
+    "NO compiled default frontier in this crate. An unwired server REFUSES with a typed error rather than marking against a frontier nobody declared.",
+    "Every construction site the probe enumerated compiles unchanged."
   ],
   "context_blocks": [],
   "sizing": {

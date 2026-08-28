@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification: The app shell stops rendering an error banner on first paint",
   "objective": "Attack to REFUTE the shipped work. Hunt: a vacuous test shape; an acceptance clause no test can fail; a claim in the record the diff does not support; scope the builder exceeded; a validation run that did not cover a crate consuming what changed. TARGET OBJECTIVE: TWO PRODUCT DEFECTS the e2e tier exposed the moment it could run, recorded as DEFERRED AF54. FIRST, at all three breakpoints in a plain browser context the shell renders an alert reading theme authority unavailable, malformed theme authority snapshot - so EVERY user sees an error banner on load. SECOND, desktop only: a timed-out artifacts request leaves an alert that SURVIVES recovery and never clears, which teaches users to ignore error surfaces. Find the real causes; do not silence the alerts.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MP-FEBUG"
@@ -15,7 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The shell loads with ZERO error alerts in a plain browser context, and the smoke spec passes at all three breakpoints WITHOUT being weakened.|The stale transport alert CLEARS when the view recovers. Assert the clearing, not just the eventual success.|Fix the CAUSE. If the theme authority snapshot is genuinely malformed, fix what produces it; if the shell mishandles a valid absence, fix the shell. Say which it was.|Run the specs to prove it. A config-only claim is not evidence here - this tier went unrun for months and that is why these shipped."
+    "The shell loads with ZERO error alerts in a plain browser context, and the smoke spec passes at all three breakpoints WITHOUT being weakened.",
+    "The stale transport alert CLEARS when the view recovers. Assert the clearing, not just the eventual success.",
+    "Fix the CAUSE. If the theme authority snapshot is genuinely malformed, fix what produces it; if the shell mishandles a valid absence, fix the shell. Say which it was.",
+    "Run the specs to prove it. A config-only claim is not evidence here - this tier went unrun for months and that is why these shipped."
   ],
   "context_blocks": [],
   "sizing": {
@@ -31,5 +34,11 @@
   "target_id": "MP-FEBUG",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "e514e17e EXECUTED pnpm test:e2e on main today. smoke.spec is NOT among the 16 failures at any of the three breakpoints, so the first-paint banner is gone. transport-timeout.spec.ts:56 stalls the artifacts route and :83 asserts alert count 0 after recovery, which is the pre-existing clearing assertion useArtifacts.ts:137 re-arm now satisfies. Root cause named in both arms. pnpm check-types clean, 654 vitest green. MINOR: zero unit tests cover the new gate, rg isTauriRuntime over app/src/modules/theme returns exactly one hit and it is production. MINOR: ThemeProvider.tsx:400 refreshThemeAuthority still passes the UNGATED loader, so a browser-leg theme mutation surfaces a bridge error, outside this droplet's first-paint scope. PLAUSIBLE: customThemes.ts:772 now coerces a nullish response to absent, unreachable against the real command which returns a non-Option struct at app/src-tauri/src/modules/theme.rs:1635."
+    ],
+    "ts": "2026-08-28"
+  }
 }

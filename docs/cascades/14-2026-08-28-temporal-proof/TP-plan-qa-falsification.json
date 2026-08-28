@@ -13,7 +13,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every scope has either a green proof or an executed RED probe with captured output - never an untested assertion.|The corpus is reproducible from source with asserted hashes, and refuses to run if it resolves to the G12 dogfood root or the versioned FE3b fixture.|INV-217 summary invalidation has a production writer and the ready feed re-offers a review_due node.|HANDOFF section 4b carve-out bullets are rewritten with measured state, naming every leg that stayed RED."
+    "Every scope has either a green proof or an executed RED probe with captured output - never an untested assertion.",
+    "The corpus is reproducible from source with asserted hashes, and refuses to run if it resolves to the G12 dogfood root or the versioned FE3b fixture.",
+    "INV-217 summary invalidation has a production writer and the ready feed re-offers a review_due node.",
+    "HANDOFF section 4b carve-out bullets are rewritten with measured state, naming every leg that stayed RED."
   ],
   "context_blocks": [],
   "sizing": {

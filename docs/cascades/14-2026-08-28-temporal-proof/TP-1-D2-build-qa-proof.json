@@ -13,7 +13,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The test asserts the DL-217 contract directly: after the endpoint's version changes, the incident edge's OLD row carries version_end SET and a NEW edge row is open.|EXPECTED RED, and the record must pin WHICH failure counts: the captured output must show the assertion line with actual-vs-expected values proving the edge stayed OPEN. A setup panic, a wrong NodeId, or a missing artifact row is NOT the expected failure and does NOT satisfy this node - it means the test is broken, not the product.|The assertion is never weakened to make it pass."
+    "The test asserts the DL-217 contract directly: after the endpoint's version changes, the incident edge's OLD row carries version_end SET and a NEW edge row is open.",
+    "EXPECTED RED, and the record must pin WHICH failure counts: the captured output must show the assertion line with actual-vs-expected values proving the edge stayed OPEN. A setup panic, a wrong NodeId, or a missing artifact row is NOT the expected failure and does NOT satisfy this node - it means the test is broken, not the product.",
+    "The assertion is never weakened to make it pass."
   ],
   "context_blocks": [],
   "sizing": {

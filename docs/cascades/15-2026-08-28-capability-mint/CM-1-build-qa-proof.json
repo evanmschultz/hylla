@@ -15,7 +15,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The admission module is a real file; the empty-braces declaration is gone.|The RUN module's empty-braces declaration is STILL PRESENT - that is the proof the cross-cascade boundary was respected, not just intended."
+    "The admission module is a real file; the empty-braces declaration is gone.",
+    "The RUN module's empty-braces declaration is STILL PRESENT - that is the proof the cross-cascade boundary was respected, not just intended."
   ],
   "context_blocks": [],
   "sizing": {

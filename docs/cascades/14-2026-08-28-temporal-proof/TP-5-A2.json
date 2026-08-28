@@ -19,7 +19,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every RISKY dispatch's actual stream is reconciled against its declared scope, claimed edits and real bytes.|No forbidden or unallowlisted tool was even attempted."
+    "Every RISKY dispatch's actual stream is reconciled against its declared scope, claimed edits and real bytes.",
+    "No forbidden or unallowlisted tool was even attempted."
   ],
   "context_blocks": [],
   "sizing": {

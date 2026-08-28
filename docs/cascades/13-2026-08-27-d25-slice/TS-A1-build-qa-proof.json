@@ -15,7 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A lineage row round-trips: written through the production record path, read back by capability hash.|The lookup is zero-or-one-or-many aware. Ruled: MORE THAN ONE match is a typed AmbiguousCapability refusal, never a silent first-row pick - the hash column carries no UNIQUE constraint and no index, so ambiguity is representable.|Correct the write-only docstring rather than leaving a false contract.|No migration. If you conclude one is needed, STOP and report."
+    "A lineage row round-trips: written through the production record path, read back by capability hash.",
+    "The lookup is zero-or-one-or-many aware. Ruled: MORE THAN ONE match is a typed AmbiguousCapability refusal, never a silent first-row pick - the hash column carries no UNIQUE constraint and no index, so ambiguity is representable.",
+    "Correct the write-only docstring rather than leaving a false contract.",
+    "No migration. If you conclude one is needed, STOP and report."
   ],
   "context_blocks": [],
   "sizing": {

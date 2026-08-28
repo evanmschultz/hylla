@@ -19,7 +19,9 @@
     "hylla-fe-api"
   ],
   "acceptance": [
-    "Every finding names a concrete failing input or state, tagged BLOCKING / MAJOR / MINOR.|PROPOSE the third mutation explicitly, whether or not you can execute it - designing it is the twin's job and a build persona can run it.|State whether latest_version is a sufficient witness of neighbour survival."
+    "Every finding names a concrete failing input or state, tagged BLOCKING / MAJOR / MINOR.",
+    "PROPOSE the third mutation explicitly, whether or not you can execute it - designing it is the twin's job and a build persona can run it.",
+    "State whether latest_version is a sufficient witness of neighbour survival."
   ],
   "context_blocks": [],
   "sizing": {

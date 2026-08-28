@@ -19,7 +19,10 @@
     "hylla-storage-libsql"
   ],
   "acceptance": [
-    "cargo nextest run -p hylla-storage-libsql --all-features --no-fail-fast is fully GREEN, and the literal summary line is reported.|ZERO production LOC change - confirmed by git diff. If a production change appears necessary, STOP and report, because that means the diagnosis was wrong.|The fixtures reference the CONSTANT rather than a literal wherever the test's subject is the current version, so the next bump cannot silently invert them again. Where a test's subject is genuinely a WRONG version, an explicit non-current literal is correct and must be justified in one line.|Say for each of the five tests what it now asserts and why that is the right assertion, not merely that it passes."
+    "cargo nextest run -p hylla-storage-libsql --all-features --no-fail-fast is fully GREEN, and the literal summary line is reported.",
+    "ZERO production LOC change - confirmed by git diff. If a production change appears necessary, STOP and report, because that means the diagnosis was wrong.",
+    "The fixtures reference the CONSTANT rather than a literal wherever the test's subject is the current version, so the next bump cannot silently invert them again. Where a test's subject is genuinely a WRONG version, an explicit non-current literal is correct and must be justified in one line.",
+    "Say for each of the five tests what it now asserts and why that is the right assertion, not merely that it passes."
   ],
   "context_blocks": [],
   "sizing": {

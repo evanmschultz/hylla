@@ -19,7 +19,10 @@
     "none"
   ],
   "acceptance": [
-    "The shell loads with ZERO error alerts in a plain browser context, and the smoke spec passes at all three breakpoints WITHOUT being weakened.|The stale transport alert CLEARS when the view recovers. Assert the clearing, not just the eventual success.|Fix the CAUSE. If the theme authority snapshot is genuinely malformed, fix what produces it; if the shell mishandles a valid absence, fix the shell. Say which it was.|Run the specs to prove it. A config-only claim is not evidence here - this tier went unrun for months and that is why these shipped."
+    "The shell loads with ZERO error alerts in a plain browser context, and the smoke spec passes at all three breakpoints WITHOUT being weakened.",
+    "The stale transport alert CLEARS when the view recovers. Assert the clearing, not just the eventual success.",
+    "Fix the CAUSE. If the theme authority snapshot is genuinely malformed, fix what produces it; if the shell mishandles a valid absence, fix the shell. Say which it was.",
+    "Run the specs to prove it. A config-only claim is not evidence here - this tier went unrun for months and that is why these shipped."
   ],
   "context_blocks": [],
   "sizing": {

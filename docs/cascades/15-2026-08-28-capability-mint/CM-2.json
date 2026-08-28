@@ -19,7 +19,10 @@
     "hylla-runtime"
   ],
   "acceptance": [
-    "SHA-256, lowercase hex, 64 characters, all of them hex digits.|The empty-string digest equals the published SHA-256 constant - an independent oracle, not a value derived from the function under test.|xxHash64 is FORBIDDEN on this path and a search for it in this file returns zero.|The rustdoc states that unforgeability rests on the TOOL ALLOWLIST, per DL-186 - a reader who does not know that will assume the hash is the boundary."
+    "SHA-256, lowercase hex, 64 characters, all of them hex digits.",
+    "The empty-string digest equals the published SHA-256 constant - an independent oracle, not a value derived from the function under test.",
+    "xxHash64 is FORBIDDEN on this path and a search for it in this file returns zero.",
+    "The rustdoc states that unforgeability rests on the TOOL ALLOWLIST, per DL-186 - a reader who does not know that will assume the hash is the boundary."
   ],
   "context_blocks": [],
   "sizing": {

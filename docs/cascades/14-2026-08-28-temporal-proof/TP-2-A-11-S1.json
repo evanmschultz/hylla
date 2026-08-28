@@ -15,7 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "It calls the retraction lane's writer, NEVER a second copy.|It marks on first application only, with replay proven neither to double-mark nor to skip.|The frontier arrives as a resolved declaration, never a compiled constant.|Mark-stale only: no regeneration, no LLM surface touched."
+    "It calls the retraction lane's writer, NEVER a second copy.",
+    "It marks on first application only, with replay proven neither to double-mark nor to skip.",
+    "The frontier arrives as a resolved declaration, never a compiled constant.",
+    "Mark-stale only: no regeneration, no LLM surface touched."
   ],
   "context_blocks": [],
   "sizing": {

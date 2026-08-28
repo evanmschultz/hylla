@@ -19,7 +19,13 @@
     "hylla-storage-libsql"
   ],
   "acceptance": [
-    "A superseded payload version refuses in EVERY state, finalized and applied alike, with ZERO corpus mutation on the refused path - proven by reading the row back unchanged after the refusal, not by observing an Err.|The typed error names the artifact, the version found, the version expected, and the remedy command. Assert the RENDERED Display string contains all four; matching the error VARIANT alone does not discharge this clause.|abandon clears a retained checkpoint in ANY state. The production DELETE is currently scoped to state equals applied, which is why a finalized row is unreachable today. Widening it IS the remedy the error points at.|A test proves the FULL operator loop end to end against real libsql: a superseded finalized row refuses, abandon clears it, and the next ingest then SUCCEEDS. A refusal test and a clear test passing separately do not prove the loop closes.|MV-B6d's two tests are INVERTED, never deleted. The superseded version stays DERIVED from the constant; the sibling's future-version plus-one case stays untouched.|Zero-version and corrupt rejections still precede the version gate and still fail loud - RUN them.|The bump direction is unchanged: nothing about how an OLD reader treats a NEW row moves here."
+    "A superseded payload version refuses in EVERY state, finalized and applied alike, with ZERO corpus mutation on the refused path - proven by reading the row back unchanged after the refusal, not by observing an Err.",
+    "The typed error names the artifact, the version found, the version expected, and the remedy command. Assert the RENDERED Display string contains all four; matching the error VARIANT alone does not discharge this clause.",
+    "abandon clears a retained checkpoint in ANY state. The production DELETE is currently scoped to state equals applied, which is why a finalized row is unreachable today. Widening it IS the remedy the error points at.",
+    "A test proves the FULL operator loop end to end against real libsql: a superseded finalized row refuses, abandon clears it, and the next ingest then SUCCEEDS. A refusal test and a clear test passing separately do not prove the loop closes.",
+    "MV-B6d's two tests are INVERTED, never deleted. The superseded version stays DERIVED from the constant; the sibling's future-version plus-one case stays untouched.",
+    "Zero-version and corrupt rejections still precede the version gate and still fail loud - RUN them.",
+    "The bump direction is unchanged: nothing about how an OLD reader treats a NEW row moves here."
   ],
   "context_blocks": [],
   "sizing": {

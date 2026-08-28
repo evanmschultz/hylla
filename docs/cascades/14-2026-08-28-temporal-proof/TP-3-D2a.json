@@ -25,7 +25,8 @@
     "hylla-storage"
   ],
   "acceptance": [
-    "VectorTemporal has exactly two variants and NO Default impl - a Default would reintroduce the silent HEAD this node exists to remove.|The refusal variant CARRIES the refused pin, so a caller sees WHAT was refused rather than a bare unit."
+    "VectorTemporal has exactly two variants and NO Default impl - a Default would reintroduce the silent HEAD this node exists to remove.",
+    "The refusal variant CARRIES the refused pin, so a caller sees WHAT was refused rather than a bare unit."
   ],
   "context_blocks": [],
   "sizing": {

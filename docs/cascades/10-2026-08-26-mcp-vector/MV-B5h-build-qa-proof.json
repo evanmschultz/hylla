@@ -19,7 +19,10 @@
     "hylla-fe-api"
   ],
   "acceptance": [
-    "State which assertion catches the originally-prescribed mutant, with the line, per the new 6.4 rule.|Confirm or refute that the substitute mutant is killed by the neighbour assertion alone.|Verify the seeded neighbour is published through a genuinely WORKING route - if the seed itself could fail silently, the survival assertion is vacuous in the other direction.|Zero production LOC independently verified by hunk position against the cfg(test) boundary."
+    "State which assertion catches the originally-prescribed mutant, with the line, per the new 6.4 rule.",
+    "Confirm or refute that the substitute mutant is killed by the neighbour assertion alone.",
+    "Verify the seeded neighbour is published through a genuinely WORKING route - if the seed itself could fail silently, the survival assertion is vacuous in the other direction.",
+    "Zero production LOC independently verified by hunk position against the cfg(test) boundary."
   ],
   "context_blocks": [],
   "sizing": {

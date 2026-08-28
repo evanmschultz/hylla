@@ -16,7 +16,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The blocker graph is acyclic and every edge resolves.|No two sibling droplets share a file without a blocked_by between them.|Every plan-QA twin carries a RECORDED outcome verdict, not merely a record on disk."
+    "The blocker graph is acyclic and every edge resolves.",
+    "No two sibling droplets share a file without a blocked_by between them.",
+    "Every plan-QA twin carries a RECORDED outcome verdict, not merely a record on disk."
   ],
   "context_blocks": [],
   "sizing": {

@@ -19,7 +19,10 @@
     "xtask"
   ],
   "acceptance": [
-    "The doctest count is re-measured and the executing doctests are NAMED, not just counted.|The ci wiring is verified in real bytes and confirmed to use the existing failure-reporting convention.|An explicit judgement on the masking-versus-ordering question, with a recommendation.|Confirm the deliberate mutation left no residue anywhere in the tree."
+    "The doctest count is re-measured and the executing doctests are NAMED, not just counted.",
+    "The ci wiring is verified in real bytes and confirmed to use the existing failure-reporting convention.",
+    "An explicit judgement on the masking-versus-ordering question, with a recommendation.",
+    "Confirm the deliberate mutation left no residue anywhere in the tree."
   ],
   "context_blocks": [],
   "sizing": {

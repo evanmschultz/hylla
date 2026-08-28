@@ -13,7 +13,9 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A production surface registers an LSP server, and a code-language GDD edit that refuses today succeeds after registration - proven end to end against a real corpus.|An agent can READ a region and a whole file through Hylla MCP, so the edit loop never requires a builtin file tool.|Neither droplet touches the orphaned hylla-runtime, hylla-harness or hylla-workflow leg - that is D2.5's scope and this cascade must stay independent of it."
+    "A production surface registers an LSP server, and a code-language GDD edit that refuses today succeeds after registration - proven end to end against a real corpus.",
+    "An agent can READ a region and a whole file through Hylla MCP, so the edit loop never requires a builtin file tool.",
+    "Neither droplet touches the orphaned hylla-runtime, hylla-harness or hylla-workflow leg - that is D2.5's scope and this cascade must stay independent of it."
   ],
   "context_blocks": [],
   "sizing": {

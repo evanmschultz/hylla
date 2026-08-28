@@ -19,7 +19,10 @@
     "hylla-settings"
   ],
   "acceptance": [
-    "A profile round-trips a set of env var NAMES through settings.db, and a settings-sourced profile no longer has an unconditionally empty env.|A declared VALUE IS REFUSED BEFORE SERIALIZATION, naming the offending VARIABLES only and never echoing the value. This is the permanent never-ignored CI lock HYLLA.md section 1 requires - if such a test already exists, extend it; do not weaken it.|The schema change follows the existing migrate.rs versioning discipline. If a migration is required, STOP AND REPORT rather than writing one - the migration is the orchestrator's call.|No value is ever stored, logged, or rendered in any error. Prove it, do not assert it."
+    "A profile round-trips a set of env var NAMES through settings.db, and a settings-sourced profile no longer has an unconditionally empty env.",
+    "A declared VALUE IS REFUSED BEFORE SERIALIZATION, naming the offending VARIABLES only and never echoing the value. This is the permanent never-ignored CI lock HYLLA.md section 1 requires - if such a test already exists, extend it; do not weaken it.",
+    "The schema change follows the existing migrate.rs versioning discipline. If a migration is required, STOP AND REPORT rather than writing one - the migration is the orchestrator's call.",
+    "No value is ever stored, logged, or rendered in any error. Prove it, do not assert it."
   ],
   "context_blocks": [],
   "sizing": {
