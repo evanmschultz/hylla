@@ -11,13 +11,27 @@
   "risky": true,
   "blocked_by": [],
   "paths": [
-    "crates/hylla-ingest/src/retraction/apply.rs,crates/hylla-enrich/src/handlers/ready.rs,crates/hylla-config/src"
+    "crates/hylla-storage/src/traits.rs",
+    "crates/hylla-storage-libsql/src/apply.rs",
+    "crates/hylla-storage-libsql/src/schema.rs",
+    "crates/hylla-ingest/src/retraction/apply.rs",
+    "crates/hylla-enrich/src/handlers/ready.rs",
+    "crates/hylla-gdd/src/reingest.rs",
+    "crates/hylla-cli/src/cmd/retraction.rs",
+    "crates/hylla-config/src"
   ],
   "crates": [
-    "hylla-ingest,hylla-enrich,hylla-config"
+    "hylla-storage",
+    "hylla-storage-libsql",
+    "hylla-ingest",
+    "hylla-enrich",
+    "hylla-gdd",
+    "hylla-cli",
+    "hylla-config",
+    "hylla-model"
   ],
   "acceptance": [
-    "The writer sets review_due on containment ancestors of a changed or retracted node.|handlers/ready.rs must stop treating a review_due node as satisfied - today it computes enriched = node.enrichment.is_some() and marks it satisfied, so a flagged node would never be re-offered.|apply.rs already REJECTS a submit carrying review_due - do not weaken that guard, work with it.|The frontier choice is declared through hylla-config, never compiled in (DL-196, DL-197).|Decide explicitly what GDD reingest does - it currently carries the pre-edit summary forward."
+    "AN ATOMIC SEAM THAT CAN AUTHOR review_due MUST EXIST FIRST. For every intent except EnrichmentSubmit, the CAS path hydrates and OVERWRITES node.enrichment, so setting review_due = true inside a retraction or structural payload is SILENTLY DISCARDED. Without a seam, every later droplet writes a flag that never lands.|The review_due INDEX must be added - it does not exist. Only enrichment_status is indexed, so a re-offer or frontier predicate over review_due SCANS, against INV-029.|The writer sets review_due on containment ancestors of a changed or retracted node.|handlers/ready.rs must treat Some(e) as satisfied only when NOT e.review_due. Sol verified this predicate is sufficient: SCC condensation retains the node, the emission filter removes only ids in the satisfied set, and the MCP filter checks visibility rather than enrichment.|Do NOT weaken the EnrichmentSubmit rejection. Sol verified it does not block re-review: submit.rs forcibly sets review_due = false before CAS, so a completed re-summarization never trips the guard.|The frontier is declared through hylla-config. No typed frontier vocabulary exists today, but weights.rs is the reusable shape: defaults TOML plus a typed domain-checked resolve plus a typed out-of-domain error.|The production caller currently DISCARDS the cascade - hylla-cli open_storage destructures it away and apply_retractions receives no declaration. Caller wiring is in scope, or the declaration cannot reach the writer.|GDD reingest carries enrichment across UNCHANGED and states it has no seam for this. Decide explicitly what it does; do not leave it implicit."
   ],
   "context_blocks": [],
   "sizing": {
@@ -37,6 +51,21 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "B1: dropped blocked_by TP-0-D4. Decomposition is PLANNING and needs no corpus. The old edge made this node transitively blocked by TP-SEAL while TP-SEAL's acceptance required this node to be decomposed first - an acceptance-level cycle the acyclic blocker check cannot see."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SOL BLOCKING, and neither Opus lens found it: apply.rs hydrates and overwrites node.enrichment for every CAS intent except EnrichmentSubmit, so a review_due flag set in a retraction or structural payload is silently discarded. The sub-plan as written would have produced a green test and a flag that never persists. Paths widened from 3 to 8 files across 8 crates. Sol sizes this at 6-8 droplets. Sol ALSO corrected my own claim: 'all five review_due=true sites are past a cfg(test) boundary' is FALSE for hylla-test-support/src/contract.rs, which has no cfg boundary at all - it is exempt because the whole crate is test support. And the correct phrasing is that no production PRODUCER constructs review_due=true; a production persistence SINK does exist at apply.rs, so the producer/sink distinction must be stated rather than a bare absence."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SOL BLOCKING, and neither Opus lens found it: apply.rs hydrates and overwrites node.enrichment for every CAS intent except EnrichmentSubmit, so a review_due flag set in a retraction or structural payload is silently discarded. The sub-plan as written would have produced a green test and a flag that never persists. Paths widened from 3 to 8 files across 8 crates. Sol sizes this at 6-8 droplets. Sol ALSO corrected my own claim: 'all five review_due=true sites are past a cfg(test) boundary' is FALSE for hylla-test-support/src/contract.rs, which has no cfg boundary at all - it is exempt because the whole crate is test support. And the correct phrasing is that no production PRODUCER constructs review_due=true; a production persistence SINK does exist at apply.rs, so the producer/sink distinction must be stated rather than a bare absence."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SOL BLOCKING, and neither Opus lens found it: apply.rs hydrates and overwrites node.enrichment for every CAS intent except EnrichmentSubmit, so a review_due flag set in a retraction or structural payload is silently discarded. The sub-plan as written would have produced a green test and a flag that never persists. Paths widened from 3 to 8 files across 8 crates. Sol sizes this at 6-8 droplets. Sol ALSO corrected my own claim: 'all five review_due=true sites are past a cfg(test) boundary' is FALSE for hylla-test-support/src/contract.rs, which has no cfg boundary at all - it is exempt because the whole crate is test support. And the correct phrasing is that no production PRODUCER constructs review_due=true; a production persistence SINK does exist at apply.rs, so the producer/sink distinction must be stated rather than a bare absence."
     }
   ],
   "outcome": null

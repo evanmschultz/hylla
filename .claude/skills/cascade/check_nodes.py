@@ -268,6 +268,22 @@ def downstream_of(root):
                 reached.add(nxt); stack.append(nxt)
     return reached
 
+# A DROPLET IS ATOMIC AND HAS ZERO CHILDREN (§4.1). Parenting one droplet under another reads as
+# decomposition the tree does not have, and ordering already has its own primitive — `blocked_by`.
+# The redundant edge is how a droplet silently becomes a planner nobody QA'd as one.
+# QA twins are exempt: a twin hangs off the node it grades by design, and that is the ONE
+# parent edge onto a droplet that carries meaning rather than smuggled ordering.
+for nid, n in nodes.items():
+    parent = n.get("parent")
+    if not parent or parent not in nodes:
+        continue
+    if n.get("kind", "").startswith("qa"):
+        continue
+    if nodes[parent].get("structural_type") == "droplet":
+        problems.append(
+            f"{nid}: parent {parent!r} is a droplet — a droplet is atomic and MUST have zero "
+            f"children (§4.1). Ordering belongs in blocked_by, never in parent")
+
 # TWO BUILDERS, ONE FILE, NO ORDER. Sibling droplets sharing a `paths` entry with no blocker
 # between them may dispatch CONCURRENTLY onto the same bytes: one overwrites the other, or each
 # runs the crate suite while the other is mid-edit and reads a tree neither authored. The seal

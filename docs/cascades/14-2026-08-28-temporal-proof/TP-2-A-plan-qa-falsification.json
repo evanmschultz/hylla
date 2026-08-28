@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification: Sub-plan: summary invalidation writer and ready-feed re-offer",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: MANDATORY SUB-PLAN - over budget by inspection: a new production writer, a change to the ready feed's satisfied predicate, and a declaration surface for the invalidation frontier means at least three symbols across at least two crates. The sub-planner decides the cut.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -29,5 +29,11 @@
   "target_id": "TP-2-A",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol HIGH, cross-family: apply.rs overwrites node.enrichment for every CAS intent except EnrichmentSubmit, so review_due set in a retraction or structural payload is silently discarded; no atomic seam exists to author it. Also: the review_due index does not exist, and the production retraction caller discards the cascade."
+    ],
+    "ts": "2026-08-28"
+  }
 }

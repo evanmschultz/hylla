@@ -11,13 +11,19 @@
   "risky": true,
   "blocked_by": [],
   "paths": [
-    "crates/hylla-storage/src/traits.rs,crates/hylla-storage-libsql/src/mapping.rs,crates/hylla-mcp/src/authority_gate.rs"
+    "crates/hylla-storage/src/traits.rs",
+    "crates/hylla-storage-libsql/src/mapping.rs",
+    "crates/hylla-storage-libsql/src/lib.rs",
+    "crates/hylla-mcp/src/tools/resolve.rs",
+    "crates/hylla-mcp/src/authority_gate.rs"
   ],
   "crates": [
-    "hylla-storage,hylla-storage-libsql,hylla-mcp"
+    "hylla-storage",
+    "hylla-storage-libsql",
+    "hylla-mcp"
   ],
   "acceptance": [
-    "The git-hash arm becomes WHERE git_hash = ? against the existing partial UNIQUE index.|A DEFAULTED trait method is BANNED here - HYLLA.md section 11 records the measured trap of five defaulted methods, two missed forwarders, a green cargo check and a red CI. Every impl Storage double is updated explicitly.|resolve_version_range genuinely needs the full row set because it folds on the version axis - only the git-hash arm is point-lookupable. Do not break it."
+    "The git-hash arm becomes a point lookup using the EXACT `=` operator. Sol executed EXPLAIN QUERY PLAN: `WHERE artifact_id=? AND branch=? AND git_hash=?` uses idx_snapshot_versions_git_hash, but `git_hash IS ?` does NOT - equality is what implies IS NOT NULL and matches the partial index predicate. The operator is load-bearing, not style.|THE POINT QUERY MUST PRESERVE THE FULL-ROW CORRUPTION CHECKS. mapping.rs validates committed snapshot shape and the version/scheme pairing and fails loud on a stale or corrupt discriminator. A query selecting only `snapshot` would let a corrupt matched row resolve successfully where the full read fails loud - a silent correctness regression. Select every column and reuse the existing hydration.|A DEFAULTED trait method is BANNED. The trait already carries defaults and a DefaultOnlyStore exists solely to invoke them, so the trap is live. Every impl is updated explicitly; price the seven fixture and test implementations separately from the production ones.|resolve_version_range is NOT touched. Sol verified it genuinely folds all in-scheme rows on the version axis, and mappings may be non-monotonic so snapshot ordering cannot replace it. There is also no (artifact_id, branch, scheme, version) index, so pushing it down is outside this existing-index correction."
   ],
   "context_blocks": [],
   "sizing": {
@@ -37,6 +43,16 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "B1: dropped blocked_by TP-3-D1, same acceptance-level cycle as TP-2-A. Its DROPLETS carry the ordering; the sub-plan itself does not."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SOL: supported, with two corrections that change the build. (1) The point query must select ALL columns and reuse the existing hydration, or a corrupt row that the current full read fails loud on would resolve silently - a correctness regression hiding inside a performance fix. (2) The equality operator is load-bearing: Sol executed EXPLAIN QUERY PLAN and the IS form does not use the partial index. Sol sizes this at 4 droplets including a deliberately coordinated transient-red trait fan-out."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SOL: supported, with two corrections that change the build. (1) The point query must select ALL columns and reuse the existing hydration, or a corrupt row that the current full read fails loud on would resolve silently - a correctness regression hiding inside a performance fix. (2) The equality operator is load-bearing: Sol executed EXPLAIN QUERY PLAN and the IS form does not use the partial index. Sol sizes this at 4 droplets including a deliberately coordinated transient-red trait fan-out."
     }
   ],
   "outcome": null
