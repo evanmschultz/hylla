@@ -1,0 +1,36 @@
+{
+  "id": "MP-SEAL",
+  "cascade": "mvp-parallel",
+  "parent": "MP",
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "The seal, authored retroactively",
+  "objective": "AUTHORED AFTER THE FACT, and that is itself the finding. This cascade dispatched builders without a seal node, so the whole-tree barrier DL-236 requires never existed and no lens was ordered ahead of the work. The record exists now so the gap is visible and countable rather than silently absent. It does NOT retroactively make the barrier have happened.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MP-plan-qa-falsification",
+    "MP-plan-qa-proof"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The blocker graph is acyclic and every edge resolves.|No two sibling droplets share a file without a blocked_by between them.|Every plan-QA twin carries a RECORDED outcome verdict, not merely a record on disk."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

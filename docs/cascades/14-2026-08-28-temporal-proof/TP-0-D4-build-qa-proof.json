@@ -1,7 +1,7 @@
 {
   "id": "TP-0-D4-build-qa-proof",
   "cascade": "temporal-proof",
-  "parent": "TP-0-D4",
+  "parent": "TP-0",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -9,7 +9,9 @@
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: RISKY: a wrong resolution writes the developer's real corpus. The guard is the point of the droplet, not an afterthought - it must refuse rather than warn.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TP-0-D4"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

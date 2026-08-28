@@ -1,7 +1,7 @@
 {
   "id": "TP-1-D1-build-qa-proof",
   "cascade": "temporal-proof",
-  "parent": "TP-1-D1",
+  "parent": "TP-1",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -9,7 +9,9 @@
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: The core lineage claim. Expectation is derived from the FIXTURE recipe, never from the ingest report - deriving the expectation from the value under test is a vacuous shape.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TP-1-D1"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

@@ -9,7 +9,9 @@
   "objective": "FORK-3, dev-ruled 2026-08-27: the prohibition is on VALUES, never on NAMES. HYLLA.md section 1 already states the rule - key NAMES persist in settings.db, values are supplied at spawn time from the environment - so this implements the stated rule rather than choosing a new one. The defect: PROFILE_COLUMNS omits the env column and row_to_profile synthesizes an empty map at harness.rs:364, so every settings-sourced profile has an EMPTY env and an api-key spawn cannot resolve its key, failing MissingApiKeyEnv. A profile cannot even record WHICH variable to read.",
   "status": "failed",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "MP-SEAL"
+  ],
   "paths": [
     "crates/hylla-settings/src/harness.rs"
   ],

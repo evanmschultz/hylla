@@ -7,9 +7,11 @@
   "lens": null,
   "title": "The app shell stops rendering an error banner on first paint",
   "objective": "TWO PRODUCT DEFECTS the e2e tier exposed the moment it could run, recorded as DEFERRED AF54. FIRST, at all three breakpoints in a plain browser context the shell renders an alert reading theme authority unavailable, malformed theme authority snapshot - so EVERY user sees an error banner on load. SECOND, desktop only: a timed-out artifacts request leaves an alert that SURVIVES recovery and never clears, which teaches users to ignore error surfaces. Find the real causes; do not silence the alerts.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MP-SEAL"
+  ],
   "paths": [
     "app/src"
   ],
@@ -33,5 +35,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "e514e17e - two false error banners fixed; before/after Playwright output captured at three breakpoints against a live backend"
+    ],
+    "ts": "2026-08-28"
+  }
 }

@@ -1,7 +1,7 @@
 {
   "id": "TP-3-A-3-build-qa-proof",
   "cascade": "temporal-proof",
-  "parent": "TP-3-A-3",
+  "parent": "TP-3-A",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -9,7 +9,9 @@
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: ORCH RULING on the planner's fork: assemble the matched rows in the caller and feed the UNCHANGED resolver, rather than rewriting the resolver to take pre-resolved endpoints. That changes the resolver by zero lines, keeps its ~25 existing tests valid as regression evidence, and preserves the not-found and empty-window semantics by construction.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TP-3-A-3"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

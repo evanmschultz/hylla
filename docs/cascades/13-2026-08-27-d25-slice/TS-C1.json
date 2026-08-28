@@ -7,9 +7,11 @@
   "lens": null,
   "title": "A declared env var NAME can reach the secret resolver",
   "objective": "BLOCKER FOUND IN PLANNING, in a crate no prior plan touched. resolve_secret_from_env takes an EnvVarName, whose tuple field is PRIVATE and whose only constructor is a private validator. Existing callers receive one from a cascade-produced provider config, so a NAME read out of settings.db CANNOT become an EnvVarName - and xtask env-guard forbids the std::env::var workaround because hylla-config is the sole permitted env reader. Without this, FORK-3's injection cannot be written at all.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TS-SEAL"
+  ],
   "paths": [
     "crates/hylla-config/src/providers.rs"
   ],
@@ -33,5 +35,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "634e08bf - public fallible EnvVarName::parse; validation single-sourced, env-guard still green, no VALUE accepted or stored on the path"
+    ],
+    "ts": "2026-08-28"
+  }
 }

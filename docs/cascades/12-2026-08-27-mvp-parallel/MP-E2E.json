@@ -9,7 +9,9 @@
   "objective": "THE FE HAS SIXTEEN E2E SPECS AND NOTHING PROVES THEM. Playwright's webServer starts Vite ONLY; the specs dial a Rust devserver on a fixed port that no automation starts, so the tier is absent from the pre-push gate entirely and the FE is one of two surfaces the gate is blind to. The developer has asked for proof it works, and today the FE half is unproven. The recipe already exists and is good - app/tests/e2e/README.md carries the declaration leaves, the seed command and the cap reasoning; this droplet turns that runbook into automation.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MP-SEAL"
+  ],
   "paths": [
     "app/playwright.config.ts,app/tests/global-setup.ts"
   ],

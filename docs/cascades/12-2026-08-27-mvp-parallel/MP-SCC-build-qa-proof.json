@@ -1,0 +1,35 @@
+{
+  "id": "MP-SCC-build-qa-proof",
+  "cascade": "mvp-parallel",
+  "parent": "MP",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: A partially enriched cycle stops re-offering its finished members",
+  "objective": "Re-derive the shipped diff against real bytes. Every acceptance clause must be traceable to something that actually ran, and the recorded evidence must match what the commit contains. TARGET OBJECTIVE: SOL REFUTED THE RESTART PROOF AT MAJOR, and the counterexample is a real token-re-spend hole. With eligible nodes A and B in a dependency CYCLE - A depends on B and B depends on A - where A is already enriched and B is not, readiness marks A satisfied, but the SCC unit is not FULLY satisfied so ready() emits ALL unit members, A included. The final projection strips only policy-INELIGIBLE ids, never already-ENRICHED ones. So A is re-offered and its tokens may be spent again - exactly the harm the crash-recovery contract exists to prevent. The shipped restart test used an ACYCLIC fixture and structurally could not see this.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MP-SCC"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "An already-enriched member of a partially complete cycle is NOT re-offered. Prove it with the concrete A-B cycle Sol named, against real libsql.|The unit must still be emitted for its UNFINISHED members - do not fix this by suppressing the whole unit, which would deadlock the cycle.|The new test FAILS on pre-fix bytes. Run it red first and paste it.|Do not consult enrichment LEVEL - readiness is a per-unit dependency predicate.|State what a restart costs before and after, in nodes re-summarized, for the cyclic case."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MP-SCC",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

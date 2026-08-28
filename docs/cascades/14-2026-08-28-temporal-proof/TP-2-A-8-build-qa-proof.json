@@ -1,7 +1,7 @@
 {
   "id": "TP-2-A-8-build-qa-proof",
   "cascade": "temporal-proof",
-  "parent": "TP-2-A-8",
+  "parent": "TP-2-A",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -9,7 +9,9 @@
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: Where the walk and the seam meet. The report is the NO-SILENT-CAPS surface.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TP-2-A-8"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

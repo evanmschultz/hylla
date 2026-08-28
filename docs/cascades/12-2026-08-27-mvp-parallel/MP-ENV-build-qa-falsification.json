@@ -1,0 +1,35 @@
+{
+  "id": "MP-ENV-build-qa-falsification",
+  "cascade": "mvp-parallel",
+  "parent": "MP",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification: A harness profile carries env var NAMES so api-key spawns can resolve a key",
+  "objective": "Attack to REFUTE the shipped work. Hunt: a vacuous test shape; an acceptance clause no test can fail; a claim in the record the diff does not support; scope the builder exceeded; a validation run that did not cover a crate consuming what changed. TARGET OBJECTIVE: FORK-3, dev-ruled 2026-08-27: the prohibition is on VALUES, never on NAMES. HYLLA.md section 1 already states the rule - key NAMES persist in settings.db, values are supplied at spawn time from the environment - so this implements the stated rule rather than choosing a new one. The defect: PROFILE_COLUMNS omits the env column and row_to_profile synthesizes an empty map at harness.rs:364, so every settings-sourced profile has an EMPTY env and an api-key spawn cannot resolve its key, failing MissingApiKeyEnv. A profile cannot even record WHICH variable to read.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MP-ENV"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A profile round-trips a set of env var NAMES through settings.db, and a settings-sourced profile no longer has an unconditionally empty env.|A declared VALUE IS REFUSED BEFORE SERIALIZATION, naming the offending VARIABLES only and never echoing the value. This is the permanent never-ignored CI lock HYLLA.md section 1 requires - if such a test already exists, extend it; do not weaken it.|The schema change follows the existing migrate.rs versioning discipline. If a migration is required, STOP AND REPORT rather than writing one - the migration is the orchestrator's call.|No value is ever stored, logged, or rendered in any error. Prove it, do not assert it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MP-ENV",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

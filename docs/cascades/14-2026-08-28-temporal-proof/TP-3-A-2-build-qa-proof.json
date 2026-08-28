@@ -1,7 +1,7 @@
 {
   "id": "TP-3-A-2-build-qa-proof",
   "cascade": "temporal-proof",
-  "parent": "TP-3-A-2",
+  "parent": "TP-3-A",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -9,7 +9,9 @@
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: OVER THE DL-143 FILE CAP AT 4 PRODUCTION FILES, DECLARED NOT DISGUISED. No legal cut exists: a required Rust trait method forces the declaration and every impl to change in ONE compiling step, and both escapes are closed - a defaulted method is banned by this sub-plan, and a declaration-then-impls split is a transient red across nine crates. LOC (~40) and symbol count (1) are far inside budget; only the file count is over, and it is over for a mechanical reason: eleven near-identical three-line forwarders.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TP-3-A-2"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

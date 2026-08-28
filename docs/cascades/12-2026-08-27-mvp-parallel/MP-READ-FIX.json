@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "MP-READ"
+    "MP-READ",
+    "MP-SEAL"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/gdd.rs"

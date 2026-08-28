@@ -9,7 +9,9 @@
   "objective": "BYTE-VERIFIED PRODUCT GAP. The registry ships hylla_gdd_commit, hylla_gdd_abandon and hylla_gdd_resume and there is NO READ TOOL - the full wire-name list carries no region-read and no whole-file-read surface. So HYLLA.md section 1's stated product goal, that agents edit through Hylla's GDD tools and never their built-in file tools, is UNIMPLEMENTABLE: an agent must use its builtin Read to know what to edit. Editing without reading is half a loop.",
   "status": "complete",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "MP-SEAL"
+  ],
   "paths": [
     "crates/hylla-mcp/src/tools/gdd.rs,crates/hylla-mcp/src/registry.rs"
   ],

@@ -9,7 +9,9 @@
   "objective": "TWO DIVERGENT PRODUCTION SEARCH PATHS WITH NO SHARED CONTRACT, and the divergence is user-visible. MCP calls search_weighted with blend weights and records activation; fe-api calls plain search with NO veracity gating, NO activation decay, NO UCB and NO reinforcement. Byte-verified consequence: A RETRACTED NODE at veracity zero is SUPPRESSED in MCP and SURFACED in the FE. Same corpus, same query, two answers - and the FE gives the wrong one.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MP-SEAL"
+  ],
   "paths": [
     "crates/hylla-fe-api/src/api.rs"
   ],

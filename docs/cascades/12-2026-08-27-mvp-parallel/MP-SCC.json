@@ -7,9 +7,11 @@
   "lens": null,
   "title": "A partially enriched cycle stops re-offering its finished members",
   "objective": "SOL REFUTED THE RESTART PROOF AT MAJOR, and the counterexample is a real token-re-spend hole. With eligible nodes A and B in a dependency CYCLE - A depends on B and B depends on A - where A is already enriched and B is not, readiness marks A satisfied, but the SCC unit is not FULLY satisfied so ready() emits ALL unit members, A included. The final projection strips only policy-INELIGIBLE ids, never already-ENRICHED ones. So A is re-offered and its tokens may be spent again - exactly the harm the crash-recovery contract exists to prevent. The shipped restart test used an ACYCLIC fixture and structurally could not see this.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "MP-SEAL"
+  ],
   "paths": [
     "crates/hylla-enrich/src/ready.rs,crates/hylla-enrich/src/handlers/ready.rs"
   ],
@@ -33,5 +35,11 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "b59fd2c3 - a partially-complete cycle no longer re-offers its finished members; RED-then-GREEN captured on real on-disk libsql with the connection dropped and reopened"
+    ],
+    "ts": "2026-08-28"
+  }
 }

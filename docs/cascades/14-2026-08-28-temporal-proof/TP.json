@@ -38,6 +38,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "M5 routed, NOT a defect in these records: the falsification lens read CASCADE_METHODOLOGY section 5.3's table, which puts a plan-QA twin's parent at the target's PARENT and blocked_by at [target]. check_nodes.py enforces the OPPOSITE and names DL-236 as the reason - a plan-QA twin must carry NO blocked_by because its target already exists on disk and the blocker is what closes the seal cycle. The checker is the newer authority and the records follow it. METHODOLOGY section 5.3's table is STALE and is the thing to correct."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "CORRECTION to my earlier M5 note, which was WRONG in half. I said CASCADE_METHODOLOGY section 5.3's twin-placement table was stale and the checker superseded it. Only the PLAN-QA half of that is true: a plan-QA twin carries no blocked_by, because its target already exists on disk. For a BUILD-QA twin the methodology is RIGHT and I was wrong - the checker requires it to be blocked_by its target AND forbids that target from being its parent, which is satisfiable only if the twin's parent is the target's PARENT, exactly as the table says. My authoring put parent=target on 90 twins across three cascades and could not satisfy both rules. Reparented. The lesson is the one I keep relearning: I inferred a document was stale instead of reading it against the tool that enforces it."
     }
   ],
   "outcome": null

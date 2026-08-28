@@ -1,0 +1,33 @@
+{
+  "id": "MP-plan-qa-falsification",
+  "cascade": "mvp-parallel",
+  "parent": "MP",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification: Five disjoint MVP streams, built concurrently",
+  "objective": "Attack to REFUTE the shipped work. Hunt: a vacuous test shape; an acceptance clause no test can fail; a claim in the record the diff does not support; scope the builder exceeded; a validation run that did not cover a crate consuming what changed. TARGET OBJECTIVE: Byte-verified product gaps from the MVP inventory, chosen because their file scopes do not intersect and they can therefore run at full concurrency. Community detection is MVP per developer ruling 2026-08-27 but is sequenced LAST, as a caller-selected query option with a comparison against our embeddings-plus-verdict grouping.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Each stream lands independently with its own executed proof.|No two streams touch the same file."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MP",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

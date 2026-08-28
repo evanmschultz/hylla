@@ -1,0 +1,35 @@
+{
+  "id": "TS-S3a-build-qa-proof",
+  "cascade": "d25-slice",
+  "parent": "TS",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: workflow run requires a capability",
+  "objective": "Re-derive the shipped diff against real bytes. Every acceptance clause must be traceable to something that actually ran, and the recorded evidence must match what the commit contains. TARGET OBJECTIVE: DL-186 rules admission T1-strict, so the capability is not optional. The CLI currently declares it Option and three tests assert the None shape. RE-DERIVE the sites: the prior plan's line hints have DRIFTED - the authority-tuple test asserts capability None at crates/hylla-cli/src/cmd/mod.rs:306, not :296 as recorded.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TS-S3a"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "--capability is REQUIRED and non-empty; an empty string is a typed refusal, not an accepted value.|The three invalidated tests are RE-DERIVED and updated to the required shape, never deleted.|SCOPE HONESTY: this droplet does NOT make the command execute anything - the handler still ends at a definition lookup. Do not wire execution here; that is a later node."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TS-S3a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

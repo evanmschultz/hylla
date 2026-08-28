@@ -1,7 +1,7 @@
 {
   "id": "TP-2-A-1-build-qa-falsification",
   "cascade": "temporal-proof",
-  "parent": "TP-2-A-1",
+  "parent": "TP-2-A",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",
@@ -9,7 +9,9 @@
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: Mirrors the crate's own ActivationUnsupported precedent rather than inventing a shape.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TP-2-A-1"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

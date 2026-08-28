@@ -1,0 +1,35 @@
+{
+  "id": "MP-SEARCH-build-qa-proof",
+  "cascade": "mvp-parallel",
+  "parent": "MP",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: The FE stops surfacing retracted nodes that MCP suppresses",
+  "objective": "Re-derive the shipped diff against real bytes. Every acceptance clause must be traceable to something that actually ran, and the recorded evidence must match what the commit contains. TARGET OBJECTIVE: TWO DIVERGENT PRODUCTION SEARCH PATHS WITH NO SHARED CONTRACT, and the divergence is user-visible. MCP calls search_weighted with blend weights and records activation; fe-api calls plain search with NO veracity gating, NO activation decay, NO UCB and NO reinforcement. Byte-verified consequence: A RETRACTED NODE at veracity zero is SUPPRESSED in MCP and SURFACED in the FE. Same corpus, same query, two answers - and the FE gives the wrong one.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MP-SEARCH"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The FE search path applies the same veracity gating as MCP, so a retracted node is not surfaced. Prove it with a retracted node in a real corpus queried through BOTH paths, asserting the same answer.|Decide deliberately whether the FE should also RECORD ACTIVATION, and justify it. Reinforcing on every FE keystroke may be wrong; suppressing a retracted node is not optional. These are separate questions and the acceptance only forces the second.|If the honest fix is a shared helper both paths call, say so - two paths with no shared contract is the root cause and a third divergent copy would be worse."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MP-SEARCH",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,35 @@
+{
+  "id": "MP-E2E-build-qa-proof",
+  "cascade": "mvp-parallel",
+  "parent": "MP",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: The e2e tier starts its own backend so it can gate",
+  "objective": "Re-derive the shipped diff against real bytes. Every acceptance clause must be traceable to something that actually ran, and the recorded evidence must match what the commit contains. TARGET OBJECTIVE: THE FE HAS SIXTEEN E2E SPECS AND NOTHING PROVES THEM. Playwright's webServer starts Vite ONLY; the specs dial a Rust devserver on a fixed port that no automation starts, so the tier is absent from the pre-push gate entirely and the FE is one of two surfaces the gate is blind to. The developer has asked for proof it works, and today the FE half is unproven. The recipe already exists and is good - app/tests/e2e/README.md carries the declaration leaves, the seed command and the cap reasoning; this droplet turns that runbook into automation.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MP-E2E"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "playwright test starts BOTH servers itself and the specs pass with no operator setup. Playwright accepts an ARRAY of webServer entries - use it rather than inventing a launcher.|The embeddings declaration comes from the existing test-support emitter and its loopback echo endpoint, so the tier needs NO api key and NO network. DO NOT ADD A COMPILED FALLBACK to make the devserver start undeclared - that is the first rule and the devserver's refusal is correct behaviour.|The seeded corpus must actually ingest: the largest fixture node measures 13884 tokens and the declared cap must clear it, or split aborts the whole ingest. Re-derive that figure.|Report how long the tier takes. If it is slow enough to belong behind the existing GATE_BLIND_SURFACES flag rather than in the default gate, say so and recommend."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MP-E2E",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
