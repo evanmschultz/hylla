@@ -249,6 +249,35 @@ mod durable_completion_survives_restart {
         }
     }
 
+    fn imports(artifact: &hylla_model::ArtifactRef, from: &str, to: &str) -> Edge {
+        Edge {
+            from: NodeIdBuilder::new(artifact).segment(from).build(),
+            to: NodeIdBuilder::new(artifact).segment(to).build(),
+            edge_family: EdgeFamily::DependsOn,
+            relation_kind: Some("imports".into()),
+            scope: Scope::Artifact(artifact.clone()),
+            algo_provenance: "structural-ingest@v1".into(),
+            confidence: 1.0,
+            confidence_tier: ConfidenceTier::Extracted,
+            veracity: None,
+            version: SnapshotWindow::open(Snapshot::committed(PIN).unwrap()),
+        }
+    }
+
+    fn summarized(node: &Node) -> Node {
+        let mut node = node.clone();
+        node.enrichment = Some(Enrichment {
+            algo_provenance: "summarize@0.1.0".into(),
+            algo_version: "v1".into(),
+            review_due: false,
+            last_reviewed_at: None,
+            review_pass: 1,
+            status: EnrichmentStatus::Enriched,
+            summary: "tokens already spent on this one".to_string(),
+        });
+        node
+    }
+
     async fn ready_ids(storage: &LibsqlStorage, scope: &Scope) -> BTreeSet<NodeId> {
         enrichment_ready(
             storage,
@@ -296,21 +325,11 @@ mod durable_completion_survives_restart {
                 BTreeSet::from([a.core.id.clone(), b.core.id.clone()])
             );
 
-            let mut summarized = a.clone();
-            summarized.enrichment = Some(Enrichment {
-                algo_provenance: "summarize@0.1.0".into(),
-                algo_version: "v1".into(),
-                review_due: false,
-                last_reviewed_at: None,
-                review_pass: 1,
-                status: EnrichmentStatus::Enriched,
-                summary: "tokens already spent on this one".to_string(),
-            });
             storage
                 .apply(ChangeSet {
                     scope: scope.clone(),
                     evict_file_paths: Vec::new(),
-                    nodes: vec![summarized],
+                    nodes: vec![summarized(&a)],
                     edges: Vec::new(),
                 })
                 .await
@@ -323,6 +342,58 @@ mod durable_completion_survives_restart {
 
         // `a` is not re-offered (its summary is durable); `file` is still
         // blocked on `b`, so exactly one node is re-emitted, not three.
+        assert_eq!(
+            ready_ids(&storage, &scope).await,
+            BTreeSet::from([b.core.id.clone()])
+        );
+    }
+
+    /// A cycle collapses into ONE unit, so the unit stays unsatisfied while any
+    /// member is unsummarized and `ready()` re-emits every member. Suppressing
+    /// the whole unit instead would deadlock the cycle, so the finished member
+    /// must be stripped at emission.
+    #[tokio::test]
+    async fn cycle_re_emits_only_its_unsummarized_member() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("corpus.db");
+        let artifact = test_artifact();
+        let scope = Scope::Artifact(artifact.clone());
+
+        let a = node(&artifact, "a", "code.File");
+        let b = node(&artifact, "b", "code.File");
+
+        {
+            let storage = LibsqlStorage::open_local(&db).await.expect("open");
+            storage.ensure_schema().await.expect("schema");
+            storage
+                .apply(ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![a.clone(), b.clone()],
+                    edges: vec![imports(&artifact, "a", "b"), imports(&artifact, "b", "a")],
+                })
+                .await
+                .expect("apply fixture");
+
+            assert_eq!(
+                ready_ids(&storage, &scope).await,
+                BTreeSet::from([a.core.id.clone(), b.core.id.clone()])
+            );
+
+            storage
+                .apply(ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![summarized(&a)],
+                    edges: Vec::new(),
+                })
+                .await
+                .expect("apply summary");
+        }
+
+        let storage = LibsqlStorage::open_local(&db).await.expect("reopen");
+        storage.ensure_schema().await.expect("schema");
+
         assert_eq!(
             ready_ids(&storage, &scope).await,
             BTreeSet::from([b.core.id.clone()])

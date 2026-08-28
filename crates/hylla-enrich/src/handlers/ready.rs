@@ -23,11 +23,11 @@ use crate::policy::{Eligibility, EligibilityPolicy};
 use crate::ready::{EnrichState, ReadyBatch};
 
 /// One authorization-ready candidate. `original_member_ids` preserves the
-/// whole SCC as planned, while `dispatch` contains only policy-eligible work.
+/// whole SCC as planned, while `dispatch` contains only unfinished work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorizationReadyCandidate {
-    /// Every member of the ready SCC before policy-ineligible members are
-    /// projected out for dispatch.
+    /// Every member of the ready SCC before satisfied members are projected out
+    /// for dispatch.
     pub original_member_ids: Vec<NodeId>,
     /// The unit actually safe to hand to the enrichment worker.
     pub dispatch: crate::ready::ReadyUnit,
@@ -57,11 +57,13 @@ pub struct AuthorizationReadySnapshot {
 /// never a later ingest nor another session's in-flight working edit (SPEC
 /// §14.1 authority).
 ///
-/// Policy-ineligible nodes stay in the plan (they must keep counting SATISFIED
-/// as dependencies, or a bookkeeping/stub child would deadlock its parent) but
-/// are stripped from every EMITTED unit, and a unit left empty is dropped — so
-/// a mixed SCC (ineligible + summarizable members in ONE cycle) offers only its
-/// summarizable members, never a row nothing can ground a summary in (DL-124).
+/// Satisfied nodes — policy-ineligible, or already carrying a durable summary —
+/// stay in the plan (they must keep counting SATISFIED as dependencies, or a
+/// bookkeeping/stub child would deadlock its parent) but are stripped from every
+/// EMITTED unit, and a unit left empty is dropped. A cycle collapses into ONE
+/// unit that stays unsatisfied while any member is unsummarized, so without the
+/// strip a partially complete cycle re-offers its finished members and re-spends
+/// their tokens; suppressing the whole unit instead would deadlock the cycle.
 ///
 /// # Errors
 /// Propagates the underlying [`EnrichmentStore`] error or a planning error for
@@ -82,11 +84,6 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
     let mut cores: Vec<NodeCore> = Vec::new();
     let mut node_cores: BTreeMap<NodeId, NodeCore> = BTreeMap::new();
     let mut state = EnrichState::new();
-    // Retained (never dropped from `cores`): an ineligible node must keep its
-    // graph position so the plan's SCC/level derivation stays identical, but
-    // must never be DISPATCHED. Dropping it here instead would rewrite the
-    // dependency graph; the emission-side filter below is the exact fix.
-    let mut ineligible_ids: HashSet<NodeId> = HashSet::new();
     while let Some(node) = node_stream.next().await {
         let node = node.map_err(HandlerError::Store)?;
         // Skip in-flight working rows: a bounded frontier is over committed
@@ -96,9 +93,10 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
         }
         let ineligible = matches!(policy.classify(&node.core), Eligibility::Ineligible(_));
         let enriched = node.enrichment.is_some();
-        if ineligible {
-            ineligible_ids.insert(node.core.id.clone());
-        }
+        // Retained (never dropped from `cores`): a satisfied node must keep its
+        // graph position so the plan's SCC/level derivation stays identical,
+        // but must never be DISPATCHED. Dropping it here instead would rewrite
+        // the dependency graph; the emission-side filter below is the fix.
         if ineligible || enriched {
             state.mark_satisfied(node.core.id.clone());
         }
@@ -143,13 +141,14 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
 
     let plan = EnrichmentPlan::from_graph(&cores, &deps)?;
     let batch = plan.ready(&state);
-    // An ineligible node counts SATISFIED as a dependency (never deadlocks a
-    // dependent) yet is never a work item. A single-member unit is already
-    // dropped by `ready()` (satisfied ⇒ `already_done`), but a MIXED SCC —
-    // ineligible + summarizable members in one dependency cycle — is not: the
-    // unit is emitted whole because one member is unsatisfied. Strip the
-    // ineligible members from every emitted unit, then drop units left empty,
-    // so no agent is ever handed a bookkeeping/stub/substrate row.
+    // A satisfied node — ineligible, or already summarized — counts as a
+    // dependency (never deadlocks a dependent) yet is never a work item. A
+    // single-member unit is already dropped by `ready()` (satisfied ⇒
+    // `already_done`), but a PARTIALLY satisfied SCC is not: the unit is
+    // emitted whole because one member is unsatisfied. Strip the satisfied
+    // members from every emitted unit, then drop units left empty, so no agent
+    // is handed a bookkeeping/stub/substrate row, and no restart re-spends
+    // tokens on a cycle member whose summary is already durable.
     let candidates = batch
         .units
         .into_iter()
@@ -161,7 +160,7 @@ pub async fn enrichment_ready_snapshot<S: EnrichmentStore>(
             }
             let original_member_ids = unit.node_ids.clone();
             let mut dispatch = unit;
-            dispatch.node_ids.retain(|id| !ineligible_ids.contains(id));
+            dispatch.node_ids.retain(|id| !state.is_satisfied(id));
             (!dispatch.node_ids.is_empty()).then_some(AuthorizationReadyCandidate {
                 original_member_ids,
                 dispatch,
