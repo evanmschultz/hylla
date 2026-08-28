@@ -7,7 +7,7 @@
   "lens": null,
   "title": "falsification twin for MV-B5b",
   "objective": "REFUTE MV-B5b. The ruling is that the desktop app ALWAYS LAUNCHES and a broken route surfaces at INGEST with the real cause. Attack both halves. (1) Find any startup path where a declared-but-unresolvable route still aborts, panics, or leaves the shell in a degraded state that a user cannot diagnose - including a resolve that HANGS rather than erroring, since a network-reaching resolver on the startup path would block the shell. Check whether resolve_content_embedding_runtime can perform I/O. (2) Find any path where the Tauri surface reports a MISSING declaration when one is present. (3) The error is only surfaced via log::error! at startup - assess whether a desktop user can ever actually see the cause, and whether that satisfies the constitution's fail-loud requirement or merely appears to.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-B5b"
@@ -37,5 +37,12 @@
   "target_id": "MV-B5b",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol build-QA falsification, HIGH, cross-family: docs/evidence/MV_BUILDQA_SOL_FALSIFICATION.jsonl",
+      "the Tauri resolver proof bypasses build_state_from and injects the test runtime directly"
+    ],
+    "ts": "2026-08-28"
+  }
 }

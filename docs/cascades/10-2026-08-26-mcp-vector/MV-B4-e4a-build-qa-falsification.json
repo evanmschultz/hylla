@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: the echo fixture is a behavioural fake or breaks a caller",
   "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the module docstring insists this is a WIRE fixture and must NEVER become a behavioural fake of provider semantics, because a fake cannot be cited as evidence of provider behaviour. Echoing N vectors for N inputs is arity. Establish whether the new code CROSSED that line anywhere - does it synthesize anything that varies with request CONTENT, or make a decision a real provider would make? The 400-on-uncountable-input branch is the place to look hardest: inventing an error a real provider might not return is exactly the kind of plausible behaviour the docstring forbids. Second line: the drain logic was refactored into a shared helper that both entry points now use - verify the one-shot path's socket handling is genuinely unchanged, since a subtle difference there would surface as a flaky wedge in someone else's test rather than as a failure here. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Declared-value readback and substring containment are both non-locks.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-B4-e4a"
@@ -36,5 +36,12 @@
   "target_id": "MV-B4-e4a",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol build-QA falsification, HIGH, cross-family: docs/evidence/MV_BUILDQA_SOL_FALSIFICATION.jsonl",
+      "the echo server is an uncancellable, sequentially blocking detached thread"
+    ],
+    "ts": "2026-08-28"
+  }
 }

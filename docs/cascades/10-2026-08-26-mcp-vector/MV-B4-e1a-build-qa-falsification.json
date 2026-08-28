@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: the repaired runtime still cannot do what a migrating site needs",
   "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the droplet could not export a vector-store constructor - hylla-storage-libsql is a DEV-dependency and src/testing.rs compiles into the LIB target - so it shipped a width accessor and left every migrating site to build its own store. VERIFY THAT IS SUFFICIENT: take a real red site from MV-B4-e2's scope and establish whether the exported surface actually closes it, or whether the site still needs something the helper does not provide. If the helper cannot close a real site, the repair is incomplete however green its own test is. Second line of attack: the declared dimension, the guard cap and the fallback are still DECLARED values - check each against what the fake actually returns and what the guard actually enforces. THE HOUSE DEFECT, and this droplet EXISTS because of it: a test that asserts DECLARED VALUES rather than EXECUTED BEHAVIOUR, and therefore cannot fail for the reason the code exists. For every assertion in scope, ask what would have to break for it to go red.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-B4-e1a"
@@ -36,5 +36,12 @@
   "target_id": "MV-B4-e1a",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol build-QA falsification, HIGH, cross-family: docs/evidence/MV_BUILDQA_SOL_FALSIFICATION.jsonl",
+      "same public feature; a downstream production build may enable it"
+    ],
+    "ts": "2026-08-28"
+  }
 }

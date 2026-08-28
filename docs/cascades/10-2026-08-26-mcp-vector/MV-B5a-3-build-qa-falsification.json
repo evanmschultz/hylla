@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: the Node responder is not the contract it mirrors",
   "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the harness reimplements in Node a fixture that exists in Rust, because the Rust one has no binary wrapper. TWO IMPLEMENTATIONS OF ONE CONTRACT IS THE DL-190 DIVERGENCE THIS CASCADE ALREADY RETIRED ONCE TODAY - a near-verbatim copy that had silently drifted on a status line. Compare the Node responder against crates/hylla-test-support/src/fixture_server.rs behaviour by behaviour: route matching, method, arity, vector width, the off-route status, the undecodable-input status, header shape, connection handling. Every difference you find is drift that nothing will catch, because no test compares them. Second line: the responder returns a CONSTANT vector, so no assertion anywhere can distinguish nodes by embedding VALUE. Establish whether any of the 18 passing tests would still pass if the backend embedded the WRONG nodes - and if they all would, say plainly what these tests do and do not prove about embedding. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? A Playwright run against a binding-less Vite silently false-PASSES (HYLLA.md \u00a79).",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5a-3"
@@ -36,5 +36,12 @@
   "target_id": "MV-B5a-3",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Sol build-QA falsification, HIGH, cross-family: docs/evidence/MV_BUILDQA_SOL_FALSIFICATION.jsonl",
+      "no defect found on this target"
+    ],
+    "ts": "2026-08-28"
+  }
 }

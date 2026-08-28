@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsification twin for MV-B5h",
   "objective": "Attack MV-B5h to REFUTE it. Hunt: a THIRD mutation that BOTH the old absence assertion and the new neighbour assertion survive - that is the question a twin exists to ask and the builder could not ask of itself; a neighbour seed that could silently no-op, making its survival meaningless; and whether latest_version is the right witness or whether a refusal could damage the neighbour in a way that leaves latest_version intact.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-B5h"
@@ -37,5 +37,12 @@
   "target_id": "MV-B5h",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol build-QA falsification, HIGH, cross-family: docs/evidence/MV_BUILDQA_SOL_FALSIFICATION.jsonl",
+      "the prescribed early-return mutation is caught by an EARLIER assertion and never reaches the assertion it grades"
+    ],
+    "ts": "2026-08-28"
+  }
 }

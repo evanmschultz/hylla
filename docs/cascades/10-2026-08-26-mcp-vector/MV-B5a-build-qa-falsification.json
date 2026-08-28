@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: the fe-api path can still publish without vectors",
   "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: code_only_pipeline now takes an OPTION, and None remains expressible. Find a PRODUCTION path that reaches it with None while carrying ELIGIBLE content - if one exists, the guard is the only thing standing between it and a vector-less publish, and the droplet's claim that this surface is wired is true only for the callers that happen to pass Some. Enumerate every production caller. Second line: LiveFeApi gained a builder rather than a required constructor parameter, which means a caller can simply NOT call it and get a silently vector-less API object. Compare that against the MCP surface, where the runtime is a REQUIRED constructor parameter and a caller structurally cannot omit it. Establish whether the weaker shape here is a deliberate ruling or an accident - and if the devserver and Tauri shells both have to remember an opt-in, say so plainly. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? A green ingest report proves nothing about embeddings - the report carries no embedding field.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5a"
@@ -36,5 +36,12 @@
   "target_id": "MV-B5a",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Sol build-QA falsification, HIGH, cross-family: docs/evidence/MV_BUILDQA_SOL_FALSIFICATION.jsonl",
+      "no defect found on this target"
+    ],
+    "ts": "2026-08-28"
+  }
 }

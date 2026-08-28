@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: a feature-gated shared test runtime helper in hylla-ingest claims more than it proves",
   "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently of MV-B4-e1's own account: THIS DROPLET IS ALREADY KNOWN TO HAVE SHIPPED A DEFECT - its helper wraps a real HTTP embedder, so any ingest reaching the embed stage fails with a transport error, and its own test never executed an embed so it passed anyway. MV-B4-e1a repairs it. Your job is NOT to re-find that; it is to find what ELSE the same vacuous test shape hides here. Check the declared dimension against what the embedder would actually return, the guard cap against a real token count, and whether the self dev-dependency has any effect the manifest does not state. THE HOUSE DEFECT, and it has now shipped FOUR times in this repo including once today: a test that asserts DECLARED VALUES rather than EXECUTED BEHAVIOUR, and therefore cannot fail for the reason the code exists. MV-B4-e1's helper test read back a model name, a dimension and a cap, passed, and hid an embedder that could not embed. For every assertion in scope, ask what would have to break for it to go red - and if the answer is 'nothing the droplet is about', say so.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-B4-e1"
@@ -35,5 +35,12 @@
   "target_id": "MV-B4-e1",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol build-QA falsification, HIGH, cross-family: docs/evidence/MV_BUILDQA_SOL_FALSIFICATION.jsonl",
+      "test-doubles is a PUBLIC cargo feature at crates/hylla-ingest/Cargo.toml:44 gating pub mod testing at lib.rs:33, so cargo build --features test-doubles reaches the helper from a production build"
+    ],
+    "ts": "2026-08-28"
+  }
 }

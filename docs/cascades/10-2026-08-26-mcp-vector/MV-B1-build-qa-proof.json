@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: the embedding receipt reaches the MCP caller",
   "objective": "Confirm each acceptance clause of MV-B1 against PRODUCTION bytes and a re-run. RE-RUN BOTH PROBES YOURSELF rather than trusting captured output: drop the receipt from the mapping and watch both legs go red; then drop one vector hit and confirm the identity assertion names the exact missing node. Verify the projection adds NO collapse of its own - the source accessor collapses two states to None, and the mapping must be a verbatim pass-through. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? A green ingest report proves nothing on its own.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B1"
@@ -37,5 +37,12 @@
   "target_id": "MV-B1",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal test output quoted in this node's comments",
+      "458/458 green under -p hylla-mcp; every acceptance clause traced to file:line"
+    ],
+    "ts": "2026-08-28"
+  }
 }

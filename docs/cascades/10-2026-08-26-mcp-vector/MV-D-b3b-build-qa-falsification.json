@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: the reasoned subset left a load-bearing value unbound",
   "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the builder bound four values and left four presence-only, arguing the unbound ones surface as LOUD resolver rejects in consumers rather than silent drift. TEST THAT ARGUMENT rather than accepting it - take each unbound leaf in turn (model, max_input_tokens, tokenizer, fallback_policy), work out what a plausible drift would actually do, and find one that would pass silently. If the argument holds for all four, say so and say why; if it fails for one, that is a real finding. Second line: the secret walker collects leaves NAMED key_env_var or api_key. That is a NAME-based check. Establish whether a secret could be emitted under a differently-named leaf - a token, a bearer, a credential, an inline URL userinfo component - and still pass. A test that proves 'no leaf with these two names' is weaker than 'no secret', and the test's name claims the latter. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Substring containment over generated text is a non-lock.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-D-b3b"
@@ -36,5 +36,12 @@
   "target_id": "MV-D-b3b",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Sol build-QA falsification, HIGH, cross-family: docs/evidence/MV_BUILDQA_SOL_FALSIFICATION.jsonl",
+      "no defect found on this target"
+    ],
+    "ts": "2026-08-28"
+  }
 }

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: the refusal is narrower or wider than claimed",
   "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the droplet claims the reject fires BEFORE any filesystem effect - before create_dir_all, before the open, before ensure_schema - and therefore leaves ZERO residue. That is the exact claim that proved FALSE on the CLI serve surface, where the corpus is opened first and a schema'd database survives a refused start (DEFERRED.md AF44). Verify it here by RUNNING the binary against an on-disk path and inspecting the filesystem, not by reading the call order. Second line: the devserver now requires a FULL route - provider, width, cap, tokenizer, fallback. Establish whether a PARTIAL declaration fails as loudly as an absent one, or whether some subset starts the server in a state that only fails later at ingest - a half-declared route that boots is the silent degradation this droplet exists to remove, relocated rather than eliminated. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red?",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5a-2"
@@ -36,5 +36,12 @@
   "target_id": "MV-B5a-2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Sol build-QA falsification, HIGH, cross-family: docs/evidence/MV_BUILDQA_SOL_FALSIFICATION.jsonl",
+      "no defect found on this target"
+    ],
+    "ts": "2026-08-28"
+  }
 }

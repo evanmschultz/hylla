@@ -91,6 +91,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "TWO JUDGEMENT CALLS I RATIFY. It could not reuse the ingest harness because run_ingest is private to its module and that file was out of scope, so it drove the SAME production IngestPipeline construction rather than inventing a parallel path - the right call, and it said which lines it mirrored. And it corrected the module docstring, which had become factually stale the moment dispatch landed, while deliberately NOT touching the tool description or registry that MV-V-c owns. The shipped description is still FALSE; that is a known open defect, not an oversight here."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "PROD-LOC MEASURE RULED, because the cascade never said which one DL-143 means and this node straddles the line: 107 insertions, 77 net. THE MEASURE IS NET - insertions minus deletions on production hunks. Insertions-only would price a rename or a re-cut as new work and would have pushed this node past the hard 100 line for changing lines it also removed. At 77 it sits in the 61-100 band and the planner's written justification is present, so the node is in budget. Recorded 72; the 5-line gap is drift, not a defect."
     }
   ],
   "outcome": {

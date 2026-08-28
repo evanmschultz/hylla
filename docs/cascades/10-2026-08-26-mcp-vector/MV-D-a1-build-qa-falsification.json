@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: the repaired hylla-mcp runtime is still unusable by its consumer",
   "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: this helper exists solely for MV-D-c, which must attach it to a HyllaServer and drive a real ingest through the MCP surface. Establish whether the EXPORTED surface is sufficient for that, or whether MV-D-c will hit the same wall the hylla-ingest helper hit - where a consumer needed a vector-capable store the helper could not provide. Second line: the dev-dependency feature edge was added by the orchestrator; verify independently that NO shipped binary reaches it, and note that cargo tree -i is the WRONG probe because it includes dev-dependencies by design. Ask FIRST, per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Declared-value readback and substring containment are both non-locks.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-D-a1"
@@ -36,5 +36,12 @@
   "target_id": "MV-D-a1",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Sol build-QA falsification, HIGH, cross-family: docs/evidence/MV_BUILDQA_SOL_FALSIFICATION.jsonl",
+      "no defect found on this target"
+    ],
+    "ts": "2026-08-28"
+  }
 }

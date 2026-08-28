@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: the delegation changed a caller's behaviour",
   "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently of the droplet's account: the claim is that a defaulted delegation preserves every existing call site - the same claim shape that has been wrong twice in this cascade. Find a caller whose observable behaviour differs: an error TYPE or message that changed, a cascade built twice where it was once (or once where it was twice) so config provenance or precedence shifts, a width resolved at a different moment, or an ordering change between resolve and open that alters which failure surfaces first. Also check the lock test actually still constrains what it claims - if the counted sites moved, does it still catch a genuine second opener?",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-D-b"
@@ -34,5 +34,12 @@
   "target_id": "MV-D-b",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol build-QA falsification, HIGH, cross-family: docs/evidence/MV_BUILDQA_SOL_FALSIFICATION.jsonl",
+      "the agreement test cannot distinguish one cascade from two independently rebuilt cascades"
+    ],
+    "ts": "2026-08-28"
+  }
 }

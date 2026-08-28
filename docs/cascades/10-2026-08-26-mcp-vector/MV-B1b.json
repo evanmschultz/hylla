@@ -65,6 +65,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "TWO RESIDUALS I ACCEPT AS STATED. A caller cannot reconcile embedded plus rejected against what was eligible, because the counts are not projected - it must TRUST that the two numbers partition. And vectorless versus unknown both collapse to null, so a caller cannot distinguish 'no vector capability' from 'a wire variant this build could not read'. That collapse is PRE-EXISTING in both sibling fields; it preserved it rather than adding to it, which is the right call for a projection droplet."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SYMBOL COUNT UNDER-RECORDED: 4 shipped, 3 planned, on both MV-B1b and MV-B1c. DL-143's hard line is at 3 or more, so both were AT the line as planned and past it as shipped. This is a planner and plan-QA defect, not a builder one - the builder did not exceed a budget it was given. Prod LOC stayed comfortably under 60 in both cases, so the work itself was correctly sized; the counting convention was not applied consistently."
     }
   ],
   "outcome": {

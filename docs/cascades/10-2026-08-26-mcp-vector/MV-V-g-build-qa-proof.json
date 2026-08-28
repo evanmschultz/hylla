@@ -7,7 +7,7 @@
   "lens": null,
   "title": "proof twin for MV-V-g",
   "objective": "Confirm MV-V-g. Verify the mechanism is GENERALIZED rather than duplicated - one set of helpers serving both oracles, not two near-identical scans (a copy would be the DL-190 divergence defect in test form). Verify the checks are BIDIRECTIONAL and that the non-vacuity lock really fails the build when a tools/*.rs file is omitted from the table. Verify the two changed headers - gdd.rs and concepts.rs - against the real #[tool(name=..)] sites in those files, and SPOT-CHECK at least four of the eleven the builder left alone, confirming each is genuinely accurate rather than merely unexamined. Re-run the crate suite. You hold NO EDIT TOOL so you cannot re-run the three mutations; label conclusions about them SUSPECTED per CASCADE_METHODOLOGY 6.3.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-V-g"
@@ -37,5 +37,12 @@
   "target_id": "MV-V-g",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal test output quoted in this node's comments",
+      "458/458 green under -p hylla-mcp; every acceptance clause traced to file:line"
+    ],
+    "ts": "2026-08-28"
+  }
 }

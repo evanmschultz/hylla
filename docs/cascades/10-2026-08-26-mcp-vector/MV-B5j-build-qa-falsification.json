@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsification twin for MV-B5j",
   "objective": "Attack MV-B5j to REFUTE it. Hunt: a source-form assertion that passes on text while the compiled behaviour is wrong, or that reds on a harmless reformat; the doc sweep's lexical method missing a real misattachment it cannot see; the 400 body assertion still satisfiable by a wrong cause; and whether the new pin actually covers every construction path to the guard or only the one the test slices.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-B5j"
@@ -37,5 +37,12 @@
   "target_id": "MV-B5j",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol build-QA falsification, HIGH, cross-family: docs/evidence/MV_BUILDQA_SOL_FALSIFICATION.jsonl",
+      "release-safety asserted by substring inspection of source, which accepts a debug-only guard"
+    ],
+    "ts": "2026-08-28"
+  }
 }

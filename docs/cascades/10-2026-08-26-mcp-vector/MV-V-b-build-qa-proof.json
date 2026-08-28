@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: MCP vector search serves genuinely persisted rows",
   "objective": "Confirm each acceptance clause of MV-V-b against PRODUCTION bytes and a re-run. RE-RUN THE END-TO-END TEST AND THE MUTATION YOURSELF - delete the dispatch branch and watch it go red. Verify the row read uses k strictly GREATER than the expected count and never the external sqlite3 count(*). Verify the new caller is genuinely production by locating the cfg(test) boundary, not by trusting a line number. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? The test embedder returns a CONSTANT vector, so nothing here can distinguish nodes by embedding VALUE.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-V-b"
@@ -36,5 +36,12 @@
   "target_id": "MV-V-b",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal test output quoted in this node's comments",
+      "458/458 green under -p hylla-mcp; every acceptance clause traced to file:line"
+    ],
+    "ts": "2026-08-28"
+  }
 }

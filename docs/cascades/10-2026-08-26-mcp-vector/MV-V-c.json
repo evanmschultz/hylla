@@ -52,6 +52,16 @@
       "ts": "2026-08-27T14:28:35Z",
       "author": "orchestrator",
       "body": "ROOT CAUSE OF THE MISS, builder-supplied and orchestrator-confirmed, and it indicts THIS RECORD rather than the builder. Mechanical cause: the builder ran rg -n 'Hybrid keyword' \u2014 case-SENSITIVE, copied verbatim from this node's own acceptance clause \u2014 and lib.rs:56 was lowercase mid-sentence, so the pattern structurally could not match. Process cause: an earlier search rg -n 'hylla_search' -l . DID return lib.rs, and the builder filtered that complete file list through the consumers this record predicted (view.rs, skills_content.rs) instead of reading the list it had. AN ACCEPTANCE CLAUSE THAT SPECIFIES A LITERAL SEARCH STRING TEACHES THE BUILDER TO RUN ONLY THAT STRING."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "BUILD-QA PROOF REFUTED THIS NODE ON TWO COUNTS AND ITS 'shipped' VERDICT OVERSTATED. First, acceptance clause 3 requires the MCP ergonomics telemetry - tool count delta, serialized definition bytes, a labelled token estimate, result bytes for keyword versus vector at equal k - and no such artifact exists anywhere under docs/evidence. The clause's own words are that a measurement with no retained artifact is not evidence, so it grades itself. Second, the commit touched SIX production files, not the two its paths list and not the three its widening comment acknowledges: the three packaging lagom TOML files carried the same false 'Hybrid keyword+vector' text and were correctly edited, but going unrecorded is why MV-V-f later re-edited two of the same lines with no visible history. MV-V-c2 owns the telemetry; the file-count correction is bookkeeping."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SOL'S SILENT-CAP MECHANISM IS REFUTED AT BYTES AND I CHECKED BEFORE ACTING. It reported that vector top-k runs before a visibility filter, underfilling while reporting truncated false. It does not: hylla-search/src/vector.rs:34 passes the scope INTO top_k, and the libsql adapter at vector.rs:788-798 deliberately widens the candidate pool to every row in node_embeddings precisely because vector_top_k's own k would otherwise truncate before the WHERE runs. The code states that reasoning in place. Sol read the seam one layer too high. This node stays REFUTED on the proof lens's two grounds, which are independent of it."
     }
   ],
   "outcome": {

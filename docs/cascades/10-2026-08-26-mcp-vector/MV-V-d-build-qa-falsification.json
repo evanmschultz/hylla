@@ -7,7 +7,7 @@
   "lens": null,
   "title": "falsification twin for MV-V-d",
   "objective": "REFUTE MV-V-d. Three profiles were edited to describe a capability; the risk is prose that is true of the CODE but false of what THIS PROFILE can actually reach. Check whether each profile's lagom policy actually permits vector mode at all - if a profile's projected schema cannot carry mode, then advertising vector search to that profile's agent is a NEW false claim replacing the old one. The droplet asserts mode needs no pin to pass through; verify that against the lagom projection code rather than against the node record's argument. Also check the researcher clause 'without activation reinforcement' is true for researcher ONLY and was not copied into the other two.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-V-d"
@@ -37,5 +37,12 @@
   "target_id": "MV-V-d",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Sol build-QA falsification, HIGH, cross-family: docs/evidence/MV_BUILDQA_SOL_FALSIFICATION.jsonl",
+      "no defect found on this target"
+    ],
+    "ts": "2026-08-28"
+  }
 }

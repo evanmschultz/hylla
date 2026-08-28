@@ -7,7 +7,7 @@
   "lens": null,
   "title": "falsification twin for MV-V-c",
   "objective": "REFUTE MV-V-c. The droplet already missed one site because its own acceptance clause named a case-SENSITIVE rg pattern - see CASCADE_METHODOLOGY section 6.2. So: re-run the elimination search with constraints RELAXED - case folded, whole tree including docs/ and app/, punctuation loosened (hybrid keyword, hybrid+vector, keyword+vector, blend). ANY survivor is a finding. Then attack the drift-lock test: does description.contains(knob) actually DISCRIMINATE, or would some other substring satisfy it? Section 6.1 says containment is not a lock - test whether 'mode' can be satisfied incidentally. Finally check the shipped description for OVERCLAIM: it names three refusal conditions; confirm each is a real distinct code path and not one variant wearing three hats.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-V-c"
@@ -37,5 +37,12 @@
   "target_id": "MV-V-c",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol build-QA falsification, HIGH, cross-family: docs/evidence/MV_BUILDQA_SOL_FALSIFICATION.jsonl",
+      "refuted on the proof lens grounds (missing ergonomics artifact, 6 prod files vs a cap of 3); Sol's own stated mechanism does NOT hold - see this node's comment"
+    ],
+    "ts": "2026-08-28"
+  }
 }

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: crate-internal test constructor for a content-embedding runtime in hylla-mcp claims more than it proves",
   "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently of MV-D-a's own account: the helper's test asserts declared values only - the SAME shape that hid a broken embedder in the sibling hylla-ingest helper hours later. Establish whether this one is exercised in a way that would fail if the embedder were unusable, or whether it is the same vacuous shape that happens not to matter yet because nothing consumes it. THE HOUSE DEFECT, and it has now shipped FOUR times in this repo including once today: a test that asserts DECLARED VALUES rather than EXECUTED BEHAVIOUR, and therefore cannot fail for the reason the code exists. MV-B4-e1's helper test read back a model name, a dimension and a cap, passed, and hid an embedder that could not embed. For every assertion in scope, ask what would have to break for it to go red - and if the answer is 'nothing the droplet is about', say so.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-D-a"
@@ -35,5 +35,12 @@
   "target_id": "MV-D-a",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Sol build-QA falsification, HIGH, cross-family: docs/evidence/MV_BUILDQA_SOL_FALSIFICATION.jsonl",
+      "no defect found on this target"
+    ],
+    "ts": "2026-08-28"
+  }
 }

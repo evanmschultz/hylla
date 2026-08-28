@@ -60,6 +60,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "ONE CAVEAT STATED HONESTLY AND WORTH CARRYING: a --all-features build DOES enable test-doubles and compile the module, and the HYLLA.md section 2.1 gate's clippy and nextest steps both pass --all-features. So the module IS compiled during the gate. That is identical to the existing hylla-llm test-doubles precedent and the structural guarantee is about SHIPPED ARTIFACTS - cargo build - not about --all-features. The distinction matters and the builder drew it rather than claiming a stronger property than it had."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "CONFIRMED AT BYTES, and it is the sharper form of the finding. The helper is not behind cfg(test) - it is behind a PUBLIC cargo feature, test-doubles, declared at crates/hylla-ingest/Cargo.toml:44 and gating pub mod testing at lib.rs:33. cargo build --features test-doubles compiles it into a production artifact, and a downstream crate can enable it. HYLLA section 8 requires product primitives to live in production modules and test doubles NOT to; a feature flag is not the cfg(test) boundary the acceptance assumed."
     }
   ],
   "outcome": {

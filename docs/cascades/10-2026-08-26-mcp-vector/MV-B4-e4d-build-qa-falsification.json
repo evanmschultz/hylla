@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: the new assertions bind the fixture rather than the behaviour",
   "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the drift check asserts the env-declared leaves equal the shared emitter's leaves. That binds the two to each other - but the fixture SERVER is still spawned at a literal width that is derived from NEITHER. Establish what happens if the emitter and the env pairs move TOGETHER, correctly, while the server literal does not: does anything fail, or does the suite go green against a server of the wrong width? A drift check that covers two of three coupled values can create false confidence about the third. Second line: the typed downcast binds an exact error variant AND its exact field values. Establish whether that is a lock or an over-pin - if the parse error's message or field naming changed harmlessly, would this fail for a reason unrelated to the ordering it protects? Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Substring containment over generated text is a non-lock.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B4-e4d"
@@ -36,5 +36,12 @@
   "target_id": "MV-B4-e4d",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Sol build-QA falsification, HIGH, cross-family: docs/evidence/MV_BUILDQA_SOL_FALSIFICATION.jsonl",
+      "no defect found on this target"
+    ],
+    "ts": "2026-08-28"
+  }
 }

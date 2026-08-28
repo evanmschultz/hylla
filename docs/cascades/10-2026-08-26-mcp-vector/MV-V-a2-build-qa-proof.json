@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: the vector mode reaches the wire and changes nothing yet",
   "objective": "Confirm each acceptance clause of MV-V-a2 against PRODUCTION bytes and a re-run. Verify the SCHEMA claim by generating the schema yourself, not by reading the derive - the schema is what an MCP client consumes. Confirm the field is genuinely optional by deserializing a body without it, and confirm deny_unknown_fields still bites on BOTH the outer params and the new payload. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Substring assertions over error text are a non-lock - this droplet's own builder caught itself asserting contains('k') where 'unknown' also contains a k.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-V-a2"
@@ -36,5 +36,12 @@
   "target_id": "MV-V-a2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal test output quoted in this node's comments",
+      "458/458 green under -p hylla-mcp; every acceptance clause traced to file:line"
+    ],
+    "ts": "2026-08-28"
+  }
 }

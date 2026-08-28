@@ -7,7 +7,7 @@
   "lens": null,
   "title": "proof twin for MV-V-c",
   "objective": "Confirm each acceptance clause of MV-V-c against PRODUCTION bytes and a re-run. Re-run cargo nextest -p hylla-mcp and cargo fmt --all -- --check yourself. Verify the drift-lock test reads the description off the ROUTER (HyllaServer::search_tool_router().list_all()) and not off a literal. Verify each clause of the shipped description is TRUE of real bytes: the no-mode keyword arm, the Some(mode) dispatch to hylla_search::vector_search, the ZeroBound guard on mode.k, the VectorUnavailable refusal with no keyword fallback, and the three VectorModeUnsupported details for version_range, cursor and historical pin.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-V-c"
@@ -37,5 +37,12 @@
   "target_id": "MV-V-c",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal test output quoted in this node's comments",
+      "AC3 ergonomics telemetry does not exist (no artifact under docs/evidence); and 6 prod files shipped against the DL-143 cap of 3, three of them unrecorded"
+    ],
+    "ts": "2026-08-28"
+  }
 }
