@@ -19,7 +19,8 @@
     "Test doubles are not reachable from a production build through a public cargo feature.",
     "Every oracle that a lens found vacuous is replaced by one that can fail - not deleted, and not reworded.",
     "Fixture servers do not leak uncancellable threads, and one stalled request does not block every later connection.",
-    "Records carry the scope they shipped: declared paths and symbol counts match the diff, because paths is what the concurrent-write detector reads."
+    "THE OPERATOR-FACING DOCS MATCH THE CODE THEY DESCRIBE. An instruction that tells an operator to start a process the harness already starts is a defect on the surface a human reads first.",
+    "THE ERGONOMICS TELEMETRY AN ACCEPTANCE CLAUSE ALREADY DEMANDED IS RETAINED AS AN ARTIFACT. A measurement with no retained artifact is not evidence - that clause's own words."
   ],
   "context_blocks": [],
   "sizing": {
@@ -34,6 +35,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "COMPOSITION BROKE IN BOTH DIRECTIONS AND THE SEAL'S OWN CLAUSE CAUGHT IT. Root clause 7 - records carry the scope they shipped - had NO leaf, and MD-14 and MD-15 mapped to no root clause. Clause 7 is also not leaf work: it is a bookkeeping discipline on how I write records, which belongs in the methodology and in my own review, not in a cascade that fixes shipped code. Dropped from the root and replaced by the two clauses the orphaned leaves actually discharge. The irony is recorded rather than smoothed over: a finding in this same review is a live instance of the clause I just removed."
+    }
+  ],
   "outcome": null
 }

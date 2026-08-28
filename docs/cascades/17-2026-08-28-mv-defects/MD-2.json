@@ -23,7 +23,7 @@
     "A test drives the real tool boundary with a wedged payload-version checkpoint and asserts the pasteable remedy string is present in the CALLER-VISIBLE content of the returned CallToolResult, read out of the content vector, not out of an ErrorData message field.",
     "The returned result is flagged as an error to the caller. Assert the is_error discriminant, so a success-shaped result carrying the text still fails.",
     "Every non-payload-version ingest failure keeps its existing protocol-error classification. Assert at least one internal_error case unchanged, so the fix cannot widen into a blanket conversion.",
-    "The three existing assertions at crates/hylla-mcp/src/tools/ingest.rs:784-800, anchor_state existing, are updated to the new shape rather than deleted. State which one now covers which path."
+    "The four existing assertions at crates/hylla-mcp/src/tools/ingest.rs:792-805, anchor_state existing, are updated to the new shape rather than deleted. State which one now covers which path."
   ],
   "context_blocks": [],
   "sizing": {

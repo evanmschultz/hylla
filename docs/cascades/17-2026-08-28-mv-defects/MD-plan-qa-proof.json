@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Plan-QA proof: MD",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Re-derive DL-143 sizing independently - do not accept the recorded sizing block. Use rg -n, never rg -r. TARGET OBJECTIVE: Cascade 10's build-QA ran both lenses over every droplet and closed GREEN at 190 nodes. This cascade fixes what they FOUND. These are confirmed defects in shipped code, each byte-verified by me before it reached this record - not a re-litigation of the QA verdicts.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -35,5 +35,12 @@
   "target_id": "MD",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "cas_rs_qa_proof plan-QA lane, opus; fifteen findings byte-verified, all applied before this verdict",
+      "MD: root acceptance composition broke in BOTH directions. MD-4: wrong path, consumer inventory short by four, planning ordered behind a build. MD-13: ripple count 20/6/3 not 27/7/5"
+    ],
+    "ts": "2026-08-28"
+  }
 }

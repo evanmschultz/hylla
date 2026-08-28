@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "Vector mode stops silently discarding fields, imports, language and kind",
-  "objective": "LIVE DEFECT IN MAIN. Byte-verified at crates/hylla-mcp/src/tools/search.rs. The vector arm at :375-427, anchor_state existing, refuses a version_range at :380-386 and a cursor at :387-392, then never reads params.fields, params.imports, params.language or params.kind. All four are declared SearchParams fields at :244-258, anchor_state existing, so serde deny_unknown_fields at :238 accepts them and the arm discards them. The keyword arm at :428-438 consumes all four. The imports case is the sharpest. Without a mode it selects a dedicated import-site reverse lookup, with a mode it is dropped and a free-text nearest-neighbour search answers a different question silently. The shipped wire description at :330-338, anchor_state existing, enumerates exactly four refusals and none of them is this. That is a NO SILENT CAPS violation on the surface agents read. FIX. Honour them or REFUSE them with a typed ToolError::VectorModeUnsupported naming which one, and correct the wire description to match. CHANGED SYMBOLS. run_search vector arm, anchor_state existing, and the tool attribute description string, anchor_state existing. This record mirrors the still-pending MV-V-b2 in cascade 10, which specifies the same fix and was never built. Read it. THIS IS THE FIRST hylla-mcp DROPLET AFTER MD-2 IN A SERIAL LANE. MD-2, MD-3, MD-10, MD-11 and MD-15 all run cargo against -p hylla-mcp and share one target directory, so they are ordered, never concurrent.",
+  "objective": "REFUSE, NOT HONOUR - ORCH RULING. Vector mode accepts fields, imports, language and kind and DISCARDS them while the shipped wire description says otherwise. Honouring them means threading four predicates through vector_search into the index top_k, whose signature takes no such arguments - a three-crate change past this droplet's budget and past the RISKY four-file cap. Refusing them is the smaller change AND the honest one: NO SILENT CAPS asks that a discard be REPORTED, not that every filter be supported. Honouring is a separate unit, not a fork left to a builder.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -21,9 +21,10 @@
   ],
   "acceptance": [
     "Each of the four filters is honoured or refused by a typed error whose payload NAMES the offending parameter. Four separate assertions, one per parameter, each supplying that parameter alone alongside a mode.",
-    "FALSIFIER, and it must be executed. Seed a corpus with two nodes of DIFFERENT language and DIFFERENT kind, both embedded. A vector query pinned to one language must not return the other. If the chosen fix is refusal, the same seeded corpus proves the refusal fires before any storage touch by asserting zero vector queries reached storage.",
-    "The wire description string enumerates exactly the refusals the code performs, checked by a test that compares the description against the refusal set rather than by reading it. A description that omits a live refusal, or names one the code does not perform, fails in either direction.",
-    "A vector call carrying NONE of the four filters behaves exactly as today. Assert the existing vector-mode test set stays green unmodified and name it."
+    "A vector call carrying NONE of the four filters behaves exactly as today. Assert the existing vector-mode test set stays green unmodified and name it.",
+    "A vector-mode request carrying any of the four discarded predicates returns a TYPED refusal naming WHICH predicate was rejected - one variant per predicate, so the caller learns the specific cause.",
+    "THE DESCRIPTION IS CHECKED AGAINST THE TYPED ERROR ENUM, NOT AGAINST A HARDCODED LIST. There is no refusal set today - refusals are inline returns - so a list-versus-string comparison would be exactly the SPELLING oracle this cascade exists to kill. The enum is the enumerable, and adding a variant without documenting it must fail.",
+    "The refusal fires BEFORE any embedding call and before any storage read, asserted by a fixture embedder that panics if invoked."
   ],
   "context_blocks": [],
   "sizing": {
@@ -40,6 +41,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "FORK RULED: REFUSE. Honouring the four predicates threads them through a storage signature that takes no filter arguments, which is a three-crate change and past both this droplet's budget and the RISKY four-file cap - the recorded sizing was only ever valid on the refuse arm, so leaving the fork open would have handed a builder an unbuildable node. NO SILENT CAPS requires the discard be REPORTED, not that every filter be supported. F7 separately: the clause compared the description to a REFUSAL SET that does not exist - refusals are inline returns - so the only implementation was a hardcoded list versus a string, which is the spelling oracle this cascade exists to kill. The typed enum is now the enumerable."
+    }
+  ],
   "outcome": null
 }

@@ -33,13 +33,19 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E 'test(wire_name)'"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E 'test(wire_name) + test(wire_surface)'"
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "F12: the filter selected test(wire_name), and the per-file header test this node's clause 3 grades is named wire_SURFACE - so the clause could not be executed by the node's own command. MD-11 had the same defect while editing the shared helpers that unselected test consumes. Both filters widened to select each. A validation plan that cannot reach the assertion its acceptance names is the same class as a mutation that never reaches its assertion."
+    }
+  ],
   "outcome": null
 }

@@ -1,0 +1,37 @@
+{
+  "id": "MD-4-plan-qa-proof-r2",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Plan-QA proof rerun r2: MD-4",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Re-derive DL-143 sizing independently - do not accept the recorded sizing block. Use rg -n, never rg -r. TARGET OBJECTIVE: OVER BUDGET AS A DROPLET, so it is a sub-plan, and it also carries a genuine design fork the planner must not settle alone. THE DEFECT. test-doubles is a PUBLIC cargo feature at crates/hylla-ingest/Cargo.toml:43-44, anchor_state existing, gating pub mod testing at crates/hylla-ingest/src/lib.rs:32-34, anchor_state existing, which is the fake embedder. Cargo has no stable private-feature mechanism, so any downstream crate can enable it and compile the fake into a production artifact. THE SCOPE IS THREE CRATES, NOT ONE, which is why a single droplet cannot hold it. crates/hylla-llm/Cargo.toml:27-28 declares the same feature, anchor_state existing. crates/hylla-fe-api/Cargo.toml:45 forwards it to hylla-ingest, anchor_state existing, and crates/hylla-fe-api/src/lib.rs:34 re-exports under it, anchor_state existing. app/src-tauri/Cargo.toml:74-76 enables it as a DEV-dependency, anchor_state existing, which is the legitimate consumer the fix must not break. Three production files, three crates, three separate test commands. DEFAULT BUILDS ARE CLEAN. The residual is explicit downstream enabling, so this is a hardening node, not a live break. DESIGN FORK FOR ORCH, do not let a sub-planner pick silently. Option A compiles a hard refusal when the feature is on outside a test or debug build, which is narrow and needs no manifest edit but must be proven not to break the app dev-dependency or a release-profile test run. Option B renames the features to a discouraged private spelling, which is documentation with a compiler-shaped hat and proves nothing. Option C accepts and DOCUMENTS the residual, which is honest and cheap and may be the right answer. WHATEVER THE SUB-PLANNER PRODUCES, EVERY MANIFEST EDIT IS AN ORCH ACTION. Builders never edit manifests. ORDERING. Any child touching hylla-fe-api collides with MD-6, hence the blocked_by, and children touching hylla-ingest and hylla-llm need ordering against each other only if their cargo commands overlap.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The sub-plan states which option orch ruled and why, citing the ruling. A sub-plan that picks for orch is itself the defect.",
+    "Whatever ships, app/src-tauri's dev-dependency route still compiles and its suite still passes. That consumer is the falsifier for any over-broad refusal.",
+    "Each child droplet declares ONE cargo command and children sharing a crate carry blocked_by. Three crates means at most three lanes, never three concurrent ones if the commands overlap.",
+    "THE FALSIFIER IS ALL FIVE CONSUMERS, NOT ONE. app/src-tauri, hylla-mcp, hylla-enrich, hylla-fe-api and hylla-ingest all enable this feature from dev-dependencies. An over-broad refusal breaks five test suites, and guarding one of them would let four break silently.",
+    "OPTION C MUST REBUT THE IN-SOURCE COUNTER-ARGUMENT RATHER THAN IGNORE IT: bounded.rs already argues in place that the resolver makes the hatch structurally absent from a shipped binary. If that argument is right, accept-and-document is correct and the other options are waste; if it is wrong, say why in the same place."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-4",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

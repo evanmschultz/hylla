@@ -10,11 +10,11 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "MD-6"
+    "MD-SEAL"
   ],
   "paths": [
     "crates/hylla-ingest/src/lib.rs",
-    "crates/hylla-llm/src/lib.rs",
+    "crates/hylla-llm/src/bounded.rs",
     "crates/hylla-fe-api/src/lib.rs"
   ],
   "crates": [
@@ -25,7 +25,9 @@
   "acceptance": [
     "The sub-plan states which option orch ruled and why, citing the ruling. A sub-plan that picks for orch is itself the defect.",
     "Whatever ships, app/src-tauri's dev-dependency route still compiles and its suite still passes. That consumer is the falsifier for any over-broad refusal.",
-    "Each child droplet declares ONE cargo command and children sharing a crate carry blocked_by. Three crates means at most three lanes, never three concurrent ones if the commands overlap."
+    "Each child droplet declares ONE cargo command and children sharing a crate carry blocked_by. Three crates means at most three lanes, never three concurrent ones if the commands overlap.",
+    "THE FALSIFIER IS ALL FIVE CONSUMERS, NOT ONE. app/src-tauri, hylla-mcp, hylla-enrich, hylla-fe-api and hylla-ingest all enable this feature from dev-dependencies. An over-broad refusal breaks five test suites, and guarding one of them would let four break silently.",
+    "OPTION C MUST REBUT THE IN-SOURCE COUNTER-ARGUMENT RATHER THAN IGNORE IT: bounded.rs already argues in place that the resolver makes the hatch structurally absent from a shipped binary. If that argument is right, accept-and-document is correct and the other options are waste; if it is wrong, say why in the same place."
   ],
   "context_blocks": [],
   "sizing": {
@@ -42,6 +44,12 @@
   "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THREE CORRECTIONS. (F8) paths named hylla-llm/src/lib.rs, which contains ZERO occurrences of the feature - the gate is in bounded.rs. paths is what the concurrent-write detector reads, so a wrong path is a blind spot, not a typo. (F9) The consumer inventory said three crates and guarded ONE falsifier; five crates enable the feature from dev-dependencies, so an over-broad refusal would break four suites the acceptance never looked at. (F10) This PLAN node was blocked by a BUILD droplet - the fifth instance of that class in these cascades, all mine. The file collision belongs on this node's children, not on the planning of them."
+    }
+  ],
   "outcome": null
 }
