@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: The CLI surface that prints the token and stores nothing",
-  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Use rg -n, never rg -r. TARGET OBJECTIVE: The handler PRINTS the token and returns Ok - it never enters the typed Report, which is JSON-serialized. A serialized secret is the exact D2-alpha class.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: The handler PRINTS the token and returns Ok - it never enters the typed Report, which is JSON-serialized. A serialized secret is the exact D2-alpha class.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -17,9 +17,10 @@
   "acceptance": [
     "A missing workflow id is a typed missing-argument error; an empty one is a typed invalid-value error.",
     "The audit path resolves through the config path authority, NEVER std::env - env-guard must stay green.",
-    "MCP REMAINS FREE OF THIS SURFACE: a search for capability under the MCP crate returns zero. DL-186 rests unforgeability on the tool allowlist, so an MCP-reachable mint dissolves it.",
     "The token appears in no tracing output and no Report path.",
-    "The printed line feeds workflow run --capability VERBATIM - if an operator must edit it, the hole is not closed."
+    "The printed line feeds workflow run --capability VERBATIM - if an operator must edit it, the hole is not closed.",
+    "MCP MUST NOT REACH THE MINT, and the oracle is the GENERATED TOOL REGISTRY or the lagom profile inventory - NOT a grep. A grep for 'capability' under the MCP crate returns twelve hits today, all the unrelated VECTOR-capability sense, so the clause I first wrote could never have passed; and a grep cannot detect a mint named anything else. DL-186 rests unforgeability on the allowlist, so the allowlist is what must be asserted.",
+    "SECRET LEAK, the vector that actually exists: the CLI entry point renders the FULL anyhow chain to stderr. A handler with zero tracing calls still leaks through one context() carrying the token. The assertion is that formatting the error every way - Display, Debug and alternate - contains no sentinel."
   ],
   "context_blocks": [],
   "sizing": {

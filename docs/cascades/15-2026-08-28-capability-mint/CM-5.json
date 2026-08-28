@@ -22,9 +22,10 @@
   "acceptance": [
     "A missing workflow id is a typed missing-argument error; an empty one is a typed invalid-value error.",
     "The audit path resolves through the config path authority, NEVER std::env - env-guard must stay green.",
-    "MCP REMAINS FREE OF THIS SURFACE: a search for capability under the MCP crate returns zero. DL-186 rests unforgeability on the tool allowlist, so an MCP-reachable mint dissolves it.",
     "The token appears in no tracing output and no Report path.",
-    "The printed line feeds workflow run --capability VERBATIM - if an operator must edit it, the hole is not closed."
+    "The printed line feeds workflow run --capability VERBATIM - if an operator must edit it, the hole is not closed.",
+    "MCP MUST NOT REACH THE MINT, and the oracle is the GENERATED TOOL REGISTRY or the lagom profile inventory - NOT a grep. A grep for 'capability' under the MCP crate returns twelve hits today, all the unrelated VECTOR-capability sense, so the clause I first wrote could never have passed; and a grep cannot detect a mint named anything else. DL-186 rests unforgeability on the allowlist, so the allowlist is what must be asserted.",
+    "SECRET LEAK, the vector that actually exists: the CLI entry point renders the FULL anyhow chain to stderr. A handler with zero tracing calls still leaks through one context() carrying the token. The assertion is that formatting the error every way - Display, Debug and alternate - contains no sentinel."
   ],
   "context_blocks": [],
   "sizing": {
@@ -34,13 +35,19 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(capability)'"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(capability_mint)'"
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "B2 and M4: both of my clauses named the wrong thing. The MCP exclusion was a substring check masquerading as a boundary AND was already false - twelve pre-existing hits, all the vector-capability sense. And the leak vector I named (tracing, Report) is not the one that exists: main.rs renders the whole anyhow chain to stderr, so a single context() string is the real hole. Both replaced with oracles that can actually fail."
+    }
+  ],
   "outcome": null
 }

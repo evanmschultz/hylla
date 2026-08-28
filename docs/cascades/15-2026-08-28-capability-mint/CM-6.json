@@ -31,13 +31,19 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(workflow)'"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(capability_subcommand)'"
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "B3: my filters matched PRE-EXISTING tests - test(workflow) already selects four, and test(capability) already selects three - so both droplets would have reported green having run nothing new. Narrowed to names nothing currently matches, which also makes the naming constraint explicit rather than implied."
+    }
+  ],
   "outcome": null
 }

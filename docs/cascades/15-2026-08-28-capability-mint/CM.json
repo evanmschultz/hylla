@@ -13,7 +13,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "An operator can obtain a token that hylla workflow run accepts.",
+    "An operator can obtain a token, and the ADMISSION ROW FOR IT EXISTS AND IS READABLE BY ITS HASH. 'workflow run accepts it' is NOT the bar - the argument is currently accepted and discarded, so any non-empty string satisfies that today and the clause could not fail.",
     "The token NEVER lands in any persisted column, any log, or any serialized report - only its hash is stored.",
     "The mint surface is CLI-ONLY. Never an MCP tool, never a workflow node: DL-186 rests unforgeability on the tool allowlist, so an MCP-reachable mint would dissolve the model.",
     "HONEST LIMIT, stated in the closeout rather than implied: after this cascade --capability is still accepted and DISCARDED. Verification is d2-5's A4b. Minting a token nothing checks is a strictly better state than a flag nothing can satisfy, but it is not authority."
@@ -46,6 +46,21 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "DEPENDENCY FLAG for the orchestrator, NOT for builders: hylla-cli today depends on NEITHER hylla-runtime NOR hylla-audit. CM-5 cannot compile until both are added. Builders never run cargo add - this is mine to do before dispatch."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "DEPENDENCY FLAG CORRECTED: I named ONE addition (hylla-cli gaining hylla-runtime and hylla-audit) and missed THREE MORE. hylla-runtime today has no sha2, no serde_json and no uuid - so CM-2 and CM-3 could not have compiled, and builders never run cargo add, so each would have stalled BLOCKED. All five are mine to add before dispatch: sha2 for CM-2, serde_json and uuid for CM-3, hylla-runtime and hylla-audit for CM-5."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "M1: the cross-cascade adoption is ASSERTED IN MY COMMENT AND NOT PERFORMED - d2-5 carries no strike marks and its lane assignments are live. Worse, its D0 covers THREE prod files including run.rs, which its own lane R presumes exists, while CM-1 deliberately leaves the run module alone. Striking D0 whole would STRAND run.rs. The strike must be PARTIAL - admission only - and it must actually happen in d2-5 before any builder here touches admission.rs, or two cascades mint two definitions of one hash."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "M5: my first acceptance clause could not fail. The run surface takes any non-empty string and never reads it, so 'a token workflow run accepts' was satisfied before this cascade existed. Replaced with the persisted-and-readable bar, which is what minting actually has to deliver."
     }
   ],
   "outcome": null

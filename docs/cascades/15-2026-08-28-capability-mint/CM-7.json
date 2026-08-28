@@ -15,9 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The admission schema carries artifact, branch and snapshot, NOT NULL.",
-    "Mint pins them; the future admit compares them.",
-    "Single-use is decided EXPLICITLY here rather than left implied - a consumed marker, or a stated and documented decision that capabilities are reusable."
+    "DEVELOPER RULING REQUIRED before any droplet is sized. The question is narrow: should ONE capability be replayable against a DIFFERENT --branch than the one it was minted for? Today it can be, because the admission table carries no artifact, branch or snapshot column.",
+    "If pinning is ruled: the migration is a TABLE REBUILD, not an ALTER. SQLite cannot add a NOT NULL column without a default, the column contract is documented FROZEN once released, and neither fact was named when this node was written.",
+    "SCHEMA VERSION COLLISION: d2-5 also claims audit schema v4, for a unique index on the capability hash. Two cascades minting one version is a silent conflict nothing mechanical prevents - reconcile before either proceeds.",
+    "This node widens a type CM-4 locks against by exact column count. That collision is invisible to the shared-file check because this node owns no paths."
   ],
   "context_blocks": [],
   "sizing": {
@@ -32,6 +33,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "I OVERSTEPPED AND THE LENS WAS RIGHT. I wrote that HYLLA section 1's lagom rule makes scope-pinning REQUIRED rather than optional, 'the constitution decides it'. It does not. That rule governs LAGOM MCP TOOL-ARG POLICY FOR SPAWNED AGENTS - it says nothing about the admission table's columns - and DL-186 places unforgeability in the TOOL ALLOWLIST, not in the row's contents. Scope-pinning is defensible DEFENSE-IN-DEPTH and I still favour it, but citing the constitution to compel it was an extrapolation, and dressing a preference as a constitutional requirement is exactly the move I would refuse from anyone else. The residual hazard is real and narrower than I said: ONE token replayed against a different --branch, since the run surface already takes artifact, branch and snapshot as mandatory arguments. This is now a DEVELOPER RULING to seek, not a settled one."
+    }
+  ],
   "outcome": null
 }

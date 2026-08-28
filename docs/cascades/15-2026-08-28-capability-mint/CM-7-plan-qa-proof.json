@@ -6,16 +6,17 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "plan-QA proof: Sub-plan: pin the capability to a scope",
-  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Use rg -n, never rg -r. TARGET OBJECTIVE: ORCH RULING on the planner's fork M1, and the constitution decides it rather than taste. The admission table carries NO artifact, branch or snapshot column, so a capability authorises ANY artifact and ANY branch. HYLLA section 1's lagom rule is explicit: policies pin branch and snapshot bounds as FIXED arguments so an agent structurally cannot reach outside them, and deny-by-name is NOT a capability boundary - that is measured. A scope-free capability is therefore 'looks like security', which is worse than none. This is REQUIRED, not optional. It is a sub-plan because it is a schema migration widening a shipped type another cascade consumes - that is not a droplet.",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: ORCH RULING on the planner's fork M1, and the constitution decides it rather than taste. The admission table carries NO artifact, branch or snapshot column, so a capability authorises ANY artifact and ANY branch. HYLLA section 1's lagom rule is explicit: policies pin branch and snapshot bounds as FIXED arguments so an agent structurally cannot reach outside them, and deny-by-name is NOT a capability boundary - that is measured. A scope-free capability is therefore 'looks like security', which is worse than none. This is REQUIRED, not optional. It is a sub-plan because it is a schema migration widening a shipped type another cascade consumes - that is not a droplet.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The admission schema carries artifact, branch and snapshot, NOT NULL.",
-    "Mint pins them; the future admit compares them.",
-    "Single-use is decided EXPLICITLY here rather than left implied - a consumed marker, or a stated and documented decision that capabilities are reusable."
+    "DEVELOPER RULING REQUIRED before any droplet is sized. The question is narrow: should ONE capability be replayable against a DIFFERENT --branch than the one it was minted for? Today it can be, because the admission table carries no artifact, branch or snapshot column.",
+    "If pinning is ruled: the migration is a TABLE REBUILD, not an ALTER. SQLite cannot add a NOT NULL column without a default, the column contract is documented FROZEN once released, and neither fact was named when this node was written.",
+    "SCHEMA VERSION COLLISION: d2-5 also claims audit schema v4, for a unique index on the capability hash. Two cascades minting one version is a silent conflict nothing mechanical prevents - reconcile before either proceeds.",
+    "This node widens a type CM-4 locks against by exact column count. That collision is invisible to the shared-file check because this node owns no paths."
   ],
   "context_blocks": [],
   "sizing": {

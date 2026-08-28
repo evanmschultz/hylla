@@ -10,10 +10,10 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "CM-plan-qa-proof",
-    "CM-plan-qa-falsification",
+    "CM-7-plan-qa-falsification-r2",
     "CM-7-plan-qa-proof",
-    "CM-7-plan-qa-falsification"
+    "CM-plan-qa-falsification-r2",
+    "CM-plan-qa-proof"
   ],
   "paths": [],
   "crates": [],
