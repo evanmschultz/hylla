@@ -1,0 +1,31 @@
+{
+  "id": "CD-TEST",
+  "cascade": "community-detection",
+  "parent": "CD",
+  "structural_type": "droplet",
+  "kind": "research",
+  "lens": null,
+  "title": "probe of the writer",
+  "objective": "checking arg handling",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

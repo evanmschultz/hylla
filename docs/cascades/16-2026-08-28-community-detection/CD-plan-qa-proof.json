@@ -1,0 +1,37 @@
+{
+  "id": "CD-plan-qa-proof",
+  "cascade": "community-detection",
+  "parent": "CD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Plan-QA proof: CD",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive. Re-derive DL-143 sizing independently and RECORD it with node.py sizing, never in prose. Use rg -n, never rg -r. TARGET OBJECTIVE: Genuine TOPOLOGICAL community detection - the graphify-parity work DL-173 R2 names as Unit B. It does not exist: zero Louvain, Leiden, modularity, Infomap or SBM code anywhere in the tree. The 2026-08-09 rename of concept_group was a MISNOMER fix and explicitly does NOT satisfy this - a concept group is an embeddings-prefilter-plus-LLM-verdict membership whose members may share NO edges, which is the opposite of a topology-derived community. Developer-ruled MVP, sequenced LAST, and the selection is the CALLER'S at query time, never a compiled default.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A caller selects, PER QUERY, one of three groupings: the existing concept group, the new topological community, or BOTH - and BOTH returns them as distinguishable results a caller can compare, never a silently merged set.",
+    "The algorithm, its parameters and its thresholds are DECLARED, not compiled. A compiled constant a user cannot override by declaration violates the first rule of the constitution even when its value is the one we want (DL-196, DL-197).",
+    "Communities are computed over the REAL versioned graph at a caller-supplied snapshot, not over HEAD-only, or the surface must REFUSE a temporal pin with a typed error rather than answer from HEAD - the vector top_k precedent.",
+    "NO SILENT CAPS: any truncation, iteration bound, or resolution limit is REPORTED.",
+    "Measured against graphify's own community output on this repo, with the method and data recorded per the comms rigor rule - parity is the FLOOR, and a claim of parity with no retained artifact is not evidence."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CD",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}
