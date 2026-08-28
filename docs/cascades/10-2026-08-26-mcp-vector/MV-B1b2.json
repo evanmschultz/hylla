@@ -1,7 +1,7 @@
 {
   "id": "MV-B1b2",
   "cascade": "mcp-vector",
-  "parent": "MV-B1b",
+  "parent": "MV-B4",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
@@ -10,7 +10,14 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "MV-SEAL"
+    "MV-SEAL",
+    "MV-D-d",
+    "MV-B1a",
+    "MV-B1",
+    "MV-B1d",
+    "MV-B6b",
+    "MV-B1b",
+    "MV-B1c"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/ingest.rs"

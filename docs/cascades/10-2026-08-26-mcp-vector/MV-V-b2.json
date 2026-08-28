@@ -1,7 +1,7 @@
 {
   "id": "MV-V-b2",
   "cascade": "mcp-vector",
-  "parent": "MV-V-b",
+  "parent": "MV-V",
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
@@ -10,7 +10,10 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "MV-SEAL"
+    "MV-SEAL",
+    "MV-V-c",
+    "MV-V-a2",
+    "MV-V-b"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/search.rs"

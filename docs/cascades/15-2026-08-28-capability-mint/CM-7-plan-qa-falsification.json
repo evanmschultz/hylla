@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification: Sub-plan: pin the capability to a scope",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape; a prescribed mutation that never reaches the assertion it grades; a fabricated anchor; an over-budget droplet; a crate whose acceptance names an unreachable surface. TARGET OBJECTIVE: ORCH RULING on the planner's fork M1, and the constitution decides it rather than taste. The admission table carries NO artifact, branch or snapshot column, so a capability authorises ANY artifact and ANY branch. HYLLA section 1's lagom rule is explicit: policies pin branch and snapshot bounds as FIXED arguments so an agent structurally cannot reach outside them, and deny-by-name is NOT a capability boundary - that is measured. A scope-free capability is therefore 'looks like security', which is worse than none. This is REQUIRED, not optional. It is a sub-plan because it is a schema migration widening a shipped type another cascade consumes - that is not a droplet.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -31,5 +31,11 @@
   "target_id": "CM-7",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "HYLLA section 1 lagom text pins branch and snapshot as fixed MCP TOOL ARGS for spawned agents - it says nothing about the admission table, and DL-186:5470-5472 locates unforgeability in the TOOL ALLOWLIST not the row, so 'REQUIRED not optional' overstates the constitution. Mechanics unspecified - DDL_V3 at hylla-audit/src/migrate.rs:152-163 is docstring-FROZEN and SQLite cannot ADD COLUMN NOT NULL without a default or rebuild. Audit schema v4 is already claimed by d2-5.md:136 FORK-1 option A unique index, an unmanaged collision. Acceptance 2 'the future admit compares them' lives in another cascade and is unfalsifiable here. Acceptance 3 is pre-satisfied by CM-3 rustdoc clause. CM-7 has empty paths so its widening invisibly invalidates CM-4 eight-column lock, and it has zero children."
+    ],
+    "ts": "2026-08-28"
+  }
 }

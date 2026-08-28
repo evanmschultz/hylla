@@ -21,7 +21,10 @@
     "hylla-storage",
     "hylla-model"
   ],
-  "acceptance": [],
+  "acceptance": [
+    "After a GDD structural reingest of a changed file, ZERO nodes carry review_due true - read from ROWS on real on-disk libsql, never inferred from prose and never from a report.",
+    "The in-session edit path is not touched by this cascade: no droplet anywhere lists the reingest module in its paths, and this test failing is the signal that the ruling was silently broken."
+  ],
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 0,
