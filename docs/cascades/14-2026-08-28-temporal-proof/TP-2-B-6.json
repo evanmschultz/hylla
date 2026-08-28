@@ -1,0 +1,44 @@
+{
+  "id": "TP-2-B-6",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Lock that reingest marks nothing",
+  "objective": "Ruling 1 as an executable lock rather than a promise. An in-session edit is not a published revision, and this test failing is the signal that the ruling was silently broken.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-2-B-4",
+    "TP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-gdd/tests/reingest_no_invalidation.rs"
+  ],
+  "crates": [
+    "hylla-gdd",
+    "hylla-storage",
+    "hylla-model"
+  ],
+  "acceptance": [
+    "An in-session reingest over an ancestor-bearing graph leaves EVERY ancestor unmarked, against real on-disk libsql.|The reingest module doc's no-seam statement is asserted still accurate."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 85,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-gdd -E 'test(reingest_no_invalidation)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -37,7 +37,11 @@
     "TP-SEAL-2-plan-qa-falsification-r3",
     "TP-SEAL-2-plan-qa-proof",
     "TP-plan-qa-falsification-r3",
-    "TP-plan-qa-proof"
+    "TP-plan-qa-proof",
+    "TP-2-A-11-S1-plan-qa-falsification",
+    "TP-2-A-11-S1-plan-qa-proof",
+    "TP-2-C-plan-qa-falsification",
+    "TP-2-C-plan-qa-proof"
   ],
   "paths": [],
   "crates": [],

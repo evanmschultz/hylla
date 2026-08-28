@@ -1,0 +1,45 @@
+{
+  "id": "TP-2-B-1",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Derive the set of nodes a promotion published",
+  "objective": "Published rows open at the new committed snapshot; re-stamped closes set an end bound instead, so the two are discriminable. Shares a file with the retraction lane's writer, hence the ordering edge.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TP-2-B-P1",
+    "TP-2-A-8",
+    "TP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/invalidate.rs"
+  ],
+  "crates": [
+    "hylla-ingest",
+    "hylla-storage",
+    "hylla-model"
+  ],
+  "acceptance": [
+    "Returns the node ids a given committed snapshot published for one artifact.|Cursor-drained, NO implicit cap.|Re-stamped closes - the closed pre-edit originals - are EXCLUDED. Only rows that OPENED at that snapshot.|The over-selection band the probe measured is either eliminated or REPORTED, never silently absorbed.|Real on-disk libsql; enumerate rows, never count(*)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 35,
+    "test_loc": 90,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(published_set)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -25,7 +25,8 @@
     "Edition 1 and edition 2 of one PDF differ in PAGE COUNT, and the page count is established by the PRODUCTION parser rather than read back from the recipe's declared value.",
     "TWO FIXED, INDEPENDENTLY GENERATED SHA-256 LITERALS are asserted, one per edition. 'Source-byte SHA-256 is asserted per edition' was satisfied by sha(bytes) == sha(bytes) - an expectation derived from the value under test.",
     "A one-byte mutation of either edition makes the assertion FAIL, proven by executing it.",
-    "The hashing dependency is explicitly in scope - the crate carries none today."
+    "The hashing dependency is explicitly in scope - the crate carries none today.",
+    "BOTH new dependencies are named and their blast radius acknowledged: a SHA-256 crate, and hylla-doc for the production page-count parse. hylla-doc pulls pdfium's process-global loader into the crate that nearly every other crate dev-depends on - if that is judged too wide, the page-count assertion moves to a droplet in a crate that already carries hylla-doc rather than being quietly dropped."
   ],
   "context_blocks": [],
   "sizing": {
@@ -52,6 +53,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "SOL: the SHA clause had no independent oracle. Unlike its sibling TP-0-D2 it did not say 'asserted as constants', so comparing a digest to itself satisfied the words. Fixed literals, an executed one-byte mutation, production-parsed page counts, and the hashing dependency brought into scope."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "MEDIUM: the production-parser clause I added needs hylla-doc, which hylla-test-support does not carry, and the acceptance named only the hashing dependency. Recoverable since the manifest is in scope, but pulling pdfium's global loader into the crate everything dev-depends on is real blast radius that must be decided, not absorbed."
     }
   ],
   "outcome": null

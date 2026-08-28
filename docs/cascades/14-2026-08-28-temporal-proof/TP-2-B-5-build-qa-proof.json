@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-B-5-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-B-5",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: Close the crash window by re-marking a skipped predecessor",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: CONTINGENT on the probe. ORCH RULING on fork B2: derive the watermark from the existing snapshot mapping plus the idempotent mark, with ZERO new persisted state - falling back to a documented bounded residual if the probe refutes it. A new persisted watermark was rejected because it re-opens the seam-that-can-author-state fight the invalidation lane already paid for, and adds a rival source of truth for something the graph already knows.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A commit whose predecessor snapshot was never mark-processed re-derives that predecessor's published set from committed state and marks it, before marking its own.|The re-derivation is BOUNDED by the snapshot mapping and REPORTS what it re-marked.|Re-running is a no-op.|NOT DISPATCHABLE until the probe reports. If the probe finds no zero-new-state trigger, this becomes a sub-plan or an orchestrator ruling on a documented bounded residual - it does NOT get built on a guess."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-B-5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

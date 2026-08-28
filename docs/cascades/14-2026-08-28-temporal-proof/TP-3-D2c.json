@@ -22,7 +22,7 @@
     "hylla-test-support"
   ],
   "acceptance": [
-    "vector_search gains the temporal parameter and FORWARDS it. It never substitutes Head on its caller's behalf - that would put the silent default back one layer up.|The contract suite gains a case asserting a pinned value is refused THROUGH the port, so the port double and the real adapter are held to the same refusal."
+    "The contract suite gains a case asserting a pinned value is refused THROUGH the port. NOTE: the in-repo port double advertises NO vector capability, so a contract case would SKIP it and pass vacuously. Either give the double a vector capability so the case actually runs against both, or assert against the real adapter only and say so - never a skipped case reported as coverage."
   ],
   "context_blocks": [],
   "sizing": {
@@ -44,6 +44,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "CROSS-DROP BLOCKER PLACED BY ORCH, as the planner asked. This node edits hylla-test-support/src/contract.rs while the whole TP-0-D1 chain edits that same crate and runs that same suite. The planner flagged the collision rather than minting the edge because it crosses drops. Blocked on TP-0-D1c. Honest consequence: realistic concurrency across these two subtrees is 1, not 2 - the fan-out buys budget compliance and reviewability, not wall-clock."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "MEDIUM: the clause claimed the port double and the real adapter are held to the same refusal, but the double returns None for its vector capability, so the case would skip and pass vacuously - coverage that is not coverage."
     }
   ],
   "outcome": null

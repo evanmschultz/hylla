@@ -19,7 +19,9 @@
     "hylla-storage"
   ],
   "acceptance": [
-    "The default body is DELETED; the end state has no defaulted method.|FALSIFIER: the default-only test store must already carry an explicit impl from TP-2-A-3b. If deleting the default breaks compilation anywhere, an impl was missed and this droplet FAILS rather than being widened."
+    "This droplet ALSO adds the explicit impl for the default-only test store, which lives in traits.rs - the file this droplet owns. The preceding migration slice does NOT own that file, so without this the delete leaves that store without the method and the droplet compiles RED.",
+    "The default body is DELETED; the end state has no defaulted method.",
+    "FALSIFIER: if deleting the default breaks compilation ANYWHERE ELSE, an impl was missed upstream and this droplet FAILS rather than being widened."
   ],
   "context_blocks": [],
   "sizing": {
@@ -36,6 +38,17 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "LOW: attributed the default-only store's explicit impl to TP-2-A-3b, whose paths do not include traits.rs where that store lives. This droplet owns that file, so it is buildable - the attribution was simply wrong."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SOL BLOCKER: the default-only test store lives in traits.rs, which the migration slice TP-2-A-3b does not own - so the delete would have left it without the method and compiled red. This droplet owns that file, so it adds that impl itself. The falsifier I wrote was correct and would have caught a planning omission I had already shipped into the plan."
+    }
+  ],
   "outcome": null
 }

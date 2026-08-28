@@ -1,0 +1,43 @@
+{
+  "id": "TP-2-A-8b",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The CLI cascade carries the frontier defaults layer",
+  "objective": "SOL BLOCKER: the shared CLI cascade pushes CLI defaults, weight defaults, file and env - and nothing else. The resolver makes a missing frontier key a typed error, so the retraction command cannot resolve one without this layer, and appending it later would override the user's own layers.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-2-A-6",
+    "TP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/common.rs"
+  ],
+  "crates": [
+    "hylla-cli",
+    "hylla-config"
+  ],
+  "acceptance": [
+    "The frontier defaults layer is inserted BEFORE the file and environment layers, so a user declaration still wins - appending it would invert the cascade's precedence.|Every existing caller of the shared helper is unaffected."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 10,
+    "test_loc": 30,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(cascade)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

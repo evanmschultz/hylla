@@ -1,0 +1,44 @@
+{
+  "id": "TP-2-B-5",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Close the crash window by re-marking a skipped predecessor",
+  "objective": "CONTINGENT on the probe. ORCH RULING on fork B2: derive the watermark from the existing snapshot mapping plus the idempotent mark, with ZERO new persisted state - falling back to a documented bounded residual if the probe refutes it. A new persisted watermark was rejected because it re-opens the seam-that-can-author-state fight the invalidation lane already paid for, and adds a rival source of truth for something the graph already knows.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TP-2-B-4",
+    "TP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/gdd.rs"
+  ],
+  "crates": [
+    "hylla-mcp",
+    "hylla-ingest",
+    "hylla-storage"
+  ],
+  "acceptance": [
+    "A commit whose predecessor snapshot was never mark-processed re-derives that predecessor's published set from committed state and marks it, before marking its own.|The re-derivation is BOUNDED by the snapshot mapping and REPORTS what it re-marked.|Re-running is a no-op.|NOT DISPATCHABLE until the probe reports. If the probe finds no zero-new-state trigger, this becomes a sub-plan or an orchestrator ruling on a documented bounded residual - it does NOT get built on a guess."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 40,
+    "test_loc": 110,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E 'test(gdd_commit_remark)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-C-plan-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-C",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification: Sub-plan: a re-ingest must PRESERVE enrichment, not wipe it",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: DEV-RULED. DL-217 already records this verbatim: every builder mints enrichment None and a full ingest gives every node a new version_start regardless of byte change, so EVERY SUMMARY IS WIPED TO NULL - 'churn, not cascade'. The graft that carries enrichment forward EXISTS and is correct, but is wired only to the CAS path, never to ingest or to the candidate apply. Two consequences, both bad: re-ingesting a repo re-spends every summary token from scratch, and INV-217's document trigger is a no-op because marking a destroyed summary stale does nothing. This is the prerequisite for the whole document-revision leg.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A structural re-ingest CARRIES FORWARD prior enrichment onto the rows it rewrites, rather than opening them NULL.|The carry-forward reuses the EXISTING graft rather than a second copy - it is already correct on the CAS path and its subtleties were paid for once.|A node whose content genuinely changed is carried forward AND marked review_due, so the ready feed re-offers it. Carrying forward without marking would be worse than the wipe: a stale summary presented as current.|PROVEN by token cost, not by inspection: ingest a corpus, summarize it, re-ingest, and show the ready feed offers only genuinely-changed nodes rather than all of them."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-C",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

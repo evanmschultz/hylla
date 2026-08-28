@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-B-6-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-B-6",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: Lock that reingest marks nothing",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: Ruling 1 as an executable lock rather than a promise. An in-session edit is not a published revision, and this test failing is the signal that the ruling was silently broken.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "An in-session reingest over an ancestor-bearing graph leaves EVERY ancestor unmarked, against real on-disk libsql.|The reingest module doc's no-seam statement is asserted still accurate."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-B-6",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

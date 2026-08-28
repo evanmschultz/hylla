@@ -28,6 +28,17 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "DEV RULING on the planner's FORK A, which it correctly refused to decide. It found that a full re-ingest opens NULL-enrichment rows, so under the containment-only frontier this trigger would have had nothing to flag - a green test over a flag nothing reads. Byte-verified: the carry-forward graft is called ONLY from the CAS path, and pipeline.rs never mentions enrichment at all. DL-217 already recorded this on 2026-08-10 as 'EVERY SUMMARY IS WIPED TO NULL - churn, not cascade', which means our docs knew and no unit was ever opened for it. The developer ruled: FIX CARRY-FORWARD FIRST. TP-2-C is that prerequisite and this leg is ordered behind it."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "PLANNER SELF-DISCLOSURE worth keeping: it ran rg -r once, got a corrupted result that read as 'edition does not appear anywhere', caught it, re-ran with rg -n and found the real hit. Third instance of that flag confusion today, and the first where the agent caught its own."
+    }
+  ],
   "outcome": null
 }

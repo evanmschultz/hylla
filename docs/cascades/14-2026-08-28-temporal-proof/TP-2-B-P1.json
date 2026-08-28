@@ -1,0 +1,41 @@
+{
+  "id": "TP-2-B-P1",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-B",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "Locate the published-node set, and whether it is re-derivable",
+  "objective": "REQUIRED FIRST ACT, and it exists because the planner found the seam may not be EXPRESSIBLE. The temporal predicate type has no exact-version_start comparator and a node query holds ONE predicate, not a range - so 'nodes published at exactly snapshot S' has no obvious encoding. The containment predicate selects every unchanged node too; the at-or-after predicate is correct ONLY while that snapshot is head, and over-selects afterwards. That over-selection is exactly the case a crash-window recovery run hits. So the RE-DERIVATION the ruling requires is not obviously possible with the shipped read surface, and sizing droplets over it would be inferring over an unestablished seam.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-2-A-8"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Establishes the EXACT read yielding the nodes a promotion published, from committed state, against real on-disk libsql. Reports literally what the at-or-after predicate returns immediately after promotion AND after a SECOND commit advances head.|Reports whether an exact-version_start selection is reachable WITHOUT a new predicate variant. If it is not, that is a finding that re-prices the derivation droplet.|Confirms ONE post-settle call site covers all three promote paths and still holds the exclusive guard, and whether the settled result carries the committed snapshot there.|Reports whether a crash-window re-derivation trigger exists with ZERO new persisted state. If it does NOT, the re-mark droplet is not sized and the residual comes to the orchestrator as a ruling.|Enumerates every server construction site so the field add is priced against real bytes.|Rows read through libsql's own engine; count(*) is BANNED as the oracle (DL-192).|Writes NO production code."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE ARCHITECTURAL FINDING THIS PROBE EXISTS FOR, worth stating plainly: the shipped read surface may not be able to express the query this ruling requires. The temporal predicate type has no exact-version_start comparator, and a node query carries ONE predicate rather than a range, so there is no at-or-after AND before encoding. That means 'the nodes published at exactly snapshot S' is expressible only while S is head. A crash-window recovery run is precisely the case where it is not. If the probe confirms this, the honest outcomes are a new predicate variant or a documented bounded residual - not a droplet built on a query that silently over-selects."
+    }
+  ],
+  "outcome": null
+}

@@ -15,10 +15,12 @@
     "TP-0-D5"
   ],
   "paths": [
-    "crates/hylla-gdd/tests/temporal_working_band.rs"
+    "crates/hylla-gdd/tests/temporal_working_band.rs",
+    "crates/hylla-storage-libsql/src/reads.rs"
   ],
   "crates": [
-    "hylla-gdd"
+    "hylla-gdd",
+    "hylla-storage-libsql"
   ],
   "acceptance": [
     "With a live working row, every historical committed read - Before, AtOrBefore, After, AtOrAfter and committed At - returns ZERO working rows.|Read through the PRODUCTION path, never a hand-built query.|TWO prescribed mutants, because ONE guard does not cover all five arms. Mutant A: make the four push_committed_only CALL SITES no-ops in reads.rs (Before, AtOrBefore, After, AtOrAfter) - deleting the fn itself is a compile error, not a RED test, and a same-named fn also exists in search.rs, so name the file. The four inequality assertions must go RED. Mutant B: make the push_exclude_working_band call site a no-op - the committed-At assertion must go RED. Each mutant NAMES the assertion it must catch, and literal output is captured for both RED and restored-GREEN."
@@ -43,6 +45,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "B2 CONFIRMED by falsification: push_committed_only guards only the four inequality arms; committed At is guarded by push_exclude_working_band, which is deliberately less strict. A test covering At would have stayed GREEN under the originally prescribed mutation. Acceptance rewritten with two mutants, each naming the assertion it must catch."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SOL: both prescribed mutants require no-op edits in reads.rs, which was not in paths - so a builder could not have produced the required RED evidence without violating scope. The mutation file is now in scope, for TRANSIENT mutation only; the droplet ships no production change there."
     }
   ],
   "outcome": null

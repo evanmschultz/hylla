@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-B-2-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-B-2",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: The MCP server carries the declared frontier, or refuses",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: ORCH RULING on fork B1: an Option field with a typed fail-loud when unset, NOT a compiled default mirroring the weights shape. A compiled default here would plant a SECOND source of truth beside the shipped definition asset, and DL-196/197 says a compiled constant a user cannot override by declaration is a violation even when its value is the one we want. The sibling resolver already refuses an in-code fallback for a missing key; a default here would contradict it one crate downstream. The cost is that the commit path refuses until the wiring droplet lands - which is the correct fail-loud, and is why that is separate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A builder and accessor mirroring the existing weights plumbing in shape, but Option with a typed refusal when unset - following the audit-db and settings-db precedent in the same file.|NO compiled default frontier in this crate. An unwired server REFUSES with a typed error rather than marking against a frontier nobody declared.|Every construction site the probe enumerated compiles unchanged."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-B-2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

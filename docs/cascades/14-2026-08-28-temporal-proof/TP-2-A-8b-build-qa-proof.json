@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-A-8b-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-8b",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: The CLI cascade carries the frontier defaults layer",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: SOL BLOCKER: the shared CLI cascade pushes CLI defaults, weight defaults, file and env - and nothing else. The resolver makes a missing frontier key a typed error, so the retraction command cannot resolve one without this layer, and appending it later would override the user's own layers.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The frontier defaults layer is inserted BEFORE the file and environment layers, so a user declaration still wins - appending it would invert the cascade's precedence.|Every existing caller of the shared helper is unaffected."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-8b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

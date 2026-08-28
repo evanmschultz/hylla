@@ -25,7 +25,7 @@
   "validation_plan": [],
   "unknowns": [],
   "seams": [],
-  "require_children_complete": false,
+  "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
   "comments": [
@@ -58,6 +58,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "PLAN-QA FINDING F-1 REJECTED, with reasoning. The lens flagged that seven targets have a round-2 FALSIFICATION twin and no round-2 PROOF twin, calling it a paired-lens violation. It is not: round-2 twins were minted only for twins whose round-1 verdict was REFUTED, and those seven targets' proof lenses returned SUPPORTED. A supported lens needs no re-run of itself. BUT the lens's instinct points at something real that I am acting on separately: a proof verdict recorded BEFORE a target's acceptance changed may now be stale, so proof-r2 twins are minted for the targets whose records materially changed after their supported verdict."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SOL: the cascade ROOT carried require_children_complete false while having open descendants - the same defect I swept across eight planners without checking the root itself. Instance, not class, one more time."
     }
   ],
   "outcome": null

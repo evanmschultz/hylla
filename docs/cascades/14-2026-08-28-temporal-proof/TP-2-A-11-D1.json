@@ -1,0 +1,46 @@
+{
+  "id": "TP-2-A-11-D1",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-11",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The changed-node set the document trigger seeds from",
+  "objective": "Placed in the writer's own module so it COMPOSES with the retraction lane rather than duplicating it, and so the function is pub and cannot trip dead_code under -D warnings before its caller exists. REVOKE CONDITION, stated so plan-QA can enforce it: if the probe locates a post-apply readback site instead of the in-memory diff, this droplet is WITHDRAWN, not widened.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-2-A-11-P1",
+    "TP-2-A-7",
+    "TP-2-A-8",
+    "TP-SEAL",
+    "TP-2-B-1"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/invalidate.rs"
+  ],
+  "crates": [
+    "hylla-ingest",
+    "hylla-model"
+  ],
+  "acceptance": [
+    "One pub fn returning the ids whose node differs from its prior entry, plus ids present in prior and absent from the batch.|An unchanged node is ABSENT from the set.|An empty prior - a first ingest - yields an EMPTY set, never 'everything'.|Pure: no storage, no LLM. It marks nothing itself."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 28,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(invalidate)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

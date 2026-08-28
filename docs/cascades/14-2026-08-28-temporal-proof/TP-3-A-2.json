@@ -57,6 +57,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "F-D CONFIRMED and ACTIONED. The planner wrote 'no DL-143-legal cut exists' and I accepted it. Plan-QA refuted it by pointing at this cascade's own TP-2-A-2 -> TP-2-A-3 pair, which performs the identical operation with temporary-default-then-delete and stays inside budget at every step. A justification that a sibling node contradicts is a rationalization, not a justification. Re-cut into TP-3-A-2 and TP-3-A-2b."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "LOW: said the temporary default is deleted by TP-3-A-2b. After the re-cut, 2b is the MCP migration and the deleter is TP-3-A-2d."
     }
   ],
   "outcome": null

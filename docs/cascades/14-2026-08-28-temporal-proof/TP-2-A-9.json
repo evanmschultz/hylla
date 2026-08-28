@@ -12,7 +12,8 @@
   "blocked_by": [
     "TP-2-A-8",
     "TP-SEAL",
-    "TP-3-A-2b"
+    "TP-3-A-2b",
+    "TP-2-A-8b"
   ],
   "paths": [
     "crates/hylla-ingest/src/retraction/apply.rs",

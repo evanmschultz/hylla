@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-B-4-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-B-4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: The mark runs after promotion, and its outcome is reported",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: The ruling in code: promotion is one atomic transaction and the mark is a separate narrow operation, so the mark runs AFTER the commit lands, under the same exclusive guard.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The mark runs at ONE site after settle, covering all three promote paths, still under the exclusive guard. It is NOT inside the promote transaction.|It uses the retraction lane's writer via the derivation droplet - NO second copy of the walk-then-mark.|IDEMPOTENT: re-running for the same committed snapshot marks the same set and changes nothing already marked.|The commit output gains a REPORTED mark outcome - candidates versus marked, or the typed failure. A mark failure does NOT fail the commit, because promotion already landed - but it is NEVER silent, and the field carries the snapshot so a later run can act on it.|It NEVER regenerates a summary and never touches an LLM surface.|Real on-disk libsql: after a commit, BOTH the column and the JSON field read true for every ancestor. Enumerate; count(*) banned."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-B-4",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

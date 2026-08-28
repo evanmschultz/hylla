@@ -574,6 +574,45 @@ for nid, n in nodes.items():
                                 f"resolves and is in range while pointing at code it does not "
                                 f"describe. RE-DERIVE the line, or correct the anchor_text")
 
+# CRATE REACHABILITY. A droplet's acceptance can only be written where its dependencies reach.
+# Measured FIVE times in one cascade, every instance caught by a human lens and none by a tool:
+# graph shape, budgets and shared-file ordering are all properties of the RECORDS, while
+# reachability is a property of Cargo.toml, which nothing here read. A droplet naming a crate it
+# does not own and cannot reach is unbuildable, and no amount of review reliably catches it.
+@functools.lru_cache(maxsize=None)
+def _crate_deps(crate: str) -> frozenset:
+    """Direct + dev deps of `crate` from its manifest, plus the crate itself."""
+    man = REPO / "crates" / crate / "Cargo.toml"
+    if not man.is_file():
+        return frozenset()
+    deps, in_dep = {crate}, False
+    for line in man.read_text(errors="replace").splitlines():
+        s = line.strip()
+        if s.startswith("["):
+            in_dep = "dependencies" in s
+            continue
+        if in_dep and "=" in s and not s.startswith("#"):
+            deps.add(s.split("=", 1)[0].strip().strip('"'))
+    return frozenset(deps)
+
+
+for nid, n in nodes.items():
+    if n.get("kind") != "build" or n.get("structural_type") != "droplet":
+        continue
+    owned = {p.split("/")[1] for p in n.get("paths") or []
+             if p.startswith("crates/") and len(p.split("/")) > 1}
+    if not owned:
+        continue
+    reach = set()
+    for c in owned:
+        reach |= _crate_deps(c)
+    for c in n.get("crates") or []:
+        if c.startswith("hylla-") and c not in reach:
+            problems.append(
+                f"{nid}: declares crate {c!r} but no crate it OWNS a path in "
+                f"({', '.join(sorted(owned))}) depends on it — its acceptance cannot be written "
+                f"there. Add the manifest to paths, or restate against a reachable surface")
+
 qa = [k for k, n in nodes.items() if n.get("kind","").startswith("qa")]
 print(f"nodes={len(nodes)}  qa_nodes={len(qa)}  problems={len(problems)}")
 for p in problems: print("  FAIL:", p)

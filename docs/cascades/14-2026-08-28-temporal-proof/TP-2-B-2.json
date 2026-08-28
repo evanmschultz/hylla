@@ -1,0 +1,44 @@
+{
+  "id": "TP-2-B-2",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-B",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The MCP server carries the declared frontier, or refuses",
+  "objective": "ORCH RULING on fork B1: an Option field with a typed fail-loud when unset, NOT a compiled default mirroring the weights shape. A compiled default here would plant a SECOND source of truth beside the shipped definition asset, and DL-196/197 says a compiled constant a user cannot override by declaration is a violation even when its value is the one we want. The sibling resolver already refuses an in-code fallback for a missing key; a default here would contradict it one crate downstream. The cost is that the commit path refuses until the wiring droplet lands - which is the correct fail-loud, and is why that is separate.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-2-A-6",
+    "TP-2-B-P1",
+    "TP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-mcp",
+    "hylla-config"
+  ],
+  "acceptance": [
+    "A builder and accessor mirroring the existing weights plumbing in shape, but Option with a typed refusal when unset - following the audit-db and settings-db precedent in the same file.|NO compiled default frontier in this crate. An unwired server REFUSES with a typed error rather than marking against a frontier nobody declared.|Every construction site the probe enumerated compiles unchanged."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 25,
+    "test_loc": 30,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E 'test(frontier)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

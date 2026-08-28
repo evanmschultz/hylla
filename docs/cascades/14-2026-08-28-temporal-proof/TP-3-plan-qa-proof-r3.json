@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "ROUND 3 \u2014 Three-tier filter proof plus the git-hash point lookup",
   "objective": "RE-RUN after correction. Round 2 (TP-3-plan-qa-proof-r2) REFUTED this target; its findings have been applied and the lens must run again against the CORRECTED bytes. A fix is not evidence - the re-run is. The prior round is terminal per DL-212 and stays visible in history. TARGET OBJECTIVE: The three-tier filter itself is PROOF. The git-hash walk is a real BUILD, over budget, sub-planned. The vector fork was RULED by the developer: typed refusal now, real push-down as its own cascade later.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -29,5 +29,11 @@
   "target_id": "TP-3",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "r2 finding discharged. Ten real impl Storage for sites, union of TP-3-A-2 at lib.rs:1060, TP-3-A-2b at ingest.rs:148 and skill.rs:155, TP-3-A-2c six files, TP-3-A-2d at traits.rs:2638 covers all. Every TP-3 leaf inside DL-143 budget. One VectorIndex impl at vector.rs:729 so TP-3-D2b no-default is legal, and top_k callers are fully partitioned across D2c and D2d. MEDIUM TP-3-A-2.json:26 names TP-3-A-2b as deleter, now TP-3-A-2d. MEDIUM TP-3-D2c.json:25 port-double refusal vacuous, InMemoryStorage vector returns None at self_test.rs:2243."
+    ],
+    "ts": "2026-08-28"
+  }
 }

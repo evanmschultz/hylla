@@ -1,0 +1,33 @@
+{
+  "id": "TP-2-B-1-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-B-1",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: Derive the set of nodes a promotion published",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: Published rows open at the new committed snapshot; re-stamped closes set an end bound instead, so the two are discriminable. Shares a file with the retraction lane's writer, hence the ordering edge.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Returns the node ids a given committed snapshot published for one artifact.|Cursor-drained, NO implicit cap.|Re-stamped closes - the closed pre-edit originals - are EXCLUDED. Only rows that OPENED at that snapshot.|The over-selection band the probe measured is either eliminated or REPORTED, never silently absorbed.|Real on-disk libsql; enumerate rows, never count(*)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-B-1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

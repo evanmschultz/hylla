@@ -33,6 +33,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "F7 CONFIRMED: my two acceptance clauses contradicted each other. Clause 1 said reuse the narrow writer; clause 3 said the mark participates in the promotion transaction. Promotion is ONE transaction, and a separate narrow call cannot join it without the relaxation fork 1 explicitly refused. Resolved in favour of fork 1: the mark runs AFTER promotion commits, and the crash window is stated as a requirement (idempotent, re-derivable) rather than wished away."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "FORK B3 RULED: the five build droplets DO carry the seal edge; the probe does not need its own, being transitively behind it already. The planner was right to hesitate - a seal edge on a planning-side node is what created the acceptance-level cycle earlier today - but these are build droplets, and check_nodes enforces that every build droplet is transitively behind the seal."
     }
   ],
   "outcome": null
