@@ -22,10 +22,9 @@
     "hylla-storage"
   ],
   "acceptance": [
-    "A commit whose predecessor snapshot was never mark-processed re-derives that predecessor's published set from committed state and marks it, before marking its own.",
-    "The re-derivation is BOUNDED by the snapshot mapping and REPORTS what it re-marked.",
-    "Re-running is a no-op.",
-    "NOT DISPATCHABLE until the probe reports. If the probe finds no zero-new-state trigger, this becomes a sub-plan or an orchestrator ruling on a documented bounded residual - it does NOT get built on a guess."
+    "UNCONDITIONAL PREDECESSOR RE-MARK. Every commit re-derives its predecessor snapshot from snapshot_versions and marks predecessor union self. No oracle, idempotent, bounded, ZERO new persisted state.",
+    "THE COST IS NAMED AND REPORTED: an ancestor legitimately re-enriched inside the window is re-flagged. That is a FALSE-STALE, and it is the direction we choose deliberately.",
+    "The re-derivation reads only snapshot_versions - no new table, no new column, no new index."
   ],
   "context_blocks": [],
   "sizing": {
@@ -42,6 +41,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE DROPLET AS WRITTEN IS NOT BUILDABLE AND THE PROBE PROVED IT. Its trigger required deciding whether a predecessor snapshot was ever mark-processed, and no such signal exists with zero new persisted state: the schema carries no per-snapshot mark, review_due carries no snapshot, and submit.rs:146 clears it - so review_due false is ambiguous between never-marked after a crash and marked-then-re-enriched. RULED: unconditional predecessor re-mark. THE REASON IS CONSTITUTIONAL, NOT TASTE. A false-stale re-offers a node that did not need it and costs tokens, reported. A missed-stale leaves a summary silently out of date, and a silent wrong answer is what NO SILENT CAPS and FAIL LOUD exist to forbid. Choosing the reported over-approximation over the silent miss is what the first rule requires. The frontier is already a hylla-config declaration under INV-217, so an operator who wants the other trade declares it. FLAGGED FOR THE DEVELOPER: this is a ruling I made from the constitution rather than one I was given."
+    }
+  ],
   "outcome": null
 }

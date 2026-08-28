@@ -17,7 +17,8 @@
     "The carry-forward reuses the EXISTING graft rather than a second copy - it is already correct on the CAS path and its subtleties were paid for once.",
     "A node whose content genuinely changed is carried forward AND marked review_due. Carrying forward without marking would be WORSE than the wipe: a stale summary presented as current, and - because the ready feed's satisfied predicate reads only whether enrichment is present - a node that is never re-offered at all.",
     "ORDERED BEHIND TP-2-A-10, which makes that predicate consult review_due. This node does NOT own that change and must not duplicate it; without it landing first, this sub-plan would ship a second write-only flag - exactly the DL-217 pathology it exists to end.",
-    "PROVEN by token cost against an INDEPENDENTLY DEFINED expected set: ingest a corpus, summarize it, re-ingest with a known edit, and show the ready feed offers exactly the nodes the FIXTURE says changed - not a set derived from the value under test. TP-2-C-P1 establishes the baseline this must beat, RE-DERIVED against current bytes. A prior probe measured 9 of 9 summaries destroyed with only 2 genuinely changed, but that figure is inherited and TP-2-C-P1 has not yet reported."
+    "PROVEN by token cost against an INDEPENDENTLY DEFINED expected set: ingest a corpus, summarize it, re-ingest with a known edit, and show the ready feed offers exactly the nodes the FIXTURE says changed - not a set derived from the value under test. THE EXECUTED BASELINE THIS MUST BEAT, measured by TP-2-C-P1 against current bytes: one file changed gives 9 of 9 summaries destroyed with only 2 nodes genuinely changed, 7 wasted; and a re-ingest changing NOTHING still destroys all 9. Beating it means the ready feed offers exactly the nodes an INDEPENDENT fixture says changed - never a set derived from the value under test.",
+    "A LOCATOR SHIFT IS NOT A CONTENT CHANGE. The probe measured a node keeping a byte-identical content hash and losing its summary because content_fingerprint folds the locator span, which moved when a sibling above it grew by two bytes. Any carry-forward predicate that reuses content_fingerprint inherits that false positive."
   ],
   "context_blocks": [],
   "sizing": {
@@ -47,6 +48,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "I ordered this PLAN node behind the build droplet TP-2-A-10 and created a CYCLE - the fourth time today I have ordered planning behind building. The requirement is real and stays in acceptance: TP-2-A-10 must land before carry-forward, or carry-forward makes staleness silent. But the edge belongs on this sub-plan's DROPLETS, which do not exist yet, not on the sub-plan itself - decomposition reads code, it does not need built code. The sub-planner inherits this as a binding constraint on every droplet it emits."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "PROBE EXECUTED, AND IT FOUND TWO THINGS THE INHERITED FIGURE DID NOT STATE. DL-217's claim reproduces exactly - 9 of 9 summaries destroyed, only 2 nodes with genuinely changed source text, 7 wasted. But the CONTROL ARM is the stronger result: a re-ingest with ZERO byte changes anywhere still wipes all 9. The destruction is not keyed to change at all, so framing this leg as 'preserve summaries for unchanged nodes' understates it - nothing is preserved, ever. And a third false loss sits inside the changed file: beta.rs/beta_two kept a byte-identical content hash and lost its summary purely because content_fingerprint folds the LOCATOR span, which shifted when a sibling two lines above grew by two bytes. That is the exact hazard TP-2-A-11-D1's acceptance names, now measured rather than predicted."
     }
   ],
   "outcome": null
