@@ -81,6 +81,34 @@ pub enum ProviderAuthMode {
 pub struct EnvVarName(String);
 
 impl EnvVarName {
+    /// Validates a NAME declared outside the config cascade (settings.db
+    /// harness profiles), so spawn-time injection reaches
+    /// [`resolve_secret_from_env`] without minting a second env reader.
+    ///
+    /// `declared_by` labels the offending declaration in the refusal. The
+    /// rejected string is NEVER rendered: an operator may have pasted the
+    /// secret VALUE where its NAME belongs.
+    ///
+    /// # Errors
+    /// [`ConfigError::InvalidProviderKeyEnvVar`] when `name` is outside
+    /// `[A-Z_][A-Z0-9_]*` or claims the reserved `HYLLA_` config prefix.
+    pub fn parse(declared_by: &str, name: String) -> Result<Self, ConfigError> {
+        let reserved_config_prefix = name.starts_with(crate::layers::ENV_PREFIX);
+        let mut bytes = name.bytes();
+        let valid_start = bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_uppercase() || b == b'_');
+        if reserved_config_prefix
+            || !valid_start
+            || !bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return Err(ConfigError::InvalidProviderKeyEnvVar {
+                provider: declared_by.to_owned(),
+            });
+        }
+        Ok(Self(name))
+    }
+
     /// The validated variable name.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -222,7 +250,7 @@ pub fn resolve_provider(
             });
         }
         (ProviderAuthMode::ApiKey, Some(raw)) => {
-            let value = validate_env_var_name(provider, raw.value)?;
+            let value = EnvVarName::parse(provider.as_str(), raw.value)?;
             Some(Resolved {
                 value,
                 provenance: raw.provenance,
@@ -344,23 +372,6 @@ fn parse_base_url(provider: &ProviderRef, value: &str) -> Result<ProviderBaseUrl
             reason: "expected an absolute http(s) base URL with a non-empty authority and no query, fragment, userinfo, whitespace, or control characters",
         }),
     }
-}
-
-fn validate_env_var_name(provider: &ProviderRef, value: String) -> Result<EnvVarName, ConfigError> {
-    let reserved_config_prefix = value.starts_with(crate::layers::ENV_PREFIX);
-    let mut bytes = value.bytes();
-    let valid_start = bytes
-        .next()
-        .is_some_and(|b| b.is_ascii_uppercase() || b == b'_');
-    if reserved_config_prefix
-        || !valid_start
-        || !bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-    {
-        return Err(ConfigError::InvalidProviderKeyEnvVar {
-            provider: provider.as_str().to_owned(),
-        });
-    }
-    Ok(EnvVarName(value))
 }
 
 #[cfg(test)]
@@ -625,6 +636,60 @@ mod tests {
         assert!(
             !rendered.contains("HYLLA_OPENAI_API_KEY"),
             "a reserved config-env name must not survive into Debug or Display"
+        );
+    }
+
+    /// A settings.db-declared NAME must reach the resolver, and an invalid one
+    /// must be refused by the SAME rule the cascade path applies.
+    #[test]
+    fn declared_name_parses_into_the_resolver_and_invalid_names_are_refused() {
+        let declared = EnvVarName::parse("claude_code", "PATH".to_owned())
+            .expect("canonical uppercase name is accepted");
+        assert_eq!(declared.as_str(), "PATH");
+        let value = resolve_secret_from_env(&declared).expect("PATH is set in every test process");
+        assert_eq!(value, std::env::var("PATH").unwrap());
+
+        for rejected in [
+            "",
+            "lower_case",
+            "1LEADING",
+            "HAS-DASH",
+            "HYLLA_OPENAI_API_KEY",
+        ] {
+            let err = EnvVarName::parse("claude_code", rejected.to_owned()).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::InvalidProviderKeyEnvVar { ref provider } if provider == "claude_code"),
+                "{rejected} must be refused naming its declaration"
+            );
+            let rendered = format!("{err:?} {err}");
+            assert!(
+                rejected.is_empty() || !rendered.contains(rejected),
+                "a rejected string may be a pasted secret: {rendered}"
+            );
+            assert!(!rendered.contains(&value), "no VALUE may reach an error");
+        }
+    }
+
+    /// The public constructor and the cascade path share ONE rule; a second
+    /// copy would drift.
+    #[test]
+    fn cascade_path_and_public_constructor_agree_on_the_same_name() {
+        let config = cascade(
+            r#"
+            [providers.openai]
+            base_url = "https://api.openai.com/v1"
+            auth_mode = "api_key"
+            key_env_var = "OPENAI_API_KEY"
+            timeout_ms = 30000
+            connect_timeout_ms = 5000
+            "#,
+        );
+        let provider = ProviderRef::parse("openai").unwrap();
+        let resolved = resolve_provider(&config, &provider).unwrap();
+
+        assert_eq!(
+            resolved.key_env_var.map(|name| name.value),
+            Some(EnvVarName::parse("openai", "OPENAI_API_KEY".to_owned()).unwrap())
         );
     }
 
