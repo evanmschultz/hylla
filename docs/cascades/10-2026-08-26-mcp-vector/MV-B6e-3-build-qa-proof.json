@@ -1,0 +1,38 @@
+{
+  "id": "MV-B6e-3-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-B6e-3",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: MV-B6e-3",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Use rg -n, never rg -r - the latter consumes the next token as a REPLACEMENT string. TARGET OBJECTIVE: TWO CATCH-ALLS ABSORB THE SAME ERROR, one found by the orchestrator and one by Sol. At the FE, the error-to-status mapping ends in a wildcard returning INTERNAL SERVER ERROR, so a superseded checkpoint renders as a 500. At MCP, every ingest tool error becomes an rmcp internal error. Both tell the caller the SERVER broke, when the condition is operator-actionable and the message carries a remedy - the status and the body disagree about whose problem it is. The comment beside the FE wildcard already states the principle for the embedding variants, saying a 500 would misreport a user configuration error as a server fault; it simply was not extended. This is the DL-239 class: a public enum gains a variant, a downstream wildcard absorbs it, and neither the compiler nor any test objects.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B6e-3"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A superseded-checkpoint refusal is classified as a CALLER-actionable condition at BOTH surfaces, not a server fault. Choose the status deliberately and say why - a conflict and a bad-request read differently to an operator.",
+    "A test asserts the STATUS and the MCP error classification, not only the body. A body-only assertion passes today and would have caught neither defect.",
+    "Say whether OTHER variants are wrongly absorbed by either wildcard, and list them. Do not fix them here unless trivial - the sweep is the deliverable, the parked list is fine.",
+    "Do not remove either wildcard. An exhaustive match over a public error enum would break on every upstream addition; the wildcard is the right default and the named arms are the fix."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B6e-3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

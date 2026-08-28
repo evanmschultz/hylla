@@ -40,7 +40,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "BOTH LENSES INDEPENDENTLY FOUND THE SAME THING AND THEY ARE RIGHT: this node's recorded outcome describes semantics that no longer ship. Clauses 1 and 3 require a superseded FINALIZED receipt to be reported and CLEANED so ingest proceeds, never a hard failure. HEAD does the opposite - require_readable_payload_version is now state-independent and returns IngestPayloadVersionUnsupported, its own docstring calling silent replacement the silent-precedence class, and the test was renamed and INVERTED to assert the refusal plus zero mutation, with abandon as the named remedy. THIS IS NOT A DEFECT. It is a deliberate later supersession that aligns with the DL-234 repeal of auto-clean, and the constitution now says ingest REFUSES with no auto-clean. The defect is that this record was left describing the repealed behaviour, so anyone resuming from it would be misled. Clauses 2, 4 and 5 still hold at HEAD. Re-verdicted refuted AS WRITTEN, superseded by the ingest-refusal ruling."
+    }
+  ],
   "outcome": {
     "verdict": "shipped",
     "evidence": [

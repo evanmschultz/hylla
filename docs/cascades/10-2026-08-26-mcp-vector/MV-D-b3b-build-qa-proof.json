@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: the fixture assertions bind document-wide and exactly",
   "objective": "Confirm each acceptance clause of MV-D-b3b against real bytes and a re-run. RE-RUN THE DEMONSTRATIONS YOURSELF: plant a secret leaf under a table the OLD scoped assertion never looked at and watch it go red; restore the old is_control predicate and confirm it reddens exactly the C1 test while the other base_url tests stay green - that is what proves the guard change is a pure narrowing rather than a rewrite. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Substring containment over generated text is a non-lock.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-D-b3b"
@@ -36,5 +36,12 @@
   "target_id": "MV-D-b3b",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal suite output in this node's comments",
+      "storage-libsql 384/384, mcp 458/458, cli+mcp 589/589, test-support 20/20"
+    ],
+    "ts": "2026-08-28"
+  }
 }

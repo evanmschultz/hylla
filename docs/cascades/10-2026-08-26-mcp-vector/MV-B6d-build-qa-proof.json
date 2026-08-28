@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof twin for MV-B6d: the wedge is gone and the loud half stays loud",
   "objective": "Confirm MV-B6d at commit e8ad5a01. This is a DATA-SAFETY change to a storage adapter, so verify against real bytes and real libsql, never by reading the report. Establish the BEFORE state yourself if you can - the claim that a finalized superseded row wedged ingest is the justification for the whole droplet. Verify the new readability predicate branches on STATE and not only on version, and that applied-plus-superseded and any FUTURE version in any state still fail loud. Confirm the clean is the ordinary terminal-row replacement rather than a new destructive path - the absence of a new DELETE is a load-bearing property, not an incidental one.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-B6d"
@@ -39,5 +39,12 @@
   "target_id": "MV-B6d",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal suite output in this node's comments",
+      "acceptance clauses 1 and 3 are dead as written - HEAD REFUSES a superseded finalized receipt where the clause requires clean-and-proceed"
+    ],
+    "ts": "2026-08-28"
+  }
 }

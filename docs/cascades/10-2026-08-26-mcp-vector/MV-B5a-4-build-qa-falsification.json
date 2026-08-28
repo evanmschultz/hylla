@@ -1,0 +1,38 @@
+{
+  "id": "MV-B5a-4-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV-B5a-4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: MV-B5a-4",
+  "objective": "Attack to REFUTE. Hunt: a test that cannot fail (declared-value readback, substring containment, an expectation derived from the value under test); a mutation that never reaches the assertion it grades; a silent cap; a fixture modelling an assumed contract; a hallucinated symbol; a droplet over DL-143 budget. TARGET OBJECTIVE: Two residuals from the e2e repair, both measured. (1) NINE live-devserver specs consume an EXTERNALLY-run backend on a fixed port rather than spawning their own. That process now needs a models.embed_content declaration or it will not start - a runbook change nobody has made, and nothing in the repo tells an operator this. (2) A --seed-fixture run under the shared fixture declaration ABORTS: the declared cap is 8192 tokens, the largest fixture-repo node measures 13348, fallback_policy is split, and split DEFERS rather than splitting. So the shared declaration cannot ingest the very fixture the seeded specs need.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5a-4"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A --seed-fixture ingest under the shared fixture declaration COMPLETES. Decide between raising the declared cap above the measured largest node and changing the fallback policy, and JUSTIFY the choice - do not pick the one that makes the error go away without saying what it costs. Re-derive the 13348 figure rather than trusting it.",
+    "IF you raise the cap, check what else binds it. A sibling droplet deliberately pinned max_input_tokens as presence-only and pinned margin at zero precisely because zero margin is what makes the cap EFFECTIVE - read that reasoning before changing either.",
+    "THE OPERATOR INSTRUCTION IS PART OF THE DELIVERABLE, not a footnote: whoever starts the external devserver must know it now requires a declaration, and what to set. Put that where an operator will actually find it. A fix that works only for someone who read this node is not a fix.",
+    "Do NOT weaken the devserver's refusal, and do not give it a compiled-in default declaration - the first rule is HARDCODES NOTHING, and a default embedding route would violate it more seriously than the inconvenience it removes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B5a-4",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

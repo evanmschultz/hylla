@@ -1,0 +1,39 @@
+{
+  "id": "MV-B6e-2-build-qa-falsification",
+  "cascade": "mcp-vector",
+  "parent": "MV-B6e-2",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: MV-B6e-2",
+  "objective": "Attack to REFUTE. Hunt: a test that cannot fail (declared-value readback, substring containment, an expectation derived from the value under test); a mutation that never reaches the assertion it grades; a silent cap; a fixture modelling an assumed contract; a hallucinated symbol; a droplet over DL-143 budget. TARGET OBJECTIVE: SOL REFUTED MV-B6e-1 AT BLOCKING AND THE ORCHESTRATOR BYTE-CONFIRMED IT. The unsupported-version error prescribes abandon_ingest_candidate, which is a RUST TRAIT METHOD - there is no CLI subcommand and no MCP tool for it, and the MCP abandon hits belong to the unrelated GDD session subsystem. Sol executed both plausible CLI spellings against the built binary and both returned unrecognized subcommand. So DL-240's remedy clause is UNSATISFIED in shipped bytes: the refusal landed with a door that exists only for Rust callers. The orchestrator's acceptance clause caused this - it required the message to NAME a remedy and asserted the rendered string contained four elements, without ever asking whether the named remedy was runnable. Also fix Sol's MAJOR 2, which is a FALSE PUBLIC CONTRACT: the Storage trait docstring still promises callers must inspect the checkpoint first and that finalized rows are refused, while the shipped adapter returns Ok, deletes the receipt and advances the epoch.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B6e-2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A real CLI subcommand abandons a retained ingest checkpoint, and it is reachable from hylla --help. Executed proof required: run it against a real corpus holding a superseded finalized row and show the row cleared and the next ingest succeeding.",
+    "THE ERROR'S REMEDY TEXT NAMES THAT COMMAND, in the exact form an operator can paste. A test must assert the rendered remedy is the CLI invocation, not a Rust method name. This is the clause that failed last time - satisfy the REFERENT, not the string shape.",
+    "The Storage trait docstrings are corrected to describe what the adapter actually does: abandon clears a retained checkpoint in ANY state, and finalized rows are no longer refused. A docstring that promises a refusal the code does not perform is a false contract, worse than a missing one.",
+    "The exact-candidate argument is NOT presented anywhere as a confirmation boundary. Sol showed a finalized row's candidate is the published artifact head and reachable via get_artifact, so an uninspecting caller can supply it - the shipped test proves this itself. Either state plainly that it is an identity check and not a confirmation, or add a real confirmation; do NOT leave the stronger claim standing.",
+    "Zero change to the refusal semantics themselves - this droplet builds the door and corrects the documentation, it does not re-open the DL-240 ruling."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B6e-2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

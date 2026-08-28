@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof twin for MV-B6c: fixtures derive from the constant",
   "objective": "Confirm MV-B6c at commit a25d218c. Verify zero production LOC by hunk position against the cfg(test) module boundary. Re-run the suite. Then check the CLAIM THAT MATTERS: that each re-pointed test now fails for the reason it NAMES rather than for a version reason. The builder argued two corruption tests were only accidentally passing because their corrupted column is validated ahead of the version check - VERIFY that ordering in real bytes, and say what would happen to those tests if the validation order changed.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B6c"
@@ -38,5 +38,12 @@
   "target_id": "MV-B6c",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal suite output in this node's comments",
+      "storage-libsql 384/384, mcp 458/458, cli+mcp 589/589, test-support 20/20"
+    ],
+    "ts": "2026-08-28"
+  }
 }

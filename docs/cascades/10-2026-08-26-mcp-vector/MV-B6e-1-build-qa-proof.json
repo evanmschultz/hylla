@@ -1,0 +1,41 @@
+{
+  "id": "MV-B6e-1-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-B6e-1",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: MV-B6e-1",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Use rg -n, never rg -r - the latter consumes the next token as a REPLACEMENT string. TARGET OBJECTIVE: DL-240. Reverses MV-B6d's state carve-out AND ships the remedy in the SAME droplet, because DL-240 forbids the refusal landing alone. The prior attempt returned BLOCKED-OVERSIZE correctly: the typed error carries only a version field, and its shape and Display string live in two files outside that droplet's paths. Sizing here is DELIBERATELY over the DL-143 three-symbol threshold with written justification - the refusal and its remedy are ONE contract with the operator and splitting them would ship an error naming a door that does not exist, which DL-240 names as worse than the tolerance it replaces. LOC stays under the hundred-line hard cap.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B6e-1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A superseded payload version refuses in EVERY state, finalized and applied alike, with ZERO corpus mutation on the refused path - proven by reading the row back unchanged after the refusal, not by observing an Err.",
+    "The typed error names the artifact, the version found, the version expected, and the remedy command. Assert the RENDERED Display string contains all four; matching the error VARIANT alone does not discharge this clause.",
+    "abandon clears a retained checkpoint in ANY state. The production DELETE is currently scoped to state equals applied, which is why a finalized row is unreachable today. Widening it IS the remedy the error points at.",
+    "A test proves the FULL operator loop end to end against real libsql: a superseded finalized row refuses, abandon clears it, and the next ingest then SUCCEEDS. A refusal test and a clear test passing separately do not prove the loop closes.",
+    "MV-B6d's two tests are INVERTED, never deleted. The superseded version stays DERIVED from the constant; the sibling's future-version plus-one case stays untouched.",
+    "Zero-version and corrupt rejections still precede the version gate and still fail loud - RUN them.",
+    "The bump direction is unchanged: nothing about how an OLD reader treats a NEW row moves here."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B6e-1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

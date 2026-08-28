@@ -64,6 +64,11 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "IT CORRECTED THE ORCHESTRATOR'S BASELINE, and the correction is now measured: the brief said 6 pre-existing red tests in tools/ingest.rs; there are SEVEN - the 6 plus tools::skill::tests::full_ingest_pipeline_feeds_trace_dependencies_and_ci_workflow_join. All seven panic on MissingEmbeddingDeclaration, all seven are the unwired-MCP-ingest gap MV-D-c owns, and none can be caused by this droplet because it still has zero consumers. Orchestrator re-ran the full suite: 431 run, 424 passed, 7 failed - exactly those seven, nothing new. The 7th belongs in MV-D-c's scope."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "EVIDENCE-INTEGRITY FINDING, and it is mine: this node's recorded verification command, cargo rustc --lib --print cfg, DOES NOT RUN ON STABLE - the print flag is unstable and the invocation errors. So whatever produced the recorded 'lib cfg, 0 features' line was not the command the record names. The conclusion survives on a stable-runnable substitute - cargo tree -e features,no-dev -i hylla-llm returns zero hits against three with dev-deps included - but a recorded command that cannot execute is not evidence, and I did not catch it when I accepted the verdict."
     }
   ],
   "outcome": {

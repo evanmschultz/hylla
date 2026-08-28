@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: the on-disk serve reject is observed, not assumed",
   "objective": "Confirm each acceptance clause of MV-D-c1 against PRODUCTION bytes and a re-run. RE-RUN THE SABOTAGE YOURSELF - make with_gdd_wal ignore its parameter, watch the test go red, restore - rather than trusting captured output. Verify the :memory: arm KEPT its settings.db-absent assertion and its positive controls, since the risk in adding observability is trading one blind spot for another. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? A control probe is what turns an existence check into a falsifiable one.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-D-c1"
@@ -36,5 +36,12 @@
   "target_id": "MV-D-c1",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal suite output in this node's comments",
+      "storage-libsql 384/384, mcp 458/458, cli+mcp 589/589, test-support 20/20"
+    ],
+    "ts": "2026-08-28"
+  }
 }
