@@ -1,7 +1,7 @@
 {
   "id": "MV-B6e-1-build-qa-proof",
   "cascade": "mcp-vector",
-  "parent": "MV-B6e-1",
+  "parent": "MV-B4",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",

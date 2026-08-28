@@ -1,7 +1,7 @@
 {
   "id": "TP-2-B-4-build-qa-proof",
   "cascade": "temporal-proof",
-  "parent": "TP-2-B-4",
+  "parent": "TP-2-B",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -9,7 +9,9 @@
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: The ruling in code: promotion is one atomic transaction and the mark is a separate narrow operation, so the mark runs AFTER the commit lands, under the same exclusive guard.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TP-2-B-4"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

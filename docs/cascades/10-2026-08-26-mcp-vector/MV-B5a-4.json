@@ -40,7 +40,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "BYTE-VERIFIED AND IT REACHED THE CONSTITUTION. The README's opening line says Playwright's webServer starts Vite only; app/playwright.config.ts:107-109 says it starts an embeddings fixture, the Rust devserver on 4952 and Vite on 1420 so the tier gates with NO operator setup. Following the README means starting a second devserver on the same port. HYLLA.md section 2.1 carried the identical false claim plus a manual-start precondition that no longer exists - I have corrected the constitution; the README is this node's to fix, and it belongs in paths."
+    }
+  ],
   "outcome": {
     "verdict": "shipped",
     "evidence": [

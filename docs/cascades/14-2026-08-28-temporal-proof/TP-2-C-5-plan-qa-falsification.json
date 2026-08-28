@@ -1,0 +1,38 @@
+{
+  "id": "TP-2-C-5-plan-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-C",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Plan-QA falsification: TP-2-C-5",
+  "objective": "Attack to REFUTE. Hunt: a test that cannot fail; a vacuous shape (declared-value readback, substring containment, an expectation derived from the value under test); a mutation that never reaches the assertion it grades; a silent cap; a fabricated symbol; an over-budget droplet. TARGET OBJECTIVE: THE CLAUSE THE WHOLE SUB-PLAN IS GRADED ON. Real on-disk libsql, real bage, the production code-only pipeline, the production submit handler, the production ready feed. The expected set is DECLARED IN THE FIXTURE, never read back from the value under test.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The fixture is a repo of at least three files declaring, as a hand-written literal list of node ids, exactly which nodes the edit changes. Every assertion compares against that literal. FALSIFIER: any expected set computed from the graph, a fingerprint, or a report.",
+    "THE PROBE'S FALSIFIER AS A FIXTURE FACT: an unchanged sibling IN THE SAME CHANGED FILE, across two snapshots, with prior enrichment present, KEEPS its summary and is ABSENT from the ready batch. The fixture names that node explicitly.",
+    "ARM A, one file changed: the ready feed offers exactly the declared set. The measured baseline to beat is 9 of 9 summaries destroyed with only 2 genuinely changed.",
+    "CONTROL ARM, zero files changed anywhere: the ready feed offers the EMPTY set and every prior summary survives. The measured baseline is 9 of 9 still destroyed.",
+    "Summary PROSE is compared VERBATIM, not merely non-NULL - a carried-forward-but-blanked summary passes a presence check and fails this one.",
+    "Rows enumerated; count(*) banned (DL-192)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-C-5",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

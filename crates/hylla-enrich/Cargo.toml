@@ -26,7 +26,10 @@ tracing = { workspace = true }
 hylla-storage-libsql = { path = "../hylla-storage-libsql" }
 hylla-test-support = { path = "../hylla-test-support" }
 # real-ingest fixtures for the containment-gate regression (real data, not hand-built edges)
-hylla-ingest = { path = "../hylla-ingest" }
+# the carry-forward acceptance drives the PRODUCTION code_only_pipeline, whose
+# content_embedding is a required param — an eligible-content ingest under None is
+# refused before publication, so the in-process runtime is the only route.
+hylla-ingest = { path = "../hylla-ingest", features = ["test-doubles"] }
 hylla-blob-fs = { path = "../hylla-blob-fs" }
 tempfile = { workspace = true }
 pretty_assertions = { workspace = true }

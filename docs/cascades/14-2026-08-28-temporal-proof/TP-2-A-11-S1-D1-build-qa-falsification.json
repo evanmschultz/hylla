@@ -1,7 +1,7 @@
 {
   "id": "TP-2-A-11-S1-D1-build-qa-falsification",
   "cascade": "temporal-proof",
-  "parent": "TP-2-A-11-S1-D1",
+  "parent": "TP-2-A-11-S1",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",
@@ -9,7 +9,9 @@
   "objective": "Attack to REFUTE. Hunt: a test that cannot fail; a vacuous shape; a mutation that never reaches the assertion it grades; a silent cap; a fabricated symbol; an over-budget droplet. TARGET OBJECTIVE: PURE, no storage, no LLM - so the predicate is unit-testable without a database. The probe named the oracle: Locator.file_raw_hash inequality between the prior node map and the candidate set.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TP-2-A-11-S1-D1"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

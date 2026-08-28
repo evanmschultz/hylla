@@ -1,7 +1,7 @@
 {
   "id": "TP-2-B-5-build-qa-proof",
   "cascade": "temporal-proof",
-  "parent": "TP-2-B-5",
+  "parent": "TP-2-B",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -9,7 +9,9 @@
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: CONTINGENT on the probe. ORCH RULING on fork B2: derive the watermark from the existing snapshot mapping plus the idempotent mark, with ZERO new persisted state - falling back to a documented bounded residual if the probe refutes it. A new persisted watermark was rejected because it re-opens the seam-that-can-author-state fight the invalidation lane already paid for, and adds a rival source of truth for something the graph already knows.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TP-2-B-5"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

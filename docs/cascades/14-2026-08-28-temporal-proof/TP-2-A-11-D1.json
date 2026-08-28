@@ -14,7 +14,8 @@
     "TP-2-A-7",
     "TP-2-A-8",
     "TP-SEAL",
-    "TP-2-B-1"
+    "TP-2-B-1",
+    "TP-2-C-1"
   ],
   "paths": [
     "crates/hylla-ingest/src/invalidate.rs"
@@ -55,6 +56,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "THE REVOKE CONDITION DID NOT TRIGGER - this droplet stands. The probe located the changed-node set as an IN-MEMORY diff at pipeline.rs:1119-1296, not a post-apply readback, which is the case the revoke clause was written to catch. It also names the oracle the acceptance asked for and could not name: Locator.file_raw_hash. And it kills the naive alternative with a measurement - a node whose file_raw_hash was IDENTICAL across snapshots still re-opened at a new version, so presence in the candidate set is not a change signal."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "NARROWED BY THE TP-2-C RULING: this droplet no longer DEFINES summary-relevant equality. TP-2-C-1 mints that primitive in hylla-model and this node CONSUMES it, keeping only the set diff. Two definitions of one oracle would silently diverge - what ingest marks stale versus what storage carries forward - and the crate graph forces the primitive downward anyway."
     }
   ],
   "outcome": null

@@ -1,0 +1,42 @@
+{
+  "id": "MV-B6e-1-build-qa-falsification-r2",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Falsification rerun r2: MV-B6e-1",
+  "objective": "Sol HIGH falsification of the DL-240 refusal-plus-remedy droplet.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [
+    "MV-B6e-1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Findings tagged by severity with concrete triggers."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B6e-1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol build-QA falsification, HIGH, cross-family: docs/evidence/MV_LAST5_SOL_FALSIFICATION.jsonl",
+      "the found-version Display assertion is vacuous: contains(1) is satisfied by the candidate 1000000, so removing the found-version fragment from both renderers stays green"
+    ],
+    "ts": "2026-08-28"
+  }
+}

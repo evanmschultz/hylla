@@ -1,0 +1,44 @@
+{
+  "id": "TP-2-C-2",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-C",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Make the graft callable without a CAS expectation",
+  "objective": "PURE REFACTOR, zero behaviour change. Lift the structural per-node loop out of the CAS-only graft into a crate-visible fn the ingest path can also reach. The existing graft keeps its enrichment-submit inversion arm and delegates the rest. Without this the ingest path needs a SECOND copy of the graft, which is the divergence this droplet exists to prevent.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/apply.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "Every existing CAS graft test passes UNCHANGED. FALSIFIER: any diff inside the test module of this file.",
+    "The caller-veracity keep decision still resolves through the new parameter for an anchored id, and a None anchor map means graft veracity for every node.",
+    "The enrichment-submit inverted arm is UNTOUCHED and still returns before the shared loop.",
+    "The new fn is crate-visible and reachable from the ingest-checkpoint module - a private fn would force the duplicate this droplet exists to avoid."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 58,
+    "test_loc": 0,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E 'test(graft)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

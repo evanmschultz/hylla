@@ -40,7 +40,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SHELL-INJECTION HAZARD IN A STRING WE TELL OPERATORS TO PASTE. abandon_ingest_remedy at crates/hylla-storage/src/error.rs:29-34 interpolates artifact_id and branch straight into a command line with no escaping. An artifact path containing a space becomes extra arguments, and a metacharacter EXECUTES when pasted. Artifact ids come from ingest input, which HYLLA section 1 treats as an UNTRUSTED surface, so this is not a hypothetical. The fix is structured argv or real escaping, tested against spaces, quotes and metacharacters - not a prettier format string."
+    }
+  ],
   "outcome": {
     "verdict": "shipped",
     "evidence": [

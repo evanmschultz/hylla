@@ -371,15 +371,16 @@ without a declaration breaks the second — and `--workspace --all-features` rep
 **Any change to a `pub` fe-api signature, or to devserver startup, MUST run both `GATE_BLIND_SURFACES`
 steps before it is called green.**
 
-**`step e2e` HAS A PRECONDITION THE COMMAND DOES NOT SUPPLY.** `test:e2e` is `playwright test`, and
-`playwright.config.ts`'s `webServer` starts **Vite only** — the Rust devserver is a separate process
-the specs dial on a fixed port, and specs assert a POPULATED corpus. Start the backend and seed it
-first, or the step reds for an operator-setup reason and trains the reader to ignore it. §9's
-"never a binding-less standalone Vite" is exactly this hazard.
-**The HOW lives in `app/tests/e2e/README.md`** — copy-pasteable declaration leaves, the
-`--seed-fixture` line, and why startup REFUSES without `models.embed_content`. Hylla ships no default
-embedding route (first rule), so the devserver cannot start undeclared and no compiled fallback may be
-added to make it.
+**`step e2e` SUPPLIES ITS OWN BACKEND.** `test:e2e` is `playwright test`, and
+`playwright.config.ts`'s `webServer` starts THREE processes — an embeddings fixture, the Rust
+devserver on `:4952`, and Vite on `:1420` — so the tier gates with no operator setup
+(`app/playwright.config.ts:107-109`). The devserver seeds through the real ingest path BEFORE it
+binds, so the fixture must already answer and Vite must not be waited on first, or a devserver build
+stall reads as a Vite timeout. §9's "never a binding-less standalone Vite" is the hazard this
+ordering exists to prevent.
+**The HOW lives in `app/tests/e2e/README.md`** — the declaration leaves, the `--seed-fixture` line,
+and why startup REFUSES without `models.embed_content`. Hylla ships no default embedding route (first
+rule), so the devserver cannot start undeclared and no compiled fallback may be added to make it.
 
 **NEVER READ THE GATE'S STATUS THROUGH A PIPELINE OR A TRAILING `echo`. Redirect to a log and read
 the `GATE_RESULT` token out of it** — the token is the verdict. Note `set -o pipefail` above protects

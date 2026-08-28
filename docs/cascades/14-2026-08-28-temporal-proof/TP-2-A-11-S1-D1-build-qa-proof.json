@@ -1,7 +1,7 @@
 {
   "id": "TP-2-A-11-S1-D1-build-qa-proof",
   "cascade": "temporal-proof",
-  "parent": "TP-2-A-11-S1-D1",
+  "parent": "TP-2-A-11-S1",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -9,7 +9,9 @@
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Line numbers are HINTS to re-derive, never facts. Use rg -n, never rg -r. TARGET OBJECTIVE: PURE, no storage, no LLM - so the predicate is unit-testable without a database. The probe named the oracle: Locator.file_raw_hash inequality between the prior node map and the candidate set.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TP-2-A-11-S1-D1"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

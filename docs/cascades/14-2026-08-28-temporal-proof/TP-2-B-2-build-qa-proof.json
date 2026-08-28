@@ -1,7 +1,7 @@
 {
   "id": "TP-2-B-2-build-qa-proof",
   "cascade": "temporal-proof",
-  "parent": "TP-2-B-2",
+  "parent": "TP-2-B",
   "structural_type": "droplet",
   "kind": "qa-proof",
   "lens": "proof",
@@ -9,7 +9,9 @@
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: ORCH RULING on fork B1: an Option field with a typed fail-loud when unset, NOT a compiled default mirroring the weights shape. A compiled default here would plant a SECOND source of truth beside the shipped definition asset, and DL-196/197 says a compiled constant a user cannot override by declaration is a violation even when its value is the one we want. The sibling resolver already refuses an in-code fallback for a missing key; a default here would contradict it one crate downstream. The cost is that the commit path refuses until the wiring droplet lands - which is the correct fail-loud, and is why that is separate.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TP-2-B-2"
+  ],
   "paths": [],
   "crates": [],
   "acceptance": [

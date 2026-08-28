@@ -1,13 +1,13 @@
 {
   "id": "MV-B5a-4-build-qa-falsification",
   "cascade": "mcp-vector",
-  "parent": "MV-B5a-4",
+  "parent": "MV-B5",
   "structural_type": "droplet",
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA falsification: MV-B5a-4",
   "objective": "Attack to REFUTE. Hunt: a test that cannot fail (declared-value readback, substring containment, an expectation derived from the value under test); a mutation that never reaches the assertion it grades; a silent cap; a fixture modelling an assumed contract; a hallucinated symbol; a droplet over DL-143 budget. TARGET OBJECTIVE: Two residuals from the e2e repair, both measured. (1) NINE live-devserver specs consume an EXTERNALLY-run backend on a fixed port rather than spawning their own. That process now needs a models.embed_content declaration or it will not start - a runbook change nobody has made, and nothing in the repo tells an operator this. (2) A --seed-fixture run under the shared fixture declaration ABORTS: the declared cap is 8192 tokens, the largest fixture-repo node measures 13348, fallback_policy is split, and split DEFERS rather than splitting. So the shared declaration cannot ingest the very fixture the seeded specs need.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-B5a-4"
@@ -34,5 +34,12 @@
   "target_id": "MV-B5a-4",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol build-QA falsification, HIGH, cross-family: docs/evidence/MV_LAST5_SOL_FALSIFICATION.jsonl",
+      "the operator README's first line says Playwright starts Vite only; the config starts an embeddings fixture, the Rust devserver and Vite - byte-verified at app/playwright.config.ts:107-109"
+    ],
+    "ts": "2026-08-28"
+  }
 }

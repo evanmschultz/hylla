@@ -103,7 +103,17 @@
     "TP-2-A-11-S1-D1-build-qa-proof",
     "TP-2-A-11-S1-D1-build-qa-falsification",
     "TP-2-A-11-S1-D2-build-qa-proof",
-    "TP-2-A-11-S1-D2-build-qa-falsification"
+    "TP-2-A-11-S1-D2-build-qa-falsification",
+    "TP-2-C-1-build-qa-proof",
+    "TP-2-C-1-build-qa-falsification",
+    "TP-2-C-2-build-qa-proof",
+    "TP-2-C-2-build-qa-falsification",
+    "TP-2-C-3-build-qa-proof",
+    "TP-2-C-3-build-qa-falsification",
+    "TP-2-C-4-build-qa-proof",
+    "TP-2-C-4-build-qa-falsification",
+    "TP-2-C-5-build-qa-proof",
+    "TP-2-C-5-build-qa-falsification"
   ],
   "paths": [],
   "crates": [],

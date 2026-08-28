@@ -1,0 +1,38 @@
+{
+  "id": "TP-2-C-2-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-C",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: TP-2-C-2",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Line numbers are HINTS to re-derive, never facts. Use rg -n, never rg -r. TARGET OBJECTIVE: PURE REFACTOR, zero behaviour change. Lift the structural per-node loop out of the CAS-only graft into a crate-visible fn the ingest path can also reach. The existing graft keeps its enrichment-submit inversion arm and delegates the rest. Without this the ingest path needs a SECOND copy of the graft, which is the divergence this droplet exists to prevent.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-2-C-2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every existing CAS graft test passes UNCHANGED. FALSIFIER: any diff inside the test module of this file.",
+    "The caller-veracity keep decision still resolves through the new parameter for an anchored id, and a None anchor map means graft veracity for every node.",
+    "The enrichment-submit inverted arm is UNTOUCHED and still returns before the shared loop.",
+    "The new fn is crate-visible and reachable from the ingest-checkpoint module - a private fn would force the duplicate this droplet exists to avoid."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-C-2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
