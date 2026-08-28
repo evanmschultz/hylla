@@ -230,8 +230,8 @@ Full synthesis: session scratchpad; per-agent reports in workflow journal. Verdi
   + region_hash; promotion = `hylla_gdd_commit` MCP tool (MVP) — git commit THROUGH Hylla,
   hash→ordinal recorded, pre-session rows close at (N+1)×SCALE, working residue deleted, ONE
   atomic apply. Abandon = delete working rows + git restore. External-commit detection =
-  roadmap; ingest = reconcile path (stranded working rows → fail-loud report + auto-clean
-  pre-apply; partials never survive). Path change = new id + close old; old id persists ONLY if
+  roadmap; ingest REFUSES on stranded working rows (fail-loud report only, no auto-clean —
+  DL-234). Path change = new id + close old; old id persists ONLY if
   it reached a committed snapshot.
 - **R-C**: gdd.rs per-edit integer minting (`next_version = head.max(node_max)+1`) = BUG,
   superseded. Interim Phase A (until G6/G9): edit leg live-graph; contained-arm ambiguity =

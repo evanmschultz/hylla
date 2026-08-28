@@ -250,7 +250,7 @@ v_units[7]{id,unit,detail}:
   V4,"typed query predicates","as_of_version→comparison predicates (snapshot =/<=/>=/</>, version ranges, git-hash-range→ordinal range); as_of = sugar; consumer scenario: time-travel deps context (query dep version project actually uses, replaces context7-style lookups)"
   V5,"interim contained-arm (Phase A until G6/G9)","edit leg stays live-graph; contained-arm ambiguity = typed fail-loud error; PROBE4 container-spans-whole-range-closes-live-child = real bug, fix NOW; PROBE5 un-ignored per F2"
   V6,"CLI snapshot default","unix-timestamp default KILLED → ingest-count semantics"
-  V7,"ingest reconcile + dirty-tree guard","stranded working rows → fail-loud report + auto-clean before apply (partials can never survive); dirty-git-tree ingest = typed reject default + explicit allow_dirty override; external-commit DETECTION = roadmap only"
+  V7,"ingest reconcile + dirty-tree guard","stranded working rows → fail-loud REFUSAL, read-and-report only, NO auto-clean (DL-234 repealed it); cleanup only under an explicit recorded override committing inside the candidate-apply txn; dirty-git-tree ingest = typed reject default + explicit allow_dirty override; external-commit DETECTION = roadmap only"
 ```
 
 Conflict management: workspace `Cargo.toml` is glob (new crates = no member edits); hylla-model
