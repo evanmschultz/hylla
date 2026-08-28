@@ -15,9 +15,7 @@
   "paths": [
     "crates/hylla-storage/src/error.rs,crates/hylla-storage-libsql/src/lib.rs,crates/hylla-storage-libsql/src/ingest_checkpoint.rs"
   ],
-  "crates": [
-    "hylla-storage-libsql"
-  ],
+  "crates": [],
   "acceptance": [
     "A superseded payload version refuses in EVERY state, finalized and applied alike, with ZERO corpus mutation on the refused path - proven by reading the row back unchanged after the refusal, not by observing an Err.",
     "The typed error names the artifact, the version found, the version expected, and the remedy command. Assert the RENDERED Display string contains all four; matching the error VARIANT alone does not discharge this clause.",
@@ -47,6 +45,11 @@
       "ts": "2026-08-27",
       "author": "orchestrator",
       "body": "OPEN GAP, RAISED BY THE BUILDER AND BYTE-CONFIRMED BY THE ORCHESTRATOR, PARKED NOT FIXED. The fe-api error-to-status mapping matches three specific storage variants and then falls to a wildcard arm returning INTERNAL SERVER ERROR. The reshaped superseded-version error is not among the named arms, so at the FE surface a superseded checkpoint renders as a 500.\nWHY THAT MATTERS RATHER THAN BEING COSMETIC: DL-240's entire remedy clause exists so the operator can ACT. A 500 says server fault - the operator's correct response to a 500 is to report a bug, not to run the remedy the message contains. The status code and the message body now disagree about whose problem this is. The comment two lines above the wildcard makes the principle explicit for the embedding variants, saying a 500 would misreport a user configuration error as a server fault; the same reasoning applies to this error and has not been extended to it.\nThis is the DL-239 class the builder named: a public error enum gaining a variant while a downstream catch-all silently absorbs it. The catch-all is why the workspace check stayed green - nothing forces a new variant to be classified, so the compiler cannot catch this and no test did either.\nPARKED rather than fixed because the burn-down mints nothing new by developer ruling, and the fix belongs to hylla-fe-api which is outside this droplet's declared paths. It is a small change - one arm - and it should carry a test asserting the STATUS, since a body-only assertion would pass today."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "The new mechanical reachability check fired here: this node declared hylla-storage-libsql while owning a path only in hylla-storage, which does not depend on it. Declaration corrected rather than the path widened - the acceptance is written where the node already owns bytes."
     }
   ],
   "outcome": {

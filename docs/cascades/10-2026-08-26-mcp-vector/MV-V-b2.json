@@ -1,0 +1,43 @@
+{
+  "id": "MV-V-b2",
+  "cascade": "mcp-vector",
+  "parent": "MV-V-b",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Vector mode must not silently discard caller filters",
+  "objective": "LIVE DEFECT IN MAIN, found by build-QA. The vector arm refuses a version_range and a cursor, but never reads fields, imports, language or kind. All four are KNOWN fields, so deny_unknown_fields accepts them and the arm then discards them. The imports case is the sharpest: without a mode it selects a dedicated import-site reverse lookup; with a mode it is dropped and a free-text nearest-neighbour search runs instead - a different question answered silently. The params rustdoc says verbatim that NO SILENT CAPS applies just as much to 'the input you sent was ignored' as to output truncation, and the shipped wire description enumerates four refusals that do not include these.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "MV-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/search.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Each of the four filters is either HONOURED or REFUSED with a typed error naming which one. Never discarded.",
+    "The wire description matches the implementation exactly - today it enumerates four refusals and the code performs more.",
+    "FALSIFIER: a vector query carrying language and kind must not return hits from another language or kind. Every existing vector test leaves these four at default, which is why this shipped."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 35,
+    "test_loc": 80,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E 'test(search)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
