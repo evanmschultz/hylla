@@ -1975,6 +1975,43 @@ impl HyllaServer {
         }
     }
 
+    /// Trust anchor for a GDD leg whose node carries NO locator (PDF/EPUB page,
+    /// concept summary): nothing to canonicalize, so [`Self::trust_gate`]'s path
+    /// predicate cannot run — yet DL-1 confines every GDD surface to trusted
+    /// repos, and such a leg still serves HEAD content that no snapshot pin
+    /// describes. Enforces what stays checkable without a path: a WIRED gate plus
+    /// a `Trusted` root this artifact could actually write under (UNBOUND =
+    /// TOFU-eligible, or already bound to it). Fails CLOSED — absent gate, no
+    /// `Trusted` row, or every trusted root bound to a RIVAL artifact all refuse
+    /// with the located arm's typed `UntrustedRepo` (`trust_required` wire tag).
+    ///
+    /// WEAKER THAN THE LOCATED ARM, deliberately: artifact-granular, never
+    /// path-granular, because the node names no path to be granular about.
+    async fn artifact_trust_gate(&self, artifact: &ArtifactRef) -> Result<(), GddToolError> {
+        let refuse = || {
+            GddToolError::Scope(McpError::UntrustedRepo {
+                path: format!("{}@{}", artifact.artifact_id, artifact.branch),
+                decision: TrustDecision::Unknown,
+            })
+        };
+        let Some(gate) = self.trust() else {
+            return Err(refuse());
+        };
+        let usable = gate
+            .db
+            .trust_list(None)
+            .await?
+            .items
+            .into_iter()
+            .any(|row| {
+                matches!(row.decision, TrustDecision::Trusted)
+                    && row
+                        .artifact_id
+                        .is_none_or(|bound| bound == artifact.artifact_id.as_str())
+            });
+        if usable { Ok(()) } else { Err(refuse()) }
+    }
+
     /// The in-process adopted-band key for `(artifact_id, branch, band)` (finding
     /// 4). BAND-SCOPED — NOT artifact-only: an artifact-only claim leaks ACROSS
     /// bands, so after a commit promotes band `N`→`N+1` a NEWLY stranded band
@@ -2269,8 +2306,16 @@ impl HyllaServer {
     /// text whose `region_hash` no longer exists.
     async fn run_gdd_read(&self, params: GddReadParams) -> Result<GddReadOutput, GddToolError> {
         let artifact = ArtifactRef::new(&params.artifact_id, &params.branch)?;
-        // DL-82 presence gate; a read threads no session identity onward.
-        let _identity = self.enforce_write_binding(&artifact)?;
+        // Read reach must equal write reach: these are the LIVE working-band bytes
+        // an edit lands in, so the BAND-OWNER check the edit legs pass applies here
+        // too — the authority binding alone lets a rival bound identity read a band
+        // its own edit would be refused. Settled `false` immediately: a read owns no
+        // band, so a transiently-bound pin is released (generation-conditioned, so a
+        // live owner's pin is never touched).
+        self.enforce_write_session(&artifact)
+            .await?
+            .settle(false)
+            .await;
         let scope = Scope::Artifact(artifact.clone());
         let node_id = super::search::parse_node_id(params.node_id);
         let node = self.storage().get_node(&scope, &node_id).await?;
@@ -2278,6 +2323,10 @@ impl HyllaServer {
         let kind = node.core.kind.to_string();
 
         let Some(locator) = node.core.locator.clone() else {
+            // Trust BEFORE the content is served: this arm returns HEAD bytes no
+            // snapshot pin describes, so it may not be the one GDD surface that
+            // answers without a trust decision.
+            self.artifact_trust_gate(&artifact).await?;
             // A whole-file node has no span: its source lives in `content`
             // (`NodeCore`), which IS the whole-file read. Absent content is LOUD
             // — never an empty-string read of a file that has bytes.
@@ -7308,6 +7357,144 @@ mod tests {
             .await
             .expect("the owning identity resumes its own band");
         assert!(resumed.rows >= 1, "resume reports the inherited rows");
+    }
+
+    /// READ REACH MUST NOT EXCEED WRITE REACH: two DISTINCT bound identities on ONE
+    /// artifact/branch. sess-a's edit opens the working band; sess-b — whose own
+    /// edit of the same node is refused `SessionIdentityMismatch` — must be refused
+    /// the READ of those same in-flight bytes, not handed them. sess-a still reads
+    /// its own band.
+    #[tokio::test]
+    async fn tools_gdd_read_rejects_a_rival_session_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        init_git_repo_on_main(dir.path());
+        let path = dir.path().join("main.go");
+        std::fs::write(&path, SRC).unwrap();
+        let path_str = path.to_str().unwrap().to_string();
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go/a").build();
+        let n = node(id.clone(), scope.clone(), &path_str, "code.Function");
+
+        let concrete = LibsqlStorage::open_in_memory().await.expect("open");
+        concrete.ensure_schema().await.expect("schema");
+        concrete
+            .apply(ChangeSet {
+                scope: scope.clone(),
+                evict_file_paths: Vec::new(),
+                nodes: vec![n],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("apply committed node");
+        let storage: Arc<dyn hylla_storage::Storage> = Arc::new(concrete);
+
+        // ONE shared settings.db so both servers read/write the SAME registry rows.
+        let tdb = SettingsDb::open_in_memory().await.expect("settings db");
+        let canon = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        tdb.trust_set(
+            &Utf8PathBuf::from_path_buf(canon).unwrap(),
+            TrustKind::Dir,
+            TrustDecision::Trusted,
+        )
+        .await
+        .expect("trust temp dir");
+        seed_fixture_lsps(&tdb).await;
+
+        let server_a = HyllaServer::new(bound_binding(&artifact, "sess-a"), storage.clone())
+            .with_trust(TrustGate::new(tdb.clone()))
+            .with_commit_identity(commit_identity());
+        let server_b = HyllaServer::new(bound_binding(&artifact, "sess-b"), storage.clone())
+            .with_trust(TrustGate::new(tdb.clone()))
+            .with_commit_identity(commit_identity());
+
+        // sess-a's edit BINDS the band and puts live bytes on disk.
+        server_a
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { return }".into(),
+                },
+            ))
+            .await
+            .expect("sess-a binds the band");
+
+        // sess-b's WRITE is refused — the reach the read must not exceed.
+        let write_err = server_b
+            .run_graph_edit(params(
+                &artifact,
+                GraphEditLeg::EditRegion {
+                    node_id: id.to_string(),
+                    new_text: "func a() { panic() }".into(),
+                },
+            ))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(write_err, GddToolError::SessionIdentityMismatch(_)),
+            "rival write refused, got {write_err}"
+        );
+
+        // ...so sess-b's READ of the same band is refused identically.
+        let read_err = server_b
+            .run_gdd_read(read_params(&artifact, &id.to_string()))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(read_err, GddToolError::SessionIdentityMismatch(_)),
+            "rival read refused, got {read_err}"
+        );
+
+        // The OWNING identity still reads its own in-flight bytes.
+        let mine = server_a
+            .run_gdd_read(read_params(&artifact, &id.to_string()))
+            .await
+            .expect("the band owner reads its own band");
+        assert_eq!(mine.text, "func a() { return }");
+    }
+
+    /// The locator-less whole-file arm is a GDD surface like any other: with NO
+    /// path to canonicalize it still owes a trust decision, so a serve whose trust
+    /// table holds no usable `Trusted` root is refused instead of being handed HEAD
+    /// content. A trusted root makes the same read succeed (accept-vs-control).
+    #[tokio::test]
+    async fn tools_gdd_read_whole_file_refuses_without_a_usable_trusted_root() {
+        let artifact = artifact();
+        let scope = Scope::Artifact(artifact.clone());
+        let id = NodeIdBuilder::new(&artifact).segment("main.go").build();
+        let whole_file = || {
+            let mut n = node(id.clone(), scope.clone(), "unused", "code.File");
+            n.core.locator = None;
+            n.core.content = Some(SRC.to_string());
+            n
+        };
+        let untrusted = server_with(whole_file(), scope.clone(), ScopeBinding::unrestricted())
+            .await
+            .with_trust(empty_trust().await);
+
+        let err = untrusted
+            .run_gdd_read(read_params(&artifact, &id.to_string()))
+            .await
+            .expect_err("no trusted root — the whole-file read must refuse");
+        assert!(
+            matches!(
+                err,
+                GddToolError::Scope(McpError::UntrustedRepo {
+                    decision: TrustDecision::Unknown,
+                    ..
+                })
+            ),
+            "untrusted whole-file read refused, got {err}"
+        );
+
+        // CONTROL: the same node, same params, with a trusted root wired.
+        let ok = server_with(whole_file(), scope.clone(), ScopeBinding::unrestricted())
+            .await
+            .run_gdd_read(read_params(&artifact, &id.to_string()))
+            .await
+            .expect("trusted whole-file read");
+        assert_eq!(ok.text, SRC);
     }
 
     /// sol F5 (CR ACCEPTANCE (a), PRODUCTION SHAPE): a BOUND serve that crashes
