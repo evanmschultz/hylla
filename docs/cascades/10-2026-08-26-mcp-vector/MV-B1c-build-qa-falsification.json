@@ -7,7 +7,7 @@
   "lens": null,
   "title": "falsification twin for MV-B1c",
   "objective": "REFUTE MV-B1c. THE CENTRAL QUESTION IS THE ONE THE DROPLET ANSWERS ABOUT ITSELF: is EMBEDDINGS REQUIRED actually closed at the MCP surface? Three droplets in a row over-claimed this. Hunt for a FOURTH path by which an ELIGIBLE content node exits an ingest with no embedding and no reported rejection - enumerate every arm of the embedding run and every early return, do not reason from the two the record names. Then attack the two residuals the droplet declared: does the None conflation of Vectorless and Unknown let a caller read 'no vector capability' when the truth is 'undecodable report'? Is that a finding HERE or correctly deferred? Also check the DTO carries no free-text where a stable tag is owed, and that Option::map cannot collapse Some([]) into None anywhere in the chain.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B1c"
@@ -43,5 +43,11 @@
       "body": "VERDICT: REFUTED. Status stays PENDING, not failed, per the recorded gate-fix convention - node.py makes failed TERMINAL and a refuting lens written failed permanently seals a cascade (the DEADLOCK block in HANDOFF). The refutation lives here. TWO MAJOR FINDINGS, BOTH ORCHESTRATOR BYTE-VERIFIED. F1, A FOURTH PATH: a non-UTF-8 file's code.File node is minted with locator None and content None - parser.rs:265 sets whole-file content to None when ANY byte is non-UTF-8 - so hylla-model classifies it Ineligible(NoContent), a CONFIDENT FALSEHOOD for a file that has bytes. And ineligible is NOT projected onto the wire: the token appears exactly ONCE in tools/ingest.rs, at :1484, inside a DOC COMMENT. So that node exits the ingest with no embedding and NOTHING on the wire. The contrast lock is decisive: the over-cap fixture pins content_rejected_over_cap == Some(2) explicitly counting the large file's WHOLE-FILE node, so code.File nodes ARE normally eligible and embeddable - the file node vanishes silently in exactly the non-UTF-8 case this droplet claimed to close. EMBEDDINGS REQUIRED IS NOT CLOSED AT THE MCP SURFACE."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "content_invalid_utf8 ingest.rs:541 via Option::map :556, fixture ingest.rs:1571 writes a raw 0xFF so the pipeline decides, test ingest.rs:1591 asserts on the serialized wire, three-state shape preserved"
+    ],
+    "ts": "2026-08-28"
+  }
 }

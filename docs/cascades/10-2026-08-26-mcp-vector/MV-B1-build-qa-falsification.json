@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: the receipt is observable but not meaningful",
   "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the droplet projects ONE accessor, and the orchestrator has already established the rejection half remains unprojected (MV-B1a owns it). Your target is different - attack whether the value that IS projected can MISLEAD. Establish what a caller seeing Some(0) can actually conclude: does it mean 'nothing was eligible', 'everything was rejected', or 'the run did not reach the embed stage'? If one number carries several meanings a caller cannot distinguish, then observability was added without interpretability, and the invariant is satisfied in letter rather than substance. Second line: the identity test builds its expected set from production's eligibility oracle. That is strong - but it also means the test and the code under test now share a single source of truth. Establish whether a defect IN THE ORACLE would make both wrong together and the test still green. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? A green ingest report proves nothing on its own.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B1"
@@ -37,5 +37,11 @@
   "target_id": "MV-B1",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "content_embedded ingest.rs:522 projected verbatim from r.embedding.embedded() :576, no added collapse, identity-set test ingest.rs:929 with top_k k equals nodes_written plus 1 per DL-192, no sqlite3 count star anywhere"
+    ],
+    "ts": "2026-08-28"
+  }
 }

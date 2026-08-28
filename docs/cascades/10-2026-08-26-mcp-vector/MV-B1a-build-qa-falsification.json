@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: the rejection counter misleads or the fixture is fragile",
   "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the fixture defeats token merging with twenty thousand distinct numbered words to exceed a cap of 8192. That is a MARGIN, and margins rot. Establish how close it runs - if the tokenizer, the cap, or the margin changed modestly, would this test silently stop testing a rejection and start testing an ordinary ingest, still green? A fixture that quietly stops exercising its own subject is the vacuous class wearing a passing test's clothes. Second line: the counter is Option. Establish what a caller seeing Some(0) versus None can actually distinguish, and whether any real configuration produces None on a path where a rejection DID occur - that would be a silent loss of exactly the signal the invariant demands. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red?",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B1a"
@@ -36,5 +36,11 @@
   "target_id": "MV-B1a",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "content_rejected_over_cap ingest.rs:529 from rejected_over_cap() :577, real pipeline rejection via over_cap_repo ingest.rs:1021 20000 distinct words, exact Some(2) and Some(2) pinned at ingest.rs:1071 and :1076 not loose bounds, wire assertion :1084 catches a serde skip"
+    ],
+    "ts": "2026-08-28"
+  }
 }

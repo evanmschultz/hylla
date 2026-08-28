@@ -1,0 +1,33 @@
+{
+  "id": "CM-plan-qa-falsification",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification: Mint the capability that workflow run already demands",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape; a prescribed mutation that never reaches the assertion it grades; a fabricated anchor; an over-budget droplet; a crate whose acceptance names an unreachable surface. TARGET OBJECTIVE: A live product hole: hylla workflow run REQUIRES a non-empty --capability, shipped today, and NOTHING mints one - so the command is unusable from a terminal. Byte-verified: the token is currently accepted and DISCARDED, read nowhere. Minting only WRITES, through the already-shipped admission recorder, so this is NOT blocked on the unbuilt runtime assembly layer; it needs one module-declaration change, not an assembly.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "An operator can obtain a token that hylla workflow run accepts.|The token NEVER lands in any persisted column, any log, or any serialized report - only its hash is stored.|The mint surface is CLI-ONLY. Never an MCP tool, never a workflow node: DL-186 rests unforgeability on the tool allowlist, so an MCP-reachable mint would dissolve the model.|HONEST LIMIT, stated in the closeout rather than implied: after this cascade --capability is still accepted and DISCARDED. Verification is d2-5's A4b. Minting a token nothing checks is a strictly better state than a flag nothing can satisfy, but it is not authority."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CM",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

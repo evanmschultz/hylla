@@ -7,7 +7,7 @@
   "lens": null,
   "title": "falsification twin for MV-B1d",
   "objective": "REFUTE MV-B1d. The builder declared a residual: the trailing valid_up_to/error_len assertions still slice source with the REPORTED start/end, so their independence is BORROWED from the preceding range assert_eq rather than intrinsic. Push on that - construct a mutation that defeats BOTH the range assertion and the trailing ones together, or show none exists. Then attack the two loose bounds the builder named but did not fix: content_embedded.is_some_and(|c| c>0) at crates/hylla-mcp/src/tools/ingest.rs:1595 where the true value is 2, and the over-cap sibling at :986-992 which compares the wire to the Rust value it was serialized FROM. Judge whether either is exploitable. Finally, sweep this test file for any OTHER assertion whose expectation derives from the value under test - CASCADE_METHODOLOGY 6.1 shape 3.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B1d"
@@ -37,5 +37,11 @@
   "target_id": "MV-B1d",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "identity assertion ingest.rs:1645 compares to expected_node built by NodeIdBuilder from artifact plus fixture path at :1615, range asserted at :1659 against decl_start and decl_end derived from the fixture bytes at :1620 and :1624, so the later source slice at :1671 has an independent oracle. Declared residual is accurate"
+    ],
+    "ts": "2026-08-28"
+  }
 }

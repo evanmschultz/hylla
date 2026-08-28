@@ -1,0 +1,35 @@
+{
+  "id": "CM-3-build-qa-falsification",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification: Mint a root admission record, purely",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape; a prescribed mutation that never reaches the assertion it grades; a fabricated anchor; an over-budget droplet; a crate whose acceptance names an unreachable surface. TARGET OBJECTIVE: PURE - no I/O - so the record's shape is unit-testable without a database.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CM-3"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The record is a ROOT: its root id equals its own run id, both parent fields are None, depth is zero.|The ancestry round-trips through serde as a one-element vector EVEN WHEN the workflow id contains a quote and a backslash. That case is the falsifier for hand-built JSON.|The stored hash equals the hash of the returned token.|The token is NOT the run id, and two calls yield distinct tokens.|The rustdoc states plainly that capabilities are REUSABLE as shipped - nothing marks one consumed, so re-presenting a token admits again. Implied would be worse than stated."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CM-3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsification twin for MV-B6b: can the wire still hide a node?",
   "objective": "Attack MV-B6b to REFUTE it. FIVE consecutive claims that EMBEDDINGS REQUIRED was closed have now been made on this invariant and four were refuted; assume this is the fifth. Hunt: a node that is unembedded and appears in NO reported population; an assertion that cannot distinguish the value it asserts; the null-versus-empty collapse the builder itself named as a residual, and whether it is worse than reported; whether content_embedded Some(2) is stable or fixture-order dependent; and whether the projection can be satisfied by a record that names the WRONG node id.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B6b"
@@ -35,5 +35,11 @@
   "target_id": "MV-B6b",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "content_ineligible ingest.rs:547 via Option::map :562, test ingest.rs:1690 builds expected_file_node from the fixture and asserts reason non_utf8_source with an assert_ne locking file and decl as distinct identities, content_embedded pinned exact, 1041/1041 green"
+    ],
+    "ts": "2026-08-28"
+  }
 }

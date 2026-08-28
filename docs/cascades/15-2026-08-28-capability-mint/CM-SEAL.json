@@ -1,0 +1,38 @@
+{
+  "id": "CM-SEAL",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "The seal",
+  "objective": "DL-212 whole-tree barrier.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CM-plan-qa-proof",
+    "CM-plan-qa-falsification",
+    "CM-7-plan-qa-proof",
+    "CM-7-plan-qa-falsification"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The blocker graph is acyclic and every edge resolves.|No two droplets share a file without a blocked_by between them.|Every plan-QA twin carries a RECORDED outcome verdict.|The cross-cascade adoption is reconciled: d2-5's D0 and A2 are struck there before any builder here touches admission.rs, or two cascades mint two definitions of one hash."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

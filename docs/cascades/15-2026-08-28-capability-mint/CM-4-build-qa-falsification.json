@@ -1,0 +1,35 @@
+{
+  "id": "CM-4-build-qa-falsification",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification: Persist the admission without persisting the secret",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape; a prescribed mutation that never reaches the assertion it grades; a fabricated anchor; an over-budget droplet; a crate whose acceptance names an unreachable surface. TARGET OBJECTIVE: The D2-alpha secret lock, as an executable assertion rather than a promise.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CM-4"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Against a REAL on-disk audit database - never in-memory, never the external sqlite3 binary (DL-192) - reading back by capability hash returns a UNIQUE lineage whose run id matches.|SECRET LOCK: enumerate ALL EIGHT columns of the stored row and assert none contains the token as a substring. Column-by-column, not a spot check.|Minting twice for one workflow id succeeds with distinct run ids - no false already-exists."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CM-4",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

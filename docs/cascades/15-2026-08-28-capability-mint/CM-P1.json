@@ -1,0 +1,35 @@
+{
+  "id": "CM-P1",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "Executed end-to-end mint against a built binary",
+  "objective": "HYLLA section 5 requires an executed probe on RISKY work. Inspection is not evidence for a secret-handling path.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CM-6"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Under an ISOLATED data dir, mint through the built binary, then read the admission row back THROUGH LIBSQL (DL-192 bans the external sqlite3 binary here) and assert the printed token appears in no column while its hash matches.|Capture the operator UX: does the printed line feed workflow run verbatim.|Raw stdout and the row dump preserved as evidence. Zero mutation outside the isolated dir."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

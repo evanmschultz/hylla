@@ -1,0 +1,35 @@
+{
+  "id": "CM-6-build-qa-proof",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: Wire the subcommand into the real command tree",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Use rg -n, never rg -r. TARGET OBJECTIVE: A handler nothing dispatches is not a surface.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CM-6"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The command parses through the REAL command tree, not a test harness.|The clap debug assertion passes.|The dispatch arm adds NO Report variant - the secret must not become serializable."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CM-6",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: the typed variant is still reachable as a storage error",
   "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the fix adds ONE explicit arm to ONE mapper. Find a SECOND path by which this ingest error reaches FeError - a different conversion, a From impl, a boxed re-wrap, an anyhow downcast, or a caller that maps errors itself instead of using this mapper. If one exists, the variant is still silently reclassified on that path and the droplet's claim is false for it. Second line: the arm was placed 'above the catch-all' - verify Rust match semantics actually make its POSITION load-bearing here, or whether the claim is decorative because the arms are disjoint patterns anyway. Saying position matters when it does not is a small false claim in a record others will act on. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? A test that CONSTRUCTS an error and asserts its shape proves nothing about the MAPPING.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B4-c"
@@ -35,5 +35,11 @@
   "target_id": "MV-B4-c",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "explicit arm api.rs:245 above catch-all, dto.rs:105 variant, test api.rs:1544 panics on other, api.rs:1660 drives real code_only_pipeline, 1041/1041 green"
+    ],
+    "ts": "2026-08-28"
+  }
 }

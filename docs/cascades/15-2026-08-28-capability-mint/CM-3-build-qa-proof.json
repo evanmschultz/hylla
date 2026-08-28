@@ -1,0 +1,35 @@
+{
+  "id": "CM-3-build-qa-proof",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: Mint a root admission record, purely",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Use rg -n, never rg -r. TARGET OBJECTIVE: PURE - no I/O - so the record's shape is unit-testable without a database.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CM-3"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The record is a ROOT: its root id equals its own run id, both parent fields are None, depth is zero.|The ancestry round-trips through serde as a one-element vector EVEN WHEN the workflow id contains a quote and a backslash. That case is the falsifier for hand-built JSON.|The stored hash equals the hash of the returned token.|The token is NOT the run id, and two calls yield distinct tokens.|The rustdoc states plainly that capabilities are REUSABLE as shipped - nothing marks one consumed, so re-presenting a token admits again. Implied would be worse than stated."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CM-3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

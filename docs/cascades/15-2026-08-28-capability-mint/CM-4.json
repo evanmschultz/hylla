@@ -1,0 +1,41 @@
+{
+  "id": "CM-4",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Persist the admission without persisting the secret",
+  "objective": "The D2-alpha secret lock, as an executable assertion rather than a promise.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "CM-3"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "Against a REAL on-disk audit database - never in-memory, never the external sqlite3 binary (DL-192) - reading back by capability hash returns a UNIQUE lineage whose run id matches.|SECRET LOCK: enumerate ALL EIGHT columns of the stored row and assert none contains the token as a substring. Column-by-column, not a spot check.|Minting twice for one workflow id succeeds with distinct run ids - no false already-exists."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 28,
+    "test_loc": 90,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(mint_and_record)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

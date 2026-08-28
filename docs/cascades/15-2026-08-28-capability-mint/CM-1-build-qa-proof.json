@@ -1,0 +1,35 @@
+{
+  "id": "CM-1-build-qa-proof",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof: Give the admission module a real file",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Use rg -n, never rg -r. TARGET OBJECTIVE: One module-declaration conversion, no behaviour. The run module is deliberately left as empty braces - d2-5 owns it, and touching it would take a second cascade's scope.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CM-1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The admission module is a real file; the empty-braces declaration is gone.|The RUN module's empty-braces declaration is STILL PRESENT - that is the proof the cross-cascade boundary was respected, not just intended."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CM-1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

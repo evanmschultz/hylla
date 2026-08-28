@@ -1,0 +1,49 @@
+{
+  "id": "CM",
+  "cascade": "capability-mint",
+  "parent": null,
+  "structural_type": "cascade",
+  "kind": "plan",
+  "lens": null,
+  "title": "Mint the capability that workflow run already demands",
+  "objective": "A live product hole: hylla workflow run REQUIRES a non-empty --capability, shipped today, and NOTHING mints one - so the command is unusable from a terminal. Byte-verified: the token is currently accepted and DISCARDED, read nowhere. Minting only WRITES, through the already-shipped admission recorder, so this is NOT blocked on the unbuilt runtime assembly layer; it needs one module-declaration change, not an assembly.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "An operator can obtain a token that hylla workflow run accepts.|The token NEVER lands in any persisted column, any log, or any serialized report - only its hash is stored.|The mint surface is CLI-ONLY. Never an MCP tool, never a workflow node: DL-186 rests unforgeability on the tool allowlist, so an MCP-reachable mint would dissolve the model.|HONEST LIMIT, stated in the closeout rather than implied: after this cascade --capability is still accepted and DISCARDED. Verification is d2-5's A4b. Minting a token nothing checks is a strictly better state than a flag nothing can satisfy, but it is not authority."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "CROSS-CASCADE COLLISION RULED. docs/cascades/d2-5.md already assigned its D0 (the module conversion) and A2 (the capability hash, SHA-256, xxHash64 explicitly forbidden) to the same files. blocked_by cannot cross cascades, and TWO definitions of one hash would silently desynchronise mint from admit. Cascade 15 ADOPTS both as CM-1 and CM-2; d2-5's D0 and A2 are struck there and its A4b re-points at CM-2. Rationale: the hole is live now, and the SOLE PRODUCER of the hash should define it - the consumer should not."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "FORK M2 RULED: uuid-v4 for the token. 122 bits from a CSPRNG, zero new dependencies, and it mirrors an existing precedent in the concept crate. A 256-bit token would need a new dep and 122 bits is not the weak link when the real boundary is the tool allowlist."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "DEPENDENCY FLAG for the orchestrator, NOT for builders: hylla-cli today depends on NEITHER hylla-runtime NOR hylla-audit. CM-5 cannot compile until both are added. Builders never run cargo add - this is mine to do before dispatch."
+    }
+  ],
+  "outcome": null
+}

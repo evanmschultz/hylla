@@ -1,0 +1,41 @@
+{
+  "id": "CM-6",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Wire the subcommand into the real command tree",
+  "objective": "A handler nothing dispatches is not a surface.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CM-5"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/mod.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "The command parses through the REAL command tree, not a test harness.|The clap debug assertion passes.|The dispatch arm adds NO Report variant - the secret must not become serializable."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 14,
+    "test_loc": 20,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(workflow)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

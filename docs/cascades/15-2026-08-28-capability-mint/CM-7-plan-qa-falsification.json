@@ -1,0 +1,33 @@
+{
+  "id": "CM-7-plan-qa-falsification",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification: Sub-plan: pin the capability to a scope",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape; a prescribed mutation that never reaches the assertion it grades; a fabricated anchor; an over-budget droplet; a crate whose acceptance names an unreachable surface. TARGET OBJECTIVE: ORCH RULING on the planner's fork M1, and the constitution decides it rather than taste. The admission table carries NO artifact, branch or snapshot column, so a capability authorises ANY artifact and ANY branch. HYLLA section 1's lagom rule is explicit: policies pin branch and snapshot bounds as FIXED arguments so an agent structurally cannot reach outside them, and deny-by-name is NOT a capability boundary - that is measured. A scope-free capability is therefore 'looks like security', which is worse than none. This is REQUIRED, not optional. It is a sub-plan because it is a schema migration widening a shipped type another cascade consumes - that is not a droplet.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The admission schema carries artifact, branch and snapshot, NOT NULL.|Mint pins them; the future admit compares them.|Single-use is decided EXPLICITLY here rather than left implied - a consumed marker, or a stated and documented decision that capabilities are reusable."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CM-7",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

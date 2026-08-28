@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: the vector path is reachable in states nobody checked",
   "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the vector arm reports truncated false and next_cursor None UNCONDITIONALLY. Establish whether that is always TRUE - if a bound smaller than the available matches can silently drop hits while reporting no truncation, that is a SILENT CAP, which the constitution forbids outright and which no test here would catch. Second line: three request shapes are refused in vector mode - a historical pin, a version range, a cursor. Establish whether the refusal set is COMPLETE: find a request shape the keyword path honours that the vector arm silently IGNORES rather than refusing. An ignored parameter is worse than a refused one, because the caller believes it applied. Third: the arm embeds the query at the corpus width - check what happens when a declared width and an opened index width disagree, and whether that is loud. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? The test embedder returns a CONSTANT vector, so nothing here can distinguish nodes by embedding VALUE.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-V-b"
@@ -36,5 +36,11 @@
   "target_id": "MV-V-b",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED, live NO SILENT CAPS defect in main. run_search search.rs:375-427 rejects version_range :380 and cursor :387 but reads NONE of params.fields, params.imports, params.language, params.kind in the vector arm - all four are accepted at the wire and silently DROPPED. SearchParams own rustdoc search.rs:232-236 states the input-you-sent-was-ignored half of NO SILENT CAPS is exactly what deny_unknown_fields exists to prevent, and the shipped tool description search.rs:332-337 enumerates four vector refusals without naming the dropped filters, so the description contradicts the implementation. Counterexample: a request with mode k 5 plus language rust plus kind code.Function returns unfiltered nearest neighbours across every language and kind with no error and no report. imports is sharper still - without mode it selects a dedicated import-site reverse lookup, with mode it is discarded and a free-text NN runs instead. Zero test covers it, rg for mode with language or kind in search.rs returns nothing. Fix owed: reject or honour, never drop"
+    ],
+    "ts": "2026-08-28"
+  }
 }

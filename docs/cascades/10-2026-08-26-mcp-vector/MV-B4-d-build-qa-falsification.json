@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: the 400 classification is narrower or wider than claimed",
   "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the builder investigated app/src and reported that NOTHING branches on the ingest status, while noting the transport error DOES carry a branchable status field. Re-run that investigation independently and try to find the consumer it missed - a test, an e2e spec, a hook, a retry wrapper, anything keyed on 4xx-versus-5xx for ingest. A negative result is only as strong as the search behind it, and this one gated a wire-visible change. Second line: the arm classifies MissingEmbeddingDeclaration as invalid INPUT. Establish whether that is always true - is there a route by which this error arises from SERVER misconfiguration rather than a caller's bad request? If so, a 400 blames the caller for the server's fault, which is the mirror of the defect being fixed. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Two assertions that share one cause are one proof, not two.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B4-d"
@@ -36,5 +36,11 @@
   "target_id": "MV-B4-d",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "api.rs:124 explicit BAD_REQUEST arm above underscore :134, underscore intact, api.rs:1561 asserts 400 on real into_response, api.rs:1612 neighbour-status fence, 1041/1041 green"
+    ],
+    "ts": "2026-08-28"
+  }
 }

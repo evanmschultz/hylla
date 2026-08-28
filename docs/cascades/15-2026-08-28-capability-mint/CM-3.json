@@ -1,0 +1,41 @@
+{
+  "id": "CM-3",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Mint a root admission record, purely",
+  "objective": "PURE - no I/O - so the record's shape is unit-testable without a database.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "CM-2"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "The record is a ROOT: its root id equals its own run id, both parent fields are None, depth is zero.|The ancestry round-trips through serde as a one-element vector EVEN WHEN the workflow id contains a quote and a backslash. That case is the falsifier for hand-built JSON.|The stored hash equals the hash of the returned token.|The token is NOT the run id, and two calls yield distinct tokens.|The rustdoc states plainly that capabilities are REUSABLE as shipped - nothing marks one consumed, so re-presenting a token admits again. Implied would be worse than stated."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 55,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(mint)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

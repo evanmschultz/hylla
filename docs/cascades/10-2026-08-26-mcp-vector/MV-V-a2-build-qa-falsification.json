@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: the mode payload is looser than it looks",
   "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently: the payload carries a bare u32 bound with positivity deferred to a tool-body check, following a crate convention. VERIFY THAT CONVENTION EXISTS and that the deferred check actually fires for THIS field - a convention cited but not followed is worse than no convention, and a zero or absurd bound reaching the dispatcher unchecked is a silent cap, which the constitution forbids outright. Second line: the droplet claims run_search is byte-identical because the diff is additions-only. Test that claim differently - establish whether adding an optional field to a deny_unknown_fields struct can change deserialization behaviour for any EXISTING caller body, including one that previously errored and might now succeed or vice versa. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Substring assertions over error text are a non-lock - this droplet's own builder caught itself asserting contains('k') where 'unknown' also contains a k.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-V-a2"
@@ -36,5 +36,11 @@
   "target_id": "MV-V-a2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SearchParams :287 mode Option with serde default, VectorMode :225 deny_unknown_fields with required plain u32 k and no default, schema test search.rs:812 reads the generated required list, wire-only claim holds"
+    ],
+    "ts": "2026-08-28"
+  }
 }

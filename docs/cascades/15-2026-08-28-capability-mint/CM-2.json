@@ -1,0 +1,41 @@
+{
+  "id": "CM-2",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The ONE definition of the capability hash",
+  "objective": "The sole definition, consumed by both mint and the future admit. Two definitions would silently desynchronise the producer from the verifier, which is the worst failure available here - a token that mints fine and never admits.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "CM-1"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "SHA-256, lowercase hex, 64 characters, all of them hex digits.|The empty-string digest equals the published SHA-256 constant - an independent oracle, not a value derived from the function under test.|xxHash64 is FORBIDDEN on this path and a search for it in this file returns zero.|The rustdoc states that unforgeability rests on the TOOL ALLOWLIST, per DL-186 - a reader who does not know that will assume the hash is the boundary."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 35,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(capability_hash)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
