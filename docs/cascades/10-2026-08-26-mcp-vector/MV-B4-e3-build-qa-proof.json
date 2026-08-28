@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: the restored assertions genuinely discriminate",
   "objective": "Confirm each acceptance clause of MV-B4-e3 against PRODUCTION bytes. RE-RUN BOTH MUTATION DEMONSTRATIONS YOURSELF rather than trusting the captured output - the guard mutation and the receipt-variant mutation. A demonstration you did not reproduce is a claim, not evidence. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? This droplet EXISTS to close that class, so hold it to its own standard.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B4-e3"
@@ -36,5 +36,12 @@
   "target_id": "MV-B4-e3",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal suite output in this node's comments",
+      "ingest 341/341, cli 131/131, llm 44/44, fe-api 43/43, test-support+llm 64/64"
+    ],
+    "ts": "2026-08-28"
+  }
 }

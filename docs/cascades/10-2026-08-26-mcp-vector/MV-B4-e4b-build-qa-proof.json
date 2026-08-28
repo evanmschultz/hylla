@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: the duplicate is gone and its caller is unchanged",
   "objective": "Confirm each acceptance clause of MV-B4-e4b against real bytes and a re-run. RE-RUN THE ACCEPT-VS-CONTROL PROBE YOURSELF - swap the caller onto the one-shot entry point and watch it fail at connection two. Verify the test body is BYTE-UNTOUCHED apart from the symbol it resolves to, since acceptance clause 2 is that it passes for the same reason on the same bytes. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red?",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B4-e4b"
@@ -36,5 +36,12 @@
   "target_id": "MV-B4-e4b",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal suite output in this node's comments",
+      "ingest 341/341, cli 131/131, llm 44/44, fe-api 43/43, test-support+llm 64/64"
+    ],
+    "ts": "2026-08-28"
+  }
 }

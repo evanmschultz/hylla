@@ -54,6 +54,11 @@
       "ts": "2026-08-27T17:55:47Z",
       "author": "orchestrator",
       "body": "MY RECORDED EVIDENCE WAS OVER-CLAIMED AND THE LENS FALSIFIED IT. I wrote that the control block MUST compile so the compile_fail arm CANNOT pass for a broken-import reason. THAT IS FALSE, and I byte-verified the refutation: the control at dto.rs:137-140 imports only FeError and constructs IngestRunNotFound, while the compile_fail arm at :125-131 additionally imports ContentRuntimeError and names CorpusWidthUnresolved. The control therefore proves that SOME variant builds from an external position - it does NOT prove that THESE SYMBOLS resolve. The docstring at :133-135 asserts the stronger property too, so the prose and my evidence share the same defect. THE FIX SHAPE, parked not minted: the control must also construct ContentRuntimeError::CorpusWidthUnresolved so both symbols are proven live. Also corrected here: this node's paths listed ONE file while the droplet legitimately changed FOUR, which is the second time this cascade produced that record defect - paths is what a sibling-overlap check reads, so a stale one silently weakens the new ordering rule."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SIZING DRIFT, over the DL-143 file bar: this node's commit touches SIX production files, recorded as three, and even excluding the two co-staged hylla-mcp files it is four - past the more-than-three bar. Prod LOC on its own paths is 102 changed, 59 net, which sits at the written-justification line. The deeper problem is CO-STAGING: two droplets' work landed in one commit, so per-droplet attribution cannot be recovered from git show alone. That is the second instance and it is mine - I am the only actor permitted to stage."
     }
   ],
   "outcome": {

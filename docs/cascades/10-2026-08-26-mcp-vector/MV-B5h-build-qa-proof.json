@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof twin for MV-B5h: the neighbour actually discriminates",
   "objective": "Confirm MV-B5h at commit 428ce8a2. THE CENTRAL CLAIM IS A NEGATIVE THE BUILDER ESTABLISHED AGAINST ITS OWN BRIEF: the mutation my acceptance clause prescribed does NOT reach the assertion under test, because a pre-existing typed-cause assert catches it twenty-four lines earlier. Re-establish that yourself. Then verify the substitute mutant - an over-reaching cleanup inside the refusal arm - is killed ONLY by the new neighbour assertion while every pre-existing assertion survives it. You hold no edit tool, so per CASCADE_METHODOLOGY 6.3 you may either request a build-persona re-verification or mark the mutation conclusion SUSPECTED and say so; do NOT reach for a shell write vector.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5h"
@@ -38,5 +38,12 @@
   "target_id": "MV-B5h",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal suite output quoted in this node's comments",
+      "fe-api 59/59, ingest 341/341, tauri 361/361, xtask doctests exit 0"
+    ],
+    "ts": "2026-08-28"
+  }
 }

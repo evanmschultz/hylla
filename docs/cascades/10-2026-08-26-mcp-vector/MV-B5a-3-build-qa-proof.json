@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: the e2e harness starts a real backend on a reachable route",
   "objective": "Confirm each acceptance clause of MV-B5a-3 against real bytes and a re-run. RE-RUN PLAYWRIGHT YOURSELF against the spawned backend across all three viewport projects, and RE-RUN THE CONTROL - the same binary with only --settings-db and an address must exit CorpusWidthUnresolved, which is what proves the env pairs are load-bearing rather than decoration. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? A Playwright run against a binding-less Vite silently false-PASSES (HYLLA.md \u00a79).",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5a-3"
@@ -36,5 +36,12 @@
   "target_id": "MV-B5a-3",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal suite output quoted in this node's comments",
+      "fe-api 59/59, ingest 341/341, tauri 361/361, xtask doctests exit 0"
+    ],
+    "ts": "2026-08-28"
+  }
 }

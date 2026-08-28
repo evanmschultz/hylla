@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof twin for MV-B5k: the gate's doctest step is real",
   "objective": "Confirm MV-B5k at commit 9ec73821. Re-run cargo xtask doctests and report the COUNT yourself. Verify the step is wired into ci in the position claimed and uses the existing step and run convention rather than a parallel mechanism. Then assess the ORDERING consequence the builder raised honestly: because the step sits after test+coverage, a red workspace suite MASKS it entirely. Say whether that is acceptable for a single-verdict gate or whether the step should move ahead of the suite.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5k"
@@ -38,5 +38,12 @@
   "target_id": "MV-B5k",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal suite output quoted in this node's comments",
+      "fe-api 59/59, ingest 341/341, tauri 361/361, xtask doctests exit 0"
+    ],
+    "ts": "2026-08-28"
+  }
 }

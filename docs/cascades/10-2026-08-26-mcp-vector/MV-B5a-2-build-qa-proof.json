@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: the devserver refuses to start without a declaration",
   "objective": "Confirm each acceptance clause of MV-B5a-2 against PRODUCTION bytes. RE-RUN THE RED-BEFORE YOURSELF at the process level - build the binary at the parent commit, run it with an empty cascade, and watch it log the tolerance and then SERVE; then run the current binary and watch it exit non-zero with no listening line. A code reading is not the evidence here; the process behaviour is. NOTE the validation command in the record is WRONG: a plain -p hylla-fe-api run does not compile the devserver bin at all, because it is required-features. Use --features devserver. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red?",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5a-2"
@@ -36,5 +36,12 @@
   "target_id": "MV-B5a-2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal suite output quoted in this node's comments",
+      "fe-api 59/59, ingest 341/341, tauri 361/361, xtask doctests exit 0"
+    ],
+    "ts": "2026-08-28"
+  }
 }

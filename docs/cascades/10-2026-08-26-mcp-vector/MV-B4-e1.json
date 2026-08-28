@@ -65,6 +65,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "CONFIRMED AT BYTES, and it is the sharper form of the finding. The helper is not behind cfg(test) - it is behind a PUBLIC cargo feature, test-doubles, declared at crates/hylla-ingest/Cargo.toml:44 and gating pub mod testing at lib.rs:33. cargo build --features test-doubles compiles it into a production artifact, and a downstream crate can enable it. HYLLA section 8 requires product primitives to live in production modules and test doubles NOT to; a feature flag is not the cfg(test) boundary the acceptance assumed."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "TWO LENSES DISAGREED AND BOTH MEASURED SOMETHING TRUE - the claim has to be narrowed, not picked. The proof lane executed cargo rustc --print cfg and counted ZERO test-doubles cfg on a default lib build, and cargo tree -e features showed the feature reached only under dev-dependencies. Sol read the manifest and lib.rs and concluded the helper is reachable from a production build. Both hold: it is OFF by default, and it is a PUBLIC feature, so a downstream crate that explicitly enables test-doubles compiles pub mod testing into its artifact. The acceptance said unreachable from production code, which is true of OUR builds and false of an arbitrary consumer's. THE RESIDUAL IS REAL AND NARROWER THAN SOL STATED: a public feature is not the cfg(test) boundary HYLLA section 8 describes, and whether that matters is a judgment I am not making silently - MV-B4-e1b owns it as a decision, with the two measurements attached."
     }
   ],
   "outcome": {

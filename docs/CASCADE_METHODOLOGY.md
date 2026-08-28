@@ -734,6 +734,18 @@ about control flow, subject to the same re-derivation as any cited line number. 
 mutation this assertion kills that the others survive" over naming one — the builder reads the
 control flow, the clause author usually has not.
 
+**A MUTATION CLAUSE IS NOT GRADEABLE BY A QA TWIN. Route it to a lane that holds `Edit`.**
+The `cas_*_qa_proof` and `cas_*_qa_falsification` personas hold no write tool, and `subagent_gate.py`
+denies shell writes outside `docs/cascades/`. A twin sent to grade a mutation clause can only derive
+the mutant's fate from assertion bytes, which is INFERENCE — the thing §6.1 exists to reject.
+Three independent lanes reported this in one session, over nine clauses across two cascades, each
+correctly declaring the clause UNVERIFIED rather than passing it. **The twin's honest non-answer is
+the correct behaviour; the defect is the dispatch.** A prescribed-mutation clause is discharged by a
+`cas_rs_build` / `cas_fe_build` lane that applies the mutant, captures literal RED, restores, captures
+literal GREEN, and proves the restore with an empty `git diff` — and the twin then grades THAT
+evidence. Writing such a clause into a droplet without also scheduling the build lane leaves it
+permanently unverifiable.
+
 **Falsifiable:** any acceptance clause naming a mutation without stating which assertion must catch
 it. Any mutation evidence that reports RED without naming the assertion that fired.
 

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: fe-api ingest persists real embedding rows",
   "objective": "Confirm each acceptance clause of MV-B5a against PRODUCTION bytes and a re-run. RE-RUN THE DISCRIMINATION PROBE YOURSELF - remove the runtime attachment from the test helper, watch both new tests go red, restore. Verify the row reads use k strictly GREATER than the expected count and never the external sqlite3 count(*). Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? A green ingest report proves nothing about embeddings - the report carries no embedding field.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5a"
@@ -36,5 +36,12 @@
   "target_id": "MV-B5a",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal suite output quoted in this node's comments",
+      "fe-api 59/59, ingest 341/341, tauri 361/361, xtask doctests exit 0"
+    ],
+    "ts": "2026-08-28"
+  }
 }

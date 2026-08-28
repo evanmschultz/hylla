@@ -7,7 +7,7 @@
   "lens": null,
   "title": "proof twin for MV-B5i",
   "objective": "Confirm MV-B5i. Verify ONE setter remains and it takes the resolver's Result type; verify with_unresolvable_content_embedding is gone repo-wide. Verify non_exhaustive sits on the VARIANT not the enum, and confirm from primary Rust documentation that enum-level would NOT have blocked variant construction - the droplet rests on that distinction. Verify the paired doctest: a compile_fail block AND a control block that must compile, and confirm the control genuinely constructs a different variant from the same external position. Verify the new Tauri launch test asserts its independent oracle - that the resolver errs on the same cascade - BEFORE asserting the launch. Re-run BOTH mandatory gates: fe-api 53/53 and the app-scoped tauri 361/361, plus cargo test --doc -p hylla-fe-api.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B5i"
@@ -37,5 +37,12 @@
   "target_id": "MV-B5i",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal suite output quoted in this node's comments",
+      "fe-api 59/59, ingest 341/341, tauri 361/361, xtask doctests exit 0"
+    ],
+    "ts": "2026-08-28"
+  }
 }

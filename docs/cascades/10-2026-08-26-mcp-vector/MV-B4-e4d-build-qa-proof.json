@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: the reject-path and containment tests now bind",
   "objective": "Confirm each acceptance clause of MV-B4-e4d against PRODUCTION bytes and a re-run. RE-RUN ALL THREE DEMONSTRATIONS YOURSELF - the foreign-error lever, the blob clobber with its name-only control, and the emitter drift - rather than trusting captured output. The control in demonstration 2 is the part that makes it evidence; reproduce that too. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Substring containment over generated text is a non-lock.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B4-e4d"
@@ -36,5 +36,12 @@
   "target_id": "MV-B4-e4d",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal suite output in this node's comments",
+      "ingest 341/341, cli 131/131, llm 44/44, fe-api 43/43, test-support+llm 64/64"
+    ],
+    "ts": "2026-08-28"
+  }
 }

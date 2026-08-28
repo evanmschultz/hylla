@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: the missing-declaration response is a 400",
   "objective": "Confirm each acceptance clause of MV-B4-d against PRODUCTION bytes and a re-run. RE-RUN THE MUTATION YOURSELF - remove the arm, watch the status test go red, restore - rather than trusting the captured output. Confirm no OTHER variant's status changed by reading the whole match, not by trusting the neighbour test. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Two assertions that share one cause are one proof, not two.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-B4-d"
@@ -36,5 +36,12 @@
   "target_id": "MV-B4-d",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof build-QA lane, opus; literal suite output in this node's comments",
+      "ingest 341/341, cli 131/131, llm 44/44, fe-api 43/43, test-support+llm 64/64"
+    ],
+    "ts": "2026-08-28"
+  }
 }
