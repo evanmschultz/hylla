@@ -1,0 +1,38 @@
+{
+  "id": "MD-37-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD-37",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof for MD-37",
+  "objective": "Grade the third leg of a credential disclosure whose first two legs are already closed. The specific trap: a fixture that is refused on LENGTH rather than on character class steps around the equality leg entirely and reproduces the blind spot instead of the bug -- check the fixture is inside the bound and identifier-shaped. Check the oracle drives the REAL migration against real on-disk libsql rather than constructing the error value directly. Check the zero-mutation guard can actually go red. And confirm the existing label helper was REUSED rather than a second redaction rule invented.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The fixture is refused on character class, not length",
+    "The oracle drives the real migration on real on-disk libsql",
+    "Zero-mutation still holds and its guard can go red",
+    "The existing label helper is reused, not duplicated"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the suite and report the SELECTED names. FALSIFIER for this twin's own work: name the exact fixture bytes and the rendering they produce."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-37",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
