@@ -133,14 +133,14 @@ impl EnvVarName {
     /// The rejected `name` is NEVER rendered: an operator may have pasted the
     /// secret VALUE where its NAME belongs. `declared_by` labels WHERE that
     /// declaration lives and is admitted into the refusal only through
-    /// [`Self::declaration_label`], so neither argument can carry a long
-    /// opaque value into a rendering.
+    /// [`Self::declaration_label`], which holds it to the canonical key domain.
     ///
-    /// RESIDUAL: a SHORT name-shaped secret still passes, in EITHER argument.
-    /// Nothing here reads the environment or the credential, so a 20-byte
-    /// uppercase token is indistinguishable from a variable name; no validator
-    /// can close that. [`Self::MAX_LEN`] narrows the window, it does not shut
-    /// it.
+    /// RESIDUAL, in EITHER argument: a credential that already sits inside that
+    /// argument's domain — uppercase `[A-Z0-9_]` for `name`, lowercase
+    /// `[a-z0-9_]` for `declared_by` — passes at ANY size up to
+    /// [`Self::MAX_LEN`] bytes, so a lowercase hex token is echoed as a label.
+    /// Nothing here reads the environment or the credential, so no validator
+    /// can close that.
     ///
     /// # Errors
     /// [`ConfigError::InvalidProviderKeyEnvVar`] carrying the one
@@ -175,16 +175,15 @@ impl EnvVarName {
     ///
     /// The label is a second door onto the hazard the rejected NAME is held
     /// back from: a caller passing the pasted credential to BOTH arguments
-    /// would otherwise print it. Declaration sites are terse identifiers, so a
-    /// label outside that domain is replaced WHOLESALE — trimming would leak a
-    /// prefix of whatever was passed.
+    /// would otherwise print it. A declaration site IS a canonical config key,
+    /// so [`ProviderRef::parse`] decides the domain — one definition rather
+    /// than a second shape rule, and an opaque credential's mixed case and free
+    /// punctuation fall outside it. Anything outside is replaced WHOLESALE:
+    /// trimming would leak a prefix of whatever was passed.
     fn declaration_label(declared_by: &str) -> String {
-        let is_identifier = !declared_by.is_empty()
-            && declared_by.len() <= Self::MAX_LEN
-            && declared_by
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
-        if is_identifier {
+        let is_declaration_key =
+            declared_by.len() <= Self::MAX_LEN && ProviderRef::parse(declared_by).is_ok();
+        if is_declaration_key {
             declared_by.to_owned()
         } else {
             "<undisclosed>".to_owned()
@@ -862,18 +861,26 @@ mod tests {
     /// The declaration LABEL is caller-supplied, so it is a second route into
     /// the refusal text. A caller handing the same pasted credential to both
     /// arguments must not turn the refusal into an exfiltration channel.
+    ///
+    /// The credential is UNPADDED: it clears the length ceiling and is
+    /// identifier-charset throughout, so the ceiling cannot be what refuses it.
     #[test]
     fn env_var_name_refusal_leaks_neither_argument_when_both_are_the_credential() {
         let credential = "sk-proj-4TZQ9m2XvB7pLcN1RdKfW0Ejy6HuAsG8ItMoPqVxYnZb3wCr5S";
-        let credential = format!("{credential}kJ7dQ2x1Uh");
-        assert_eq!(
-            credential.len(),
-            68,
-            "the falsifier is a 68-byte opaque credential"
+        assert_eq!(credential.len(), 58, "the falsifier is 58 opaque bytes");
+        assert!(
+            credential.len() < EnvVarName::MAX_LEN,
+            "the length ceiling admits this credential"
+        );
+        assert!(
+            credential
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')),
+            "identifier charset admits this credential"
         );
 
-        let err = EnvVarName::parse(&credential, credential.clone())
-            .expect_err("a 68-byte credential is not a canonical variable name");
+        let err = EnvVarName::parse(credential, credential.to_owned())
+            .expect_err("an opaque credential is not a canonical variable name");
 
         for rendered in [
             format!("{err}"),
@@ -882,9 +889,17 @@ mod tests {
             format!("{err:#?}"),
         ] {
             assert!(
-                !rendered.contains(&credential),
+                !rendered.contains(credential),
                 "neither argument may reach a rendering: {rendered}"
             );
+        }
+        let mut cause = std::error::Error::source(&err);
+        while let Some(source) = cause {
+            assert!(
+                !source.to_string().contains(credential),
+                "no source in the chain may carry it: {source}"
+            );
+            cause = source.source();
         }
     }
 
@@ -895,17 +910,14 @@ mod tests {
         let err = EnvVarName::parse("claude_code", "not a name".to_owned())
             .expect_err("a spaced lowercase string is not a canonical variable name");
 
-        for rendered in [
-            format!("{err}"),
-            format!("{err:#}"),
-            format!("{err:?}"),
-            format!("{err:#?}"),
-        ] {
-            assert!(
-                rendered.contains("claude_code"),
-                "an identifier-shaped label reaches the operator: {rendered}"
-            );
-        }
+        let ConfigError::InvalidProviderKeyEnvVar { provider, .. } = &err else {
+            panic!("expected a key-name refusal: {err:?}")
+        };
+        assert_eq!(provider, "claude_code", "the label is carried WHOLE");
+        assert!(
+            format!("{err}").contains("claude_code"),
+            "and reaches the operator: {err}"
+        );
     }
 
     /// The bound is a boundary, so both sides of it are locked; and the

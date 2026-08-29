@@ -42,6 +42,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "TEMPORAL-ATTRIBUTION CORRECTION, recorded because the outcome above cannot be rewritten and should\nnot be.\n\nThat outcome grades this node against the CURRENT TREE. Two independent lenses have since agreed\nthat its own commit did NOT deliver acceptance clause 2: the commit shipped a trust-free whole-file\narm alongside enforce_write_binding, and both authority gates arrived later, in MP-READ-FIX.\n\nSo the honest statement is: the property HOLDS in HEAD, and this node is not what delivered it.\nA cascade record says a node delivered a property, and \"true now, for reasons belonging to a\ndifferent node\" is a different claim. Anyone reading this record to decide whether the gate is\ncovered should read MP-READ-FIX as well.\n\nSizing likewise stands corrected in the sizing_rederived entry rather than in the outcome:\n5 production symbols and 150 code-plus-rustdoc LOC against a claimed 3 and 95, over the DL-143 hard\ncap on both axes."
+    },
+    {
+      "ts": "2026-08-30T12:40:00Z",
+      "author": "orchestrator",
+      "body": "TEMPORAL-ATTRIBUTION DEFECT, and it is a RECORD defect rather than a code one -- the behaviour is correct in the tree today. This node was graded against the CURRENT tree instead of against its OWN diff: at this node's own SHA the clause was not yet true, and the change that makes it true arrived in a LATER commit. Both lenses independently reported this shape on MP-READ, and it is the second instance in one day. WHY IT IS WORTH A CORRECTION RATHER THAN A SHRUG: a cascade record is read later as a claim about what a specific change delivered. If a node can be marked shipped because something else fixed it afterwards, the record stops being evidence of anything and the cascade becomes a diary of the tree's mood. The credit belongs to the commit that did the work. THE STANDING CORRECTION for every future build-QA pass: grade the node's OWN DIFF at its OWN SHA. git show <sha> is the instrument. A clause true only because of a later commit is NOT delivered by this node, however green the current tree looks."
     }
   ],
   "outcome": {

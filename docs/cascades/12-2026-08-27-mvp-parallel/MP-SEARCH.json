@@ -5,7 +5,7 @@
   "structural_type": "droplet",
   "kind": "build",
   "lens": null,
-  "title": "The FE stops surfacing retracted nodes that MCP suppresses",
+  "title": "the FE ranks retracted nodes zero, exactly as MCP does",
   "objective": "TWO DIVERGENT PRODUCTION SEARCH PATHS WITH NO SHARED CONTRACT, and the divergence is user-visible. MCP calls search_weighted with blend weights and records activation; fe-api calls plain search with NO veracity gating, NO activation decay, NO UCB and NO reinforcement. Byte-verified consequence: A RETRACTED NODE at veracity zero is SUPPRESSED in MCP and SURFACED in the FE. Same corpus, same query, two answers - and the FE gives the wrong one.",
   "status": "complete",
   "risky": false,
@@ -36,7 +36,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T12:40:00Z",
+      "author": "orchestrator",
+      "body": "RULED: THE TEST IS RIGHT AND THE TITLE IS THE DEFECT. The falsification lens caught that this node is titled 'the FE stops surfacing retracted nodes that MCP suppresses' while its test RETURNS the retracted node as the second of two hits, scored zero -- and it is correct that those are different properties. RANK-ZERO IS THE RIGHT BEHAVIOUR, for two reasons from the constitution rather than from taste. First, SPEC INV-006 requires that every consumer surface reach the graph through ONE read implementation applying the SAME veracity/trust/activation/UCB blend -- it constrains the BLEND, and says nothing about deleting rows from a result set. A retracted node scoring 0.0 on both surfaces is exactly the parity it demands. Second, REMOVAL WOULD VIOLATE NO SILENT CAPS: a caller asking for k results and receiving fewer, with nothing reported, is precisely the silent truncation the first invariant forbids. Suppression by rank is visible and explainable; suppression by deletion is a silent cap wearing a safety label. THE FIX IS THE TITLE AND THE ACCEPTANCE PROSE, not the test. Restate the claim as what the code does and what parity actually requires: a retracted node ranks zero on the FE exactly as it does through MCP, and is still RETURNED. If a future ruling wants removal, it must also say how the shortfall is reported."
+    }
+  ],
   "outcome": {
     "verdict": "shipped",
     "evidence": [

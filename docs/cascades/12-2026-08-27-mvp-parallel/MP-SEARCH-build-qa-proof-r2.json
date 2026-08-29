@@ -1,0 +1,37 @@
+{
+  "id": "MP-SEARCH-build-qa-proof-r2",
+  "cascade": "mvp-parallel",
+  "parent": "MP",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof round 2 for MP-SEARCH",
+  "objective": "ROUND 2, matching the falsification round that already refuted this node -- read that record first. A refuting verdict IS the verdict, so grade the REMEDIATION, not the original claim. Where the finding was a record defect rather than a code defect, say so plainly: the question is whether the record now claims only what this node's OWN DIFF delivered, checked with git show at its own SHA, not whether the current tree happens to behave correctly.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The remediation addresses the refutation, checked at the node's own SHA",
+    "No clause survives that only a later commit made true",
+    "Sizing is re-derived and REPORTED; no verdict turns on a count"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "git show the node's own SHA and grade the diff, not the tree. Run every command the target names, with --all-features where the crate gates a binary behind it. FALSIFIER for this twin's own work: every finding names the exact bytes or output making it true."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MP-SEARCH",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

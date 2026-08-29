@@ -1,0 +1,37 @@
+{
+  "id": "MP-RANK-2-build-qa-falsification",
+  "cascade": "mvp-parallel",
+  "parent": "MP-RANK-2",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for MP-RANK-2",
+  "objective": "Grade coverage of three temporal arms where one previously stood in for all three. Confirm each arm is asserted against a bound that DISTINGUISHES it -- three assertions that would all pass under a single hard-coded bound are the same defect restated. Confirm all three falsifiers were run and each went red, and that the original assert_ne control survives.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Each arm is separately and distinguishably asserted",
+    "All three falsifiers were EXECUTED and each went red",
+    "The pre-existing assert_ne control is unchanged"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run with --all-features and report the SELECTED names. FALSIFIER for this twin's own work: apply one collapse yourself rather than trusting the builder's report of it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MP-RANK-2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
