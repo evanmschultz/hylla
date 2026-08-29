@@ -82,6 +82,23 @@
           "measured": 6
         }
       }
+    },
+    {
+      "ts": "2026-08-28",
+      "by": "build-qa-falsification",
+      "basis": "Third independent derivation, and all three now agree on 6 against the record's 18. The record counted a MOVED doc block as new content - the five lines added to admission.rs are byte-identical to the block deleted from lib.rs. Well under every DL-143 threshold.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 6,
+        "test_loc": 0,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 18,
+          "measured": 6
+        }
+      }
     }
   ]
 }

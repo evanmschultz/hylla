@@ -11,7 +11,8 @@
   "risky": true,
   "blocked_by": [
     "CM-7-1",
-    "CM-2b"
+    "CM-2b",
+    "CM-9"
   ],
   "paths": [
     "crates/hylla-audit/src/model.rs",

@@ -254,6 +254,16 @@ for nid, n in nodes.items():
                         f"missing {sorted(missing)}. A partial seal opens while a lens is still "
                         f"running")
         continue
+    # A CLOSED SEAL OVER OPEN LENSES. Sealing then minting a new sub-plan adds plan-QA twins BEHIND
+    # a barrier already marked complete, so the wiring check passes and every builder downstream is
+    # released over lenses that never ran. Measured: six such twins under a `complete` seal.
+    if n.get("status") == "complete":
+        still_open = sorted(b for b in (n.get("blocked_by") or [])
+                            if nodes.get(b, {}).get("status") not in ("complete", None))
+        if still_open:
+            problems.append(
+                f"{nid}: seal is COMPLETE while {len(still_open)} blocker(s) are not — "
+                f"{still_open[:6]}. Reopen it; a lifted seal releases every builder behind it")
     seals.append(nid)
 if len(seals) != 1:
     problems.append(f"cascade has {len(seals)} seal nodes, exactly one required: a "

@@ -1,0 +1,38 @@
+{
+  "id": "CM-9-build-qa-falsification",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: CM-9",
+  "objective": "Attack to REFUTE. Hunt: an unbuilt capability still asserted in the present tense; the load-bearing DL-186 pointer swept out along with the defect; a non-comment line changed; a new doc that narrates the fix instead of stating what is true.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CM-9"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE MODULE DOC DESCRIBES WHAT THE MODULE DOES. The four shipped items - capability_hash, MintedCapability, mint_root_admission, mint_and_record_root - are what a reader meets. FALSIFIER: a doc naming a capability the module does not have.",
+    "THE UNBUILT SCOPE IS EITHER REMOVED OR MARKED UNBUILT IN THE SAME SENTENCE. The pre-run gate, the lagom policy load and the trust check are d2-5's and do not exist here; `rg -n lagom` over this file must return ZERO, or return only text that says plainly the thing is not built. Present tense asserting an absent authority gate is the defect.",
+    "NO HISTORY, NO DATES, NO ROUND NUMBERS, NO DL REFERENCES AS NARRATIVE. The existing DL-186 pointer at admission.rs:16 MAY STAY - it is load-bearing, stopping a reader from building an auth check on the digest, and it functions as an authority pointer rather than changelog. Do not sweep it out while fixing the module doc.",
+    "ZERO behaviour change and ZERO production LOC change outside comments. FALSIFIER: any hunk touching a non-comment line."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CM-9",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

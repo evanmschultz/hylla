@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The seal",
   "objective": "DL-212 whole-tree barrier.",
-  "status": "complete",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "CM-7-1-plan-qa-falsification",
@@ -45,14 +45,11 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": {
-    "verdict": "sealed",
-    "evidence": [
-      "Both lenses SUPPORTED on every planner node: CM and CM-7, proof and falsification, reruns r2 and r5",
-      "check_nodes GREEN: acyclic, every edge resolves, no orphan droplet, no unordered shared-file or shared-filter pair, no split verdict",
-      "Sol confirmation round: docs/evidence/CONFIRM_ROUND_SOL.jsonl"
-    ],
-    "ts": "2026-08-28"
-  }
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "REOPENED. I sealed this cascade and THEN minted CM-7's three children, which added six plan-QA twins behind a barrier already marked complete. The wiring check passed - the seal was blocked_by all of them - so nothing flagged that the barrier had been lifted over lenses that had never run, and every builder behind it was released. That is precisely the failure DL-236 exists to prevent, arriving by a route the check did not cover: not a MISSING edge, but a SATISFIED-looking seal over pending ones. The checker now refuses a complete seal with any incomplete blocker, and the seal is in_progress until the six run."
+    }
+  ]
 }
