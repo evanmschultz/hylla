@@ -26,6 +26,9 @@ const FOCUS_SCALE = 3;
  * a browser-recognized second click can reach the canvas and fold the node. */
 const CLICK_DISCRIMINATION_MS = 500;
 const MOBILE_DETAIL_QUERY = "(max-width: 767px)";
+/** Same-pixel tolerance for the point a double-click gesture is still aimed at;
+ * matches the drift a browser already tolerates within one double-click. */
+const PICK_OWNERSHIP_PX = 8;
 /** Bounds real-mouse verification after Cosmos GPU-samples visible/topmost points. */
 const DEV_PICK_CANDIDATE_LIMIT = 12;
 const DEV_RENDERER_GENERATION_KEY = "__hyllaNextRendererGeneration";
@@ -190,6 +193,12 @@ export function GraphCanvas({
   const hoveredRef = useRef<string | null>(null);
   const focusedNodeRef = useRef<string | null>(null);
   const pendingSelectRef = useRef<{ id: string; timer: number } | null>(null);
+  const pointPickRef = useRef<{
+    id: string;
+    x: number;
+    y: number;
+    lastClickAt: number;
+  } | null>(null);
   const refineTimerRef = useRef<number | null>(null);
   const readyRaf1Ref = useRef<number | null>(null);
   const readyRaf2Ref = useRef<number | null>(null);
@@ -244,6 +253,12 @@ export function GraphCanvas({
         onPointClick: (index, _position, event) => {
           const id = inputRef.current?.indexToId[index];
           if (id === undefined) return;
+          pointPickRef.current = {
+            id,
+            x: event.clientX,
+            y: event.clientY,
+            lastClickAt: event.timeStamp,
+          };
           const needsClickArbitration =
             window.matchMedia(MOBILE_DETAIL_QUERY).matches;
           if (!needsClickArbitration) {
@@ -293,6 +308,8 @@ export function GraphCanvas({
           probe.userDriven = true;
         },
         onZoom: (event, userDriven) => {
+          // A moved camera detaches the screen pick from its node.
+          if (userDriven) pointPickRef.current = null;
           cameraRef.current = {
             x: event.transform.x,
             y: event.transform.y,
@@ -348,6 +365,53 @@ export function GraphCanvas({
       capture: true,
     });
 
+    const aimedAtPick = (event: MouseEvent): boolean => {
+      const pick = pointPickRef.current;
+      return (
+        pick !== null &&
+        Math.abs(event.clientX - pick.x) <= PICK_OWNERSHIP_PX &&
+        Math.abs(event.clientY - pick.y) <= PICK_OWNERSHIP_PX
+      );
+    };
+
+    // The node inspector opens over the canvas, so the first click of a fold can
+    // put an opaque overlay on the very point the second click needs. The pick
+    // keeps that pixel until the pointer leaves it or the selection moves on:
+    // whatever mounted on top gets no click, and the graph completes the gesture
+    // it started. Without this the fold is a silent no-op for every node under
+    // the panel.
+    const reclaimCoveredClick = (event: MouseEvent): void => {
+      const pick = pointPickRef.current;
+      if (pick === null || host.contains(event.target as Node)) return;
+      if (!aimedAtPick(event)) return;
+      if (useGraphStore.getState().selection !== pick.id) {
+        pointPickRef.current = null;
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      // Browsers reset the click counter when the target changes under the
+      // pointer, so the covered second click cannot be trusted to arrive as
+      // detail 2; the gesture's own timing decides.
+      const repeat =
+        event.detail === 2 ||
+        event.timeStamp - pick.lastClickAt <= CLICK_DISCRIMINATION_MS;
+      // A completed pair closes: a fold and the expand that follows it are two
+      // gestures, and chaining them would toggle twice for one double-click.
+      pick.lastClickAt = repeat ? Number.NEGATIVE_INFINITY : event.timeStamp;
+      if (repeat) fold.toggle(pick.id);
+    };
+
+    // Leaving the pick ends the gesture; otherwise that pixel would stay inert
+    // for clicks the user genuinely aims at the panel.
+    const releasePick = (event: MouseEvent): void => {
+      if (pointPickRef.current !== null && !aimedAtPick(event))
+        pointPickRef.current = null;
+    };
+
+    window.addEventListener("click", reclaimCoveredClick, { capture: true });
+    window.addEventListener("mousemove", releasePick, { capture: true });
+
     cosmosRef.current = cosmos;
     void (async () => {
       try {
@@ -391,6 +455,11 @@ export function GraphCanvas({
       host.removeEventListener("dblclick", preventNativeDoubleClick, {
         capture: true,
       });
+      window.removeEventListener("click", reclaimCoveredClick, {
+        capture: true,
+      });
+      window.removeEventListener("mousemove", releasePick, { capture: true });
+      pointPickRef.current = null;
       if (refineTimerRef.current !== null) {
         window.clearTimeout(refineTimerRef.current);
         refineTimerRef.current = null;
