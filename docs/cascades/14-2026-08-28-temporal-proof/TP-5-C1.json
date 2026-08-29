@@ -141,7 +141,9 @@
     "TP-2-A-8f-4s-build-qa-proof",
     "TP-2-A-8f-4s-build-qa-falsification",
     "TP-2-A-11-S1-D2-1c-build-qa-proof",
-    "TP-2-A-11-S1-D2-1c-build-qa-falsification"
+    "TP-2-A-11-S1-D2-1c-build-qa-falsification",
+    "TP-2-B-7-build-qa-proof",
+    "TP-2-B-7-build-qa-falsification"
   ],
   "paths": [],
   "crates": [],

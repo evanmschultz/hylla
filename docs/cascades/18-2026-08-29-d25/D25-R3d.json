@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "An empty pin_tools list is a typed refusal, never a silently unpinned authority surface",
-  "objective": "AgentRoute.pin_tools at crates/hylla-harness/src/workflow.rs:103-105 is the live tools/list ToolDef set the authority compiler reads and lagom validate confirms pins against. hylla-runtime CANNOT enumerate it: crates/hylla-runtime/Cargo.toml carries neither hylla-mcp nor rmcp, while ToolDef is re-exported at crates/hylla-harness/src/lib.rs:39 from lagom_core - so the TYPE is nameable and Vec::new() COMPILES. That is the dangerous shape. crates/hylla-harness/src/gate.rs:620-623 iterates the supplied slice, so an EMPTY slice pins nothing, mints an overlay with no pinned args, and validate then confirms an empty pin set successfully. The sealed ceiling still projects, but the per-spawn artifact and branch pins that ARE the authority model are simply absent, with no error anywhere. This droplet makes that state impossible to reach silently.",
+  "objective": "An empty pin list must be a typed refusal that NAMES the empty declaration. WHAT THE PREVIOUS ROUND GOT WRONG, byte-verified: an empty inventory is ALREADY rejected. crates/hylla-harness/src/gate.rs:620 iterates the supplied slice so the pin loop body never runs, but :669 then calls validate(&merged, upstream), and the pinned lagom's validator rejects every policy tool absent from the inventory -- 'policy references unknown upstream tool', raised by the pinned lagom-core crate's validator (external git checkout, not a repo path) -- while packaging/lagom/enrichment.toml:14 names five. So compile_authority_overlay returns Err(SchemaDrift), not Ok, and the previously prescribed mutation cannot distinguish a new explicit refusal from the existing downstream one. An INERT check satisfied the old observable, which is the DL-242 stop condition. WHAT IS ACTUALLY WRONG, and what this node now owns: the refusal an operator sees is SchemaDrift, which names a lagom-internal cause and says nothing about the real fault -- they declared no tools. The defect is DIAGNOSIS, not absence of a refusal.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -20,10 +20,8 @@
     "hylla-harness"
   ],
   "acceptance": [
-    "THE ORACLE: resolving a route whose sealed base policy projects at least one authority-shaped tool, with an EMPTY pin_tools argument, returns a typed hylla-runtime error naming the policy; the SAME resolution with the matching ToolDefs supplied yields an AgentRoute whose compiled overlay pins artifact_id and branch on that tool. One pair, and the refusing arm is unreachable for any resolver that accepts Vec::new().",
-    "GUARD: the refusal names the POLICY and the tool NAMES, never a schema body or an argument value. A pinned value is an artifact id or a branch a user did not ask to have echoed.",
-    "GUARD: a base policy that projects NO authority-shaped tool admits with an empty pin list, and the same test asserts it. Otherwise the refusal is a blanket ban rather than a check, and a genuinely read-only route becomes unspawnable.",
-    "ESCALATION, and it is a real limitation rather than a defect in this droplet: nothing in hylla-runtime can PRODUCE the ToolDefs the admitting arm needs in production. Where they come from - a hylla-mcp dependency on hylla-runtime, a generated pinned inventory asset, or a caller above hylla-runtime that already deps hylla-mcp - is a FORK for the orchestrator, and until it is ruled the production path refuses rather than pins nothing."
+    "AN EMPTY PIN LIST YIELDS A DISTINCT TYPED ERROR THAT NAMES THE EMPTY DECLARATION, not SchemaDrift. REFUTING OBSERVATION: an empty inventory still surfacing as SchemaDrift, or the new variant also firing for a NON-empty inventory that merely drifts -- the two causes must stay distinguishable, since conflating them is the defect being fixed.",
+    "GUARD, may only say NO: the existing SchemaDrift path is unchanged for a non-empty inventory whose policy names an unknown tool. REFUTING OBSERVATION: that case changing error variant."
   ],
   "context_blocks": [
     {
@@ -52,8 +50,8 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(routes)'",
-    "FALSIFIER, RUN IT AND OBSERVE RED: accept an empty pin_tools and pass it straight to compile_authority_overlay. The refusing arm MUST FAIL by returning Ok with an overlay that pins nothing. Revert before reporting."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-harness -E 'test(gate)'. Report the SELECTED names; zero selected is a failed run, not a pass.",
+    "FALSIFIER, MUST BE RUN AND GO RED: delete the empty-inventory branch so the empty case falls through to validate() and surfaces as SchemaDrift again, and confirm the oracle reddens. DO NOT use the previous round's mutation -- accepting empty and passing it to compile_authority_overlay STILL returns Err via :669, so that mutation stays green and proves nothing."
   ],
   "unknowns": [],
   "seams": [],
@@ -65,6 +63,11 @@
       "ts": "2026-08-30T07:00:00Z",
       "author": "orchestrator",
       "body": "RULED ON THE ToolDef FORK this node correctly escalated but could not own. The refusal here is RIGHT and stays. What was missing is a producer, and without one this node's refusal is in force for every path ordered behind it -- W2's oracle in particular becomes unreachable in production shape, and a builder would either report BLOCKED or invent a compiled inventory that D25-AUD is chartered to flag. THE CALLER OWNS THE INVENTORY; the resolver takes it as an argument and enforces it. hylla-cli carries hylla-mcp (Cargo.toml:29); hylla-runtime carries neither hylla-mcp nor rmcp, so DL-176's 'in-process in hylla-runtime' cannot be read as 'sourced by hylla-runtime' without a manifest change nobody ruled. New droplet D25-R3e owns it, ordered after this node and before D25-N2a and D25-W2."
+    },
+    {
+      "ts": "2026-08-30T08:00:00Z",
+      "author": "orchestrator",
+      "body": "REFUTED AND RE-AIMED. Both the proof lens and I read gate.rs:620-645 and concluded an empty pin list pins nothing and errors nowhere. The falsification lens read eleven lines further: :669 calls validate(&merged, upstream) and lagom rejects the policy's five named tools against an empty inventory. Re-derived at the bytes -- gate.rs:669 and lagom-core/src/validate.rs:50 both resolve. The refusal EXISTS; only its diagnosis is wrong, so the node now owns a distinguishable typed error instead of a duplicate refusal an inert change would satisfy. The R3e ToolDef-producer ruling is unaffected and stands."
     }
   ],
   "outcome": null

@@ -59,7 +59,8 @@
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --features devserver -E 'test(review_frontier_malformed)'. The flag is load-bearing: HYLLA.md section 2.1 records that a bare -p hylla-fe-api skips all sixteen of this bin's tests because crates/hylla-fe-api/Cargo.toml:47-49 gates it required-features. ONE FALSIFIER, MUST BE RUN AND GO RED: swallow the resolver error into a fallback and show the refusal test fails on the Ok return. SCHEDULING: this is the SAME suite as TP-2-A-8f-3, so it is serial behind it, never concurrent with it.",
-    "GUARD INSTRUMENT, RUN AND REPORTED: guard 3 -- 8f-3's own row-comparison test must be SELECTED and stay green. Name it explicitly in the -E expression rather than relying on a substring that happens to match."
+    "GUARD INSTRUMENT, RUN AND REPORTED: guard 3 -- 8f-3's own row-comparison test must be SELECTED and stay green. Name it explicitly in the -E expression rather than relying on a substring that happens to match.",
+    "THE UNTOUCHED HALF OF THE GUARD HAS NO OBSERVER. '8f-3's row comparison stays green AND UNTOUCHED' is two claims and only the first is graded -- a weakened or rewritten test stays green. Run git diff -U0 over that test's file and confirm ZERO hunks touch it, and name the test explicitly in the -E expression rather than relying on a substring that happens to match. Report the selected names."
   ],
   "unknowns": [],
   "seams": [],

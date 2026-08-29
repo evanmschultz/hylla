@@ -1,0 +1,37 @@
+{
+  "id": "TP-2-B-7-build-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-B-7",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for TP-2-B-7",
+  "objective": "Grade the node that closes the cascade's own stated outcome: after a GDD commit the EDITED node must itself be due, not only its ancestors. Confirm the oracle observes the edited node specifically, that an unedited sibling stays untouched, that structural reingest still marks zero, and that the store is on disk via open_local rather than open_in_memory -- checked by reading the helper, never inferred from a sibling.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The edited node itself is observed due, by name",
+    "Both guards were RUN, and the unedited-sibling guard can go red",
+    "The store is on-disk libsql, verified by reading the helper"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run every command the target names and report the SELECTED test names. FALSIFIER for this twin's own work: every finding names the exact bytes or command output making it true."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-B-7",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

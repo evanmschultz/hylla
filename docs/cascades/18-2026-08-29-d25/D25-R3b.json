@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "Per-invocation route fields are RESOLVER ARGUMENTS, so a per-node task text can reach a spawn at all",
-  "objective": "There is no per-invocation channel to a spawned agent today. crates/hylla-workflow/src/engine.rs:319-337 AgentSpawnRequest carries run_id, step_key, agent_type, branch, snapshot, authority and inputs and NO task text; crates/hylla-harness/src/workflow.rs:361 composes the delivered prompt as compose_prompt(route.task_text, req.inputs), and route.task_text at crates/hylla-harness/src/workflow.rs:95 is baked per agent_type into the routes map handed to WorkflowAgentSpawner::new at crates/hylla-harness/src/workflow.rs:235. req.inputs is the wrong channel: crates/hylla-harness/src/workflow.rs:504 puts it INSIDE the untrusted fence, and a rendered summary prompt is trusted instruction text. The channel that exists without touching hylla-workflow or hylla-harness is the routes map itself, which the caller builds. This droplet makes the hylla-runtime resolver take the per-invocation fields as ARGUMENTS and stamp them onto the AgentRoute it returns, so D25-S1c has somewhere to put its text. extra_seed_files rides the same seam for the same reason: crates/hylla-harness/src/workflow.rs:125-130 says the caller renders those bytes and hands them down.",
+  "objective": "compose_prompt(&route.task_text, &req.inputs) at crates/hylla-harness/src/workflow.rs:361 needs a task_text that varies PER WORKFLOW NODE, and req.inputs cannot carry it: :504 puts inputs inside the untrusted fence via fence_untrusted, while a rendered summary prompt is TRUSTED instruction text. That fence premise is verified and stands. WHAT DOES NOT WORK, and this refuted the previous round: the routes MAP cannot be the channel. The spawn lookup is self.routes.get(&req.agent_type) at crates/hylla-harness/src/workflow.rs:268 -- keyed by TYPE alone. A workflow may legally hold two nodes with distinct ids and the same agent_type, nothing in validation forbids it, and inserting two resolved routes collapses one key so both spawns receive whichever task text survived. A resolver test never observes that collision. THE CHANNEL IS step_key, WHICH ALREADY EXISTS ON THE REQUEST -- AgentSpawnRequest.step_key is read at :448. Lookup resolves by step_key FIRST and falls back to agent_type, so a per-node declaration wins and an unkeyed one still works. This DOES change hylla-harness; the previous round's zero-change claim was the error, not the requirement.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -20,9 +20,8 @@
     "hylla-harness"
   ],
   "acceptance": [
-    "THE ORACLE: resolving the SAME declared agent_type twice, with two different task texts and two different extra-seed-file sets passed as arguments, yields two AgentRoutes whose task_text and extra_seed_files differ exactly as supplied and whose every other field is byte-identical. One test, one observation, and it is unsatisfiable by a resolver that reads either field from the row or synthesises an empty default.",
-    "GUARD: neither field is a column. The agent_routes DDL D25-R1 lands holds no task_text and no extra_seed_files, so a stored value cannot be the source.",
-    "GUARD: the task text is passed through unaltered - not trimmed, not wrapped, not fenced a second time. The registry render that produced it already fenced the node content at crates/hylla-llm/src/prompts/mod.rs:184, and crates/hylla-harness/src/workflow.rs:504 fences req.inputs separately; a resolver that re-fences would nest two fences around trusted instruction text."
+    "TWO WORKFLOW NODES SHARING ONE agent_type RECEIVE THEIR OWN task_text. Declare two steps with distinct step_keys and the same agent_type, give each a different task_text, spawn both, and the composed prompts differ exactly there. REFUTING OBSERVATION: both spawns receiving the same task_text -- which is what the map-keyed-by-type design produces and why it was refuted.",
+    "GUARD, may only say NO: a route declared WITHOUT a step_key still resolves for every node of that agent_type. REFUTING OBSERVATION: an existing type-keyed declaration ceasing to resolve."
   ],
   "context_blocks": [
     {
@@ -57,14 +56,20 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(routes)'",
-    "FALSIFIER, RUN IT AND OBSERVE RED: ignore the arguments and stamp a fixed task_text plus an empty extra_seed_files vec onto every resolved route. The two-different-texts case MUST FAIL by returning two identical routes. Revert before reporting."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -p hylla-harness -E 'test(routes) + test(spawn)'. Report the SELECTED test names -- nextest test() is a SUBSTRING match on the full test name and silently selects nothing when it matches nothing, so a run selecting zero is a failed run and never a pass.",
+    "FALSIFIER, MUST BE RUN AND GO RED: revert the lookup to self.routes.get(&req.agent_type) and confirm the two-node oracle reddens -- both spawns then receive one task_text. That red is the whole point: the previous round's design passed its own test while carrying this collision."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T08:00:00Z",
+      "author": "orchestrator",
+      "body": "REFUTED BY THE FALSIFICATION LENS AND REPAIRED. The refuted claim was mine: I ruled the routes map was a channel that needed no hylla-harness change. It is not -- workflow.rs:268 looks up by agent_type alone, so the map structurally cannot hold two values for one type, and the oracle I wrote resolved two routes without ever inserting them into a map or spawning them, so it could not see the collision. Re-derived at the bytes before accepting. The channel is step_key, already present on the request and read at :448, and the node now OWNS a small hylla-harness change rather than denying it needs one."
+    }
+  ],
   "outcome": null
 }

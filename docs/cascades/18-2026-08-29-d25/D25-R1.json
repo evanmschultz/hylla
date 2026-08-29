@@ -58,7 +58,9 @@
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -E \"test(migrate)\"",
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -E \"test(routes)\"",
     "FALSIFIER, RUN IT AND OBSERVE RED: change the migration transaction from IMMEDIATE to DEFERRED and drop the all-or-nothing wrapper around the route insert. The crash-replay case MUST FAIL by reading a partial row on reopen. Revert before reporting.",
-    "SECOND FALSIFIER, RUN IT AND OBSERVE RED: have the new DDL block recreate harness_profiles instead of only adding agent_routes. The survivor read of the pre-existing profile row MUST FAIL. Revert before reporting."
+    "SECOND FALSIFIER, RUN IT AND OBSERVE RED: have the new DDL block recreate harness_profiles instead of only adding agent_routes. The survivor read of the pre-existing profile row MUST FAIL. Revert before reporting.",
+    "THE COMPOUND MUTATION DOES NOT ISOLATE IMMEDIATE. Dropping the all-or-nothing wrapper is what the crash-replay case observes; changing IMMEDIATE to DEFERRED while KEEPING one transaction preserves the single-connection result and stays green. Either name a second falsifier that changes ONLY the lock mode and reddens under a named CONCURRENT writer, or split IMMEDIATE out -- it is a second seam with its own state (DL-241), and a clause carrying its own falsifier is a second oracle (DL-242).",
+    "THE FROZEN-DDL CLAUSE HAS NO OBSERVER. 'every shipped DDL_V block below the new one is byte-unchanged' is graded by neither nextest command. Add: git diff -U0 -- crates/hylla-settings/src/migrate.rs must show no hunk touching any DDL_V block below the new one. A guard whose instrument no command runs is not a guard."
   ],
   "unknowns": [],
   "seams": [],

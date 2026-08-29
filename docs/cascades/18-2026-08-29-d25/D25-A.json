@@ -54,6 +54,12 @@
   "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T08:00:00Z",
+      "author": "orchestrator",
+      "body": "THE UNION FILTER STANDS; ITS STATED REASON DOES NOT. This record says a lone test(admission) 'selects NONE of them'. False: nextest test names include the module path and test() defaults to substring matching, so the eight children editing src/admission.rs produce names beginning admission:: and test(admission) already selects them. The union with test(admit) is a valid SUPERSET and harmless -- keep it -- but it is redundant, not load-bearing, and a later round must not cite the false rationale as precedent. The repaired count is right: FIVE typed variants across EIGHT children."
+    }
+  ],
   "outcome": null
 }

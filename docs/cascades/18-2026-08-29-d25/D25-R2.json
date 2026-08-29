@@ -46,7 +46,8 @@
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -E \"test(routes)\"",
     "FALSIFIER, RUN IT AND OBSERVE RED: move the value check from before serialization to after the insert, or delete it. The zero-rows-after assertion MUST FAIL. Revert before reporting.",
-    "SECOND FALSIFIER, RUN IT AND OBSERVE RED: interpolate the offending value into the refusal message alongside the variable name. The names-only assertion MUST FAIL. Revert before reporting."
+    "SECOND FALSIFIER, RUN IT AND OBSERVE RED: interpolate the offending value into the refusal message alongside the variable name. The names-only assertion MUST FAIL. Revert before reporting.",
+    "THE NEVER-IGNORED CLAUSE HAS NO OBSERVER and this is a permanent CI lock, so it matters: under -E 'test(routes)' an #[ignore] on the new refusal test skips it silently while the other routes tests keep the run green. Add BOTH: cargo nextest run -p hylla-settings -E 'test(routes)' --run-ignored ignored-only must select ZERO tests, and git diff -U0 must show no #[ignore] added. Report the selected names from both runs."
   ],
   "unknowns": [],
   "seams": [],

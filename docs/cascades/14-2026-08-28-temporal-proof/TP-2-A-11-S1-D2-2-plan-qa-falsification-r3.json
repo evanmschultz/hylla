@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification round 3 for TP-2-A-11-S1-D2-2",
   "objective": "ROUND 3. Read the recorded evidence on this node before starting -- the repairs that landed are real and re-litigating them wastes the round. The round-2 findings were narrow and named, and the substantive one was answered with a genuine instrument: the replay guard now grades off artifact_mutation_epoch rather than set equality, because every write unit bumps that epoch in its own transaction while the replay path issues zero storage calls -- so replay is 0, retry-to-finalize is exactly 1, and a re-firing mark makes them 1 and 2. An idempotent writer defeated the old equality; it cannot defeat this. GRADE THE REPAIRS AGAINST BYTES: is every oracle the acceptance names actually EXECUTED by the validation plan, does each guard only say NO, and does each persistence claim open libsql on disk rather than in memory? Re-derive every anchor.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -34,5 +34,11 @@
   "target_id": "TP-2-A-11-S1-D2-2",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "SOL HIGH FALSIFICATION, round 3, headless codex exec, 150-line JSONL retained. Cargo was UNKNOWN throughout -- the gate .cargo-build-lock was held by a concurrent lens -- so every finding below is byte-derived, and the lens said so rather than guessing. REFUTED, DECISIVELY, and this overturns a PROOF verdict that called the same instrument sound on all three sub-questions. I re-derived it myself before accepting. pipeline.rs:1200 returns on a finalized replay and :1203 returns on an Applied retry, BOTH before :1214, so neither path reaches the :1305 region at all -- a mark before the :1306 return and a mark after :1316 are each visited exactly once, on the fresh run, and the epoch deltas are identical at 1 then 0. The claimed 2-and-1 signature cannot occur under that control flow. The lens also corrected the record's own premise: replay issues zero WRITES, not zero storage calls -- it reads the checkpoint at :802, reads the epoch at :888, may enumerate nodes at :899. And the context label contradicts acceptance about which placement is the defect. NOT REPAIRED BY READING: a cas_probe is executing the real control flow, because three reading passes have now produced two confident wrong answers about these same lines."
+    ],
+    "ts": "2026-08-30T09:15:00Z"
+  }
 }

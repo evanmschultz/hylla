@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification for TP-2-A, next round",
   "objective": "Read the recorded evidence on this node first -- prior rounds refuted it and the repairs that landed are real. The substantive round-2 finding was answered with a genuine instrument: the replay guard downstream now grades off artifact_mutation_epoch rather than set equality, because every write unit bumps that epoch in its own transaction while the replay path issues zero storage calls, so an IDEMPOTENT writer can no longer defeat it. GRADE WHETHER THE CHAIN NOW COMPOSES: does every oracle the acceptance names get EXECUTED by its validation plan, does each guard only say NO, and does each persistence claim open libsql ON DISK rather than in memory? Re-derive every anchor -- this cascade has yielded anchors pointing at blank lines, at absent tests and at the wrong match arm.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -34,5 +34,11 @@
   "target_id": "TP-2-A",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "SOL HIGH FALSIFICATION, round 3, headless codex exec, 150-line JSONL retained. Cargo was UNKNOWN throughout -- the gate .cargo-build-lock was held by a concurrent lens -- so every finding below is byte-derived, and the lens said so rather than guessing. REFUTED via descendants D2-2, D2-3 and 8f; the segment itself is sound and the three settled facts were independently re-confirmed -- review_due unindexed across all seven CREATE INDEX statements, no exhaustive IngestError match, 8f-4's oracle reachable. 8f's A6 second-resolver hunt had NO observing command anywhere in its subtree: the devserver child searches only for a defaults literal and 8f-2r checks only clippy dead-code, so a host-local wrapper CALLING the shared resolver passes unseen. REPAIRED: the frontier-key and direct-resolve rg across BOTH FE trees is now a required command."
+    ],
+    "ts": "2026-08-30T09:15:00Z"
+  }
 }

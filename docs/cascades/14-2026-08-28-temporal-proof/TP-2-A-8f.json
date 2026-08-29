@@ -89,7 +89,9 @@
     "test_loc": 0,
     "prod_files": 0
   },
-  "validation_plan": [],
+  "validation_plan": [
+    "A6'S SECOND-RESOLVER HUNT HAS NO OBSERVING COMMAND ANYWHERE IN THE SUBTREE. The devserver child searches only for a defaults literal and 8f-2r checks only clippy dead-code, so a host-local wrapper or parser that CALLS the shared resolver -- preserving every row and every malformed-error outcome -- passes unseen, which is exactly the duplicate A6 exists to forbid. Run the frontier-key and direct-resolve rg across BOTH FE trees, app/src and app/src-tauri/src, and report every hit with its file:line. A6 is not graded until that command runs across its full scope."
+  ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": true,
