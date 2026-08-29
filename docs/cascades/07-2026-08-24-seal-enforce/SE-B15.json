@@ -33,7 +33,7 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "python3 -B .claude/skills/cascade/check_nodes_test.py. Then run check_nodes.py against EVERY directory under docs/cascades/ and report per-directory counts. EXPECT A LARGE NUMBER OF NEW FIRINGS -- that is the finding, not a bug in the rule. Investigate a sample of them to confirm they are real unanchored citations rather than a parser artefact, and say how many you sampled. Do NOT edit any cascade record to make the rule pass."
+    "python3 -B .claude/skills/cascade/check_nodes_test.py. Then run check_nodes.py against EVERY directory under docs/cascades/ and report per-directory before/after counts. EXPECT A LARGE NUMBER OF NEW FIRINGS -- that is the finding, not a bug in the rule. Sample them against real records to confirm they are genuine unanchored citations rather than a parser artefact, and state how many you sampled. Do NOT edit any cascade record to make the rule pass. FALSIFIER, MUST BE RUN AND GO RED: take a node that currently passes, add a bare file:line citation to its objective while leaving context_blocks empty, and confirm the rule FAILS it naming that citation; then anchor it and confirm the failure clears. SECOND FALSIFIER, MUST BE RUN AND STAY GREEN: a node whose prose carries a dotted word that is NOT a path must not fire -- a rule that cannot tell prose from a citation is worse than no rule."
   ],
   "unknowns": [],
   "seams": [],

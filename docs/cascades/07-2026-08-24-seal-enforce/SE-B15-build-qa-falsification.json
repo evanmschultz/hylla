@@ -1,0 +1,41 @@
+{
+  "id": "SE-B15-build-qa-falsification",
+  "cascade": "seal-enforce",
+  "parent": "SE-B15",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for SE-B15",
+  "objective": "Grade SE-B15, which closes a VACUUM rather than fixing a wrong answer. The anchor rules validate anchor_state only INSIDE context_blocks, so a node with an EMPTY context_blocks array passes silently however many file:line citations its prose carries -- measured, six cascades have ZERO anchored nodes, temporal-proof at 0 of 361. The droplet makes an unanchored concrete citation FAIL. THE DISCRIMINATING QUESTION: does the new rule fire on REAL unanchored citations, or on a parser artefact? A rule that fires on prose containing a dot, a slash or a two-word symbol-like token is worse than no rule, because a wall of false firings trains everyone to ignore it. Sample the new firings yourself and say how many you sampled and how many were genuine. Confirm the converse clause too: a node citing nothing concrete must still PASS, or every ancestor stating an outcome in prose breaks.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B14",
+    "SE-B13"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "An unanchored concrete citation FAILS and the problem string NAMES the citation it could not find an anchor for -- a bare count is not actionable.",
+    "A node citing nothing concrete still PASSES; the rule does not fire on ordinary prose.",
+    "The new firings were SAMPLED against real records and the sample size is stated; the sampled firings are genuine unanchored citations, not parser artefacts.",
+    "No cascade record was edited to make the rule pass -- the diff touches only the two tooling files."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py, then check_nodes.py over every directory under docs/cascades/ with per-directory before/after counts. Read the diff to confirm no record was edited. FALSIFIER for this twin's own work: feed the rule a node whose prose contains a dotted word that is NOT a path and confirm it does not fire."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B15",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

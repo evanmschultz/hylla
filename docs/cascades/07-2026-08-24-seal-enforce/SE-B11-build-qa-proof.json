@@ -23,7 +23,7 @@
   "context_blocks": [
     {
       "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:412",
+      "ref": ".claude/skills/cascade/check_nodes.py:567",
       "importance": "primary",
       "anchor_state": "existing",
       "anchor_text": "def _anchor_miss",
