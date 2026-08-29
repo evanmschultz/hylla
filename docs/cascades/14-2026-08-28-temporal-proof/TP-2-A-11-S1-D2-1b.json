@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "The receipt seed carries the field across finalize and replay",
-  "objective": "The SEED side. ReceiptSeed gains the field and pipeline's literal seeds it EMPTY. That literal is exhaustive, so this edit is forced here rather than deferrable. assemble_report does not yet READ the seed's copy - D2-3 wires that when it has a real value to carry.",
+  "objective": "The SEED end, plus the RECEIPT COMPATIBILITY nobody else owns. ReceiptSeed gains the field with serde(default) and the exhaustive pipeline literal seeds it EMPTY. serde(default) is the load-bearing half: ReceiptSeed is a PERSISTED payload, and a required new field breaks decode_seed for any ingest whose Applied checkpoint was written by the previous binary. assemble_report does not yet READ the seed's copy - TP-2-A-11-S1-D2-3 wires that when it has a real value to carry.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -20,11 +20,55 @@
     "hylla-ingest"
   ],
   "acceptance": [
-    "ReceiptSeed gains the same field, and encode_seed through decode_seed preserves two named ids IN ORDER. FALSIFIER: a round trip that reorders or drops one.",
-    "The ReceiptSeed literal in pipeline.rs initializes the field to Vec::new() and NOTHING ELSE in that file changes. FALSIFIER: any hunk outside the literal.",
-    "The report still reads empty on every path, because nothing fills the seed yet. FALSIFIER: a behaviour change in this droplet."
+    "A SEED ENCODED WITHOUT THE KEY DECODES, AND THE UNDETECTABLE SET COMES BACK EMPTY. ReceiptSeed (crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:20) gains undetectable_document_roots: Vec<NodeId> carrying serde(default). The oracle decodes an OLD payload built by hand - a serde_json object with version = INGEST_RECEIPT_PAYLOAD_VERSION, kind = ingest_report_seed, and a payload object from which the new key has been REMOVED - and asserts decode_seed returns Ok with an empty set. REFUTING OBSERVATION: CheckpointReceiptError::Decode on that byte string. A ROUND TRIP THROUGH THIS BINARY IS NOT AN ACCEPTABLE ORACLE and must not be substituted: it encodes and decodes with the same struct definition, so it cannot observe this failure at all. WHY IT MATTERS: an ingest sitting between apply_ingest_candidate (crates/hylla-ingest/src/pipeline.rs:1287) and finalize_checkpoint_report (crates/hylla-ingest/src/pipeline.rs:1318) when the binary is upgraded retries through decode_seed at crates/hylla-ingest/src/pipeline.rs:1365 on the RETAINED old bytes.",
+    "GUARD: INGEST_RECEIPT_PAYLOAD_VERSION IS NOT ADVANCED. It stays 2 at crates/hylla-storage/src/traits.rs:1210. REFUTING OBSERVATION: any edit to that constant. A bump is not merely unnecessary, it is WORSE: validate_checkpoint_payload at crates/hylla-ingest/src/pipeline.rs:1331 compares the STORED payload_version column at crates/hylla-ingest/src/pipeline.rs:1199 and crates/hylla-ingest/src/pipeline.rs:1305 before any decode runs, so a bump would reject every in-flight checkpoint with a typed error and force an abandon rather than letting the retry finish. serde(default) lets it finish, and empty is the honest value for a run that predates the field.",
+    "GUARD: THE PIPELINE SEED LITERAL INITIALISES TO Vec::new() AND NOTHING ELSE IN THAT FILE CHANGES. The literal at crates/hylla-ingest/src/pipeline.rs:1262 is exhaustive, so the edit is forced here. REFUTING OBSERVATION: any hunk in crates/hylla-ingest/src/pipeline.rs outside that literal.",
+    "GUARD: THE REPORT STILL READS EMPTY ON EVERY PATH, because assemble_report does not yet read the seed's copy - TP-2-A-11-S1-D2-3 owns that line. REFUTING OBSERVATION: any hunk at crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:83, or any behaviour change in this droplet."
   ],
-  "context_blocks": [],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:20",
+      "anchor_state": "existing",
+      "kind": "type",
+      "label": "ReceiptSeed - gains the serde(default) field here"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:125",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "decode deserializes Envelope AND payload in ONE from_slice; version check only at :127"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1262",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "the exhaustive ReceiptSeed literal"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1365",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "decode_seed on the RETAINED seed - the upgrade hazard this droplet closes"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1331",
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "validate_checkpoint_payload gates the STORED version column BEFORE decode - why a bump is destructive not protective"
+    },
+    {
+      "ref": "crates/hylla-storage/src/traits.rs:1210",
+      "anchor_state": "existing",
+      "kind": "const",
+      "label": "INGEST_RECEIPT_PAYLOAD_VERSION = 2 - MUST NOT be advanced by this droplet"
+    },
+    {
+      "ref": "ReceiptSeed::undetectable_document_roots",
+      "anchor_state": "new",
+      "kind": "field",
+      "label": "the field this droplet mints"
+    }
+  ],
   "sizing": {
     "prod_symbols": 2,
     "prod_loc": 6,
@@ -32,7 +76,7 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(undetectable_document_roots)'"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(undetectable_document_roots)'. ONE FALSIFIER, MUST BE RUN AND GO RED: remove serde(default) from the ReceiptSeed field and show the old-seed decode test fails with CheckpointReceiptError::Decode. GUARDS are checked, not falsified: rg -n 'INGEST_RECEIPT_PAYLOAD_VERSION' crates/hylla-storage/src/traits.rs must still show 2, and git diff must show no hunk at crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:83."
   ],
   "unknowns": [],
   "seams": [],
@@ -44,6 +88,11 @@
       "ts": "2026-08-29T00:00:00Z",
       "author": "orchestrator",
       "body": "SOL FALSIFICATION VERDICT: REFUTED. explicitly defers the seed-to-report integration seam to D2-3, whose declared paths do not include the file the seam lives in. Orchestrator has byte-verified Sol's structural claim that these records carry NO anchor_state metadata at all, which is why their citations were never checked. The seal does NOT lift on this node. Holding the DL-212 transition until the proof lens returns -- one lens is not a ruling."
+    },
+    {
+      "ts": "2026-08-29T12:00:00Z",
+      "author": "planner",
+      "body": "RECEIPT COMPATIBILITY ASSIGNED HERE, and the round-trip oracle replaced. The old clause 1 proved encode_seed then decode_seed preserves ordering - both halves run against the SAME struct definition, so it is structurally incapable of observing the failure that matters, which is a payload written by a binary that did not have the field. The oracle now decodes a hand-built key-less payload. Byte-re-derived while writing this: the version-bump alternative is not merely unable to help, it is destructive, because validate_checkpoint_payload reads the stored payload_version column at pipeline.rs:1199 and :1305 before decode ever runs, so a bump kills every in-flight checkpoint rather than degrading it. serde(default) is the choice and the guard forbids the bump."
     }
   ],
   "outcome": null

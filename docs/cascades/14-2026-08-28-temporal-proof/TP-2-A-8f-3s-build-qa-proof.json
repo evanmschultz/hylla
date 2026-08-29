@@ -1,0 +1,37 @@
+{
+  "id": "TP-2-A-8f-3s-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-8f-3s",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof for TP-2-A-8f-3s",
+  "objective": "The malformed-declaration refusal split out of 8f-3, for the devserver host. Grade ONE thing: an out-of-domain frontier relation name REFUSES the host process through the Result it already returns, rather than starting it. The paired risk is a negative test that passes for the wrong reason -- any unrelated startup failure also yields no server -- so require a valid-declaration CONTROL alongside it and check the refusal names the frontier, not something else.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The droplet's single named oracle is verified by producing its observation, not by reading the wording",
+    "Every guard is confirmed to only say NO -- any guard needing its own mutation is flagged as a second oracle",
+    "Every cited path, symbol and line is re-derived against real bytes"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the droplet's named command and quote real output; a sandbox denial is reported UNKNOWN, never inferred green. FALSIFIER for this twin's own work: every finding names the exact bytes or command output that makes it true, so it can itself be refuted."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-8f-3s",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

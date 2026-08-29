@@ -1,0 +1,37 @@
+{
+  "id": "TP-2-A-11-S1-D2-2s-build-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-11-S1-D2-2s",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for TP-2-A-11-S1-D2-2s",
+  "objective": "The declaration-enforcement half split out of D2-2. Grade ONE thing: when the changed set is NON-EMPTY and the pipeline's frontier is None, ingest returns a TYPED error and marks NOTHING. It must not fall back to a compiled default frontier -- Hylla enforces the declaration and hard-fails, surfacing the real error. Confirm the error type is reachable from the production call path and that the marking side-effect really is absent, read off storage rather than inferred from a return value. NOTE the scope: IngestError lives in crates/hylla-ingest/src/pipeline.rs, NOT in an error.rs -- that path was minted in error and removed.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The droplet's single named oracle is verified by producing its observation, not by reading the wording",
+    "Every guard is confirmed to only say NO -- any guard needing its own mutation is flagged as a second oracle",
+    "Every cited path, symbol and line is re-derived against real bytes"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the droplet's named command and quote real output; a sandbox denial is reported UNKNOWN, never inferred green. FALSIFIER for this twin's own work: every finding names the exact bytes or command output that makes it true, so it can itself be refuted."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-11-S1-D2-2s",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

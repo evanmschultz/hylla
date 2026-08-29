@@ -1,0 +1,37 @@
+{
+  "id": "TP-2-A-8f-4s-build-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-8f-4s",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for TP-2-A-8f-4s",
+  "objective": "The malformed-declaration refusal split out of 8f-4, for the Tauri host. Same single observable as 8f-3s on a different host: an out-of-domain frontier relation name must refuse the built state through its existing Result. app/src-tauri is workspace-EXCLUDED, so this runs under CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri against its own manifest and is invisible to the workspace gate -- confirm the twin actually ran there rather than assuming the workspace run covered it. Require a valid-declaration control so the refusal cannot pass for the wrong reason.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The droplet's single named oracle is verified by producing its observation, not by reading the wording",
+    "Every guard is confirmed to only say NO -- any guard needing its own mutation is flagged as a second oracle",
+    "Every cited path, symbol and line is re-derived against real bytes"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the droplet's named command and quote real output; a sandbox denial is reported UNKNOWN, never inferred green. FALSIFIER for this twin's own work: every finding names the exact bytes or command output that makes it true, so it can itself be refuted."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-8f-4s",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

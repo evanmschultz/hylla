@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Plan-QA proof: TP-2-A-11-S1-D2-2",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The placement seam the probe settled, kept whole because its halves can only be graded together: the diff must be bound while the prior-state reader and the candidate set are both live, and the mark must fire after the apply on the flag. Splitting them leaves the carry across the changeset move untested, which IS the join.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -35,5 +35,11 @@
   "target_id": "TP-2-A-11-S1-D2-2",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "BOTH LENSES REFUTED ON MULTI-ORACLE GROUNDS AND THE PROOF PASS NAMED THE SHARPEST INSTANCE: clause 7 is DECLARATION-ENFORCEMENT ERROR HANDLING, not diff-and-mark placement, and it is the SAME SHAPE THIS CASCADE SPLIT OUT OF 8f-2r INTO 8f-2s ON THE SAME DAY -- inconsistent application of the ruling by its own author. It must become its own droplet. THREE FURTHER FINDINGS. Clause 7 adds an IngestError variant to a crate the devserver consumes (map_code_ingest_error at hylla-fe-api/src/api.rs:558), so HYLLA \u00a72.1 requires cargo check --workspace --all-targets --all-features, while the validation plan is -p hylla-ingest only -- the exact blindness that has broken the build twice. No named RED falsifier, on a seven-clause RISKY droplet whose sibling 8f-2r does name one. And DL-192 is cargo-culted: clause 3 bans count(*) citing it, but the measured hazard is the libsql_vector_idx expression index on node_embeddings, while review_due is a plain indexed column on nodes (advance.rs:657-660). Harmless here, but citing a rule where it does not apply erodes it."
+    ],
+    "ts": "2026-08-29T20:45:00Z"
+  }
 }

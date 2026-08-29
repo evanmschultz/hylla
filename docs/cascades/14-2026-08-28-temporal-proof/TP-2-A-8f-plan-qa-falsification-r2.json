@@ -1,0 +1,38 @@
+{
+  "id": "TP-2-A-8f-plan-qa-falsification-r2",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-8f",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification round 2 for TP-2-A-8f",
+  "objective": "GRADE THE REPAIRS. Round 1 refuted all seven of these nodes, both lenses, with heavy independent convergence: the seed-to-report wire the segment claims is not built by its children; the receipt-compatibility question nobody owns, where a version bump alone cannot work because Envelope and payload deserialize in one call; a seven-clause droplet that is at least three seams; and an on-disk oracle that is actually open_in_memory, which was the entire rationale for the 8f re-cut. The repairs are in the node records. YOUR QUESTION: is each repair real against bytes, does each droplet now carry exactly ONE oracle with the rest as guards that can only say NO, and do the leaves COMPOSE so that a GDD edit stops leaving a stale summary marked not-due? Re-derive every anchor and check whether each test opens libsql on disk or in memory before accepting any persistence claim.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Each repair claimed since round 1 is verified against real bytes",
+    "Every droplet's single oracle is named and any second oracle is flagged as a split",
+    "Every persistence claim is checked for on-disk versus in-memory libsql",
+    "Measured sizing is re-derived and REPORTED; no verdict turns on a count"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive every cited path, symbol and line. FALSIFIER for this twin's own work: every finding names the exact bytes that make it true, so it can itself be refuted."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-8f",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

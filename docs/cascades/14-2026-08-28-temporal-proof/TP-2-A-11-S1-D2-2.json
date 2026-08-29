@@ -24,15 +24,57 @@
     "hylla-storage"
   ],
   "acceptance": [
-    "The diff call sits between the reader construction and the changeset move, reads the prior map through the reader and the candidates through the changeset, and binds the result to a local that OUTLIVES the move. FALSIFIER: a local scoped to end before the apply - it does not compile, which is the point.",
-    "The mark fires AFTER validate_checkpoint_payload and BEFORE the Finalized early return, gated on outcome.newly_applied. Gating on checkpoint-ABSENCE is insufficient and the probe proved it: newly_applied false is reachable even when the earlier read saw no checkpoint.",
-    "FIRST assert the marked set is NON-EMPTY and EXACTLY the expected ancestor ids read back off real on-disk libsql; THEN assert the replay adds no writes and leaves it unchanged. A count-unchanged assertion alone is a DEFECT - it passes with zero marks on both ingests. Enumerate rows or use count(review_due); count(*) is BANNED per DL-192, and there is NO review_due index, so the readback enumerates.",
-    "THE DIGEST-CONFLICT PATH MARKS ZERO, proven as an accept-vs-control PAIR in one test: drive the conflict and assert the marked count is identical to the pre-call enumeration, alongside a control proving the mark is capable of firing on the accepting path. A bare zero is unfalsifiable.",
-    "THE FINALIZE-AND-REPLAY PATH MARKS ZERO, exercised through the existing stop-after-apply seam: stop, retry to finalize, replay. The marked set after all three equals the set after the first.",
-    "ZERO new production symbols on the WRITE path - it calls the writer TP-2-A-8 creates, never a second copy. Observable as an added symbol in the diff rather than as a reviewer's impression.",
-    "ENFORCE-THE-DECLARATION, inherited from TP-2-A-8c which assigned this falsifier to the consumer: when the changed set is NON-EMPTY and the pipeline's frontier is None, ingest returns a TYPED error and marks nothing. It does NOT refuse a frontier-less ingest with nothing to mark - that would redden the existing construction sites 8c exists to keep compiling."
+    "AN ACCEPTING RE-INGEST LEAVES EXACTLY THE EXPECTED ANCESTORS CARRYING review_due, AND THE SET IS NON-EMPTY. Read back off real on-disk libsql by ENUMERATING the marked node ids and comparing to the expected set, never by comparing counts - a count-unchanged assertion passes with zero marks on both ingests and is a DEFECT. review_due carries no index of its own (the only nodes indexes are idx_nodes_identity, idx_nodes_open_by_file and idx_nodes_enrichment_status, at crates/hylla-storage-libsql/src/schema.rs:91, crates/hylla-storage-libsql/src/schema.rs:94 and crates/hylla-storage-libsql/src/schema.rs:330), so the readback enumerates; count(node_id) is acceptable only as a companion to the enumeration. REFUTING OBSERVATION: an empty marked set, or a set differing from the expected ancestor ids. THIS IS THE ORACLE and it is the only one.",
+    "GUARD: A REPLAY ADDS NOTHING. A second identical call leaves the enumerated set equal to the first. REFUTING OBSERVATION: the set growing. This is what disqualifies a mark placed before the Finalized early return at crates/hylla-ingest/src/pipeline.rs:1306.",
+    "GUARD: THE DIGEST-CONFLICT PATH MARKS ZERO, proven as an accept-vs-control PAIR in ONE test - drive the conflict, assert the enumerated set is identical to the pre-call enumeration, alongside the accepting arm proving the mark is capable of firing. REFUTING OBSERVATION: the set changing on the conflicting call, or a bare zero with no control arm, which is unfalsifiable. The conflict returns Err at crates/hylla-ingest/src/pipeline.rs:1190 before the mark site, so this disqualifies a mark placed too early.",
+    "GUARD: STOP-FINALIZE-REPLAY MARKS ZERO. Through the existing stop-after-apply seam at crates/hylla-ingest/src/pipeline.rs:1310-1316: stop, retry to finalize, replay. The enumerated set after all three equals the set after the first. REFUTING OBSERVATION: growth on the retry or the replay. This is the outcome that grades the newly_applied gating; gating on checkpoint-ABSENCE is insufficient and the probe proved it, because newly_applied false is reachable even when the earlier read saw no checkpoint.",
+    "GUARD: THE BORROW OUTLIVES THE MOVE. The diff result is bound before the ChangeSet moves into apply_ingest_candidate at crates/hylla-ingest/src/pipeline.rs:1297 and is still live at the mark site after crates/hylla-ingest/src/pipeline.rs:1305. REFUTING OBSERVATION: a compile error. The compiler is the only grader here and it can only say NO.",
+    "GUARD: NO SECOND WRITER. This droplet calls the writer TP-2-A-8 mints and defines none. REFUTING OBSERVATION: rg over crates/hylla-ingest/src returning any function other than that writer which sets review_due."
   ],
-  "context_blocks": [],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1190",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "digest-conflict early Err - before the mark site"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1297",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "changes: cs - the ChangeSet move the diff binding must outlive"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1305",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "validate_checkpoint_payload on the apply outcome - the mark fires after this"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1306",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "the Finalized early return - the mark fires BEFORE this"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1310",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "outcome.newly_applied and the stop-after-candidate-apply test seam"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:83",
+      "anchor_state": "existing",
+      "kind": "column",
+      "label": "nodes.review_due - a plain INTEGER column, no index of its own"
+    },
+    {
+      "ref": "crates/hylla-storage-libsql/src/schema.rs:330",
+      "anchor_state": "existing",
+      "kind": "index",
+      "label": "idx_nodes_enrichment_status - the only enrichment-side index that exists"
+    }
+  ],
   "sizing": {
     "prod_symbols": 2,
     "prod_loc": 18,
@@ -40,7 +82,7 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(document_revision_mark)'"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(document_revision_mark)'. ONE FALSIFIER, MUST BE RUN AND GO RED: sever the mark call and show the accepting-arm enumeration comes back empty, proving the oracle is sensitive to the WRITE and not to fixture setup. GUARDS are checked, not falsified."
   ],
   "unknowns": [],
   "seams": [],
@@ -52,6 +94,11 @@
       "ts": "2026-08-29T00:00:00Z",
       "author": "orchestrator",
       "body": "SOL FALSIFICATION VERDICT: REFUTED. three acceptance clauses grade call placement or implementation provenance rather than any outcome a test could contradict; a symbol count cannot prove call provenance. Orchestrator has byte-verified Sol's structural claim that these records carry NO anchor_state metadata at all, which is why their citations were never checked. The seal does NOT lift on this node. Holding the DL-212 transition until the proof lens returns -- one lens is not a ruling."
+    },
+    {
+      "ts": "2026-08-29T12:00:00Z",
+      "author": "planner",
+      "body": "SEVEN CLAUSES CUT TO ONE ORACLE PLUS FIVE GUARDS, AND CLAUSE 7 SPLIT OUT TO TP-2-A-11-S1-D2-2s. Clause 7 was declaration-enforcement error handling - a typed refusal when the changed set is non-empty and the frontier is None - which needs its OWN mutation to go red and returns its OWN positive observation, so under DL-242 it is a second oracle. That is the same shape this cascade already split out of TP-2-A-8f-2r into TP-2-A-8f-2s. Old clauses 1, 2 and 6 graded call PLACEMENT and call PROVENANCE, which no test result can contradict; 1 and 6 survive as guards that can only say NO (a compile error, an rg hit), and 2 is DELETED as a clause because its outcome is exactly what the digest-conflict and stop-finalize-replay guards already observe. ONE CORRECTION TO THE FINDING THAT PROMPTED THIS: it said review_due is a plain INDEXED column. It is a plain column and it is NOT indexed - rg 'CREATE INDEX' over crates/hylla-storage-libsql/src/schema.rs returns seven, none naming review_due. The record's original 'there is NO review_due index' was correct and is kept. The DL-192 citation is dropped as instructed and correctly: that hazard is the libsql_vector_idx expression index on node_embeddings, which has nothing to do with this column."
     }
   ],
   "outcome": null

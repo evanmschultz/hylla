@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "TP-2-A-11-S1-D2-2",
-    "TP-2-A-11-S1-D2-1b"
+    "TP-2-A-11-S1-D2-1b",
+    "TP-2-A-11-S1-D2-2s"
   ],
   "paths": [
     "crates/hylla-ingest/src/pipeline.rs",
@@ -27,7 +28,50 @@
     "THE FIELD SURVIVES REPLAY: a third call returning through the finalized-checkpoint decoder yields a report EQUAL to the finalized one, including this field.",
     "THE SET IS DETERMINISTICALLY ORDERED. It enters the receipt seed, which feeds the write digest, so an order derived from HashMap iteration makes receipts non-reproducible. FALSIFIER: one repo ingested into two fresh stores yielding different orderings."
   ],
-  "context_blocks": [],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1262",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "the ReceiptSeed literal - takes the diff's undetectable set here, built BEFORE apply"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1278",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "write_digest over the encoded seed - why the set must be deterministically ordered"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1287",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "apply_ingest_candidate persists the seed at :1300"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1365",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "decode_seed on the retry-to-finalize path"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1370",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "assemble_report call - the finalized report"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1342",
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "decode_finalized_checkpoint - the replay decoder the third call returns through"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:83",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "assemble_report literal - THIS droplet writes the seed-to-report read here"
+    }
+  ],
   "sizing": {
     "prod_symbols": 2,
     "prod_loc": 6,
@@ -35,7 +79,7 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(undetectable_document_roots_reach_the_report)'"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(undetectable_document_roots_reach_the_report)'. ONE FALSIFIER, MUST BE RUN AND GO RED: revert assemble_report to initialise the field from Vec::new() instead of reading seed.undetectable_document_roots, and show the finalized-report assertion fails on an empty set rather than on a missing symbol - that proves the oracle observes the READ-THROUGH and not merely the field's presence."
   ],
   "unknowns": [],
   "seams": [],
@@ -52,6 +96,11 @@
       "ts": "2026-08-29T00:00:00Z",
       "author": "orchestrator",
       "body": "REPAIRED, not re-planned. BOTH lenses independently found the same blocking defect: the declared paths excluded crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs, which is where assemble_report constructs the report by exhaustive literal. A sibling initialises that field directly to an empty vector and another explicitly defers the read-through to this node, so with only pipeline.rs in scope a builder honouring its paths could not make this node's clauses reachable -- they would necessarily observe an empty report. The record was not buildable as written. Paths now carry both files and sizing is corrected from 1 symbol / 1 file to 2 / 2, which remains inside DL-143. No acceptance clause changed: the clauses were right and the scope was wrong."
+    },
+    {
+      "ts": "2026-08-29T12:05:00Z",
+      "author": "planner",
+      "body": "ACCEPTANCE UNTOUCHED - re-derived end to end and every hop resolves: seed literal pipeline.rs:1262, write_digest :1278, apply :1287, persisted :1300, re-decoded :1365, assembled :1370, replay decoder :1342, and the read this droplet writes at checkpoint_receipt.rs:83. Clause 5's deterministic-ordering requirement is a genuine guard because the encoded seed feeds write_digest at :1278-1283. TWO CHANGES ONLY: structured anchors added, and blocked_by extended to TP-2-A-11-S1-D2-2s. The second is SCHEDULING, not dependency - 2s is a new sibling running the same -p hylla-ingest suite, and two droplets sharing one suite command are serial work whether or not they share a file."
     }
   ],
   "outcome": null

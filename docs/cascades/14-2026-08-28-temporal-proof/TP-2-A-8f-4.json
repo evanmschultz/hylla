@@ -21,11 +21,11 @@
     "hylla-config"
   ],
   "acceptance": [
-    "build_state_from given a cascade whose frontier declaration is WIDENED yields a state whose ingest_start_impl marks a different review_due ancestor set than the same call on the shipped default, read off the state corpus rather than off any summary. REFUTING OBSERVATION: identical marked sets, meaning the resolve or the inject at app/src-tauri/src/hylla.rs:308-315 did not happen for the frontier.",
-    "build_cascade with no frontier key in the environment still builds a state. REFUTING OBSERVATION: a MissingKey refusal at startup. The rustdoc at app/src-tauri/src/hylla.rs:217-219 states the same argument for the weights layer, and the frontier is the identical case.",
-    "The EXISTING injected-cascade tests keep passing, and their count is RE-DERIVED from real bytes before any edit rather than copied from this record. REFUTING OBSERVATION: any test routed through the explicit_cascade helper reddening on the new required key. The failed 8e-4 claimed five such tests and named four, and re-derivation found four tests across five call sites with one test calling the helper twice -- so the number in any brief is a hint, never a fact.",
-    "A MALFORMED frontier declaration fails build_state_from through its existing Result. REFUTING OBSERVATION: an out-of-domain relation name that yields an Ok state. Note the DELIBERATE asymmetry with the embedding route at app/src-tauri/src/hylla.rs:316-327, which is CARRIED rather than fatal because an unrelated terminal and editor shell must still launch. A frontier is startup-time policy with no degraded mode, so it refuses.",
-    "The defaults text is IMPORTED from hylla-config and the frontier key is resolved ONLY through the resolver TP-2-A-6 mints. REFUTING OBSERVATION: a frontier defaults string literal in app/src-tauri, or a cascade resolve call there naming the frontier key directly."
+    "build_state_from given a cascade whose frontier declaration is WIDENED yields a state whose ingest_start_impl marks a different review_due ancestor set than the same call on the shipped default, ENUMERATED off the state's own on-disk corpus rows rather than off any summary. This host is the one that already opens on disk - LibsqlStorage::open_local at app/src-tauri/src/hylla.rs:440, with the rustdoc at :414-419 stating exactly why - so the persistence claim here is real without any new machinery. REFUTING OBSERVATION: identical marked sets, meaning the resolve or the inject at app/src-tauri/src/hylla.rs:308-315 did not happen for the frontier; or a test routed through LibsqlStorage::open_in_memory at :388. THIS IS THE ORACLE and it is the only one; the clauses below are GUARDS that can only say NO.",
+    "GUARD: build_cascade with no frontier key in the environment still builds a state. REFUTING OBSERVATION: a MissingKey refusal at startup. The rustdoc at app/src-tauri/src/hylla.rs:217-219 states the same argument for the weights layer, and the frontier is the identical case.",
+    "GUARD: The EXISTING injected-cascade tests keep passing, and their count is RE-DERIVED from real bytes before any edit rather than copied from this record. REFUTING OBSERVATION: any test routed through the explicit_cascade helper reddening on the new required key. The failed 8e-4 claimed five such tests and named four, and re-derivation found four tests across five call sites with one test calling the helper twice -- so the number in any brief is a hint, never a fact.",
+    "GUARD: The defaults text is IMPORTED from hylla-config and the frontier key is resolved ONLY through the resolver TP-2-A-6 mints. REFUTING OBSERVATION: a frontier defaults string literal in app/src-tauri, or a cascade resolve call there naming the frontier key directly.",
+    "GUARD: The MALFORMED-declaration refusal is NOT graded here. It is TP-2-A-8f-4s, split for the same DL-242 reason as TP-2-A-8f-3s. REFUTING OBSERVATION: this droplet shipping a malformed-declaration test."
   ],
   "context_blocks": [
     {
@@ -47,6 +47,18 @@
       "label": "Arc dyn FeApi -- no field reachable, trait method is"
     },
     {
+      "ref": "app/src-tauri/src/hylla.rs:440",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "LibsqlStorage::open_local against a TempDir -- this host's real on-disk oracle"
+    },
+    {
+      "ref": "app/src-tauri/src/hylla.rs:388",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "open_in_memory -- the helper NOT to route the row oracle through"
+    },
+    {
       "ref": "app/src-tauri/src/hylla.rs:734",
       "anchor_state": "existing",
       "kind": "test",
@@ -66,7 +78,7 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast -E test(review_frontier)"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast -E 'test(review_frontier)'. GRADE WITH nextest, NEVER cargo check: check on this manifest compiles the test targets and never runs them, which is the false green the failed 8d-2 shipped. ONE FALSIFIER, MUST BE RUN AND GO RED: have build_state_from resolve the frontier and then DISCARD it instead of injecting, and show the widened-versus-default row comparison fails. GUARDS are checked, not falsified: rg for a frontier defaults literal under app/src-tauri must return ZERO. SCHEDULING: separate manifest and separate standing gate dir, so concurrent with the fe-api lane."
   ],
   "unknowns": [],
   "seams": [],
@@ -78,6 +90,11 @@
       "ts": "2026-08-29T02:00:00Z",
       "author": "orchestrator",
       "body": "REPOINTED from TP-2-A-8f-2 to TP-2-A-8f-2c, the DELIVERY half of the split, and the distinction is the whole point rather than bookkeeping. This node's oracle is a widened-versus-default marked-set comparison, and until the ingest hop lands the two arms are the same set -- so ordered behind the CARRIER it would dispatch a builder against an oracle that cannot differ. That is verbatim the failure that refuted the 8e family: a test whose two arms agree by construction reports green and proves nothing."
+    },
+    {
+      "ts": "2026-08-29T12:15:00Z",
+      "author": "planner",
+      "body": "MALFORMED-DECLARATION CLAUSE SPLIT OUT to TP-2-A-8f-4s under DL-242, mirroring TP-2-A-8f-3s and the earlier TP-2-A-8f-2s. Its deliberate-asymmetry argument against the carried embedding route at app/src-tauri/src/hylla.rs:316-327 moves with it. NOTE IN THIS HOST'S FAVOUR, re-derived: of the three hosts this is the ONLY one whose suite already opens on-disk libsql, at :440 with the reason stated in the rustdoc at :414-419. The other two run in memory, which is why the on-disk requirement had to be written into their records and is merely named here."
     }
   ],
   "outcome": null

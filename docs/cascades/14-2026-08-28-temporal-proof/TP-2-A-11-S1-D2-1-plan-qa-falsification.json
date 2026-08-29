@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Plan-QA falsification: TP-2-A-11-S1-D2-1",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Parent clause 8 says the report is assembled from a receipt seed, so a field added to IngestReport alone reads empty on the finalized and replayed paths. This lands the WIRE - field on ReceiptSeed, field on IngestReport, one assembly line - with the pipeline seeding it EMPTY. It depends on neither D1 nor the writer, so the plumbing is not gated behind them. The field cannot be split from its assembly: assemble_report constructs IngestReport by exhaustive literal, so a field with no initializer does not compile.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -30,5 +30,11 @@
   "target_id": "TP-2-A-11-S1-D2-1",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "THE SEGMENT CLAIMS A WIRE THAT ITS CHILDREN DO NOT BUILD. Acceptance says the undetectable-set field reaches the report THROUGH the receipt seed, but 1a initializes the REPORT field directly to empty while 1b's own objective states assemble_report does not yet READ the seed's copy. The real seed-to-report seam is assemble_report at checkpoint_receipt.rs:78, and D2-3 -- not this segment -- owns changing it. After both children land there are TWO DISCONNECTED EMPTY FIELDS, not a wire, and require_children_complete would let the segment report complete with its central clause unmet. SECOND: receipt compatibility is unowned. The governing rustdoc requires a version advance when receipt omission vocabulary grows and INGEST_RECEIPT_PAYLOAD_VERSION is still 2 at traits.rs:1205. THIRD: clause 2 is rationale, not an observable -- a true statement about existing code that no run can contradict."
+    ],
+    "ts": "2026-08-29T20:45:00Z"
+  }
 }

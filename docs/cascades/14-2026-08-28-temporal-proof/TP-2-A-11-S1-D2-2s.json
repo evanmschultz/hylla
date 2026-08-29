@@ -1,0 +1,95 @@
+{
+  "id": "TP-2-A-11-S1-D2-2s",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-11-S1-D2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A frontier-less ingest with something to mark is refused, typed, and marks nothing",
+  "objective": "ENFORCE-THE-DECLARATION, inherited from TP-2-A-8c which assigned this falsifier to the CONSUMER. Split out of TP-2-A-11-S1-D2-2 because it needs its own mutation to go red and returns its own positive observation - an Err - which under DL-242 makes it a second oracle rather than a guard on the placement droplet. Hylla hardcodes nothing: a pipeline that has changed nodes to mark and NO declared frontier must not pick one, and must not silently skip. It refuses, typed, with zero mutation. The narrow case it must NOT refuse is a frontier-less ingest with an EMPTY changed set - reddening that would break the construction sites TP-2-A-8c exists to keep compiling.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TP-SEAL",
+    "TP-2-A-11-S1-D2-2"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/pipeline.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "A NON-EMPTY CHANGED SET WITH NO DECLARED FRONTIER RETURNS A TYPED IngestError AND LEAVES review_due UNCHANGED. Assert BOTH halves in one test: the returned error matches the new typed variant by PATTERN, never by string, and the enumerated review_due set is byte-identical to the pre-call enumeration read off real on-disk libsql. REFUTING OBSERVATION: an Ok return, an untyped or stringly error, or any node gaining review_due on that call. THIS IS THE ORACLE.",
+    "GUARD: AN EMPTY CHANGED SET WITH NO FRONTIER STILL SUCCEEDS. REFUTING OBSERVATION: any existing frontier-less ingest test in crates/hylla-ingest reddening. TP-2-A-8c ruled the pipeline STORES None rather than refusing; the refusal is conditional on there being something to mark.",
+    "GUARD: NO COMPILED DEFAULT FRONTIER IS INTRODUCED anywhere on this path. REFUTING OBSERVATION: a frontier literal or fallback constant in crates/hylla-ingest/src. Inventing one to make the refusal go away is the hardcodes-nothing violation that would look like progress.",
+    "GUARD: THE FILE SCOPE IS crates/hylla-ingest/src/pipeline.rs ONLY. The paths array on this record ALSO names crates/hylla-ingest/src/error.rs; that file DOES NOT EXIST and the entry is a writer defect this clause overrides - IngestError is declared at crates/hylla-ingest/src/pipeline.rs:121. REFUTING OBSERVATION: a new file created under crates/hylla-ingest/src, or any hunk outside pipeline.rs."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1305",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "the mark site the refusal precedes"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:256",
+      "anchor_state": "existing",
+      "kind": "arm",
+      "label": "map_code_ingest_error catch-all - why a new variant does not break the devserver"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/tools/ingest.rs:125",
+      "anchor_state": "existing",
+      "kind": "arm",
+      "label": "IngestToolError conversion catch-all - same reason"
+    },
+    {
+      "ref": "IngestError frontier-undeclared variant",
+      "anchor_state": "new",
+      "kind": "variant",
+      "label": "the typed refusal this droplet mints"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 16,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(frontier_declaration_enforced)'. ONE FALSIFIER, MUST BE RUN AND GO RED: remove the refusal and show the test fails on the Ok return rather than on the mark count. THEN, BEFORE REPORTING GREEN, the enum-variant guard HYLLA.md section 2.1 requires: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. SCHEDULING: that workspace command overlaps EVERY other suite in this cascade, so this droplet is NOT concurrent with any sibling and runs on a quiet tree. Re-derived while planning: no exhaustive match over IngestError exists today - crates/hylla-fe-api/src/api.rs:256 and crates/hylla-mcp/src/tools/ingest.rs:125,127 all carry catch-alls - so no E0004 is predicted. The command runs because the rule is a blanket one, not because a break is expected."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-29T12:25:00Z",
+      "author": "planner",
+      "body": "OWED BY THE ORCHESTRATOR, NOT BY ME: this is a NEW build droplet, so it needs its proof and falsification twins minted and TP-5-C1 blocked_by both (DL-236). A planner does not author its own QA nodes, so check_nodes.py reports two FAILs against TP-5-C1 for this id until orch mints them. That is the only thing standing between this cascade and a green checker."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T12:05:00Z",
+      "by": "planner",
+      "basis": "prod_files corrected 2 to 1: IngestError is defined at crates/hylla-ingest/src/pipeline.rs:121 and there is no crates/hylla-ingest/src/error.rs. The paths array on this record still carries that non-existent second file and cannot be rewritten by node.py; the binding scope is the guard clause in acceptance.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 16,
+        "test_loc": 70,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_files": {
+          "recorded": 2,
+          "measured": 1
+        }
+      }
+    }
+  ]
+}

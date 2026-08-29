@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification on the round-three host-wiring segment",
   "objective": "Grade TP-2-A-8f and its five children. This is ROUND THREE on this segment: TP-2-A-8d failed both lenses on false anchors, and TP-2-A-8e failed because every child asserted a frontier it structurally could not observe -- LiveFeApi's fields are private, the Tauri host erases the concrete type behind a trait object, and the MCP path constructs and consumes its pipeline inline. So the ONE question that matters here is whether the new oracle is real. The planner chose the persisted review_due corpus row as the observable, on the ground that all three hosts already run real ingests in their own suites and no new production surface is needed for testability. TEST THAT CLAIM AGAINST REAL BYTES rather than accepting it. The planner also REJECTED an accessor on the trait as a product method with no product consumer that would still only prove the struct holds a value -- judge that reasoning. Three further things it raised deliberately so a lens would attack them: it INVERTED the ordering on the ground that the previous round's MissingKey premise was false, because a cascade layer is never consulted unless a resolver asks for its key; it added a probe child ahead of the builders because three rounds have now shipped families whose oracle did not exist; and it recorded a sizing dispute on its own second child, four raw changed symbols recorded as two on the scope ruling.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -36,5 +36,11 @@
   "target_id": "TP-2-A-8f",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "THE CLAIMED ON-DISK ORACLE IS FALSE, AND IT IS THE ENTIRE RATIONALE FOR THE RE-CUT. 8f exists because 8e's children asserted values they could not observe, and its answer was to relocate every oracle onto a persisted corpus row read off REAL ON-DISK libsql. Active child 8f-2r says it reads on-disk rows via the embedding_store helper -- but that helper calls LibsqlStorage::open_in_memory() at hylla-fe-api/src/api.rs:786. MCP's shared test server is likewise in-memory at hylla-mcp/src/tools/ingest.rs:755, and the devserver precedent at devserver.rs:1598 is in-memory too. Only the Tauri path clearly opens on-disk libsql. FAILURE: the family proves behaviour against ephemeral adapters while claiming the persistence boundary that motivated the cut, so on-disk schema, projection or reopen defects still ship. SECOND: 8f-2r violates DL-242 IN ITS OWN WORDS -- it states 'No guard below carries its own falsifier' while every following clause contains a distinct REFUTING OBSERVATION; 8f-3, 8f-4 and 8f-5 are each multi-oracle too. THIRD: the objective's api.rs:1596 anchor is semantically false -- it points at an empty-scope test that runs no ingest, while the real-ingest test starts at :1608."
+    ],
+    "ts": "2026-08-29T20:45:00Z"
+  }
 }

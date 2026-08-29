@@ -22,57 +22,84 @@
     "hylla-ingest"
   ],
   "acceptance": [
-    "TWO DECLARATIONS PRODUCE DIFFERENT PERSISTED ROWS. A LiveFeApi built with a WIDENED review frontier marks a DIFFERENT review_due ancestor set than one built with the shipped containment-only default, after a change-and-reingest through ingest_start, read off real on-disk libsql rows via the embedding_store helper at crates/hylla-fe-api/src/api.rs:786 and the embedding_api helper at :800. REFUTING OBSERVATION: identical sets, which means the value stopped somewhere between the builder and the code_only_pipeline call at :555. This is THE ORACLE and it is the only one. Every clause below is a GUARD: each can only DISQUALIFY an implementation that already satisfies this comparison, and none of them could be the REASON the droplet is done. No guard below carries its own falsifier.",
-    "THE SETS ARE COMPARED AS NODE ID SETS taken off the corpus, never as counts and never off the returned summary. REFUTING OBSERVATION: an assertion reading IngestSummary fields produced by ingest_summary at crates/hylla-fe-api/src/api.rs:559, or an assertion on a row count. Two different sets can share a count, and DL-192 records that a count on this store is not reliably readable from outside at all.",
-    "THE TEST NAMES THE NODE THAT MOVES. The test names the specific import-reachable ancestor that crosses between the two sets. REFUTING OBSERVATION: a passing test asserting only that the sets differ without naming which node moved, which leaves TP-2-A-8f-3 and TP-2-A-8f-4 nothing reproducible to copy. NOTE FOR THE BUILDER: TP-2-A-8f-1 is the probe that ESTABLISHES which node moves and it has NOT RUN -- status pending, outcome null. Do not treat the moving node as known. If 8f-1 has still not produced an outcome when this dispatches, determining the moving node is part of THIS droplet and must be reported.",
-    "NO FRONTIER STILL INGESTS. A LiveFeApi with no frontier declared ingests, and every existing ingest test in crates/hylla-fe-api/src/api.rs stays green. REFUTING OBSERVATION: any existing test reddening, or a refusal minted in this crate. TP-2-A-8c ruled the pipeline stores an Option and the refusal belongs to the consumer; the two hosts that supply the declaration land at TP-2-A-8f-3 and TP-2-A-8f-4.",
-    "THIS CRATE RESOLVES NOTHING. The builder takes the host's already-resolved value the way with_blend_weights at crates/hylla-fe-api/src/api.rs:330-333 does. REFUTING OBSERVATION: a hylla-config resolver call naming the frontier key, or a frontier defaults literal anywhere under crates/hylla-fe-api/src. The fallback LazyLock at :33-39 is the shape NOT to copy here, because a fallback layer IS a compiled default and Hylla hardcodes nothing.",
-    "NO LINT IS SILENCED AND NO SIGNATURE WIDENS. LiveFeApi::new keeps its one-argument signature and the field is read by production code rather than placated. REFUTING OBSERVATION: an allow dead_code attribute anywhere under crates/hylla-fe-api/src, a pub field on LiveFeApi, a clippy -D warnings failure on the lib target, or any arity change on new. HYLLA.md section 2.1 records that a pub fe-api signature change breaks the workspace-excluded app/src-tauri host, which the workspace gate cannot see, so an arity change lands green here and red on TP-2-A-8f-4."
+    "TWO DECLARATIONS PRODUCE DIFFERENT PERSISTED ROWS. A LiveFeApi built with a WIDENED review frontier marks a DIFFERENT review_due ancestor set than one built with the shipped containment-only default, after a change-and-reingest through ingest_start, ENUMERATED off rows in a store opened with LibsqlStorage::open_local against a TempDir. THE EXISTING HELPERS ARE NOT USABLE FOR THIS CLAIM AS THEY STAND: embedding_store at crates/hylla-fe-api/src/api.rs:786 calls LibsqlStorage::open_in_memory at :787, so a test built on it reads a persisted ROW in a NON-PERSISTENT adapter and proves the value reached the writer but proves NOTHING about durability. This droplet opens on disk on the precedent app/src-tauri/src/hylla.rs:414-443, and configures the embedding width BEFORE ensure_schema for the reason the rustdoc at crates/hylla-fe-api/src/api.rs:783-785 gives. The api under test is built through the embedding_api helper at :800 with that on-disk store. REFUTING OBSERVATION: identical sets, which means the value stopped somewhere between the builder and the code_only_pipeline call at :555; or a test that says on-disk while calling open_in_memory. THIS IS THE ORACLE and it is the only one. Every clause below is a GUARD: each can only DISQUALIFY an implementation that already satisfies this comparison, and none of them could be the REASON the droplet is done. A guard states a REFUTING OBSERVATION -- something that, if seen, says NO -- and that is not the same as carrying its own FALSIFIER, which is a mutation the builder must run to make a clause go red. There is exactly one falsifier here and it belongs to this clause.",
+    "GUARD: THE SETS ARE COMPARED AS NODE ID SETS taken off the corpus, never as counts and never off the returned summary. REFUTING OBSERVATION: an assertion reading IngestSummary fields produced by ingest_summary at crates/hylla-fe-api/src/api.rs:559, or an assertion on a row count. Two different sets can share a count.",
+    "GUARD: THE TEST NAMES THE NODE THAT MOVES. The test names the specific import-reachable ancestor that crosses between the two sets. REFUTING OBSERVATION: a passing test asserting only that the sets differ without naming which node moved, which leaves TP-2-A-8f-3 and TP-2-A-8f-4 nothing reproducible to copy. NOTE FOR THE BUILDER: TP-2-A-8f-1 is the probe that ESTABLISHES which node moves and it has NOT RUN -- status pending, outcome null. Do not treat the moving node as known. If 8f-1 has still not produced an outcome when this dispatches, determining the moving node is part of THIS droplet and must be reported.",
+    "GUARD: NO FRONTIER STILL INGESTS. A LiveFeApi with no frontier declared ingests, and every existing ingest test in crates/hylla-fe-api/src/api.rs stays green. REFUTING OBSERVATION: any existing test reddening, or a refusal minted in this crate. TP-2-A-8c ruled the pipeline stores an Option and the refusal belongs to the consumer; the two hosts that supply the declaration land at TP-2-A-8f-3 and TP-2-A-8f-4.",
+    "GUARD: THIS CRATE RESOLVES NOTHING. The builder takes the host's already-resolved value the way with_blend_weights at crates/hylla-fe-api/src/api.rs:330-333 does. REFUTING OBSERVATION: a hylla-config resolver call naming the frontier key, or a frontier defaults literal anywhere under crates/hylla-fe-api/src. The fallback LazyLock at :33-39 is the shape NOT to copy here, because a fallback layer IS a compiled default and Hylla hardcodes nothing.",
+    "GUARD: NO LINT IS SILENCED AND NO SIGNATURE WIDENS. LiveFeApi::new keeps its one-argument signature at crates/hylla-fe-api/src/api.rs:313 and the field is read by production code rather than placated. REFUTING OBSERVATION: an allow dead_code attribute anywhere under crates/hylla-fe-api/src, a pub field on LiveFeApi, a clippy -D warnings failure on the lib target, or any arity change on new. HYLLA.md section 2.1 records that a pub fe-api signature change breaks the workspace-excluded app/src-tauri host, which the workspace gate cannot see, so an arity change lands green here and red on TP-2-A-8f-4."
   ],
   "context_blocks": [
     {
       "ref": "crates/hylla-fe-api/src/api.rs:304",
-      "anchor_state": "existing"
+      "anchor_state": "existing",
+      "kind": "type",
+      "label": "LiveFeApi struct - gains the frontier field"
     },
     {
       "ref": "crates/hylla-fe-api/src/api.rs:313",
-      "anchor_state": "existing"
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "LiveFeApi::new - one-argument signature, must not widen"
     },
     {
       "ref": "crates/hylla-fe-api/src/api.rs:330",
-      "anchor_state": "existing"
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "with_blend_weights - the host-resolved-value builder shape to mirror"
     },
     {
       "ref": "crates/hylla-fe-api/src/api.rs:368",
-      "anchor_state": "existing"
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "with_content_embedding explicit second-call panic - mirrored by TP-2-A-8f-2s"
     },
     {
       "ref": "crates/hylla-fe-api/src/api.rs:526",
-      "anchor_state": "existing"
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "ingest_start - the delivery hop"
     },
     {
       "ref": "crates/hylla-fe-api/src/api.rs:555",
-      "anchor_state": "existing"
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "code_only_pipeline call - where the frontier is applied"
     },
     {
       "ref": "crates/hylla-fe-api/src/api.rs:786",
-      "anchor_state": "existing"
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "embedding_store - IN-MEMORY at :787, NOT the on-disk oracle this droplet needs"
     },
     {
       "ref": "crates/hylla-fe-api/src/api.rs:800",
-      "anchor_state": "existing"
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "embedding_api - takes any Arc dyn Storage, so an on-disk store drops straight in"
     },
     {
       "ref": "crates/hylla-fe-api/src/api.rs:1608",
-      "anchor_state": "existing"
+      "anchor_state": "existing",
+      "kind": "test",
+      "label": "the real-ingest test this one sits beside"
+    },
+    {
+      "ref": "app/src-tauri/src/hylla.rs:440",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "LibsqlStorage::open_local against a TempDir - the on-disk precedent"
     },
     {
       "ref": "crates/hylla-ingest/src/code_only.rs:85",
-      "anchor_state": "existing"
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "code_only_pipeline definition"
     },
     {
       "ref": "LiveFeApi::with_review_frontier",
       "anchor_state": "new",
+      "kind": "fn",
       "label": "the builder this droplet mints"
     }
   ],
@@ -95,6 +122,11 @@
       "ts": "2026-08-29T06:00:00Z",
       "author": "orchestrator",
       "body": "REFUTED BY THE INDEPENDENT LENS AND RE-CUT, and the refutation was correct. This record asserted 'This is THE oracle; every clause below is the same observable' while carrying a persisted-row comparison AND an independent second-declaration panic -- and its own validation plan demanded TWO separate falsifiers, which is the tell. Asserting unity is not achieving it. That is the anti-label rule the ruling explicitly retained, violated by the ruling's author in the ruling's first application, which is worth more as evidence than any code finding here. The panic moves to TP-2-A-8f-2s. What stays is one oracle plus GUARDS, and the distinction is now written down: a guard can only ever say NO, and a clause carrying its own falsifier is an oracle. Two further corrections from the same lens: the parent was silently changed to TP-2-A with no ruling behind it and is restored to TP-2-A-8f; and the clause claiming TP-2-A-8f-1 RECORDED the moving ancestor was FALSE -- that probe is pending with a null outcome, so the record was asserting a measurement that does not exist. The clause now says so and hands the determination to the builder."
+    },
+    {
+      "ts": "2026-08-29T12:10:00Z",
+      "author": "planner",
+      "body": "THE ON-DISK CLAIM WAS FALSE AND IT WAS THE POINT OF THE RE-CUT. This record said the rows are read off real ON-DISK libsql via the embedding_store helper at crates/hylla-fe-api/src/api.rs:786. That helper calls LibsqlStorage::open_in_memory at :787. The oracle now opens its own store with LibsqlStorage::open_local against a TempDir, configuring the embedding width before ensure_schema for the reason :783-785 gives, and feeds it to the unchanged embedding_api helper at :800 which takes any Arc dyn Storage. ONE FINDING I DO NOT ACCEPT, and the bytes are the reason. It was put to me that this record violates DL-242 by saying 'No guard below carries its own falsifier' while every following clause contains a distinct REFUTING OBSERVATION. Those are different things. A guard MUST state what disqualifies it or it grades nothing; DL-242's test is whether a clause needs its OWN MUTATION to be driven red, and none of these do -- this record's own validation_plan already says 'GUARDS are checked, not falsified, because a guard can only say no' and lists exactly one falsifier. The sentence is retained and clause 1 now spells the distinction out rather than assuming it. The clauses that genuinely failed that test in this family were the malformed-declaration refusals on TP-2-A-8f-3 and TP-2-A-8f-4, and those are split out."
     }
   ],
   "outcome": null

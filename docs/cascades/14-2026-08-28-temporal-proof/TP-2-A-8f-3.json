@@ -11,7 +11,8 @@
   "risky": true,
   "blocked_by": [
     "TP-SEAL",
-    "TP-2-A-8f-2r"
+    "TP-2-A-8f-2r",
+    "TP-2-A-8f-2s"
   ],
   "paths": [
     "crates/hylla-fe-api/src/bin/devserver.rs"
@@ -21,10 +22,10 @@
     "hylla-config"
   ],
   "acceptance": [
-    "A devserver cascade carrying a WIDENED frontier declaration yields a LiveFeApi whose real ingest marks a different review_due ancestor set than the same cascade on the shipped default. REFUTING OBSERVATION: identical marked sets, meaning live_api resolved nothing or injected nothing. This is the exact control-versus-declared shape of live_api_ranks_on_the_declared_weights_not_the_shipped_defaults at crates/hylla-fe-api/src/bin/devserver.rs:1638.",
-    "A cascade with NO frontier declaration still starts, on the imported defaults layer folded in beside WEIGHTS_DEFAULTS_TOML at crates/hylla-fe-api/src/bin/devserver.rs:481-484. REFUTING OBSERVATION: a MissingKey refusal from live_api on an undeclared frontier. The layer sits before the file and env layers Cascade::standard appends, so a user declaration still wins.",
-    "A MALFORMED frontier declaration fails live_api through its existing Result, question-mark propagated, no expect and no unwrap. REFUTING OBSERVATION: an out-of-domain relation name that yields an Ok LiveFeApi. The weights resolve at :122 is expect-free at this site for the same reason.",
-    "The defaults text is IMPORTED from hylla-config and the frontier key is resolved ONLY through the resolver TP-2-A-6 mints. REFUTING OBSERVATION: a frontier defaults string literal anywhere in crates/hylla-fe-api, or a cascade resolve call in this bin naming the frontier key directly. The second half is what 8e lacked -- a literal search cannot see a host-local parser, and a direct resolve call is the shape such a parser takes."
+    "A devserver cascade carrying a WIDENED frontier declaration yields a LiveFeApi whose real ingest marks a different review_due ancestor set than the same cascade on the shipped default, ENUMERATED off rows in a store opened with LibsqlStorage::open_local against a TempDir. The bin's existing test store at crates/hylla-fe-api/src/bin/devserver.rs:1601 calls LibsqlStorage::open_in_memory and must NOT be reused for a persistence claim; the on-disk precedent is app/src-tauri/src/hylla.rs:414-443. REFUTING OBSERVATION: identical marked sets, meaning live_api resolved nothing or injected nothing; or a test claiming on-disk while opening in memory. This is the exact control-versus-declared shape of live_api_ranks_on_the_declared_weights_not_the_shipped_defaults at crates/hylla-fe-api/src/bin/devserver.rs:1638. THIS IS THE ORACLE and it is the only one; the clauses below are GUARDS that can only say NO.",
+    "GUARD: A cascade with NO frontier declaration still starts, on the imported defaults layer folded in beside WEIGHTS_DEFAULTS_TOML at crates/hylla-fe-api/src/bin/devserver.rs:481-484. REFUTING OBSERVATION: a MissingKey refusal from live_api on an undeclared frontier. The layer sits before the file and env layers Cascade::standard appends, so a user declaration still wins.",
+    "GUARD: The defaults text is IMPORTED from hylla-config and the frontier key is resolved ONLY through the resolver TP-2-A-6 mints. REFUTING OBSERVATION: a frontier defaults string literal anywhere in crates/hylla-fe-api, or a cascade resolve call in this bin naming the frontier key directly. The second half is what 8e lacked -- a literal search cannot see a host-local parser, and a direct resolve call is the shape such a parser takes.",
+    "GUARD: The MALFORMED-declaration refusal is NOT graded here. It is TP-2-A-8f-3s, because it needs its own mutation to go red and returns its own positive observation. REFUTING OBSERVATION: this droplet shipping a malformed-declaration test, which would put two oracles back in one record."
   ],
   "context_blocks": [
     {
@@ -37,13 +38,25 @@
       "ref": "crates/hylla-fe-api/src/bin/devserver.rs:481",
       "anchor_state": "existing",
       "kind": "call",
-      "label": "Cascade::standard folding DEFAULT_ADDR_TOML with WEIGHTS_DEFAULTS_TOML -- the only defaults this process has"
+      "label": "Cascade::standard folding DEFAULT_ADDR_TOML with WEIGHTS_DEFAULTS_TOML at :482 -- the only defaults this process has"
     },
     {
       "ref": "crates/hylla-fe-api/src/bin/devserver.rs:1638",
       "anchor_state": "existing",
       "kind": "test",
       "label": "live_api_ranks_on_the_declared_weights_not_the_shipped_defaults -- the behavioural control-vs-declared precedent"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:1601",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "the bin test store opens IN-MEMORY -- not reusable for the persistence claim"
+    },
+    {
+      "ref": "app/src-tauri/src/hylla.rs:440",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "LibsqlStorage::open_local against a TempDir -- the on-disk shape to copy"
     },
     {
       "ref": "crates/hylla-fe-api/Cargo.toml:47",
@@ -59,7 +72,7 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --features devserver -E test(review_frontier)"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --features devserver -E 'test(review_frontier)'. The flag is load-bearing: a bare -p hylla-fe-api skips all sixteen of this bin's tests (crates/hylla-fe-api/Cargo.toml:47-49). ONE FALSIFIER, MUST BE RUN AND GO RED: have live_api resolve the frontier and then DISCARD it instead of injecting, and show the widened-versus-default row comparison fails - that proves the oracle is sensitive to the INJECTION rather than to the cascade alone. GUARDS are checked, not falsified: rg for a frontier defaults literal under crates/hylla-fe-api must return ZERO. SCHEDULING: same suite as TP-2-A-8f-2r and TP-2-A-8f-2s, so serial behind both."
   ],
   "unknowns": [],
   "seams": [],
@@ -71,6 +84,11 @@
       "ts": "2026-08-29T02:00:00Z",
       "author": "orchestrator",
       "body": "REPOINTED from TP-2-A-8f-2 to TP-2-A-8f-2c, the DELIVERY half of the split, and the distinction is the whole point rather than bookkeeping. This node's oracle is a widened-versus-default marked-set comparison, and until the ingest hop lands the two arms are the same set -- so ordered behind the CARRIER it would dispatch a builder against an oracle that cannot differ. That is verbatim the failure that refuted the 8e family: a test whose two arms agree by construction reports green and proves nothing."
+    },
+    {
+      "ts": "2026-08-29T12:15:00Z",
+      "author": "planner",
+      "body": "TWO CHANGES. The malformed-declaration clause is SPLIT OUT to TP-2-A-8f-3s: it needs its own mutation to be driven red and returns its own positive observation - an Err from live_api - which under DL-242 makes it a second oracle, the same shape already split out of TP-2-A-8f-2r into TP-2-A-8f-2s. And the row oracle now names an on-disk store: the bin's own test store at devserver.rs:1601 is open_in_memory, so reusing it would have repeated the false persistence claim this segment was re-cut to remove."
     }
   ],
   "outcome": null

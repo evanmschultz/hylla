@@ -6,7 +6,7 @@
   "kind": "probe",
   "lens": null,
   "title": "Probe: does a widened frontier declaration change the marked set at all",
-  "objective": "THE ORACLE ITSELF IS THE HYPOTHESIS, and three rounds have now failed on it. Every host clause in this family rests on one unproven assumption: that running one ingest, seeding enrichment, changing bytes, and re-ingesting produces a review_due ancestor set that DIFFERS between the shipped containment-only default and a widened containment-plus-imports declaration. If it does not -- because the fixture has no import ancestor that is not also a containment ancestor, or because the marked candidates must already carry enrichment and the seeding path is impractical from a host suite, or because the diff finds no changed nodes on the code-only path -- then all four host droplets are unfalsifiable again and must be re-cut before anyone writes them. This probe answers that in ONE crate, the cheapest one, and its answer gates the rest. IT WRITES NO PRODUCTION CODE. It adds one temporary tokio test to crates/hylla-fe-api/src/api.rs beside the existing real-ingest tests at :1596, runs it, records the two marked sets, and the test does NOT land -- it is the seed TP-2-A-8f-3 adopts, and orch reverts it if that droplet is re-cut. A probe that leaves production surface behind is a build droplet wearing the wrong kind.",
+  "objective": "THE ORACLE ITSELF IS THE HYPOTHESIS, and three rounds have now failed on it. Every host clause in this family rests on one unproven assumption: that running one ingest, seeding enrichment, changing bytes, and re-ingesting produces a review_due ancestor set that DIFFERS between the shipped containment-only default and a widened containment-plus-imports declaration. If it does not -- because the fixture has no import ancestor that is not also a containment ancestor, or because the marked candidates must already carry enrichment and the seeding path is impractical from a host suite, or because the diff finds no changed nodes on the code-only path -- then all four host droplets are unfalsifiable again and must be re-cut before anyone writes them. This probe answers that in ONE crate, the cheapest one, and its answer gates the rest. IT WRITES NO PRODUCTION CODE. It adds one temporary tokio test to crates/hylla-fe-api/src/api.rs beside the existing REAL-INGEST test ingest_start_walks_and_parses_a_real_small_rust_fixture at :1608 -- NOT beside :1596, which is enrichment_coverage_on_an_empty_scope_never_divides_by_zero and runs no ingest whatsoever. It opens its own store with LibsqlStorage::open_local against a TempDir rather than the in-memory embedding_store helper at :786-795, because the whole point of the row oracle is that it is persisted; the on-disk precedent is app/src-tauri/src/hylla.rs:414-443. It runs, records the two marked sets, and the test does NOT land -- it is the seed TP-2-A-8f-3 adopts, and orch reverts it if that droplet is re-cut. A probe that leaves production surface behind is a build droplet wearing the wrong kind.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -24,7 +24,7 @@
     "hylla-ingest"
   ],
   "acceptance": [
-    "The probe RECORDS two concrete marked-ancestor id sets, one under the shipped containment-only default and one under a widened declaration, taken off real on-disk libsql rows and not off any report. REFUTING OBSERVATION: a recorded result that is a count rather than an id set, or a set read from the ingest summary instead of the corpus.",
+    "The probe RECORDS two concrete marked-ancestor id sets, one under the shipped containment-only default and one under a widened declaration, ENUMERATED off rows in a store opened with LibsqlStorage::open_local against a TempDir, and not off any report. REFUTING OBSERVATION: a recorded result that is a count rather than an id set, a set read from the ingest summary instead of the corpus, or a run against LibsqlStorage::open_in_memory -- which is what the existing embedding_store helper at crates/hylla-fe-api/src/api.rs:787 does and is why the probe cannot simply reuse it.",
     "The two sets DIFFER. REFUTING OBSERVATION: identical sets, which means the whole 8f family has no oracle and the segment must be re-cut before any host droplet dispatches. A difference of zero is a REPORTED probe outcome, never a probe failure.",
     "The fixture that produces the difference is NAMED, with the exact ancestor that is reachable through imports and not through containment. REFUTING OBSERVATION: a probe report asserting a difference without naming which node moved, which is unreproducible by the three host droplets that must copy the shape.",
     "The enrichment seeding route used to make an ancestor a MARKABLE candidate is recorded, because TP-2-A-8 makes an enrichment-less candidate a reported non-mark rather than a mark. REFUTING OBSERVATION: a probe whose ancestors carried no enrichment, in which case the empty result proves nothing about the frontier.",
@@ -32,10 +32,28 @@
   ],
   "context_blocks": [
     {
-      "ref": "crates/hylla-fe-api/src/api.rs:1596",
+      "ref": "crates/hylla-fe-api/src/api.rs:1608",
       "anchor_state": "existing",
       "kind": "test",
       "label": "ingest_start_walks_and_parses_a_real_small_rust_fixture -- the real-ingest shape to copy"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:1596",
+      "anchor_state": "existing",
+      "kind": "test",
+      "label": "enrichment_coverage_on_an_empty_scope_never_divides_by_zero -- NOT the shape to copy, it runs no ingest"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:786",
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "embedding_store opens IN-MEMORY at :787 -- the probe must not use it for a persistence claim"
+    },
+    {
+      "ref": "app/src-tauri/src/hylla.rs:440",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "LibsqlStorage::open_local against a TempDir -- the on-disk shape the probe copies"
     },
     {
       "ref": "crates/hylla-ingest/src/code_only.rs:85",
