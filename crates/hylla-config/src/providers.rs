@@ -8,6 +8,7 @@
 //! [`resolve_secret_from_env`] is the ONE function here that reads a value, and
 //! it hands it straight back to the caller — nothing in this module stores one.
 
+use std::fmt;
 use std::num::NonZeroU64;
 
 use url::Url;
@@ -76,6 +77,41 @@ pub enum ProviderAuthMode {
     ApiKey,
 }
 
+/// Which single rule refused a declared NAME.
+///
+/// A CLOSED, value-free set. A free-form reason string would be a channel a
+/// later careless edit could interpolate the rejected NAME into, and that NAME
+/// may be a pasted credential — so no variant carries data at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvVarNameRefusal {
+    /// Claims the reserved config-env prefix.
+    ReservedPrefix,
+    /// Past [`EnvVarName::MAX_LEN`].
+    TooLong,
+    /// Outside `[A-Z_][A-Z0-9_]*`.
+    CharacterClass,
+}
+
+impl fmt::Display for EnvVarNameRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ReservedPrefix => write!(
+                f,
+                "claims the reserved `{}` config prefix",
+                crate::layers::ENV_PREFIX
+            ),
+            // Ceiling read FROM the constant: a literal would go stale the day
+            // MAX_LEN moves, quoting a bound that no longer applies.
+            Self::TooLong => write!(
+                f,
+                "is longer than the maximum of {} bytes",
+                EnvVarName::MAX_LEN
+            ),
+            Self::CharacterClass => f.write_str("is not of the form [A-Z_][A-Z0-9_]*"),
+        }
+    }
+}
+
 /// Canonical environment-variable NAME, never its value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EnvVarName(String);
@@ -107,22 +143,29 @@ impl EnvVarName {
     /// it.
     ///
     /// # Errors
-    /// [`ConfigError::InvalidProviderKeyEnvVar`] when `name` is outside
-    /// `[A-Z_][A-Z0-9_]*`, exceeds [`Self::MAX_LEN`] bytes, or claims the
-    /// reserved `HYLLA_` config prefix.
+    /// [`ConfigError::InvalidProviderKeyEnvVar`] carrying the one
+    /// [`EnvVarNameRefusal`] that fired, so an operator learns WHICH rule they
+    /// broke rather than the full list of rules.
     pub fn parse(declared_by: &str, name: String) -> Result<Self, ConfigError> {
-        let reserved_config_prefix = name.starts_with(crate::layers::ENV_PREFIX);
         let mut bytes = name.bytes();
         let valid_start = bytes
             .next()
             .is_some_and(|b| b.is_ascii_uppercase() || b == b'_');
-        if reserved_config_prefix
-            || name.len() > Self::MAX_LEN
-            || !valid_start
+        let refusal = if name.starts_with(crate::layers::ENV_PREFIX) {
+            Some(EnvVarNameRefusal::ReservedPrefix)
+        } else if name.len() > Self::MAX_LEN {
+            Some(EnvVarNameRefusal::TooLong)
+        } else if !valid_start
             || !bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
         {
+            Some(EnvVarNameRefusal::CharacterClass)
+        } else {
+            None
+        };
+        if let Some(reason) = refusal {
             return Err(ConfigError::InvalidProviderKeyEnvVar {
                 provider: Self::declaration_label(declared_by),
+                reason,
             });
         }
         Ok(Self(name))
@@ -697,7 +740,7 @@ mod tests {
         ] {
             let err = EnvVarName::parse("claude_code", rejected.to_owned()).unwrap_err();
             assert!(
-                matches!(err, ConfigError::InvalidProviderKeyEnvVar { ref provider } if provider == "claude_code"),
+                matches!(err, ConfigError::InvalidProviderKeyEnvVar { ref provider, .. } if provider == "claude_code"),
                 "{rejected} must be refused naming its declaration"
             );
             let rendered = format!("{err:?} {err}");
@@ -729,7 +772,7 @@ mod tests {
 
         let err = EnvVarName::parse("claude_code", pasted.clone()).unwrap_err();
         assert!(
-            matches!(err, ConfigError::InvalidProviderKeyEnvVar { ref provider } if provider == "claude_code"),
+            matches!(err, ConfigError::InvalidProviderKeyEnvVar { ref provider, .. } if provider == "claude_code"),
             "the refusal names the DECLARATION"
         );
         let rendered = format!("{err} {err:#} {err:?} {err:#?}");
@@ -737,6 +780,83 @@ mod tests {
             !rendered.contains(&pasted),
             "a rejected string may be a pasted secret: {rendered}"
         );
+    }
+
+    /// Renders `err` four ways, asserting the rejected string survives into
+    /// none of them and that Display names `fired` alone. The other two markers
+    /// must be ABSENT: a refusal that recites every rule tells the operator
+    /// nothing about the one they broke.
+    fn assert_sole_reason(err: &ConfigError, rejected: &str, fired: &str, silent: [&str; 2]) {
+        for rendered in [
+            format!("{err}"),
+            format!("{err:#}"),
+            format!("{err:?}"),
+            format!("{err:#?}"),
+        ] {
+            assert!(
+                !rendered.contains(rejected),
+                "the rejected string may be a pasted secret: {rendered}"
+            );
+        }
+        let display = format!("{err}");
+        assert!(display.contains(fired), "reason must be named: {display}");
+        for absent in silent {
+            assert!(
+                !display.contains(absent),
+                "only the rule that fired may be named: {display}"
+            );
+        }
+    }
+
+    #[test]
+    fn reserved_prefix_refusal_names_the_prefix_and_neither_other_rule() {
+        let rejected = "HYLLA_OPENAI_API_KEY";
+        let err = EnvVarName::parse("claude_code", rejected.to_owned())
+            .expect_err("the reserved config prefix is refused");
+        assert!(matches!(
+            err,
+            ConfigError::InvalidProviderKeyEnvVar {
+                reason: EnvVarNameRefusal::ReservedPrefix,
+                ..
+            }
+        ));
+        assert_sole_reason(&err, rejected, "reserved", ["bytes", "[A-Z_]"]);
+    }
+
+    /// The 96-byte name-SHAPED credential: charset accepts it, so only length
+    /// refuses — and the refusal must say so rather than blame the charset.
+    #[test]
+    fn length_refusal_names_the_ceiling_and_neither_other_rule() {
+        let rejected = "A7KQ2ZP9LMX4TVB8CDE1FGHJ5NRS6WY0".repeat(3);
+        let err = EnvVarName::parse("claude_code", rejected.clone())
+            .expect_err("a name past the ceiling is refused");
+        assert!(matches!(
+            err,
+            ConfigError::InvalidProviderKeyEnvVar {
+                reason: EnvVarNameRefusal::TooLong,
+                ..
+            }
+        ));
+        assert_sole_reason(&err, &rejected, "bytes", ["reserved", "[A-Z_]"]);
+        assert!(
+            format!("{err}").contains(&EnvVarName::MAX_LEN.to_string()),
+            "the ceiling is derived from the constant"
+        );
+    }
+
+    #[test]
+    fn character_class_refusal_names_the_class_and_neither_other_rule() {
+        let rejected = "sk-live-secret";
+        let err = EnvVarName::parse("claude_code", rejected.to_owned())
+            .expect_err("lowercase and dashes are outside the canonical domain");
+        assert!(matches!(
+            err,
+            ConfigError::InvalidProviderKeyEnvVar {
+                reason: EnvVarNameRefusal::CharacterClass,
+                ..
+            }
+        ));
+        assert_sole_reason(&err, rejected, "[A-Z_]", ["reserved", "bytes"]);
     }
 
     /// The declaration LABEL is caller-supplied, so it is a second route into

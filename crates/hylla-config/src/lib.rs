@@ -360,14 +360,15 @@ pub enum ConfigError {
     ///
     /// The rejected value is deliberately omitted: an operator may have pasted
     /// the secret value instead of its environment-variable name, and neither
-    /// typed-error storage nor `Debug`/`Display` may retain it.
-    #[error(
-        "provider `{provider}` key_env_var is not a canonical environment-variable name \
-         (expected [A-Z_][A-Z0-9_]*, at most {max} bytes, outside the reserved HYLLA_ \
-         config prefix)",
-        max = providers::EnvVarName::MAX_LEN
-    )]
-    InvalidProviderKeyEnvVar { provider: String },
+    /// typed-error storage nor `Debug`/`Display` may retain it. `reason` is a
+    /// closed value-free discriminant for that same reason.
+    #[error("provider `{provider}` key_env_var {reason}")]
+    InvalidProviderKeyEnvVar {
+        provider: String,
+        /// The single rule that fired, so the refusal is diagnosable without
+        /// reciting every rule at an operator who broke one.
+        reason: providers::EnvVarNameRefusal,
+    },
 
     /// A DECLARED secret variable resolved to nothing usable at call time.
     ///
