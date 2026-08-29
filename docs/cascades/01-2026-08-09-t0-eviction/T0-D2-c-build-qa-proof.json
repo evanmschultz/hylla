@@ -1,0 +1,42 @@
+{
+  "id": "T0-D2-c-build-qa-proof",
+  "cascade": "t0-eviction",
+  "parent": "T0-D2",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: T0-D2-c",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Joins the inventory to the wire. The declaration reaches IngestPipeline in the shape T0-D2-K rules, and the fold at crates/hylla-ingest/src/pipeline.rs:1021-1032 seeds evict_file_paths at :1016 with the vanished list so the eviction lands in the SAME atomic apply as the walked restatement. Consumer-side handling of locator-less rows must already exist, which is why this is blocked on T0-D1.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "T0-D2-c"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Vanished paths are appended to the evict_file_paths accumulator at crates/hylla-ingest/src/pipeline.rs:1016 and travel in the SAME ChangeSet as the walked paths pushed at :1027. Failing case: a second apply, which would make a crash between the two leave a torn graph.",
+    "The declaration reaches the pipeline in exactly the shape T0-D2-K ruled. An authoritative walk with no declaration FAILS LOUD with a typed error naming the missing key. Failing case: a compiled default substituted at the pipeline, which is the taxonomy HYLLA.md section 1 forbids.",
+    "A non-authoritative write - GDD, concept, enrichment - carries no evict_file_paths and needs no declaration, matching the gate already present at crates/hylla-storage-libsql/src/apply.rs:1602.",
+    "Probe leg A flips ACCEPT-GREEN and leg C flips ACCEPT-GREEN on the merged tree.",
+    "LEG C RE-RUN AGAINST A T0-D1-ONLY TREE MUST PRINT CONTROL-RED. The expected verdict is named in advance. Failing case: the D1-only rerun comes back GREEN - that does not confirm the fix, it proves T0-D1 is OVER-BROAD and is a BLOCKING over-eviction finding.",
+    "A FileWork::Skipped file is not evicted, asserted end to end through a real ingest, not only at the inventory unit level.",
+    "The T0-P2 partial-ingest baseline still holds through the full pipeline. Failing case: the non-walked subtree retiring once the inventory is live.",
+    "The ingest report states the vanished count truthfully and separately from files_ingested. Failing case: a silent eviction with no reported number."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "T0-D2-c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

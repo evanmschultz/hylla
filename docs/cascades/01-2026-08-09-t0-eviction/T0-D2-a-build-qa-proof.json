@@ -1,0 +1,41 @@
+{
+  "id": "T0-D2-a-build-qa-proof",
+  "cascade": "t0-eviction",
+  "parent": "T0-D2",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: T0-D2-a",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The declaration half of FK-2 arm i. A new crates/hylla-config/src/ingest.rs ships INGEST_DEFAULTS_TOML declaring ingest.file_root_kinds plus a fail-loud provenance-tracked resolver, mirroring PDF_GATE_DEFAULTS_TOML at crates/hylla-config/src/pdf_gate.rs:38 and resolve_pdf_gate_caps at crates/hylla-config/src/pdf_gate.rs:108. Wiring into production cascades is T0-D2-d1 and T0-D2-d2 - this droplet ships the definition and the resolver only, and is NOT acceptable on its own as evidence that anything reads them.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "T0-D2-a"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "INGEST_DEFAULTS_TOML declares ingest.file_root_kinds as a TOML array, and resolve_file_root_kinds returns a Resolved value carrying provenance, so hylla config show style diagnostics report which layer supplied it.",
+    "THE DEFAULT SET IS EXACTLY THE KINDS WHOSE NodeCore.name IS THE WALKED RELATIVE PATH VERBATIM: code.File at crates/hylla-ingest/src/builder/code.rs:651-652, doc.File at crates/hylla-ingest/src/builder/doc.rs:315-316, doc.Doc at crates/hylla-ingest/src/builder/docload.rs:203-204. A test asserts each name equals the file_segment. Failing case: doc.Page, whose name is page-N at crates/hylla-ingest/src/builder/docload.rs:228-229, or doc.Chunk at crates/hylla-ingest/src/builder/chunk.rs:314-315, or registry.SlotAnchor, whose name is a slug at crates/hylla-ingest/src/builder/code.rs:668-669, appearing in the default list.",
+    "An absent key is a loud typed MissingKey, never an empty list. Failing case: absence resolving to an empty Vec - an empty inventory is silently a no-op and reproduces the absence-means-unlimited hazard DL-227 names.",
+    "An explicitly declared EMPTY array is a loud typed error too, since it disables the inventory entirely. Failing case: a silently accepted empty declaration.",
+    "A TOML file layer overrides the list and reports File provenance, at the same precedence as every other key.",
+    "ENV OVERRIDE MUST FAIL LOUD. crates/hylla-config/src/layers.rs:180-191 infer_value can only produce Boolean, Integer, Float or String, so an array-valued key cannot be set from the environment. A test asserts the env form yields a typed Deserialize error. Failing case: an env string silently resolving to a one-element or empty list.",
+    "A non-string element in the array is a typed Deserialize error naming the key."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "T0-D2-a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

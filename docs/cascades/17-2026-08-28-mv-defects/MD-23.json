@@ -1,0 +1,46 @@
+{
+  "id": "MD-23",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Two rustdocs overstate what a test harness must do and what a crate does not depend on",
+  "objective": "Two statements survive that a future reader will re-flag, both found while fixing their neighbours. crates/hylla-cli/src/cmd/workflow.rs:10-11 says hylla-runtime is a crate hylla-cli does not yet depend on; the dependency EXISTS - capability.rs:17 imports mint_and_record_root - and the sentence is only defensible if the reader binds 'which' to the empty run module rather than to the crate. An ambiguous antecedent in an agent-ingested docstring is a false fact waiting to be extracted. Separately, crates/hylla-cli/src/cmd/mod.rs:415-417 says the flatten harness is what the capability tests MUST use, while capability.rs already parses the real Cli tree - so the instruction is not true of the code beside it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-16",
+    "MD-1"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/workflow.rs",
+    "crates/hylla-cli/src/cmd/mod.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "NEITHER STATEMENT CAN BE READ AS FALSE. The dependency sentence either names the empty run MODULE unambiguously or drops the dependency claim; the harness sentence describes what the flatten isolates rather than what tests must use. FALSIFIER: a reader binding the pronoun to the crate and getting a false statement.",
+    "Each surviving sentence is verified against the real command tree and the real manifest before it is written.",
+    "WHY, never HOW and never history. No dates, no round numbers, no cascade or DL references as narrative. If a docstring's only content was the overstatement, deleting it is correct.",
+    "ZERO non-comment lines change."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 6,
+    "test_loc": 0,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-cli --locked"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

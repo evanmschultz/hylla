@@ -1,0 +1,37 @@
+{
+  "id": "MD-22-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: MD-22",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: crates/hylla-config/src/lib.rs:353 renders InvalidProviderKeyEnvVar as 'expected [A-Z_][A-Z0-9_]* outside the reserved HYLLA_ config prefix'. That text is now incomplete: parse also refuses on length, so a name rejected for being 96 bytes long is told its CHARACTER CLASS is wrong. An operator reading it will re-check a charset that was never the problem, and the one signal that would tell them what happened - the length ceiling - is absent. A refusal that names the wrong cause is worse than a terse one.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-22"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE RENDERED MESSAGE NAMES THE LENGTH CEILING, and a length rejection is distinguishable from a charset rejection by reading the message alone. FALSIFIER: a 96-byte uppercase-alphanumeric name whose rendered error mentions only the character class.",
+    "THE REJECTED STRING STILL NEVER APPEARS in any rendering - Display, alternate, Debug or alternate Debug. The value may itself be the secret, which is the whole reason the error names only the declaration.",
+    "The ceiling in the message is DERIVED from the constant, not transcribed. FALSIFIER: changing MAX_LEN and the message still quoting the old number."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-22",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

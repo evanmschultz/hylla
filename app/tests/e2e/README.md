@@ -1,10 +1,30 @@
-# Running the e2e specs against the live devserver
+# Running the e2e specs
 
-Playwright's `webServer` starts Vite only. The specs in this directory dial a Rust
-devserver on `127.0.0.1:4952` (override with `HYLLA_FE_API_ADDR`), started
-out-of-band by the operator. No devserver = `ECONNREFUSED`, not a product failure.
+`pnpm test:e2e` needs no operator setup: `playwright.config.ts`'s `webServer` array
+starts THREE processes, one at a time, each ready before the next.
+
+1. A loopback openai-compat embeddings fixture on `127.0.0.1:4953` — arity only, so the
+   tier needs no key and no network.
+2. The Rust devserver on `127.0.0.1:4952`, run with `--seed-fixture` and a
+   `settings-db` under Playwright's output dir. Readiness is `GET /graph_stats`, so
+   ready means the seeding ingest LANDED rather than merely bound.
+3. Vite on `localhost:1420` (`strictPort`, `vite.config.ts`), which the specs dial
+   through `baseURL`.
+
+The order is load-bearing. The devserver seeds through the real ingest path BEFORE it
+binds, so the fixture must already answer by then; and Vite waited on first turns a cold
+devserver build into a Vite timeout. A Vite bound to no backend serves an empty state
+that reads as a silent false-PASS (HYLLA.md §9).
+
+`127.0.0.1:4952` is a pinned cross-language contract (`SPEC.md` DES-154) because the Rust
+bind default and the TypeScript client default are independently compiled constants with
+no shared source. Both that default and its override variable `HYLLA_FE_API_ADDR` are
+declared in `crates/hylla-fe-api/src/bin/devserver.rs`; the harness overrides neither.
 
 ## The devserver refuses to start without an embeddings declaration
+
+The harness passes its own declaration to the devserver; the exports below are the
+equivalent for a devserver run by hand against a real route.
 
 Hylla chooses no provider, model, dimension, cap, or fallback. `models.embed_content`
 plus the `[providers.<name>]` table it routes to are resolved at startup; any absent

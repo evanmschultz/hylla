@@ -1,0 +1,37 @@
+{
+  "id": "MV-V-b2-build-qa-proof",
+  "cascade": "mcp-vector",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: MV-V-b2",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: LIVE DEFECT IN MAIN, found by build-QA. The vector arm refuses a version_range and a cursor, but never reads fields, imports, language or kind. All four are KNOWN fields, so deny_unknown_fields accepts them and the arm then discards them. The imports case is the sharpest: without a mode it selects a dedicated import-site reverse lookup; with a mode it is dropped and a free-text nearest-neighbour search runs instead - a different question answered silently. The params rustdoc says verbatim that NO SILENT CAPS applies just as much to 'the input you sent was ignored' as to output truncation, and the shipped wire description enumerates four refusals that do not include these.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-b2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Each of the four filters is either HONOURED or REFUSED with a typed error naming which one. Never discarded.",
+    "The wire description matches the implementation exactly - today it enumerates four refusals and the code performs more.",
+    "FALSIFIER: a vector query carrying language and kind must not return hits from another language or kind. Every existing vector test leaves these four at default, which is why this shipped."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-b2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

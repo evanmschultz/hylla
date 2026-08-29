@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The persistence boundary refuses what the validator rejects",
   "objective": "THE HALF THAT ACTUALLY CLOSES THE DOOR. crates/hylla-settings/src/harness.rs:177 binds api_key_env_var into the upsert with no validation at all - rg EnvVarName over that crate returns ZERO - so today a value of any length lands in settings.db. hylla-settings now depends on hylla-config, so the boundary calls the SAME validator rather than growing a second copy. Two copies of this rule is the failure mode, not the fix.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "MD-17a"
@@ -33,13 +33,19 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -E 'test(env_var_name)'"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings"
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29",
+      "author": "orchestrator",
+      "body": "THE SECURITY HOLE IS CLOSED, AND BOTH LOAD-BEARING CLAUSES ARE PROVEN THE WAY THEY WERE WRITTEN TO BE. The refusal clause does not stop at an error return - the test READS THE TABLE BACK through libsql's own engine with a count and gets zero, which is the difference between a rejection and a partial upsert that returned Err after writing. The drift clause is asserted as an OUTCOME over a ten-case table spanning the bound, both sides of MAX_LEN, the character class, the empty string and the reserved prefix: harness_upsert's accept-or-reject decision must equal the validator's for every case, so a divergent second copy fails and so does a future edit that moves one rule and not the other. The guard fires from BOTH write paths - the upsert and the default-profile seeding loop - which is a site I had not named and the builder found. rg for EnvVarName across the crate returns the import and the ONE call, so no second copy of the rule exists. Audit stream: 31 calls, graphify first, six Edits across the two declared paths, zero git mutations, zero out-of-scope. 117 of 117 green. PLAN DEFECT the builder caught and I own: the record's validation_plan filter would have matched NEITHER new test; it ran the full package instead, which is what I should have written."
+    }
+  ],
   "outcome": null
 }

@@ -69,6 +69,17 @@ pub enum ModelError {
     #[error("branch must not be empty")]
     EmptyBranch,
 
+    /// An [`artifact::ArtifactRef`] field carried a C0 (`0x00`-`0x1f`) or DEL
+    /// (`0x7f`) byte. Artifact ids and branches come from ingest input, which
+    /// is UNTRUSTED, and they are interpolated into pasteable shell commands;
+    /// `shlex` cannot escape those bytes, so a pty destination executes them.
+    /// Rejected at the parse boundary rather than at a renderer: a `Display`
+    /// impl cannot fail, so a rejection there could only be a silent
+    /// substitution. `field` names the offending field — NEVER the rejected
+    /// value, which may itself be a secret or hostile payload.
+    #[error("{field} must not contain control characters (0x00-0x1f or 0x7f)")]
+    ControlCharacter { field: &'static str },
+
     /// A [`snapshot::SnapshotWindow`] may only close forward: `version_end`
     /// must be strictly greater than `version_start`. This is the same
     /// forward-only-ingest invariant enforced at the storage `apply()` layer,

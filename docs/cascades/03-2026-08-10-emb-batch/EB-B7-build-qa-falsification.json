@@ -1,0 +1,38 @@
+{
+  "id": "EB-B7-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: EB-B7",
+  "objective": "Attack to REFUTE. Hunt: a clause no test can fail; a mechanism or a duty standing in for an outcome; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; an over-budget droplet. TARGET OBJECTIVE: TWO resolvers exist. The shared DL-161-conformant one is crates/hylla-ingest/src/content_runtime.rs:239, whose own module docstring at crates/hylla-ingest/src/content_runtime.rs:3-6 states it exists BECAUSE the CLI-local copy was the DL-161 defect. The CLI-local copy is still live at crates/hylla-cli/src/cmd/common.rs:277, it is anyhow-string-based rather than typed, and at crates/hylla-cli/src/cmd/common.rs:281-283 it returns Ok of None whenever no embedding dim resolved. crates/hylla-cli/src/cmd/ingest.rs:190 calls the CLI copy and crates/hylla-cli/src/cmd/ingest.rs:192 then proceeds with a pipeline carrying no embedding runtime, which is the vector-less publish HYLLA section 1 EMBEDDINGS REQUIRED forbids for an ingest containing eligible content. Delete the duplicate, route crates/hylla-cli/src/cmd/ingest.rs:189 through the shared resolver, and let its typed rejection reach the CLI edge. RISKY: this changes ingest from succeeding to hard-failing on configurations that previously worked.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B7"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A grep for the CLI-local resolver name inside crates/hylla-cli returns only the shared re-export, not a second definition. Failing case: two resolvers still exist.",
+    "An ingest over a repo containing eligible content nodes with NO models.embed_content declaration REJECTS before any corpus mutation, with an error naming the missing declaration. Verified by asserting that the corpus HEAD snapshot is unchanged after the failed run, not by reading the error text alone.",
+    "An ingest with a COMPLETE declaration still succeeds and still writes embedding rows, enumerated by node_id and not by the star form of count (DL-192).",
+    "The CLI-edge error preserves the shared resolver TYPED source rather than flattening it to a string. Failing case: an operator sees generic context with no named key."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B7",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

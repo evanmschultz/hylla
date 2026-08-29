@@ -1,0 +1,38 @@
+{
+  "id": "MD-10-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: MD-10",
+  "objective": "Attack to REFUTE. Hunt: a clause no test can fail; a mechanism or a duty standing in for an outcome; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; an over-budget droplet. TARGET OBJECTIVE: VACUOUS ORACLE, replace, never delete and never reword. crates/hylla-mcp/src/lib.rs:1222-1240, anchor_state existing, is every_wire_name_in_the_tools_module_docs_is_a_live_registry_entry. It slices the pub mod tools block at crates/hylla-mcp/src/lib.rs:1225-1231, collects the documented names at crates/hylla-mcp/src/lib.rs:1233, checks each is live at crates/hylla-mcp/src/lib.rs:1234, then asserts names.len is at least 20 at crates/hylla-mcp/src/lib.rs:1235-1239. Both legs are one-directional. Every name still present is checked, and the floor is slack, so REMOVING a real name from the docs leaves the set smaller but still above 20 and the test stays green. Sol proved it. FIX. Assert SET EQUALITY between the documented names and the live registry wire names, exactly as the sibling test already does at crates/hylla-mcp/src/lib.rs:1293-1304, anchor_state existing, for the per-file headers. The slack floor then has nothing left to guard and is subsumed rather than deleted. ORDERING. Serial in the hylla-mcp lane behind MD-3. RECORD DEFECT FOR ORCH TO REPAIR, acceptance is write-once and the planner could not fix it after creation. Acceptance clause 3 names the per-file header test by an UNQUALIFIED file name. It means crates/hylla-mcp/src/lib.rs:1250-1305. Same test, same lines, qualified path. NOTE: acceptance clause three carries the documented exception path; the objective must not describe it as qualified by the documented exception.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-10"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The documented name set is asserted EQUAL to the live registry wire-name set. Deleting one name from the tools module docs must turn this RED, and adding a name no registry entry backs must also turn it RED. State both observed failures from actual mutated runs, because a QA twin cannot execute a discrimination mutation.",
+    "The slack length floor is gone, and the report states which assertion now covers what it was standing in for. A floor left beside an equality assertion is dead weight that reads as a second oracle.",
+    "The per-file header test at crates/hylla-mcp/src/lib.rs:1250-1305 stays green unmodified. Both oracles must agree on the same live set, so a divergence between them is itself a failure.",
+    "A live registry entry flagged planned is still excluded exactly as today, asserted rather than assumed."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-10",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

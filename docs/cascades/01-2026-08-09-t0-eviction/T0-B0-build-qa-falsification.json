@@ -1,0 +1,37 @@
+{
+  "id": "T0-B0-build-qa-falsification",
+  "cascade": "t0-eviction",
+  "parent": "T0",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: T0-B0",
+  "objective": "Attack to REFUTE. Hunt: a clause no test can fail; a mechanism or a duty standing in for an outcome; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; an over-budget droplet. TARGET OBJECTIVE: changeset.rs:42-48 states that incident EDGE windows are left open today and that closing them is a DEFERRED decision. Both clauses are FALSE - refuted by the CALL to close_incident_edges on the evict path at crates/hylla-storage-libsql/src/apply.rs:1680 (its definition at :1836 proves only that the function exists) and by the shipped port contract at crates/hylla-test-support/src/contract.rs:5160-5230. Doc comment only, no behaviour change.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "T0-B0"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The docstring states current behaviour - eviction closes node windows AND incident edges.",
+    "No reference to a DEFERRED decision on incident edges survives in that docstring.",
+    "cargo xtask ci green."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "T0-B0",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

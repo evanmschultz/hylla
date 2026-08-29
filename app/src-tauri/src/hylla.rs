@@ -741,8 +741,20 @@ mod tests {
             .expect("graph_head_impl before");
         assert_eq!(before, GraphHead::default(), "empty store = zero marker");
 
+        // Eligible content nodes are a property of the fixture bytes: one file
+        // node per file plus one node per declaration in it. Deriving the
+        // expectation here keeps it moving with the fixture.
         let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(dir.path().join("lib.rs"), "fn foo() -> i32 { 1 }\n").expect("write");
+        let fixture: [(&str, &[&str]); 1] = [("lib.rs", &["alpha", "beta", "gamma"])];
+        let mut expected_embedded: u64 = 0;
+        for (file, decls) in fixture {
+            let source: String = decls
+                .iter()
+                .map(|d| format!("fn {d}() -> i32 {{ 1 }}\n"))
+                .collect();
+            std::fs::write(dir.path().join(file), source).expect("write");
+            expected_embedded += u64::try_from(decls.len() + 1).expect("fixture count fits u64");
+        }
         let repo = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).expect("utf8 tempdir");
         let summary = ingest_start_impl(
             &state,
@@ -755,14 +767,18 @@ mod tests {
         .await
         .expect("ingest_start_impl");
 
-        // Embeddings LAND, not merely "the refusal stopped firing": the count
-        // comes from the report and the rows are read back through the real
-        // vector index, so a runtime that embedded nothing still reds.
+        // Embeddings LAND, not merely "the refusal stopped firing": the rows
+        // are read back through the real vector index and counted against the
+        // fixture-derived expectation, so the report is a second checked claim
+        // rather than the oracle.
         let embedded = summary
             .embedded
             .expect("a declared runtime reports an embedded count");
-        assert!(embedded > 0, "fixture carries eligible content");
-        let probe_k = u32::try_from(embedded).expect("embedded count fits u32") + 8;
+        assert_eq!(
+            embedded, expected_embedded,
+            "the report must agree with the fixture, not define the answer"
+        );
+        let probe_k = u32::try_from(expected_embedded).expect("expected count fits u32") + 8;
         let hits = Storage::vector(storage.as_ref())
             .expect("configured width exposes vector capability")
             .top_k(
@@ -774,8 +790,8 @@ mod tests {
             .expect("real vector query");
         assert_eq!(
             u64::try_from(hits.len()).expect("hit count"),
-            embedded,
-            "every embedded node is queryable as a persisted row"
+            expected_embedded,
+            "every eligible fixture node is queryable as a persisted row"
         );
 
         let after = graph_head_impl(&state, Some(scope))

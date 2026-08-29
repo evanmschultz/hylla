@@ -89,10 +89,9 @@ mod tests {
 
     use super::*;
 
-    /// Test-only `Parser` wrapper: `WorkflowArgs` is an `Args` fragment and the
-    /// `workflow` subcommand is not yet in `Commands` (a later droplet owns
-    /// `cmd/mod.rs`), so `Cli::parse_from` cannot reach it. Flattening gives the
-    /// SAME clap parse of the SAME production struct.
+    /// Flattens the `Args` fragment so a refusal here is attributable to the arg
+    /// contract alone, independent of dispatch wiring; the same cases through the
+    /// wired `Cli` tree are locked in `cmd::mod`.
     #[derive(Debug, Parser)]
     struct Harness {
         #[command(flatten)]

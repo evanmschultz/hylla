@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The env var name validator gains a length bound and states its residual",
   "objective": "hylla-config's EnvVarName::parse accepts [A-Z_][A-Z0-9_]* with NO length bound, so a pasted secret that happens to be uppercase alphanumeric passes as a NAME. This half lands the bound and the honest documentation, in the crate that owns the rule, and can be graded alone.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "MD-SEAL"
@@ -40,6 +40,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29",
+      "author": "orchestrator",
+      "body": "BYTE-VERIFIED. Audit stream: 13 calls, graphify first, three Edits to the one declared path, zero git mutations, zero out-of-scope. MAX_LEN is 64 at providers.rs:91 with the rationale stated as WHY - roughly twice the realistic name ceiling, so an unusual genuine declaration still parses and a pasted key does not. The residual is ASSERTED rather than merely documented: a second test accepts a short name-shaped secret, which is the honest shape for a hole that cannot be closed by inspection. The four-rendering leak assertion covers Display, alternate, Debug and alternate Debug. I ran the FULL package rather than the record's filter - 129 tests, 129 passed - because the builder correctly flagged that the filter misses two pre-existing tests exercising the same parse it changed."
+    }
+  ],
   "outcome": null
 }

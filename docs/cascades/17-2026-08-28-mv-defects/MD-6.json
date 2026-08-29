@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Replace the source-substring release-safety oracle with an executed one",
   "objective": "VACUOUS ORACLE, replace, never delete and never reword. crates/hylla-fe-api/src/api.rs:1850-1864, anchor_state existing, is the_overwrite_guard_survives_a_release_build. It include_str's its own file at crates/hylla-fe-api/src/api.rs:1852, slices the with_content_embedding setter body, and asserts the text does not contain debug_assert and does contain assert. That is inspection of source form, not behaviour. Its own doc comment at crates/hylla-fe-api/src/api.rs:1846-1849 concedes the reason, that the two should_panic locks at crates/hylla-fe-api/src/api.rs:1828-1844 run with debug-assertions ON. The finding is that an if cfg debug_assertions block wrapping the assertion passes this oracle while a release build silently overwrites. FIX, two parts. First make the guard profile-independent in the production setter with_content_embedding, anchor_state existing, so no debug or release distinction exists for it to hide behind. An explicit conditional panic rather than an assertion macro removes the whole class. Second replace the source-scan test with an EXECUTED proof, running the guard behaviour under a release profile so the oracle observes the built artifact rather than the bytes that produced it. UNKNOWN TO SETTLE IN BUILD, do not assume. Whether cargo nextest run --cargo-profile release is available and honoured on this toolchain. If it is not, escalate to orch rather than falling back to another source scan. Manifest profile edits are an ORCH ACTION, builders never edit manifests. RECORD DEFECT FOR ORCH TO REPAIR, acceptance is write-once and the planner could not fix it after creation. Acceptance clause 2 names the two should_panic locks by an UNQUALIFIED file name. It means crates/hylla-fe-api/src/api.rs:1828-1844. Same tests, same lines, qualified path. THE SHAPE IS SETTLED AND NOTHING IS DELEGATED: the replacement runs the guard under a RELEASE profile and asserts BEHAVIOUR - that the overwrite is still refused when debug assertions are compiled out - rather than inspecting source text. The dispatchable validation plan already assumes that availability, so leaving it open in the objective would invite a builder to pick a different shape than the one the plan grades.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-SEAL"
@@ -55,6 +55,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "THE OBJECTIVE LEFT OPEN WHAT THE VALIDATION PLAN ALREADY ASSUMED SETTLED. A builder reading top to bottom would have treated the profile question as theirs to answer and could have chosen a shape the plan cannot grade. Settled in both fields."
+    },
+    {
+      "ts": "2026-08-29",
+      "author": "orchestrator",
+      "body": "BYTE-VERIFIED, AND THIS IS THE STRONGEST DISCRIMINATION PROOF IN THE CASCADE. The builder injected the EXACT defeating shape I named in the brief - the cfg!(debug_assertions) wrapper that contains no debug_assert token and is equally compiled out in release - and showed the NEW oracle going red under a release profile with the literal failure pasted, then restored and showed all three overwrite tests green. The old oracle would have passed that mutation, which is precisely why it was worthless. Two things settled empirically rather than assumed, both worth keeping: nextest honours --cargo-profile release here, and the release profile's panic=abort does NOT reach test targets, so should_panic and catch_unwind both work under it. include_str over the file now returns ZERO, so no test in it reads its own bytes. The production guard changed from an assert to an explicit panic with a byte-identical message, so the two pre-existing should_panic locks still match and were not weakened to accommodate the new test. 43 of 43 green. Sizing came in UNDER plan."
     }
   ],
   "outcome": null

@@ -227,6 +227,56 @@ pub struct VectorMode {
     pub k: u32,
 }
 
+/// Mints [`VectorRefusal`]'s variants, its iterable inventory and its
+/// description mapping from ONE list, so a variant that exists but is
+/// undescribed is unrepresentable. An exhaustive `match` alone would not buy
+/// this: it forces every variant to be HANDLED but offers no way to ITERATE
+/// them, leaving a separately-written description list free to go stale
+/// against the surface agents read.
+macro_rules! vector_refusals {
+    ($($variant:ident($param:literal) => $why:literal),+ $(,)?) => {
+        /// A retrieval predicate vector mode cannot honour. `VectorIndex::top_k`
+        /// takes an embedding, a `k` and a scope and nothing else, so any of
+        /// these could only be dropped while the caller believes it filtered —
+        /// the input-was-ignored half of SPEC §1.1.22 NO SILENT CAPS. One
+        /// variant per predicate, each naming its own wire param: a catch-all
+        /// would tell a caller nothing it did not already know.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum VectorRefusal {
+            $(
+                #[doc = $why]
+                $variant {
+                    /// Wire param name the caller supplied.
+                    param: &'static str,
+                },
+            )+
+        }
+
+        impl VectorRefusal {
+            /// Declaration-order inventory — the iterable the generated tool
+            /// description is built from, never a hand-kept parallel list.
+            pub const ALL: &'static [Self] = &[$(Self::$variant { param: $param }),+];
+
+            /// The refused wire param.
+            pub const fn param(self) -> &'static str {
+                match self { $(Self::$variant { param } => param),+ }
+            }
+
+            /// Why vector retrieval cannot honour it.
+            pub const fn why(self) -> &'static str {
+                match self { $(Self::$variant { .. } => $why),+ }
+            }
+        }
+    };
+}
+
+vector_refusals! {
+    Fields("fields") => "field selection is a keyword-index concept; the vector index scores whole persisted embeddings",
+    Imports("imports") => "the imports facet is a reverse edge lookup, not a nearest-neighbour query",
+    Language("language") => "top-k retrieval carries no language predicate; filtering after the fact would silently shrink k",
+    Kind("kind") => "top-k retrieval carries no kind predicate; filtering after the fact would silently shrink k",
+}
+
 /// Wire params for `hylla_search`.
 ///
 /// `deny_unknown_fields`: an extra/misspelled param (e.g. a caller sending
@@ -816,6 +866,49 @@ mod tests {
             inner.iter().any(|f| f.as_str() == Some("k")),
             "k must be schema-required: {schema}"
         );
+    }
+
+    /// One variant per discarded predicate, no catch-all: the caller must learn
+    /// WHICH param was refused.
+    #[test]
+    fn vector_refusal_names_every_discarded_predicate_exactly_once() {
+        let params: Vec<&str> = VectorRefusal::ALL.iter().map(|r| r.param()).collect();
+        let mut sorted = params.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(
+            sorted,
+            ["fields", "imports", "kind", "language"],
+            "{params:?}"
+        );
+    }
+
+    /// The param names are asserted against the schema an MCP client actually
+    /// reads, so renaming a wire field cannot leave a refusal pointing at a
+    /// param that no longer exists.
+    #[test]
+    fn vector_refusal_params_are_real_search_params_properties() {
+        let schema =
+            serde_json::to_value(schemars::schema_for!(SearchParams)).expect("schema JSON");
+        for refusal in VectorRefusal::ALL {
+            assert!(
+                schema["properties"][refusal.param()].is_object(),
+                "`{}` is not a wire property: {schema}",
+                refusal.param()
+            );
+        }
+    }
+
+    /// The description mapping is total and distinct — a shared or empty reason
+    /// is the staleness the single macro invocation exists to prevent.
+    #[test]
+    fn vector_refusal_descriptions_are_present_and_distinct() {
+        let mut whys: Vec<&str> = VectorRefusal::ALL.iter().map(|r| r.why()).collect();
+        assert!(whys.iter().all(|w| !w.trim().is_empty()), "{whys:?}");
+        let total = whys.len();
+        whys.sort_unstable();
+        whys.dedup();
+        assert_eq!(whys.len(), total, "duplicated reason: {whys:?}");
     }
 
     /// An agent reads the description INSTEAD of this source, so it is locked

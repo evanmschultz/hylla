@@ -1,0 +1,37 @@
+{
+  "id": "EB-B1c-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB-B1",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: EB-B1c",
+  "objective": "Attack to REFUTE. Hunt: a clause no test can fail; a mechanism or a duty standing in for an outcome; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; an over-budget droplet. TARGET OBJECTIVE: AlgoModelSetting at crates/hylla-config/src/models.rs:297 is the FE and orch-MCP editable write DTO, carrying deny_unknown_fields at crates/hylla-config/src/models.rs:296. Without the new leaf here, an FE payload declaring max_batch_tokens is REJECTED as an unknown field, so the key would be reachable only by hand-edited TOML while HYLLA section 1 requires tiering keys editable FE and orch MCP. Add the Option i64 field beside crates/hylla-config/src/models.rs:308 and the non-positive guard in validate beside crates/hylla-config/src/models.rs:359-366, so a bad value is loud at the WRITE boundary rather than at the next resolve. i64 deliberately, matching the surrounding integer leaves, so a negative is a typed error and not a u64 wrap. Same file as EB-B1a and EB-B1b, hence chained.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1c"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "AlgoModelSetting carries max_batch_tokens as Option i64 and validate rejects a zero or negative value with a typed ConfigError naming the algo and the value, mirroring the max_input_tokens arm at crates/hylla-config/src/models.rs:359-366. Failing case: a zero batch budget round-trips through validate and is persisted.",
+    "An ABSENT max_batch_tokens still validates. DL-227 part 2 makes the key optional, so every existing settings row and fixture that declares no batch budget must keep passing. Failing case: validate begins rejecting the entry at crates/hylla-config/src/models.rs:866 style fixtures.",
+    "deny_unknown_fields at crates/hylla-config/src/models.rs:296 survives. A typo such as max_batch_token still fails loud. Failing case: the field is added in a shape that also admits arbitrary keys."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,39 @@
+{
+  "id": "PC-B6-build-qa-proof",
+  "cascade": "pdfcaps",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: PC-B6",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: hylla-config/src/pdf_gate.rs states in three places that hylla-doc does not yet consume this cascade. Once it does, those sentences become false claims in the exact file a reader consults for the contract. Doc-comment-only edit, 1 touched symbol, ~10 prod LOC, 1 prod file. Also corrects the conditional cycle claim at :17-19.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PC-B6"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "`rg -n 'consumes this cascade",
+    "Until hylla-doc' crates/hylla-config/src/pdf_gate.rs` returns ZERO hits.",
+    "The module doc at :17-23 states accurately that hylla-config carries no hylla dependencies and that the mapping to hylla_doc::gate::PdfGateCaps now happens at the site PC-FORK ruled, naming that site by path.",
+    "The lockstep guard test config_defaults_mirror_hylla_doc_gate_constants (:148) is KEPT and its docstring's 'a QA finding until hylla-doc consumes this cascade' is rewritten to state what divergence means now.",
+    "ZERO executable lines change: the diff shows only comment and doc lines, and cargo nextest run -p hylla-config is green with no assertion edits."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PC-B6",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

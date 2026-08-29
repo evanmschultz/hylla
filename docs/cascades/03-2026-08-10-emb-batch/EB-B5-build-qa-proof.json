@@ -1,0 +1,38 @@
+{
+  "id": "EB-B5-build-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: EB-B5",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: CONDITIONAL on EB-P1 answering Q1 as FALSE. crates/hylla-llm/src/guard.rs:229 LENGTH_CODES holds exactly one code and crates/hylla-llm/src/guard.rs:238 holds five message markers, all of which name PER-INPUT length. An aggregate per-request rejection may carry neither, in which case crates/hylla-llm/src/guard.rs:203 treats it as batch-fatal and the bisect never runs. If EB-P1 captured a body that does not classify, extend the tables using ONLY that captured body, and keep the aggregate case DISTINGUISHABLE from the per-item case so an aggregate rejection is never lowered into a per-item TooLong slot that would mark an innocent node rejected. Same file as EB-B4, hence blocked on it. If EB-P1 answers Q1 TRUE, this node is RETIRED.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B5"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every marker or code added is quoted from the EB-P1 capture. The comment at crates/hylla-llm/src/guard.rs:228 says extend only against real captured bodies, never guess, and that constraint holds. Failing case: a marker string with no captured body behind it.",
+    "The exclusion documented at crates/hylla-llm/src/guard.rs:231-235 survives: an OUTPUT length or max_tokens rejection still does NOT classify as input length. A test asserts the negative case with a real captured output-length body.",
+    "An aggregate rejection does NOT become a per-item TooLong for an under-cap input. State the mechanism that prevents it. Failing case: after this change, a node whose own input is well under max_input_tokens is persisted with a rejection flag.",
+    "With EB-B4 landed the aggregate rejection should be UNREACHABLE on a correctly declared budget. This node exists as the backstop for a stale or wrong declaration, and its tests must exercise it directly rather than relying on it being reachable through the planner."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

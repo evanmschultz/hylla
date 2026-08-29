@@ -146,6 +146,21 @@ pub enum SettingsError {
         names: Vec<String>,
     },
 
+    /// A caller tried to persist a [`crate::HarnessProfile`] whose
+    /// `api_key_env_var` is not a canonical variable NAME. settings.db holds
+    /// NAMES only (HYLLA.md §12), and length plus character class is the one
+    /// signal separating a name from a pasted credential, so the write is
+    /// refused before serialization rather than storing a possible secret.
+    /// The rejected string is NEVER carried here — it may BE the secret.
+    #[error("harness profile {name:?} declares an invalid api_key_env_var: {source}")]
+    InvalidApiKeyEnvVar {
+        /// The offending profile's name (v11 PK).
+        name: String,
+        /// The shared validator's refusal, naming the declaration only.
+        #[source]
+        source: hylla_config::ConfigError,
+    },
+
     /// `PRAGMA secure_delete=ON` was issued but read back as something other
     /// than `1`. The pragma is per-connection and OFF by default (probed:
     /// `docs/evidence/D2A_V10_MECHANISM.txt` — `secure_delete_default=0`, and

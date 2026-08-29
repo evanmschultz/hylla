@@ -1,0 +1,38 @@
+{
+  "id": "MD-11-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: MD-11",
+  "objective": "Attack to REFUTE. Hunt: a clause no test can fail; a mechanism or a duty standing in for an outcome; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; an over-budget droplet. TARGET OBJECTIVE: UNORACLED SURFACE, and the five spans a prior droplet fixed there can regress silently. The sweep in crates/hylla-mcp/src/lib.rs covers exactly two surfaces. The pub mod tools block, sliced at :1225-1231, anchor_state existing, and the thirteen tools submodule headers listed at :1251-1265, anchor_state existing. crates/hylla-mcp/src/registry.rs and crates/hylla-mcp/src/error.rs are in neither, and both carry wire-name claims in comments. Byte-verified. registry.rs matches hylla_ on 120 lines, error.rs carries hylla_graph_edit at :19, :35 and :146, hylla_submit_summary at :331 and more. FIX. Extend the sweep to those two files. THE HARD PART, AND IT IS WHY THIS IS ITS OWN DROPLET. Those files also mention CRATE names and error identifiers that share the hylla underscore prefix. error.rs carries hylla_settings at :12 and :169, hylla_ingest at :273 and hylla_error at :189, :277, :355, :371 and :391, none of which are wire names. A sweep that cannot tell those apart either fails on legitimate prose or is tuned so loose it proves nothing. Re-derive every one of those line numbers, they are hints. ORDERING. Serial in the hylla-mcp lane behind MD-10, same file.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-11"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The sweep reads registry.rs and error.rs and validates every wire-name claim in their comments against the live registry. Introducing a comment naming a tool that does not exist in either file must turn this RED.",
+    "The sweep does NOT fire on the crate names and error identifiers those files legitimately carry. Enumerate the exact spans it must not flag, drawn from real bytes, and assert the sweep passes over the file as it stands today before any fix. A rule that reds on current main is not shipped, it is a false positive.",
+    "Deleting one of the previously fixed wire-name spans from registry.rs or error.rs, or corrupting it to a dead name, must turn this RED. State the observed failure from an actual mutated run, because a QA twin cannot execute a discrimination mutation.",
+    "The discrimination rule is stated in the report as a rule, not as a regex left for a reader to reverse-engineer. If the only workable rule is an explicit allowlist of non-wire identifiers, say so and justify it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-11",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

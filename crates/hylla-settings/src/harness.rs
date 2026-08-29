@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 
 use camino::Utf8PathBuf;
+use hylla_config::EnvVarName;
 use libsql::{Row, Value};
 use serde_json::Value as Json;
 use time::OffsetDateTime;
@@ -135,8 +136,9 @@ impl SettingsDb {
     ///
     /// # Errors
     /// Zero timeout, non-empty `env` ([`SettingsError::EnvValuesNotPersistable`],
-    /// see [`reject_env_values`]), JSON serialization, timestamp formatting, or
-    /// driver failures.
+    /// see [`reject_env_values`]), a non-name `api_key_env_var`
+    /// ([`SettingsError::InvalidApiKeyEnvVar`], see [`reject_non_name_key_var`]),
+    /// JSON serialization, timestamp formatting, or driver failures.
     pub async fn harness_upsert(&self, profile: &HarnessProfile) -> Result<(), SettingsError> {
         if profile.timeout_ms == 0 {
             return Err(SettingsError::InvalidTimeout {
@@ -144,6 +146,7 @@ impl SettingsDb {
             });
         }
         reject_env_values(profile)?;
+        reject_non_name_key_var(profile)?;
         let argv_json = serde_json::to_string(&profile.argv)?;
         let mcp_seed = profile
             .mcp_seed
@@ -241,13 +244,15 @@ impl SettingsDb {
     /// edits. Returns the count actually inserted.
     ///
     /// # Errors
-    /// Non-empty `env` on any default ([`reject_env_values`], same guard as
-    /// [`SettingsDb::harness_upsert`]), JSON/timestamp/driver failures.
+    /// Non-empty `env` or a non-name `api_key_env_var` on any default (same
+    /// guards as [`SettingsDb::harness_upsert`]), JSON/timestamp/driver
+    /// failures.
     pub async fn seed_default_harness_profiles(&self) -> Result<usize, SettingsError> {
         let now = util::now_rfc3339()?;
         let mut inserted = 0usize;
         for profile in default_profiles() {
             reject_env_values(&profile)?;
+            reject_non_name_key_var(&profile)?;
             let argv_json = serde_json::to_string(&profile.argv)?;
             let affected = self
                 .conn()
@@ -309,6 +314,28 @@ fn reject_env_values(profile: &HarnessProfile) -> Result<(), SettingsError> {
         name: profile.name.clone(),
         names: profile.env.keys().cloned().collect(),
     })
+}
+
+/// Preflight: refuses an `api_key_env_var` that is not a canonical variable
+/// NAME, through the SAME [`EnvVarName::parse`] the config cascade resolves a
+/// declared key through — one definition, so the persistence door and the
+/// resolution door cannot decide the same input differently. Called by EVERY
+/// write path, ahead of serialization, so a refused declaration writes nothing.
+///
+/// RESIDUAL: a SHORT name-shaped secret still passes. Nothing here reads the
+/// environment or the credential, so a 20-byte uppercase token is
+/// indistinguishable from a variable name; no validator can close that.
+fn reject_non_name_key_var(profile: &HarnessProfile) -> Result<(), SettingsError> {
+    let Some(declared) = profile.api_key_env_var.clone() else {
+        return Ok(());
+    };
+    EnvVarName::parse(&profile.name, declared).map_err(|source| {
+        SettingsError::InvalidApiKeyEnvVar {
+            name: profile.name.clone(),
+            source,
+        }
+    })?;
+    Ok(())
 }
 
 /// Maps an optional string to a nullable libsql [`Value`].
@@ -600,6 +627,76 @@ mod tests {
         assert_eq!(row.column_count(), 11);
         for (i, name) in expected.iter().enumerate() {
             assert_eq!(row.column_name(i as i32), Some(*name), "column {i} drifted");
+        }
+    }
+
+    /// A pasted credential long enough to be a secret is refused, and the ROW
+    /// IS ABSENT afterwards: an error return alone would still admit a partial
+    /// upsert. Real on-disk db, read back through libsql's own engine.
+    #[tokio::test]
+    async fn upsert_refuses_a_pasted_secret_and_writes_no_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let db = SettingsDb::open(&path).await.expect("open");
+        let pasted =
+            "SK7QP2ZM9X4TVB8CNH3GLW6RYD1EJF5AU0KOI2PS9TXQ4MZV7BND8CGH3RLW6YEJ1F5A".to_owned();
+        assert_eq!(pasted.len(), 68, "must exceed EnvVarName::MAX_LEN");
+        let mut p = sample("omp", 90_000);
+        p.env.clear();
+        p.api_key_env_var = Some(pasted.clone());
+
+        let err = db.harness_upsert(&p).await.expect_err("must reject");
+        assert!(matches!(
+            err,
+            SettingsError::InvalidApiKeyEnvVar { ref name, .. } if name == "omp"
+        ));
+        assert!(
+            !format!("{err}{err:?}").contains(&pasted),
+            "the refusal must never carry the rejected string"
+        );
+
+        let mut rows = db
+            .conn()
+            .query("SELECT count(name) FROM harness_profiles", ())
+            .await
+            .expect("count");
+        let row = rows.next().await.expect("next").expect("one row");
+        assert_eq!(row.get::<i64>(0).expect("count"), 0, "no row may exist");
+    }
+
+    /// The persistence door and the resolution door decide the SAME input the
+    /// SAME way. Asserted as an outcome: a second copy of the rule with any
+    /// different bound or character class fails this table.
+    #[tokio::test]
+    async fn both_doors_agree_on_every_declared_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let db = SettingsDb::open(&path).await.expect("open");
+        let at_limit = "A".repeat(EnvVarName::MAX_LEN);
+        let over_limit = "A".repeat(EnvVarName::MAX_LEN + 1);
+        let cases = [
+            "OPENROUTER_API_KEY",
+            "_LEADING_UNDERSCORE",
+            "",
+            "lowercase_name",
+            "HAS-DASH",
+            "HAS SPACE",
+            "9LEADING_DIGIT",
+            "HYLLA_RESERVED",
+            at_limit.as_str(),
+            over_limit.as_str(),
+        ];
+
+        for (i, case) in cases.iter().enumerate() {
+            let resolution_accepts = EnvVarName::parse("probe", (*case).to_owned()).is_ok();
+            let mut p = sample(&format!("p{i}"), 90_000);
+            p.env.clear();
+            p.api_key_env_var = Some((*case).to_owned());
+            let persistence_accepts = db.harness_upsert(&p).await.is_ok();
+            assert_eq!(
+                persistence_accepts, resolution_accepts,
+                "doors disagree on case {i}"
+            );
         }
     }
 

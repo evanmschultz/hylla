@@ -7,7 +7,7 @@
   "lens": null,
   "title": "A docstring claims a subcommand is unwired that is wired",
   "objective": "crates/hylla-cli/src/cmd/workflow.rs:93-95 states that the workflow subcommand is not yet in Commands and that a later droplet owns cmd/mod.rs. Both halves are false: Commands::Workflow and WorkflowAction::Run are wired and cmd/mod.rs parses through them. Hylla INGESTS this repo and agents generate summaries from these bytes, so a docstring describing a prior state of the code teaches the graph our changelog instead of our system - which is why the comment rule is a hard rule rather than style. A SECOND site carries the identical defect: crates/hylla-cli/src/cmd/capability.rs says the capability subcommand is not yet in Commands and that a later droplet owns the dispatch arm. That droplet shipped. Both sites are one class in one crate and are fixed together.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-SEAL"
@@ -49,6 +49,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "I ADDED A THIRD SITE THAT IS NOT A DEFECT, AND THE LENS WAS RIGHT.\n\nworkflow.rs:12 says engine assembly lives in hylla-runtime's run module, which this crate does not\nyet depend on, and that wiring execution is a later droplet. Byte-verified: run is still an empty\n\"pub mod run {}\" and no such dependency exists. The statement is TRUE.\n\nIt READS like the defect at :93 - which falsely says the subcommand is not in Commands - but a true\nstatement about unbuilt scope is not the same thing as a stale claim about shipped code.\n\nI pattern-matched on the phrase \"a later droplet\" instead of checking the claim, which is exactly\nthe failure this cascade exists to catch in others."
+    },
+    {
+      "ts": "2026-08-29",
+      "author": "orchestrator",
+      "body": "BYTE-VERIFIED. Both false claims were refuted against the real command tree BEFORE being rewritten, which is the order that matters - the builder located the dispatch arms and the wired-tree parse tests rather than trusting my description of them. The module doc I wrongly flagged was left alone and independently re-verified: hylla-runtime lib.rs:39 is still an empty pub mod run, so the statement is true. Audit stream: 21 calls, graphify first, three Edits across the declared paths, zero git mutations, zero out-of-scope. TWO NEW OBSERVATIONS, both outside the declared paths and correctly not edited. First, workflow.rs:10-11 says hylla-runtime is a crate this one does not yet depend on - but hylla-cli DOES depend on it, since capability.rs:17 imports mint_and_record_root. The 'which' plausibly binds to the empty run module rather than the crate, so it is defensible as written and ambiguous enough that a future reader re-flags it. That is a planner call and I am making it: routed to MD-23. Second, cmd/mod.rs:415-417 says the flatten harness is what capability's own tests MUST use, while capability.rs:165 already parses the real Cli tree - same class, different file, same droplet."
     }
   ],
   "outcome": null

@@ -1,0 +1,40 @@
+{
+  "id": "T0-D2-b1-build-qa-proof",
+  "cascade": "t0-eviction",
+  "parent": "T0-D2",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: T0-D2-b1",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: First of the two reads DL-228 requires. A new crates/hylla-ingest/src/evict_inventory.rs drains a HEAD NodeQuery filtered to the DECLARED file-root kinds and yields each open row NAME as a relative path. This arm is what covers the paper corpus: every pdf row measured by T0-R2 carries file_path NULL, so any file_path-derived inventory is structurally blind to it. No Storage trait change - crates/hylla-model/src/query.rs:79-95 already supports a HEAD read with a kind filter.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "T0-D2-b1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The read is a NodeQuery with scope set to the artifact scope, kinds set to the DECLARED list, and snapshot None meaning HEAD, per crates/hylla-model/src/query.rs:91-94. Failing case: a snapshot predicate other than HEAD, or a scope-less read.",
+    "The read is CURSOR-DRAINED with no explicit limit. Failing case: any limit argument - an inventory that truncates evicts a subset and leaves live windows open with no report.",
+    "A locator-less doc.Doc root with file_path NULL IS returned. Failing case: an implementation that reads file_path at all in this arm.",
+    "The path is taken from NodeCore.name, and a test locks name equality against the walked relative path for each declared kind. Failing case: any NodeId parsing - id-to-path is ambiguous at both the path-child and prefix boundaries, which is why DL-228 rejected arm iii.",
+    "A declared kind that matches zero rows yields zero paths and is REPORTED, never silently dropped. Failing case: a silent skip.",
+    "NO NEW Storage trait method. Failing case: a trait addition."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "T0-D2-b1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

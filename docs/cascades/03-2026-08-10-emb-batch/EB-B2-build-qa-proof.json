@@ -1,0 +1,37 @@
+{
+  "id": "EB-B2-build-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: EB-B2",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: CONDITIONAL on EB-R1. If EB-R1 establishes that a declared route caps the NUMBER of inputs per request independently of the token budget, add max_batch_items as a second declared per-model threshold on the identical path EB-B1 took through crates/hylla-config/src/models.rs. If EB-R1 returns NO independent count limit on any declared route, this node is RETIRED rather than built, and the batch planner respects the token budget alone. Same file as EB-B1, hence blocked on it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "EB-R1 has returned, and this node either cites its route-by-route count-limit finding as the reason to build, or is retired citing the same finding. Failing case: built on the assumption that a count limit exists.",
+    "If built: a declared max_batch_items resolves to a NonZeroU32 with provenance, and an absent key is a typed loud error naming the algo. No compiled default.",
+    "If built: an unknown key under models.embed_content still rejects."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

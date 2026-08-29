@@ -81,6 +81,15 @@ pub enum ProviderAuthMode {
 pub struct EnvVarName(String);
 
 impl EnvVarName {
+    /// Byte ceiling on a declared NAME.
+    ///
+    /// Length is the only signal separating the two populations a name field
+    /// receives. Real variable names are terse and stay well under 40 bytes
+    /// even when vendor-prefixed; opaque credentials are long. Doubling the
+    /// realistic name ceiling keeps unusual-but-genuine declarations valid
+    /// while refusing a pasted key that happens to be name-shaped.
+    pub const MAX_LEN: usize = 64;
+
     /// Validates a NAME declared outside the config cascade (settings.db
     /// harness profiles), so spawn-time injection reaches
     /// [`resolve_secret_from_env`] without minting a second env reader.
@@ -89,9 +98,15 @@ impl EnvVarName {
     /// rejected string is NEVER rendered: an operator may have pasted the
     /// secret VALUE where its NAME belongs.
     ///
+    /// RESIDUAL: a SHORT name-shaped secret still passes. Nothing here reads
+    /// the environment or the credential, so a 20-byte uppercase token is
+    /// indistinguishable from a variable name; no validator can close that.
+    /// [`Self::MAX_LEN`] narrows the window, it does not shut it.
+    ///
     /// # Errors
     /// [`ConfigError::InvalidProviderKeyEnvVar`] when `name` is outside
-    /// `[A-Z_][A-Z0-9_]*` or claims the reserved `HYLLA_` config prefix.
+    /// `[A-Z_][A-Z0-9_]*`, exceeds [`Self::MAX_LEN`] bytes, or claims the
+    /// reserved `HYLLA_` config prefix.
     pub fn parse(declared_by: &str, name: String) -> Result<Self, ConfigError> {
         let reserved_config_prefix = name.starts_with(crate::layers::ENV_PREFIX);
         let mut bytes = name.bytes();
@@ -99,6 +114,7 @@ impl EnvVarName {
             .next()
             .is_some_and(|b| b.is_ascii_uppercase() || b == b'_');
         if reserved_config_prefix
+            || name.len() > Self::MAX_LEN
             || !valid_start
             || !bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
         {
@@ -668,6 +684,55 @@ mod tests {
             );
             assert!(!rendered.contains(&value), "no VALUE may reach an error");
         }
+    }
+
+    /// A pasted credential that happens to be uppercase alphanumeric is
+    /// name-SHAPED, so only length refuses it — and the refusal must not echo
+    /// it back, because the rejected string may BE the secret.
+    #[test]
+    fn env_var_name_length_bound_refuses_a_name_shaped_secret() {
+        let pasted = "A7KQ2ZP9LMX4TVB8CDE1FGHJ5NRS6WY0".repeat(3);
+        assert_eq!(
+            pasted.len(),
+            96,
+            "the falsifier is a 96-byte name-shaped string"
+        );
+        assert!(
+            pasted
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()),
+            "charset alone accepts this string; length is the only refusal"
+        );
+
+        let err = EnvVarName::parse("claude_code", pasted.clone()).unwrap_err();
+        assert!(
+            matches!(err, ConfigError::InvalidProviderKeyEnvVar { ref provider } if provider == "claude_code"),
+            "the refusal names the DECLARATION"
+        );
+        let rendered = format!("{err} {err:#} {err:?} {err:#?}");
+        assert!(
+            !rendered.contains(&pasted),
+            "a rejected string may be a pasted secret: {rendered}"
+        );
+    }
+
+    /// The bound is a boundary, so both sides of it are locked; and the
+    /// documented residual is asserted rather than left implied.
+    #[test]
+    fn env_var_name_bound_is_exact_and_its_residual_is_real() {
+        let at_limit = "A".repeat(EnvVarName::MAX_LEN);
+        assert_eq!(
+            EnvVarName::parse("claude_code", at_limit.clone())
+                .expect("a name exactly at the ceiling is valid")
+                .as_str(),
+            at_limit
+        );
+        assert!(EnvVarName::parse("claude_code", "A".repeat(EnvVarName::MAX_LEN + 1)).is_err());
+
+        assert!(
+            EnvVarName::parse("claude_code", "SK7QP2ZM9X4TVB8C".to_owned()).is_ok(),
+            "RESIDUAL: a short name-shaped secret is indistinguishable from a name"
+        );
     }
 
     /// The public constructor and the cascade path share ONE rule; a second

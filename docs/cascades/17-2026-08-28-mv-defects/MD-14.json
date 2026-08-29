@@ -7,7 +7,7 @@
   "lens": null,
   "title": "e2e README states what Playwright actually starts",
   "objective": "DOCUMENTATION CONTRADICTS SHIPPED CONFIG, and the doc trains an operator to do setup the harness already does. app/tests/e2e/README.md:1-5, anchor_state existing, says Playwright's webServer starts Vite only and that a Rust devserver on 127.0.0.1:4952 is started out-of-band by the operator. app/playwright.config.ts:106-117, anchor_state existing, says the harness starts its own embeddings fixture, Rust devserver on 4952 and Vite on 1420, so the tier gates with no operator setup. HYLLA.md section 2.1 has already been corrected to the three-process reality. The README has not. FIX. Rewrite the README's opening so it states the shipped behaviour. Keep the embeddings-declaration section at :7-29, anchor_state existing, which remains true and is the load-bearing half, because Hylla ships no default embedding route and the devserver refuses to start undeclared. HYLLA.md section 8 governs prose too. State what is TRUE NOW. No correction narrative, no was-X-now-Y, no dated provenance. DOCS ONLY. No Rust, no TypeScript, no cargo. Rides with the next code wave rather than triggering a gate of its own.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-SEAL"
@@ -47,6 +47,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "I FIXED THE ACCEPTANCE AND LEFT THE VALIDATION PLAN NAMING THE SAME TWO WRONG FILES. The dispatchable verification step still told a builder to read playwright.config.ts and vite.config.ts for a variable that occurs in neither. Field-versus-field, again: correcting one field and leaving its neighbour saying the old thing is the single class that has cost the most rounds in these cascades."
+    },
+    {
+      "ts": "2026-08-29",
+      "author": "orchestrator",
+      "body": "BYTE-VERIFIED AND FALSIFIABLE IN BOTH DIRECTIONS, which is what the clause asked for. The config's webServer array has exactly three entries and the README now names exactly those three, with the ordering rationale mirroring the config's own comment. The port and override claims are cited to the files that DEFINE them - SPEC.md DES-154 and the devserver bin - and the builder confirmed HYLLA_FE_API_ADDR appears in neither of the two files I had originally prescribed, so that half of the correction is itself checkable. The embeddings section survived intact: all ten declaration leaves, the seed-fixture line, and the reason startup refuses without a declaration. No correction narrative anywhere in the hunk."
     }
   ],
   "outcome": null

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Reject control characters where the artifact ref is constructed",
   "objective": "THE PARSE BOUNDARY, which is where HYLLA section 3 puts typed input validation. ArtifactRef::new at crates/hylla-model/src/artifact.rs:39-49 (anchor_state existing) validates NON-EMPTY ONLY, so a control character or a nul reaches every downstream surface including the pasteable remedy. shlex cannot escape 0x00-0x1f or 0x7f and upstream calls that SEVERE for a pty destination, so quoting alone leaves the band open - rejecting at construction is what closes it, and it closes it for every consumer at once rather than one renderer at a time.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "MD-SEAL"
@@ -64,6 +64,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "PUBLIC CONSTRUCTORS ARE NOT EVERY CONSTRUCTION SITE. A derived Deserialize walks past them and so does a public field, so a clause checking constructors alone would have passed a type with no boundary. Widened to every entry route, with sealing named as part of the deliverable if the type turns out to be open."
+    },
+    {
+      "ts": "2026-08-29",
+      "author": "orchestrator",
+      "body": "BYTE-VERIFIED. The hardened clause paid for itself immediately: the builder found ArtifactRef has THREE entry routes - the constructor, public fields, and a derived Deserialize - and tested each SEPARATELY rather than assuming the constructor covers them. The deserialize test drives real JSON with escaped control bytes, which is the route a constructor check would have missed entirely. It did NOT seal the type, and explained why in a way I accept: validate() is the write-path mirror that new() routes through and that Edge::validate already calls, so the guard covers all three routes at one site; making the fields private would be a workspace-wide refactor across every struct-literal construction and is far outside this droplet. Recorded as an observation rather than done. Byte scan is sound over UTF-8 because continuation bytes are all above 0x7f, so no multibyte character is falsely rejected. Tab is rejected with every other C0 byte per the standing ruling. 189 of 189 green in the package and cargo check --workspace --all-targets clean, so narrowing a type 75 files consume broke no caller. The full-file Write was a deliberate purge of literal control bytes the file had picked up during editing - diff is 137 insertions over 8 deletions across two files, consistent with an additive change rather than a rewrite. Sizing came in UNDER the plan at 1 symbol and about 25 prod LOC because folding the scan into the existing validate() removed the helper I had budgeted for."
     }
   ],
   "outcome": null,

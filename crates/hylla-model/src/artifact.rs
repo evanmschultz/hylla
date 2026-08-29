@@ -30,7 +30,8 @@ pub struct ArtifactRef {
 }
 
 impl ArtifactRef {
-    /// Constructs an `ArtifactRef`, rejecting empty `artifact_id` or `branch`.
+    /// Constructs an `ArtifactRef`, rejecting empty or control-character
+    /// `artifact_id` / `branch`.
     ///
     /// Both fields are required non-empty because the identity-triple key
     /// must be unambiguous: an empty `branch` cannot be silently treated as
@@ -48,28 +49,34 @@ impl ArtifactRef {
         Ok(this)
     }
 
-    /// Re-checks both fields non-empty — the WRITE-PATH guard mirroring
-    /// [`Self::new`]'s construction check, for the struct-literal / serde
-    /// bypass class.
+    /// Re-checks both fields non-empty and free of control characters — the
+    /// WRITE-PATH guard mirroring [`Self::new`]'s construction check, for the
+    /// struct-literal / serde bypass class.
     ///
     /// WHY it exists separately from `new`: `artifact_id`/`branch` are `pub`
     /// and the type `#[derive(Deserialize)]`s, so a struct literal or a JSON
-    /// deserialize builds an empty-field `ArtifactRef` WITHOUT going through
+    /// deserialize builds an invalid `ArtifactRef` WITHOUT going through
     /// `new`'s guard. The node AF8 id↔scope check only inspects the RENDERED
     /// prefix (`ArtifactRef{artifact_id:"", branch:"main"}` still renders
     /// `@main`, and an id `@main/x` sits coherently under it), so an
     /// empty-field scope ref rode `NodeCore`/`Edge::validate` → `apply`
     /// undetected. Wiring this into scope validation on both write items closes
     /// the class at the write boundary — same typed
-    /// [`ModelError::EmptyArtifactId`]/[`ModelError::EmptyBranch`] `new`
-    /// returns, so callers branch on one variant regardless of construction
-    /// path.
+    /// [`ModelError::EmptyArtifactId`]/[`ModelError::EmptyBranch`]/
+    /// [`ModelError::ControlCharacter`] `new` returns, so callers branch on one
+    /// variant regardless of construction path.
     pub fn validate(&self) -> Result<(), ModelError> {
         if self.artifact_id.is_empty() {
             return Err(ModelError::EmptyArtifactId);
         }
         if self.branch.is_empty() {
             return Err(ModelError::EmptyBranch);
+        }
+        for (field, value) in [("artifact_id", &self.artifact_id), ("branch", &self.branch)] {
+            // Byte scan is sound over UTF-8: continuation bytes are all >= 0x80.
+            if value.bytes().any(|b| b < 0x20 || b == 0x7f) {
+                return Err(ModelError::ControlCharacter { field });
+            }
         }
         Ok(())
     }
@@ -88,6 +95,12 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    /// Every rejected byte class, so a test never has to embed a raw control
+    /// character in source.
+    fn ctrl(byte: u8) -> char {
+        char::from(byte)
+    }
 
     #[test]
     fn both_fields_non_empty_succeeds() {
@@ -157,5 +170,110 @@ mod tests {
             branch: SmolStr::from("b"),
         };
         assert!(r.validate().is_ok());
+    }
+
+    #[test]
+    fn artifact_ref_rejects_control_chars_via_new() {
+        for byte in (0x00u8..=0x1f).chain(std::iter::once(0x7f)) {
+            let bad = format!("github.com/me/foo{}", ctrl(byte));
+            assert_eq!(
+                ArtifactRef::new(bad.as_str(), "main").unwrap_err(),
+                ModelError::ControlCharacter {
+                    field: "artifact_id"
+                },
+                "artifact_id byte {byte:#04x}"
+            );
+            let bad_branch = format!("ma{}in", ctrl(byte));
+            assert_eq!(
+                ArtifactRef::new("github.com/me/foo", bad_branch.as_str()).unwrap_err(),
+                ModelError::ControlCharacter { field: "branch" },
+                "branch byte {byte:#04x}"
+            );
+        }
+    }
+
+    #[test]
+    fn artifact_ref_rejects_tab_like_every_other_c0_byte() {
+        // shlex admits tab; an artifact id has no legitimate tab.
+        let id = format!("github.com/me{}foo", ctrl(0x09));
+        assert_eq!(
+            ArtifactRef::new(id.as_str(), "main").unwrap_err(),
+            ModelError::ControlCharacter {
+                field: "artifact_id"
+            }
+        );
+        let branch = format!("ma{}in", ctrl(0x09));
+        assert_eq!(
+            ArtifactRef::new("github.com/me/foo", branch.as_str()).unwrap_err(),
+            ModelError::ControlCharacter { field: "branch" }
+        );
+    }
+
+    #[test]
+    fn artifact_ref_rejects_control_chars_via_struct_literal() {
+        // Public fields are a construction route of their own.
+        let r = ArtifactRef {
+            artifact_id: SmolStr::from(format!("github.com/me/foo{}", ctrl(0x00))),
+            branch: SmolStr::from("main"),
+        };
+        assert_eq!(
+            r.validate().unwrap_err(),
+            ModelError::ControlCharacter {
+                field: "artifact_id"
+            }
+        );
+        let r = ArtifactRef {
+            artifact_id: SmolStr::from("github.com/me/foo"),
+            branch: SmolStr::from(format!("main{}", ctrl(0x7f))),
+        };
+        assert_eq!(
+            r.validate().unwrap_err(),
+            ModelError::ControlCharacter { field: "branch" }
+        );
+    }
+
+    #[test]
+    fn artifact_ref_rejects_control_chars_via_deserialize() {
+        // Derived `Deserialize` walks past `new`; JSON carries the byte as an
+        // escape, so the hostile value never has to appear raw in a payload.
+        let r: ArtifactRef =
+            serde_json::from_str("{\"artifact_id\":\"a\\u0000b\",\"branch\":\"main\"}")
+                .expect("parses");
+        assert_eq!(
+            r.validate().unwrap_err(),
+            ModelError::ControlCharacter {
+                field: "artifact_id"
+            }
+        );
+        let r: ArtifactRef =
+            serde_json::from_str("{\"artifact_id\":\"a\",\"branch\":\"ma\\u001bin\"}")
+                .expect("parses");
+        assert_eq!(
+            r.validate().unwrap_err(),
+            ModelError::ControlCharacter { field: "branch" }
+        );
+    }
+
+    #[test]
+    fn artifact_ref_rejection_never_echoes_the_value() {
+        let id = format!("s3cret-token{}", ctrl(0x01));
+        let err = ArtifactRef::new(id.as_str(), "main").unwrap_err();
+        assert!(!err.to_string().contains("s3cret-token"));
+    }
+
+    #[test]
+    fn artifact_ref_accepts_benign_ids() {
+        for (id, branch) in [
+            ("github.com/me/foo", "main"),
+            ("/tmp/local.path-v1.2", "feature/x_y"),
+            ("10.1000/journal.pone.0001", "ed.2"),
+            ("проект/κώδικας", "ветка"),
+            ("emoji-crab-repo", "main"),
+        ] {
+            assert!(
+                ArtifactRef::new(id, branch).is_ok(),
+                "benign ref {id}@{branch}"
+            );
+        }
     }
 }

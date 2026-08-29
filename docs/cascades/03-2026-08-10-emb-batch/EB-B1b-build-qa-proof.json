@@ -1,0 +1,37 @@
+{
+  "id": "EB-B1b-build-qa-proof",
+  "cascade": "emb-batch",
+  "parent": "EB-B1",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: EB-B1b",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: MODEL_ENTRY_LEAF_FIELDS at crates/hylla-config/src/models.rs:607 is a fixed-arity array of 7 whose docstring at crates/hylla-config/src/models.rs:604-606 states its purpose exactly. every consumer that must NAME what it probed reports the SAME inventory this crate actually reads. Once EB-B1a makes resolve_algo_model read an eighth leaf, that invariant is broken until this node lands, and algo_probe_keys at crates/hylla-config/src/models.rs:625 under-reports. Re-derived, and it is why this node is tiny. all three consumers join the const DYNAMICALLY, at crates/hylla-cli/src/cmd/common.rs:192, crates/hylla-fe-api/src/bin/devserver.rs:135 and app/src-tauri/src/hylla.rs:269, so no consumer needs an arity edit. Only the array literal, two docstrings in models.rs at :599 and :620, one docstring in the workspace-EXCLUDED app crate at app/src-tauri/src/hylla.rs:451, and the test name plus assertion at crates/hylla-config/src/models.rs:1335 change. Same file as EB-B1a, hence blocked on it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B1b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "algo_probe_keys returns NINE keys for embed_content, the bare key plus eight leaves, and the test at crates/hylla-config/src/models.rs:1335 is renamed off the word seven and asserts nine. Failing case: the probe inventory still reports eight keys while resolve_algo_model reads eight leaves, so a config declaring ONLY max_batch_tokens reads as absent.",
+    "No consumer grows a hand-copied field list. crates/hylla-cli/src/cmd/common.rs:192, crates/hylla-fe-api/src/bin/devserver.rs:135 and app/src-tauri/src/hylla.rs:269 all still join the const. Failing case: a literal field list appears in any consumer, which is the drift the const docstring exists to prevent.",
+    "The stale counts are corrected at crates/hylla-config/src/models.rs:599, crates/hylla-config/src/models.rs:620 and app/src-tauri/src/hylla.rs:451. Failing case: a docstring still claims SEVEN leaf fields or EIGHT cascade keys after the array holds eight."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B1b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

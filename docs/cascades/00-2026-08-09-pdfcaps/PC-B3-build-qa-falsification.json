@@ -1,0 +1,39 @@
+{
+  "id": "PC-B3-build-qa-falsification",
+  "cascade": "pdfcaps",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: PC-B3",
+  "objective": "Attack to REFUTE. Hunt: a clause no test can fail; a mechanism or a duty standing in for an outcome; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; an over-budget droplet. TARGET OBJECTIVE: Make hylla-cli's resolve_doc_loader resolve the six declared caps through hylla-config and hand them to PdfiumDocLoader::bind_at, so a CLI ingest enforces what the operator declared. 2 blocks: a new private width-mapping helper, and the changed resolve_doc_loader. ~40 prod LOC in 1 prod file - the mapping is six fail-loud usize::try_from arms plus their why-docs, never an `as` cast.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PC-B3"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "resolve_doc_loader calls hylla_config::resolve_pdf_gate_caps on the SAME cascade it already builds for doc.pdfium_lib_path - one cascade, not two.",
+    "The u64 -> usize mapping uses usize::try_from with a typed anyhow context naming the offending KEY and VALUE; `rg -n ' as usize' crates/hylla-cli/src/cmd/ingest.rs` returns ZERO hits.",
+    "New test (the accept twin of PC-P0's control): with HYLLA_DOC__PDF_GATE__MAX_PAGES=1 and doc.pdfium_lib_path wired to the vendored dylib, ingesting fixtures/papers FAILS, and the root cause downcasts to PdfGateError::PageCountExceeded - asserted via anyhow::Error::downcast_ref on the concrete typed error, never a string match (HYLLA.md section 8). SKIPs LOUDLY via eprintln + early return when the dylib is absent, mirroring the existing test at :574-589.",
+    "New test: with a declared [doc.pdf_gate] max_pages = 0 the ingest fails with ConfigError::InvalidCap BEFORE any pdfium bind - zero is never 'unlimited'.",
+    "The unchanged-declaration path still ingests both fixture PDFs (files_ingested == 2): the existing live-wiring test at :580 must still pass with no env override."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PC-B3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

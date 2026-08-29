@@ -1,0 +1,38 @@
+{
+  "id": "MD-23-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: MD-23",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Two statements survive that a future reader will re-flag, both found while fixing their neighbours. crates/hylla-cli/src/cmd/workflow.rs:10-11 says hylla-runtime is a crate hylla-cli does not yet depend on; the dependency EXISTS - capability.rs:17 imports mint_and_record_root - and the sentence is only defensible if the reader binds 'which' to the empty run module rather than to the crate. An ambiguous antecedent in an agent-ingested docstring is a false fact waiting to be extracted. Separately, crates/hylla-cli/src/cmd/mod.rs:415-417 says the flatten harness is what the capability tests MUST use, while capability.rs already parses the real Cli tree - so the instruction is not true of the code beside it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-23"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "NEITHER STATEMENT CAN BE READ AS FALSE. The dependency sentence either names the empty run MODULE unambiguously or drops the dependency claim; the harness sentence describes what the flatten isolates rather than what tests must use. FALSIFIER: a reader binding the pronoun to the crate and getting a false statement.",
+    "Each surviving sentence is verified against the real command tree and the real manifest before it is written.",
+    "WHY, never HOW and never history. No dates, no round numbers, no cascade or DL references as narrative. If a docstring's only content was the overstatement, deleting it is correct.",
+    "ZERO non-comment lines change."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-23",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

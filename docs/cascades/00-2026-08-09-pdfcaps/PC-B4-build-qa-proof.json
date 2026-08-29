@@ -1,0 +1,38 @@
+{
+  "id": "PC-B4-build-qa-proof",
+  "cascade": "pdfcaps",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: PC-B4",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Give hylla-mcp a typed IngestToolError arm for a declared cap that cannot be represented as usize on this target, so PC-B5's mapping fails loud instead of truncating. 1 new symbol (an enum variant), ~8 prod LOC, 1 prod file. Split from PC-B5 because they are distinct symbols in one file and DL-143 counts symbols, not files.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PC-B4"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "IngestToolError gains a variant naming both the offending config KEY and the observed VALUE (NO SILENT CAPS: the caller can always report exactly which declared cap was refused).",
+    "The variant carries an #[error(...)] message including key and value, and is NOT #[error(transparent)] - the wrapped source would be a bare TryFromIntError, which names nothing.",
+    "No existing variant's meaning changes; the enum still satisfies clippy::result_large_err (the new variant is a String + u64, far under the boxed Ingest arm's floor).",
+    "cargo check -p hylla-mcp green and clippy -D warnings green. The variant is unconstructed until PC-B5; a pub(crate) enum variant does not trip dead_code, so this droplet stands alone."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PC-B4",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

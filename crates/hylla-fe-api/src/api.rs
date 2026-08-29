@@ -363,10 +363,11 @@ impl LiveFeApi {
         mut self,
         resolved: Result<ContentEmbeddingRuntime, ContentRuntimeError>,
     ) -> Self {
-        assert!(
-            matches!(self.content_embedding, ContentEmbedding::NotDeclared),
-            "content embedding already declared on this LiveFeApi"
-        );
+        // Explicit panic, not an assertion macro: no profile can compile the
+        // refusal out and hand the host a silent overwrite in release.
+        if !matches!(self.content_embedding, ContentEmbedding::NotDeclared) {
+            panic!("content embedding already declared on this LiveFeApi");
+        }
         self.content_embedding = match resolved {
             Ok(runtime) => ContentEmbedding::Resolved(runtime),
             Err(error) => ContentEmbedding::Unresolvable(Arc::new(error)),
@@ -1844,23 +1845,40 @@ mod tests {
     }
 
     /// The two `should_panic` locks above run with debug-assertions ON, so a
-    /// `debug_assert!` downgrade passes them while a release build drops the
-    /// guard and restores the silent overwrite. Source form is the only signal
-    /// left, so this reads it.
-    #[test]
-    fn the_overwrite_guard_survives_a_release_build() {
-        let setter = include_str!("api.rs")
-            .split_once("pub fn with_content_embedding(")
-            .expect("setter present")
-            .1
-            .split_once("\n    }\n")
-            .expect("setter body")
-            .0;
-        assert!(
-            !setter.contains("debug_assert!"),
-            "guard must hold in release, got:\n{setter}"
+    /// debug-only guard passes them and vanishes from a release artifact. This
+    /// EXECUTES the second declaration and observes the refusal, so under
+    /// `--cargo-profile release` the observed artifact is the one with debug
+    /// assertions compiled out. The exact message is asserted because the two
+    /// locks above match on it.
+    #[tokio::test]
+    async fn the_overwrite_guard_survives_a_release_build() {
+        let storage = store().await;
+        let silent = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = LiveFeApi::new(storage)
+                .with_content_embedding(Ok(hylla_ingest::testing::content_embedding_runtime()))
+                .with_content_embedding(Err(absent_key_resolve_error()));
+        }));
+        std::panic::set_hook(silent);
+
+        let Err(payload) = outcome else {
+            panic!(
+                "second declaration silently overwrote the first; debug_assertions = {}",
+                cfg!(debug_assertions)
+            );
+        };
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .expect("string panic payload");
+        assert_eq!(
+            message,
+            "content embedding already declared on this LiveFeApi",
+            "debug_assertions = {}",
+            cfg!(debug_assertions)
         );
-        assert!(setter.contains("assert!("), "guard present:\n{setter}");
     }
 
     /// G-encoding: a fe-api-recorded release version is bit-packed through the

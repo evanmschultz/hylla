@@ -1,0 +1,38 @@
+{
+  "id": "MD-14-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: MD-14",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: DOCUMENTATION CONTRADICTS SHIPPED CONFIG, and the doc trains an operator to do setup the harness already does. app/tests/e2e/README.md:1-5, anchor_state existing, says Playwright's webServer starts Vite only and that a Rust devserver on 127.0.0.1:4952 is started out-of-band by the operator. app/playwright.config.ts:106-117, anchor_state existing, says the harness starts its own embeddings fixture, Rust devserver on 4952 and Vite on 1420, so the tier gates with no operator setup. HYLLA.md section 2.1 has already been corrected to the three-process reality. The README has not. FIX. Rewrite the README's opening so it states the shipped behaviour. Keep the embeddings-declaration section at :7-29, anchor_state existing, which remains true and is the load-bearing half, because Hylla ships no default embedding route and the devserver refuses to start undeclared. HYLLA.md section 8 governs prose too. State what is TRUE NOW. No correction narrative, no was-X-now-Y, no dated provenance. DOCS ONLY. No Rust, no TypeScript, no cargo. Rides with the next code wave rather than triggering a gate of its own.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-14"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every process the README says Playwright starts is one playwright.config.ts actually starts, and every process it starts is named. Falsifiable in both directions against the config's webServer array.",
+    "The port and override-variable claims are re-derived from the files that actually DEFINE them, and the README cites those files. HYLLA_FE_API_ADDR occurs in NEITHER playwright.config.ts NOR vite.config.ts - it is declared at crates/hylla-fe-api/src/bin/devserver.rs:6, :52 and :103, and pinned by SPEC.md DES-154 at :522, which records that the Rust default and the TypeScript client default are INDEPENDENTLY COMPILED CONSTANTS in different languages with no shared source. Prescribing an oracle file the fact does not appear in makes the clause unmeetable.",
+    "The embeddings-declaration section survives with its declaration leaves and the seed-fixture line intact, and still states why startup refuses without models.embed_content.",
+    "THE CHANGED TEXT STATES ONLY WHAT IS TRUE NOW - no correction narrative, dated or undated. A year-pattern grep is a proxy that undated narrative walks straight past; this clause is graded by reading the hunk, and it is the one clause here a human lens owns rather than a filter."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-14",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

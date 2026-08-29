@@ -1,0 +1,39 @@
+{
+  "id": "PC-B1-build-qa-proof",
+  "cascade": "pdfcaps",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: PC-B1",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Make PdfiumDocLoader hold the caps its gate runs under and REQUIRE them at construction, deleting the PdfGateCaps::default() coercion at loader.rs:165. DL-143 arithmetic: block 1 = the bind_at constructor cluster (its new caps parameter plus the caps field it initialises - one symbol's construction, one purpose, contiguous edit); block 2 = the load gate call. 2 blocks, ~14 prod LOC, 1 prod file. A required parameter (not a defaulted builder) is deliberate: a caller that forgets caps must not compile, because a silently-defaulted ceiling is the bug being fixed.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PC-B1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "PdfiumDocLoader::bind_at takes the caps as a required second parameter; there is no constructor on PdfiumDocLoader that supplies caps implicitly.",
+    "`rg -n 'PdfGateCaps::default' crates/hylla-doc/src/loader.rs` returns ZERO hits.",
+    "New test: constructing the loader with max_pages = 1 and loading the crate's existing hand-built PDF fixture returns an Err whose source is PdfGateError::PageCountExceeded { pages, cap: 1 } - and the SAME bytes under default caps still load Ok. Both arms in one test; the Ok arm is the control that proves the Err arm is not a broken fixture.",
+    "cargo check -p hylla-doc green and cargo nextest run -p hylla-doc green.",
+    "hylla-cli and hylla-mcp are EXPECTED RED after this droplet (the signature change); that is PC-B3/PC-B5's scope. Report it as BLOCKED-by-sibling-WIP observation only - never edit those files here (section 5.1)."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PC-B1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

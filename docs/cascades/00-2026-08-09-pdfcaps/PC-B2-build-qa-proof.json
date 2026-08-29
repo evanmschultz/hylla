@@ -1,0 +1,38 @@
+{
+  "id": "PC-B2-build-qa-proof",
+  "cascade": "pdfcaps",
+  "parent": "PC",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: PC-B2",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Fold PDF_GATE_DEFAULTS_TOML into hylla-cli's shared defaults layer so the six doc.pdf_gate.* keys exist to be overridden. Without this, resolve_pdf_gate_caps fail-louds MissingKey on every CLI ingest. Exact precedent: WEIGHTS_DEFAULTS_TOML at common.rs:73-74. 1 changed symbol, ~6 prod LOC, 1 prod file.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PC-B2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "build_cascade pushes a third defaults layer built from hylla_config::PDF_GATE_DEFAULTS_TOML, BEFORE the --config file layer and the env layer, so a declared value still wins.",
+    "New test: build_cascade(None) resolves all six doc.pdf_gate.* keys with Provenance::Default and the documented values (268435456 / 1000000 / 32 / 100 / 1073741824 / 10000).",
+    "New test: a --config TOML declaring [doc.pdf_gate] max_pages = 500 resolves max_pages == 500 with Provenance::File while max_file_bytes stays Default - precedence proven, not assumed.",
+    "The docstring on build_cascade names the pdf-gate keys alongside the weights keys; a folded layer nobody documented is the next reader's trap."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "PC-B2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,37 @@
+{
+  "id": "EB-B9-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: EB-B9",
+  "objective": "Attack to REFUTE. Hunt: a clause no test can fail; a mechanism or a duty standing in for an outcome; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; an over-budget droplet. TARGET OBJECTIVE: SEPARATE DL-161 SURFACE DEFECT, byte-verified while planning this cascade and included so it cannot be lost. crates/hylla-mcp/src/tools/ingest.rs:457 constructs an IngestPipeline and never calls with_content_embedding. The only production call of with_content_embedding in the whole tree is crates/hylla-cli/src/cmd/ingest.rs:191, so every MCP-driven ingest publishes with zero embedding rows. The shared resolver at crates/hylla-ingest/src/content_runtime.rs:239 exists precisely to make every surface resolve identically, per its docstring at crates/hylla-ingest/src/content_runtime.rs:3-6. ORCHESTRATOR CALL: this is adjacent to the batching defect, not caused by it, and may belong to its own cascade.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B9"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "An MCP ingest over a repo with eligible content nodes either writes embedding rows or REJECTS with the shared resolver typed error. It never publishes a vector-less corpus. Verified by enumerating node_embeddings rows by node_id, not by the star form of count (DL-192).",
+    "The MCP surface resolves through crates/hylla-ingest/src/content_runtime.rs:239 and does not grow a third resolver. Failing case: a new surface-local resolution path.",
+    "The rejection reaches the MCP client as a typed tool error naming the missing declaration, not as a successful result carrying a warning."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B9",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

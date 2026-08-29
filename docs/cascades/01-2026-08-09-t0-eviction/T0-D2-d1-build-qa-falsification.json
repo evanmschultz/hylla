@@ -1,0 +1,39 @@
+{
+  "id": "T0-D2-d1-build-qa-falsification",
+  "cascade": "t0-eviction",
+  "parent": "T0-D2",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: T0-D2-d1",
+  "objective": "Attack to REFUTE. Hunt: a clause no test can fail; a mechanism or a duty standing in for an outcome; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; an over-budget droplet. TARGET OBJECTIVE: Pushes INGEST_DEFAULTS_TOML into the ONE shared CLI defaults layer at crates/hylla-cli/src/cmd/common.rs:69-80 and resolves it at the ingest construction site at crates/hylla-cli/src/cmd/ingest.rs:183-193, alongside the existing content-embedding injection. This droplet exists because a definition nobody reads is the DEFAULT failure of this pattern, not the unlucky one - resolve_pdf_gate_caps at crates/hylla-config/src/pdf_gate.rs:108 has zero production callers today.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "T0-D2-d1"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "build_cascade at crates/hylla-cli/src/cmd/common.rs:69-80 pushes INGEST_DEFAULTS_TOML as part of the same conceptual defaults layer as DEFAULT_CONFIG_TOML at :72 and WEIGHTS_DEFAULTS_TOML at :74, so --config and env override at the identical precedence. Failing case: a second private cascade built at resolve time.",
+    "WIRING IS PROVEN BY READING A RESOLVED VALUE THROUGH A PRODUCTION PATH. A test drives the real ingest command with a --config TOML declaring a NON-DEFAULT ingest.file_root_kinds and observes the eviction inventory CHANGE accordingly. Failing case: an assertion that merely resolves the key from a cascade the test itself assembled - that is exactly the shape that left the PDF gate caps inert.",
+    "A test asserts the resolved provenance is File when --config supplies the key and Default when it does not, so a silently-ignored --config is detectable.",
+    "Removing the push from build_cascade makes a named test FAIL. Failing case: the suite stays green with the definition unpushed, which would prove the test does not measure the wiring.",
+    "No new hylla-config dependency edge is introduced into any crate whose manifest forbids it, and no std::env read is added outside hylla-config - cargo xtask env-guard stays green."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "T0-D2-d1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
