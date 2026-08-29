@@ -10,58 +10,71 @@
 
 ### START HERE — THE NEXT UNIT OF WORK
 
-**`mcp-vector`'s BUILD-QA BURN-DOWN IS RUN, AND THE CASCADE IS NOT CLOSED.** Every owed twin
-executed under both lenses, including nine that were structurally missing. It is RED, and correctly
-so: **23 targets carry a SPLIT VERDICT** — proof SUPPORTED standing beside falsification REFUTED on
-the same contract. Each split is a named defect that was waved through. The inventory is cascade
-`17-2026-08-28-mv-defects` (35 nodes, seal minted, seal NOT passed); the splits stay red until their
-fixes land.
+**`hylla capability mint` SHIPS AND IS PROBED END TO END.** It prints a bare uuid to stdout and
+persists only its SHA-256. Executed probe evidence: `docs/evidence/CM_P1_MINT_PROBE.txt`,
+`CM_P1_MINT_STDOUT.bin` (37 bytes — uuid plus newline, no prefix, no quotes, no JSON) and
+`CM_P1_ROWDUMP.txt`. The printed line feeds `--capability` unedited; a byte-level grep for the token
+over the whole `audit.db` returns ZERO, with a non-vacuity control proving the same scan finds the
+hash once; three published SHA-256 vectors were checked against `shasum` rather than taken on trust.
 
-**THREE CASCADES ARE IN THE PLANNING PHASE, NONE PAST ITS SEAL.** No builder has dispatched in any
-of them, which is the barrier working, not a stall:
-- `14-2026-08-28-temporal-proof` — 288 nodes. Eight Sol rounds and four Opus proof lanes so far.
-- `15-2026-08-28-capability-mint` — the live product hole where `hylla workflow run` REQUIRES a
-  `--capability` that nothing mints.
-- `17-2026-08-28-mv-defects` — the confirmed defects above.
-**THREE OLDER CASCADES ARE RED AND WERE INVISIBLE HERE:** `11-2026-08-27-gdd-reach` (9 problems, and
-it has NO SEAL NODE AT ALL), `12-2026-08-27-mvp-parallel` (9), `13-2026-08-27-d25-slice` (3) — 13
-unrun build-QA twins on already-shipped code. Re-derive with `check_nodes.py` before trusting any
-count in this file.
-`16-2026-08-28-community-detection` holds only its root; topological community detection is the
-last MVP feature and is sequenced last by developer ruling.
+**A CAPABILITY IS NOT AUTHORITY, AND EVERY DOC TOUCHING THE MINT MUST SAY SO.** `workflow run`
+produces BYTE-IDENTICAL output for a real token and for the literal string `not-a-real-token-xyz` —
+the capability is read NOWHERE, and `crates/hylla-cli/src/cmd/workflow.rs`'s own field doc says the
+module reads it nowhere. What the mint fixed is that the REQUIRED flag had no way to obtain a real
+credential; the command always ran with any non-empty string. Verification is d2-5's A4b.
 
-**THE MEASUREMENT THAT SHOULD CHANGE HOW YOU READ EVERY `SUPPORTED` VERDICT IN THIS REPO — AND THE
-ROOT CAUSE IS NOT THE ONE THIS FILE FIRST NAMED.** Nine acceptance clauses prescribing a
-discrimination mutation were routed to a build lane and EXECUTED. Seven mutants died at a named
-assertion; **TWO STAYED GREEN.** The first reading was that a QA twin cannot execute a mutant and so
-could only infer. **That reading is FALSE and a review refuted it against real bytes: the
-FALSIFICATION twin had already REFUTED both targets, naming the exact failure mode, in a commit that
-PRECEDES the execution.** The proof twin said supported, the falsification twin said refuted, and
-the node was closed on the half that agreed. **The hole is ACCEPTING A SPLIT VERDICT, not an
-inability to infer** — `check_nodes.py` now fails on it, and it fires 23 times in `mcp-vector`, 17
-in `temporal-proof`. Routing mutation clauses to a build lane is still right and still cheap; it is
-simply not what let these two through. A third case went further: a guard whose test rejects the literal string `debug_assert!` is passed by
-`if cfg!(debug_assertions) { assert!(..) }`, which is compiled out in release — so the exact
-condition the guard exists to prevent is restorable by a mutation the guard calls clean.
-**A test that grades a SPELLING rather than a SEMANTIC reads as sound under inspection and dies
-under execution.** That class has now been found three times, twice in test code and once in
-PRODUCT code: `crates/hylla-mcp/src/tools/resolve.rs:476` guards the git-hash→snapshot injectivity
-invariant — the write-once property the whole git-hash lookup rests on — with a `debug_assert!`.
+**CAPABILITY SCOPE IS PINNED AT MINT, COMPARED AT ADMIT (developer ruling, `docs/MVP_DECISIONS_LOG.md`).**
+The admission row carries no artifact, branch or snapshot, so one token works against any branch.
+`CM-7` is a segment: `CM-7-1` takes audit **schema v4** (`SCHEMA_VERSION` is 3 at
+`crates/hylla-audit/src/migrate.rs:21`), rebuilding `workflow_admissions` with the three columns NOT
+NULL; `CM-7-2` makes mint populate them and grows the secret lock from eight columns to eleven;
+`CM-7-3` makes the CLI require all three and guess none. The column contract is FROZEN once released
+and SQLite cannot add a NOT NULL column without a default, so adding later is a TABLE REBUILD.
+**d2-5's unique index on `capability_hash` takes v5 and must retire `AdmissionLineage::Ambiguous`
+(`crates/hylla-audit/src/lib.rs:877`) in the SAME change** — its test builds the collision by direct
+insert with a hardcoded hash, so the index reddens it. Pinning is defence in depth, not a
+constitutional requirement: DL-186 places unforgeability in the tool allowlist, and the mint is
+CLI-only and unreachable from MCP.
 
-**THE PRODUCT FINDING WITH THE LARGEST TOKEN COST, NOW MEASURED TWICE.** A full re-ingest destroys
-every summary. Executed against real on-disk libsql: one file changed → 9 of 9 summaries destroyed,
-only 2 nodes with genuinely changed source text, **7 wasted**. The control arm is the stronger
-result: **a re-ingest changing NOTHING still destroys all 9** — the wipe is not keyed to change at
-all. `TP-2-C` owns the carry-forward. **What the fingerprint does NOT explain:** `content_fingerprint`
-folds `file_raw_hash` and `file_norm_hash` as well as the byte extent, and its own docstring says so
-— so ANY edit anywhere in a file drifts every node's fingerprint in it, and narrowing the fix to the
-locator span would buy nothing. The control arm settles it: with zero files changed, nothing drifted
-and all nine summaries died anyway.
+**🔴 SECURITY, UNFIXED — A PASTED SECRET CAN ENTER `settings.db` THROUGH THE ENV VAR NAME DOOR.**
+`crates/hylla-settings/src/harness.rs:177` binds `api_key_env_var` into the upsert and
+`rg EnvVarName crates/hylla-settings/src/` returns **ZERO** — the persistence door validates nothing,
+so a value of any length lands. `crates/hylla-config/src/providers.rs:95` accepts `[A-Z_][A-Z0-9_]*`
+with no length bound, so a name-shaped secret passes there too. `MD-17` owns it. **It cannot be fully
+closed** — no validator tells a short name-shaped secret from a name — so the deliverable is
+validation AT THE PERSISTENCE BOUNDARY through ONE shared validator, a length bound, an error naming
+only the declaration, and a DOCUMENTED residual. `hylla-settings` depends on `hylla-config` so one
+validator serves both doors; `cargo xtask env-guard` reports `hylla-config` as the sole `std::env`
+reader.
 
-**AND THE HAZARD CARRY-FORWARD EXPOSED, WHICH IS WORSE THAN THE WIPE.** The ingest path never
-re-reads the open row, so it does not only drop enrichment — it would drop `veracity` too. **A
-re-ingest can silently UN-RETRACT a node a retraction set to zero.** `TP-2-C-4` asserts against it
-rather than assuming the graft covers it.
+**CASCADE STATE — re-derive every count with `check_nodes.py` before acting on it.**
+- `15-2026-08-28-capability-mint` — GREEN at 67 nodes. **The seal is OPEN**: `CM-7`'s three children
+  carry six plan-QA twins that have not run, and no builder behind that barrier may dispatch.
+- `17-2026-08-28-mv-defects` — 20 build droplets against measured defects. Seal NOT passed; lifting
+  it releases all of them. `MD-17` is the security item above.
+- `14-2026-08-28-temporal-proof` — 370 nodes, seal not passed.
+- `13-2026-08-27-d25-slice` — RED: `TS-A1` and `TS-C1` each carry a SPLIT VERDICT. `TS-A1`'s is a
+  wording drift (the shipped `AdmissionLineage::Ambiguous` arm versus the record's older name);
+  `TS-C1`'s is the security finding, which `MD-17` owns.
+- `12-2026-08-27-mvp-parallel` — RED: five falsification refutations. `MP-SCC`'s red-then-green is
+  EXECUTED and preserved at `docs/evidence/MP_SCC_RED_GREEN.txt`; `MP-RANK` and `MP-SEARCH` have
+  remediation droplets (`MD-18`, `MD-19`); `MP-ENRICH` and `MP-READ` are temporal-attribution
+  defects — the properties hold in HEAD and later commits delivered them.
+- `11-2026-08-27-gdd-reach` — RED: `GR-B1a` is over DL-143 budget on the shipped shape. `GR-B1b`'s
+  two literal payloads are at `docs/evidence/GR_B1B_GATE_LIFT_PAYLOADS.txt`.
+- `16-2026-08-28-community-detection` — planning. **No COMMUNITY-detection algorithm exists**: no
+  Louvain, Leiden, modularity, Infomap or SBM anywhere in the tree, baseline
+  `docs/evidence/CGRENAME_BASELINE.txt`. Topological code DOES ship — `crates/hylla-enrich/src/scc.rs:20`
+  uses `petgraph::algo::tarjan_scc` — so never state the absence unqualified.
+
+**41 COMMITS AHEAD OF ORIGIN AND THE §2.1 GATE HAS NOT RUN.** Push is standing-authorized only
+BEHIND a passing gate on a quiet tree. Run it before pushing, and name every skipped tier.
+
+**REPLACE A WHOLE FIELD; NEVER FILTER IT AND NEVER ANNOTATE BESIDE IT.** The dominant defect class in
+these cascades is a correction landing next to the text it contradicts — an objective still
+prescribing what its acceptance forbids, a string filter matching one casing and missing another, a
+parent contradicting its own children. **Regenerate every unrun QA twin from its target as the LAST
+step of an edit round**, not at mint time: a twin authored at mint grades the plan as it was.
 
 ### WHAT LANDED, AND THE ONE INVARIANT THAT MOVED
 
@@ -781,7 +794,7 @@ shipped (`embedding.rs:559-560`).
   for a non-2xx status. **`SF1b` is OWED** (DL-190).
 - **SPEC's DL-186 amendment is NARROWER than its ruling.** It tracks DL-186's clauses but OMITS the
   ruling's explicit "NOT YET IMPLEMENTED" clause (`MVP_DECISIONS_LOG.md:5463-5464`), while
-  `--capability` remains optional and unread (`cmd/workflow.rs:44-51,65-82`). Per `HYLLA.md`'s header
+  `--capability` is REQUIRED and non-empty (`cmd/workflow.rs:52-53`, a bare `String` with `NonEmptyStringValueParser`, test-locked at `:150-163`) and is read NOWHERE. Per `HYLLA.md`'s header
   a summary narrower than its record is the defect. SPEC `T1-strict` carries the clause and names the
   lagom seal, excluding `DEFAULT_DENY_TOOLS` — a denylist, not a boundary.
 
