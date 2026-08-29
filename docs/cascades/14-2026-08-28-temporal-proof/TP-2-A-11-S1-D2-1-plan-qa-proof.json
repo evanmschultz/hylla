@@ -29,7 +29,13 @@
   "require_children_complete": false,
   "target_id": "TP-2-A-11-S1-D2-1",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29T22:30:00Z",
+      "author": "orchestrator",
+      "body": "CORRECTION TO THIS NODE'S RECORDED EVIDENCE, byte-verified after the fact. The evidence states 'A VERSION BUMP ALONE CANNOT RESTORE THE TYPED GATE', reasoning that checkpoint_receipt.rs:125 deserializes envelope and payload in ONE from_slice so an old seed hits an untyped Decode error before reaching UnsupportedVersion. That is true of decode() IN ISOLATION and IRRELEVANT ON THE PIPELINE PATH: validate_checkpoint_payload (pipeline.rs:1331) tests the STORED payload_version column at :1199 and :1305 BEFORE any decode, so a bump WOULD fail loud and typed -- it would merely destroy the in-flight ingest. serde(default) on the ReceiptSeed field remains the right answer, but for the better reason that EMPTY IS THE HONEST VALUE for a run that predates the field, not because a bump cannot be typed. The repair written into TP-2-A-11-S1-D2-1b reflects the corrected reasoning."
+    }
+  ],
   "outcome": {
     "verdict": "refuted",
     "evidence": [

@@ -34,7 +34,13 @@
   "require_children_complete": false,
   "target_id": "TP-2-A-11-S1-D2-2",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29T22:30:00Z",
+      "author": "orchestrator",
+      "body": "CORRECTION TO THIS NODE'S RECORDED EVIDENCE, byte-verified after the fact. TWO claims in it are wrong. (1) It calls review_due 'a plain indexed column on nodes'. It is NOT INDEXED: crates/hylla-storage-libsql/src/schema.rs holds seven CREATE INDEX statements (:91, :94, :115, :123, :162, :174, :330) and none names review_due -- the column is materialized by json_extract at advance.rs:657-660 and idx_nodes_enrichment_status at :330 covers a DIFFERENT column. Dropping the DL-192 citation was still correct, since that hazard is specific to the libsql_vector_idx expression index on node_embeddings. (2) It predicts an E0004 hazard from adding an IngestError variant. No exhaustive match over IngestError exists -- hylla-fe-api/src/api.rs:256 and hylla-mcp/src/tools/ingest.rs:125,:127 all carry catch-alls. The workspace-wide gate command still belongs on the split droplet because HYLLA \u00a72.1's rule is blanket, not because a break is predicted."
+    }
+  ],
   "outcome": {
     "verdict": "refuted",
     "evidence": [
