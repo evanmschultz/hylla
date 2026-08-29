@@ -1,0 +1,37 @@
+{
+  "id": "TG-F1-build-qa-falsification",
+  "cascade": "toolgate",
+  "parent": "TG-F1",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for TG-F1",
+  "objective": "Grade the removal of a test fixture from the live worktree. The oracle is easy to fake by deleting the case, so the GUARD is what matters: confirm the escape test still exercises a real denial by the gate and did not become a path that is simply allowed. Run the suite and diff git status across it yourself rather than trusting the builder's report.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Nothing under the worktree is created or deleted by the suite",
+    "The escape case still fails against an inside-root path",
+    "git status was captured before and after and compared"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the suite, diff git status --porcelain across it, and run the falsifier yourself. FALSIFIER for this twin's own work: name the exact paths and output making each finding true."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-F1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
