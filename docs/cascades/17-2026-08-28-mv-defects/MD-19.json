@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "The record says removed where the code says rank-suppressed",
-  "objective": "The node claiming the FE stops SURFACING retracted nodes ships a test that explicitly RETURNS the retracted node as the second of two hits, scored zero. Those are different properties: scoring zero is suppression by RANK, not removal from the result set, and a caller reading items[1] gets the retracted node. RULED: rank-suppression is CORRECT and the wording is the defect. HYLLA section 10 and SPEC INV-006 both say a retracted node is SUPPRESSED on both surfaces, and the MCP leg does exactly the same thing - parity is the property, and removal on one leg would BREAK it. So this droplet fixes the claim and locks the parity that makes it true, rather than changing behaviour to match a title.",
+  "objective": "The node claiming the FE stops SURFACING retracted nodes ships a test that RETURNS the retracted node as the second of two hits, scored zero. Those are different properties: scoring zero is suppression by RANK, not removal, and a caller reading items[1] gets the node. RULED: rank-suppression is CORRECT and the WORDING is the defect - HYLLA section 10 and SPEC INV-006 both say a retracted node is SUPPRESSED, and the MCP leg does the same, so removal on one leg would BREAK the shared behaviour. THIS DROPLET DOES NOT LOCK FE-VERSUS-MCP PARITY AND MUST STOP CLAIMING IT: hylla-fe-api carries no hylla-mcp dependency, so that boundary is unreachable from here, and inverting the layering for a test would be a worse defect than the weak oracle. What it does instead is assert the FE leg against the shared blended-weights contract both legs are separately locked against, and WITHDRAW the cross-surface claim rather than document it.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -57,6 +57,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "I DEMANDED AN ORACLE THE CRATE CANNOT REACH AND CALLED THE ESCAPE HATCH BLOCKED. hylla-fe-api has no hylla-mcp dependency, so 'grade against the MCP tool boundary' was unsatisfiable, and inverting the layering for a test would be a worse defect than the weak oracle it replaces. Settled here rather than delegated: assert the shared blended-weights contract both legs are separately locked against, and WITHDRAW the cross-surface claim instead of documenting it. A claim no test can make should stop being made."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE OBJECTIVE STILL SAID THIS NODE LOCKS FE-MCP PARITY WHILE THE ACCEPTANCE WITHDRAWS EVERY CROSS-SURFACE CLAIM. Directly contradictory, and the objective is the half a builder acts on. This is the fifth node in one round where I fixed acceptance and left the objective - the pattern is that I treat acceptance as the contract and the objective as prose, and a dispatched agent does the opposite."
     }
   ],
   "outcome": null

@@ -20,9 +20,9 @@
     "hylla-cli"
   ],
   "acceptance": [
-    "Every corpus table is asserted rowless, not just nodes. Seeding one row into ANY one of them must turn this RED, and the observed failure from an actual mutated run is stated - a QA twin cannot execute a discrimination mutation, so the builder owns that evidence.",
-    "No assertion uses the external sqlite3 binary, and none uses count-star or count-rowid on node_embeddings. DL-192 makes those ANALYZE-state dependent, so they are banned rather than merely discouraged.",
-    "The typed CorpusWidthUnresolved assertion and the settings.db absence assertion survive UNMODIFIED. Modifying an existing assertion to accommodate a new one is how a residue proof stops proving anything."
+    "EVERY CORPUS TABLE IS ASSERTED ROWLESS, not just nodes. Seeding one row into ANY one of them turns this RED, and the observed failure from an actual mutated run is stated - a QA twin cannot execute a discrimination mutation, so the builder owns that evidence.",
+    "THE ROW COUNTS ARE READ THROUGH libsql AND ARE CORRECT UNDER BOTH ANALYZE STATES. DL-192 measured the external sqlite3 binary returning 0 and then 2 for the same rows on node_embeddings, because an empty-b-tree expression index gets chosen as covering - so the observable is that the assertion holds after an explicit ANALYZE as well as before. A count that flips with planner state is not a residue proof. FALSIFIER: running ANALYZE and watching the assertion change.",
+    "THE TYPED CorpusWidthUnresolved ASSERTION AND THE settings.db ABSENCE ASSERTION SURVIVE UNMODIFIED. Modifying an existing assertion to accommodate a new one is how a residue proof stops proving anything."
   ],
   "context_blocks": [],
   "sizing": {
@@ -54,6 +54,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "I MOVED THE FACT AND LEFT THE DIRECTION. My own correction said implementation direction belongs in the objective, and then I wrote the next clause as direction anyway. Clause four is gone from acceptance and the constraint now sits where I said constraints go."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "CLAUSE TWO LISTED BANNED MECHANISMS INSTEAD OF NAMING WHAT MUST BE TRUE. 'No sqlite3 binary, no count-star' is a rule for the author, and a test cannot fail it - a builder could obey it perfectly and still write a count that flips with planner state, which is the actual hazard DL-192 measured. Rewritten to the observable: the assertion must hold before AND after an explicit ANALYZE."
     }
   ],
   "outcome": null

@@ -22,12 +22,10 @@
     "hylla-cli"
   ],
   "acceptance": [
-    "The strengthened referent test parses the rendered remedy with a POSIX-quote-aware splitter rather than split_whitespace and feeds the result to the real clap tree. args.artifact_id equals the hostile input exactly. Reverting abandon_ingest_remedy to raw interpolation must turn this test RED. State the observed failure.",
-    "A benign artifact id with no shell-special byte renders with NO added quoting, so the operator-facing common case is unchanged. Assert the exact expected string.",
-    "Every dynamic argument goes through shlex::try_quote, whose QuoteError::Nul arm is HANDLED rather than unwrapped. The free quote and join functions do not exist at 2.x.",
-    "TESTED against a space, a single quote, a double quote, a backslash, a dollar-brace, a backtick, a semicolon, a newline, a 0x01, and a nul - each asserted individually, not as one blob.",
-    "THE REFERENT TEST IS STRENGTHENED, not merely kept: splitting the rendered remedy on whitespace and feeding it to the clap tree proves the FLAG NAMES for a benign id and proves nothing about a hostile one. It must round-trip an id containing a space.",
-    "A TEST NAMED SO THE FILTER SELECTS IT. test(remedy) currently selects ZERO tests in either crate; a droplet whose validation plan runs nothing reports green having proven nothing."
+    "AN ARTIFACT ID OR BRANCH CONTAINING A SPACE, A QUOTE, A DOLLAR SIGN, A SEMICOLON OR A BACKTICK RENDERS INTO THE REMEDY AS EXACTLY ONE ARGV ELEMENT PER VALUE. The observable is the TOKEN COUNT and the token CONTENTS after shell-splitting the rendered line - not which quoting helper was called. FALSIFIER: a value that splits into extra tokens, or one whose metacharacter survives unquoted.",
+    "A NUL OR OTHER C0 CONTROL BYTE IN EITHER VALUE PRODUCES NO REMEDY LINE AT ALL. shlex cannot escape 0x00-0x1f or 0x7f - upstream calls this SEVERE for a pty destination - so quoting is not available and the only safe render is none. The observable is that the output contains no pasteable command. FALSIFIER: a control byte reaching the rendered string.",
+    "THE C0 REJECTION LIVES AT THE PARSE BOUNDARY, NOT IN THE RENDERER. abandon_ingest_remedy returns String from a Display impl and CANNOT fail; a rejection expressed there could only be a silent substitution. MD-1a owns the ArtifactRef boundary. FALSIFIER: a fallible-looking guard added to the renderer.",
+    "BOTH RENDERERS INHERIT THE FIX - the port Display and the CLI's, asserted separately. A fix in one leaves the other exploitable and would pass a single-renderer test."
   ],
   "context_blocks": [],
   "sizing": {
@@ -75,6 +73,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "A CLAUSE ALREADY TRUE BEFORE THE BUILD CANNOT GRADE THE BUILD. The validation-seam sentence described whose responsibility the seam is - correct, and unfalsifiable, because nothing the droplet does could make it false. Removed. Sixth clause of mine today that stated a responsibility where an oracle was owed."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "MY CLAUSE NAMED THE HELPER INSTEAD OF THE RESULT. Prescribing shlex::try_quote and 'errors handled' tells a builder what to call and gives a test nothing to assert - a different correct implementation would fail the clause and a wrong one calling the right helper would pass it. Rewritten to the observable: token count and token contents after shell-splitting the rendered line, and for the control-byte case, that NO pasteable command is produced at all."
     }
   ],
   "outcome": null,

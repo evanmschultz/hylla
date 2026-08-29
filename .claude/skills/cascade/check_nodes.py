@@ -319,6 +319,31 @@ for nid, n in nodes.items():
             f"{nid}: parent {parent!r} is a droplet — a droplet is atomic and MUST have zero "
             f"children (§4.1). Ordering belongs in blocked_by, never in parent")
 
+# A DISPATCHABLE NODE THAT DELEGATES ITS OWN DESIGN. A build droplet whose text still asks someone
+# to decide, or leaves an availability question open, hands a planner's job to a builder — who will
+# answer it differently from the validation plan that grades them. Measured repeatedly: an objective
+# left a profile flag "unknown" while the dispatchable plan already assumed it settled, and another
+# kept a ruled-out fork readable as acceptable.
+_DELEGATION = (
+    "the builder decides", "builder decides", "must not settle alone", "left to a builder",
+    "decides the shape", "if nextest cannot", "is an unknown", "to be decided", "tbd",
+)
+for _nid, _n in nodes.items():
+    if _n.get("kind") != "build":
+        continue
+    _text = " ".join([_n.get("objective") or ""] + list(_n.get("acceptance") or [])).lower()
+    for _phrase in _DELEGATION:
+        # A record that says a question is NOT left to a builder is settling it, not delegating it.
+        _at = _text.find(_phrase)
+        while _at != -1 and re.search(r"\b(not|never)\s+$", _text[max(0, _at - 14):_at]):
+            _at = _text.find(_phrase, _at + 1)
+        if _at != -1:
+            problems.append(
+                f"{_nid}: dispatchable build node still DELEGATES a decision — {_phrase!r}. A "
+                f"builder answering it will diverge from the validation plan that grades them; "
+                f"settle it in the plan or make the node a sub-plan")
+            break
+
 # TWO BUILDERS, ONE FILE, NO ORDER. Sibling droplets sharing a `paths` entry with no blocker
 # between them may dispatch CONCURRENTLY onto the same bytes: one overwrites the other, or each
 # runs the crate suite while the other is mid-edit and reads a tree neither authored. The seal
