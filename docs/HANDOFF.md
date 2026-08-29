@@ -42,27 +42,51 @@ constitutional requirement: DL-186 places unforgeability in the tool allowlist, 
 CLI-only — test-locked unreachable from MCP against BOTH the committed registry and the live router,
 with a control arm that must still NAME a mint-shaped tool (`crates/hylla-mcp/src/lib.rs:1117-1177`).
 
-**THE ENV-VAR-NAME DOOR IS CLOSED AT ALL THREE ENTRANCES, WITH A DOCUMENTED RESIDUAL.** One shared
-validator serves every door: `EnvVarName::parse` (`crates/hylla-config/src/providers.rs:113`)
-enforces `[A-Z_][A-Z0-9_]*`, a 64-byte `MAX_LEN` (`:91`) and the reserved `HYLLA_` prefix, and never
-renders the rejected string — the label argument is admitted only through `declaration_label`
-(`:138`), which replaces a non-identifier WHOLESALE rather than trimming a prefix of it. The
-settings write path refuses through `SettingsError::InvalidApiKeyEnvVar`, and the v10→v11 migration
-refuses a row already on disk through `SettingsError::StoredApiKeyEnvVarInvalid`
-(`crates/hylla-settings/src/error.rs:159`, `:179`) — checked BEFORE any DDL
-(`migrate.rs:561-579`, called at `:632`), so the file stays on v10 with zero staging residue and the
-operator can correct the row and re-run. Both variants box their `ConfigError` source, and
-`api_key_refusals_render_the_declaration_and_never_the_rejected_string` (`error.rs:238`) locks that
-neither renders the rejected string across Display, alternate Display, Debug, alternate Debug, on the
-error AND on its `source()`.
-**RESIDUAL, unclosable:** a SHORT name-shaped secret still passes, in either argument. Nothing here
-reads the environment or the credential, so a 20-byte uppercase token is indistinguishable from a
-variable name. `MAX_LEN` narrows the window; it does not shut it.
+**THE ENV-VAR-NAME DOOR IS CLOSED AT ALL THREE ENTRANCES. THE REFUSAL ITSELF IS NOT — SEE MD-33.**
+One shared validator serves every door: `EnvVarName::parse`
+(`crates/hylla-config/src/providers.rs:149`) enforces `[A-Z_][A-Z0-9_]*`, a 64-byte `MAX_LEN`
+(`:127`) and the reserved `HYLLA_` prefix, and never renders the rejected string — the label argument
+is admitted only through `declaration_label` (`:181`), which replaces a non-identifier WHOLESALE
+rather than trimming a prefix of it. The settings write path refuses through
+`SettingsError::InvalidApiKeyEnvVar`, and the v10→v11 migration refuses a row already on disk through
+`SettingsError::StoredApiKeyEnvVarInvalid` (`crates/hylla-settings/src/error.rs:159`, `:179`) —
+checked BEFORE any DDL (`migrate.rs:561-579`, called at `:632`), so the file stays on v10 with zero
+staging residue and the operator can correct the row and re-run. Both variants box their
+`ConfigError` source.
+
+**⚠ THE NO-RENDER LOCK IS NARROWER THAN IT READS, and this block previously overstated it.**
+`api_key_refusals_render_the_declaration_and_never_the_rejected_string` (`error.rs:238`) checks
+Display, alternate Display, Debug, alternate Debug and `source()` — but with a BENIGN profile name.
+`crates/hylla-settings/src/harness.rs:334` copies the caller-controlled `profile.name` RAW into the
+error and `error.rs:158` renders it as `{name:?}`, so a caller that sets BOTH the profile name and
+`api_key_env_var` to the same credential gets it back: the inner `ConfigError` sanitizes its label
+and the OUTER error reintroduces it. `error.rs:154`'s absolute claim — *"The rejected string is NEVER
+carried here"* — is false on that path. **Nothing reaches `settings.db`**, because the preflight
+precedes serialization; whether a logger persists it is UNKNOWN, not established. Tracked as MD-33 in
+`docs/cascades/17-2026-08-28-mv-defects/`, whose oracle is that exact credential-named-profile case.
+
+**RESIDUAL, unclosable and separate from the above:** a SHORT name-shaped secret still passes, in
+either argument. Nothing here reads the environment or the credential, so a 20-byte uppercase token
+is indistinguishable from a variable name. `MAX_LEN` narrows the window; it does not shut it.
 
 **CASCADE STATE — every row below re-derived with
 `python3 -B .claude/skills/cascade/check_nodes.py <dir>`; re-derive again before acting.**
-GREEN: `06-gate-fix`, `08-seal-migrate`. EMPTY: `02-demo-flag`, `04-doc-consol`. Every other
-directory is RED.
+GREEN: `01-t0-eviction`, `03-emb-batch`, `06-gate-fix`, `08-seal-migrate`, `18-d25`.
+EMPTY: `02-demo-flag`, `04-doc-consol`. Every other directory is RED.
+
+**READ THE RED COUNT BEFORE REACTING TO IT.** Most remaining problems are ONE class and it is not a
+defect class: a lens refuted a target, so the agreeing lens's verdict no longer counts and the target
+stays red until BOTH rerun rounds execute. That is the tool reporting owed work, not broken work.
+`17-mv-defects` 25 and `14-temporal-proof` 5 are almost entirely this.
+
+**THE FINDING THAT RECURS ACROSS EVERY CASCADE, and the one to hunt first in any new work: AN ORACLE
+THE VALIDATION PLAN NEVER EXECUTES.** Measured five separate times today. A `compile_fail` doctest
+invisible to nextest, because nextest does not run doctests. An `rg` oracle in a plan whose only step
+was `cargo check`, which cannot fail on a false comment. An "on-disk libsql" claim resting on a
+helper that calls `open_in_memory`. A scope guard forbidding hunks outside one file with no diff
+check to see them. And a "replay adds nothing" guard graded by set equality over an IDEMPOTENT
+writer, so the misplacement it exists to catch leaves the set unchanged and stays green. The clause
+reads correct in every case; nothing runs it.
 - `15-2026-08-28-capability-mint` — 67 nodes, 10 problems, all the SAME class: `CM-7-1`, `CM-7-2`,
   `CM-7-3`, `CM-8`, `CM-9` are `complete` while both build-QA twins of each are UNRUN (DL-213). The
   code shipped ahead of the QA that grades it.
