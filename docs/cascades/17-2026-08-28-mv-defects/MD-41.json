@@ -1,0 +1,39 @@
+{
+  "id": "MD-41",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the dev pick seam returns coordinates that do not resolve to the ids it names",
+  "objective": "getVisiblePointCandidates('foldable') returns screen coordinates that Cosmos's OWN hover pick does not resolve to the node the seam claims. Measured at desktop: 3 candidates out of 1610 nodes, hoverHits 3, idMatches 0, childMatches 0 -- every candidate resolved to that node's own CHILDLESS CHILD sitting on top of it, so all three failed the hasChildren re-check and pickSeamNode returned null. THE CONSEQUENCE IS WORSE THAN ONE RED TEST: tablet shows the same idMatches 0 mis-resolution and passes ONLY because 2 of its 3 candidates happen to land on a foldable child. So graph-canvas.spec.ts:511 is not exercising what it claims AT ANY VIEWPORT -- it passes by coincidence where it passes at all. A seam that mis-resolves is worse than a missing one, because every test built on it inherits a false sense of coverage. This is a DEV/TEST seam and is not user-facing; scope it honestly and do not report it as a product defect.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A COORDINATE THE SEAM RETURNS RESOLVES, UNDER COSMOS'S OWN PICK, TO THE ID THE SEAM RETURNED WITH IT. REFUTING OBSERVATION: idMatches 0 for any candidate -- which is the measured state at desktop and tablet today.",
+    "GUARD, may only say NO: a candidate the seam declares 'foldable' still has children when re-checked. REFUTING OBSERVATION: a returned candidate failing the hasChildren re-check.",
+    "GUARD, may only say NO: production rendering is untouched. REFUTING OBSERVATION: any hunk outside the test seam changing what users see -- this is a test instrument, and fixing it must not move the renderer."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Playwright against the live devserver. Report, per viewport, the candidate count, hoverHits, and idMatches. idMatches must equal hoverHits. FALSIFIER, MUST BE RUN AND GO RED: restore the old coordinate derivation and confirm idMatches drops to 0 again. Note that graph-canvas.spec.ts:511 passing is NOT sufficient evidence -- it passes today at two viewports by coincidence, so the oracle must be idMatches itself."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

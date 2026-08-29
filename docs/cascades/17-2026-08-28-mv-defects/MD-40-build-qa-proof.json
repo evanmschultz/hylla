@@ -1,0 +1,37 @@
+{
+  "id": "MD-40-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD-40",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof for MD-40",
+  "objective": "Grade an FE fix measured by an executed probe. Run Playwright yourself against the LIVE devserver at all three viewports -- never a binding-less standalone Vite, a measured silent false-PASS in this project -- and never accept a desktop-only result, since two of these three defects pass at desktop today and fail elsewhere. Check the usability guards as hard as the oracle: a fold freed by breaking selection, or a scan made fast by covering fewer nodes, is a regression wearing a fix's clothes. Confirm the named falsifier was RUN and went red.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The oracle holds at every viewport, not only where it already passed",
+    "The named falsifier was EXECUTED and went red",
+    "No guard regressed; nothing was weakened to buy the green"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Playwright at three breakpoints vs the live backend, with recorded output. FALSIFIER for this twin's own work: drive the gesture yourself rather than trusting the builder's report of it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-40",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

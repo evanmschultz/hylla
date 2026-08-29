@@ -183,12 +183,31 @@ and hosted CI fail on the same commit. Owned by `GF-B4`.
 **THE CORPUS IS SHARED AND MUTATING under six parallel workers** — sibling specs POST `/ingest`
 mid-run — so `artifacts.spec.ts:48` failed at mobile purely because mobile ran it first, at 1.3s,
 before any sibling had ingested; it passed at the other two viewports. Owned by `GF-B5`.
-**THREE FAILURES ARE NOT THAT CLASS AND REMAIN UNRESOLVED** — `graph-nav-breakpoints.spec.ts:238`,
-`graph.spec.ts:257`, `graph-canvas.spec.ts:511`, each failing at ONE viewport with a healthy render
-and a real foldable node selected: the graph came up and the FOLD DID NOT TAKE. A probe is
-discriminating flake from a real defect, the live hypothesis being that a sibling worker's ingest
-triggers a `graph_head` refetch that re-renders and clears fold state mid-assertion. **Those three are
-the only push-relevant candidates; do not treat the tier as merely environmental until they resolve.**
+**THE REMAINING FAILURES ARE A REAL, USER-FACING PRODUCT DEFECT — PROBE-CONFIRMED, DETERMINISTIC 10/10
+IN BOTH PARALLEL AND SERIAL ARMS. THIS IS WHY THE PUSH IS HELD.**
+**DOUBLE-CLICKING A NODE TO FOLD IT SILENTLY DOES NOTHING WHENEVER THAT NODE SITS UNDER WHERE THE
+DETAIL PANEL OPENS.** The FIRST click opens the panel; the panel then covers the click point and
+SWALLOWS the second click. No fold, no error, no feedback.
+`app/src/features/graph/NodeDetailPanel.tsx:144` is `fixed inset-y-0 right-0 … md:static md:w-80`, a
+320px right-hand column at `md`+ and `fixed inset-0` full-viewport at mobile (`:137`). Measured at
+tablet 768px: panel `x=448 width=320`, covers the pick point, `elementFromPoint` returns
+`node-detail-summary-state` instead of the canvas, `foldedAfter=0`. At desktop 1280px the same scan
+lands at `x=640`, the panel occupies `960..1280`, and the fold WORKS (`foldedAfter=1 hidden=1`).
+**Viewport is not the cause — panel-versus-pick-point GEOMETRY is.** On a 768px window the panel is
+42% of the canvas. Owned by `MD-40`.
+**RULED OUT BY THE SAME PROBE, so do not re-chase:** camera and world position byte-identical across
+the gesture; re-hover returned the same node still `hasChildren=true`; the child exists via
+`/graph_view` 200; ZERO `/ingest` ran, so the `graph_head`-refetch hypothesis is refuted outright; and
+a control fresh-pick dblclick on an uncovered node folded correctly. The fold mechanism works — the
+click never arrives.
+**A SECOND, NON-USER-FACING DEFECT:** `getVisiblePointCandidates("foldable")` returns coordinates that
+Cosmos's own pick does not resolve to the ids it names — desktop measured `hoverHits 3, idMatches 0`,
+every candidate resolving to that node's childless child. Tablet mis-resolves identically and passes
+only by coincidence, so `graph-canvas.spec.ts:511` is not exercising what it claims AT ANY VIEWPORT.
+Owned by `MD-41`.
+**AND ONE GENUINE FLAKE, worth separating precisely because its neighbours are not flake:**
+`scanForNode` costs ~12s serial and ~29s under six workers against a 30s budget — passes landed at
+28.8-29.5s, failures at exactly 30.0/30.1s. Owned by `MD-42`.
 The §2.1 gate is what gates a push; the slim-sidecar tier reports **SKIP**, never a pass —
 `xtask/src/size.rs:132` prints it as SKIPPED pending the Q4 feature matrix, so no slim measurement
 exists to have passed. The CLI goal is `MAX_CLI_MIB = 38` (`xtask/src/size.rs:35`).
