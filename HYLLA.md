@@ -381,10 +381,15 @@ without a declaration breaks the second — and `--workspace --all-features` rep
 **Any change to a `pub` fe-api signature, or to devserver startup, MUST run both `GATE_BLIND_SURFACES`
 steps before it is called green.**
 
-**`step e2e` SUPPLIES ITS OWN BACKEND.** `test:e2e` is `playwright test`, and
+**`step e2e` SUPPLIES ITS OWN BACKEND — NOT ITS OWN CORPUS.** `test:e2e` is `playwright test`, and
 `playwright.config.ts`'s `webServer` starts THREE processes — an embeddings fixture, the Rust
-devserver on `:4952`, and Vite on `:1420` — so the tier gates with no operator setup
-(`app/playwright.config.ts:107-109`). The devserver seeds through the real ingest path BEFORE it
+devserver on `:4952`, and Vite on `:1420` — so the tier RUNS with no operator setup
+(`app/playwright.config.ts:107-109`). **What it seeds is `crates/hylla-model/src` as
+`hylla-fixture/hylla-model@main` (`--seed-fixture`, no `--db`), NOT the dogfood `hylla@main`
+corpus.** `search.spec.ts` and `graph-scale.spec.ts` measure against `hylla@main` and therefore
+SKIP, naming the absent scope, unless the devserver is run with `--db` on the DL-104 fixture
+(`docs/fixtures/FE3B_E4C0_FIXTURE.json`) and reused. **Those two specs guard nothing in a default
+run; a green `step e2e` is not evidence for FE2 search or FE3b scale.** The devserver seeds through the real ingest path BEFORE it
 binds, so the fixture must already answer and Vite must not be waited on first, or a devserver build
 stall reads as a Vite timeout. §9's "never a binding-less standalone Vite" is the hazard this
 ordering exists to prevent.

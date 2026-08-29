@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { skipUnlessDogfoodCorpus } from "./corpus-scope";
+
 /**
  * FE2 — search pane (SEARCH-FIRST, SPEC §1.1.23) vs the LIVE devserver's exact
  * 65,275-declaration hylla@main view (never a fixture/binding-less build;
@@ -89,10 +91,11 @@ async function typeQuery(page: Page, q: string): Promise<void> {
 }
 
 test.describe("FE2 search pane vs live corpus", () => {
-  test.beforeEach(() => {
+  test.beforeEach(async ({ request }) => {
     // Whole canonical-corpus setup/search/screenshot orchestration only; the
     // camera-focus polls below remain independently capped at 3 seconds.
     test.setTimeout(180_000);
+    await skipUnlessDogfoodCorpus(request);
   });
 
   test("query returns hits; clicking an on-canvas hit selects + focuses it", async ({

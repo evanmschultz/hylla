@@ -1,7 +1,8 @@
 # Running the e2e specs
 
-`pnpm test:e2e` needs no operator setup: `playwright.config.ts`'s `webServer` array
-starts THREE processes, one at a time, each ready before the next.
+`pnpm test:e2e` runs with no operator setup: `playwright.config.ts`'s `webServer` array
+starts THREE processes, one at a time, each ready before the next. Two specs need a corpus
+it does not create and skip by name — see below.
 
 1. A loopback openai-compat embeddings fixture on `127.0.0.1:4953` — arity only, so the
    tier needs no key and no network.
@@ -15,6 +16,26 @@ The order is load-bearing. The devserver seeds through the real ingest path BEFO
 binds, so the fixture must already answer by then; and Vite waited on first turns a cold
 devserver build into a Vite timeout. A Vite bound to no backend serves an empty state
 that reads as a silent false-PASS (HYLLA.md §9).
+
+## The harness supplies a backend, not the dogfood corpus
+
+`--seed-fixture` ingests `crates/hylla-model/src` as `hylla-fixture/hylla-model@main`. Specs
+that deep-link `/graph.html` with no scope take the largest artifact and run against that.
+
+`search.spec.ts` and `graph-scale.spec.ts` pin `hylla@main` — the DL-104 fixture
+(`docs/fixtures/FE3B_E4C0_FIXTURE.json`), 283 MB, gitignored, not reproducible by the harness.
+`corpus-scope.ts` asks `GET /artifacts` and SKIPS those specs naming the absent scope, so the
+tier stays runnable on a clean machine and a default green run is not read as evidence for
+them. An unreachable backend throws instead of skipping.
+
+To actually run them, serve the fixture and reuse it — never with `--seed-fixture`, which would
+ingest into the SHA-pinned fixture and destroy the identity `graph-scale.spec.ts` asserts:
+
+```sh
+cargo run -p hylla-fe-api --features devserver --bin devserver -- \
+  --db .hylla/dogfood-fe3b-e4c0.db --settings-db <isolated-settings.db>
+HYLLA_E2E_REUSE_SERVER=1 pnpm test:e2e
+```
 
 `127.0.0.1:4952` is a pinned cross-language contract (`SPEC.md` DES-154) because the Rust
 bind default and the TypeScript client default are independently compiled constants with

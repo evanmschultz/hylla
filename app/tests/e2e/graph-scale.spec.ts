@@ -20,6 +20,8 @@ import {
   type TestInfo,
 } from "@playwright/test";
 
+import { skipUnlessDogfoodCorpus } from "./corpus-scope";
+
 /**
  * FE3b — exact declaration-view Cosmos scale lock against the LIVE devserver.
  *
@@ -1673,6 +1675,13 @@ async function measureCamera(
 }
 
 test.describe("graph @ exact 65,275 declarations (live devserver)", () => {
+  // Runs before the fixture-identity evidence below: without the corpus there is
+  // no measurement to attribute, and the serial mode would report the remaining
+  // tests as "did not run" behind a failure that is harness, not product.
+  test.beforeEach(async ({ request }) => {
+    await skipUnlessDogfoodCorpus(request);
+  });
+
   test("loads every node + fills each viewport, zero errors", async ({
     page,
     request,
