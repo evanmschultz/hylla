@@ -129,13 +129,20 @@ helper that calls `open_in_memory`. A scope guard forbidding hunks outside one f
 check to see them. And a "replay adds nothing" guard graded by set equality over an IDEMPOTENT
 writer, so the misplacement it exists to catch leaves the set unchanged and stays green. The clause
 reads correct in every case; nothing runs it.
-- `15-2026-08-28-capability-mint` — 67 nodes, 10 problems, all the SAME class: `CM-7-1`, `CM-7-2`,
+- `15-2026-08-28-capability-mint` — 70 nodes, 1 problem. RE-DERIVED; the former "10 problems" is
+  gone. Four of the five build-QA falsification twins now carry verdicts. What remains is CM-8, whose
+  oracle was REFUTED: `mint_shaped` filters tool NAMES against three substrings, so a tool called
+  `hylla_issue_token` reaching the mint would leave it green. The shipped tree is clean —
+  `hylla-mcp` declares no `hylla-runtime` dependency — so the ORACLE is what failed, not the
+  boundary. `CM-10` re-aims it at the dependency edge. The former same-class list read: `CM-7-1`, `CM-7-2`,
   `CM-7-3`, `CM-8`, `CM-9` are `complete` while both build-QA twins of each are UNRUN (DL-213). The
   code shipped ahead of the QA that grades it.
-- `17-2026-08-28-mv-defects` — RED. Eight `-r2`/`-r3`/`MD-24` build droplets are not transitively
+- `17-2026-08-28-mv-defects` — RED, 7 problems: 6 SPLIT VERDICTS plus one ambiguous anchor on
+  `MD-37`. **ZERO seal-reachability failures remain** — the claim below is STALE and was:
+  Eight `-r2`/`-r3`/`MD-24` build droplets are not transitively
   `blocked_by` `MD-SEAL`, so they may dispatch before planning closes (DL-236); three more cite bare
   ambiguous paths (`workflow.rs:10`, `migrate.rs:361`, `lib.rs:379`).
-- `14-2026-08-28-temporal-proof` — 417 nodes. **THE SEAL IS DOWN**: `TP`, `TP-2` and `TP-2-A` each
+- `14-2026-08-28-temporal-proof` — 491 nodes, 9 problems (re-derived; "417" is stale). **THE SEAL IS DOWN**: `TP`, `TP-2` and `TP-2-A` each
   carry a SPLIT VERDICT where a proof twin stands sealing while the falsification twin refuted the
   same contract. **No builder may dispatch behind it.** Rerun twins are wired: on `TP` and `TP-2` the
   `-r3` proof twin is `pending` and UNRUN while the `-r3` falsification twin has already refuted; on
@@ -150,7 +157,8 @@ reads correct in every case; nothing runs it.
   `blocked_by` a FAILED and therefore terminal `GR-B1` — block on the replacement rerun, never the
   failed record. `GR-B1b`'s two literal payloads are at
   `docs/evidence/GR_B1B_GATE_LIFT_PAYLOADS.txt`.
-- `10-2026-08-26-mcp-vector` — RED, 6 problems: four UNRUN build-QA twins (`MV-B1b2`, `MV-V-b2`) and
+- `10-2026-08-26-mcp-vector` — RED, 4 problems (re-derived; "6" is stale). The two MV-B6e twins are
+  now recorded superseded, its target having been split into `MV-B6e-1/-2/-3`, all shipped. Formerly: four UNRUN build-QA twins (`MV-B1b2`, `MV-V-b2`) and
   both `MV-B6e` twins blocked on a terminal `failed` record.
 - `16-2026-08-28-community-detection` — RED: `CD` and `CD-3` carry SPLIT VERDICTS at plan-QA.
   **No COMMUNITY-detection algorithm exists**: no Louvain, Leiden, modularity, Infomap or SBM
@@ -390,16 +398,22 @@ covers everything from `06` onward; these four are the legacy tail.
 |---|---|---|
 | `04-2026-08-24-doc-consol` | EMPTY | RETIRED — superseded by `docs/consolidation/`, see its README |
 | `02-2026-08-09-demo-flag` | EMPTY | historical, records under `superseded/` |
-| `00-2026-08-09-pdfcaps` | 3 | **unmigrated to DL-236** |
-| `03-2026-08-10-emb-batch` | 7 | unmigrated to DL-236 |
-| `05-2026-08-24-tooling` | 11 | unmigrated to DL-236, plus 2 `failed` build nodes |
-| `01-2026-08-09-t0-eviction` | 18 | unmigrated to DL-236, and part-built — see the T0 block |
+| `00-2026-08-09-pdfcaps` | **0 — GREEN** | migrated; `PC-SEAL` exists |
+| `03-2026-08-10-emb-batch` | **0 — GREEN** | migrated; `EB-SEAL` exists |
+| `05-2026-08-24-tooling` | **0 — GREEN** | migrated; `TL-SEAL` exists. The 2 `failed` build nodes remain, correctly — `TL-B1`/`TL-B2` stay visible in position |
+| `01-2026-08-09-t0-eviction` | **0 — GREEN** | migrated; `T0-SEAL` exists, and still part-built — see the T0 block |
 
-**These are RED for the SAME reason and it is not rot:** they predate DL-236, so they carry plan-QA
-twins with blockers and no seal node. **Each must be migrated before it resumes,
-not before it is read.** Do not migrate them speculatively — that is real work on cascades nobody is
-running, and retrofitting a later rule onto a finished plan is how a record stops matching what
-actually happened.
+**ALL FOUR ARE NOW MIGRATED AND VALIDATE GREEN.** The former counts (3, 7, 11, 18) are STALE.
+The reasoning that made migrating them right, and the caution that still applies to any cascade not
+yet migrated: they predated DL-236, so they carried plan-QA twins with blockers and no seal node.
+**Migrate before a cascade RESUMES, not before it is read.** Do not migrate speculatively — that is
+real work on cascades nobody is running, and retrofitting a later rule onto a finished plan is how a
+record stops matching what actually happened.
+**`pdfcaps` was the exception worth taking early**, because it is the cascade DL-236's
+unconditional-at-any-depth clause exists for — two levels deep, and under the old depth-3 rule it got
+no whole-tree check at all. **Note the cost, which was real:** minting its seal turned
+`check_nodes_test.py` red, because that suite builds its fixture from this very directory. `SE-B23`
+owns the decoupling; the seal is correct and stays.
 
 **Three rulings landed 2026-08-25/26 that change how work is planned:** DL-237 (plan-QA is
 severity-gated and capped at two rounds) · DL-238 (QA lenses get an OS boundary instead of an
@@ -571,14 +585,15 @@ grep -cE '\.(rs|ts|tsx)$'` = 0), so no cargo gate is owed for them.
 grew it 27 → 29 → 32 nodes.** The growth was ADJACENT UNOWNED SCOPE, not churn. `SE-B1`/`SE-B2` took
 zero findings in round 3, so the checker half ships first.
 
-**1. `seal-enforce` — 54 nodes, CHECKER RULES ONLY (`check_nodes.py`). SEVEN plan-QA rounds, all
+**1. `seal-enforce` — 89 nodes (re-derived; "54" is stale), CHECKER RULES ONLY (`check_nodes.py`). SEVEN plan-QA rounds, all
 refuted on both lenses; round 8 owed.** Chain: `SE-SEAL` → `SE-B1` (plan-QA blocker becomes a
 PROHIBITION; DL-235 parent invariant; blocker RETAINED for the build phase) → `SE-B2` (seal by
 `structural_type: confluence` AND `kind: seal`, exactly one per root incl. build-less, idempotent
 fixture synthesis) → `SE-B3` (transitive reachability; the Kahn pass is destructive and cannot be
 reused) → `SE-B3a` (closeout coverage) → `SE-B4` (`PROSE_REF`) → `SE-P1` (probe) → `SE-C1`.
 **TARGET: gate-fix, seal-enforce, seal-migrate and toolgate GREEN.** Two of the four are GREEN today
-(`gate-fix`, `seal-migrate`); `seal-enforce` carries 40 problems and `toolgate` 5. The RED elsewhere
+(`gate-fix`, `seal-migrate`); `seal-enforce` carries 2 problems and `toolgate` 2 — both re-derived,
+and the former "40" and "5" are stale. The RED elsewhere
 is the WORKLIST, not a regression; no directory may be edited to silence it outside `seal-migrate`.
 
 **2. `seal-migrate` — 26 nodes, GREEN, the writer + the documents + the five-directory migration.** Chain:
@@ -709,7 +724,8 @@ the cap itself, so there is nothing left to be exempt from. `gate-fix` was SPLIT
 after four refuted rounds.**
 
 **`DL-236` IS ENFORCED.** `check_nodes.py` requires that a plan-QA twin carry NO blocker, and that each
-cascade hold exactly one seal node. `gate-fix` and `seal-enforce` both report **zero** problems.
+cascade hold exactly one seal node. `gate-fix` reports zero problems; **`seal-enforce` reports 2**,
+both SPLIT VERDICTS awaiting their round-2 pairs — the former "both report zero" is stale.
 Re-derive before acting on any count here: `python3 -B .claude/skills/cascade/check_nodes.py <dir>`.
 
 **PUSH STATE: re-derive with `git fetch origin` FIRST, then `git rev-list --count origin/main..HEAD`.**
@@ -734,7 +750,10 @@ enumeration is **34**, not 33 — which `doc-consol` `acceptance[0]` calls a FAI
 requires the count be reproducible from **the manifest's own enumeration command, and the manifest
 carries none.** Authored, not derived.
 
-### `emb-batch` CARRIES NO SEAL NODE — `EB-B3` shipped ahead of one, nothing else may
+### RESOLVED — `emb-batch` HAS ITS SEAL, and the directory validates GREEN
+
+`EB-SEAL.json` exists and `check_nodes.py` reports zero problems. The block below is the state
+that made the seal necessary and is kept only for its reasoning:
 
 `docs/cascades/03-2026-08-10-emb-batch/` holds **55 node records** — `EB` root, `EB-B1`…`EB-B9` build,
 `EB-C1` closeout, `EB-FORK` human-verify, `EB-P1` probe, `EB-R1` research, plus their QA twins.
@@ -943,7 +962,10 @@ the legacy 32-node one. `emb2` is likewise owed.
   `:200-202`; the fusion ruling is at `:202-204`, `:200-201` is the omp ruling).
 - **DL-209 hardened the Sol invocation** and ruled `ta`/`Tillsyn` INSPIRATION-ONLY, never authority.
 
-### T0 IS PART-BUILT AND STILL CARRIES NO SEAL NODE
+### RESOLVED — T0 HAS ITS SEAL; the part-built inventory below still stands
+
+`T0-SEAL.json` exists and `01-t0-eviction` validates GREEN with zero problems. The "0 seal nodes"
+and "18 checker problems" figures below are STALE. What remains true is the part-built inventory:
 
 `docs/cascades/01-2026-08-09-t0-eviction/` — 54 node records, `check_nodes.py` RED with 18 problems.
 **SHIPPED:** `T0-D1-a`, `T0-D1-b`, `T0-D1-d`, `T0-D1-W`, `T0-D2-a`, `T0-D2-K` are `complete` — the
@@ -1591,7 +1613,19 @@ key; embeddings are the only paid call. **NO BUDGET CEILING.**
    `IMPORTABLE_DECL_KINDS`, which is keyed on raw kinds).
 4. **`hylla serve` with no authority tuple binds UNRESTRICTED** —
    `crates/hylla-cli/src/cmd/serve.rs:130` `ScopeBinding::unrestricted().with_authority(authority)`.
-5. **SECURITY — the subagent git gate is trivially bypassable.** `.claude/hooks/subagent_gate.py:91-95`
+5. **RESOLVED — the subagent git gate no longer falls to a wrapper.** `WRAPPERS`
+   (`.claude/hooks/subagent_gate.py:451`) holds `command`, `builtin`, `exec`, `nohup`, `time`,
+   `env`, `xargs` and more, and `_effective_cmd_index` unwraps them before the command word is
+   read, so `command git commit` is DENIED. A separate and larger change replaced the
+   interpreter DENYLIST with the `CONFINED_TOOLS` ALLOWLIST (`:192`), which refuses what it has
+   never heard of — `python3.13`, `perl5.34`, `ruby2.7` and `busybox` all deny now, and a name
+   set could never have covered them. **FIVE OTHER BYPASSES WERE MEASURED AND FOUR ARE STILL
+   OPEN** — `TG-F3` dash-leading redirect targets, `TG-F4` command substitution hiding
+   `git push`, `TG-F5` compound syntax, `TG-F6` node records writable as `.JSON` on this
+   case-insensitive volume or through a symlink, plus `TG-F7`'s silent fail-open on an
+   undecodable payload. **Orchestrator-only-git rests on the gate for the wrapper case and
+   still rests on persona prose plus the tool-call audit for those four.** The superseded text
+   read: `.claude/hooks/subagent_gate.py:91-95`
    skips only `ENV_ASSIGN` tokens then takes `os.path.basename(tokens[i])`, and `:103` compares
    `cmd != "git"` — so `git commit` is denied but **`command git commit` passes**. Re-verified live
    2026-08-08 (positive control: a plain `git branch -a --contains` WAS denied, proving the gate is
