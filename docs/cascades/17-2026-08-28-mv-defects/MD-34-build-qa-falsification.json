@@ -1,0 +1,37 @@
+{
+  "id": "MD-34-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD-34",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for MD-34",
+  "objective": "Grade a two-line comment repair. The rule: HYLLA \u00a78 bans DL numbers as narrative in source because Hylla ingests this repo and such comments poison the summaries they feed; the sweep of pre-existing sites is roadmap RM24 and only TOUCHED material conforms now. Confirm the two sites from commit 4b1cbe8d no longer name a DL number, that each still carries a WHY a reader can resolve without the decision log, that the other nine references in the file are untouched, and that no executable line changed. RUN the rg oracle -- a green suite proves nothing about comment text.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "rg for DL-161 in that file returns zero, verified by running it",
+    "Both comments still state their justification in self-resolvable words",
+    "The other nine DL references and every executable line are unchanged"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the rg oracle and read the diff. FALSIFIER for this twin's own work: name the exact command output or bytes that make each finding true, so it can itself be refuted."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-34",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

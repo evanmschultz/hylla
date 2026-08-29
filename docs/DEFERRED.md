@@ -763,35 +763,25 @@ confusion from a corpus that exists after a refused serve.
 
 ---
 
-## AF45 — two content-embedding resolvers with different tolerance semantics
+## AF45 — RESOLVED. One content-embedding resolver, tolerance moved to the call site
 
-**Measured, byte-verified.** `crates/hylla-ingest/src/content_runtime.rs` holds the shared
-`resolve_content_embedding_runtime(&Cascade, &Resolved<NonZeroU32>)` that the MCP serve path and the
-fe-api path both use. `crates/hylla-cli/src/cmd/common.rs:277` defines a SECOND function of the same
-name, and it is not a thin wrapper: it builds its OWN cascade and resolves the provider route
-independently.
+**Closed by MD-24, byte-verified by two independent lenses.** `rg -n 'fn
+resolve_content_embedding_runtime' crates/` returns exactly ONE definition,
+`crates/hylla-ingest/src/content_runtime.rs:239`. The CLI's second implementation is gone, and
+`hylla ingest` now resolves through the same cascade its corpus width came from
+(`crates/hylla-cli/src/cmd/common.rs` → `crates/hylla-cli/src/cmd/ingest.rs:274`).
 
-**The two disagree on the thing that matters.** The CLI variant takes `Option<&Resolved<..>>` and
-returns `Ok(None)` when the width is absent — the tolerant path. The serve path fails loud on the
-same condition (`CorpusWidthUnresolved`). So the same invariant is enforced at two different
-strengths depending on which entry point the caller reached, and neither reads as wrong in isolation.
+**The asymmetry that made this hard is preserved, and is now visible.** Absent-width tolerance was
+the whole reason two resolvers existed: `hylla ingest` defers a missing declaration to the pipeline
+guard, which produces the better error because it carries the eligible-node count, while `hylla
+serve` cannot defer since a server has no later guard to reach. That difference is real and stays.
+What changed is WHERE it lives — it is a `match` at the CLI call site rather than an `Option` in the
+resolver's shape, so a reader sees one contract and one deliberate exception instead of two
+functions that quietly disagree.
 
-**Why it is not simply a bug.** The tolerance is currently load-bearing for the CLI: `hylla ingest`
-defers a missing declaration to the pipeline guard, which produces the better error because it
-carries the eligible-node count. `hylla serve` cannot defer, because a server has no later guard to
-reach. The asymmetry is deliberate and documented. What is NOT deliberate is that it is implemented
-as a duplicated resolver rather than one resolver with a declared tolerance.
-
-**Why deferred:** collapsing them means deciding what the shared resolver's contract IS — fail-loud
-with an opt-in tolerance, or tolerant with an opt-in strictness — and then migrating both callers.
-That is a contract decision, not an edit, and it touches the surface every ingest path resolves
-through.
-
-**Falsifiable:** `rg -n 'fn resolve_content_embedding_runtime' crates/` returns two definitions in
-different crates, with different signatures and different behaviour on an absent width.
-
-**Re-open trigger:** a third caller needing resolution, the CLI's deferral being reconsidered, or any
-change to the shared resolver's signature — at which point one of the two will silently drift.
+**Falsifiable, and this is the line that went stale before:** the `rg` above returning more than one
+definition, or either entry point resolving through a cascade other than the one its corpus width
+came from.
 
 ## AF46 — a `null` embedding report means "no vectors" OR "cannot decode", and the caller cannot tell
 

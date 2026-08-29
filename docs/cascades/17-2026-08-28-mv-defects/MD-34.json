@@ -1,0 +1,39 @@
+{
+  "id": "MD-34",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "two DL references entered source in a commit that could have avoided them",
+  "objective": "HYLLA \u00a78 bans DL numbers as narrative in comments and docstrings, and the WHY is not style: Hylla INGESTS this repo and agents generate summaries from these bytes, so the graph learns our decision log instead of our system. \u00a78 also scopes the remedy honestly -- the SWEEP of the existing tree is roadmap RM24, while NEW AND TOUCHED material conforms NOW. These two are touched material. git blame puts both at 4b1cbe8d, MD-24's own landing commit: crates/hylla-cli/src/cmd/ingest.rs:267 reads 'Refusing here would reject the contentless ingest DL-161' and the test rustdoc at :708 repeats '(DL-161)'. SCOPE THIS NARROWLY AND DO NOT WIDEN IT. The same file carries DL references at :17, :18, :153, :155, :179, :194, :224, :226, :305 and the repo carries hundreds more -- 132 in crates/hylla-mcp/src/tools/gdd.rs alone. Those are RM24's, not this droplet's, and touching them here would make an unreviewable diff out of a two-line fix. THE REPAIR IS NOT DELETION. Each comment carries a real justification; what must go is the OPAQUE REFERENCE standing in for it. State the rule the code obeys -- that an ingest containing no eligible content nodes is legitimately allowed to publish zero embeddings -- so a reader who has never opened the decision log understands why the refusal does not fire.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "NEITHER TOUCHED SITE NAMES A DL NUMBER, AND BOTH STILL CARRY THEIR WHY. rg -n 'DL-161' crates/hylla-cli/src/cmd/ingest.rs returns ZERO, and the two comments state the contentless-ingest rule in self-resolvable words. REFUTING OBSERVATION: either site reduced to a bare statement of what the code does with the justification deleted -- that trades a banned reference for a comment \u00a78 bans on the other side, since a comment must say WHY, never HOW.",
+    "GUARD, may only say NO: the other nine DL references in this file are UNTOUCHED, and no file other than crates/hylla-cli/src/cmd/ingest.rs is edited. REFUTING OBSERVATION: any hunk outside that file, or a diff line touching :17, :18, :153, :155, :179, :194, :224, :226 or :305.",
+    "GUARD, may only say NO: behaviour is unchanged. This is comment text only, so every hunk is inside a comment or docstring. REFUTING OBSERVATION: any change to an executable line."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli. rg -n 'DL-161' crates/hylla-cli/src/cmd/ingest.rs -- expect ZERO hits, and rg -c 'DL-' on the same file to confirm the other nine survive. FALSIFIER, MUST BE RUN AND GO RED: restore either DL-161 mention and watch the rg oracle report a hit. A green test suite proves NOTHING here -- comments do not affect compilation, which is precisely why the sibling droplet MD-16 was refuted for resting on cargo check."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
