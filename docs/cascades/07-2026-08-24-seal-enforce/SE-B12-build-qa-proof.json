@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": null,
   "title": "Proof: the two silent anchor_text discards now report",
-  "objective": "Confirm each acceptance clause of SE-B12 against PRODUCTION bytes. A clause satisfied only by a test asserting itself is NOT satisfied. Re-derive the continue site and the isinstance guard - this file has shifted three times and every stale anchor so far was caught by anchor_text rather than by a reader.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: anchor_text is silently discarded on two paths, so a record can carry an anchor its author believes is enforced while nothing checks it. (1) A whole-file or whole-directory ref continues before the anchor branch is reached. (2) An empty string or a non-string value fails the isinstance guard and falls through. Both are silent; HYLLA.md section 1 forbids silent anything. The checker must REJECT and name the field.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Both discard paths REPORT, and the message names the id, the ref and the field. Verified by reading production code, not by the presence of a passing test.",
-    "Zero migration holds: every cascade dir carrying no anchor_text keeps its exact prior problem count. Counts re-derived by running the checker, never copied from a record.",
-    "Sizing re-derived independently from git numstat. The planner set 1 symbol / 18 prod LOC / 1 file; builders do not author their own size (DL-152)."
+    "A context_block whose ref is a whole FILE or whole DIRECTORY while also carrying anchor_text is REPORTED, naming id, ref and field - never skipped. RE-DERIVE the continue site; it was check_nodes.py:452 before the file last shifted.",
+    "anchor_text present but empty, or present and not a str, is REPORTED naming the offending value's type. RE-DERIVE the isinstance guard; it was check_nodes.py:469.",
+    "A record with NO anchor_text key is untouched: zero migration, and every cascade dir carrying zero anchor_text keeps its exact current problem count, re-derived from bytes.",
+    "Every new rule carries a test demonstrated RED against the pre-change checker with literal output reported. The suite case count is RE-DERIVED by AST count, never copied - 78 when this was written."
   ],
   "context_blocks": [],
   "sizing": {

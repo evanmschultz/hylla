@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": null,
   "title": "Plan-QA falsification: TL root",
-  "objective": "Refute the plan: relocated hardcoding, fail-open paths, sizing, seal violations.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: Make the cascade tooling obey the rule the product enforces - personas DECLARE, the gate ENFORCES and hard-fails, and every dispatch's tool stream lands in its node record.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,12 +15,14 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Named most-likely-wrong: the declaration design relocates the hardcoding rather than removing it - a compiled default that applies when a declaration is silent is still a compiled policy.",
-    "Second: an error path that falls OPEN. Enumerate every failure mode of loading and validating a declaration and say what each does.",
-    "Third: TL-B1 at 85 prod LOC and TL-B6 at 95 - attack both justifications and re-derive the counts from the specs.",
-    "Fourth: TL-B4 and TL-B5 both touch packaging/agent-policy/ and are chained B1->B4->B5; TL-B6 touches hooks concurrently with TL-B1. Attack the sibling-file seal on those pairs.",
-    "Fifth: the canary at TL-P1 is blocked by B1/B4/B5 but NOT by B6, which also edits hooks - does B6 invalidate the canary?",
-    "Sixth: any acceptance clause with no failing case."
+    "Agent policy is a DECLARATION the gate loads, type-checks and enforces. No compiled constant decides what a persona may write or execute. HYLLA.md section 1 forbids exactly that in the product; this makes the tooling a working proof of it rather than a counter-example.",
+    "The gate HARD-FAILS on a declaration it cannot honour and FAILS CLOSED on a missing one. Absence of policy is never permission, and no error path falls open - the two ways ta's gate was bypassed.",
+    "Enforcement is path-based, never deny-by-name, preserving the DL-211 property that a verb denylist is not a capability boundary.",
+    "The per-role test surface is DECLARED and enforced: planners none, QA the specific tests of the node they verify, builders the specific tests of their droplet, full suite only at closeout by the orchestrator. Never the full gate per droplet.",
+    "Every dispatch's tool-call summary lands in the node record it served, with denied and out-of-scope calls included, so the section 5 audit stops depending on the orchestrator remembering to run it.",
+    "The QA-sibling invariant is enforced by check_nodes.py and all five cascade directories check GREEN.",
+    "One live canary covers the whole gate change and is re-run after it, per FORMAT.md:134-136.",
+    "No production Rust or TS is touched - this cascade is dev tooling and governance only."
   ],
   "context_blocks": [],
   "sizing": null,

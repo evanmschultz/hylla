@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": null,
   "title": "build-QA falsification: TL-B2",
-  "objective": "Attack to refute: unexecuted evidence, a test that cannot go red, scope creep, a component that certifies itself.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: Enforce DL-235 so the deadlock cannot regress: a qa-* node's parent must never appear in its own blocked_by.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Named most-likely-wrong: the rule also fires on legitimate build-QA twins or probe/audit nodes, reddening a valid cascade.",
-    "Second: the blocked_by requirement weakened while adding the parent rule.",
-    "Third: a negative test green both before and after.",
-    "Fourth: node records edited instead of only enforcement added."
+    "check_nodes.py FAILS any qa-* node whose parent appears in its own blocked_by - the exact shape all 16 live plan-QA records carried before the DL-235 migration.",
+    "The twin-existence rule and the blocker requirement both SURVIVE untouched. The blocker edge carries real ordering and is NOT removed; only the parent relation changed.",
+    "check_nodes_test.py gains a negative case that goes RED on parent-in-own-blockers and GREEN on the sibling shape. Demonstrate the RED and report literal output - a rule with no test that makes it go red is not a rule.",
+    "All five cascade directories re-check GREEN, literal output per cascade.",
+    "No node record is edited by this droplet - the migration already happened; this only adds enforcement."
   ],
   "context_blocks": [],
   "sizing": null,

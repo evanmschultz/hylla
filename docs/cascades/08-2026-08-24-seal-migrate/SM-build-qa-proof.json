@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Cascade-level build-QA (proof) for seal-migrate",
-  "objective": "Verify the corpus and the documents actually reached the DL-236 shape.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Make the node writer capable of the DL-236 shape, correct every governing document the enforced rules contradict, and migrate the five non-conforming cascade directories.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -16,9 +16,15 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "All nine directories GREEN, re-run at HEAD, literal output reported.",
-    "Both suites pass; counts re-derived from bytes.",
-    "Every claimed document correction verified against real bytes."
+    "The node writer can mint a `seal` and REMOVE a blocker. `node.py:17` omits `seal` from its closed KINDS and `:138-147` appends only, so TWO of the four migration operations are impossible through the writer SM-B3 is mandated to use. `cmd_create` mints ordinary nodes and `cmd_block` adds blockers fine; patching `kind` post-create is a third gap (`node.py:32` SETTABLE omits it) that is DELIBERATELY NOT ROUTED, because the migration mints seals fresh and never re-kinds an existing record.",
+    "Every governing document the enforced checker contradicts is corrected: the \u00a74.2 CLOSED kind set that omits `seal`; the \u00a75.3 ordering row and its narrative; \u00a75.4's 'every droplet'; the seal's normative definition; the closeout rule's normative home; SKILL.md \u00a72's authoring path, which never mints a seal and would ship every NEW cascade RED; FORMAT.md's field shape and its two stale case counts.",
+    "The FOUR remaining non-conforming directories are migrated - emb-batch, pdfcaps, t0-eviction, tooling. `doc-consol` was migrated by the orchestrator on 2026-08-25 when it was pulled forward to run in parallel with seal-enforce's build - and ALL NINE check GREEN, including gate-fix untouched and seal-enforce itself.",
+    "FIFTY new build-QA twin records are created, ENUMERATED not estimated: emb-batch 30 and t0-eviction 20, one pair per `kind: build` droplet, because DL-236 requires closeout to block on EVERY build-QA twin. tooling needs zero NEW records but its TL-C1 is rewired to name its sixteen existing twins; pdfcaps and doc-consol hold no closeout.",
+    "`check_nodes_test.py` passes after the migration - its GREEN reference fixture is pinned to the real `docs/cascades/00-2026-08-09-pdfcaps`, which this cascade edits.",
+    "No production Rust or TS is touched.",
+    "Every acceptance clause demanding a test says whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control. Conflating the two made two prior rounds' acceptance unsatisfiable.",
+    "THE CROSS-CASCADE ORDERING IS A NODE, not a paragraph: `SM-G1` verifies seal-enforce closed and GREEN before the MIGRATION builders run, and SM-B1b, SM-B2 and SM-B3 sit behind it. `SM-B1a` is DELIBERATELY AHEAD of the gate: it is the recovery for a deadlocked seal-enforce, so gating it behind seal-enforce closing made it unreachable from the state that needs it.",
+    "A REFUTING PLAN-QA VERDICT NO LONGER PERMANENTLY SEALS A CASCADE SHUT. `failed` is terminal in `node.py`, the seal depends on the plan-QA twins, and a refuted round writes `failed`; composed, one refutation kills the cascade. SM-B1a owns the fix, ordered AHEAD of SM-G1 so the recovery is reachable from the state that needs it."
   ],
   "context_blocks": [],
   "sizing": null,

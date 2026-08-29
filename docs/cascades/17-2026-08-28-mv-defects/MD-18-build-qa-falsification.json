@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA falsification: MD-18",
-  "objective": "Attack to REFUTE. Hunt: a parameter space still spot-checked at one point; an expectation computed from the code under test; a clause no test can fail; an oversize droplet.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: TEST-ONLY. The FE search decay-origin change matches THREE temporal arms - At, Before and AtOrBefore - and exactly one is exercised, at a single hard-coded bound. A cross-family lens measured that hard-coding the literal 2, or regressing the Before arm entirely, keeps the suite green. The existing assert_ne control is genuine and non-vacuous; the gap is COVERAGE of the parameter space, which is a different question and the one nobody asked.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

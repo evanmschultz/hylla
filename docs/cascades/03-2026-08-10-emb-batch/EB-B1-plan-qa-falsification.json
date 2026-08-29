@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": null,
   "title": "Can the EB-B1 split be wrong",
-  "objective": "ATTACK TO REFUTE. Named most-likely-wrong: that the split is a RELABELLING rather than a real decomposition - check whether EB-B1e (2 symbols / 50 prod LOC, the defaults asset plus resolver) is genuinely one coherent droplet or is two concerns wearing one name, since it is the largest child and carries both the asset and its reader. Second: that the 7-to-8 arity change in MODEL_ENTRY_LEAF_FIELDS is fully swept - the planner found models.rs:599, :620, app/src-tauri/src/hylla.rs:451 and a test name at :1335 go stale; re-derive that list independently and find any site it MISSED, because a fix applied at one site with its twin left standing is this repo's most repeated defect class. Third: that EB-B1 itself, now kind=plan with zeroed sizing, does not still carry a stale claim anywhere in its record.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: BUILD NOTHING FROM THIS NODE. Its work is delivered by EB-B1a through EB-B1f, on which it is now blocked, and it survives ONLY as the ordering anchor EB-B2, EB-B6 and EB-B8 already point at. WHY IT WAS RE-CUT. DL-227 at docs/MVP_DECISIONS_LOG.md:7723 ruled out the REQUIRED-KEY arm this node implemented. The bound is DECLARED per model at models.{algo_id}.max_batch_tokens, it is NOT a required key, an absent declaration resolves THROUGH a shipped user-editable default DEFINITION to a concrete integer, absence NEVER resolves to unlimited, and no compiled number a user cannot override may exist. THE acceptance ARRAY STILL ON THIS RECORD IS STALE AND CONTRADICTS DL-227, specifically its third clause requiring a typed ConfigError when the key is ABSENT and forbidding any fallback. The planner could not delete it. node.py exposes no update path for list fields and the hook refuses every other write to a node record, so removing that array plus correcting kind from build to plan, structural_type from droplet to drop, and sizing from 2 symbols and 45 prod LOC to zero is ORCHESTRATOR-OWED. SIZING ARITHMETIC that forced the split, re-derived. one droplet would have changed or added ModelEntry, resolve_algo_model, MODEL_ENTRY_LEAF_FIELDS, AlgoModelSetting, validate, to_layer_pairs, a new defaults const, a new resolver and build_cascade, which is nine symbols across four files against a DL-143 ceiling of three symbols and three files.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "An independent re-derivation of every site made stale by the 7-to-8 arity change, compared against the planner's list. Failing case: a site the plan does not cover.",
-    "A verdict on whether EB-B1e should split further. State the arithmetic, do not assert.",
-    "A verdict on whether the neutered EB-B1 record contains any surviving claim that contradicts its kind=plan status."
+    "Every child EB-B1a..EB-B1f is complete and its own acceptance holds. This node builds NOTHING and asserts NOTHING of its own; it exists so the six replacements have a parent and so EB-B2/EB-B6/EB-B8's pre-existing blocked_by edge on EB-B1 still orders correctly.",
+    "require_children_complete is honoured: this node may not close while any child is open."
   ],
   "context_blocks": [
     {

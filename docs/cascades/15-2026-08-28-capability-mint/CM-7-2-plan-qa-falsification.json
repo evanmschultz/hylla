@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Plan-QA falsification: CM-7-2",
-  "objective": "Attack to REFUTE. Hunt: a compiled default for any scope field; a migration that invents a scope for a pre-existing row; a secret-lock enumeration that skipped a column or renders one to empty; a clause no test can fail; an over-budget droplet. TARGET OBJECTIVE: The record type and the writer. AdmissionRecord gains three fields and record_admission persists them; the eight-column secret lock becomes an eleven-column one. Separated from the CLI arguments so the storage shape lands before anything asks an operator to supply it.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: The record type and the writer. AdmissionRecord gains three fields and record_admission persists them; the eight-column secret lock becomes an eleven-column one. Separated from the CLI arguments so the storage shape lands before anything asks an operator to supply it.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],

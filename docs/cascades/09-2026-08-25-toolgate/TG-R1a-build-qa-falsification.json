@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": null,
   "title": "Falsification: the forms close without breaking ordinary commands",
-  "objective": "Confirm (proof) or refute (falsification) that each named form is now classified correctly AND that no ordinary command newly denies. FALSIFICATION's named most-likely-wrong, derived independently: widening the matcher to catch the glued-to-word form is the obvious fix and is exactly what produces the NEXT false denial - any argument containing `>` becomes a suspected redirect. Sweep real commands from this repo's own recipes for a new refusal. Compare verdicts against the PRE-CHANGE gate rather than reasoning about them: extract it with git show and feed both identical payloads.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: One REGRESSION and three live write vectors, all reproduced by an executed old-vs-new gate comparison. The regression: a quoted `&>` ARGUMENT is matched as an operator after quote-removal and denied. The vectors: an operator glued to a word is invisible because shlex yields a single token; bash read-write redirection is unclassified; and a bare `-` target is treated as a flag by the confinement check. Also correct the overclaim that all fd-duplication forms are recognised - the spaced and fd-move forms are not. RE-DERIVE every line; this file moved twice today.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,8 +15,13 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A REFUTING finding names a concrete real-world command whose verdict changed for the worse.",
-    "A SUPPORTING finding reports the executed old-vs-new comparison table for every named form."
+    "REGRESSION FIXED, RED-BEFORE/GREEN-AFTER with literal output: a quoted `&>` passed as an ordinary argument is ALLOWED again. An operator is only an operator when it is a TOKEN position, not when it survives quote removal.",
+    "GLUED-TO-WORD IS CLOSED: a redirect whose operator is attached to a preceding word writes to a repo path and is DENIED. Control: the same form targeting out-of-repo scratch stays ALLOWED for an unconfined persona.",
+    "READ-WRITE REDIRECTION IS CLASSIFIED AS A WRITE: bash opens the target for writing, so a repo target is DENIED. Control: an out-of-repo target behaves as the persona's policy dictates.",
+    "A BARE `-` TARGET IS NOT A FLAG. The confinement check must not wave through a write to a repo-root file named `-`. Control: real flags are still not treated as write targets.",
+    "THE FD FORMS THE PREVIOUS DROPLET CLAIMED ARE ACTUALLY RECOGNISED, or the claim is corrected in the record: spaced fd-duplication and the fd-move form are valid bash and currently DENY. Either classify them or state plainly that they are refused and why - do NOT leave an acceptance clause standing that the code does not honour.",
+    "Every new rule carries a test labelled RED-BEFORE/GREEN-AFTER or GREEN/GREEN control, demonstrated RED against the pre-change gate with literal output. Case count RE-DERIVED by AST-enumerating the CASES and EXTRA literals - it was 107 when this was written, never copied.",
+    "NO EXISTING GREEN CASE FLIPS. A false denial is as much a defect as a missed write: this gate governs every agent in the repo."
   ],
   "context_blocks": [],
   "sizing": {

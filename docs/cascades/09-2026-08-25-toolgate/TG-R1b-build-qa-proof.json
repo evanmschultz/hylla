@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": null,
   "title": "Proof: no input crashes the scanner",
-  "objective": "Confirm (proof) or refute (falsification) that no input reaches the failure handler. FALSIFICATION's named most-likely-wrong, derived independently: the fix will target the trailing-operator case and leave another input that still raises. Enumerate the scanner's index arithmetic BY CONSTRUCTION - every place it reads at an offset from the cursor - and find one that can exceed the bounds: a trailing backslash, an unterminated quote, an operator inside an unclosed quote, a segment that is only whitespace, a lone fd digit at end of segment. Feed each to the real gate and check whether the error log grows. THE ERROR LOG IS THE ORACLE: if it gains a traceback, the input crashed, whatever the verdict was.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: A segment ending in a redirection operator with no target raises IndexError inside the scanner. The lookahead tests membership of a SLICE in a string, and an empty slice is `in` every string, so at end-of-segment the test passes, the index advances past the end, and the next read is out of range. Both the write and read branches carry the same pattern. It is reached in ORDINARY use because the segment splitter leaves exactly such a trailing operator when it cuts the clobber-bar form. RE-DERIVE the two lookahead sites and the failure handler.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,8 +15,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A REFUTING finding names an input that appends a traceback to the gate error log.",
-    "A SUPPORTING finding enumerates every offset read in the scanner and shows each is bounded."
+    "A segment ending in a bare redirection operator classifies as DANGLING and does NOT raise. Cases: a lone operator, a command ending in one, and the read-branch equivalent. Each is RED-BEFORE against the pre-change gate, demonstrated with literal output.",
+    "THE EMPTY-SLICE MEMBERSHIP TEST IS ELIMINATED, not special-cased around. An explicit emptiness or length check replaces it at BOTH lookahead sites. A guard that fixes only the site that crashed leaves the identical trap one line away.",
+    "THE CLOBBER-BAR VERDICT IS UNCHANGED AND ITS REASON IS HONEST: it stays DENIED for a write-confined persona, but via the DANGLING classification with its real message, NOT via the internal-failure handler. A gate that denies for the right reason and a gate that denies because it crashed are not the same gate.",
+    "THE UNCONFINED FAIL-OPEN IS ADDRESSED OR EXPLICITLY RULED. The failure handler currently returns ALLOW for a non-confined persona. That is defensible while unconfined personas never reach the write gate and INDEFENSIBLE once TG-M2 makes them, so this droplet either makes the handler fail closed for both or records a dated ruling saying why not. Do not leave it undecided.",
+    "No existing green case flips. Case count RE-DERIVED by AST - it was 120 when this was written."
   ],
   "context_blocks": [],
   "sizing": {

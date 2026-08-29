@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA (falsification): SE-B10",
-  "objective": "Verify SE-B10.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: Three droplets widened PROSE_REF and Sol found more shapes each time. Stop chasing completeness; remove the class that produces a FALSE GREEN.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,12 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Re-run the exact shapes this droplet claims and paste LITERAL before/after output.",
-    "Re-derive sizing from --numstat against DL-143.",
-    "Confirm zero pre-existing cases deleted; confirm no test is VACUOUS by checking it fails with the change reverted.",
-    "Hunt a remaining shape of the same class, and label each finding ACCIDENT or ADVERSARY."
+    "EXECUTED RED-BEFORE / GREEN-AFTER on the wrong-bind: a prose ref `/tmp/foo+SPEC.md` at line 5 captures only `SPEC.md`, resolves to the REAL in-repo SPEC.md and returns ('ok', 770) GREEN today. After this droplet it MUST NOT bind. Orchestrator reproduced the before-state.",
+    "THE RULE IS A BOUNDARY TEST, NOT A WIDER GRAMMAR: if the captured token does not extend to a whitespace, quote, backtick or end-of-string boundary, DISCARD the match rather than resolving it. Widening PROSE_REF further is explicitly OUT OF SCOPE and a FAIL - that approach has been tried three times and lost three times.",
+    "A DISCARD IS SILENT, NOT A PROBLEM. Prose scanning is best-effort: refs it cannot parse are unchecked, which is the pre-existing state. Emitting a problem for every unparseable path-like string would RED every record that mentions a filename in passing.",
+    "The shapes SE-B5/B5a/B5b legitimately fixed MUST still report: interior `..`, leading `../`, and a plain absolute outside path. Regression here is a FAIL.",
+    "`docs/../SPEC.md`, `./x.md`, a bare basename and every currently-passing ref still resolve. Nine-directory tuple reported; baseline 0,35,0,3,0,0,27,0,19.",
+    "The vacuous B5b test (`lowercased absolute in-repo root in range is GREEN`, which passes with B5b reverted) is fixed in this droplet: relabel it a control, or assert `_contained` directly so reverting inode containment fails."
   ],
   "context_blocks": [
     {

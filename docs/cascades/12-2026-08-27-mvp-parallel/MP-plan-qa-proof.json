@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "plan-QA proof: Five disjoint MVP streams, built concurrently",
-  "objective": "Re-derive the shipped diff against real bytes. Every acceptance clause must be traceable to something that actually ran, and the recorded evidence must match what the commit contains. TARGET OBJECTIVE: Byte-verified product gaps from the MVP inventory, chosen because their file scopes do not intersect and they can therefore run at full concurrency. Community detection is MVP per developer ruling 2026-08-27 but is sequenced LAST, as a caller-selected query option with a comparison against our embeddings-plus-verdict grouping.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Byte-verified product gaps from the MVP inventory, chosen because their file scopes do not intersect and they can therefore run at full concurrency. Community detection is MVP per developer ruling 2026-08-27 but is sequenced LAST, as a caller-selected query option with a comparison against our embeddings-plus-verdict grouping.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],

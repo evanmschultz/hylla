@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: TP-2-A-11-S1-D2-3",
-  "objective": "Re-derive against real bytes and RUN the validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: D2-1 landed the wire empty; this fills it from the real diff and proves the value survives the two paths that matter. Separate from D2-2 so neither droplet leaves half the diff result unread: D2-2 consumes the changed ids, this consumes the undetectable ones.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: D2-1 landed the wire empty; this fills it from the real diff and proves the value survives the two paths that matter. Separate from D2-2 so neither droplet leaves half the diff result unread: D2-2 consumes the changed ids, this consumes the undetectable ones.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

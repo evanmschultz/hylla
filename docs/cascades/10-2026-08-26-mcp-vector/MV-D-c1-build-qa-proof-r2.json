@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "None rerun r2: MV-D-c1",
-  "objective": "Confirm each acceptance clause of MV-D-c1 against PRODUCTION bytes and a re-run. RE-RUN THE SABOTAGE YOURSELF - make with_gdd_wal ignore its parameter, watch the test go red, restore - rather than trusting captured output. Verify the :memory: arm KEPT its settings.db-absent assertion and its positive controls, since the risk in adding observability is trading one blind spot for another. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? A control probe is what turns an existence check into a falsifiable one.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The serve fail-loud test pins db_path to :memory:, so it exercises the arm that touches no disk and CANNOT observe what the default on-disk route actually does. On that route the corpus opener runs create_dir_all, open_local and the full ensure_schema DDL BEFORE the reject, leaving a schema'd vector-less db behind. That behaviour may be acceptable - no rows are written and the residue is not corrupting - but it is currently INVISIBLE to the suite, and invisible is the part that is not acceptable.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

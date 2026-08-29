@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "Persisted-row count stops being derived from the ingest report",
-  "objective": "VACUOUS ORACLE, replace, never delete and never reword. app/src-tauri/src/hylla.rs:758-779, anchor_state existing, inside graph_head_command_advances_after_a_real_write at :734. It reads summary.embedded off the IngestReport at :761-763, then asserts hits.len equals that same embedded at :775-779. The expectation is derived from the value under test, so an ingest that reported and persisted the same wrong count passes. The comment at :758-760 claims a runtime that embedded nothing still reds, which is true only because of the separate embedded greater than zero at :764. FIX. Derive the expected count INDEPENDENTLY from the fixture. The fixture is written at :744-746 as a single lib.rs, anchor_state existing, so the eligible content node count is a property of the bytes the test itself wrote and can be stated as a literal. Assert the persisted row count against that literal, and separately assert the report AGREES with it, which turns the report into a second checked claim instead of the oracle. HONEST RESIDUAL TO CARRY FORWARD, already recorded on MV-B5d. top_k proves row existence and count, never component values, because SearchHit exposes no vector. Do not let this droplet imply otherwise. ORDERING. Shares app/src-tauri/src/hylla.rs and the single app-scoped nextest command with MD-12, so those two are strictly serial.",
+  "objective": "VACUOUS ORACLE, replace, never delete and never reword. app/src-tauri/src/hylla.rs:758-779, anchor_state existing, inside graph_head_command_advances_after_a_real_write at :734. It reads summary.embedded off the IngestReport at :761-763, then asserts hits.len equals that same embedded at :775-779. The expectation is derived from the value under test, so an ingest that reported and persisted the same wrong count passes. The comment at :758-760 claims a runtime that embedded nothing still reds, which is true only because of the separate embedded greater than zero at :764. FIX. Derive the expected count INDEPENDENTLY from the fixture. The fixture is written at :744-746 as a single lib.rs, anchor_state existing, so the eligible content node count is a property of the bytes the test itself wrote and must be DERIVED FROM THE FIXTURE AT TEST TIME rather than written as a literal - a literal cannot be told apart from one pasted out of a captured run, and changing the fixture must move the expectation. Assert the persisted row count against that derived value, and separately assert the report AGREES with it, which turns the report into a second checked claim instead of the oracle. HONEST RESIDUAL TO CARRY FORWARD, already recorded on MV-B5d. top_k proves row existence and count, never component values, because SearchHit exposes no vector. Do not let this droplet imply otherwise. ORDERING. Shares app/src-tauri/src/hylla.rs and the single app-scoped nextest command with MD-12, so those two are strictly serial.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -49,6 +49,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "MY FILTER MISSED A DIFFERENTLY-CASED DUPLICATE AND LEFT THE NODE SELF-CONTRADICTING. I removed the clause matching one spelling of 'never copied from a captured run' and a second copy survived in capitals, so the node then demanded a literal in one clause and forbade one in the next. A builder could satisfy either and fail the other. This is the third silently-partial string filter I have run today; the acceptance list is now REPLACED wholesale, which is the only edit shape that cannot half-apply."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE OBJECTIVE PRESCRIBED THE LITERAL THE ACCEPTANCE FORBIDS. I replaced the acceptance list wholesale after the last round and never re-read the objective above it, so the node told a builder to state the count as a literal in one field and to derive it at test time in the next. Eighth instance of this class today and the second on this very node."
     }
   ],
   "outcome": null

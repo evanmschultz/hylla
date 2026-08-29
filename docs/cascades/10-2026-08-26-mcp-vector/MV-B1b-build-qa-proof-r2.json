@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "None rerun r2: MV-B1b",
-  "objective": "Confirm each acceptance clause of MV-B1b against PRODUCTION bytes and a re-run. RE-RUN BOTH MUTATIONS YOURSELF: empty the records, and separately substitute a PLAUSIBLE WRONG reason. The second is the one that matters - it proves the reported reason is TRUE rather than merely present. Verify the rejection is driven by the real pipeline against the declared cap, not constructed. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? A field carrying a confident FALSEHOOD is worse than an absent field.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: THE LAST PIECE OF EMBEDDINGS REQUIRED AT THE MCP SURFACE. Two droplets made the embedded count and the over-cap rejection COUNT observable. A caller still cannot see WHICH node was rejected or WHY. The invariant says an eligible node exits with an embedding or with a persisted, REPORTED rejection - and a bare count arguably reports THAT something happened without reporting the rejection itself. Still unprojected, byte-verified: crates/hylla-ingest/src/report.rs:265 ineligible() returns per-node omission records carrying reasons, and :311 fallback_events() returns the policy outcomes. Both are foreign types with no schema derive, which is why the previous droplet correctly refused to widen into them.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

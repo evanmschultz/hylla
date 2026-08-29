@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification: Migrate the four production-visible callers",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; a droplet over DL-143 budget; an over-budget justification a sibling node already contradicts; a crate whose acceptance names an unreachable surface. TARGET OBJECTIVE: contract.rs has NO cfg(test) boundary at all, so its three call sites are production-visible to the compiler. The brief's 'exactly one production caller' was refuted by the planner and this node carries the corrected count.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: contract.rs has NO cfg(test) boundary at all, so its three call sites are production-visible to the compiler. The brief's 'exactly one production caller' was refuted by the planner and this node carries the corrected count.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],

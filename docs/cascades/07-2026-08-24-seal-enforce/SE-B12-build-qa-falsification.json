@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": null,
   "title": "Falsify: find an anchor_text that is still silently ignored",
-  "objective": "Attack to REFUTE. NAMED MOST-LIKELY-WRONG, derived independently of SE-B12's own account: the fix closes the two paths it was TOLD about and leaves a third. Enumerate every route by which a context_block reaches the end of validation without its anchor_text being compared - a ref that fails to resolve at all, a ref resolving to a directory, a range ref, a ref whose file exists but is empty, a duplicate key, a str subclass. This defect shape has recurred three times in this file, and twice the second instance was created by the commit that fixed the first.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: anchor_text is silently discarded on two paths, so a record can carry an anchor its author believes is enforced while nothing checks it. (1) A whole-file or whole-directory ref continues before the anchor branch is reached. (2) An empty string or a non-string value fails the isinstance guard and falls through. Both are silent; HYLLA.md section 1 forbids silent anything. The checker must REJECT and name the field.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,8 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A REFUTING finding names a concrete record shape whose anchor_text is still ignored, with executed checker output showing GREEN over it.",
-    "A SUPPORTING finding enumerates the routes checked and states which it could not reach and why."
+    "A context_block whose ref is a whole FILE or whole DIRECTORY while also carrying anchor_text is REPORTED, naming id, ref and field - never skipped. RE-DERIVE the continue site; it was check_nodes.py:452 before the file last shifted.",
+    "anchor_text present but empty, or present and not a str, is REPORTED naming the offending value's type. RE-DERIVE the isinstance guard; it was check_nodes.py:469.",
+    "A record with NO anchor_text key is untouched: zero migration, and every cascade dir carrying zero anchor_text keeps its exact current problem count, re-derived from bytes.",
+    "Every new rule carries a test demonstrated RED against the pre-change checker with literal output reported. The suite case count is RE-DERIVED by AST count, never copied - 78 when this was written."
   ],
   "context_blocks": [],
   "sizing": {

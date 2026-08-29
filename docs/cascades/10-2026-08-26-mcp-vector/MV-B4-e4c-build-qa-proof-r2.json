@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "None rerun r2: MV-B4-e4c",
-  "objective": "Confirm each acceptance clause of MV-B4-e4c against real bytes and a re-run. RE-RUN BOTH PROBES YOURSELF - swap the multi-connection test onto the one-shot entry point and watch it refuse on connection two; weaken the route check and watch the 404 arm fail. Verify the ELEVEN existing one-shot callers are untouched in signature AND behaviour, including the non-2xx and malformed-body cases. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? A single-connection test passes against either shape and proves nothing.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The shared substrate now offers static-body ONE-SHOT (single accept) or multi-connection SYNTHESIZED-ARITY echo. The duplicate in hylla-llm needs a THIRD combination that has no shared home: multi-connection REPLAY OF A CALLER-SUPPLIED STATIC BODY. An executed accept-vs-control probe proved the one-shot path cannot serve it - request 2 fails with a transport error because the thread returns after connection 1 and drops the listener - and the echo path answers 200 with vectors, so a test expecting a length rejection would assert the wrong outcome entirely. The consumer needs five connections: a bisect recursion splits three inputs into five sub-batches, one request each, with Connection: close.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

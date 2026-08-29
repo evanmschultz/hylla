@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: TP-2-C-3",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Line numbers are HINTS to re-derive, never facts. Use rg -n, never rg -r. TARGET OBJECTIVE: Widen the extracted graft to read the open row's kind, name, content and locator, compute both summary fingerprints, and set review_due on the grafted enrichment when they differ. Gated by an explicit flag so the CAS path stays byte-identical and this droplet cannot regress GDD structural re-ingest.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Widen the extracted graft to read the open row's kind, name, content and locator, compute both summary fingerprints, and set review_due on the grafted enrichment when they differ. Gated by an explicit flag so the CAS path stays byte-identical and this droplet cannot regress GDD structural re-ingest.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

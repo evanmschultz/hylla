@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA (proof) for SM-B1c",
-  "objective": "Verify the instruction no longer appears in the writer.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Correct every writer message that tells an orchestrator to mark a refuting lens `failed`.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -16,11 +16,13 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Both writer messages are corrected, quoted verbatim before and after.",
-    "The rule survives: a refuting verdict still cannot reach `complete`, proven by a test.",
-    "node_test.py passes at HEAD; case count re-derived from bytes.",
-    "check_nodes.py is untouched, verified by diff.",
-    "EXECUTED EVIDENCE COMES FROM `SM-P1a`."
+    "`node.py:108-109` no longer says *\"a refuting lens is `failed` (DL-212). Use `outcome` first\"*. It directs the caller to record the refutation in `comments[]` with status staying `pending`, naming `failed` only for a genuinely dead node.",
+    "`node.py:132` no longer says *\"refuting verdict cannot be `complete` \u2014 use --status failed (DL-212)\"*. THIS IS THE PATH AN ORCHESTRATOR ACTUALLY USES, and an earlier draft corrected only the other one - an instruction fixed in one place and left standing in another is not fixed.",
+    "THE RULE ITSELF IS PRESERVED: a refuting lens still may NOT be `complete`. `check_nodes.py:103-104` states the real hazard - *\"A refuting lens marked `complete` unblocks every dependent naming it in blocked_by \u2014 seal gone, checker green.\"* That guard is correct and load-bearing. The defect was never the rule; it was that `failed` was the only alternative offered and `failed` is terminal.",
+    "`node_test.py`'s case locking the old instruction is updated rather than deleted, and the suite still proves a refuting verdict cannot reach `complete`.",
+    "RED-BEFORE / GREEN-AFTER with literal output from SM-P1a.",
+    "NO change to check_nodes.py - `SE-B4a` owns the checker's two message sites.",
+    "Every test says whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control."
   ],
   "context_blocks": [],
   "sizing": null,

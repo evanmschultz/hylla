@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: Migrate the two git-hash call sites, leaving the resolver untouched",
-  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: ORCH RULING on the planner's fork: assemble the matched rows in the caller and feed the UNCHANGED resolver, rather than rewriting the resolver to take pre-resolved endpoints. That changes the resolver by zero lines, keeps its ~25 existing tests valid as regression evidence, and preserves the not-found and empty-window semantics by construction.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: ORCH RULING on the planner's fork: assemble the matched rows in the caller and feed the UNCHANGED resolver, rather than rewriting the resolver to take pre-resolved endpoints. That changes the resolver by zero lines, keeps its ~25 existing tests valid as regression evidence, and preserves the not-found and empty-window semantics by construction.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],

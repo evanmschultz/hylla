@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA falsification: TP-2-C-5",
-  "objective": "Attack to REFUTE. Hunt: a test that cannot fail; a vacuous shape (declared-value readback, substring containment, an expectation derived from the value under test); a mutation that never reaches the assertion it grades; a silent cap; a fabricated symbol; an over-budget droplet. TARGET OBJECTIVE: THE CLAUSE THE WHOLE SUB-PLAN IS GRADED ON. Real on-disk libsql, real bage, the production code-only pipeline, the production submit handler, the production ready feed. The expected set is DECLARED IN THE FIXTURE, never read back from the value under test.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: THE CLAUSE THE WHOLE SUB-PLAN IS GRADED ON. Real on-disk libsql, real bage, the production code-only pipeline, the production submit handler, the production ready feed. The expected set is DECLARED IN THE FIXTURE, never read back from the value under test.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

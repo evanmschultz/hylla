@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Plan-QA proof: GR",
-  "objective": "Re-derive every claim against real bytes and RUN the validation plan. Every cited path, symbol and line must resolve - line numbers are HINTS to re-derive, never facts. TARGET OBJECTIVE: TWO byte-verified blockers make HYLLA.md section 1's product goal - agents edit through Hylla's GDD tools, never their built-in file tools - UNIMPLEMENTABLE today. First, every code-language edit is gated on an LSP registration and there is NO production surface to create one, so hylla_graph_edit refuses on all Rust, TS and Python targets. Second, there is no GDD READ tool at all, so an agent must use its builtin Read to know what to edit - which defeats the goal even where editing works. Both are small and independent of the large D2.5 runtime work.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: TWO byte-verified blockers make HYLLA.md section 1's product goal - agents edit through Hylla's GDD tools, never their built-in file tools - UNIMPLEMENTABLE today. First, every code-language edit is gated on an LSP registration and there is NO production surface to create one, so hylla_graph_edit refuses on all Rust, TS and Python targets. Second, there is no GDD READ tool at all, so an agent must use its builtin Read to know what to edit - which defeats the goal even where editing works. Both are small and independent of the large D2.5 runtime work.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],

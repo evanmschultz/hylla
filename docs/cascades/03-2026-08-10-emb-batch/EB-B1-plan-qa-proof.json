@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": null,
   "title": "Is the EB-B1 six-way split supported",
-  "objective": "EB-B1 was a droplet claiming 2 symbols / 45 LOC / 1 file. It was re-measured at 9 symbols / 4 files against a DL-143 ceiling of 3/3 and split into EB-B1a..EB-B1f. Confirm the split is correct and complete: re-derive the symbol count for EACH child from its own spec, confirm the six together cover exactly what the original intended plus DL-227's defaults requirement, and confirm the a-to-b-to-c-to-d chaining is justified by the shared file crates/hylla-config/src/models.rs.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: BUILD NOTHING FROM THIS NODE. Its work is delivered by EB-B1a through EB-B1f, on which it is now blocked, and it survives ONLY as the ordering anchor EB-B2, EB-B6 and EB-B8 already point at. WHY IT WAS RE-CUT. DL-227 at docs/MVP_DECISIONS_LOG.md:7723 ruled out the REQUIRED-KEY arm this node implemented. The bound is DECLARED per model at models.{algo_id}.max_batch_tokens, it is NOT a required key, an absent declaration resolves THROUGH a shipped user-editable default DEFINITION to a concrete integer, absence NEVER resolves to unlimited, and no compiled number a user cannot override may exist. THE acceptance ARRAY STILL ON THIS RECORD IS STALE AND CONTRADICTS DL-227, specifically its third clause requiring a typed ConfigError when the key is ABSENT and forbidding any fallback. The planner could not delete it. node.py exposes no update path for list fields and the hook refuses every other write to a node record, so removing that array plus correcting kind from build to plan, structural_type from droplet to drop, and sizing from 2 symbols and 45 prod LOC to zero is ORCHESTRATOR-OWED. SIZING ARITHMETIC that forced the split, re-derived. one droplet would have changed or added ModelEntry, resolve_algo_model, MODEL_ENTRY_LEAF_FIELDS, AlgoModelSetting, validate, to_layer_pairs, a new defaults const, a new resolver and build_cascade, which is nine symbols across four files against a DL-143 ceiling of three symbols and three files.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Each of EB-B1a..f is independently within DL-143 budget, with prod-LOC and test-LOC stated SEPARATELY. Failing case: any child over budget.",
-    "The six children cover the original scope plus DL-227's shipped-default and DL-231's algo-independent keypath, with nothing dropped in the split. Name any capability the original acceptance promised that no child now delivers.",
-    "Every blocked_by among the six is justified by EITHER an enumerated call-site table OR a shared-file collision, and the child SAYS WHICH (METHODOLOGY 3.1 rule 3). Failing case: an edge asserted from conceptual dependency alone."
+    "Every child EB-B1a..EB-B1f is complete and its own acceptance holds. This node builds NOTHING and asserts NOTHING of its own; it exists so the six replacements have a parent and so EB-B2/EB-B6/EB-B8's pre-existing blocked_by edge on EB-B1 still orders correctly.",
+    "require_children_complete is honoured: this node may not close while any child is open."
   ],
   "context_blocks": [
     {

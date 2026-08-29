@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA (falsification): SE-B5b",
-  "objective": "Verify leading-`..` and absolute prose refs are now VISIBLE and checked.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: SE-B5 guards refs that get captured. A ref PROSE_REF never matches is not guarded - it is invisible, and skips existence, bounds AND containment.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,12 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Re-run both invisible shapes and paste LITERAL before/after output.",
-    "Confirm the lookbehind was NOT relaxed - only the head group.",
-    "Confirm the :336-337 flip was made DELIBERATELY with a stated reason, not by weakening the regex to preserve a false GREEN.",
-    "Hunt another shape PROSE_REF still fails to capture."
+    "EXECUTED RED-BEFORE / GREEN-AFTER on both invisible shapes: a prose ref `../GROUNDING_MOMENTS.md` at line 5, and an absolute `/etc/hosts.md` at line 5. Both produce NO OUTPUT today and both MUST report. Orchestrator confirmed both are uncaptured and both resolve outside REPO.",
+    "CLOSE THE PROSE/CONTEXT_BLOCK ASYMMETRY, and lock it with a test: CB_REF ALREADY captures `../GROUNDING_MOMENTS.md` at line 5 while PROSE_REF does not, so the SAME ref is caught in a context_block and missed in prose. After this droplet both paths agree.",
+    "WIDEN THE HEAD, NEVER THE LOOKBEHIND. `(?<![\\w./-])` is what stops mid-path false starts; relaxing it re-opens the class SE-B4 closed. The change belongs in the optional head group.",
+    "WIDENING CAPTURE MAKES A LATENT FALSE POSITIVE LIVE, AND THIS DROPLET OWNS IT. Containment at check_nodes.py:286 is a LEXICAL `is_relative_to`, so on this case-insensitive filesystem `/users/...` (lowercased root) has samefile() TRUE against the real in-repo file and is_relative_to() FALSE. It is unreachable today ONLY because absolute paths are never captured. The moment they are, a legitimate in-repo ref reports as an escape. Decide containment by filesystem IDENTITY, not string prefix. DO NOT casefold - that opens the direction that currently fails safe, where an outside path is judged inside.",
+    "ONE EXISTING CASE DELIBERATELY FLIPS AND MUST BE UPDATED IN THIS DROPLET: the leading-`../` case asserts GREEN for `../main/SPEC.md` at line 999999. That path resolves BACK INSIDE the repo (out-and-back, 770 lines), so once captured it correctly becomes a RED stale anchor. Update it deliberately and say so - do NOT weaken the regex to preserve a GREEN that was only green because nothing looked.",
+    "Every other existing case stays green, zero deletions. Nine-directory tuple reported; a new problem in a live directory is a real find to NAME, not a regression."
   ],
   "context_blocks": [
     {

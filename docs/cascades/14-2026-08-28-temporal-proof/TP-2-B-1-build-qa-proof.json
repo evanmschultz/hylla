@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: Derive the set of nodes a promotion published",
-  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: Published rows open at the new committed snapshot; re-stamped closes set an end bound instead, so the two are discriminable. Shares a file with the retraction lane's writer, hence the ordering edge.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Published rows open at the new committed snapshot; re-stamped closes set an end bound instead, so the two are discriminable. Shares a file with the retraction lane's writer, hence the ordering edge.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

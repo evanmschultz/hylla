@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "None rerun r2: MV-B4-e2",
-  "objective": "Confirm each acceptance clause of MV-B4-e2 against PRODUCTION bytes and a re-run of its named tests. Re-derive every line number. Ask FIRST, per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion in scope to go red? A test asserting DECLARED VALUES rather than EXECUTED BEHAVIOUR cannot fail for the reason the code exists. Containment is not a lock.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Attach a runtime at every existing test site that ingests ELIGIBLE content without one, and INVERT the standing test that asserts a vector-less ingest of a real fixture repo SUCCEEDS - that assertion is what the guard directly refutes, and it must flip rather than be deleted. Add the DL-161 sibling proving a ZERO-ELIGIBLE ingest still succeeds with zero rows. THE SITE SET IS MV-B4-P0'S ENUMERATED TABLE, not the inherited estimate.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

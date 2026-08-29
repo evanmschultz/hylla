@@ -20,7 +20,7 @@
     "A vector call carrying NONE of the four filters behaves exactly as today. Assert the existing vector-mode test set stays green unmodified and name it.",
     "A vector-mode request carrying any of the four discarded predicates returns a TYPED refusal naming WHICH predicate was rejected - one variant per predicate, so the caller learns the specific cause.",
     "THE DESCRIPTION IS CHECKED AGAINST THE TYPED ERROR ENUM, NOT AGAINST A HARDCODED LIST. There is no refusal set today - refusals are inline returns - so a list-versus-string comparison would be exactly the SPELLING oracle this cascade exists to kill. The enum is the enumerable, and adding a variant without documenting it must fail.",
-    "The refusal fires BEFORE any embedding call and before any storage read, asserted by a fixture embedder that panics if invoked.",
+    "The refusal fires BEFORE any embedding call and before any storage read, and EACH HALF NEEDS ITS OWN OBSERVER. A panicking fixture embedder proves no embedding call and proves NOTHING about storage - they are different subsystems and one instrument cannot watch both. The storage half needs a storage double that panics or counts reads, asserted at zero.",
     "THE ENUMERATION MECHANISM IS AN EXHAUSTIVE MATCH over the refusal enum, which is the only compiler-enforced enumeration Rust offers - there is no variant reflection. Unstated, a builder reaches for a hardcoded list, which is the spelling oracle this clause exists to kill."
   ],
   "context_blocks": [],
@@ -46,6 +46,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "THIRD NODE TODAY THAT CARRIED A SUB-PLAN'S SCOPE UNDER kind=build. It changes the typed refusal enum, run_search, and the tool description - three production symbols, which is DL-143's hard bar before a line is written. Converted to a segment with two ordered children. The pattern in all three cases is the same: I sized the node by how simple its SENTENCE was rather than by how many symbols the sentence implies."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE SEGMENT KEPT THE SINGLE-OBSERVER CLAUSE AFTER BOTH ITS CHILDREN LOST IT. I fixed MD-3 and MD-3b with one string replacement and the segment's own copy was worded differently, so the parent still asked a panicking embedder to prove something about storage while the children asked for two observers. A parent contradicting its children is worse than either being wrong alone."
     }
   ],
   "outcome": null

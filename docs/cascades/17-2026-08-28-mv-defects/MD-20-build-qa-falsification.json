@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA falsification: MD-20",
-  "objective": "Attack to REFUTE. Hunt: a narrowing that trades the false positive for a FALSE NEGATIVE on an unknown token; a lost non-vacuity guard; an oracle still reading the environment.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: CM-P1 measured this against a real machine. capability_mint_error_chain_renders_no_token asserts that NO uuid-shaped substring appears anywhere in the rendered anyhow chain, and that chain interpolates the config path. The probe's own scratchpad directory name contains a uuid, so the assertion hit on the environment rather than on a leak. On any machine whose tempdir carries a uuid the test false-fails - an oracle that depends on the shape of a path is not measuring the property it names. This is a test-robustness defect on a SECRET path, which is exactly where a flaky oracle gets muted and then trusted.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

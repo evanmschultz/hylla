@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": null,
   "title": "Can the T0-D1 re-cut be wrong",
-  "objective": "ATTACK TO REFUTE. Named most-likely-wrong, derived independently: (1) that the UNION predicate really is OR-EXTEND and never REPLACES the file_path key - crates/hylla-test-support/src/contract.rs:5179-5216 asserts a locator-less node SURVIVES eviction, so try to construct a case where the new arms make a node that should survive get evicted; (2) that FOUR arms is actually right - T0-P1 measured primary-only selects 5 of 6 and a loose range cross-hits src/a.rs, so try to find a SEVENTH case or a kind the four arms miss; (3) that DL-232's ACCEPT-THE-TRIP does not accidentally route a live GDD session into the stranded-row reconcile AUTO-CLEAN, which would destroy in-flight user work and is named BLOCKING in that ruling. Also attack the scope change: code.rs left scope on the claim that arm (c) touches no producer - verify that claim.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: Sub-plan, RE-CUT FROM DL-228 at docs/MVP_DECISIONS_LOG.md:7776. Item 0 fails in the storage PREDICATE with a correctly-populated path list - DL-199 leg 2 stranded 171 nodes plus 87 edges WITH the path present. FK-1 is ruled arm c: a NodeId-range predicate ADDITIVE to the file_path equality at crates/hylla-storage-libsql/src/apply.rs:1613, in UNION-of-arms form with FOUR arms exactly - exact primary id, primary child range, exact content-anchor id, content-anchor child range. The bounds helper is single-sourced in hylla-model beside corpus_concept_namespace at crates/hylla-model/src/scope.rs:51. TWO test locks ship. The working-row delta is ruled BEFORE build by T0-D1-W. Ships FIRST because the T0-D2 vanished-file inventory is useless until the consumer can close locator-less rows. Children: T0-D1-W human-verify, T0-D1-a bounds helper, T0-D1-b adapter predicate, T0-D1-c port-level lock.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A verdict on whether any node that crates/hylla-test-support/src/contract.rs:5179-5216 requires to SURVIVE can be selected by the new arms. Failing case: any such node, which is BLOCKING.",
-    "An independent re-derivation of the six-kind selection. Failing case: a kind the four arms miss, or a foreign kind they capture.",
-    "A verdict on whether a live GDD session can reach the reconcile auto-clean path. Failing case: any path where live working rows are auto-cleaned.",
-    "A verdict on the claim that arm (c) touches NO producer, with the evidence. Failing case: a producer that must change and is now out of scope."
+    "Every child of this node is complete and its own acceptance holds. This node builds NOTHING and asserts NOTHING of its own - it was a droplet, was re-measured over DL-143 budget after DL-228 ruled, and is now the parent of its replacements.",
+    "require_children_complete is honoured: this node may not close while any child is open."
   ],
   "context_blocks": [
     {

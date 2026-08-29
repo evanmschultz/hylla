@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: A modified symbol closes its old row and opens a new one",
-  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: The core lineage claim. Expectation is derived from the FIXTURE recipe, never from the ingest report - deriving the expectation from the value under test is a vacuous shape.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The core lineage claim. Expectation is derived from the FIXTURE recipe, never from the ingest report - deriving the expectation from the value under test is a vacuous shape.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],

@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: temporal_code_recipe yields three commits with asserted hashes",
-  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: The code history the lineage proofs run against: c1 adds two symbols, c2 modifies one body, c3 deletes the other. c3 is what exercises the DL-198 deletion gap.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The code history the lineage proofs run against: c1 adds two symbols, c2 modifies one body, c3 deletes the other. c3 is what exercises the DL-198 deletion gap.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],

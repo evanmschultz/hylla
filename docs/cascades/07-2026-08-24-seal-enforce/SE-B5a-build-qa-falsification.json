@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA (falsification): SE-B5a",
-  "objective": "Verify the whole-file branch is containment-checked without breaking whole-directory anchors.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: SE-B5 guards `REPO / name`. TWO other paths reach the filesystem without it: the whole-file context_block branch, and the bare-basename rglob branch that already reads a file outside the repo.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,12 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Re-run the EXACT bypass SE-B5a closes - a `context_blocks[].ref` with NO line number pointing outside the repo, which takes the whole-file branch at check_nodes.py:342-349 (`target = REPO / name` then `target.exists()`, no containment) instead of `_resolve` - and paste LITERAL checker output before and after.",
-    "Re-derive sizing from --numstat against DL-143.",
-    "Confirm zero pre-existing cases deleted or modified.",
-    "Hunt a REMAINING shape of the same class that still returns GREEN."
+    "EXECUTED RED-BEFORE / GREEN-AFTER: a context_block whose `ref` is `.claude/../../GROUNDING_MOMENTS.md` with NO line number and `anchor_state: existing` is ACCEPTED today (check_nodes.py:342-345 does `target = REPO / name` then `target.exists()`), and MUST report the same ESCAPES THE REPOSITORY problem SE-B5 introduced.",
+    "THE rglob BRANCH IS IN SCOPE AND IS A LIVE ESCAPE, not a hypothetical. `_resolve('apply_patch')` returns ('ok', 5986064) today: the unique-candidate branch (check_nodes.py:290-295) finds a symlink under `.codex/tmp/` and reads /opt/homebrew/Caskroom/codex/0.149.1/bin/codex - the codex BINARY, counted as 5.9M lines. Nobody planted it. Every rglob candidate MUST be resolved and containment-checked before `_nlines` reads it, and the fixture asserts the escape message.",
+    "The rglob fallback at :346 is covered too: a bare basename that resolves outside must not be rescued into an 'ok' by the unique-candidate path.",
+    "Legitimate whole-file and whole-DIRECTORY anchors keep working, including a ref containing `..` that stays inside. Whole-directory anchors are the reason this branch exists - breaking them is a FAIL.",
+    "Reuses SE-B5's message and status rather than minting a second vocabulary for the same defect.",
+    "Suite stays green with zero deletions; nine-directory tuple reported."
   ],
   "context_blocks": [
     {

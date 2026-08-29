@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Plan-QA falsification: MD-3b",
-  "objective": "Attack to REFUTE. Hunt: a hardcoded list where an exhaustive match was required; a catch-all variant; an existing test MODIFIED to stay green; a refusal asserted only on the returned error with no panicking embedder; an over-budget droplet. TARGET OBJECTIVE: The behaviour. run_search returns the typed refusal, and the refusal must fire before any work is done - a caller whose filter was silently dropped has already paid for an embedding call.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: The behaviour. run_search returns the typed refusal, and the refusal must fire before any work is done - a caller whose filter was silently dropped has already paid for an embedding call.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
@@ -15,7 +15,7 @@
   "acceptance": [
     "Each of the four filters is REFUSED by its typed variant, four separate assertions, one per parameter. Honouring them is OUT OF SCOPE and a builder shipping the honour arm has ignored the ruling.",
     "A vector call carrying NONE of the four behaves exactly as today. Name the existing vector-mode test set and assert it stays green UNMODIFIED - modifying it to fit is the failure.",
-    "THE REFUSAL FIRES BEFORE ANY EMBEDDING CALL AND BEFORE ANY STORAGE READ, asserted with a fixture embedder that PANICS if invoked. An assertion on the returned error alone cannot tell a refusal from a refund."
+    "THE REFUSAL FIRES BEFORE ANY EMBEDDING CALL AND BEFORE ANY STORAGE READ, and EACH HALF NEEDS ITS OWN OBSERVER. A panicking fixture embedder proves no embedding call and proves NOTHING about storage - the two are different subsystems and one instrument cannot watch both. The storage half needs a storage double that panics or counts reads, asserted at zero. An assertion on the returned error alone cannot tell a refusal from a refund."
   ],
   "context_blocks": [],
   "sizing": {

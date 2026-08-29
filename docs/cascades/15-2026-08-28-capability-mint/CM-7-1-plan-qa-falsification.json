@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Plan-QA falsification: CM-7-1",
-  "objective": "Attack to REFUTE. Hunt: a compiled default for any scope field; a migration that invents a scope for a pre-existing row; a secret-lock enumeration that skipped a column or renders one to empty; a clause no test can fail; an over-budget droplet. TARGET OBJECTIVE: The migration only. SCHEMA_VERSION is 3 today (crates/hylla-audit/src/migrate.rs:21) and every step is keyed on the pre-step version, so this is one step from 3 to 4. SQLite cannot add a NOT NULL column without a default, so this REBUILDS the table rather than altering it - which is also the shape the existing v11 settings migration uses, so there is a house pattern to follow rather than invent.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: The migration only. SCHEMA_VERSION is 3 today (crates/hylla-audit/src/migrate.rs:21) and every step is keyed on the pre-step version, so this is one step from 3 to 4. SQLite cannot add a NOT NULL column without a default, so this REBUILDS the table rather than altering it - which is also the shape the existing v11 settings migration uses, so there is a house pattern to follow rather than invent.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],

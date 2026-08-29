@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Plan-QA proof: CM-7-2",
-  "objective": "Re-derive against real bytes and RUN the validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The record type and the writer. AdmissionRecord gains three fields and record_admission persists them; the eight-column secret lock becomes an eleven-column one. Separated from the CLI arguments so the storage shape lands before anything asks an operator to supply it.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The record type and the writer. AdmissionRecord gains three fields and record_admission persists them; the eight-column secret lock becomes an eleven-column one. Separated from the CLI arguments so the storage shape lands before anything asks an operator to supply it.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],

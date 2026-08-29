@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "None rerun r2: MV-B4-e4",
-  "objective": "Confirm each acceptance clause of MV-B4-e4 against PRODUCTION bytes and a re-run. ZERO production LOC - re-derive with git diff -U0 and confirm every hunk sits inside mod tests. Then take the harder half: for each migrated site, establish that the assertions still bind the SAME behaviour. A declaration plus a live route was added; confirm that changed only whether the test can RUN, not what it measures. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Declared-value readback and substring containment are both non-locks.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: UNOWNED GAP IN THIS CASCADE, found by an orchestrator workspace measurement rather than by any node. MV-B4-b's guard turned NINE hylla-cli tests red and NO droplet declares their paths - the plan migrated hylla-ingest's sites and two cfg(test) sites elsewhere, and never accounted for hylla-cli's own fixtures. Measured cause, identical across all nine: 'ingest rejected: N node(s) carry embeddable content but no content-embedding declaration is present'. Seven sit in crates/hylla-cli/src/cmd/ingest.rs under the cfg(test) module opening at :507; two are integration tests, tests/search_after_cli_ingest.rs and tests/fresh_install_e2e.rs.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

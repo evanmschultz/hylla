@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": null,
   "title": "build-QA falsification: TL-B5",
-  "objective": "Attack to refute: unexecuted evidence, a test that cannot go red, scope creep, a component that certifies itself.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: Give plan-axis and build-axis QA different declarations, because the build axis verifies just-written code the graph has not ingested.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,9 +15,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Named most-likely-wrong: a node record still names a persona that no longer exists, orphaning a QA lane.",
-    "Second: the inversion applied backwards - plan-axis denied the graph, build-axis granted it.",
-    "Third: the split recorded as duplication with no rationale, inviting a future collapse."
+    "Plan-axis and build-axis QA are SEPARATE personas per domain, each with its own declaration. One shared persona cannot express an inverted allow/deny pair.",
+    "Build-axis QA is DENIED graphify. WHY, and this is the whole reason for the split: CASCADE_METHODOLOGY.md section 11.1 records that the graph has NO automatic refresh for uncommitted drops, so a build-QA lane querying graphify reads a map that predates the very droplet it is verifying. Plan-axis QA keeps graphify - planning legitimately grounds in committed code.",
+    "The four existing QA persona files are updated or superseded coherently; no dangling persona name remains referenced by the gate, by a declaration, or by docs/cascades/*/*.json node records.",
+    "check_nodes.py returns GREEN on all five cascade directories afterwards - a renamed persona must not orphan a node record.",
+    "The split is recorded with its rationale, so a future reader does not re-collapse it as duplication."
   ],
   "context_blocks": [],
   "sizing": null,

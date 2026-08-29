@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: TemporalGitFixture builds a hash-stable git repo from a recipe",
-  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: A reusable generator that leaves NOTHING to the environment. Reuse the gix dependency already in hylla-ingest rather than shelling out to git, consistent with the V1c-gix ruling at crates/hylla-ingest/src/git.rs.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: A reusable generator that leaves NOTHING to the environment. Reuse the gix dependency already in hylla-ingest rather than shelling out to git, consistent with the V1c-gix ruling at crates/hylla-ingest/src/git.rs.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],

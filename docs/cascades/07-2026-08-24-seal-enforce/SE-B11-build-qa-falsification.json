@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA (falsification): SE-B11",
-  "objective": "Verify SE-B11.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: A context_block ref that resolves and is in range can still point at unrelated code. That drift hit four records today and the checker cannot see it.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,12 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Re-run the exact shapes this droplet claims and paste LITERAL before/after output.",
-    "Re-derive sizing from --numstat against DL-143.",
-    "Confirm zero pre-existing cases deleted; confirm no test is VACUOUS by checking it fails with the change reverted.",
-    "Hunt a remaining shape of the same class, and label each finding ACCIDENT or ADVERSARY."
+    "`context_blocks[]` accepts an OPTIONAL `anchor_text` string. When present, the checker asserts the cited line - or the cited RANGE - contains it, and reports a distinct problem naming BOTH the expected text and what the line actually says.",
+    "OPTIONAL MEANS ZERO MIGRATION: every existing record with no `anchor_text` behaves exactly as today. Making it required, or defaulting it, would RED all nine directories and is a FAIL.",
+    "EXECUTED RED-BEFORE / GREEN-AFTER on a real drift: a block citing a line with an `anchor_text` that is NOT on that line reports; correcting the line number clears it.",
+    "The unknown-key rejection still fires for genuinely unknown keys - adding one legal key must not open the record schema. There is an existing `unknown key rejected` case; it stays green.",
+    "At least three REAL context_blocks in seal-enforce gain an `anchor_text`, proving the field works on live records rather than only on a fixture.",
+    "TWO SIBLING TESTS ARE VACUOUS AND BOTH ARE FIXED HERE. The pair labelled `lowercased absolute in-repo root ...` (one GREEN in range, one RED at a stale line) BOTH pass with SE-B5b's containment change fully reverted: `REPO / <absolute path>` yields the absolute path because pathlib drops the left operand, `is_file()` is True on this case-insensitive filesystem, and a stale line still REDs with the same needle. They discriminate only against the string-prefix repair, never against containment existing at all. Fix BOTH: assert `_contained` directly, or relabel them controls and add a case that genuinely fails when inode containment is removed. SE-B10's builder fixed one and flagged the sibling as out of its scope; this closes the pair."
   ],
   "context_blocks": [
     {

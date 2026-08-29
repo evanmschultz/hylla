@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "plan-QA proof: D2.5 thin slice: spawn ONE agent end to end and prove it ran",
-  "objective": "Re-derive the shipped diff against real bytes. Every acceptance clause must be traceable to something that actually ran, and the recorded evidence must match what the commit contains. TARGET OBJECTIVE: 22 nodes, acyclic, planned 2026-08-27. Route resolution plus fail-closed admission plus a production call site, so the harness leg stops being orphaned and audit.db gets real writers. FORK-3's env injection folds in here. EXPLICITLY OUT: pin_tools and the hylla-mcp edge, lineage decode, route list and delete surfaces, capability mint, fusion, judge, taxonomy, hook registry.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: 22 nodes, acyclic, planned 2026-08-27. Route resolution plus fail-closed admission plus a production call site, so the harness leg stops being orphaned and audit.db gets real writers. FORK-3's env injection folds in here. EXPLICITLY OUT: pin_tools and the hylla-mcp edge, lineage decode, route list and delete surfaces, capability mint, fusion, judge, taxonomy, hook registry.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],

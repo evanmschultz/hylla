@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA (falsification): SE-B5 resolved-path containment",
-  "objective": "Verify SE-B5 closes the interior-`..` escape without breaking legitimate in-repo refs that contain `..`.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: SE-B4's guard stops `../x.md` and misses `.claude/../../x.md`. Enforce canonical containment so a prose ref can never resolve outside REPO.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Find an escape the fix still admits. Symlinks inside the repo pointing out. Absolute paths. Case-insensitive macOS collisions. `//` and `/./` sequences. A path that is inside REPO at check time and outside at read time.",
-    "Attack the containment predicate for FALSE POSITIVES: any legitimate in-repo ref that now reports a problem is a REGRESSION. Test `./x.md`, `docs/../SPEC.md`, a bare basename, and a ref under a symlinked directory that stays inside.",
-    "Verify the 52 pre-existing cases are neither deleted nor modified, and that the nine-directory tuple changed only where a NEW escape was genuinely caught.",
-    "Check whether PROSE_REF still CAPTURES the escape while _resolve rejects it - if so, confirm the reported message names the ESCAPE, not 'missing file', because a wrong reason sends an author hunting a path bug they do not have."
+    "EXECUTED RED-BEFORE / GREEN-AFTER on the exact escape the orchestrator confirmed: a node record citing `.claude/../../GROUNDING_MOMENTS.md at line 5` currently resolves ('ok', 103) and MUST become a reported problem. The fixture asserts the PROBLEM TEXT, not merely non-GREEN.",
+    "Containment is decided on the RESOLVED path, not by string-matching `..` - a ref whose resolved target is REPO or below stays OK. `docs/../SPEC.md:5` MUST remain OK; it contains `..` and is legitimately inside. A pure `'..' in name` reject would break it and is a FAIL.",
+    "The leading-`../` case at check_nodes_test.py:336-337 keeps its declared expectation of GREEN and stays byte-unchanged - PROSE_REF refuses to CAPTURE a leading `../`, so nothing is reported and GREEN is correct. Its `[RB/GA]` tag is relative to SE-B4, not to this droplet. This WIDENS the guard and MUST NOT narrow it. All 52 existing cases stay green; zero deletions, zero modifications.",
+    "check_nodes_test.py:334-335's vacuous `[RB/GA]` label is fixed in the SAME droplet: either assert the captured ref retains its `./` prefix, or relabel it `[GG]`. Sol proved it passes both ways, so the label is currently asserting a capability the case does not test.",
+    "Re-run all nine cascade directories and report the problem tuple. Any change from 0,35,0,3,0,0,27,0,19 is a REGRESSION unless it is a NEW escape catch, named and justified."
   ],
   "context_blocks": [
     {

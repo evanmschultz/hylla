@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: CM-9",
-  "objective": "Re-derive against real bytes and RUN both validation commands. Confirm the doc now matches the module's actual contents item for item.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: crates/hylla-runtime/src/admission.rs:3-5 asserts, in the present tense, that this module owns a pre-run gate with declared lagom policy loaded via lagom_config::load, a trust check, and refusal when a guarantee is unenforceable on the target adapter. NONE of it is here: rg for lagom over this file returns ONE hit, the doc comment itself, and lagom_config appears only in lib.rs's error enum. The four things the module actually does go unmentioned. THE HAZARD IS SPECIFIC: Hylla ingests this repo and an enrichment agent summarizes this file from its module doc, so the graph learns that hylla-runtime performs a lagom policy load and a trust check on the pre-run path. An agent grounded on that summary reasons about an authority gate that does not exist - confidently wrong about security, which is worse than silent. This is the HYLLA section 8 poisoning hazard reached by a route section 8 does not name: not history narrative, but intended scope stated as current fact.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA (falsification): SE-B9",
-  "objective": "Verify SE-B9 closes the twin-kind and coverage-derivation bypasses.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: A plan-QA twin mis-kinded `research` keeps its id, target and phase, passes require_twins, drops out of plan_twins, and lets an empty seal pass.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Re-run the EXACT bypass SE-B8 closes and paste LITERAL checker output for before and after.",
-    "Re-derive sizing from --numstat against DL-143.",
-    "Confirm zero pre-existing cases deleted or modified.",
-    "Hunt a REMAINING shape of the same class that still returns GREEN."
+    "EXECUTED RED-BEFORE / GREEN-AFTER on the orchestrator-reproduced bypass: both GF plan-QA twins set to `kind: research` returns `qa_nodes=6 problems=0 GREEN` today. It MUST report, and the message MUST name the offending KIND.",
+    "SEAL COVERAGE STOPS DERIVING FROM THE RECORDS PRESENT. Today `plan_twins` is built from records whose kind startswith `qa`, so DELETING a twin from the set also deletes the seal's obligation to block it - the coverage shrinks to fit. Coverage MUST derive from every `kind: plan` target's EXPECTED twin ids. Sol reached `nodes=4 qa_nodes=0 problems=0` GREEN this way.",
+    "`.startswith(\"qa\")` (:156-160) is replaced by exact-kind membership. It currently admits any future kind beginning `qa`, which is a silent-widening hazard, not a stylistic point.",
+    "DL-236 part 1 is PRESERVED: plan-QA twins still carry NO blocker and the PROHIBITION still fires. This droplet must not re-introduce the deadlock DL-236 repealed.",
+    "All nine directories re-run and the problem tuple reported; any change is NAMED and justified."
   ],
   "context_blocks": [
     {

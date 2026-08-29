@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": null,
   "title": "Can the T0-D2 re-cut be wrong",
-  "objective": "ATTACK TO REFUTE. Named most-likely-wrong, derived independently: (1) that the declaration is genuinely WIRED and not merely declared - the cautionary case is live in-tree and DL-233 rests on it, so verify yourself that PDF_GATE_DEFAULTS_TOML has NO production Layer::defaults push (only #[cfg(test)] mod tests opened at pdf_gate.rs:118) and that d1/d2's acceptance cannot be satisfied by a test proving only that a constant exists; (2) that the file-root set and the eviction-target set are correctly DISTINGUISHED - inventory kinds are code.File/doc.File/doc.Doc where name == path verbatim, while doc.Page (page-N), doc.Chunk and registry.SlotAnchor are eviction targets but NOT file roots; a plan that conflates them is broken; (3) that arm (i)'s kind set is genuinely DECLARATION-DRIVEN and not a compiled allowlist wearing a config hat - a compiled default the user cannot override is the DL-196/197 violation the ruling exists to avoid. Also: three IngestPipeline construction sites were found, forcing the d1/d2 split at the 3-file cap - verify there is no FOURTH.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: Sub-plan, RE-CUT FROM DL-228 at docs/MVP_DECISIONS_LOG.md:7806. Item 1 fails in ingest LIST CONSTRUCTION and never reaches storage - a path is pushed only from FileWork::Built at crates/hylla-ingest/src/pipeline.rs:1027, so a file that vanished between ingests is never walked and never evicted. FK-2 is ruled arm i in DECLARATION-DRIVEN form: ingest.file_root_kinds supplied via an INGEST_DEFAULTS_TOML definition resolved through the hylla-config cascade, mirroring PDF_GATE_DEFAULTS_TOML at crates/hylla-config/src/pdf_gate.rs:38. The inventory is a UNION of two reads - a kind-read over file roots, which covers the paper corpus, plus DISTINCT file_path over open rows, which covers build surfaces whose name is NOT the path. Strictly SECOND: leg C can only go green because T0-D1 already landed. Children: T0-D2-K human-verify, T0-D2-a config definition, T0-D2-b1 kind-read arm, T0-D2-b2 open-rows arm plus union, T0-D2-c pipeline injection, T0-D2-d1 CLI host wiring, T0-D2-d2 MCP and FE-API host wiring.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A verdict on whether d1/d2 acceptance can pass with the declaration unwired. Failing case: yes - that is BLOCKING and reproduces the pdf_gate defect.",
-    "An independent enumeration of production IngestPipeline construction sites. Failing case: a site the plan does not cover.",
-    "A verdict on whether the resolved kind set can be overridden by user declaration at normal precedence. Failing case: any compiled value a declaration cannot displace.",
-    "A verdict on whether file-root kinds and eviction-target kinds are conflated anywhere in the re-cut."
+    "Every child of this node is complete and its own acceptance holds. This node builds NOTHING and asserts NOTHING of its own - it was a droplet, was re-measured over DL-143 budget after DL-228 ruled, and is now the parent of its replacements.",
+    "require_children_complete is honoured: this node may not close while any child is open."
   ],
   "context_blocks": [
     {

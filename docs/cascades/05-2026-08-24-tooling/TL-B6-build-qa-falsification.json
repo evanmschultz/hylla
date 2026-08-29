@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": null,
   "title": "build-QA falsification: TL-B6",
-  "objective": "Attack to refute: unexecuted evidence, a test that cannot go red, scope creep, a component that certifies itself.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: Write each agent's audited tool-call summary into the node record it worked on, so the section 5 audit is automatic and cas_retro has data to read.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,11 +15,13 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Named most-likely-wrong: the summary omits denied or out-of-scope calls, so it reads clean for a dispatch that violated its allowlist - false assurance is worse than no summary.",
-    "Second: the per-call stream written inline, churning git history.",
-    "Third: an unknown key added to node records without updating the FORMAT.md schema, turning every cascade RED.",
-    "Fourth: a heuristic node guess when the marker is absent.",
-    "Fifth: the summary rewrites rather than appends."
+    "A dispatch DECLARES which node it serves via a machine-readable marker in the prompt; the hook captures the agent_id to node_id mapping at dispatch time. Nothing infers the node from heuristics.",
+    "At SubagentStop the node record gains a SUMMARY plus a POINTER to the durable JSONL - never the per-call stream inline. Node records are git-tracked and a per-call write would churn history unusably; that is exactly why agent_record.py writes a separate JSONL today.",
+    "The summary records at minimum: tool-use total, error total, per-bucket counts, any out-of-scope call, and the JSONL path. An out-of-scope or denied call MUST appear - HYLLA.md section 5 makes a denied attempt outside the allowlist a dispatch failure, so a summary that omits it supplies false assurance.",
+    "A dispatch with NO node marker still records to JSONL and is reported as UNJOINED. It must not fail the dispatch and must not guess a node - silent non-attachment is the failure mode this unit exists to remove.",
+    "The write is append-only and never rewrites a prior entry, matching the comments[] contract at FORMAT.md.",
+    "Writing into the node MUST NOT break check_nodes.py: whatever key holds the summary is added to the FORMAT.md schema, or the checker rejects it as an unknown key. Verify by running the checker on a node that has a summary.",
+    "Demonstrated end to end on one real dispatch: show the node record before, the dispatch, and the node record after."
   ],
   "context_blocks": [],
   "sizing": null,

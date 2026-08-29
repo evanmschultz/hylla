@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Cascade-level build-QA (falsification) for seal-enforce",
-  "objective": "Attack the claim that seal-enforce delivered DL-236.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: Make the DL-236 seal, the DL-235 parent invariant, the unblocked plan-QA twin and the closeout-blocks-on-twins rule real rules in check_nodes.py.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -16,12 +16,18 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Named most-likely-wrong: a rule ships that PASSES the fixtures and MISSES the real corpus, because the fixtures were synthesized to match the rule.",
-    "Second: the migration edited a directory to make the checker green rather than fixing the checker - green bought by moving the goalposts.",
-    "Third: the seal rule accepts a closeout as a seal, or accepts a cascade with no builds and no seal.",
-    "Fourth: `check_nodes_test.py` breaks AFTER the migration because the pdfcaps fixture gained a real seal and the synthesis was not idempotent - a failure in a directory nobody edited.",
-    "Fifth: an executed-evidence claim rests on a persona that cannot execute; verify the SE-P1 probe actually produced the output the twins cite.",
-    "Sixth: the cascade quietly migrated a directory to reach all-eight-GREEN instead of leaving the five-RED worklist the root calls 'the point'."
+    "A plan-QA twin with an EMPTY blocked_by is ACCEPTED, and one carrying a NON-EMPTY blocked_by is RED. DL-236 part 1 is a prohibition, not a permission.",
+    "The blocker requirement is RETAINED for build-phase twins; require_twins is shared between phases and an unscoped removal would leave a build-QA twin dispatchable before its target builds.",
+    "A qa-* node whose parent appears in its own blocked_by is RED - the DL-235 invariant.",
+    "The seal is identified STRUCTURALLY AND BY KIND: `structural_type: \"confluence\"` AND `kind: \"seal\"`, whose blocked_by contains EVERY plan-QA twin in that cascade. BOTH fields are required. A `non-qa-* kind` test is NOT sufficient - `kind: \"closeout\"` satisfies it, so a cascade with a closeout and no seal would launder the absence and pass. Exactly one per cascade; zero and two-or-more are both RED.",
+    "Every build droplet is TRANSITIVELY blocked by its cascade's seal, proven by a NEW reachability walk - the existing Kahn pass is destructive on indegree and cannot be reused.",
+    "A prose reference to a path under a DOT-DIRECTORY is verified rather than reported as a false NO SUCH FILE.",
+    "THE DOCUMENT CORRECTIONS AND THE MIGRATION ARE OUT OF SCOPE - they are `docs/cascades/08-2026-08-24-seal-migrate`. STATED RESIDUAL, deliberate and loud: when this cascade lands, CASCADE_METHODOLOGY.md's \u00a74.2 closed kind set, its \u00a75.3 ordering row, its \u00a75.4 'every droplet', FORMAT.md and SKILL.md ALL contradict the enforced checker, and the five non-conforming directories go RED. That RED is the point - it is a visible worklist, not a regression, and NO directory may be edited to silence it outside seal-migrate.",
+    "The checker's own suite survives. check_nodes_test.py pins its GREEN reference fixture to the REAL docs/cascades/00-2026-08-09-pdfcaps directory, so any rule that REDs pdfcaps silently breaks seven GREEN-expected cases and makes the RED-expected cases pass for the wrong reason.",
+    "A POSITIVE CONTROL accompanies every negative one. Negative tests alone are satisfied by a checker that rejects everything.",
+    "Every acceptance clause demanding a test says whether it is RED-BEFORE or a GREEN/GREEN control. Conflating the two made two prior rounds' acceptance unsatisfiable.",
+    "No production Rust or TS is touched.",
+    "CLOSEOUT ENFORCEMENT IS OWNED. DL-236 part 3 requires closeout to block on every build-QA twin in its cascade, the direct build edge being permitted - and no droplet enforced it, documented it, or migrated it. `SE-B3a` adds the checker rule and its tests; `seal-migrate`'s SM-B2 documents it; `seal-migrate`'s SM-B3 rewires any non-conforming closeout. Without this the cascade ships two thirds of the ruling it exists to implement."
   ],
   "context_blocks": [
     {

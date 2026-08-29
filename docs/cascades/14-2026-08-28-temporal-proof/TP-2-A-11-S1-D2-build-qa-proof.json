@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: TP-2-A-11-S1-D2",
-  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: The probe proved BOTH halves of the placement. The set must be computed while the prior map and the candidate set are both live, before cs is moved; the mark must fire after the apply, gated on the flag that distinguishes a real application from a replay.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The probe proved BOTH halves of the placement. The set must be computed while the prior map and the candidate set are both live, before cs is moved; the mark must fire after the apply, gated on the flag that distinguishes a real application from a replay.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

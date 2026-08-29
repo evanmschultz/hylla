@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Plan-QA proof: MD-3b",
-  "objective": "Re-derive against real bytes and RUN the validation plan. Record re-derived sizing with node.py sizing. TARGET OBJECTIVE: The behaviour. run_search returns the typed refusal, and the refusal must fire before any work is done - a caller whose filter was silently dropped has already paid for an embedding call.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The behaviour. run_search returns the typed refusal, and the refusal must fire before any work is done - a caller whose filter was silently dropped has already paid for an embedding call.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],
@@ -15,7 +15,7 @@
   "acceptance": [
     "Each of the four filters is REFUSED by its typed variant, four separate assertions, one per parameter. Honouring them is OUT OF SCOPE and a builder shipping the honour arm has ignored the ruling.",
     "A vector call carrying NONE of the four behaves exactly as today. Name the existing vector-mode test set and assert it stays green UNMODIFIED - modifying it to fit is the failure.",
-    "THE REFUSAL FIRES BEFORE ANY EMBEDDING CALL AND BEFORE ANY STORAGE READ, asserted with a fixture embedder that PANICS if invoked. An assertion on the returned error alone cannot tell a refusal from a refund."
+    "THE REFUSAL FIRES BEFORE ANY EMBEDDING CALL AND BEFORE ANY STORAGE READ, and EACH HALF NEEDS ITS OWN OBSERVER. A panicking fixture embedder proves no embedding call and proves NOTHING about storage - the two are different subsystems and one instrument cannot watch both. The storage half needs a storage double that panics or counts reads, asserted at zero. An assertion on the returned error alone cannot tell a refusal from a refund."
   ],
   "context_blocks": [],
   "sizing": {

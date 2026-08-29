@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": null,
   "title": "build-QA falsification: SE-B2",
-  "objective": "Attack to refute: a test that cannot go red, a surviving bypass, scope creep.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: Recognize exactly one seal per cascade, identified by structure rather than by name.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -17,12 +17,16 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Named most-likely-wrong: the seal discriminator matches on `structural_type` alone, so `GF-C1` or one of t0-eviction's two confluence-typed build-QA twins is accepted as a seal.",
-    "Second: the exactly-one rule is enforced in one direction only \u2014 zero REDs but two silently passes, or the reverse.",
-    "Third: the positive control is absent or trivial, so a reject-everything checker passes.",
-    "Fourth: a test green both before and after.",
-    "Fifth: the expected-RED set is accommodated rather than named \u2014 a directory edited to keep the suite green.",
-    "EXECUTED EVIDENCE COMES FROM `SE-P1`, which is why this twin is blocked on it. `cas_rs_qa_*` personas may execute ONLY the two pinned scripts `.claude/skills/cascade/check_nodes.py` and `node.py` - `.claude/hooks/subagent_gate.py` exempts exactly those and refuses every other interpreter invocation, so `check_nodes_test.py` is NOT runnable by a QA twin, so this twin CANNOT run the suite itself - both round-2 and round-3 lenses hit that refusal verbatim. Citing a 'demonstrated RED' without SE-P1's literal output upstream is an unsatisfiable clause, not a verdict."
+    "The seal is identified STRUCTURALLY AND BY KIND: `structural_type: confluence` AND `kind: \"seal\"`, whose `blocked_by` contains EVERY plan-QA twin in that cascade. Never by id, never by title. REQUIRING THE KIND IS LOAD-BEARING: a 'non-qa-* confluence with all the plan-QA blockers' rule LAUNDERS a missing seal \u2014 a closeout or audit confluence that happens to carry those blockers would be accepted as one. RED fixtures must include a same-blockers `kind: closeout` node, not merely today's `GF-C1`, which does not carry them and so cannot expose the bypass.",
+    "EXACTLY ONE seal per cascade. Zero seals with build droplets present is RED; two or more is RED.",
+    "A POSITIVE CONTROL: one fully valid sealed cascade stays GREEN. Negative tests alone are satisfied by a checker that rejects everything.",
+    "NO transitive-reachability work - SE-B3 owns that. Adding it is scope creep and a FAIL.",
+    "The seal DEFINITION is documented by `seal-migrate`'s SM-B2, not here. `FORMAT.md:4` states that file adds no rules, so the normative definition belongs in `CASCADE_METHODOLOGY.md`, the method authority.",
+    "THE EXPECTED RED SET IS FIVE DIRECTORIES, NOT SIX, and `gate-fix` is the POSITIVE CONTROL. `docs/cascades/06-2026-08-24-gate-fix/GF-SEAL.json` is a real confluence of `kind: seal` blocked by both its plan-QA twins, with GF-B1 blocked by it and GF-B2 transitively behind GF-B1 \u2014 it already satisfies this rule, adopted deliberately ahead of enforcement. The RED set is doc-consol, emb-batch, pdfcaps, t0-eviction and tooling. An earlier draft predicted all six; that was authored before GF-SEAL existed and is byte-false now. Having one conforming directory in the corpus is worth more than a uniform prediction: without it, a checker that REDs everything would pass this droplet.",
+    "`case()`'s WORKING COPY ADDITIONALLY SYNTHESIZES A SEAL \u2014 a confluence of `kind: \"seal\"` blocked by the twins SE-B1 synthesizes. SE-B1's normalization creates twins ONLY; it does not create a seal. Without this, every copied pdfcaps fixture has zero seals with six build droplets present and REDs under this droplet's own new rule, breaking the seven GREEN-expected cases and making the RED-expected cases pass for the wrong reason.",
+    "EVERY test here is classified RED-BEFORE or GREEN/GREEN control, per the root's clause. SE-B4 was the only droplet doing this.",
+    "EXACTLY ONE SEAL IS REQUIRED OF EVERY CASCADE ROOT, not only of cascades that happen to hold build droplets. Gating the rule on build presence makes it VACUOUS for a research-only or still-planning cascade - `doc-consol` has zero build nodes today and would silently pass. RED fixture required: a cascade with NO build droplets and NO seal.",
+    "THE FIXTURE SEAL SYNTHESIS IS IDEMPOTENT - synthesize only if absent. `check_nodes_test.py:16` copies the REAL `docs/cascades/00-2026-08-09-pdfcaps`, and `seal-migrate`'s SM-B3 later gives that directory a real seal. A synthesis that appends unconditionally would then produce TWO seals and trip this droplet's own exactly-one rule, breaking the seven GREEN-expected cases AFTER the migration lands - a failure that appears in a directory nobody edited."
   ],
   "context_blocks": [
     {

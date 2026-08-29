@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification: The corpus refuses to resolve onto real developer state",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: RISKY: a wrong resolution writes the developer's real corpus. Lives in hylla-ingest's test target because that is where hylla-config AND the ingest path are both reachable - hylla-test-support is forbidden hylla-config by its own manifest.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: RISKY: a wrong resolution writes the developer's real corpus. Lives in hylla-ingest's test target because that is where hylla-config AND the ingest path are both reachable - hylla-test-support is forbidden hylla-config by its own manifest.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],

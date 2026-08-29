@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: MD-18",
-  "objective": "Re-derive against real bytes and RUN the validation plan.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: TEST-ONLY. The FE search decay-origin change matches THREE temporal arms - At, Before and AtOrBefore - and exactly one is exercised, at a single hard-coded bound. A cross-family lens measured that hard-coding the literal 2, or regressing the Before arm entirely, keeps the suite green. The existing assert_ne control is genuine and non-vacuous; the gap is COVERAGE of the parameter space, which is a different question and the one nobody asked.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

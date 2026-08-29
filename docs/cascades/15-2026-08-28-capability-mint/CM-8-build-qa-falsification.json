@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA falsification: CM-8",
-  "objective": "Attack to REFUTE. Hunt: a grep wearing a test's name; an assertion that would stay green with a mint added to both sides; a control that was never actually run red.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: BOTH LENSES REFUTED CM-5's sixth clause independently. It asserts that MCP cannot reach the mint, and nothing grades it: the only parity test is pre-existing, unselected by the node's filter, and asserts router-registry AGREEMENT rather than tool membership - so it would stay green if a mint were added to both sides. The property is TRUE today and structurally so, since hylla-mcp has no dependency edge on hylla-runtime. True-and-unguarded is not the clause as written, and DL-186 rests unforgeability on the tool allowlist, which makes this the boundary rather than a nicety.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

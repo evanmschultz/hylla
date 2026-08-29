@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA falsification: TP-2-A-8d-1",
-  "objective": "Attack to REFUTE. Hunt: a clause no test can fail; a COMPILED DEFAULT reintroduced to keep a test green; a clause with no placeable site inside the declared paths; two droplets writing one file with no blocked_by; an over-budget droplet. TARGET OBJECTIVE: MCP builds its own declaration cascade in the server module and constructs the pipeline in the ingest tool - two files, one host. Under a missing-key-is-a-typed-error resolver it cannot resolve a frontier at all today, so its consumer would read None across the entire MCP surface.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: MCP builds its own declaration cascade in the server module and constructs the pipeline in the ingest tool - two files, one host. Under a missing-key-is-a-typed-error resolver it cannot resolve a frontier at all today, so its consumer would read None across the entire MCP surface.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

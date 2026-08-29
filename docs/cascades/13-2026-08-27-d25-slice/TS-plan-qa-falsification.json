@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "plan-QA falsification: D2.5 thin slice: spawn ONE agent end to end and prove it ran",
-  "objective": "Attack to REFUTE the shipped work. Hunt: a vacuous test shape; an acceptance clause no test can fail; a claim in the record the diff does not support; scope the builder exceeded; a validation run that did not cover a crate consuming what changed. TARGET OBJECTIVE: 22 nodes, acyclic, planned 2026-08-27. Route resolution plus fail-closed admission plus a production call site, so the harness leg stops being orphaned and audit.db gets real writers. FORK-3's env injection folds in here. EXPLICITLY OUT: pin_tools and the hylla-mcp edge, lineage decode, route list and delete surfaces, capability mint, fusion, judge, taxonomy, hook registry.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: 22 nodes, acyclic, planned 2026-08-27. Route resolution plus fail-closed admission plus a production call site, so the harness leg stops being orphaned and audit.db gets real writers. FORK-3's env injection folds in here. EXPLICITLY OUT: pin_tools and the hylla-mcp edge, lineage decode, route list and delete surfaces, capability mint, fusion, judge, taxonomy, hook registry.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],

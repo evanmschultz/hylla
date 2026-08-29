@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "build-QA proof: Write one commit through gix with every field pinned",
-  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: gix 0.85.0 ships no porcelain commit, so blob write, tree upsert per path and mode, signature construction and the ref edit are four distinct calls. That is why this exceeds 60 prod LOC and the justification is recorded here rather than left implicit.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: gix 0.85.0 ships no porcelain commit, so blob write, tree upsert per path and mode, signature construction and the ref edit are four distinct calls. That is why this exceeds 60 prod LOC and the justification is recorded here rather than left implicit.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],

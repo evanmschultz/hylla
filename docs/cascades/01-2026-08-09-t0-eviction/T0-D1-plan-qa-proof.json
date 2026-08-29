@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": null,
   "title": "Is the T0-D1 four-way re-cut supported",
-  "objective": "T0-D1 was a droplet scoped to ids.rs + builder/code.rs + apply.rs. DL-228 ruled FK-1 = arm (c), which touches NO PRODUCER, so code.rs left scope and scope.rs + hylla-test-support entered. It re-measured at 5 symbols / 155 prod LOC / 3 files and split into T0-D1-W (human-verify, now complete per DL-232), T0-D1-a (bounds helper), T0-D1-b (UNION predicate), T0-D1-c (port lock + double mirror). Confirm the re-cut is faithful to DL-228 and DL-232 and that its acceptance composes. Re-derive EVERY anchor - the planner already found the six kind-anchors were off by two lines (they cited the `kind:` literal, not `locator: None`).",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: Sub-plan, RE-CUT FROM DL-228 at docs/MVP_DECISIONS_LOG.md:7776. Item 0 fails in the storage PREDICATE with a correctly-populated path list - DL-199 leg 2 stranded 171 nodes plus 87 edges WITH the path present. FK-1 is ruled arm c: a NodeId-range predicate ADDITIVE to the file_path equality at crates/hylla-storage-libsql/src/apply.rs:1613, in UNION-of-arms form with FOUR arms exactly - exact primary id, primary child range, exact content-anchor id, content-anchor child range. The bounds helper is single-sourced in hylla-model beside corpus_concept_namespace at crates/hylla-model/src/scope.rs:51. TWO test locks ship. The working-row delta is ruled BEFORE build by T0-D1-W. Ships FIRST because the T0-D2 vanished-file inventory is useless until the consumer can close locator-less rows. Children: T0-D1-W human-verify, T0-D1-a bounds helper, T0-D1-b adapter predicate, T0-D1-c port-level lock.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Each of T0-D1-a/b/c is independently within DL-143 budget with prod-LOC and test-LOC stated SEPARATELY. Failing case: any child over budget, or a child whose stated sizing does not match its own spec.",
-    "DL-228's FOUR conditions on arm (c) are each delivered by a named child: four arms exactly; bounds helper SINGLE-SOURCED in hylla-model beside corpus_concept_namespace; TWO test locks (port-level in contract.rs forcing self_test.rs to mirror, plus unit-level bracketing every NodeIdBuilder composition); working-row delta ruled. Failing case: a condition no child delivers.",
-    "T0-D1-b ships the test locking the NEW working-row trip that DL-232 requires. Failing case: the behaviour changes and no test names it.",
-    "Every anchor with anchor_state 'existing' resolves AND the bytes match its label. The six locator-less kind anchors must be the corrected ones (code.rs:653, code.rs:670, doc.rs:334, doc.rs:317, docload.rs:205, docload.rs:230, chunk.rs:316)."
+    "Every child of this node is complete and its own acceptance holds. This node builds NOTHING and asserts NOTHING of its own - it was a droplet, was re-measured over DL-143 budget after DL-228 ruled, and is now the parent of its replacements.",
+    "require_children_complete is honoured: this node may not close while any child is open."
   ],
   "context_blocks": [
     {

@@ -6,7 +6,7 @@
   "kind": "probe",
   "lens": null,
   "title": "Executed parity measurement against the retained graphify floor",
-  "objective": "Execute detection over a REAL ingested Hylla corpus of this repository and compare the resulting partition against the CD-2 retained baseline, recording method and data per the HYLLA section 1 comms and metrics rigor rule. This is the CD root fifth acceptance clause and the executed probe HYLLA section 5 requires of a RISKY unit. It is a measurement, not a pass or fail gate: parity is the floor and a miss is a reported number that the developer rules on, never a silent adjustment of the partition until the numbers agree. The comparison is across two different extractions of the same repository, so node identity does not correspond one-to-one and the method must state how it bridges that or state that it cannot. Real libsql, real bage, real ingest - a fixture corpus does not answer this question.",
+  "objective": "Execute detection over a REAL ingested Hylla corpus of this repository and compare the resulting partition against the CD-2 retained baseline, recording method and data per the HYLLA section 1 comms and metrics rigor rule. This is the CD root fifth acceptance clause and the executed probe HYLLA section 5 requires of a RISKY unit. It is a measurement, not a pass or fail gate: parity is the floor and a miss is a reported number that the developer rules on, never a silent adjustment of the partition until the numbers agree. The comparison is across two different extractions of the same repository, so node identity does not correspond one-to-one and the method must state how it bridges that or state that it cannot. Real libsql, real bage, real ingest - a fixture corpus does not answer this question. THIS PROBE IS NON-GATING and the root no longer asks otherwise: the root's bar is capability PRESENCE, that a real topological algorithm exists, runs and returns a partition. A disagreement recorded here is a finding, not a failure.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -48,6 +48,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "DANGLING CROSS-REFERENCE REPAIRED. This node pointed at the root's fifth acceptance clause after I had REPLACED that clause, so it cited text that no longer existed and still described the comparison as answering to a gate the root had stopped asking for. Non-gating is now stated here rather than inferred from a clause that is gone."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "I REPAIRED THE ACCEPTANCE AND LEFT THE OBJECTIVE POINTING AT A CLAUSE THAT NO LONGER EXISTS. Seventh instance of correcting one field and leaving its neighbour saying the old thing, and this one I had already claimed fixed in a comment - so the comment was wrong too. The objective is the first thing a dispatched agent reads."
     }
   ],
   "outcome": null

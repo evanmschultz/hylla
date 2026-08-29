@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: MD-17",
-  "objective": "Re-derive against real bytes and RUN both validation commands.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: A pasted SECRET VALUE can be persisted into settings.db through the env var NAME door. TWO doors, and my first cut named only the second. THE PERSISTENCE DOOR: crates/hylla-settings/src/harness.rs writes api_key_env_var STRAIGHT INTO settings.db at :177 and `rg EnvVarName crates/hylla-settings/src/` returns ZERO - nothing validates it at all, so any string of any length lands. THE RESOLUTION DOOR: hylla-config's EnvVarName::parse accepts any uppercase-or-underscore-leading ASCII name, so a name-shaped value passes there too. A bound confined to providers.rs would reject NOTHING at the door that actually writes the row. IT CANNOT BE FULLY CLOSED - no validator distinguishes a short name-shaped secret from a name - so the deliverable is validation AT THE PERSISTENCE BOUNDARY plus a documented residual. hylla-settings NOW DEPENDS on hylla-config - the orchestrator added the edge, cargo check is green and env-guard still reports hylla-config as the sole std::env reader, so the validator is callable from the persistence boundary today; if the builder judges the edge wrong, the validator moves to a shared leaf rather than being duplicated. TWO COPIES OF THIS RULE IS THE FAILURE MODE, not the fix. SIZING JUSTIFICATION: 60 prod LOC exceeds the 60-line justification bar and stays well under the 100 hard cap. Three production files, inside the RISKY cap of four. The spread is inherent: ONE shared validator means the persistence boundary must call into the crate that owns it and convert its error, so the edit is a validator call, an error variant and a From impl. Duplicating the validator into hylla-settings would fit in one file and is exactly the drift this node exists to prevent.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,12 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A LENGTH BOUND REJECTS THE REALISTIC CASE. Real env var names are short; API keys are long. The bound is a declared constant with a stated rationale, and a name longer than it is a TYPED error. FALSIFIER: a 96-character uppercase alphanumeric string accepted as a name.",
-    "THE TYPED ERROR STILL NAMES ONLY THE DECLARATION, NEVER THE REJECTED STRING. This is the whole point - the rejected string may BE the secret, so echoing it into an error message would leak exactly what the bound exists to stop. FALSIFIER: the rejected string appearing in any rendering of the error, Display, Debug or alternate.",
-    "THE RESIDUAL IS DOCUMENTED IN THE RUSTDOC, plainly: a short name-shaped secret still passes, and no validator can tell it from a name. An undocumented residual reads as a closed hole.",
-    "The clause on TS-C1 that this refutes is REWORDED to what the path achieves - no value is accepted KNOWINGLY, and no value is ever rendered - rather than left claiming a guarantee the code cannot make."
+    "THE PERSISTENCE BOUNDARY VALIDATES. A write of a harness profile whose api_key_env_var fails validation is a TYPED error and NO ROW IS WRITTEN. FALSIFIER, and this is the one that matters: a 96-character uppercase alphanumeric string persisted into settings.db today - assert it is refused, and confirm by reading the table back that nothing landed.",
+    "ONE RULE, ONE DEFINITION. The persistence boundary and the resolver agree because they call the SAME validator, not because two copies were written to match. FALSIFIER: two independent validation bodies, which is how they drift apart later.",
+    "A LENGTH BOUND rejects the realistic case. Real env var names are short; API keys are long. The bound is a named constant with a stated rationale.",
+    "THE TYPED ERROR NAMES ONLY THE DECLARATION, NEVER THE REJECTED STRING - the rejected string may BE the secret. FALSIFIER: it appearing in any rendering, Display, Debug or alternate.",
+    "THE RESIDUAL IS DOCUMENTED PLAINLY in the rustdoc at the persistence boundary: a SHORT name-shaped secret still passes and no validator can tell it from a name. An undocumented residual reads as a closed hole.",
+    "env-guard STAYS GREEN. hylla-config remains the sole reader of std::env - a validator is not an env read, and this droplet must not make it one."
   ],
   "context_blocks": [],
   "sizing": {

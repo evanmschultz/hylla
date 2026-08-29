@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "The undetectable-set field, seeded empty, through seed to report",
-  "objective": "Parent clause 8 says the report is assembled from a receipt seed, so a field added to IngestReport alone reads empty on the finalized and replayed paths. This lands the WIRE - field on ReceiptSeed, field on IngestReport, one assembly line - with the pipeline seeding it EMPTY. It depends on neither D1 nor the writer, so the plumbing is not gated behind them. The field cannot be split from its assembly: assemble_report constructs IngestReport by exhaustive literal, so a field with no initializer does not compile. SIZING JUSTIFICATION: THREE TOUCHED SYMBOLS, ZERO NEW ONES, AND THE SPLIT IS COMPILE-IMPOSSIBLE. IngestReport and ReceiptSeed each gain one field and assemble_report gains one line; nothing is created and 11 production lines change. DL-143's >=3 bar is a proxy for SCOPE, and the planner's 'one cohesive concern' framing understated the count rather than the scope - the lens was right to make me write the number. The split is not available: assemble_report constructs IngestReport by EXHAUSTIVE LITERAL, so a field landed on one struct without its initializer does not compile, and a droplet that cannot compile alone is not a droplet. Recorded as a knowing exception with the compile-level reason, never as a passing measurement.",
+  "objective": "Parent clause 8 says the report is assembled from a receipt seed, so a field added to IngestReport alone reads empty on the finalized and replayed paths. This lands the WIRE - field on ReceiptSeed, field on IngestReport, one assembly line - with the pipeline seeding it EMPTY. It depends on neither D1 nor the writer, so the plumbing is not gated behind them. The field cannot be split from its assembly: assemble_report constructs IngestReport by exhaustive literal, so a field with no initializer does not compile.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -23,6 +23,7 @@
     "hylla-ingest"
   ],
   "acceptance": [
+    "ATTEMPT THE TWO-WAY SPLIT FIRST AND REPORT WHAT HAPPENED. Three touched production symbols is DL-143's hard bar, and the claim that the split is compile-impossible is a PLANNER'S CLAIM, not a measurement. Try landing the IngestReport field and its exhaustive-literal updates WITHOUT the ReceiptSeed field, and see whether it compiles. If it does, STOP and report BLOCKED-SPLITTABLE - that is a planning defect for the orchestrator to fix, and building through it wastes the finding. If it does not, paste the compile error; that error IS the justification and nothing else is.",
     "IngestReport (EXISTS, crates/hylla-ingest/src/report.rs:1163) gains pub undetectable_document_roots: Vec<NodeId> carrying serde(default). FALSIFIER: a wire report with the key REMOVED that fails to deserialize, asserted the way ingest_report_serde_round_trips_with_skips already asserts it for embedding.",
     "ReceiptSeed (EXISTS, crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:20) gains the same field and assemble_report moves it onto the report. FALSIFIER: a unit test building a seed with TWO named ids and asserting the assembled report's vec equals exactly those two - never a length check.",
     "Seed through encode_seed and decode_seed to assemble_report preserves both ids IN ORDER.",
@@ -50,6 +51,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "SIZING CORRECTED FROM ONE SYMBOL TO THREE, AND THE ORDER AGAINST D1 ADDED. The planner counted CONCERNS and wrote one; DL-143 counts SYMBOLS and the honest number is three. Separately, D1 and this node both write pipeline.rs and I minted them with nothing between them - the third shared-file miss of mine that a lens caught rather than the checker, because the checker only sees nodes once they exist and I create them and dispatch in the same breath."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "TWICE REFUTED ON THREE SYMBOLS, AND I KEPT ANSWERING WITH AN ARGUMENT INSTEAD OF A MEASUREMENT. The planner said the split is compile-impossible because assemble_report builds IngestReport by exhaustive literal, so a field with no initializer will not compile. That is plausible and I recorded it as justification twice without anyone trying it. A hard budget bar is not discharged by a plausible reason. The builder now attempts the split FIRST and reports BLOCKED-SPLITTABLE if it compiles, or pastes the compile error if it does not. Either outcome is worth more than my restating the claim a third time."
     }
   ],
   "outcome": null

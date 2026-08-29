@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": null,
   "title": "Proof: no context_block escapes verification",
-  "objective": "Confirm (proof) or refute (falsification) that a context_block can no longer reach the end of validation unverified. FALSIFICATION's named most-likely-wrong, derived independently: the fix will be written against the three shapes NAMED in the record and will miss the fourth. Enumerate every route by construction rather than by example - walk the loop and list each branch that can reach its end without comparing the field or reporting why. Also attack zero-migration: does any real record in the 11 directories hold one of these shapes today, and does its count therefore legitimately change?",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: Three shapes still reach the end of validation with anchor_text uncompared and NOTHING reported, found by an executed probe rather than by reading: anchor_state 'new' carrying an anchor_text, a context_block with an anchor_text and no ref key at all, and a ref that is only whitespace. The second is the worst of the three because the MISSING ref is not reported either - a context_block with no ref is unverifiable by construction and currently passes silently. RE-DERIVE every site; this file has moved four times.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,8 +15,12 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A REFUTING finding names a concrete record shape that still passes silently, with executed checker output showing GREEN over it.",
-    "A SUPPORTING finding enumerates the loop's branches and shows each either compares or reports."
+    "A context_block with NO ref key is REPORTED regardless of any other field. A block that cannot be resolved to a location is not a context block.",
+    "anchor_state 'new' carrying an anchor_text is REPORTED. A not-yet-written symbol has no bytes to anchor against, so the pair is contradictory rather than merely unused.",
+    "A ref that is empty or only whitespace is REPORTED.",
+    "ZERO MIGRATION: every cascade directory keeps its exact current problem count unless it genuinely holds one of these shapes. Counts re-derived by RUNNING the checker over all 11 directories before and after, never copied.",
+    "Every new rule carries a test demonstrated RED against the pre-change checker with literal output. Case count RE-DERIVED by AST - it was 85 when this was written.",
+    "AFTER implementing, hunt again for a route this fix does not cover and REPORT it rather than widening scope. This defect class has now recurred four times in this file and twice the next instance was created by the commit that fixed the last."
   ],
   "context_blocks": [],
   "sizing": {

@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: MD-21",
-  "objective": "Re-derive against real bytes and RUN both validation commands, plus the CorpusWidthUnresolved control probe.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: app/playwright.config.ts re-spells every leaf of the embedding declaration as TS literals instead of consuming hylla_test_support's emitter, whose own docstrings exist specifically to make that divergence unspellable. It is now spelled across a LANGUAGE BOUNDARY, where those docstrings cannot be read and no compiler notices - strictly worse than the case they were written to prevent. A declaration duplicated is a declaration that will drift, and this one gates whether the whole e2e tier can start.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

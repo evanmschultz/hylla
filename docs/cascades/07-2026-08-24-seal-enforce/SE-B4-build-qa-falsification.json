@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": null,
   "title": "build-QA falsification: SE-B4",
-  "objective": "Verify the dotfile-path fix is real and did not widen the regex into false positives.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: Replace PROSE_REF's left boundary so a path under a dot-directory is captured with its leading dot, instead of matching one character late and failing to resolve.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -17,13 +17,15 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Named most-likely-wrong: the builder widened only the character class, shipping a NO-OP whose tests still pass because they never asserted the captured string. Assert the CAPTURE, not just the verdict.",
-    "Second: the new boundary mints phantom matches from a sentence-final period or a markdown bullet.",
-    "Third: a repo-relative dot-slash path with a line number \u2014 a legitimate repo-relative ref \u2014 is now rejected as phantom, trading a false positive for a different false positive.",
-    "Fourth: a parent-escaping relative path with a line number resolves OUTSIDE the repository and reports ok.",
-    "Fifth: the bare-name ambiguity check stops firing because a leading dot makes every ref look qualified.",
-    "Sixth: the nine-directory re-run (doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, seal-migrate, t0-eviction, toolgate and tooling) was reported clean without being executed.",
-    "EXECUTED EVIDENCE COMES FROM `SE-P1`, which is why this twin is blocked on it. `cas_rs_qa_*` personas may execute ONLY the two pinned scripts `.claude/skills/cascade/check_nodes.py` and `node.py` - `.claude/hooks/subagent_gate.py` exempts exactly those and refuses every other interpreter invocation, so `check_nodes_test.py` is NOT runnable by a QA twin, so this twin CANNOT run the suite itself - both round-2 and round-3 lenses hit that refusal verbatim. Citing a 'demonstrated RED' without SE-P1's literal output upstream is an unsatisfiable clause, not a verdict."
+    "A prose acceptance clause citing a path under a DOT-DIRECTORY resolves and is bounds-checked like any other. Today `PROSE_REF` matches one character late: on `` `the hook path followed by a colon and a line number` `` it captures `claude/hooks/subagent_gate.py`, which does not exist, and the checker reports `NO SUCH FILE`.",
+    "THE DEFECT IS THE LEFT BOUNDARY `\\b`, NOT THE CHARACTER CLASS. This is the round-4 correction and it was established by EXECUTION, not reasoning: adding `.` to the leading class is a NO-OP, because `\\b` requires a word/non-word transition and both the preceding backtick and the `.` are non-word, so no boundary exists at the dot and the match still begins at `c`. Measured, all three against the same input string:\n  current        -> ('claude/hooks/HOOK', 'NNN')\n  naive add-dot  -> ('claude/hooks/HOOK', 'NNN')   <- UNCHANGED\n  (?<![\\w./-])   -> ('.claude/hooks/HOOK', 'NNN')  <- correct\nThe fix is a lookbehind such as `(?<![\\w./-])` replacing `\\b`, together with admitting `.` in the leading class. A builder implementing only the class change ships a droplet that changes nothing and whose tests would still pass.",
+    "IT IS A LOUD FALSE POSITIVE, NOT A SILENT MISS \u2014 the earlier framing was wrong in the direction that matters. The checker REPORTS the failure, so nothing was ever silently accepted. The cost is the opposite: authors route AROUND the checker by replacing real `file:line` refs with unverifiable English, which is exactly what happened in this cascade's own records this session.",
+    "TEST CLASSIFICATION, corrected twice. RED-BEFORE / GREEN-AFTER, and this is the ONLY genuine flip: a fixture node whose prose cites an EXISTING in-range dot-directory path REDs today with NO SUCH FILE and passes after. The non-existent-dot-path case is a RED/RED VERDICT CONTROL - the checker REDs it before and after, for different reasons - and calling it 'GREEN/GREEN' conflated the checker's VERDICT with the test harness's pass status. It is a control because the verdict does not flip, not because the verdict is green.",
+    "BOUNDARY FIXTURES ARE REQUIRED, because widening a left boundary is where this class of fix regresses: a sentence-final period after the line number; a markdown list bullet immediately before the path; and a repo-relative dot-slash path with a line number, which is a LEGITIMATE repo-relative reference and must resolve, not be rejected as phantom.",
+    "A PARENT-ESCAPE GUARD: a parent-escaping relative path with a line number must not resolve to a path OUTSIDE the repository root. Admitting a leading dot admits `..` with it.",
+    "A regression control: ordinary paths, bare-name ambiguity detection and EOF bounds checking are unchanged, proven by the existing suite passing unmodified.",
+    "The orchestrator re-runs all nine directories (doc-consol, emb-batch, gate-fix, pdfcaps, seal-enforce, seal-migrate, t0-eviction, toolgate and tooling) after this lands and reports every newly-surfaced failure. Newly-RED anchors are FINDINGS to fix, never a reason to revert the boundary.",
+    "THE PARENT-ESCAPE GUARD'S LOCUS IS NAMED, because it decides the symbol count. `check_nodes.py:281` does `p = REPO / name` (`:282` is `if p.is_file():`) with NO containment test, so admitting a leading dot admits `..` with it. Folding the guard INTO THE REGEX PREFIX \u2014 single-dot-then-slash-or-word, admitting a `./`-relative path while rejecting a `../` escape \u2014 keeps this at ONE changed symbol. Putting it in `_resolve()` makes TWO and must be declared as such. The builder picks from real ergonomics and states which."
   ],
   "context_blocks": [],
   "sizing": null,

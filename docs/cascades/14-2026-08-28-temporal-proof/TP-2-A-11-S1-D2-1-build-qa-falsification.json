@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA falsification: TP-2-A-11-S1-D2-1",
-  "objective": "Attack to REFUTE. Hunt: a clause no test can fail; a bare-zero assertion with no accepting control; an expectation computed from the code under test; a HashMap-derived order reaching a digest; two droplets writing one file with no blocked_by; an over-budget droplet. TARGET OBJECTIVE: Parent clause 8 says the report is assembled from a receipt seed, so a field added to IngestReport alone reads empty on the finalized and replayed paths. This lands the WIRE - field on ReceiptSeed, field on IngestReport, one assembly line - with the pipeline seeding it EMPTY. It depends on neither D1 nor the writer, so the plumbing is not gated behind them. The field cannot be split from its assembly: assemble_report constructs IngestReport by exhaustive literal, so a field with no initializer does not compile.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: Parent clause 8 says the report is assembled from a receipt seed, so a field added to IngestReport alone reads empty on the finalized and replayed paths. This lands the WIRE - field on ReceiptSeed, field on IngestReport, one assembly line - with the pipeline seeding it EMPTY. It depends on neither D1 nor the writer, so the plumbing is not gated behind them. The field cannot be split from its assembly: assemble_report constructs IngestReport by exhaustive literal, so a field with no initializer does not compile.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,6 +15,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
+    "ATTEMPT THE TWO-WAY SPLIT FIRST AND REPORT WHAT HAPPENED. Three touched production symbols is DL-143's hard bar, and the claim that the split is compile-impossible is a PLANNER'S CLAIM, not a measurement. Try landing the IngestReport field and its exhaustive-literal updates WITHOUT the ReceiptSeed field, and see whether it compiles. If it does, STOP and report BLOCKED-SPLITTABLE - that is a planning defect for the orchestrator to fix, and building through it wastes the finding. If it does not, paste the compile error; that error IS the justification and nothing else is.",
     "IngestReport (EXISTS, crates/hylla-ingest/src/report.rs:1163) gains pub undetectable_document_roots: Vec<NodeId> carrying serde(default). FALSIFIER: a wire report with the key REMOVED that fails to deserialize, asserted the way ingest_report_serde_round_trips_with_skips already asserts it for embedding.",
     "ReceiptSeed (EXISTS, crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:20) gains the same field and assemble_report moves it onto the report. FALSIFIER: a unit test building a seed with TWO named ids and asserting the assembled report's vec equals exactly those two - never a length check.",
     "Seed through encode_seed and decode_seed to assemble_report preserves both ids IN ORDER.",

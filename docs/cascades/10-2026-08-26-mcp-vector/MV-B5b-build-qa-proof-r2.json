@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "None rerun r2: MV-B5b",
-  "objective": "Confirm MV-B5b against real bytes. Verify build_state_from resolves through the fe-api re-exported resolver and NOT a Tauri-local copy; verify the shadowing local EMBED_CONTENT_ALGO is gone and the shared one is used. Verify the app cannot panic on an unresolvable route by tracing every path from init_state through build_state_from - name the code that proves the Err is consumed rather than propagated. Re-run the app-scoped nextest yourself with CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri; a workspace command is NOT evidence because app/src-tauri is workspace-EXCLUDED.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: app/src-tauri is EXCLUDED from the cargo workspace, so no workspace gate compiles it and a LiveFeApi::new signature change breaks Tauri while every workspace check stays GREEN. This droplet exists because that blindness is structural, not because the change is large. RE-DERIVE the call sites - they were app/src-tauri/src/hylla.rs:292 and :351.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

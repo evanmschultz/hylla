@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA (falsification) for SM-B1c",
-  "objective": "Attack the claim that the instruction is gone.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: Correct every writer message that tells an orchestrator to mark a refuting lens `failed`.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -16,11 +16,13 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Named most-likely-wrong: only `node.py:108-109` was corrected and `:132` still says 'use --status failed' - the path an orchestrator actually uses.",
-    "Second: the guard was WEAKENED rather than reworded, so a refuting lens can now reach `complete` and structurally unblock its dependents.",
-    "Third: the node_test.py case was deleted rather than updated, dropping the guarantee.",
-    "Fourth: a test green both before and after.",
-    "EXECUTED EVIDENCE COMES FROM `SM-P1a`."
+    "`node.py:108-109` no longer says *\"a refuting lens is `failed` (DL-212). Use `outcome` first\"*. It directs the caller to record the refutation in `comments[]` with status staying `pending`, naming `failed` only for a genuinely dead node.",
+    "`node.py:132` no longer says *\"refuting verdict cannot be `complete` \u2014 use --status failed (DL-212)\"*. THIS IS THE PATH AN ORCHESTRATOR ACTUALLY USES, and an earlier draft corrected only the other one - an instruction fixed in one place and left standing in another is not fixed.",
+    "THE RULE ITSELF IS PRESERVED: a refuting lens still may NOT be `complete`. `check_nodes.py:103-104` states the real hazard - *\"A refuting lens marked `complete` unblocks every dependent naming it in blocked_by \u2014 seal gone, checker green.\"* That guard is correct and load-bearing. The defect was never the rule; it was that `failed` was the only alternative offered and `failed` is terminal.",
+    "`node_test.py`'s case locking the old instruction is updated rather than deleted, and the suite still proves a refuting verdict cannot reach `complete`.",
+    "RED-BEFORE / GREEN-AFTER with literal output from SM-P1a.",
+    "NO change to check_nodes.py - `SE-B4a` owns the checker's two message sites.",
+    "Every test says whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control."
   ],
   "context_blocks": [],
   "sizing": null,

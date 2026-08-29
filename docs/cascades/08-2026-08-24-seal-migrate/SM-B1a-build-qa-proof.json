@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA (proof) for SM-B1a",
-  "objective": "Verify the claim.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Remove the composition that permanently seals a cascade shut after one refutation.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -16,12 +16,14 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "A refuted round is recorded with status STAYING `pending`, and a later passing round reaches `complete` and clears its seal - demonstrated with literal output from SM-P1a.",
-    "`outcome` remains write-once and is still reserved for the sealing verdict; the fix did not buy recovery by making history overwritable.",
-    "node_test.py passes at HEAD, case count re-derived from bytes.",
-    "check_nodes.py is untouched, verified by diff.",
-    "EXECUTED EVIDENCE COMES FROM `SM-P1a`; QA personas may run only check_nodes.py and node.py.",
-    "THIS TWIN MUST BE ABLE TO REACH `complete` WHILE seal-enforce IS DEADLOCKED. Its blockers are SM-B1a and SM-P1a, neither of which is behind SM-G1. A twin routed through SM-G1 would make SM-B1a uncompletable from exactly the state it exists to recover."
+    "A REFUTING QA ROUND IS RECORDED WITHOUT A TERMINAL STATUS: the writer gains a way to append a refutation - verdict, evidence, round - to `comments[]` while `status` STAYS `pending`. `outcome` stays write-once and reserved for the final sealing verdict.",
+    "AND `failed -> pending` BECOMES A LEGAL TRANSITION. BOTH ARMS ARE REQUIRED; neither ships alone. The comments[] path PREVENTS future deadlocks. It RECOVERS NOTHING for a node already at `failed` - `node.py:27` `\"failed\": set(),` leaves it with no legal successor - and this droplet's ordering ahead of SM-G1 is justified ENTIRELY by the recovery property. Both round-7 lenses found the prevention-only version unsupported by its own acceptance.",
+    "A LEGACY-RECOVERY CASE IS EXECUTED, starting from the worst real shape: `status: \"failed\"` PLUS a populated refuting `outcome`. The legacy non-sealing outcome is archived VERBATIM into `comments[]`, only then cleared, status returns to `pending`, and a later SEALING verdict reaches `complete`. Clearing an outcome without archiving it first would buy recovery by destroying the audit trail `node.py:21` exists to protect.",
+    "THE COMPOSED DEFECT, stated as a composition rather than as a claim about current bytes: `node.py:27` makes `failed` terminal, `:125-126` makes `outcome` write-once, `:105-109` requires a sealing outcome before `complete`, and DL-236 makes the seal `blocked_by` its plan-QA twins. Composed, ONE refutation permanently seals a cascade shut. IT OCCURRED IN THIS REPO on 2026-08-24 - seal-enforce's twins were written `failed` and three QA rounds ran against a structurally dead plan - and was recovered by DIRECT RECORD WRITE in commit `f352612c`, which is why `grep '\"status\": \"failed\"'` finds no QA node today. Verify against git history, not against current bytes.",
+    "RED-BEFORE / GREEN-AFTER with literal output for both arms.",
+    "node_test.py passes unmodified; report literal output. NO change to check_nodes.py.",
+    "Every test says whether it is RED-BEFORE/GREEN-AFTER or a GREEN/GREEN control.",
+    "THE ERROR TEXTS ARE **NOT** THIS DROPLET'S - `SM-B1c` owns them. `node.py:105-109` sits inside `cmd_set` (`node.py:93`), a THIRD changed top-level symbol, which would put this droplet at DL-143's hard `>=3`. Both round-8 lenses found that independently."
   ],
   "context_blocks": [],
   "sizing": null,

@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": null,
   "title": "build-QA proof: TL-B1",
-  "objective": "Confirm the claim is supported by real bytes and EXECUTED evidence.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: Replace the gate's compiled WRITE_CONFINED_AGENTS constant with a per-persona declaration the gate loads, type-checks, and enforces - hard-failing when a declaration cannot be honoured.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,14 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "The compiled WRITE_CONFINED_AGENTS frozenset is GONE and policy is loaded from a declaration - verify by reading the diff, not the summary.",
-    "A missing declaration FAILS CLOSED and a malformed one HARD-FAILS naming the persona; both demonstrated.",
-    "Enforcement is still realpath/path containment, not a verb denylist.",
-    "New cases demonstrated RED pre-change and GREEN post-change, literal output for both."
+    "A persona's write scope and test surface come from a DECLARATION, not from a constant compiled into the hook. WRITE_CONFINED_AGENTS as a hardcoded frozenset is GONE. This is the point of the unit: HYLLA.md section 1 forbids a compiled constant a user cannot override by declaration, and the gate is currently a violation of the rule the product enforces.",
+    "The declaration is TYPE-CHECKED before use. A malformed declaration, an unknown key, or a scope that does not resolve is a HARD FAIL that names the offending persona and key - never a silent default and never fail-open. ta's gate fails open on any internal error and was empirically bypassed; that is the model being rejected.",
+    "A persona with NO declaration FAILS CLOSED, not open. Absence of policy is not permission. This closes the fail-open-by-omission residual documented at docs/cascades/FORMAT.md:138-143, where five personas were unconfined purely because nobody added their names.",
+    "Enforcement stays PATH-BASED (realpath containment), never a verb denylist. HYLLA.md section 1 records why deny-by-name is not a capability boundary, and ta's verb denylist was bypassed by a planner writing 11 node records through the shell.",
+    "Existing behaviour is preserved for the six already-confined personas: same allow/deny outcomes, proven by the existing suite still passing unmodified except where a case now asserts the declaration path.",
+    "subagent_gate_test.py covers: a valid declaration enforced; a MISSING declaration failing closed; a MALFORMED declaration hard-failing with the persona named; both spaced and attached redirect forms (>path, >>path, N>path, >",
+    "path) - the attached form is load-bearing, the suite was 32/32 green while two attached-form bypasses were live.",
+    "Each new case is demonstrated RED against the pre-change gate and GREEN after. Report the literal output of both runs. A case green both before and after proves nothing."
   ],
   "context_blocks": [],
   "sizing": null,

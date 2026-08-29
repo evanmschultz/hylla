@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": null,
   "title": "Is the T0-D2 seven-way re-cut supported",
-  "objective": "T0-D2 was a droplet scoped to pipeline.rs only. DL-228 ruled FK-2 = arm (i) DECLARATION-DRIVEN and DL-233 ruled the declaration is a REQUIRED constructor parameter on the authoritative-walk path. It re-measured at 12 symbols / 260 prod LOC / 11 files - roughly 6x the old scope - and split into T0-D2-K (human-verify, complete per DL-233), a, b1, b2, c, d1, d2. Confirm the re-cut is faithful and composes.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: Sub-plan, RE-CUT FROM DL-228 at docs/MVP_DECISIONS_LOG.md:7806. Item 1 fails in ingest LIST CONSTRUCTION and never reaches storage - a path is pushed only from FileWork::Built at crates/hylla-ingest/src/pipeline.rs:1027, so a file that vanished between ingests is never walked and never evicted. FK-2 is ruled arm i in DECLARATION-DRIVEN form: ingest.file_root_kinds supplied via an INGEST_DEFAULTS_TOML definition resolved through the hylla-config cascade, mirroring PDF_GATE_DEFAULTS_TOML at crates/hylla-config/src/pdf_gate.rs:38. The inventory is a UNION of two reads - a kind-read over file roots, which covers the paper corpus, plus DISTINCT file_path over open rows, which covers build surfaces whose name is NOT the path. Strictly SECOND: leg C can only go green because T0-D1 already landed. Children: T0-D2-K human-verify, T0-D2-a config definition, T0-D2-b1 kind-read arm, T0-D2-b2 open-rows arm plus union, T0-D2-c pipeline injection, T0-D2-d1 CLI host wiring, T0-D2-d2 MCP and FE-API host wiring.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,8 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Each child is independently within DL-143 budget, prod-LOC and test-LOC stated SEPARATELY. Failing case: any child over budget.",
-    "DL-233's SCOPING is honoured: the declaration is required ONLY on the authoritative-walk path, and GDD re-ingest, concept and enrichment writes are NOT made to demand ingest config. Failing case: any child that forces the declaration onto a non-evicting write path.",
-    "The union is restricted to the WALKED SUBTREE before differencing. A naive artifact-wide inventory minus the walked set IS FK-1 arm (d), which DL-228 killed. T0-P2's evidence (docs/evidence/T0_PARTIAL_INGEST_BASELINE.txt, 17 nodes/6 edges/7 embedding rows of a non-walked subdir surviving) must be a hard acceptance clause on b2 and c. Failing case: any child that would retire non-walked rows.",
-    "The env-array clause is present: layers.rs:180-191 infer_value yields only Bool/Int/Float/String, so HYLLA_INGEST__FILE_ROOT_KINDS must fail LOUD and never silently become a 1-element list."
+    "Every child of this node is complete and its own acceptance holds. This node builds NOTHING and asserts NOTHING of its own - it was a droplet, was re-measured over DL-143 budget after DL-228 ruled, and is now the parent of its replacements.",
+    "require_children_complete is honoured: this node may not close while any child is open."
   ],
   "context_blocks": [
     {

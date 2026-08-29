@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA falsification: MD-19",
-  "objective": "Attack to REFUTE. Hunt: a parameter space still spot-checked at one point; an expectation computed from the code under test; a clause no test can fail; an oversize droplet.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: The node claiming the FE stops SURFACING retracted nodes ships a test that explicitly RETURNS the retracted node as the second of two hits, scored zero. Those are different properties: scoring zero is suppression by RANK, not removal from the result set, and a caller reading items[1] gets the retracted node. RULED: rank-suppression is CORRECT and the wording is the defect. HYLLA section 10 and SPEC INV-006 both say a retracted node is SUPPRESSED on both surfaces, and the MCP leg does exactly the same thing - parity is the property, and removal on one leg would BREAK it. So this droplet fixes the claim and locks the parity that makes it true, rather than changing behaviour to match a title.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -15,10 +15,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "THE PARITY IS ASSERTED AS PARITY, not inferred from two calls to one function. The existing comparison calls the same ranking helper on both sides, so ids(fe) == ids(mcp) is near-tautological. Grade the FE against the MCP TOOL BOUNDARY, or - if that is not reachable from this crate - state plainly in the test's own doc that the comparison is a ranking-leg check and not a cross-surface one. A weaker honest claim beats a stronger unfalsifiable one.",
-    "A TEST NAMES THE ACTUAL SEMANTICS: the retracted node IS RETURNED and scores exactly zero, and the clean node outranks it. FALSIFIER: an implementation that REMOVES the retracted node passing this test - it must not, because removal is a different contract and would break MCP parity.",
-    "The record's title and acceptance say rank-suppressed rather than not-surfaced. FALSIFIER: any remaining wording implying the node is absent from results.",
-    "ZERO production LOC change. This is a claim defect, not a behaviour defect, and turning it into a behaviour change would break the parity it exists to protect."
+    "THE NEAR-TAUTOLOGICAL COMPARISON IS REPLACED, never relabelled and never deleted. Calling both sides of a same-function comparison a ranking-leg check documents the weakness without removing it; deleting it drops coverage the root forbids dropping. Grade the FE against the MCP TOOL boundary. FALSIFIER: the same two same-function calls surviving under any name, or the assertion count falling.",
+    "IF THE MCP TOOL BOUNDARY IS GENUINELY UNREACHABLE FROM THIS CRATE, that is a FINDING to report and the droplet returns BLOCKED. It is not licence to keep the weak oracle - a cross-surface claim nothing can test must stop being claimed.",
+    "A TEST NAMES THE ACTUAL SEMANTICS: the retracted node IS RETURNED and scores exactly zero, and the clean node outranks it. FALSIFIER: an implementation that REMOVES the retracted node passing this test - removal is a different contract and would break MCP parity.",
+    "The record's title and acceptance say rank-suppressed rather than not-surfaced.",
+    "ZERO production LOC change."
   ],
   "context_blocks": [],
   "sizing": {

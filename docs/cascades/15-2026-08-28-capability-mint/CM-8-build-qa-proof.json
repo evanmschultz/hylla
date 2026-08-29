@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Build-QA proof: CM-8",
-  "objective": "Re-derive against real bytes and RUN the validation plan, including the demonstrated failure.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: BOTH LENSES REFUTED CM-5's sixth clause independently. It asserts that MCP cannot reach the mint, and nothing grades it: the only parity test is pre-existing, unselected by the node's filter, and asserts router-registry AGREEMENT rather than tool membership - so it would stay green if a mint were added to both sides. The property is TRUE today and structurally so, since hylla-mcp has no dependency edge on hylla-runtime. True-and-unguarded is not the clause as written, and DL-186 rests unforgeability on the tool allowlist, which makes this the boundary rather than a nicety.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
