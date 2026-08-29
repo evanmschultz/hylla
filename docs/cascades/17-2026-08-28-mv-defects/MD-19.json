@@ -11,7 +11,8 @@
   "risky": true,
   "blocked_by": [
     "MD-SEAL",
-    "MD-18"
+    "MD-18",
+    "MD-18-r2"
   ],
   "paths": [
     "crates/hylla-fe-api/src/api.rs"

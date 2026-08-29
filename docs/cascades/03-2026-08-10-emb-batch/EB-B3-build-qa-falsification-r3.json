@@ -1,0 +1,37 @@
+{
+  "id": "EB-B3-build-qa-falsification-r3",
+  "cascade": "emb-batch",
+  "parent": "EB-B3",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification round 3 for EB-B3",
+  "objective": "GRADE ONE SPLIT AND ONE ADDED INSTRUMENT. Round 2 verified clauses 1, 2 and 4 true and falsifiable by execution, and refuted only clause 3, which carried two observables on two different instruments -- empty input at runtime, zero-budget refusal only through the compile_fail doctest at batch.rs:27. The substantive half was that the validation plan ran nextest and cargo check ONLY, and nextest does not run doctests, so that seal was never executed by this droplet's own gate. SINCE: clause 3 is split into two guards, each naming its instrument, and cargo test --doc is added to the validation plan with a note that a compile_fail passes on ANY error so it must be confirmed to fail for the right reason. YOUR QUESTION: are the two guards genuinely guards -- can each only say NO -- or is one of them a smuggled second oracle that needs its own droplet? And does the gate now execute every instrument its acceptance names? Run them.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Each split guard can only say NO, or is flagged as a second oracle",
+    "The gate EXECUTES every instrument the acceptance names, verified by running it",
+    "The compile_fail seal is confirmed to fail for the right reason, not any reason"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run both cargo nextest run -p hylla-llm and cargo test --doc -p hylla-llm, pinned to CARGO_TARGET_DIR=/private/tmp/hylla-gate. FALSIFIER for this twin's own work: name the exact command output that makes each finding true, so it can itself be refuted."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

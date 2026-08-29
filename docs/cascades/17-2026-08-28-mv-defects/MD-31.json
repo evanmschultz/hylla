@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "MD-SEAL"
+    "MD-SEAL",
+    "MD-17b-r2"
   ],
   "paths": [
     "crates/hylla-settings/src/migrate.rs"

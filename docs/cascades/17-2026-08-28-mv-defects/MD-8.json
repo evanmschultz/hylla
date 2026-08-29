@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "MD-1",
-    "MD-SEAL"
+    "MD-SEAL",
+    "MD-24"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/common.rs"

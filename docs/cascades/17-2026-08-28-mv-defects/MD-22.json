@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MD-17a"
+    "MD-17a",
+    "MD-20-r2"
   ],
   "paths": [
     "crates/hylla-config/src/lib.rs"

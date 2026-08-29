@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "MD-SEAL"
+    "MD-SEAL",
+    "MD-1a-r2"
   ],
   "paths": [
     "crates/hylla-model/src/changeset.rs"

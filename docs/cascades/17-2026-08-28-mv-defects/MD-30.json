@@ -10,7 +10,10 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "MD-SEAL"
+    "MD-SEAL",
+    "MD-17a",
+    "MD-17a-r2",
+    "MD-20-r2"
   ],
   "paths": [
     "crates/hylla-config/src/providers.rs"

@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": true,
   "blocked_by": [
-    "MD-SEAL"
+    "MD-SEAL",
+    "MD-17a"
   ],
   "paths": [
     "crates/hylla-config/src/providers.rs"

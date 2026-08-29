@@ -6,11 +6,12 @@
   "kind": "build",
   "lens": null,
   "title": "the workflow module rustdoc still narrates development history",
-  "objective": "MD-16 swept this file and left the module rustdoc's fourth paragraph (workflow.rs:10-13) intact. It says engine assembly lives in hylla-runtime 'which this crate does not yet depend on' and that 'wiring the execution leg is a later droplet'. Both are changelog: they describe where the project is in its schedule, not why this module is shaped as it is. HYLLA.md section 8 bans exactly this, and the reason is load-bearing -- Hylla ingests this repo and an agent generates a summary from these bytes. State the CURRENT truth instead: this handler resolves a declaration and returns it; execution is not its concern. Say why that split exists if the code cannot carry it. Name no droplet, no schedule, no 'yet'.",
+  "objective": "MD-16 swept this file and left the module rustdoc's fourth paragraph (crates/hylla-cli/src/cmd/workflow.rs:10-13) intact. It says engine assembly lives in hylla-runtime 'which this crate does not yet depend on' and that 'wiring the execution leg is a later droplet'. Both are changelog: they describe where the project is in its schedule, not why this module is shaped as it is. HYLLA.md section 8 bans exactly this, and the reason is load-bearing -- Hylla ingests this repo and an agent generates a summary from these bytes. State the CURRENT truth instead: this handler resolves a declaration and returns it; execution is not its concern. Say why that split exists if the code cannot carry it. Name no droplet, no schedule, no 'yet'.",
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MD-SEAL"
+    "MD-SEAL",
+    "MD-16"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/workflow.rs"

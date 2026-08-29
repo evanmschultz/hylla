@@ -22,7 +22,7 @@
   "acceptance": [
     "Three tests, one per refusal reason, each asserting the rendered Display names THAT reason and not the other two.",
     "Every one of the three also asserts the rejected string appears in none of Display, alternate Display, Debug, alternate Debug -- the discriminant must not become a leak channel.",
-    "The MD-22 derived-ceiling assertion at lib.rs:379 still passes, and the ceiling is still DERIVED from EnvVarName::MAX_LEN rather than a literal.",
+    "The MD-22 derived-ceiling assertion at crates/hylla-config/src/lib.rs:379 still passes, and the ceiling is still DERIVED from EnvVarName::MAX_LEN rather than a literal.",
     "cargo nextest run -p hylla-config and -p hylla-settings both green."
   ],
   "context_blocks": [],

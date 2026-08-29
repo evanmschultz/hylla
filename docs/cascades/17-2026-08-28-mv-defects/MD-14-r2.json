@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": false,
   "blocked_by": [
-    "MD-SEAL"
+    "MD-SEAL",
+    "MD-14"
   ],
   "paths": [
     "app/tests/e2e/README.md",
