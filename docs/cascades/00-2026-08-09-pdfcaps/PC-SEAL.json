@@ -36,6 +36,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T12:00:00Z",
+      "author": "orchestrator",
+      "body": "MINTING THIS NODE TURNED THE VALIDATOR'S OWN TEST SUITE RED, and the seal is not what is wrong. check_nodes_test.py:16 builds its fixture by copying THIS directory, and its normalize() conforms neither a seal nor the DAG, so a cascade that gains a legitimately required seal breaks the suite. DL-236 requires exactly one seal per cascade and pdfcaps had zero; the seal stays. SE-B23 owns the decoupling. Recorded here because the next person to see a red suite will reach for this file first, and reverting it would restore the green by reintroducing the violation."
+    }
+  ],
   "outcome": null
 }

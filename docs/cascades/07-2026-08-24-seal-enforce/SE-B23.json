@@ -1,0 +1,39 @@
+{
+  "id": "SE-B23",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the checker's test fixture must not be a live cascade directory",
+  "objective": ".claude/skills/cascade/check_nodes_test.py:16 sets SRC to docs/cascades/00-2026-08-09-pdfcaps -- a LIVE cascade directory that real planning work edits. The suite copies it and its normalize() at :25-34 only unblocks plan-QA twins; it conforms neither the seal nor the DAG. So any legitimate edit to that cascade can turn the validator's own suite red for reasons that have nothing to do with the validator. THIS IS NOT HYPOTHETICAL AND IT HAS ALREADY HAPPENED: minting the DL-236-required seal into pdfcaps -- which had ZERO seals, which is itself a violation -- took the suite to 86 of 103, with CYCLE and seal-coverage failures and, on some runs, an outright FileNotFoundError on a SEAL.json path under the temp dir. Two correct actions collided because a test fixture was wired to live state. The suite's own docstring at :28 already calls the directory out as drifting, which means this was known and left standing. A validator whose suite goes red when unrelated planning work happens is a validator people learn to ignore, and this one is the only mechanical check that a plan's cited bytes exist.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-SEAL",
+    "SE-B21"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE SUITE'S FIXTURE IS SELF-CONTAINED: no test reads any directory under docs/cascades/. REFUTING OBSERVATION: any remaining reference from check_nodes_test.py to a live cascade path, or the suite's result changing when a cascade record is edited.",
+    "GUARD, may only say NO: every case the suite tests today still exists and still discriminates. REFUTING OBSERVATION: a test dropped rather than re-based onto the new fixture, or a case that passes against both the fixed and the broken checker -- the vacuity that SE-B11 already had to clean up once."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py must pass with the SAME case count or more, and the count must be REPORTED. FALSIFIER, MUST BE RUN AND GO RED: edit a record in a real cascade directory -- in a SCRATCH COPY of the repo path, never the real record -- and confirm the suite's result does NOT change. Then point SRC back at the live directory and confirm the coupling reappears. That second observation is what proves the decoupling is real rather than incidental."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

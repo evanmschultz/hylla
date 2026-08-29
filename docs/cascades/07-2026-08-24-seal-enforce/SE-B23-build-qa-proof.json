@@ -1,0 +1,37 @@
+{
+  "id": "SE-B23-build-qa-proof",
+  "cascade": "seal-enforce",
+  "parent": "SE-B23",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof for SE-B23",
+  "objective": "Grade the decoupling of the validator's test fixture from live cascade state. The discriminating question is NOT whether the suite passes -- it is whether the suite still DISCRIMINATES. A fixture rebuilt by hand is an opportunity to quietly drop the awkward cases, so check that every case present before is present after and that each still fails against a broken checker. Confirm no test reads docs/cascades/ any more, and confirm the coupling falsifier was actually run in both directions.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "No test reads any live cascade directory",
+    "Case count is unchanged or higher, and reported",
+    "Both directions of the coupling falsifier were RUN"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the suite and report the count. FALSIFIER for this twin's own work: name the exact cases you compared before and after, not a count alone."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B23",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
