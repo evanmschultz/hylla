@@ -1,0 +1,37 @@
+{
+  "id": "CD-plan-qa-falsification-r3",
+  "cascade": "community-detection",
+  "parent": "CD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Falsification rerun r3: CD",
+  "objective": "Attack to REFUTE. Hunt: a clause no test can fail; a vacuous shape (declared-value readback, substring containment, an expectation derived from the value under test); a clause that grades a SPELLING rather than a semantic - measured three times in this repo, once in product code; a COMPILED DEFAULT that a user cannot override, which is the first rule violated by side door and the most likely way this cascade goes wrong; a silent cap on iteration, resolution or truncation; a mutation scheduled to a QA twin rather than a build lane; a fabricated symbol; a droplet over DL-143 budget. TARGET OBJECTIVE: Genuine TOPOLOGICAL community detection - the graphify-parity work DL-173 R2 names as Unit B. It does not exist: zero Louvain, Leiden, modularity, Infomap or SBM code anywhere in the tree. The 2026-08-09 rename of concept_group was a MISNOMER fix and explicitly does NOT satisfy this - a concept group is an embeddings-prefilter-plus-LLM-verdict membership whose members may share NO edges, which is the opposite of a topology-derived community. Developer-ruled MVP, sequenced LAST, and the selection is the CALLER'S at query time, never a compiled default.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A caller selects, PER QUERY, one of three groupings: the existing concept group, the new topological community, or BOTH - and BOTH returns them as distinguishable results a caller can compare, never a silently merged set.",
+    "The algorithm, its parameters and its thresholds are DECLARED, not compiled. A compiled constant a user cannot override by declaration violates the first rule of the constitution even when its value is the one we want (DL-196, DL-197).",
+    "COMMUNITIES ARE COMPUTED AT THE CALLER-SUPPLIED SNAPSHOT. There is NO refusal alternative: node and edge streams already push snapshot predicates into SQL, so the pin is available and refusing it would be a design failure, not compliance. The vector top_k refusal is precedent for a surface that CANNOT answer temporally; this one can.",
+    "NO SILENT CAPS: any truncation, iteration bound, or resolution limit is REPORTED.",
+    "Measured against graphify's own community output on this repo, with the method and data recorded per the comms rigor rule - parity is the FLOOR, and a claim of parity with no retained artifact is not evidence."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CD",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

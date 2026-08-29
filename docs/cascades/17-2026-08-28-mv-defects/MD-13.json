@@ -13,7 +13,13 @@
     "MD-SEAL"
   ],
   "paths": [
-    "crates/hylla-test-support/src/fixture_server.rs"
+    "crates/hylla-cli/tests/fresh_install_e2e.rs",
+    "crates/hylla-cli/tests/search_after_cli_ingest.rs",
+    "crates/hylla-llm/src/guard.rs",
+    "crates/hylla-llm/src/openai_compat.rs",
+    "crates/hylla-test-support/src/fixture_server.rs",
+    "crates/hylla-test-support/src/fixtures.rs",
+    "crates/hylla-test-support/src/lib.rs"
   ],
   "crates": [
     "hylla-test-support"
@@ -57,6 +63,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "THE WITHDRAWN FORK WAS STILL LIVE IN THE OBJECTIVE - the third time today I recorded a ruling in a comment and left the contradicted text standing, after calling out exactly this class twice in the same session. A sub-planner regenerates from the OBJECTIVE, so it would have been handed a three-way fork whose two cheap arms my own acceptance already forbids. Also: this was the ONLY node in the cascade with no seal edge, so the whole-tree barrier did not cover it and it was dispatchable now. Both fixed."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE CONSUMER RIPPLE WAS OUTSIDE THE ONLY DECLARED PATH. A clause requiring no consumer left compiling against a stale signature cannot be satisfied from the file that defines the signature - the 20 invocations live in six other files. All added, which is also why this stays a SUB-PLAN rather than a droplet."
     }
   ],
   "outcome": null,

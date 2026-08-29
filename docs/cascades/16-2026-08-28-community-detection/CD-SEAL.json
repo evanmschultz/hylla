@@ -10,13 +10,13 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "CD-3-plan-qa-falsification-r2",
+    "CD-3-plan-qa-falsification-r3",
     "CD-3-plan-qa-proof",
-    "CD-4-plan-qa-falsification-r2",
+    "CD-4-plan-qa-falsification-r3",
     "CD-4-plan-qa-proof",
-    "CD-5-plan-qa-falsification-r2",
+    "CD-5-plan-qa-falsification-r3",
     "CD-5-plan-qa-proof",
-    "CD-plan-qa-falsification-r2",
+    "CD-plan-qa-falsification-r3",
     "CD-plan-qa-proof"
   ],
   "paths": [],

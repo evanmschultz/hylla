@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Falsification rerun r5: CM",
   "objective": "RE-RUN after correction. Round 1 REFUTED this target with five blocking findings, including that the orchestrator cited the constitution to compel a design choice the constitution does not in fact require. All findings applied. TARGET OBJECTIVE: A live product hole: hylla workflow run REQUIRES a non-empty --capability, shipped today, and NOTHING mints one - so the command is unusable from a terminal. Byte-verified: the token is currently accepted and DISCARDED, read nowhere. Minting only WRITES, through the already-shipped admission recorder, so this is NOT blocked on the unbuilt runtime assembly layer; it needs one module-declaration change, not an assembly.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -33,5 +33,12 @@
   "target_id": "CM",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Sol confirmation round, HIGH, cross-family: docs/evidence/CONFIRM_ROUND_SOL.jsonl",
+      "Verdict line for CM in that capture"
+    ],
+    "ts": "2026-08-28"
+  }
 }

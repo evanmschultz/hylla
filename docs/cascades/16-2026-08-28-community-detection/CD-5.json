@@ -32,7 +32,9 @@
     "There is no default grouping. A request that omits the selection is a typed error naming the missing selection, not a silently chosen concept group and not a silently chosen community. This is the CD root caller-selects clause and a compiled preference violates it even when its value is the one we want.",
     "The temporal contract is honoured on the topological surface exactly as the concept-group surface honours it: a pin at snapshot N cannot see membership first opened at N plus 1, and a branch-bound call cannot see another branch. Discriminated against a two-branch two-snapshot fixture, not against a single-pin call.",
     "Every truncation the surface applies is reported to the caller as applied, including any limit on the number of communities returned and any limit on members per community. A response that silently omits members fails this clause, and a response that reports a configured limit it never reached also fails it.",
-    "The registry and the router agree bidirectionally on every wire name this unit adds or changes, and registry and router stay in bidirectional parity, and the researcher policy carries an EXPLICIT keep-or-drop entry for the new tool. The researcher subset is a deliberately SEALED subset, not a mirror of the registry - requiring them equal would destroy the narrowing it exists for. A tool routed but unregistered, or registered but unrouted, fails this clause."
+    "The registry and the router agree bidirectionally on every wire name this unit adds or changes, and registry and router stay in bidirectional parity, and the researcher policy carries an EXPLICIT keep-or-drop entry for the new tool. The researcher subset is a deliberately SEALED subset, not a mirror of the registry - requiring them equal would destroy the narrowing it exists for. A tool routed but unregistered, or registered but unrouted, fails this clause.",
+    "EVERY CALLER OBTAINS ITS PARTITION PARAMETERS FROM THE RESOLVER - no caller constructs them. A resolver nothing is forced to use leaves a compiled value one call site away, which is the first rule violated at the edge instead of the centre.",
+    "ABSENCE PREVENTS COMPUTATION, asserted at the caller: with no declaration, detection is never invoked and the surface fails loud."
   ],
   "context_blocks": [],
   "sizing": {
@@ -54,6 +56,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "MY CLAUSE WOULD HAVE DESTROYED THE THING IT WAS PROTECTING. I required the researcher lagom policy to name exactly the tools the registry exposes; the researcher profile is an INTENTIONALLY SEALED SUBSET, and equality would have forced every tool into it. What is actually owed is registry-router parity plus an explicit keep-or-drop decision for the new tool."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE RESOLVER EXISTED AND NOTHING FORCED ANYONE TO USE IT. CD-3 mints a typed resolver and CD-4 takes resolved values, but no clause required the CALLERS to obtain them that way - so a caller could construct partition parameters inline and every other clause would still pass. That is the first rule violated one call site from the centre."
     }
   ],
   "outcome": null,

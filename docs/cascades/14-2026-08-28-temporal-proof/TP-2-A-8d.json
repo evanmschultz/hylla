@@ -17,9 +17,12 @@
     "TP-3-A-2b"
   ],
   "paths": [
+    "app/src-tauri/src/hylla.rs",
+    "crates/hylla-cli/src/cmd/serve.rs",
+    "crates/hylla-fe-api/src/api.rs",
+    "crates/hylla-fe-api/src/bin/devserver.rs",
     "crates/hylla-mcp/src/lib.rs",
-    "crates/hylla-mcp/src/tools/ingest.rs",
-    "crates/hylla-fe-api/src/api.rs"
+    "crates/hylla-mcp/src/tools/ingest.rs"
   ],
   "crates": [
     "hylla-mcp",
@@ -34,9 +37,9 @@
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 1,
-    "prod_loc": 28,
-    "test_loc": 70,
-    "prod_files": 3
+    "prod_loc": 46,
+    "test_loc": 90,
+    "prod_files": 6
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E 'test(review_frontier)'",
@@ -57,6 +60,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "TWO CORRECTIONS AND THE FIRST WOULD HAVE LEFT THE HOLE THIS NODE EXISTS TO CLOSE. MCP does not construct its pipeline in lib.rs - it constructs at tools/ingest.rs:640, which was not in paths and which no other droplet touches for this purpose. A builder following the record would have wired the server field and never reached the pipeline, so the MCP surface would read None and the consumer droplet would find nothing: a CLI feature with two silent holes, which is verbatim what the objective forbids. SECOND: I told the builder to follow the weights cascade precedent, and BOTH existing hosts push a compiled defaults TOML and expect() it - they cannot fail. Copying that shape produces a fallback by construction, which is the clause's own prohibition. The intended shape is question-mark propagation, and the record now says so."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "OVER THE FOUR-FILE RISKY CAP AT SIX FILES, AND I AM SAYING SO RATHER THAN SHAVING THE SCOPE TO FIT. The real production hosts are serve.rs, the devserver bin and the Tauri host, plus the two construction sites - a declaration that reaches some of them is the silent hole this node exists to close, so narrowing paths to hit a budget would defeat it. This is a PLANNER-SIDE re-cut owed before dispatch: it splits into an MCP injection droplet and an FE state-and-injection droplet, ordered. Flagged on the node so a builder stops rather than builds six files."
     }
   ],
   "outcome": null,

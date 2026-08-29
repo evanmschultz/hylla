@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "MD-7",
-    "MD-SEAL"
+    "MD-SEAL",
+    "MD-13"
   ],
   "paths": [
     "app/src-tauri/src/hylla.rs"

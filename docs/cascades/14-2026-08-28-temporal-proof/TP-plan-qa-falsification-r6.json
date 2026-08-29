@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "falsification rerun r6: TP",
   "objective": "RE-RUN after correction. Round 2 (TP-plan-qa-falsification-r2) REFUTED this target; its findings have been applied and the lens must run again against the CORRECTED bytes. A fix is not evidence - the re-run is. The prior round is terminal per DL-212 and stays visible in history. TARGET OBJECTIVE: HYLLA.md section 1 warns that MEASURED CARVE-OUTS (DL-198, DL-199) make the temporal model the DESIGN, not shipped behaviour. This cascade closes that: it BUILDS what is missing and PROVES what exists, against real libsql and real bage, on a reproducible corpus that is neither the G12 dogfood root nor the 270 MB developer-local fixture. Four scopes, all dev-approved: multi-version code close/reopen; document revision plus retraction plus summary invalidation; three-tier filter proof; GDD working-band isolation. Dev ruled: prove the sound half and record the known-broken half as executed RED evidence, leaving its fix to cascade 01-t0-eviction.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -32,5 +32,12 @@
   "target_id": "TP",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol confirmation round, HIGH, cross-family: docs/evidence/CONFIRM_ROUND_SOL.jsonl",
+      "Verdict line for TP in that capture"
+    ],
+    "ts": "2026-08-28"
+  }
 }

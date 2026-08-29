@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "falsification rerun r7: TP-2-A",
   "objective": "RE-RUN because the TARGET'S CONTRACT CHANGED after round 3 graded it. A twin authored at mint time and never refreshed grades the plan as it was, not as it is - a lens measured four twins still grading a compile-red plan QA had already rejected. Round 3 stays in history; its verdict was about a superseded contract. TARGET OBJECTIVE: MANDATORY SUB-PLAN - over budget by inspection: a new production writer, a change to the ready feed's satisfied predicate, and a declaration surface for the invalidation frontier means at least three symbols across at least two crates. The sub-planner decides the cut.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -36,5 +36,12 @@
   "target_id": "TP-2-A",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol confirmation round, HIGH, cross-family: docs/evidence/CONFIRM_ROUND_SOL.jsonl",
+      "Verdict line for TP-2-A in that capture"
+    ],
+    "ts": "2026-08-28"
+  }
 }

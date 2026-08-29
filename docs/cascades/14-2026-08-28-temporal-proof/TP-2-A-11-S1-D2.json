@@ -16,6 +16,7 @@
   ],
   "paths": [
     "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs",
     "crates/hylla-ingest/src/report.rs"
   ],
   "crates": [
@@ -28,14 +29,15 @@
     "THE DIGEST-CONFLICT PATH MARKS ZERO.",
     "IT CALLS THE RETRACTION LANE'S WRITER, NEVER A SECOND COPY - observable as zero new production symbols on the write path, so a duplicate would show up as an added symbol rather than as a reviewer's impression.",
     "FIRST assert the marked set is NON-EMPTY and EXACTLY the expected ids; THEN assert the replay adds no writes and leaves that set unchanged. Asserting only that a count is unchanged passes with ZERO marks on both ingests, which is the failure it was written to catch.",
-    "THE UNDETECTABLE SET REACHES THE INGEST REPORT, asserted on the REPORT rather than on the function's return value. The locator-less nodes the diff cannot judge are exactly the population NO SILENT CAPS exists for; returning them into a caller that drops them is the silent omission reworded. FALSIFIER: a run with locator-less nodes whose report says nothing about them."
+    "THE UNDETECTABLE SET REACHES THE INGEST REPORT, asserted on the REPORT rather than on the function's return value. The locator-less nodes the diff cannot judge are exactly the population NO SILENT CAPS exists for; returning them into a caller that drops them is the silent omission reworded. FALSIFIER: a run with locator-less nodes whose report says nothing about them.",
+    "THE FIELD SURVIVES CHECKPOINT FINALIZATION AND REPLAY. The report is assembled from a receipt seed, so a field added to the report alone is empty on the finalized and replayed paths - exactly the two paths this leg cares about. Asserted on BOTH."
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 1,
-    "prod_loc": 22,
-    "test_loc": 70,
-    "prod_files": 2
+    "prod_symbols": 2,
+    "prod_loc": 34,
+    "test_loc": 90,
+    "prod_files": 4
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(review_mark)'"
@@ -55,6 +57,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "THE RESIDUAL WAS RETURNED AND NEVER REPORTED. D1 hands back an explicitly undetectable set - the locator-less nodes whose byte changes it cannot judge - and nothing carried it anywhere a caller could see. An internal return value nobody surfaces is a silent cap with a return type, which is the invariant this whole leg is built on. report.rs added to paths and the assertion moved onto the report."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "PATHS COULD NOT DELIVER THE CLAUSE. Adding a field to the ingest report also requires the receipt seed and the assembly that builds the report from it, and neither was in scope - so a builder would have added a field that reads empty on the finalized and replayed paths, which are the only two this leg cares about. Four production files now, over the three-file line and stated as such rather than discovered mid-build."
     }
   ],
   "outcome": null,

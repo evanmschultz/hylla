@@ -25,7 +25,8 @@
     "The algorithm identity is a resolved config value, so a declaration naming an algorithm the build cannot run is a typed error at resolution time rather than a silent substitution of whichever algorithm was linked. A resolver that accepts any string and picks an implementation by internal preference order fails this clause.",
     "A typo'd key in the community section is a loud parse error rather than a silently ignored stray field, discriminated by a test whose config differs from a passing one only in the spelling of one key.",
     "Every resolved value carries provenance identifying the layer that set it, so an operator can tell a declared resolution from a defaulted one. A resolved struct that returns bare values with no provenance fails this clause.",
-    "NO COMPILED DEFAULT FOR ANY PARTITION-AFFECTING PARAMETER - not the algorithm, not the seed, not the stopping bounds, not the resolution, and not the split or cohesion thresholds the parity floor carries as bare module constants. Each is a resolved declaration and a MISSING one is a TYPED ABSENCE ERROR. Forbidding compiled defaults for resolution alone would leave every other knob arriving through a defaults layer, which is the same violation wearing one fewer name."
+    "NO COMPILED DEFAULT FOR ANY PARTITION-AFFECTING PARAMETER - not the algorithm, not the seed, not the stopping bounds, not the resolution, and not the split or cohesion thresholds the parity floor carries as bare module constants. Each is a resolved declaration and a MISSING one is a TYPED ABSENCE ERROR. Forbidding compiled defaults for resolution alone would leave every other knob arriving through a defaults layer, which is the same violation wearing one fewer name.",
+    "THE NO-INVOCATION ASSERTION BELONGS TO THE CALLER UNIT, not here. This droplet owns the typed resolver and its absence error; proving detection never RUNS without a declaration needs a caller, and this crate has none."
   ],
   "context_blocks": [],
   "sizing": {
@@ -42,7 +43,13 @@
   "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "Scope corrected: a config crate can prove a missing key is a typed error, and cannot prove that detection never ran. The second half moves to the caller."
+    }
+  ],
   "outcome": null,
   "sizing_rederived": [
     {
