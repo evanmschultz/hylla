@@ -1,0 +1,37 @@
+{
+  "id": "MD-35-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD-35",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for MD-35",
+  "objective": "Grade a credential-disclosure fix whose original test was PADDED to miss the defect. The door: declaration_label echoes any at-most-MAX_LEN identifier-charset string verbatim into a rendered error, and the shipped fixture appended ten bytes to a 58-byte credential so it exceeded the bound and got redacted. Confirm the falsifier was RUN and went RED with the UNPADDED value before the fix; that an ordinary label still renders verbatim by equality, not containment; and that the rustdoc no longer calls a 58-byte opaque value short. Check all four renderings AND the source() chain -- closing Display alone is not closing it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The unpadded credential is verified absent from all four renderings and the source chain",
+    "An ordinary label still renders verbatim, asserted by equality",
+    "The rustdoc's claim and the code's behaviour are confirmed to agree"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the suite and read the diff. FALSIFIER for this twin's own work: name the exact string and rendering that make each finding true, so it can itself be refuted."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-35",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

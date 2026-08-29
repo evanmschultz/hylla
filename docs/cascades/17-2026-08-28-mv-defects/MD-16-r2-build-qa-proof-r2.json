@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof round 2 for MD-16-r2",
   "objective": "GRADE THE REPAIRS AND THE DISAGREEMENT. The two lenses SPLIT on this node: one stood sealing while the other refuted the same contract, and under DL-212 the refutation is the verdict. Read BOTH recorded evidence blocks before starting -- where they disagree is where the answer is, and in this cascade the disagreements have repeatedly turned on whether an oracle is actually EXECUTED by the droplet's own validation plan rather than merely existing. Re-derive every anchor: six of eight records in one cluster carried stale file:line, three pointing inside string literals. Counts are telemetry, never a veto.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -33,5 +33,11 @@
   "target_id": "MD-16-r2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "BOTH LENSES RAN AND CONVERGED ON REFUTED. THE REPLACEMENT TRADES SCHEDULE NARRATION FOR ANOTHER FALSE PRESENT-TENSE CLAIM, and it passes the droplet's own oracle. workflow.rs:10-12 now asserts 'Engine assembly lives in hylla-runtime' while crates/hylla-runtime/src/lib.rs:39 is exactly pub mod run {} -- empty braces. The banned-phrase rg was EXECUTED and returned zero hits, which is precisely the demonstration: a false statement containing none of the five banned substrings sails through. A five-literal spelling check cannot grade truth, and 'wiring pending', 'not wired', 'TBD' or 'planned' would pass identically. This is the recurring risk the dispatch named -- a fix for a weak oracle that is itself a weak oracle."
+    ],
+    "ts": "2026-08-30T02:00:00Z"
+  }
 }

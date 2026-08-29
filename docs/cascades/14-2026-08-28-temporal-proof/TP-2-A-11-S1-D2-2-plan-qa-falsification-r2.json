@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification round 2 for TP-2-A-11-S1-D2-2",
   "objective": "GRADE THE REPAIRS. Round 1 refuted all seven of these nodes, both lenses, with heavy independent convergence: the seed-to-report wire the segment claims is not built by its children; the receipt-compatibility question nobody owns, where a version bump alone cannot work because Envelope and payload deserialize in one call; a seven-clause droplet that is at least three seams; and an on-disk oracle that is actually open_in_memory, which was the entire rationale for the 8f re-cut. The repairs are in the node records. YOUR QUESTION: is each repair real against bytes, does each droplet now carry exactly ONE oracle with the rest as guards that can only say NO, and do the leaves COMPOSE so that a GDD edit stops leaving a stale summary marked not-due? Re-derive every anchor and check whether each test opens libsql on disk or in memory before accepting any persistence claim.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -34,5 +34,11 @@
   "target_id": "TP-2-A-11-S1-D2-2",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "THE SHARPEST FINDING OF THE ROUND, AND IT IS AN ORACLE THAT CANNOT FAIL. 'A REPLAY ADDS NOTHING' is graded by the marked ID SET remaining equal, and stop-finalize-replay uses the same equality. But the writer sets review_due = true and is IDEMPOTENT: re-executing it over the same ids leaves that set unchanged. So a mark wrongly placed BEFORE the finalized early return -- the exact defect the guard exists to catch -- stays green. The guard must observe something that CHANGES when the mark fires twice: the write count, the changeset, or a version-window advance. SECOND, and both lenses reached it: clause 1 requires the readback off REAL ON-DISK libsql, and rg -c open_local over crates/hylla-ingest/src and tests returns ZERO -- every storage in that crate's suite is open_in_memory across eleven files. hylla-storage-libsql and tempfile ARE dev-deps so it is available, but there is no precedent to copy and nothing warning against the obvious wrong move. This is exactly the class 8f closed for its own family with clause A7; the D2 family sits outside A7's scope and the gap is open."
+    ],
+    "ts": "2026-08-30T01:00:00Z"
+  }
 }

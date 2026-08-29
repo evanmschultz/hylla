@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification rerun on the repaired TP-2 contract",
   "objective": "RERUN against the REPAIRED contract. The previous round returned a split verdict: the proof lens stood sealing while the falsification lens refuted the same record, and one lens refuting IS the verdict. The record has since been changed -- the refutation turned on TP-2-A-11 declaring real editions out of scope while its own objective names a new edition, and on no child delivering the parent's unrestricted document-revision outcome. Grade the CURRENT text, not the previous round's findings, and not the previous round's disagreement. Two things specifically. First, read the node's comment history and check that each recorded correction was made IN the clause it contradicts rather than recorded BESIDE it -- roughly a dozen instances of that defect have been found in this tree and it is the reason a record can say two incompatible things while every individual sentence looks defensible. Second, judge whether the repair actually closes what was refuted, or merely acknowledges it in prose.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -35,5 +35,11 @@
   "target_id": "TP-2",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "COMPOSITION, inherited from D2-2 and D2-3. Both lenses independently re-derived that idx_nodes_enrichment_status at crates/hylla-storage-libsql/src/schema.rs:330 is the ONLY enrichment-side index and review_due is a bare column at :83, confirming this record's earlier self-correction. Clause 4 -- changed-bytes-at-the-same-path only, real editions out of scope -- is falsifiable and correctly bounds the leg. The refutation is that its children's replay guard and determinism clause cannot detect what they exist to detect."
+    ],
+    "ts": "2026-08-30T01:00:00Z"
+  }
 }

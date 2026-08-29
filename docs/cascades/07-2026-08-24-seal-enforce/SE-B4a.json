@@ -10,7 +10,12 @@
   "status": "complete",
   "risky": true,
   "blocked_by": [
-    "SE-B4"
+    "SE-B4",
+    "SE-B10",
+    "SE-B11",
+    "SE-B12",
+    "SE-B13",
+    "SE-B15"
   ],
   "paths": [
     ".claude/skills/cascade/check_nodes.py",

@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification round 2 for TP-2-A-11-S1-D2-1b",
   "objective": "GRADE THE REPAIRS. Round 1 refuted all seven of these nodes, both lenses, with heavy independent convergence: the seed-to-report wire the segment claims is not built by its children; the receipt-compatibility question nobody owns, where a version bump alone cannot work because Envelope and payload deserialize in one call; a seven-clause droplet that is at least three seams; and an on-disk oracle that is actually open_in_memory, which was the entire rationale for the 8f re-cut. The repairs are in the node records. YOUR QUESTION: is each repair real against bytes, does each droplet now carry exactly ONE oracle with the rest as guards that can only say NO, and do the leaves COMPOSE so that a GDD edit stops leaving a stale summary marked not-due? Re-derive every anchor and check whether each test opens libsql on disk or in memory before accepting any persistence claim.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -34,5 +34,11 @@
   "target_id": "TP-2-A-11-S1-D2-1b",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "SAME CLASS. Guard 3 forbids any hunk in pipeline.rs outside the one literal, and no command in the plan checks that, while guards 2 and 4 DO carry theirs -- so the omission is inconsistency rather than oversight. NOT AT ISSUE: the oracle change is right and was confirmed by both lenses. A hand-built key-less payload can observe the failure; an encode-then-decode round trip structurally cannot, because it uses one struct definition on both sides. INFO for the builder: checkpoint_receipt.rs has no cfg(test) module today, so the oracle test must be minted in that file -- it is in declared paths, so a new mod tests is NOT scope creep."
+    ],
+    "ts": "2026-08-30T01:00:00Z"
+  }
 }

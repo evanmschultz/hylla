@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification round 2 for TP-2-A-11-S1-D2-1",
   "objective": "GRADE THE REPAIRS. Round 1 refuted all seven of these nodes, both lenses, with heavy independent convergence: the seed-to-report wire the segment claims is not built by its children; the receipt-compatibility question nobody owns, where a version bump alone cannot work because Envelope and payload deserialize in one call; a seven-clause droplet that is at least three seams; and an on-disk oracle that is actually open_in_memory, which was the entire rationale for the 8f re-cut. The repairs are in the node records. YOUR QUESTION: is each repair real against bytes, does each droplet now carry exactly ONE oracle with the rest as guards that can only say NO, and do the leaves COMPOSE so that a GDD edit stops leaving a stale summary marked not-due? Re-derive every anchor and check whether each test opens libsql on disk or in memory before accepting any persistence claim.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -34,5 +34,11 @@
   "target_id": "TP-2-A-11-S1-D2-1",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Inherited from its two children below; the segment's own refuter includes either child leaving the tree red. Its anchors were re-derived exact by the proof lens, including that undetectable_document_roots returns ZERO hits across crates/ and app/ so anchor_state 'new' is correct. Both halves of the version-bump reasoning were independently confirmed: decode does one from_slice so a required field fails as untyped Decode, AND validate_checkpoint_payload gates the stored column before any decode, so a bump would be destructive rather than protective."
+    ],
+    "ts": "2026-08-30T01:00:00Z"
+  }
 }

@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification rerun on the repaired TP-2-A contract",
   "objective": "RERUN against the REPAIRED contract. The previous round returned a split verdict: the proof lens stood sealing while the falsification lens refuted the same record, and one lens refuting IS the verdict. The record has since been changed -- the refutation turned on the stated GDD-reingest decision being owned by siblings rather than any child, and on children that explicitly never open or close a window. Grade the CURRENT text, not the previous round's findings, and not the previous round's disagreement. Two things specifically. First, read the node's comment history and check that each recorded correction was made IN the clause it contradicts rather than recorded BESIDE it -- roughly a dozen instances of that defect have been found in this tree and it is the reason a record can say two incompatible things while every individual sentence looks defensible. Second, judge whether the repair actually closes what was refuted, or merely acknowledges it in prose.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -35,5 +35,11 @@
   "target_id": "TP-2-A",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "AN IMPLEMENTING CHILD COULD DISPATCH BEFORE ITS ORACLE WAS SATISFIABLE, now repaired. Clause 6 wants two ingests through the production CLI caller yielding DIFFERENT review_due sets, and TP-2-A-9b implements it while blocked only by TP-SEAL and TP-2-A-8c -- neither of which makes differing rows possible, so it could have run while both arms were necessarily identical and failed through no fault of the builder. 9b is now ordered behind TP-2-A-8f-2r and TP-2-A-11-S1-D2-2. A context_block on 9b also carried anchor_state 'new' pointing at TP-2-A-8f-2r, a sibling NODE that already exists; the relation it meant is ordering and is now a blocked_by edge. NOT AT ISSUE: the proof lens re-derived every mechanism this plan cites, including that submit.rs:146 forcibly clears review_due so the EnrichmentSubmit guard at apply.rs:1148-1150 cannot block re-review, and that the CAS sink and upsert both exist."
+    ],
+    "ts": "2026-08-30T01:00:00Z"
+  }
 }

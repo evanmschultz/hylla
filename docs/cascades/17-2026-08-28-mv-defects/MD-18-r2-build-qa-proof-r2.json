@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof round 2 for MD-18-r2",
   "objective": "GRADE THE REPAIRS AND THE DISAGREEMENT. The two lenses SPLIT on this node: one stood sealing while the other refuted the same contract, and under DL-212 the refutation is the verdict. Read BOTH recorded evidence blocks before starting -- where they disagree is where the answer is, and in this cascade the disagreements have repeatedly turned on whether an oracle is actually EXECUTED by the droplet's own validation plan rather than merely existing. Re-derive every anchor: six of eight records in one cluster carried stale file:line, three pointing inside string literals. Counts are telemetry, never a veto.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -33,5 +33,11 @@
   "target_id": "MD-18-r2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "BOTH LENSES RAN AND CONVERGED ON REFUTED. THE CORRECTION LIVES IN A COMMENT WHILE THE OBJECTIVE STILL ASSERTS THE FALSE PREMISE. The objective says the test was observed failing once and passing on an identical re-run over unchanged bytes; the comment says there was NO flake and the bytes were not unchanged -- a sibling was mid-mutation. So clauses 1 and 2, which require the flake be REPRODUCED and its cause named at file:line, are unsatisfied under status complete. Zero bytes changed, an inert change satisfies the acceptance trivially, and that is the DL-242 builder-stop condition: the builder correctly stopped and the node was recorded complete rather than withdrawn. The no-flake conclusion itself is corroborated -- no wall clock and no RNG on the ranking path, 988 tests green."
+    ],
+    "ts": "2026-08-30T02:00:00Z"
+  }
 }

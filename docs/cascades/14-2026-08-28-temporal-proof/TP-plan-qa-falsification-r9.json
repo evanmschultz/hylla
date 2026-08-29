@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification rerun on the repaired TP contract",
   "objective": "RERUN against the REPAIRED contract. The previous round returned a split verdict: the proof lens stood sealing while the falsification lens refuted the same record, and one lens refuting IS the verdict. The record has since been changed -- acceptance clause 0 now refuses to let an UNATTEMPTED leg be absorbed into the RED column, and a new final clause requires the closeout to name the DL-217 second-id half by content -- the per-version uuid on every node and edge, and the cascade whereby a node becomes a new version when something it consumes changes. Both lenses measured that half as planned nowhere: zero uuid hits across all cascade records and across hylla-model and hylla-storage source. Grade the CURRENT text, not the previous round's findings, and not the previous round's disagreement. Two things specifically. First, read the node's comment history and check that each recorded correction was made IN the clause it contradicts rather than recorded BESIDE it -- roughly a dozen instances of that defect have been found in this tree and it is the reason a record can say two incompatible things while every individual sentence looks defensible. Second, judge whether the repair actually closes what was refuted, or merely acknowledges it in prose.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -35,5 +35,11 @@
   "target_id": "TP",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "BOTH LENSES RAN AND DISAGREED AT THE ROOT, and the disagreement is informative rather than a wash. The proof lens SUPPORTED it and re-derived the self-falsification repair as correct -- the clause now measures the CODE rather than the records, with rg over hylla-model and hylla-storage returning zero uuid hits, and it explicitly warns against restating that count over the records. Five clauses, five refuters. The falsification lens refuted on COMPOSITION: the root cannot be sound while the required TP-2 chain carries oracles nothing executes. That ground survives, so the root stays red -- for a narrow named reason in its descendants, not a structural one here."
+    ],
+    "ts": "2026-08-30T01:00:00Z"
+  }
 }

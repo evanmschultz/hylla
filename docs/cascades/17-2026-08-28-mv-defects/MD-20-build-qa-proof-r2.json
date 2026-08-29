@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof round 2 for MD-20",
   "objective": "GRADE THE REPAIRS AND THE DISAGREEMENT. The two lenses SPLIT on this node: one stood sealing while the other refuted the same contract, and under DL-212 the refutation is the verdict. Read BOTH recorded evidence blocks before starting -- where they disagree is where the answer is, and in this cascade the disagreements have repeatedly turned on whether an oracle is actually EXECUTED by the droplet's own validation plan rather than merely existing. Re-derive every anchor: six of eight records in one cluster carried stale file:line, three pointing inside string literals. Counts are telemetry, never a veto.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -33,5 +33,11 @@
   "target_id": "MD-20",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "BOTH LENSES RAN AND CONVERGED ON REFUTED. FALSE PREMISE, ADMITTED IN THE RECORD. The objective claims the re-mint error chain interpolates the config path so a uuid-bearing path makes the leak test fail. It does not: that test opens the database successfully and reaches the duplicate-admission error, whose context carries only the workflow id. The path-bearing arm is a SEPARATE test. The record concedes the falsifier did not reproduce, so clause 1's stated falsifier was never exhibited. SECOND ORACLE: secret-absence on the post-mint arm and environmental-uuid exclusion on the pre-mint arm need different states and live in two named tests. Its own rederived anchors were wrong WHEN WRITTEN, not drifted -- the helper is at :125 not :104, the path-arm test at :333 not :232. The fix itself is real and non-vacuous."
+    ],
+    "ts": "2026-08-30T02:00:00Z"
+  }
 }

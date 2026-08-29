@@ -11,7 +11,9 @@
   "risky": true,
   "blocked_by": [
     "TP-SEAL",
-    "TP-2-A-8c"
+    "TP-2-A-8c",
+    "TP-2-A-8f-2r",
+    "TP-2-A-11-S1-D2-2"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/ingest.rs"
@@ -32,11 +34,6 @@
       "anchor_state": "existing",
       "kind": "call",
       "label": "IngestPipeline::new, the CLI host"
-    },
-    {
-      "ref": "TP-2-A-8f-2r",
-      "anchor_state": "new",
-      "label": "the same two-declaration row oracle, fe-api host"
     }
   ],
   "sizing": {
@@ -53,6 +50,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T00:15:00Z",
+      "author": "orchestrator",
+      "body": "ORDERING REPAIR. This droplet discharges the root's clause 6 -- two ingests through the production CLI caller yielding DIFFERENT review_due sets -- but was blocked only by TP-SEAL and TP-2-A-8c, neither of which makes differing rows possible. It is now ordered behind the writer and the D2 consumer, so the two arms CAN differ by the time it runs. Separately, a context_block pointed at TP-2-A-8f-2r with anchor_state 'new' -- that is a sibling NODE rather than a byte range, and it already exists, so a builder was being told an existing sibling was new. The relationship it meant to express is ordering, which is now a blocked_by edge where it belongs."
+    }
+  ],
   "outcome": null
 }

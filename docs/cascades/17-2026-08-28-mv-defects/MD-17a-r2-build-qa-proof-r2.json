@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof round 2 for MD-17a-r2",
   "objective": "GRADE THE REPAIRS AND THE DISAGREEMENT. The two lenses SPLIT on this node: one stood sealing while the other refuted the same contract, and under DL-212 the refutation is the verdict. Read BOTH recorded evidence blocks before starting -- where they disagree is where the answer is, and in this cascade the disagreements have repeatedly turned on whether an oracle is actually EXECUTED by the droplet's own validation plan rather than merely existing. Re-derive every anchor: six of eight records in one cluster carried stale file:line, three pointing inside string literals. Counts are telemetry, never a veto.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -33,5 +33,11 @@
   "target_id": "MD-17a-r2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "BOTH LENSES RAN AND CONVERGED ON REFUTED. A LIVE CREDENTIAL DISCLOSURE, AND THE SHIPPED FIXTURE IS PADDED TO MISS IT. I re-derived the arithmetic myself before accepting it. declaration_label at providers.rs:181-192 admits any non-empty string of at most MAX_LEN bytes over ASCII alphanumerics plus underscore, hyphen and dot and returns it VERBATIM into the rendered error. The test at :866-889 builds a 58-byte credential and appends ten bytes, asserting 68 -- which clears the 64-byte bound and is therefore redacted. EXECUTED: the unpadded 58-byte string is entirely identifier-charset and passes is_identifier, so it is echoed whole. The oracle passes because the fixture was sized to the constant, not because the door is shut. The rustdoc at :136-137 makes the strictly stronger and FALSE claim that neither argument can carry a long opaque value, and :139 calls the residual SHORT, understating it about threefold. Nothing reaches settings.db; the credential reaches the error, every rendering, the source() chain and hylla-cli stderr, and log persistence is UNKNOWN rather than established. Remediation minted as MD-35."
+    ],
+    "ts": "2026-08-30T02:00:00Z"
+  }
 }
