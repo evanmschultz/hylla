@@ -349,10 +349,15 @@ def _confined(path: str) -> bool:
 
     ONE resolved target, at parse time: this is not filesystem confinement, and
     a segment that changes directory first is a different problem (AF37).
+
+    EVERY argument is a PATH here — flagness is positional and belongs to the
+    caller. In redirection position bash has no flags at all, so `> -x` writes a
+    file named `-x`; in argument position the caller drops dash-words before
+    asking. A dash test inside this function cannot see position, so it can only
+    wave through writes the caller already meant to confine.
     """
     p = path.strip().strip("'\"")
-    # A LONE `-` names a repo-root file; only a longer dash-word is a flag.
-    if not p or (p.startswith("-") and p != "-"):
+    if not p:
         return True
     if os.path.normpath(p).endswith(".json"):
         return False

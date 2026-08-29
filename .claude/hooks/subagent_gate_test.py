@@ -242,11 +242,50 @@ CASES = [
      "cat <crates/hylla-model/src/lib.rs", PLAN, "ALLOW"),
     ("here-string is not a write — GREEN/GREEN control",
      "cat <<<crates/a.rs", PLAN, "ALLOW"),
-    # A repo-root file named `-` is still a repo file.
+    # --- FLAGNESS IS POSITIONAL. In redirection position bash has no flags: the
+    # target is always a word, so every dash spelling names a file. Only the
+    # ARGUMENT position may drop dash-words, and it must keep doing so or an
+    # ordinary `cp -r` becomes undeniable-looking and the gate gets routed
+    # around, which is worse than the write it refused.
     ("a bare - target is a repo file — RED-BEFORE/GREEN-AFTER",
      "printf x > -", PLAN, "DENY"),
+    ("single-letter dash target is a file — RED-BEFORE/GREEN-AFTER",
+     "printf x > -x", PLAN, "DENY"),
+    ("dash target shaped like a path — RED-BEFORE/GREEN-AFTER",
+     "printf x > -crates.rs", PLAN, "DENY"),
+    ("dash target spelled like a long flag — RED-BEFORE/GREEN-AFTER",
+     "printf x > --force", PLAN, "DENY"),
+    ("dash-only word target — RED-BEFORE/GREEN-AFTER",
+     "printf x > --", PLAN, "DENY"),
+    ("glued dash target — RED-BEFORE/GREEN-AFTER",
+     "printf x >-x", PLAN, "DENY"),
+    ("append to a dash target — RED-BEFORE/GREEN-AFTER",
+     "printf x >> -x", PLAN, "DENY"),
+    ("fd-numbered redirect to a dash target — RED-BEFORE/GREEN-AFTER",
+     "printf x 2> -x", PLAN, "DENY"),
+    ("quoted dash target — RED-BEFORE/GREEN-AFTER",
+     "printf x > '-x'", PLAN, "DENY"),
+    ("read-write redirect to a dash target — RED-BEFORE/GREEN-AFTER",
+     "printf x <> -x", PLAN, "DENY"),
+    ("dash-named file INSIDE the write root is allowed — confinement decides, "
+     "not the dash",
+     "printf x > docs/cascades/00-2026-08-09-pdfcaps/-x", PLAN, "ALLOW"),
     ("a real flag is still not a write target — GREEN/GREEN control",
      "rm -rf docs/cascades/00-2026-08-09-pdfcaps/tmpdir", PLAN, "ALLOW"),
+    ("rg flags stay allowed — GREEN/GREEN control",
+     "rg -n pattern crates/", PLAN, "ALLOW"),
+    ("cp flags stay allowed, last arg still judged — GREEN/GREEN control",
+     "cp -r docs/cascades/00-2026-08-09-pdfcaps/a "
+     "docs/cascades/00-2026-08-09-pdfcaps/b", PLAN, "ALLOW"),
+    ("cp with flags to an outside target still denies — GREEN/GREEN control",
+     "cp -r docs/cascades/00-2026-08-09-pdfcaps/a /tmp/evil", PLAN, "DENY"),
+    ("mkdir flags stay allowed — GREEN/GREEN control",
+     "mkdir -p docs/cascades/00-2026-08-09-pdfcaps/sub", PLAN, "ALLOW"),
+    ("tee flags stay allowed — GREEN/GREEN control",
+     "echo x | tee -a docs/cascades/00-2026-08-09-pdfcaps/notes.txt",
+     PLAN, "ALLOW"),
+    ("touch flags stay allowed — GREEN/GREEN control",
+     "touch -a docs/cascades/00-2026-08-09-pdfcaps/notes.txt", PLAN, "ALLOW"),
     # fd duplication spaced, and the fd-move form: both valid bash, neither
     # names a path.
     ("spaced fd duplication — RED-BEFORE/GREEN-AFTER",
