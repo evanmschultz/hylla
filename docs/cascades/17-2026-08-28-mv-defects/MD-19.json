@@ -20,7 +20,7 @@
     "hylla-fe-api"
   ],
   "acceptance": [
-    "THE PARITY IS ASSERTED AS PARITY, not inferred from two calls to one function. The existing comparison calls the same ranking helper on both sides, so ids(fe) == ids(mcp) is near-tautological. Grade the FE against the MCP TOOL BOUNDARY, or - if that is not reachable from this crate - state plainly in the test's own doc that the comparison is a ranking-leg check and not a cross-surface one. A weaker honest claim beats a stronger unfalsifiable one.",
+    "THE NEAR-TAUTOLOGICAL COMPARISON IS REPLACED OR DELETED, NEVER MERELY RELABELLED. Calling both sides of a same-function comparison a ranking-leg check documents the weakness without removing it, and leaves the record still implying a cross-surface property nothing tests. Either grade the FE against the MCP TOOL boundary, or DELETE the comparison and keep only the assertions that carry weight - the clean node outranks, the retracted node scores exactly zero. FALSIFIER: the same two same-function calls surviving under a new name.",
     "A TEST NAMES THE ACTUAL SEMANTICS: the retracted node IS RETURNED and scores exactly zero, and the clean node outranks it. FALSIFIER: an implementation that REMOVES the retracted node passing this test - it must not, because removal is a different contract and would break MCP parity.",
     "The record's title and acceptance say rank-suppressed rather than not-surfaced. FALSIFIER: any remaining wording implying the node is absent from results.",
     "ZERO production LOC change. This is a claim defect, not a behaviour defect, and turning it into a behaviour change would break the parity it exists to protect."
@@ -40,6 +40,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "MY CLAUSE LEFT A RELABELLING LOOPHOLE. It offered 'or state plainly in the test doc that this is a ranking-leg check', which permits keeping the near-tautological comparison and renaming it. Documenting a weak oracle is not replacing one, and the record would still imply a cross-surface property nothing tests. Now: replace or delete, never relabel."
+    }
+  ],
   "outcome": null
 }

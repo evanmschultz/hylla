@@ -17,7 +17,13 @@
     "MD-4-plan-qa-falsification-r2",
     "MD-4-plan-qa-proof-r2",
     "MD-plan-qa-falsification-r5",
-    "MD-plan-qa-proof-r2"
+    "MD-plan-qa-proof-r2",
+    "MD-3-plan-qa-proof",
+    "MD-3-plan-qa-falsification",
+    "MD-3a-plan-qa-proof",
+    "MD-3a-plan-qa-falsification",
+    "MD-3b-plan-qa-proof",
+    "MD-3b-plan-qa-falsification"
   ],
   "paths": [],
   "crates": [],

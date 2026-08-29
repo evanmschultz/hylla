@@ -2,8 +2,8 @@
   "id": "MD-3",
   "cascade": "mv-defects",
   "parent": "MD",
-  "structural_type": "droplet",
-  "kind": "build",
+  "structural_type": "segment",
+  "kind": "plan",
   "lens": null,
   "title": "Vector mode stops silently discarding fields, imports, language and kind",
   "objective": "REFUSE, NOT HONOUR - ORCH RULING. Vector mode accepts fields, imports, language and kind and DISCARDS them while the shipped wire description says otherwise. Honouring them means threading four predicates through vector_search into the index top_k, whose signature takes no such arguments - a three-crate change past this droplet's budget and past the RISKY four-file cap. Refusing them is the smaller change AND the honest one: NO SILENT CAPS asks that a discard be REPORTED, not that every filter be supported. Honouring is a separate unit, not a fork left to a builder.",
@@ -13,12 +13,8 @@
     "MD-2",
     "MD-SEAL"
   ],
-  "paths": [
-    "crates/hylla-mcp/src/tools/search.rs"
-  ],
-  "crates": [
-    "hylla-mcp"
-  ],
+  "paths": [],
+  "crates": [],
   "acceptance": [
     "Each of the four filters is REFUSED by a typed error - honouring is ruled out of scope and a builder shipping the honour arm has ignored the ruling whose payload NAMES the offending parameter. Four separate assertions, one per parameter, each supplying that parameter alone alongside a mode.",
     "A vector call carrying NONE of the four filters behaves exactly as today. Assert the existing vector-mode test set stays green unmodified and name it.",
@@ -29,17 +25,15 @@
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 2,
-    "prod_loc": 45,
-    "test_loc": 120,
-    "prod_files": 1
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
   },
-  "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E 'test(search)'"
-  ],
+  "validation_plan": [],
   "unknowns": [],
   "seams": [],
-  "require_children_complete": false,
+  "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
   "comments": [
@@ -47,6 +41,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "FORK RULED: REFUSE. Honouring the four predicates threads them through a storage signature that takes no filter arguments, which is a three-crate change and past both this droplet's budget and the RISKY four-file cap - the recorded sizing was only ever valid on the refuse arm, so leaving the fork open would have handed a builder an unbuildable node. NO SILENT CAPS requires the discard be REPORTED, not that every filter be supported. F7 separately: the clause compared the description to a REFUSAL SET that does not exist - refusals are inline returns - so the only implementation was a hardcoded list versus a string, which is the spelling oracle this cascade exists to kill. The typed enum is now the enumerable."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THIRD NODE TODAY THAT CARRIED A SUB-PLAN'S SCOPE UNDER kind=build. It changes the typed refusal enum, run_search, and the tool description - three production symbols, which is DL-143's hard bar before a line is written. Converted to a segment with two ordered children. The pattern in all three cases is the same: I sized the node by how simple its SENTENCE was rather than by how many symbols the sentence implies."
     }
   ],
   "outcome": null

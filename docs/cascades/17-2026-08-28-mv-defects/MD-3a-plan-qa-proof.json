@@ -1,0 +1,35 @@
+{
+  "id": "MD-3a-plan-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD-3",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Plan-QA proof: MD-3a",
+  "objective": "Re-derive against real bytes and RUN the validation plan. Record re-derived sizing with node.py sizing. TARGET OBJECTIVE: The type only. Vector mode currently DISCARDS fields, imports, language and kind silently; the refusal set does not exist and today's refusals are inline returns. This lands the enum with one variant per predicate so the caller learns the specific cause, and nothing yet returns it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "One variant per discarded predicate - four - each carrying the offending parameter NAME in its payload. FALSIFIER: a single catch-all variant, which tells a caller nothing it did not know.",
+    "THE TOOL DESCRIPTION IS GENERATED FROM AN EXHAUSTIVE MATCH over the enum, never from a hardcoded list. An exhaustive match is the only compiler-enforced enumeration Rust offers - there is no variant reflection - and a hardcoded list is the SPELLING oracle this cascade exists to kill: it goes stale silently when a variant is added.",
+    "Nothing returns these variants yet. FALSIFIER: a behaviour change in this droplet."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-3a",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

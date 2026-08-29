@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "TEMPORAL-ATTRIBUTION CORRECTION, recorded because the outcome above cannot be rewritten.\n\nThat outcome states the restart feed re-offers only unsummarized nodes, and in HEAD it does. Sol\nmeasured that AT THIS NODE'S OWN SHA a partially summarized cycle still re-offered its finished\nmember; the projection that makes the claim true arrived in a later commit.\n\nTwo qualifications belong on the record:\n\n1. The property holds in HEAD. This node is not what delivered the cyclic half of it.\n2. The restart leg is only weakly load-bearing regardless of attribution: EnrichState is never\n   cached in-process, so the same assertion passes without a drop-and-reopen. It proves field\n   durability across connections; it would not catch a cache.\n\nSeparately, the never-consult-LEVEL clause on this node has no test that can fail it. It is\ncode-verified only \u2014 the decision reads dep_nodes and `level` appears solely in comments \u2014 and a\nnegative constraint with no oracle should not be recorded as though it were tested."
+    }
+  ],
   "outcome": {
     "verdict": "shipped",
     "evidence": [

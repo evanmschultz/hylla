@@ -243,10 +243,11 @@ for nid, n in nodes.items():
     # and is terminal (DL-212), so keeping it as a blocker would make the seal unliftable — but
     # dropping it unconditionally would let a refutation be discarded rather than answered. The
     # discharge is a REPLACEMENT rerun: `X` superseded by `X-r2`, `X-rN` by `X-r(N+1)`.
+    # Status does not decide this. A twin replaced before it ever ran is dead, not running, and a
+    # rerun minted against a corrected contract supersedes whatever came before it either way.
     superseded = {t for t in plan_twins
-                  if nodes.get(t, {}).get("status") == "failed"
-                  and (f"{t}-r2" in nodes
-                       or re.sub(r"-r(\d+)$", lambda m: f"-r{int(m.group(1)) + 1}", t) in nodes)}
+                  if (f"{t}-r2" in nodes
+                      or re.sub(r"-r(\d+)$", lambda m: f"-r{int(m.group(1)) + 1}", t) in nodes)}
     missing = plan_twins - superseded - set(n.get("blocked_by") or [])
     if missing:
         problems.append(f"{nid}: seal must be blocked_by EVERY plan-QA twin in its cascade — "

@@ -1,0 +1,43 @@
+{
+  "id": "MD-3b",
+  "cascade": "mv-defects",
+  "parent": "MD-3",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Vector mode refuses the four predicates instead of discarding them",
+  "objective": "The behaviour. run_search returns the typed refusal, and the refusal must fire before any work is done - a caller whose filter was silently dropped has already paid for an embedding call.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "MD-3a"
+  ],
+  "paths": [
+    "crates/hylla-mcp/src/tools/search.rs"
+  ],
+  "crates": [
+    "hylla-mcp"
+  ],
+  "acceptance": [
+    "Each of the four filters is REFUSED by its typed variant, four separate assertions, one per parameter. Honouring them is OUT OF SCOPE and a builder shipping the honour arm has ignored the ruling.",
+    "A vector call carrying NONE of the four behaves exactly as today. Name the existing vector-mode test set and assert it stays green UNMODIFIED - modifying it to fit is the failure.",
+    "THE REFUSAL FIRES BEFORE ANY EMBEDDING CALL AND BEFORE ANY STORAGE READ, asserted with a fixture embedder that PANICS if invoked. An assertion on the returned error alone cannot tell a refusal from a refund."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 80,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp -E 'test(vector_refusal)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

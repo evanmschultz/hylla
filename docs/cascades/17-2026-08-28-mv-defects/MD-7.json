@@ -23,7 +23,8 @@
     "summary.embedded is asserted EQUAL to that independent literal as a separate clause, so a report that over-counts or under-counts fails on its own.",
     "The probe_k rule survives. k stays strictly greater than the expected row count per DL-192, and the query still goes through the real vector index with no sqlite3 binary and no count-star.",
     "The graph_head growth assertions at hylla.rs:781-788 are untouched and still green.",
-    "THE EXPECTED COUNT IS CONSTRUCTED FROM THE FIXTURE, NEVER COPIED FROM A CAPTURED RUN. The natural shortcut - run ingest once and paste what it reported - satisfies the literal wording while reproducing the derived-oracle defect this node exists to kill. The sibling droplet already carries this sentence; it was missing here."
+    "THE EXPECTED COUNT IS CONSTRUCTED FROM THE FIXTURE, NEVER COPIED FROM A CAPTURED RUN. The natural shortcut - run ingest once and paste what it reported - satisfies the literal wording while reproducing the derived-oracle defect this node exists to kill. The sibling droplet already carries this sentence; it was missing here.",
+    "THE EXPECTED VALUE IS DERIVED FROM THE FIXTURE AT TEST TIME, not written as a literal at all. That is the only version of this a test can enforce: authorship history is unobservable - a hand-copied literal and a fixture-derived one are byte-identical - so the clause must demand a DERIVATION the reader can see, not an origin they must take on faith. FALSIFIER: changing the fixture and the expectation not moving with it."
   ],
   "context_blocks": [],
   "sizing": {
@@ -40,6 +41,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "'CONSTRUCTED FROM THE FIXTURE, NEVER COPIED FROM A CAPTURED RUN' NAMES AUTHORSHIP HISTORY, WHICH NO TEST CAN SEE. Both routes produce the identical literal. I wrote an intention where an oracle was needed. Replaced with a demand the reader can check: the expectation is DERIVED from the fixture at test time, so changing the fixture moves it. Same defect class as the clause on MD-19 and the scope commentary on CD-3 - a sentence about how the work should be done is not acceptance."
+    }
+  ],
   "outcome": null
 }

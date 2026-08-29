@@ -6,15 +6,15 @@
   "kind": "build",
   "lens": null,
   "title": "A docstring claims a subcommand is unwired that is wired",
-  "objective": "crates/hylla-cli/src/cmd/workflow.rs:93-95 states that the workflow subcommand is not yet in Commands and that a later droplet owns cmd/mod.rs. Both halves are false: Commands::Workflow and WorkflowAction::Run are wired and cmd/mod.rs parses through them. Hylla INGESTS this repo and agents generate summaries from these bytes, so a docstring describing a prior state of the code teaches the graph our changelog instead of our system - which is why the comment rule is a hard rule rather than style. A SECOND site carries the identical defect: crates/hylla-cli/src/cmd/capability.rs says the capability subcommand is not yet in Commands and that a later droplet owns the dispatch arm. That droplet shipped. Both sites are one class in one crate and are fixed together.",
+  "objective": "crates/hylla-cli/src/cmd/workflow.rs:93-95 states that the workflow subcommand is not yet in Commands and that a later droplet owns cmd/mod.rs. Both halves are false: Commands::Workflow and WorkflowAction::Run are wired and cmd/mod.rs parses through them. Hylla INGESTS this repo and agents generate summaries from these bytes, so a docstring describing a prior state of the code teaches the graph our changelog instead of our system - which is why the comment rule is a hard rule rather than style. A SECOND site carries the identical defect: crates/hylla-cli/src/cmd/capability.rs says the capability subcommand is not yet in Commands and that a later droplet owns the dispatch arm. That droplet shipped. Both sites are one class in one crate and are fixed together. THIRD SITE: crates/hylla-cli/src/cmd/workflow.rs:12, in the MODULE doc, carries the same later-droplet claim as the item doc at :93. Two sites in one file plus one in capability.rs - fixing the item doc and leaving the module doc is how this defect survives its own fix.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
     "MD-SEAL"
   ],
   "paths": [
-    "crates/hylla-cli/src/cmd/capability.rs",
-    "crates/hylla-cli/src/cmd/workflow.rs"
+    "crates/hylla-cli/src/cmd/workflow.rs",
+    "crates/hylla-cli/src/cmd/capability.rs"
   ],
   "crates": [
     "hylla-cli"
@@ -27,7 +27,7 @@
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 0,
-    "prod_loc": 6,
+    "prod_loc": 9,
     "test_loc": 0,
     "prod_files": 2
   },
@@ -39,6 +39,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "A THIRD STALE SITE, in the same file as one I had already listed. workflow.rs:12 is the MODULE doc and :93 the item doc, and both make the later-droplet claim; I had recorded only :93. Fixing one and leaving the other in the same file is precisely how a docstring defect survives being fixed - and Hylla INGESTS these bytes, so the surviving copy is what the graph learns."
+    }
+  ],
   "outcome": null
 }
