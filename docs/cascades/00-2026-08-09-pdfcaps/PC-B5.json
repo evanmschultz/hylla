@@ -15,7 +15,8 @@
   "blocked_by": [
     "PC-FORK",
     "PC-B1",
-    "PC-B4"
+    "PC-B4",
+    "PC-SEAL"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/ingest.rs"

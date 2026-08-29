@@ -13,7 +13,8 @@
   "objective": "Give hylla-mcp a typed IngestToolError arm for a declared cap that cannot be represented as usize on this target, so PC-B5's mapping fails loud instead of truncating. 1 new symbol (an enum variant), ~8 prod LOC, 1 prod file. Split from PC-B5 because they are distinct symbols in one file and DL-143 counts symbols, not files.",
   "risky": false,
   "blocked_by": [
-    "PC-FORK"
+    "PC-FORK",
+    "PC-SEAL"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/ingest.rs"

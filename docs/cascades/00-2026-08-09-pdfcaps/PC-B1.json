@@ -13,7 +13,8 @@
   "objective": "Make PdfiumDocLoader hold the caps its gate runs under and REQUIRE them at construction, deleting the PdfGateCaps::default() coercion at loader.rs:165. DL-143 arithmetic: block 1 = the bind_at constructor cluster (its new caps parameter plus the caps field it initialises - one symbol's construction, one purpose, contiguous edit); block 2 = the load gate call. 2 blocks, ~14 prod LOC, 1 prod file. A required parameter (not a defaulted builder) is deliberate: a caller that forgets caps must not compile, because a silently-defaulted ceiling is the bug being fixed.",
   "risky": true,
   "blocked_by": [
-    "PC-P0"
+    "PC-P0",
+    "PC-SEAL"
   ],
   "paths": [
     "crates/hylla-doc/src/loader.rs",

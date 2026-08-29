@@ -1,0 +1,41 @@
+{
+  "id": "PC-SEAL",
+  "cascade": "pdfcaps",
+  "parent": "PC",
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "Seal: no builder dispatches until both lenses report with no open finding",
+  "objective": "DL-236 requires exactly one seal per cascade and this one had ZERO -- and pdfcaps is the cascade that PROVED the seal must be unconditional at any depth, because it is only two levels deep and got no whole-tree check at all under the old depth-3 rule. The seal is the barrier between planning and building: acyclic blocker graph, no two sibling droplets sharing a file without an ordering edge, leaf acceptance composing into the cascade outcome, no orphan droplets, every blocked_by resolving, no duplicate id, and the seam-deferral hunt. WHAT THIS CASCADE IS FOR: a declared PDF gate cap must actually reach the gate. That is HYLLA \u00a71's first rule at a specific surface -- a compiled cap a user cannot override by declaration is a violation even when its VALUE is the one we want. PC-P0 is the CONTROL proving a declared max_pages is ignored today; PC-P1 is the ACCEPT proving it rejects afterwards. An accept-vs-control pair is what turns this from an assertion into evidence.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "PC-plan-qa-proof",
+    "PC-plan-qa-falsification",
+    "PC-FORK"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE WHOLE-TREE PASS RUNS AND BOTH LENSES REPORT NO OPEN FINDING. REFUTING OBSERVATION: any builder dispatched from this cascade before that pass, or a leaf whose acceptance does not compose into 'a declared cap reaches the gate'.",
+    "PC-FORK IS RULED BEFORE ANY BUILDER RUNS -- where the config-to-gate caps mapping lives is a structural choice every downstream droplet's file scope depends on. REFUTING OBSERVATION: a builder dispatched while the fork is open, which would have it guess the layer.",
+    "PC-P0 AND PC-P1 ARE A REAL ACCEPT-VS-CONTROL PAIR, both EXECUTED. REFUTING OBSERVATION: the control not actually demonstrating today's cap being ignored -- a control that passes for the wrong reason makes the accept meaningless, and a capability-absence claim without an executed accept-vs-control probe is blocked outright."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/00-2026-08-09-pdfcaps must report zero FAIL lines. Then both lenses run the whole-tree pass. PC-P0 must be EXECUTED and must show the declared cap ignored at HEAD before any builder is dispatched. FALSIFIER: name a sibling pair sharing a file with no ordering edge, or show PC-P0 passing against a build where the cap is already honoured -- either refutes the seal as written."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -13,7 +13,8 @@
   "objective": "hylla-config/src/pdf_gate.rs states in three places that hylla-doc does not yet consume this cascade. Once it does, those sentences become false claims in the exact file a reader consults for the contract. Doc-comment-only edit, 1 touched symbol, ~10 prod LOC, 1 prod file. Also corrects the conditional cycle claim at :17-19.",
   "risky": false,
   "blocked_by": [
-    "PC-C1"
+    "PC-C1",
+    "PC-SEAL"
   ],
   "paths": [
     "crates/hylla-config/src/pdf_gate.rs"

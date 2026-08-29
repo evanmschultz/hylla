@@ -16,7 +16,8 @@
     "PC-P0",
     "PC-FORK",
     "PC-B1",
-    "PC-B2"
+    "PC-B2",
+    "PC-SEAL"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/ingest.rs"
