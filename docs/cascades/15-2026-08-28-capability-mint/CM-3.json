@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Mint a root admission record, purely",
   "objective": "PURE - no I/O - so the record's shape is unit-testable without a database.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "CM-2"
@@ -41,5 +41,37 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "shipped",
+    "evidence": [
+      "4 of 4 mint tests pass and the whole crate is 15 of 15 green",
+      "ONE digest definition survives: the only Sha256 construction in the crate is inside capability_hash at admission.rs:20, and the mint calls it at :65 - no rival hash was introduced",
+      "The hostile-id round trip uses an id carrying both a quote and a backslash and decodes back to a one-element vector, which is the falsifier for hand-built JSON",
+      "The rustdoc states capabilities are reusable as shipped and makes NO replay-behaviour claim, since nothing can verify a token until the admit surface exists"
+    ],
+    "ts": "2026-08-28"
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "orchestrator-audit",
+      "basis": "Byte-verified from the diff: two production symbols, 84 insertions split between a documented production block and four tests.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 44,
+        "test_loc": 40,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 55,
+          "measured": 44
+        },
+        "test_loc": {
+          "recorded": 70,
+          "measured": 40
+        }
+      }
+    }
+  ]
 }
