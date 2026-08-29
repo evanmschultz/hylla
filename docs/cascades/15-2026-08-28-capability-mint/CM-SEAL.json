@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The seal",
   "objective": "DL-212 whole-tree barrier.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CM-7-plan-qa-falsification-r5",
@@ -40,5 +40,13 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "sealed",
+    "evidence": [
+      "Both lenses SUPPORTED on every planner node: CM and CM-7, proof and falsification, reruns r2 and r5",
+      "check_nodes GREEN: acyclic, every edge resolves, no orphan droplet, no unordered shared-file or shared-filter pair, no split verdict",
+      "Sol confirmation round: docs/evidence/CONFIRM_ROUND_SOL.jsonl"
+    ],
+    "ts": "2026-08-28"
+  }
 }

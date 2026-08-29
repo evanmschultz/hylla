@@ -22,12 +22,7 @@
 //! variants — never primitives, never a match arm here. A missing or malformed declaration is a
 //! typed [`RuntimeError`] surfacing the real cause upward; never a default, never a fallback.
 
-/// Admission: will Hylla accept this declaration, and with what authority.
-///
-/// Owns the pre-run gate — declared lagom policy loaded via `lagom_config::load` (NEVER raw
-/// `toml`, which fail-opens a sealed allowlist), trust check, and refusal when a declared
-/// guarantee is unenforceable on the target adapter. Enforces the declaration; states none.
-pub mod admission {}
+pub mod admission;
 
 /// Routes: declared agent kind → the harness tuple that runs it.
 ///

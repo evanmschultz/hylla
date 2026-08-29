@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Give the admission module a real file",
   "objective": "One module-declaration conversion, no behaviour. The run module is deliberately left as empty braces - d2-5 owns it, and touching it would take a second cascade's scope.",
-  "status": "pending",
+  "status": "in_progress",
   "risky": false,
   "blocked_by": [
     "CM-SEAL"
@@ -39,5 +39,24 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "orchestrator-audit",
+      "basis": "Byte-verified against the real diff: one changed line in lib.rs plus a five-line module header. The recorded 18 counted the doc as new content; it MOVED.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 6,
+        "test_loc": 0,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 18,
+          "measured": 6
+        }
+      }
+    }
+  ]
 }
