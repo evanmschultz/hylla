@@ -6,7 +6,7 @@
   "kind": "plan",
   "lens": null,
   "title": "ADMIT: the fail-closed authority gate hylla workflow run has no way to call",
-  "objective": "hylla capability mint writes an AdmissionRecord carrying artifact_id, branch and snapshot, and hylla workflow run takes a mandatory --capability it never reads. AuditDb::admission_by_capability_hash has ZERO PRODUCTION callers: its three call sites, crates/hylla-runtime/src/admission.rs:159, crates/hylla-runtime/src/admission.rs:211 and crates/hylla-cli/src/cmd/capability.rs:250, all sit inside cfg(test) modules. This drop adds admit to hylla-runtime admission: hash the presented token, look the lineage up, and REFUSE on absent, ambiguous, scope-mismatched or wrong-workflow. It decides nothing about routes or execution - it only says NO.",
+  "objective": "hylla capability mint writes an AdmissionRecord carrying artifact_id, branch and snapshot, and hylla workflow run takes a mandatory --capability it never reads. AuditDb::admission_by_capability_hash has ZERO PRODUCTION callers: its three call sites, crates/hylla-runtime/src/admission.rs:159, crates/hylla-runtime/src/admission.rs:211 and crates/hylla-cli/src/cmd/capability.rs:250, all sit inside cfg(test) modules. This drop adds admit to hylla-runtime admission: hash the presented token, look the lineage up, and REFUSE. Its eight children deliver FIVE typed AdmissionError variants across the refusal surface -- absent, ambiguous, scope-mismatched on each of artifact, branch and snapshot, wrong-workflow, and an ancestry column that will not decode. It decides nothing about routes or execution - it only says NO.",
   "status": "pending",
   "risky": true,
   "blocked_by": [],
@@ -17,7 +17,7 @@
     "hylla-runtime"
   ],
   "acceptance": [
-    "Each child names one refusal it makes observable. The drop is complete when every one of the four refusal classes has a named failing case and admit has a production caller in the D25-W lane."
+    "Each child names one refusal it makes observable. The drop is complete when all FIVE typed AdmissionError variants the children deliver have a named failing case -- NotAdmitted (D25-A1), AmbiguousLineage (D25-A1b), ScopeMismatch (D25-A2, D25-A2b, D25-A2c), DefinitionNotInAncestry (D25-A3, D25-A3b) and AncestryNotDecodable (D25-A3c) -- and admit has a production caller in the D25-W lane."
   ],
   "context_blocks": [
     {
@@ -46,7 +46,8 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(admission)'"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(admit) + test(admission)'",
+    "WHY THE UNION: every child names test(admit) and nextest test() is substring-on-NAME, so a lone test(admission) filter selects NONE of them and a green parent would prove nothing. The admission arm keeps the pre-existing mint_root_admission set in scope."
   ],
   "unknowns": [],
   "seams": [],

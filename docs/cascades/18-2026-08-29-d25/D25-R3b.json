@@ -1,0 +1,70 @@
+{
+  "id": "D25-R3b",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Per-invocation route fields are RESOLVER ARGUMENTS, so a per-node task text can reach a spawn at all",
+  "objective": "There is no per-invocation channel to a spawned agent today. crates/hylla-workflow/src/engine.rs:319-337 AgentSpawnRequest carries run_id, step_key, agent_type, branch, snapshot, authority and inputs and NO task text; crates/hylla-harness/src/workflow.rs:361 composes the delivered prompt as compose_prompt(route.task_text, req.inputs), and route.task_text at crates/hylla-harness/src/workflow.rs:95 is baked per agent_type into the routes map handed to WorkflowAgentSpawner::new at crates/hylla-harness/src/workflow.rs:235. req.inputs is the wrong channel: crates/hylla-harness/src/workflow.rs:504 puts it INSIDE the untrusted fence, and a rendered summary prompt is trusted instruction text. The channel that exists without touching hylla-workflow or hylla-harness is the routes map itself, which the caller builds. This droplet makes the hylla-runtime resolver take the per-invocation fields as ARGUMENTS and stamp them onto the AgentRoute it returns, so D25-S1c has somewhere to put its text. extra_seed_files rides the same seam for the same reason: crates/hylla-harness/src/workflow.rs:125-130 says the caller renders those bytes and hands them down.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-R3"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/routes.rs"
+  ],
+  "crates": [
+    "hylla-runtime",
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "THE ORACLE: resolving the SAME declared agent_type twice, with two different task texts and two different extra-seed-file sets passed as arguments, yields two AgentRoutes whose task_text and extra_seed_files differ exactly as supplied and whose every other field is byte-identical. One test, one observation, and it is unsatisfiable by a resolver that reads either field from the row or synthesises an empty default.",
+    "GUARD: neither field is a column. The agent_routes DDL D25-R1 lands holds no task_text and no extra_seed_files, so a stored value cannot be the source.",
+    "GUARD: the task text is passed through unaltered - not trimmed, not wrapped, not fenced a second time. The registry render that produced it already fenced the node content at crates/hylla-llm/src/prompts/mod.rs:184, and crates/hylla-harness/src/workflow.rs:504 fences req.inputs separately; a resolver that re-fences would nest two fences around trusted instruction text."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-workflow/src/engine.rs:319-337",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "AgentSpawnRequest - seven fields and no task text"
+    },
+    {
+      "ref": "crates/hylla-harness/src/workflow.rs:88-131",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "AgentRoute - task_text at :95 and extra_seed_files at :130, both caller-supplied by docstring"
+    },
+    {
+      "ref": "crates/hylla-harness/src/workflow.rs:355-362",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "compose_prompt(route.task_text, req.inputs) - the only place the delivered prompt is built"
+    },
+    {
+      "ref": "crates/hylla-harness/src/workflow.rs:490-505",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "compose_prompt itself - inputs go INSIDE the fence, task_text does not"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 25,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(routes)'",
+    "FALSIFIER, RUN IT AND OBSERVE RED: ignore the arguments and stamp a fixed task_text plus an empty extra_seed_files vec onto every resolved route. The two-different-texts case MUST FAIL by returning two identical routes. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "D25-R3"
+    "D25-R3",
+    "D25-R3d"
   ],
   "paths": [
     "crates/hylla-runtime/src/compose.rs",

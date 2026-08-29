@@ -1,0 +1,39 @@
+{
+  "id": "MD-36",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a paste-me remedy is graded by whether it names our binary",
+  "objective": "THE SHIPPED RENDERER IS SAFE AND THE TEST CANNOT KEEP IT THAT WAY. crates/hylla-storage/src/error.rs:36-55 abandon_ingest_remedy rejects any byte below 0x20 or equal to 0x7f, shlex-quotes otherwise, and falls back to a fixed sentence containing no command. Verified by reading it -- there is NO live vulnerability here and this droplet must not be written as though there were. THE DEFECT IS THE ORACLE. Both control-byte tests assert only that the rendered remedy does not contain the substring 'hylla'. A future implementation returning a pasteable command that simply never mentions our binary -- an sh -c invocation, say -- passes every assertion and hands the operator arbitrary code to paste. On a string whose whole purpose is to be pasted into a shell, 'does not name our binary' is not the property that matters; IS NOT A RUNNABLE COMMAND is. TWO RECORD CORRECTIONS RIDE ALONG. MD-1 clause 27 says the C0 rejection lives at the parse boundary and NOT in the renderer; error.rs:38 IS the renderer and is where it lives. MD-1 clause 4 claims separate port and CLI renderers, but the CLI test calls the shared helper directly -- the genuine second renderer is LibsqlError's Display, which has no hostile-key test at all.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE CONTROL-BYTE REMEDY IS ASSERTED TO BE UNRUNNABLE, NOT MERELY UNBRANDED. The fallback is checked by shell-splitting it and requiring that the result is not a command a shell would execute -- an empty token vector, or a first token that is not an executable name. REFUTING OBSERVATION: a fallback string that shell-splits into a runnable command, whether or not it contains 'hylla'. This is THE oracle, and the substring check must be REPLACED rather than supplemented, since leaving it invites the same reasoning back.",
+    "GUARD, may only say NO: the ordinary path still renders a runnable hylla command whose arguments survive shell-splitting as single tokens. A fix that makes every remedy unrunnable destroys the feature.",
+    "GUARD, may only say NO: LibsqlError's Display, the real second renderer, is covered by the same hostile-key assertion. REFUTING OBSERVATION: hostile input rendering through the adapter with no test observing it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage -p hylla-cli -p hylla-storage-libsql. FALSIFIER, MUST BE RUN AND GO RED BEFORE THE FIX: replace the fallback string with a pasteable command that omits the word hylla and watch the CURRENT assertions pass, then watch the NEW assertion fail. That contrast is the whole finding -- a green suite today proves only that the current implementation happens to be safe."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

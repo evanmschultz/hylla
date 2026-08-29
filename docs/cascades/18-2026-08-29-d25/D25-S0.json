@@ -22,6 +22,8 @@
   ],
   "acceptance": [
     "Names ONE host crate for the summary consumer and, for each of the four surfaces, the exact dependency line that must be added to that crate manifest, or states that the surface is already reachable. Alternatives considered are named with the reason each was rejected, and a genuine tie is escalated as a FORK rather than picked.",
+    "REPORTS THE PROMPT-TEMPLATE SEEDING FORK, which blocks D25-S1c's fixture rather than its design. crates/hylla-settings/src/migrate.rs:77 creates prompt_templates and NO migration inserts a row, while crates/hylla-llm/src/prompts/mod.rs:143-163 holds nineteen compiled bodies. HYLLA.md section 1 requires our defaults to ship as user-editable DEFINITIONS, so those nineteen belong in the table as seeded rows - but WHERE the seeding happens (a migration, a hylla prompt seed command, a downloadable packaging asset) is unruled. This node names the candidates and the cost of each; the orchestrator rules.",
+    "REPORTS WHAT hylla-cli CAN NAME. crates/hylla-cli/Cargo.toml carries hylla-runtime at :34 and hylla-audit at :35 and carries NO hylla-harness and NO lagom-config, so AgentRoute, SpawnCredentials, Policy and UpstreamCommand are unreachable from the chosen host. For each of D25-S1c, D25-S2c and D25-S3c, state which types its oracle may name and which property must move into a hylla-runtime child instead.",
     "States whether the chosen host creates a dependency CYCLE. hylla-enrich is consumed by hylla-cli and hylla-mcp, so an edge from hylla-enrich into hylla-harness or hylla-runtime is checked against every existing reverse edge before it is proposed.",
     "Zero production LOC changed and zero manifest lines written. This node reports the edits; the orchestrator makes them."
   ],

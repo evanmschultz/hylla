@@ -20,10 +20,10 @@
     "hylla-ingest"
   ],
   "acceptance": [
-    "A NON-EMPTY CHANGED SET WITH NO DECLARED FRONTIER RETURNS A TYPED IngestError AND LEAVES review_due UNCHANGED. Assert BOTH halves in one test: the returned error matches the new typed variant by PATTERN, never by string, and the enumerated review_due set is byte-identical to the pre-call enumeration read off real on-disk libsql. REFUTING OBSERVATION: an Ok return, an untyped or stringly error, or any node gaining review_due on that call. THIS IS THE ORACLE.",
+    "A NON-EMPTY CHANGED SET WITH NO DECLARED FRONTIER RETURNS A TYPED IngestError AND LEAVES review_due UNCHANGED. Assert BOTH halves in one test: the returned error matches the new typed variant by PATTERN, never by string, and the enumerated review_due set is byte-identical to the pre-call enumeration read off real ON-DISK libsql. HOW TO OPEN ON DISK, because NOTHING IN THIS CRATE SHOWS YOU: LibsqlStorage::open_local (crates/hylla-storage-libsql/src/lib.rs:976) against a tempfile::TempDir. rg -c open_local over crates/hylla-ingest/src and crates/hylla-ingest/tests returns ZERO - all eleven test files there open in memory - so the obvious copy is the WRONG move and no sibling warns you. Both deps are already available: hylla-storage-libsql at crates/hylla-ingest/Cargo.toml:55 and tempfile at :57. REFUTING OBSERVATION: an Ok return, an untyped or stringly error, any node gaining review_due on that call, or a test routed through LibsqlStorage::open_in_memory while the clause claims on-disk. THIS IS THE ORACLE.",
     "GUARD: AN EMPTY CHANGED SET WITH NO FRONTIER STILL SUCCEEDS. REFUTING OBSERVATION: any existing frontier-less ingest test in crates/hylla-ingest reddening. TP-2-A-8c ruled the pipeline STORES None rather than refusing; the refusal is conditional on there being something to mark.",
     "GUARD: NO COMPILED DEFAULT FRONTIER IS INTRODUCED anywhere on this path. REFUTING OBSERVATION: a frontier literal or fallback constant in crates/hylla-ingest/src. Inventing one to make the refusal go away is the hardcodes-nothing violation that would look like progress.",
-    "GUARD, may only say NO: THE FILE SCOPE IS crates/hylla-ingest/src/pipeline.rs ONLY, and IngestError is declared there at :121 rather than in a separate error module. REFUTING OBSERVATION: a new file created under crates/hylla-ingest/src, or any hunk outside pipeline.rs."
+    "GUARD, may only say NO: THE FILE SCOPE IS crates/hylla-ingest/src/pipeline.rs ONLY, and IngestError is declared there at :121 rather than in a separate error module. REFUTING OBSERVATION: a new file created under crates/hylla-ingest/src, or any hunk outside pipeline.rs. INSTRUMENT: git diff --stat must name crates/hylla-ingest/src/pipeline.rs and nothing else, and git status --short must show no new file under crates/hylla-ingest/src."
   ],
   "context_blocks": [
     {
@@ -75,6 +75,11 @@
       "ts": "2026-08-29T23:45:00Z",
       "author": "orchestrator",
       "body": "PLAN-REVIEW NOTE from the round-2 proof lens; verdict was REFUTED. GUARD 4 DESCRIBED A RECORD STATE THAT NO LONGER EXISTS -- and the stale half was MINE. I removed the non-existent crates/hylla-ingest/src/error.rs from paths but left the guard text asserting paths still names it, so a builder would read a clause claiming a scope entry that is absent and either hunt a phantom file or believe its scope is wider than declared. The sizing_rederived block carried the same stale premise while sizing.prod_files already read 1. REPAIRED SINCE: guard 4 restated to the scope that actually holds, stale block dropped. Everything else in the node is sound -- the oracle is a genuine single one, the three guards say only NO, and the workspace-wide gate step is correctly required even though no E0004 is predicted."
+    },
+    {
+      "ts": "2026-08-29T18:06:00Z",
+      "author": "planner",
+      "body": "CLAUSE 1 CLAIMED AN ON-DISK READBACK WITH NO PRECEDENT IN THE CRATE. rg -c open_local over crates/hylla-ingest/src and crates/hylla-ingest/tests returns ZERO; every storage in that suite is open_in_memory across eleven files. The clause now names LibsqlStorage::open_local at crates/hylla-storage-libsql/src/lib.rs:976, names the in-memory trap as a refuting observation, and records that both dependencies already exist - hylla-storage-libsql at crates/hylla-ingest/Cargo.toml:55, tempfile at :57 - so no dep request reaches the orchestrator. This is the same treatment TP-2-A-8f-3 and TP-2-A-8f-4 already carry under 8f clause A7. Guard 4 also gained the instrument it lacked: git diff --stat naming pipeline.rs only, and git status --short showing no new file under crates/hylla-ingest/src."
     }
   ],
   "outcome": null

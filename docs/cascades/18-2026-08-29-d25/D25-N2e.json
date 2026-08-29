@@ -25,7 +25,7 @@
   "acceptance": [
     "THE ORACLE: a declared single-agent workflow read out of a real settings.db runs through the real Engine and the real WorkflowAgentSpawner, and the child audit run id carried in AgentOutcome is READ BACK out of a real on-disk audit.db by that id. The row is the evidence; a returned RunReport is not.",
     "GUARD: an Ok RunReport whose status is Failed stays Ok. crates/hylla-workflow/src/engine.rs:431-459 reserves Err for infra failures and returns a failed run as an Ok disposition, and collapsing the two loses a distinction the engine deliberately maintains.",
-    "GUARD: the entry point takes the D25-N2d proof type, the D25-N2a declaration, and the D25-N2c run identities, and constructs none of them itself."
+    "GUARD: the entry point takes, and constructs NONE of, FIVE things - the D25-N2d proof type, the D25-N2a declaration, the D25-N2c run identities, the ROUTE TABLE the D25-R3 resolver produced (crates/hylla-harness/src/workflow.rs:235 WorkflowAgentSpawner::new takes routes as its first argument, so a table built inside this entry point would be a compiled route surface), and the CancelToken crates/hylla-workflow/src/engine.rs:689 Engine::run requires. A parameter list shorter than five is the falsifier for this clause."
   ],
   "context_blocks": [
     {

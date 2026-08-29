@@ -1,0 +1,37 @@
+{
+  "id": "MD-36-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD-36",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof for MD-36",
+  "objective": "Grade an oracle repair on a paste-to-terminal surface. The code was already safe; the test graded the wrong property, accepting any string that omitted our binary's name. Confirm the new assertion checks RUNNABILITY rather than branding, that the substring check was replaced rather than merely supplemented, that the ordinary path still renders a usable command, and that the adapter Display is covered. Confirm the falsifier was RUN and that the old assertions demonstrably passed against the pasteable string.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The fallback is asserted unrunnable by shell-splitting, verified by running it",
+    "The ordinary path still renders a runnable command with single-token arguments",
+    "The adapter Display carries the same hostile-key assertion"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the suites and read the diff. FALSIFIER for this twin's own work: name the exact string and assertion output that make each finding true."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-36",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

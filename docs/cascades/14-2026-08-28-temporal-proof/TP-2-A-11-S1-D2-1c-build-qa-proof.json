@@ -1,0 +1,37 @@
+{
+  "id": "TP-2-A-11-S1-D2-1c-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-11-S1-D2-1c",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof for TP-2-A-11-S1-D2-1c",
+  "objective": "Grade a rustdoc narrowing. The doc required a payload-version bump whenever the receipt's vocabulary grows; a sibling correctly refuses to bump for an additive defaulted field, because the version is tested BEFORE decode and a bump would reject in-flight checkpoints. Confirm the narrowed text scopes the rule to interpretation-changing wire enum variants, that the constant is untouched, that only comment lines changed, and that the falsifier was RUN -- bumping the constant must redden the resume tests.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The narrowed rustdoc states a rule the shipped receipt path obeys",
+    "The constant is unchanged and only doc lines were touched",
+    "The bump falsifier was executed and went red"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the suites and read the diff. FALSIFIER for this twin's own work: name the exact text and command output that make each finding true."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-11-S1-D2-1c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

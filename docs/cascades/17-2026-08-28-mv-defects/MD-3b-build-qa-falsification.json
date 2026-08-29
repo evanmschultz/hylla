@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: MD-3b",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: The behaviour. run_search returns the typed refusal, and the refusal must fire before any work is done - a caller whose filter was silently dropped has already paid for an embedding call.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MD-3b"
@@ -33,5 +33,11 @@
   "target_id": "MD-3b",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "THE TYPED REFUSAL IS ERASED BEFORE THE CALLER SEES IT. VectorRefusal is flattened into ToolError::VectorModeUnsupported { detail: String } at search.rs:428, so an MCP caller cannot branch on one of the four typed variants -- which is the entire point of minting them. SECOND, A SUBSTRING DEFEAT: the helper only checks that the detail contains the parameter name and the reason, so ONE generic detail concatenating all four parameter names and all four reasons passes every assertion while returning no filter-specific cause. THIRD, A STORAGE-OBSERVER GAP: the clause requires a panic or a counter asserted at zero, and the implementation instead uses schema-less libsql and checks that an unfiltered control errors -- so a pre-refusal read that performs and swallows real storage work leaves every recorded test passing, and the MCP caller pays for work the contract promised would not happen."
+    ],
+    "ts": "2026-08-30T03:00:00Z"
+  }
 }

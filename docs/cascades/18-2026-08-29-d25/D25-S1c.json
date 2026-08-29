@@ -6,12 +6,13 @@
   "kind": "build",
   "lens": null,
   "title": "A summary agent task text comes from the registered template for its node type and action",
-  "objective": "AgentRoute.task_text at crates/hylla-harness/src/workflow.rs:95 is per-invocation, so something must produce it. HYLLA.md section 1 requires per node-TYPE times ACTION registered templates with NO generic fallback, and crates/hylla-llm/src/prompts/mod.rs:92 already implements the fail-loud UnknownNodeType arm. The settings prompt_templates table has readers - crates/hylla-fe-api/src/bin/devserver.rs:990 and app/src-tauri/src/settings_cmds.rs:267 - but both are EDITOR surfaces; nothing binds a template to a spawned agent task text. This droplet is that binding and nothing else. Hosted in hylla-cli because it is the one crate reaching every surface with NO manifest change: hylla-enrich at crates/hylla-cli/Cargo.toml:25, hylla-llm at crates/hylla-cli/Cargo.toml:28, hylla-runtime at crates/hylla-cli/Cargo.toml:34.",
+  "objective": "The summary agent needs a task text, and TWO prompt surfaces exist. crates/hylla-llm/src/prompts/mod.rs:143-163 PromptKind::ALL is a COMPILED array of nineteen keys whose bodies are &'static str; crates/hylla-settings/src/prompt.rs:64 prompt_get reads the settings.db prompt_templates table, which is user-editable and whose only readers today are EDITOR surfaces (crates/hylla-fe-api/src/bin/devserver.rs:990, app/src-tauri/src/settings_cmds.rs:267). HYLLA.md section 1 rules the declared surface wins: our defaults ship as user-editable DEFINITIONS, and a compiled constant a user cannot override by declaration is a violation even when its value is the one we want. So the summary path binds settings.db prompt_templates by node-TYPE times ACTION, with NO generic fallback and NO compiled fallback - a missing row is fail-loud, exactly as crates/hylla-llm/src/prompts/mod.rs:92 already fails loud on an unknown kind. This droplet is that binding and nothing else. Hosted in hylla-cli, which reaches hylla-settings at crates/hylla-cli/Cargo.toml:31, hylla-enrich at :25, hylla-llm at :28 and hylla-runtime at :34 with NO manifest change. hylla-cli does NOT carry hylla-harness, so this droplet names no hylla-harness type: its product is a String handed to the D25-R3b resolver argument.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
     "D25-W2",
-    "D25-S0"
+    "D25-S0",
+    "D25-R3b"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/enrich.rs",
@@ -23,10 +24,12 @@
     "hylla-runtime"
   ],
   "acceptance": [
-    "THE ORACLE: for a node of type function with action summarize, the task_text handed to the spawn equals the registered template rendered with the node content fenced, byte for byte against a direct prompts::lookup in the same test. A node of an unregistered type in the same test returns the fail-loud UnknownNodeType error and NO task_text is produced, so the binding is not a passthrough.",
-    "GUARD: there is no generic fallback template and no default action. crates/hylla-llm/src/prompts/mod.rs:92 makes an unknown kind an error and this path must not catch it.",
-    "GUARD: the node content enters through the injection fence, never concatenated into the instruction stream. Corpus content is untrusted per HYLLA.md section 1.",
-    "GUARD: no dependency line is added. Every crate this droplet names is already a direct dependency of hylla-cli; if that turns out to be untrue at build time, report BLOCKED rather than editing a manifest."
+    "THE ORACLE: with a real settings.db holding a prompt_templates row for node_type function and action summarize, the task text produced for a function node equals that ROW BODY with the node content fenced; UPDATING the row to different bytes and producing again yields the updated text. Same database, same call, one row edited - the edit is the falsifier and the pair is one observation. It is unsatisfiable by any path reading crates/hylla-llm/src/prompts/mod.rs PromptKind bodies at produce time, because editing a settings row cannot change a &'static str.",
+    "GUARD: DELETING the row is a typed fail-loud error and NO task text is produced. No generic fallback, no default action, and no fall-back to the compiled registry - crates/hylla-llm/src/prompts/mod.rs:92 already fails loud on an unknown kind and this path must not soften it into a substitution.",
+    "GUARD: the node content enters through the injection fence, never concatenated into the instruction stream. Corpus content is untrusted per HYLLA.md section 1, and crates/hylla-llm/src/prompts/mod.rs:184 Template::render is the existing fence contract this path reuses.",
+    "GUARD: the product is a String. hylla-cli carries no hylla-harness (crates/hylla-cli/Cargo.toml lists hylla-runtime at :34 and hylla-audit at :35 and no hylla-harness), so this droplet may not name AgentRoute, SpawnCredentials, Policy or UpstreamCommand. The text crosses to the spawn as the D25-R3b resolver argument, inside hylla-runtime.",
+    "GUARD: no dependency line is added. Every crate this droplet names is already a direct dependency of hylla-cli; if that turns out to be untrue at build time, report BLOCKED rather than editing a manifest.",
+    "ESCALATION, orchestrator-owned, and it blocks the ORACLE fixture rather than the design: crates/hylla-settings/src/migrate.rs creates prompt_templates at :77 and seeds ZERO rows into it. So on a real migrated settings.db every summary fails loud on an absent row. Shipping our nineteen compiled bodies as SEEDED, user-editable rows is what HYLLA.md section 1 requires of a default definition, but WHERE that seeding happens - a migration, a hylla prompt seed command, or a downloadable asset - is unruled and no node in this cascade owns it. D25-S0 reports it; the orchestrator rules it."
   ],
   "context_blocks": [
     {
@@ -48,10 +51,28 @@
       "label": "lookup, the registry entry point this binding calls"
     },
     {
+      "ref": "crates/hylla-settings/src/prompt.rs:64",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "prompt_get - the declared surface this binding reads"
+    },
+    {
+      "ref": "crates/hylla-settings/src/migrate.rs:77",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the prompt_templates DDL - created empty, zero rows seeded"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:143-163",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "PromptKind::ALL - nineteen COMPILED keys, the default definition rather than the bound surface"
+    },
+    {
       "ref": "crates/hylla-harness/src/workflow.rs:95",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "AgentRoute.task_text - the per-invocation field this droplet fills"
+      "label": "AgentRoute.task_text - the destination, reached via the D25-R3b resolver argument and NOT nameable from hylla-cli"
     }
   ],
   "sizing": {
@@ -61,9 +82,9 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E \"test(enrich)\"",
-    "FALSIFIER, RUN IT AND OBSERVE RED: replace the registry lookup with an inline task string. The byte-for-byte comparison against prompts::lookup MUST FAIL. Revert before reporting.",
-    "SECOND FALSIFIER, RUN IT AND OBSERVE RED: catch the UnknownNodeType error and substitute a generic template. The unregistered-type case MUST FAIL by producing a task_text. Revert before reporting."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(enrich)'",
+    "FALSIFIER, RUN IT AND OBSERVE RED: read the body from prompts::lookup instead of the settings row. The edited-row case MUST FAIL by producing the compiled bytes after the row changed. Revert before reporting.",
+    "SECOND FALSIFIER, RUN IT AND OBSERVE RED: catch the missing-row error and substitute the compiled registry body. The deleted-row case MUST FAIL by producing a task text. Revert before reporting."
   ],
   "unknowns": [],
   "seams": [],

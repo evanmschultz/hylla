@@ -1,0 +1,70 @@
+{
+  "id": "D25-R3c",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The sealed base policy loads through lagom_config, and default-presence drop survives the load",
+  "objective": "A resolved AgentRoute carries base_policy: Policy at crates/hylla-harness/src/workflow.rs:102, the sealed capability CEILING the per-spawn overlay may only NARROW. crates/hylla-runtime/Cargo.toml:25-28 records why the load path is not free: a raw toml::from_str::<Policy> SILENTLY coerces default-presence drop to Keep, turning a sealed allowlist into an open one, and lagom-config is a direct dependency of hylla-runtime precisely so the kebab-aware loader is available. hylla-harness deliberately does NOT own this: crates/hylla-harness/src/gate.rs:17-20 states loading base from packaging/lagom TOML is lagom_config::load's job and this crate stays on lagom-core. So the load belongs here, and this droplet is it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-R2"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/routes.rs"
+  ],
+  "crates": [
+    "hylla-runtime",
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "THE ORACLE: loading packaging/lagom/enrichment.toml through this path yields a Policy whose default_presence is Drop, and the SAME bytes parsed with raw toml::from_str yield Keep in the same test. One file, two readers, and the divergence IS the observation - it is unsatisfiable by any raw parse and it fails loudly if lagom-config is swapped out.",
+    "GUARD: a packaging path that does not exist is a typed refusal naming the PATH, never an empty Policy. An empty Policy under default-presence Keep is an open ceiling.",
+    "GUARD: no dependency line is added. lagom-config is already crates/hylla-runtime/Cargo.toml:28; if that turns out untrue at build time, report BLOCKED rather than editing a manifest."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-runtime/Cargo.toml:25-28",
+      "anchor_state": "existing",
+      "kind": "config",
+      "label": "the lagom-config dep and the comment naming the drop-to-Keep coercion"
+    },
+    {
+      "ref": "crates/hylla-harness/src/gate.rs:17-20",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the layering note putting lagom_config::load outside hylla-harness"
+    },
+    {
+      "ref": "crates/hylla-harness/src/workflow.rs:100-102",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "AgentRoute.base_policy - the sealed ceiling this load produces"
+    },
+    {
+      "ref": "packaging/lagom/enrichment.toml",
+      "anchor_state": "existing",
+      "kind": "config",
+      "label": "the sealed five-tool allowlist used as the fixture"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 25,
+    "test_loc": 55,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(routes)'",
+    "FALSIFIER, RUN IT AND OBSERVE RED: replace the lagom_config load with toml::from_str::<Policy>. The Drop assertion MUST FAIL by reading Keep. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

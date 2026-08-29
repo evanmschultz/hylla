@@ -1,0 +1,39 @@
+{
+  "id": "TP-2-A-11-S1-D2-1c",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-11-S1-D2-1",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the payload-version rustdoc forbids what the receipt field correctly does",
+  "objective": "crates/hylla-storage/src/traits.rs:1205-1209 states that INGEST_RECEIPT_PAYLOAD_VERSION MUST advance whenever the receipt's omission or outcome VOCABULARY grows. A sibling droplet adds a field to ReceiptSeed and its guard FORBIDS advancing that constant -- correctly, and the reasoning is byte-verified: validate_checkpoint_payload tests the STORED version column before any decode, so a bump would reject every in-flight checkpoint and destroy a resumable ingest rather than protect it. RULED, so a later droplet does not obey the doc and break the ingest: THE RUSTDOC'S SCOPE IS THE WIRE ENUMS, NOT EVERY FIELD. Its own stated hazard is #[serde(other)] Unknown degradation -- an old binary silently folding a new variant into a catch-all and reporting the wrong outcome. A plain Vec<NodeId> field carrying serde(default) creates no such degradation: an old receipt decodes to empty, which is the honest value for a run that predates the field. THE FIX IS THE DOC, NOT THE CONSTANT. Narrow the sentence to say what it actually protects.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE RUSTDOC STATES A RULE THE CODE OBEYS. It scopes the must-advance requirement to changes that alter how an OLD binary INTERPRETS an existing wire value -- new enum variants reaching a catch-all -- and says plainly that an additive field with serde(default) is not that case. REFUTING OBSERVATION: the narrowed text still requiring a bump for an additive defaulted field, or widening into a rule the shipped receipt path violates.",
+    "GUARD, may only say NO: INGEST_RECEIPT_PAYLOAD_VERSION is UNCHANGED. REFUTING OBSERVATION: any diff line touching that constant's value.",
+    "GUARD, may only say NO: comment text only. Every hunk is inside a doc comment, so no behaviour changes. REFUTING OBSERVATION: any change to an executable line."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage -p hylla-ingest. git diff -U0 -- crates/hylla-storage/src/traits.rs must show no line changing the constant's value, and every hunk inside the doc comment. FALSIFIER, MUST BE RUN AND GO RED: bump the constant and watch the checkpoint-resume tests fail -- that red is what proves the guard forbidding the bump is protecting something real, and a green suite over a doc edit proves nothing on its own."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

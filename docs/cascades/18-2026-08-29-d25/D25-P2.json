@@ -54,10 +54,16 @@
       "label": "the empty-env synthesis itself - env: BTreeMap::new() - which is why an api-key route may be unspawnable"
     },
     {
+      "ref": "crates/hylla-settings/src/harness.rs:353-363",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the eleven row.get column reads - env is not among them"
+    },
+    {
       "ref": "crates/hylla-settings/src/harness.rs:364",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "end of the row.get column reads - no env column is read here and none exists"
+      "label": "blank - the column reads end at :363"
     }
   ],
   "sizing": {

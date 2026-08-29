@@ -1,0 +1,64 @@
+{
+  "id": "D25-N2f",
+  "cascade": "d25",
+  "parent": "D25-N2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The run is cancellable from outside, because the token is a caller argument",
+  "objective": "crates/hylla-workflow/src/engine.rs:689 is Engine::run(&self, spec: RunSpec, cancel: CancelToken) - a TENTH composition input beside the nine D25-N2 enumerates. CancelToken at crates/hylla-workflow/src/engine.rs:70 carries both Default (:75) and new() (:83), so a composition site that writes CancelToken::default() compiles, passes every other clause in this drop, and leaves the run EXTERNALLY UNCANCELLABLE - against HYLLA.md section 8, every task cancellable. RunStatus::Cancelled at crates/hylla-workflow/src/engine.rs:442 is the disposition that makes the difference observable. This droplet makes the token a required parameter of the entry point and proves the caller can reach it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-N2e"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/run.rs"
+  ],
+  "crates": [
+    "hylla-runtime",
+    "hylla-workflow"
+  ],
+  "acceptance": [
+    "THE ORACLE: a caller holding the CancelToken it handed to the entry point calls cancel on it and the run terminates with RunReport.status == RunStatus::Cancelled; the SAME declaration driven with a token that is never cancelled terminates Completed. One test, one pair, and the only thing that differs between the arms is a call the CALLER made on a handle it owns - a token minted inside the entry point makes the Cancelled arm unreachable.",
+    "GUARD: the token is a required parameter of the entry point signature. No Default, no new() call, no Option defaulted inside hylla-runtime - if the signature can be called without one, the oracle above is satisfiable by accident.",
+    "GUARD: the SAME token instance reaches Engine::run. Proved by cancelling AFTER the entry point has been entered rather than before, so a clone-and-discard cannot pass."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-workflow/src/engine.rs:689",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "Engine::run - the cancel parameter no clause in this drop named"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/engine.rs:63-117",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "CancelToken with Default at :75 and new() at :83 - both bypasses"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/engine.rs:436-443",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "RunStatus::Cancelled - the observable disposition"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 20,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(run)'",
+    "FALSIFIER, RUN IT AND OBSERVE RED: replace the caller-supplied token with CancelToken::default() inside the entry point, keeping the parameter. The Cancelled arm MUST FAIL by reporting Completed. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -11,7 +11,9 @@
   "risky": true,
   "blocked_by": [
     "D25-S",
-    "D25-S3c"
+    "D25-S3c",
+    "D25-R3d",
+    "D25-N2f"
   ],
   "paths": [
     "crates/hylla-runtime/src",
@@ -24,11 +26,13 @@
     "hylla-settings"
   ],
   "acceptance": [
-    "THE ORACLE: for EVERY compiled bound this cascade introduces, the audit names either the declaration it resolves from or reports it as a VIOLATION. The surface is not a token list: a grep for constant, default, unwrap_or, unwrap_or_default and unwrap_or_else passes SpawnEngine::new(4), RetryPolicy::none(), Engine::new with a literal 4 as its max_concurrency argument, hook_seed set to 0, and a broadcast capacity written inline - every one of which is a compiled policy. The audit therefore reads every CONSTRUCTOR CALL and every INLINE LITERAL on the landed diff for these seven classes: agent routes, retry, concurrency bounds, event channel capacity, cache and run-tree roots, prompt actions, and model or reasoning-effort selection. A value a user cannot override by declaration is a violation even when its value is the one we want.",
+    "THE ORACLE: for EVERY compiled bound this cascade introduces, the audit names either the declaration it resolves from or reports it as a VIOLATION. The surface is not a token list: a grep for constant, default, unwrap_or, unwrap_or_default and unwrap_or_else passes SpawnEngine::new(4), RetryPolicy::none(), Engine::new with a literal 4 as its max_concurrency argument, hook_seed set to 0, CancelToken::default(), and a broadcast capacity written inline - every one of which is a compiled policy or a discarded external handle. The audit therefore reads every CONSTRUCTOR CALL and every INLINE LITERAL on the landed diff for these NINE classes: agent routes, retry, concurrency bounds, event channel capacity, cache and run-tree roots, cancellation handles, prompt bodies, model or reasoning-effort selection, and lagom base-policy loading. A value a user cannot override by declaration is a violation even when its value is the one we want.",
+    "THE CANCELLATION CLASS IS SEPARATE BECAUSE NO TOKEN TEST CATCHES IT. crates/hylla-workflow/src/engine.rs:70 CancelToken carries Default at :75 and new() at :83, and crates/hylla-workflow/src/engine.rs:689 Engine::run requires one. A composition site writing CancelToken::default() or CancelToken::new() is not a constant, not an unwrap_or and not a literal - it falls in none of the value classes above - yet it makes the run externally uncancellable against HYLLA.md section 8. The audit reads every CancelToken construction on the diff and confirms each one is in a test, never on the entry-point path, which D25-N2f is built to guarantee.",
+    "THE PROMPT CLASS IS ABOUT WHICH SURFACE IS READ, not whether a prompt is mentioned. crates/hylla-settings/src/prompt.rs:64 prompt_get is the user-editable declared surface; crates/hylla-llm/src/prompts/mod.rs:143-163 PromptKind::ALL is nineteen compiled &'static str bodies. A production summary path calling prompts::lookup at produce time is a VIOLATION; the same bodies SEEDED into prompt_templates and read back through prompt_get is the conformant shape. The audit states which of the two each production call site does.",
     "Distinguishes a compiled BOUND from arithmetic. A literal appearing in an index computation, a test fixture, or a slice length is not a policy; a literal reaching a constructor argument, a struct field initializer, or a serde default IS. The audit states which test it applied to each hit, so a reader can disagree with a classification rather than only with the verdict.",
-    "Names every place a missing declaration produces something other than a typed fail-loud error surfacing the real cause upward - including crates/hylla-workflow/src/engine.rs:669, where an assert aborts the process on a declared max_concurrency of 0, and confirms D25-N2b made it unreachable from this path.",
+    "Names every place a missing declaration produces something other than a typed fail-loud error surfacing the real cause upward - including crates/hylla-workflow/src/engine.rs:669, where an assert aborts the process on a declared max_concurrency of 0, and confirms D25-N2b made it unreachable from this path. Also including an EMPTY pin_tools reaching crates/hylla-harness/src/gate.rs:620, which mints an overlay pinning nothing and errors nowhere, and confirms D25-R3d made that a refusal.",
     "Confirms no workflow, fusion, judge, hook kind, review taxonomy or isolation posture became a compiled match arm anywhere in the landed diff.",
-    "Confirms no dependency line was added by any builder. crates/hylla-runtime/Cargo.toml and crates/hylla-cli/Cargo.toml are diffed against their pre-cascade state and every change is attributable to a recorded orchestrator ruling.",
+    "Confirms no dependency line was added by any builder. crates/hylla-runtime/Cargo.toml and crates/hylla-cli/Cargo.toml are diffed against their pre-cascade state and every change is attributable to a recorded orchestrator ruling - the hylla-config addition D25 ruled for hylla-runtime is expected; anything else is not.",
     "Read-only. Produces findings, never edits."
   ],
   "context_blocks": [

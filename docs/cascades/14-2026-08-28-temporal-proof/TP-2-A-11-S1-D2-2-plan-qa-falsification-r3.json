@@ -1,0 +1,38 @@
+{
+  "id": "TP-2-A-11-S1-D2-2-plan-qa-falsification-r3",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-11-S1-D2-2",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification round 3 for TP-2-A-11-S1-D2-2",
+  "objective": "ROUND 3. Read the recorded evidence on this node before starting -- the repairs that landed are real and re-litigating them wastes the round. The round-2 findings were narrow and named, and the substantive one was answered with a genuine instrument: the replay guard now grades off artifact_mutation_epoch rather than set equality, because every write unit bumps that epoch in its own transaction while the replay path issues zero storage calls -- so replay is 0, retry-to-finalize is exactly 1, and a re-firing mark makes them 1 and 2. An idempotent writer defeated the old equality; it cannot defeat this. GRADE THE REPAIRS AGAINST BYTES: is every oracle the acceptance names actually EXECUTED by the validation plan, does each guard only say NO, and does each persistence claim open libsql on disk rather than in memory? Re-derive every anchor.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Each round-2 finding is settled against real bytes",
+    "Every oracle the acceptance names is confirmed EXECUTED by the plan",
+    "Every persistence claim is checked for on-disk versus in-memory libsql",
+    "Measured sizing is re-derived and REPORTED; no verdict turns on a count"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run every command the target names and re-derive every anchor. FALSIFIER for this twin's own work: every finding names the exact bytes or output that makes it true."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-11-S1-D2-2",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

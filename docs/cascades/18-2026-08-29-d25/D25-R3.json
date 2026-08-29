@@ -11,7 +11,8 @@
   "risky": true,
   "blocked_by": [
     "D25-R2",
-    "D25-N1b"
+    "D25-N1b",
+    "D25-R3c"
   ],
   "paths": [
     "crates/hylla-runtime/src/routes.rs"
@@ -24,7 +25,7 @@
   "acceptance": [
     "THE ORACLE: with a real settings.db holding a declared route for agent_type summarizer, resolving summarizer yields an AgentRoute; DELETING that row and resolving summarizer again returns a typed RuntimeError naming the agent_type. Same database, same call, one row removed - the deletion is the falsifier and the pair is one observation.",
     "GUARD: the refusal names the agent_type and no row content. An agent_type came from the definition and is safe to echo; a stored route field is not.",
-    "GUARD: no fallback exists anywhere on this path - no default row, no first-row-wins, no seeded builtin. crates/hylla-settings/src/harness.rs:382 default_profiles is a compiled default-profile constructor already present in the tree and MUST NOT be reached from this resolver."
+    "GUARD: a declared route naming a harness profile with no row in harness_profiles is a typed refusal naming the PROFILE, never a substitution. crates/hylla-settings/src/harness.rs:253 seeds default_profiles() into every migrated settings.db, so profiles named claude, codex and omp are PRESENT in the real fixture -- a resolver written as first-row-wins, or as fall-back-to-claude, would silently succeed, and this clause is what turns that red. A clause forbidding the resolver to REACH crates/hylla-settings/src/harness.rs:409 default_profiles cannot fail: it is a private fn in another crate."
   ],
   "context_blocks": [
     {
@@ -40,10 +41,22 @@
       "label": "the AgentRoute docstring stating a wiring crate resolves everything from settings.db up front"
     },
     {
+      "ref": "crates/hylla-settings/src/harness.rs:409",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "default_profiles - private fn returning the three compiled default profiles"
+    },
+    {
+      "ref": "crates/hylla-settings/src/harness.rs:253",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the seed loop that puts default_profiles() rows into every migrated settings.db"
+    },
+    {
       "ref": "crates/hylla-settings/src/harness.rs:382",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "default_profiles - a compiled default-profile constructor this resolver must never reach"
+      "label": "a CorruptRow construction inside row_to_profile - NOT default_profiles"
     }
   ],
   "sizing": {

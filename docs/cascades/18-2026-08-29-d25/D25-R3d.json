@@ -1,0 +1,65 @@
+{
+  "id": "D25-R3d",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "An empty pin_tools list is a typed refusal, never a silently unpinned authority surface",
+  "objective": "AgentRoute.pin_tools at crates/hylla-harness/src/workflow.rs:103-105 is the live tools/list ToolDef set the authority compiler reads and lagom validate confirms pins against. hylla-runtime CANNOT enumerate it: crates/hylla-runtime/Cargo.toml carries neither hylla-mcp nor rmcp, while ToolDef is re-exported at crates/hylla-harness/src/lib.rs:39 from lagom_core - so the TYPE is nameable and Vec::new() COMPILES. That is the dangerous shape. crates/hylla-harness/src/gate.rs:620-623 iterates the supplied slice, so an EMPTY slice pins nothing, mints an overlay with no pinned args, and validate then confirms an empty pin set successfully. The sealed ceiling still projects, but the per-spawn artifact and branch pins that ARE the authority model are simply absent, with no error anywhere. This droplet makes that state impossible to reach silently.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-R3b"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/routes.rs"
+  ],
+  "crates": [
+    "hylla-runtime",
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "THE ORACLE: resolving a route whose sealed base policy projects at least one authority-shaped tool, with an EMPTY pin_tools argument, returns a typed hylla-runtime error naming the policy; the SAME resolution with the matching ToolDefs supplied yields an AgentRoute whose compiled overlay pins artifact_id and branch on that tool. One pair, and the refusing arm is unreachable for any resolver that accepts Vec::new().",
+    "GUARD: the refusal names the POLICY and the tool NAMES, never a schema body or an argument value. A pinned value is an artifact id or a branch a user did not ask to have echoed.",
+    "GUARD: a base policy that projects NO authority-shaped tool admits with an empty pin list, and the same test asserts it. Otherwise the refusal is a blanket ban rather than a check, and a genuinely read-only route becomes unspawnable.",
+    "ESCALATION, and it is a real limitation rather than a defect in this droplet: nothing in hylla-runtime can PRODUCE the ToolDefs the admitting arm needs in production. Where they come from - a hylla-mcp dependency on hylla-runtime, a generated pinned inventory asset, or a caller above hylla-runtime that already deps hylla-mcp - is a FORK for the orchestrator, and until it is ruled the production path refuses rather than pins nothing."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-harness/src/workflow.rs:103-105",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "AgentRoute.pin_tools - live tools/list ToolDefs validate confirms pins against"
+    },
+    {
+      "ref": "crates/hylla-harness/src/gate.rs:600-645",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "compile_authority_overlay - iterates the supplied slice, so an empty slice pins nothing and errors nowhere"
+    },
+    {
+      "ref": "crates/hylla-harness/src/lib.rs:37-41",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the re-export making ToolDef nameable from hylla-runtime without hylla-mcp"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 25,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(routes)'",
+    "FALSIFIER, RUN IT AND OBSERVE RED: accept an empty pin_tools and pass it straight to compile_authority_overlay. The refusing arm MUST FAIL by returning Ok with an overlay that pins nothing. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

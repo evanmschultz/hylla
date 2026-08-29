@@ -6,12 +6,13 @@
   "kind": "build",
   "lens": null,
   "title": "The summary agent runs on a DECLARED route, and deleting the row stops the run",
-  "objective": "DL-193 minimal-set item 2 requires the route surface to cover hylla-INTERNAL agents, not only workflow-declared ones. D25-R3 delivers resolution keyed by agent_type and refuses when no row exists; packaging/lagom/enrichment.toml is a sealed five-tool allowlist that has never had a spawner to consume it. D25-S2c drives a spawn. This droplet makes that spawn resolve its route through the declared surface instead of any internal constant, so the enrichment agent is governed by the same declaration a user-declared workflow agent is.",
+  "objective": "DL-193 minimal-set item 2 requires the route surface to cover hylla-INTERNAL agents, not only workflow-declared ones. D25-R3 delivers resolution keyed by agent_type and refuses when no row exists; D25-R3c loads its sealed base policy through lagom-config; packaging/lagom/enrichment.toml is a sealed five-tool allowlist that has never had a spawner to consume it. D25-S2c drives a spawn. This droplet makes that spawn resolve its route through the declared surface instead of any internal constant, so the enrichment agent is governed by the same declaration a user-declared workflow agent is. It is hosted in hylla-cli, which carries neither hylla-harness nor lagom-config, so everything it can OBSERVE is the typed error, the corpus row and the audit row - the policy-load and pin properties belong to the hylla-runtime children.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
     "D25-S2c",
-    "D25-R3"
+    "D25-R3",
+    "D25-R3c"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/enrich.rs"
@@ -23,8 +24,8 @@
   ],
   "acceptance": [
     "THE ORACLE: with a declared agent_routes row for the summary agent_type the consumer runs and the corpus enrichment lands; DELETING that one row and running again returns a typed error naming the agent_type and leaves the corpus UNCHANGED. Same database, same call, one row removed.",
-    "GUARD: no compiled internal route exists for the summary agent. The resolver from D25-R3 is the only source, and crates/hylla-settings/src/harness.rs:382 default_profiles is not reached.",
-    "GUARD: the declared route base policy is loaded through the lagom-config loader, never raw toml. crates/hylla-runtime/Cargo.toml records that a raw toml parse SILENTLY coerces default-presence drop to Keep, turning a sealed allowlist into an open one."
+    "GUARD: a declared summary route naming a harness profile with no row in harness_profiles is a typed refusal naming the PROFILE, never a substitution. crates/hylla-settings/src/harness.rs:253 seeds default_profiles() rows named claude, codex and omp into every migrated settings.db, so a resolver written as first-row-wins or fall-back-to-claude would silently summarize anyway - this clause is what turns that red. A clause forbidding this path to REACH crates/hylla-settings/src/harness.rs:409 default_profiles cannot fail: it is a private fn in another crate.",
+    "GUARD: this droplet names no hylla-harness and no lagom type. crates/hylla-cli/Cargo.toml carries neither hylla-harness nor lagom-config, so AgentRoute, Policy, SpawnCredentials, UpstreamCommand and the lagom loader are all unreachable here. The sealed-policy load property is owned by D25-R3c inside hylla-runtime, which does carry lagom-config at crates/hylla-runtime/Cargo.toml:28; this droplet observes only the typed error and the corpus."
   ],
   "context_blocks": [
     {
@@ -40,10 +41,22 @@
       "label": "to_harness_profile - the lowering D25-R3 completes and this droplet consumes"
     },
     {
+      "ref": "crates/hylla-settings/src/harness.rs:409",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "default_profiles - private fn returning the three compiled default profiles"
+    },
+    {
+      "ref": "crates/hylla-settings/src/harness.rs:253",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the seed loop putting default_profiles() rows into every migrated settings.db"
+    },
+    {
       "ref": "crates/hylla-settings/src/harness.rs:382",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "default_profiles - the compiled default constructor this path must never reach"
+      "label": "a CorruptRow construction inside row_to_profile - NOT default_profiles"
     }
   ],
   "sizing": {

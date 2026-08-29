@@ -20,6 +20,8 @@
   ],
   "acceptance": [
     "Produces a column list: for each of the eleven fields, exactly one of a named SQL column with its type and nullability, a reference to a named asset such as a lagom policy file id, an in-process construction per DL-176, per-invocation rather than per-route, or FORK. A FORK entry is escalated to the orchestrator and is EXCLUDED from the D25-R1 column set - it is never rounded to a guess and never given a default.",
+    "NAMES THE OWNER OF EVERY NON-COLUMN FIELD, because a field with a classification and no owner is how one reached a builder as Vec::new(). task_text and extra_seed_files are classified per-invocation and owned by D25-R3b as resolver arguments; pin_tools is owned by D25-R3d as a typed refusal on empty; base_policy is owned by D25-R3c as a lagom-config load. This node CONFIRMS OR REFUTES each of those four against the bytes, and a refutation names the bytes that make it true.",
+    "STATES WHERE PRODUCTION pin_tools COME FROM, or escalates it as a FORK. crates/hylla-runtime/Cargo.toml carries neither hylla-mcp nor rmcp, so hylla-runtime cannot enumerate a live tools/list; DL-176 nonetheless ruled the construction in-process here. That is a contradiction between a ruling and a manifest and it is not this node's to resolve - it is this node's to STATE.",
     "States whether SpawnCredentials can be assembled from a settings row at all given that row_to_profile synthesizes an empty env map at crates/hylla-settings/src/harness.rs:388-391, and whether D2-gamma must land before any api-key route can exist.",
     "Zero production LOC changed. Read-only."
   ],
