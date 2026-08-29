@@ -15,7 +15,7 @@
   "acceptance": [
     "A caller selects, PER QUERY, one of three groupings: the existing concept group, the new topological community, or BOTH - and BOTH returns them as distinguishable results a caller can compare, never a silently merged set.",
     "The algorithm, its parameters and its thresholds are DECLARED, not compiled. A compiled constant a user cannot override by declaration violates the first rule of the constitution even when its value is the one we want (DL-196, DL-197).",
-    "Communities are computed over the REAL versioned graph at a caller-supplied snapshot, not over HEAD-only, or the surface must REFUSE a temporal pin with a typed error rather than answer from HEAD - the vector top_k precedent.",
+    "COMMUNITIES ARE COMPUTED AT THE CALLER-SUPPLIED SNAPSHOT. There is NO refusal alternative: node and edge streams already push snapshot predicates into SQL, so the pin is available and refusing it would be a design failure, not compliance. The vector top_k refusal is precedent for a surface that CANNOT answer temporally; this one can.",
     "NO SILENT CAPS: any truncation, iteration bound, or resolution limit is REPORTED.",
     "Measured against graphify's own community output on this repo, with the method and data recorded per the comms rigor rule - parity is the FLOOR, and a claim of parity with no retained artifact is not evidence."
   ],

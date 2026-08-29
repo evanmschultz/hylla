@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Plan-QA falsification: CD",
   "objective": "Attack to REFUTE. Hunt: a clause no test can fail; a vacuous shape (declared-value readback, substring containment, an expectation derived from the value under test); a clause that grades a SPELLING rather than a semantic - measured three times in this repo, once in product code; a COMPILED DEFAULT that a user cannot override, which is the first rule violated by side door and the most likely way this cascade goes wrong; a silent cap on iteration, resolution or truncation; a mutation scheduled to a QA twin rather than a build lane; a fabricated symbol; a droplet over DL-143 budget. TARGET OBJECTIVE: Genuine TOPOLOGICAL community detection - the graphify-parity work DL-173 R2 names as Unit B. It does not exist: zero Louvain, Leiden, modularity, Infomap or SBM code anywhere in the tree. The 2026-08-09 rename of concept_group was a MISNOMER fix and explicitly does NOT satisfy this - a concept group is an embeddings-prefilter-plus-LLM-verdict membership whose members may share NO edges, which is the opposite of a topology-derived community. Developer-ruled MVP, sequenced LAST, and the selection is the CALLER'S at query time, never a compiled default.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -33,5 +33,12 @@
   "target_id": "CD",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol final plan round, HIGH, cross-family: docs/evidence/FINAL_CM_CD_MD_SOL.jsonl",
+      "Verdict line for CD in that capture"
+    ],
+    "ts": "2026-08-28"
+  }
 }

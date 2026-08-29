@@ -20,9 +20,9 @@
   ],
   "acceptance": [
     "A control character - 0x00 through 0x1f, or 0x7f - in either artifact_id or branch is a TYPED rejection at construction, naming which field and which byte class, never a silent strip.",
-    "TAB IS TESTED EXPLICITLY and its treatment is DECIDED rather than inherited: shlex admits tab while rejecting the other C0 bytes. Whichever way it goes, the record says which and why.",
     "A BENIGN ID IS UNAFFECTED - ordinary paths, dots, slashes, hyphens and unicode all still construct. FALSIFIER: a real fixture artifact id from the existing suites failing to construct.",
-    "EVERY EXISTING CONSTRUCTION SITE STILL COMPILES AND ITS SUITE PASSES. This is a validity narrowing on a type the whole workspace builds, so the blast radius is the point, not a footnote."
+    "EVERY EXISTING CONSTRUCTION SITE STILL COMPILES AND ITS SUITE PASSES. This is a validity narrowing on a type the whole workspace builds, so the blast radius is the point, not a footnote.",
+    "TAB IS REJECTED LIKE EVERY OTHER C0 BYTE, and that rejection is tested. shlex admits tab, which is why leaving the decision open contradicted the clause above it: one clause said reject every byte 0x00 through 0x1f, the next let a builder admit 0x09. An artifact id has no legitimate tab."
   ],
   "context_blocks": [],
   "sizing": {
@@ -39,6 +39,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "MY TWO CLAUSES CONTRADICTED EACH OTHER. One mandated rejecting every C0 byte, the next left tab's treatment open because shlex admits it - so a builder could satisfy both by admitting tab and satisfy neither reader. Ruled: tab is rejected. An artifact id has no legitimate tab, and inheriting a quoting library's tolerance into a validity rule is how the looser of two contracts silently wins."
+    }
+  ],
   "outcome": null
 }

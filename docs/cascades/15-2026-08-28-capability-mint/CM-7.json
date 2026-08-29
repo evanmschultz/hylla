@@ -6,7 +6,7 @@
   "kind": "plan",
   "lens": null,
   "title": "Sub-plan: pin the capability to a scope",
-  "objective": "DEVELOPER RULING SOUGHT, not a decision made. The admission table carries NO artifact, branch or snapshot column, so one capability authorises ANY artifact and ANY branch. Pinning them is DEFENSE IN DEPTH and I favour it, but the constitution does NOT compel it: HYLLA section 1's lagom rule governs MCP tool-arg policy for spawned agents, not the admission schema, and DL-186 places unforgeability in the TOOL ALLOWLIST. The residual is narrow - ONE token replayed against a different --branch, since the run surface already takes artifact, branch and snapshot as mandatory arguments. It is a sub-plan because the change is a schema migration widening a shipped type another cascade consumes.",
+  "objective": "DEVELOPER RULING SOUGHT, not a decision made. The admission table carries NO artifact, branch or snapshot column, so one capability authorises ANY artifact and ANY branch. Pinning them is DEFENSE IN DEPTH and I favour it, but the constitution does NOT compel it: HYLLA section 1's lagom rule governs MCP tool-arg policy for spawned agents, not the admission schema, and DL-186 places unforgeability in the TOOL ALLOWLIST. THE RESIDUAL IS THE WHOLE TUPLE, not the branch alone: the row carries no artifact, no branch and no snapshot, so one token authorises any of the three. That the run surface takes all three as arguments is what makes them FORGEABLE by the caller, not what constrains them. It is a sub-plan because the change is a schema migration widening a shipped type another cascade consumes.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -15,7 +15,7 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "DEVELOPER RULING REQUIRED before any droplet is sized. The question is narrow: should ONE capability be replayable against a DIFFERENT --branch than the one it was minted for? Today it can be, because the admission table carries no artifact, branch or snapshot column.",
+    "DEVELOPER RULING REQUIRED before any droplet is sized. The question is narrow: should ONE capability be replayable against a different ARTIFACT, BRANCH or SNAPSHOT than the one it was minted for? All three, decided together - pinning one and leaving two is the appearance of a boundary. Today it can be, because the admission table carries no artifact, branch or snapshot column.",
     "If pinning is ruled: the migration is a TABLE REBUILD, not an ALTER. SQLite cannot add a NOT NULL column without a default, the column contract is documented FROZEN once released, and neither fact was named when this node was written.",
     "SCHEMA VERSION COLLISION: d2-5 also claims audit schema v4, for a unique index on the capability hash. Two cascades minting one version is a silent conflict nothing mechanical prevents - reconcile before either proceeds.",
     "This node widens a type CM-4 locks against by exact column count. That collision is invisible to the shared-file check because this node owns no paths."
@@ -43,6 +43,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "I LEFT THE WITHDRAWN CLAIM LIVE. Round 1 refuted 'the constitution decides it rather than taste' and 'This is REQUIRED, not optional', and I recorded a correction COMMENT while leaving both sentences in the objective. A comment does not retract an objective - the objective is what every downstream QA twin regenerates from, which is exactly how two twins ended up asserting the retracted premise. Objective rewritten; twins regenerated from it."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "I NARROWED THE RESIDUAL TO THE BRANCH AND THE ROW CARRIES NONE OF THE THREE. Artifact, branch and snapshot are all absent from the admission table, so an unscoped token is replayable across every one of them. I had reasoned that the run surface taking all three as mandatory arguments bounded the risk - it does the opposite: caller-supplied arguments are exactly what makes them forgeable. Pinning one of three would be the appearance of a boundary, which HYLLA section 1 calls worse than none."
     }
   ],
   "outcome": null

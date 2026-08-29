@@ -17,7 +17,7 @@
     "The token NEVER lands in any persisted column, any log, or any serialized report - only its hash is stored.",
     "The mint surface is CLI-ONLY. Never an MCP tool, never a workflow node: DL-186 rests unforgeability on the tool allowlist, so an MCP-reachable mint would dissolve the model.",
     "THE CLOSEOUT STATES THE HONEST LIMIT: after this cascade --capability is still accepted and DISCARDED, and verification is d2-5's A4b. Minting a token nothing checks beats a flag nothing can satisfy, but it is not authority - and the closeout is the leaf that carries this, not a sentence with no owner.",
-    "A CAPABILITY'S SCOPE IS DECIDED EXPLICITLY, not left implied. Whether one token may be replayed against a different branch is a developer ruling this cascade SEEKS rather than assumes - CM-7 is the leaf that discharges it."
+    "A CAPABILITY'S SCOPE IS DECIDED EXPLICITLY, not left implied. The admission row carries NO artifact, NO branch and NO snapshot, so an unscoped token is replayable across ALL THREE. The ruling this cascade SEEKS covers the whole authority tuple, not the branch alone - CM-7 is the leaf that discharges it, and any residual left open is named explicitly rather than omitted."
   ],
   "context_blocks": [],
   "sizing": {

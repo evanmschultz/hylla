@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Falsification rerun r2: MD-4",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a clause describing an outcome no test can observe; a fabricated path or symbol; a droplet over DL-143 budget; an over-budget justification a sibling node already contradicts; a crate whose acceptance names an unreachable surface. TARGET OBJECTIVE: OVER BUDGET AS A DROPLET, so it is a sub-plan, and it also carries a genuine design fork the planner must not settle alone. THE DEFECT. test-doubles is a PUBLIC cargo feature at crates/hylla-ingest/Cargo.toml:43-44, anchor_state existing, gating pub mod testing at crates/hylla-ingest/src/lib.rs:32-34, anchor_state existing, which is the fake embedder. Cargo has no stable private-feature mechanism, so any downstream crate can enable it and compile the fake into a production artifact. THE SCOPE IS THREE CRATES, NOT ONE, which is why a single droplet cannot hold it. crates/hylla-llm/Cargo.toml:27-28 declares the same feature, anchor_state existing. crates/hylla-fe-api/Cargo.toml:45 forwards it to hylla-ingest, anchor_state existing, and crates/hylla-fe-api/src/lib.rs:34 re-exports under it, anchor_state existing. app/src-tauri/Cargo.toml:74-76 enables it as a DEV-dependency, anchor_state existing, which is the legitimate consumer the fix must not break. Three production files, three crates, three separate test commands. DEFAULT BUILDS ARE CLEAN. The residual is explicit downstream enabling, so this is a hardening node, not a live break. DESIGN FORK FOR ORCH, do not let a sub-planner pick silently. Option A compiles a hard refusal when the feature is on outside a test or debug build, which is narrow and needs no manifest edit but must be proven not to break the app dev-dependency or a release-profile test run. Option B renames the features to a discouraged private spelling, which is documentation with a compiler-shaped hat and proves nothing. Option C accepts and DOCUMENTS the residual, which is honest and cheap and may be the right answer. WHATEVER THE SUB-PLANNER PRODUCES, EVERY MANIFEST EDIT IS AN ORCH ACTION. Builders never edit manifests. ORDERING. Any child touching hylla-fe-api collides with MD-6, hence the blocked_by, and children touching hylla-ingest and hylla-llm need ordering against each other only if their cargo commands overlap.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -35,5 +35,12 @@
   "target_id": "MD-4",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Sol final plan round, HIGH, cross-family: docs/evidence/FINAL_CM_CD_MD_SOL.jsonl",
+      "Verdict line for MD-4 in that capture"
+    ],
+    "ts": "2026-08-28"
+  }
 }
