@@ -215,13 +215,19 @@ def _redirections(segment: str):
         if c == "\\":
             i += 2
             continue
+        # Lookahead by TUPLE membership, never substring: the slice is empty at
+        # end of segment and an empty string is `in` every string, so the
+        # substring form matched nothing-at-all, walked the index past the end
+        # and crashed the gate whose job is to refuse.
         if c == "<":
-            if segment[i + 1:i + 2] != ">":
-                i += 2 if segment[i + 1:i + 2] in "<&" else 1
+            nxt = segment[i + 1:i + 2]
+            if nxt != ">":
+                i += 2 if nxt in ("<", "&") else 1
                 continue
             i += 2
         elif c == ">":
-            i += 2 if segment[i + 1:i + 2] in ">&" else 1
+            nxt = segment[i + 1:i + 2]
+            i += 2 if nxt in (">", "&") else 1
         else:
             i += 1
             continue

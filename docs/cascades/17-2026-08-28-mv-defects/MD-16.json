@@ -54,6 +54,11 @@
       "ts": "2026-08-29",
       "author": "orchestrator",
       "body": "BYTE-VERIFIED. Both false claims were refuted against the real command tree BEFORE being rewritten, which is the order that matters - the builder located the dispatch arms and the wired-tree parse tests rather than trusting my description of them. The module doc I wrongly flagged was left alone and independently re-verified: hylla-runtime lib.rs:39 is still an empty pub mod run, so the statement is true. Audit stream: 21 calls, graphify first, three Edits across the declared paths, zero git mutations, zero out-of-scope. TWO NEW OBSERVATIONS, both outside the declared paths and correctly not edited. First, workflow.rs:10-11 says hylla-runtime is a crate this one does not yet depend on - but hylla-cli DOES depend on it, since capability.rs:17 imports mint_and_record_root. The 'which' plausibly binds to the empty run module rather than the crate, so it is defensible as written and ambiguous enough that a future reader re-flags it. That is a planner call and I am making it: routed to MD-23. Second, cmd/mod.rs:415-417 says the flatten harness is what capability's own tests MUST use, while capability.rs:165 already parses the real Cli tree - same class, different file, same droplet."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "REFUTED by Sol falsification over the landed droplet, byte-verified by the orchestrator against real bytes. Finding: workflow.rs:10-13 narrates development history ('does not yet depend on', 'is a later droplet'), which HYLLA.md section 8 bans. Orchestrator byte-verified. What shipped here stands and is not reverted; the gap it left open is owned by MD-16-r2, which supersedes this node's completion claim. Evidence: scratchpad/solN.jsonl, last agent_message."
     }
   ],
   "outcome": null

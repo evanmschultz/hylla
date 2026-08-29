@@ -195,6 +195,16 @@ def anchor(name, ref, text=_OMIT):
     return lambda d: edit(d, name, lambda n: n["context_blocks"].append(cb))
 
 
+def block(name, **fields):
+    """Append a context_block built field by field.
+
+    `anchor` always supplies a ref and 'existing'; the routes below are exactly the blocks
+    that omit or deform one of those, so they cannot be expressed through it.
+    """
+    cb = {"kind": "code", "importance": "supporting", "label": "fixture", **fields}
+    return lambda d: edit(d, name, lambda n: n["context_blocks"].append(cb))
+
+
 # Class tags: RB/GA = RED before this rule set, GREEN after. GG = GREEN/GREEN
 # control, unaffected by it. Untagged cases below are GG controls.
 RESULTS = [
@@ -489,6 +499,24 @@ RESULTS = [
     case("[RB/GA] anchor_text that is null", "RED",
          anchor("PC-B1.json", ".claude/skills/cascade/check_nodes.py:1", None),
          needle="anchor_text of type NoneType"),
+
+    # --- the three shapes that reached the END of validation with anchor_text uncompared and
+    # nothing reported. A block with no ref is the worst: the MISSING key was silent too. ---
+    case("[RB/GA] context_block with NO ref key at all", "RED",
+         block("PC-B1.json", anchor_state="existing", anchor_text="def _anchor_miss"),
+         needle="context_block has no usable ref (got None)"),
+    case("[RB/GA] context_block whose ref is only whitespace", "RED",
+         block("PC-B1.json", ref="   ", anchor_state="existing",
+               anchor_text="def _anchor_miss"),
+         needle="context_block has no usable ref (got '   ')"),
+    case("[RB/GA] anchor_state 'new' carrying an anchor_text", "RED",
+         block("PC-B1.json", ref="crates/hylla-model/src/ghost.rs:1",
+               anchor_state="new", anchor_text="fn not_written_yet"),
+         needle="anchor_state 'new' yet carries anchor_text"),
+    # anchor_state 'new' is EXEMPT from existence and bounds by definition, and stays so.
+    case("[GG] anchor_state 'new' with a ref and no anchor_text stays GREEN", "GREEN",
+         block("PC-B1.json", ref="crates/hylla-model/src/ghost.rs:1",
+               anchor_state="new")),
 
     case("comments are EXEMPT — the append-only audit trail is not rewritten "
          "to satisfy a checker", "GREEN",

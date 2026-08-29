@@ -1095,6 +1095,12 @@ mod tests {
     ///
     /// Driven through the production pipeline over the same real over-cap
     /// fixture, never a constructed value.
+    ///
+    /// Identity is built from the ingest inputs, and the expected count comes
+    /// from that fixture-derived set rather than from the output under test: one
+    /// file yields SEVERAL nodes, so a record naming the containing FILE, or a
+    /// self-consistent count agreeing only with itself, leaves the real
+    /// over-cap node unaccounted while the report still looks complete.
     #[tokio::test]
     async fn mcp_ingest_reports_which_node_was_rejected_and_why() {
         let (server, _storage, blob_dir) = server_with_storage().await;
@@ -1105,11 +1111,12 @@ mod tests {
         let blob_root = Utf8PathBuf::from_path_buf(blob_dir.path().to_path_buf())
             .expect("utf8 tempdir")
             .to_string();
+        let artifact_id = "github.com/hylla-io/mcp-rejection-reason-fixture";
 
         let out = server
             .run_ingest(IngestParams {
-                repo: repo_path,
-                artifact_id: "github.com/hylla-io/mcp-rejection-reason-fixture".into(),
+                repo: repo_path.clone(),
+                artifact_id: artifact_id.into(),
                 branch: "main".into(),
                 version: "0.0.1".into(),
                 blob_root: Some(blob_root),
@@ -1117,24 +1124,52 @@ mod tests {
             .await
             .expect("an over-cap rejection is a reported outcome, never a failure");
 
+        let artifact = ArtifactRef::new(artifact_id, "main").expect("artifact");
+        let huge = format!("{repo_path}/huge.rs");
+        let small = format!("{repo_path}/small.rs");
+        let node_id = |path: &str, decl: Option<&str>| {
+            let builder = NodeIdBuilder::new(&artifact).segment(path.to_string());
+            match decl {
+                Some(decl) => builder.segment(decl).build(),
+                None => builder.build(),
+            }
+            .to_string()
+        };
+        // The over-cap file's whole-file node AND its oversized const; its
+        // under-cap sibling's two nodes embed instead.
+        let expected: std::collections::BTreeSet<String> =
+            [node_id(&huge, None), node_id(&huge, Some("CORPUS"))].into();
+        let siblings: std::collections::BTreeSet<String> =
+            [node_id(&small, None), node_id(&small, Some("greet"))].into();
+
         let json = serde_json::to_value(&out).expect("serialize");
         let rejections = json["content_rejections"]
             .as_array()
             .expect("the per-node reasons must survive serialization");
-        // One record per rejected node: a list that reaches the wire but drops
-        // records is as unobservable as no list at all.
+        let reported: std::collections::BTreeSet<String> = rejections
+            .iter()
+            .map(|r| r["node"].as_str().expect("a node identity").to_string())
+            .collect();
         assert_eq!(
-            u64::try_from(rejections.len()).expect("len fits u64"),
-            out.content_rejected_over_cap.expect("a reported count"),
-            "every counted rejection needs its own record: {json}"
+            reported.len(),
+            rejections.len(),
+            "one record per node, never a duplicate standing in for a missing one: {json}"
+        );
+        assert_eq!(
+            reported, expected,
+            "the reported nodes are exactly the over-cap ones: {json}"
+        );
+        assert!(
+            reported.is_disjoint(&siblings),
+            "under-cap siblings embed and are never reported rejected: {json}"
+        );
+        assert_eq!(
+            out.content_rejected_over_cap,
+            Some(u64::try_from(expected.len()).expect("len fits u64")),
+            "the count must agree with the fixture, not merely with its own list: {json}"
         );
 
         for rejection in rejections {
-            let node = rejection["node"].as_str().expect("a node identity");
-            assert!(
-                node.contains("huge.rs"),
-                "only the over-cap file's nodes may be rejected: {node}"
-            );
             assert_eq!(
                 rejection["outcome"], "reject",
                 "a terminal rejection, not a deferred split: {rejection}"
@@ -1153,18 +1188,6 @@ mod tests {
                 "the deciding model must be named: {rejection}"
             );
         }
-
-        // The embedded siblings must NOT appear: a projection that reports every
-        // node as rejected identifies nothing.
-        let rejected: std::collections::BTreeSet<_> = rejections
-            .iter()
-            .map(|r| r["node"].as_str().expect("a node identity").to_string())
-            .collect();
-        assert_eq!(rejected.len(), rejections.len(), "distinct nodes: {json}");
-        assert!(
-            !rejected.iter().any(|node| node.contains("small.rs")),
-            "under-cap siblings embed and are never reported rejected: {json}"
-        );
     }
 
     /// The live-wiring proof for the MCP side: with `HYLLA_DOC__

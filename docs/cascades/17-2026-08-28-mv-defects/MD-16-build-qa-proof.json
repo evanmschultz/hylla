@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: MD-16",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: crates/hylla-cli/src/cmd/workflow.rs:93-95 states that the workflow subcommand is not yet in Commands and that a later droplet owns cmd/mod.rs. Both halves are false: Commands::Workflow and WorkflowAction::Run are wired and cmd/mod.rs parses through them. Hylla INGESTS this repo and agents generate summaries from these bytes, so a docstring describing a prior state of the code teaches the graph our changelog instead of our system - which is why the comment rule is a hard rule rather than style. A SECOND site carries the identical defect: crates/hylla-cli/src/cmd/capability.rs says the capability subcommand is not yet in Commands and that a later droplet owns the dispatch arm. That droplet shipped. Both sites are one class in one crate and are fixed together.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-16"
@@ -33,5 +33,11 @@
   "target_id": "MD-16",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Proof lens. Both rewritten claims verified against the REAL command tree - the variants, the dispatch arms and the wired-tree parse tests all located. The module doc I wrongly flagged is untouched and still true. Diff is two files, one hunk each, comment lines only, zero non-comment lines. NEW FINDING routed to MD-23: cmd/mod.rs:306-308 carries a cascade reference as narrative and describes a prior state, which is the same section 8 class - MD-23 declares that file but named only :415-417."
+    ],
+    "ts": "2026-08-29"
+  }
 }

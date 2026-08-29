@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Vector mode must not silently discard caller filters",
   "objective": "LIVE DEFECT IN MAIN, found by build-QA. The vector arm refuses a version_range and a cursor, but never reads fields, imports, language or kind. All four are KNOWN fields, so deny_unknown_fields accepts them and the arm then discards them. The imports case is the sharpest: without a mode it selects a dedicated import-site reverse lookup; with a mode it is dropped and a free-text nearest-neighbour search runs instead - a different question answered silently. The params rustdoc says verbatim that NO SILENT CAPS applies just as much to 'the input you sent was ignored' as to output truncation, and the shipped wire description enumerates four refusals that do not include these.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "MV-SEAL",
@@ -41,6 +41,39 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "The deliverable I actually wanted was the ENUMERATION, and it is complete: all thirteen caller-settable inputs are accounted for, each either honoured or typed-refused, with zero silently dropped. The honour-vs-refuse rule chosen is the right one and worth recording -- anything applicable ABOVE the storage signature is honoured, and anything the HEAD-only unpaged top_k cannot carry is refused rather than post-filtered, because post-filtering after top_k silently shrinks k below what the caller asked for, which is a second silent cap replacing the first. version_pin is the one conditional: honoured when it semantically resolves to HEAD, refused otherwise, which keeps lagom-pinned spawns working. MEASURED CONSTRAINT WORTH KEEPING: the description could NOT be generated from VectorRefusal::ALL. rmcp-macros 2.1.0 parses the tool description as Option<String> and re-emits it as a literal, so a call expression is rejected outright -- the Expr field in that crate is the post-resolution type, not the accepted input. The staleness lock therefore lives in a test iterating ALL rather than in a generator, and a fifth variant fails that test. ROUTED ONWARD, outside this droplet: scope-binding visibility filtering at search.rs:541-544 shrinks a vector result below k without reporting it. Same shape as the harm fixed here, but it is a server-side authority filter rather than a caller-set field."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "One wire-description string; the enforcement half was already landed by sibling MV-V-b and was correctly not duplicated.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 10,
+        "test_loc": 95,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 0
+        },
+        "prod_loc": {
+          "recorded": 35,
+          "measured": 10
+        },
+        "test_loc": {
+          "recorded": 80,
+          "measured": 95
+        }
+      }
+    }
+  ]
 }

@@ -69,6 +69,11 @@
       "ts": "2026-08-29",
       "author": "orchestrator",
       "body": "BYTE-VERIFIED. The hardened clause paid for itself immediately: the builder found ArtifactRef has THREE entry routes - the constructor, public fields, and a derived Deserialize - and tested each SEPARATELY rather than assuming the constructor covers them. The deserialize test drives real JSON with escaped control bytes, which is the route a constructor check would have missed entirely. It did NOT seal the type, and explained why in a way I accept: validate() is the write-path mirror that new() routes through and that Edge::validate already calls, so the guard covers all three routes at one site; making the fields private would be a workspace-wide refactor across every struct-literal construction and is far outside this droplet. Recorded as an observation rather than done. Byte scan is sound over UTF-8 because continuation bytes are all above 0x7f, so no multibyte character is falsely rejected. Tab is rejected with every other C0 byte per the standing ruling. 189 of 189 green in the package and cargo check --workspace --all-targets clean, so narrowing a type 75 files consume broke no caller. The full-file Write was a deliberate purge of literal control bytes the file had picked up during editing - diff is 137 insertions over 8 deletions across two files, consistent with an additive change rather than a rewrite. Sizing came in UNDER the plan at 1 symbol and about 25 prod LOC because folding the scan into the existing validate() removed the helper I had budgeted for."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "REFUTED by Sol falsification over the landed droplet, byte-verified by the orchestrator against real bytes. Finding: ChangeSet::validate walks nodes and edges only; self.scope is never validated, so a serde-built control-character ArtifactRef reaches persistence in an empty batch (changeset.rs:69-73). Orchestrator byte-verified. What shipped here stands and is not reverted; the gap it left open is owned by MD-1a-r2, which supersedes this node's completion claim. Evidence: scratchpad/solN.jsonl, last agent_message."
     }
   ],
   "outcome": null,
@@ -95,6 +100,31 @@
         "prod_files": {
           "recorded": 1,
           "measured": 2
+        }
+      }
+    },
+    {
+      "ts": "2026-08-29",
+      "by": "build-qa-proof",
+      "basis": "Build-QA proof re-derivation. Test LOC 1.6x the plan; prod under.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 26,
+        "test_loc": 111,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 2,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 38,
+          "measured": 26
+        },
+        "test_loc": {
+          "recorded": 70,
+          "measured": 111
         }
       }
     }

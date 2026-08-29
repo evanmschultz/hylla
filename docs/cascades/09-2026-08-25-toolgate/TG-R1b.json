@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Stop the redirect scanner crashing on a dangling operator",
   "objective": "A segment ending in a redirection operator with no target raises IndexError inside the scanner. The lookahead tests membership of a SLICE in a string, and an empty slice is `in` every string, so at end-of-segment the test passes, the index advances past the end, and the next read is out of range. Both the write and read branches carry the same pattern. It is reached in ORDINARY use because the segment splitter leaves exactly such a trailing operator when it cuts the clobber-bar form. RE-DERIVE the two lookahead sites and the failure handler.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "TG-R1a"
@@ -40,5 +40,28 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "One function, _redirections, +9/-3. Orchestrator byte-verified .claude/hooks/subagent_gate.py:218-231.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 9,
+        "test_loc": 49,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 20,
+          "measured": 9
+        },
+        "test_loc": {
+          "recorded": 45,
+          "measured": 49
+        }
+      }
+    }
+  ]
 }

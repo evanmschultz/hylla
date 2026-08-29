@@ -1,0 +1,40 @@
+{
+  "id": "TP-2-A-8f-5-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-8f-5",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof on TP-2-A-8f-5",
+  "objective": "Grade the DELIVERED diff for TP-2-A-8f-5 on real bytes and real test output, never the builder's account of either. TWO PRIOR ROUNDS OF THIS SEGMENT DIED ON UNOBSERVABLE ASSERTIONS, so the first thing to establish is that the test actually observes the persisted review_due row through a real ingest, and would go red if the frontier never reached the pipeline. A test that passes because it reads back what it wrote, or that asserts a struct holds a value, repeats the defect that killed the previous family. Then re-derive every cited file:line, re-derive the sizing independently since it has drifted two to three times on most nodes measured here, and confirm each falsifier was EXECUTED, went red for the property it claims, and was restored with the restoration proven.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The test observes a persisted corpus row through a real ingest and fails when the frontier does not reach the pipeline",
+    "Every acceptance clause of the target is met or the miss is named",
+    "Every cited file:line resolves",
+    "Sizing re-derived against DL-143",
+    "Each falsifier's literal red output is present and its restoration proven",
+    "No production change outside the declared paths"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-run the target's own validation command, including its feature flags or manifest path where it names them. Read the real diff. Read-only on git."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-8f-5",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

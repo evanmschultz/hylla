@@ -19,17 +19,13 @@
 //! for anything that needs to branch on it, e.g. this module's own tests).
 
 use std::num::NonZeroU32;
-use std::time::Duration;
 
 use anyhow::Context;
 use camino::Utf8Path;
 use hylla_config::{
     Cascade, DataDirs, Layer, PathProvenance, Resolved, ResolvedPath, WEIGHTS_DEFAULTS_TOML,
-    WeightsConfig, models, resolve_data_dirs, resolve_git_identity, resolve_provider_model,
-    resolve_secret_from_env, resolve_weights_config,
+    WeightsConfig, models, resolve_data_dirs, resolve_git_identity, resolve_weights_config,
 };
-use hylla_ingest::embedding::ContentEmbeddingRuntime;
-use hylla_llm::{FallbackPolicy, GuardConfig, OpenAiCompat, TokenCounter};
 use hylla_mcp::{CommitIdentity, TrustGate};
 use hylla_settings::SettingsDb;
 use hylla_storage::Storage;
@@ -238,112 +234,17 @@ pub fn resolve_embed_content_dim(
 /// cascades could disagree after an env change mid-run. Resolving before any
 /// open is what makes the bootstrap dimension-FIRST: a missing/invalid width
 /// fails loud before a corpus parent directory or file is created.
+///
+/// The cascade is HANDED BACK, mirroring [`open_corpus_with_cascade`], so the
+/// caller resolves its embedding runtime against the SAME layer stack the
+/// corpus width came from instead of rebuilding a rival one.
 pub fn resolve_dirs_and_embedding_dim(
     config_path: Option<&Utf8Path>,
-) -> anyhow::Result<(DataDirs, Option<Resolved<NonZeroU32>>)> {
+) -> anyhow::Result<(DataDirs, Cascade, Option<Resolved<NonZeroU32>>)> {
     let cascade = build_cascade(config_path)?;
     let dirs = resolve_data_dirs(&cascade, None).context("resolve hylla data directories")?;
     let embedding_dim = resolve_embed_content_dim(&cascade)?;
-    Ok((dirs, embedding_dim))
-}
-
-/// Builds the content-embedding runtime `ingest` attaches to its pipeline, or
-/// `None` when `models.embed_content` is genuinely unconfigured.
-///
-/// ABSENCE MIRRORS THE CORPUS WIDTH: `embedding_dim` is the ALREADY-resolved
-/// width [`resolve_dirs_and_embedding_dim`] opened storage at. `None` there means
-/// the algo table is absent ([`models::resolve_optional_embedding_dim`]), the
-/// corpus is honestly vector-less, and embedding here would have nowhere to land
-/// — so this returns `None` and ingest proceeds exactly as before. Any OTHER
-/// missing/invalid piece of a PRESENT table (cap, tokenizer, fallback, provider,
-/// key) is fail-loud, never a silent downgrade to no-embeddings (§1.1.22).
-///
-/// DIMENSION AGREEMENT: the runtime width is re-read from the model entry and
-/// asserted byte-equal to the width storage was opened at — a divergence (a
-/// cascade that changed under a mid-run env edit) is a loud error, never a
-/// coercion to either side.
-///
-/// AUTH = THE DECLARATION: `auth_mode = "api_key"` resolves the value of the
-/// variable NAMED by `key_env_var` at THIS call and bearer-auths the client;
-/// `auth_mode = "none"` builds the authless client (a local Ollama endpoint).
-/// The resolved value is used only to construct [`OpenAiCompat`] — never logged,
-/// never placed in an error, never persisted; an unset/blank variable is an
-/// error naming the VARIABLE only.
-///
-/// WIRE MODEL, NOT PREFIXED ID: [`ContentEmbeddingRuntime::new`] requires the
-/// model string be byte-identical to `Embedder::model_id()`, and the adapter
-/// echoes back the string it was constructed with — so both get `route.wire_model`
-/// (`text-embedding-3-small`), never the `provider/…`-prefixed config value.
-pub fn resolve_content_embedding_runtime(
-    config_path: Option<&Utf8Path>,
-    embedding_dim: Option<&Resolved<NonZeroU32>>,
-) -> anyhow::Result<Option<ContentEmbeddingRuntime>> {
-    let Some(dim) = embedding_dim else {
-        return Ok(None);
-    };
-    let cascade = build_cascade(config_path)?;
-    let resolved = resolve_provider_model(&cascade, EMBED_CONTENT_ALGO)
-        .context("resolve models.embed_content provider route")?;
-    let entry = &resolved.model;
-    let entry_dim = entry.require_embedding_dim(EMBED_CONTENT_ALGO)?;
-    anyhow::ensure!(
-        entry_dim.value == dim.value,
-        "models.embed_content.embedding_dim {} (from {}) disagrees with the width the corpus was opened at, {} (from {})",
-        entry_dim.value,
-        entry_dim.provenance,
-        dim.value,
-        dim.provenance
-    );
-    let wire = resolved.route.wire_model.as_str();
-    let base_url = resolved.provider.base_url.value.as_str();
-    let api_key = match &resolved.provider.key_env_var {
-        Some(name) => {
-            // Through `hylla-config`, never `std::env` here: that crate is the
-            // SOLE env reader (SPEC §14.3, `cargo xtask env-guard`). The typed
-            // error names the VARIABLE only; the value goes straight into the
-            // client and is never logged, stored, or re-rendered.
-            Some(
-                resolve_secret_from_env(&name.value)
-                    .context("read the embedding API key named by providers.<p>.key_env_var")?,
-            )
-        }
-        None => None,
-    };
-    // Timeouts are DECLARED, never defaulted here: both are required
-    // `Resolved<NonZeroU64>` on the provider, and `bounded` is the only ctor
-    // that mints the `BoundedEmbedder` the runtime demands (HYLLA §8).
-    let embedder = OpenAiCompat::bounded(
-        base_url,
-        wire,
-        api_key,
-        Duration::from_millis(resolved.provider.timeout_ms.value.get()),
-        Duration::from_millis(resolved.provider.connect_timeout_ms.value.get()),
-    )
-    .context("build the timeout-bounded embedding client for models.embed_content")?;
-    let tokenizer = entry
-        .tokenizer
-        .as_ref()
-        .context("models.embed_content.tokenizer is required to count embedding input tokens")?;
-    let counter = TokenCounter::resolve(&tokenizer.value)?;
-    let cap = entry.require_max_input_tokens(EMBED_CONTENT_ALGO)?;
-    let guard = GuardConfig {
-        max_input_tokens: usize::try_from(cap.value)
-            .context("models.embed_content.max_input_tokens exceeds this platform's usize")?,
-        margin: usize::try_from(entry.margin_tokens())
-            .context("models.embed_content.margin exceeds this platform's usize")?,
-    };
-    let fallback = entry
-        .fallback_policy
-        .as_ref()
-        .context("models.embed_content.fallback_policy is required (split|reject for content)")?;
-    // Two distinct enums bridged by the SHARED canonical token, per
-    // `hylla_llm::fallback`'s own contract — never a hand-written variant map
-    // that could silently drift as either domain grows.
-    let fallback = FallbackPolicy::from_token(fallback.value.as_str())
-        .context("map models.embed_content.fallback_policy onto the embedding fallback domain")?;
-    let runtime =
-        ContentEmbeddingRuntime::new(embedder, guard, counter, wire, dim.value, fallback)?;
-    Ok(Some(runtime))
+    Ok((dirs, cascade, embedding_dim))
 }
 
 /// Opens a [`LibsqlStorage`] against an already-resolved corpus-db path AT an
@@ -1147,96 +1048,5 @@ mod tests {
             .await
             .expect("open real settings.db trust store");
         assert!(root.join("settings.db").is_file());
-    }
-
-    /// Writes a bare `hylla.toml` carrying only `extra` — the embedding-runtime
-    /// tests need the cascade, never a data dir.
-    fn write_embed_config(dir: &std::path::Path, extra: &str) -> camino::Utf8PathBuf {
-        let path = camino::Utf8PathBuf::from_path_buf(dir.join("embed.toml")).unwrap();
-        std::fs::write(&path, extra).unwrap();
-        path
-    }
-
-    fn embed_dim(value: u32) -> Resolved<NonZeroU32> {
-        Resolved {
-            value: NonZeroU32::new(value).unwrap(),
-            provenance: Provenance::Default,
-        }
-    }
-
-    /// REGRESSION GUARD for [`ContentEmbeddingRuntime`]'s byte-identical model
-    /// check: the runtime and the adapter must both carry the WIRE model, so a
-    /// future refactor passing the `provider/…`-prefixed config value would
-    /// `ModelMismatch` here instead of at the operator's first ingest. Also
-    /// locks the no-width ⇒ no-embeddings arm, matching the vector-less corpus.
-    #[test]
-    fn wire_model_reaches_the_runtime_and_absent_width_yields_no_runtime() {
-        assert_hermetic_env_unset();
-        let dir = tempfile::tempdir().unwrap();
-        let config = write_embed_config(
-            dir.path(),
-            "[models.embed_content]\nmodel = \"ollama/nomic-embed-text\"\nembedding_dim = 8\nmax_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nfallback_policy = \"split\"\n\n[providers.ollama]\nbase_url = \"http://127.0.0.1:11434/v1\"\nauth_mode = \"none\"\ntimeout_ms = 30000\nconnect_timeout_ms = 5000\n",
-        );
-
-        let runtime = resolve_content_embedding_runtime(Some(&config), Some(&embed_dim(8)))
-            .expect("a complete embed_content table builds a runtime")
-            .expect("a configured width attaches a runtime");
-        assert_eq!(runtime.model(), "nomic-embed-text");
-        assert_eq!(runtime.embedder().model_id(), "nomic-embed-text");
-        assert_eq!(runtime.dimension().get(), 8);
-
-        assert!(
-            resolve_content_embedding_runtime(Some(&config), None)
-                .expect("no configured width is not an error")
-                .is_none(),
-            "a vector-less corpus attaches no embedding runtime"
-        );
-    }
-
-    /// An `api_key` provider whose named variable is unset fails LOUD and names
-    /// the VARIABLE (never a value, never a silent authless downgrade — the
-    /// exact production defect on the concept path).
-    #[test]
-    fn missing_api_key_variable_fails_loud_naming_only_the_variable() {
-        const ABSENT: &str = "CASCADE_TEST_ABSENT_EMBED_KEY";
-        assert!(std::env::var_os(ABSENT).is_none(), "{ABSENT} must be unset");
-        let dir = tempfile::tempdir().unwrap();
-        let config = write_embed_config(
-            dir.path(),
-            &format!(
-                "[models.embed_content]\nmodel = \"openrouter/openai/text-embedding-3-small\"\nembedding_dim = 1536\nmax_input_tokens = 8192\ntokenizer = \"cl100k_base\"\nfallback_policy = \"split\"\n\n[providers.openrouter]\nbase_url = \"https://openrouter.ai/api/v1\"\nauth_mode = \"api_key\"\nkey_env_var = \"{ABSENT}\"\ntimeout_ms = 30000\nconnect_timeout_ms = 5000\n"
-            ),
-        );
-
-        let err = resolve_content_embedding_runtime(Some(&config), Some(&embed_dim(1536)))
-            .expect_err("an unset key variable must not silently build an authless client");
-        assert!(
-            format!("{err:#}").contains(ABSENT),
-            "the error names the variable: {err:#}"
-        );
-    }
-
-    /// The RESOLVED secret value never reaches an error surface: `PATH` stands
-    /// in for a SET key variable (read before the tokenizer step), and the
-    /// subsequent fail-loud unknown-tokenizer error must carry neither its
-    /// `Display` nor its `Debug` form.
-    #[test]
-    fn a_resolved_key_value_never_appears_in_an_error_display_or_debug() {
-        let secret = std::env::var("PATH").expect("PATH is set in every test process");
-        assert!(!secret.is_empty());
-        let dir = tempfile::tempdir().unwrap();
-        let config = write_embed_config(
-            dir.path(),
-            "[models.embed_content]\nmodel = \"openrouter/openai/text-embedding-3-small\"\nembedding_dim = 1536\nmax_input_tokens = 8192\ntokenizer = \"o200k_base\"\nfallback_policy = \"split\"\n\n[providers.openrouter]\nbase_url = \"https://openrouter.ai/api/v1\"\nauth_mode = \"api_key\"\nkey_env_var = \"PATH\"\ntimeout_ms = 30000\nconnect_timeout_ms = 5000\n",
-        );
-
-        let err = resolve_content_embedding_runtime(Some(&config), Some(&embed_dim(1536)))
-            .expect_err("an unwired tokenizer is fail-loud, never a silent wrong BPE");
-        let rendered = format!("{err:#} {err:?}");
-        assert!(rendered.contains("o200k_base"), "real cause: {rendered}");
-        assert!(
-            !rendered.contains(&secret),
-            "a resolved key value must never survive into an error"
-        );
     }
 }

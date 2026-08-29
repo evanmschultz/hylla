@@ -49,6 +49,40 @@ def die(msg: str):
     raise SystemExit(2)
 
 
+# Every symbol, path and line a planner writes is a CLAIM, and `anchor_state` is what marks it
+# checkable. The field was previously hardcoded empty here and absent from SETTABLE, so the only
+# sanctioned write path COULD NOT EXPRESS IT — which is why six cascades carry zero anchors and why
+# a whole segment shipped citing two compiled fallbacks as if they were production hosts.
+def _parse_blocks(specs) -> list:
+    """`ref=<path-or-symbol>,anchor_state=existing|new[,kind=...][,label=...]` per block."""
+    out = []
+    for spec in specs or []:
+        block, last = {}, None
+        for part in spec.split(","):
+            # A label is prose and prose contains commas. A fragment with no `=` is therefore a
+            # continuation of the previous value, not a malformed field — rejecting it would force
+            # every caller to comma-strip exactly the human-readable text the field exists to carry.
+            if "=" not in part:
+                if last is None:
+                    die(f"context_block field {part.strip()!r} is not key=value in {spec!r}")
+                block[last] += "," + part
+                continue
+            k, _, v = part.partition("=")
+            last = k.strip()
+            block[last] = v.strip()
+        block = {k: v.strip() for k, v in block.items()}
+        unknown = set(block) - {"ref", "anchor_state", "kind", "label"}
+        if unknown:
+            die(f"context_block has unknown key(s) {sorted(unknown)} in {spec!r}")
+        if not block.get("ref"):
+            die(f"context_block needs a ref in {spec!r}")
+        if block.get("anchor_state") not in ("existing", "new"):
+            die(f"context_block ref={block.get('ref')!r} needs anchor_state=existing|new, "
+                f"got {block.get('anchor_state')!r}. 'existing' MUST resolve against real bytes")
+        out.append(block)
+    return out
+
+
 def load(d: pathlib.Path, nid: str):
     f = d / f"{'cascade' if (d / 'cascade.json').exists() and _is_root(d, nid) else nid}.json"
     if not f.exists():
@@ -96,7 +130,8 @@ def cmd_create(a):
         # ONE clause per element, same reason as paths: a pipe-packed clause is one opaque string
         # to every consumer, so a QA twin minted from a target's clause LIST stops being an exact
         # copy of the contract it grades. Measured on a seal-gating twin.
-        "acceptance": _split(a.acceptance, "|"), "context_blocks": [],
+        "acceptance": _split(a.acceptance, "|"),
+        "context_blocks": _parse_blocks(getattr(a, "context_block", None)),
         "sizing": {"prod_symbols": a.prod_symbols, "prod_loc": a.prod_loc,
                    "test_loc": a.test_loc, "prod_files": a.prod_files},
         "validation_plan": a.validation_plan or [], "unknowns": [], "seams": [],
@@ -104,6 +139,17 @@ def cmd_create(a):
         "target_id": a.target_id, "qa_phase": a.qa_phase,
         "comments": [], "outcome": None,
     }
+    save(f, n)
+
+
+def cmd_anchor(a):
+    f, n = load(pathlib.Path(a.dir), a.id)
+    blocks = n.setdefault("context_blocks", [])
+    # Re-anchoring the same ref REPLACES it. Appending a second entry would leave the node asserting
+    # two states for one symbol, and a reader has no way to tell which is current — the
+    # correction-beside-the-claim defect that keeps recurring across this tree.
+    for block in _parse_blocks(a.context_block):
+        blocks[:] = [b for b in blocks if b.get("ref") != block["ref"]] + [block]
     save(f, n)
 
 
@@ -267,7 +313,17 @@ c.add_argument("--test-loc", dest="test_loc", type=int, default=0)
 c.add_argument("--prod-files", dest="prod_files", type=int, default=0)
 c.add_argument("--require-children-complete", dest="require_children_complete",
                action="store_true")
+c.add_argument("--context-block", dest="context_block", action="append",
+               help="ref=<path-or-symbol>,anchor_state=existing|new[,kind=][,label=]; repeatable")
 c.set_defaults(fn=cmd_create)
+
+# Anchors are DISCOVERED, not known up front: a planner learns a cited symbol moved while it is
+# still drafting, and a QA lens resolves anchors after the node exists. Create-only would push both
+# back to hand-editing JSON, which is how the field came to be empty everywhere.
+k = common(sub.add_parser("anchor"))
+k.add_argument("--context-block", dest="context_block", action="append", required=True,
+               help="ref=<path-or-symbol>,anchor_state=existing|new[,kind=][,label=]; repeatable")
+k.set_defaults(fn=cmd_anchor)
 
 s = common(sub.add_parser("set"))
 s.add_argument("--field", required=True)

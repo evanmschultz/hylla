@@ -1,0 +1,39 @@
+{
+  "id": "TP-2-A-plan-qa-falsification-r9",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification rerun on the repaired TP-2-A contract",
+  "objective": "RERUN against the REPAIRED contract. The previous round returned a split verdict: the proof lens stood sealing while the falsification lens refuted the same record, and one lens refuting IS the verdict. The record has since been changed -- the refutation turned on the stated GDD-reingest decision being owned by siblings rather than any child, and on children that explicitly never open or close a window. Grade the CURRENT text, not the previous round's findings, and not the previous round's disagreement. Two things specifically. First, read the node's comment history and check that each recorded correction was made IN the clause it contradicts rather than recorded BESIDE it -- roughly a dozen instances of that defect have been found in this tree and it is the reason a record can say two incompatible things while every individual sentence looks defensible. Second, judge whether the repair actually closes what was refuted, or merely acknowledges it in prose.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every acceptance clause of the current record is stated so a test could contradict it",
+    "The repair closes the refuted gap rather than restating it",
+    "No correction sits beside the text it contradicts",
+    "Every cited path, symbol and line resolves against real bytes",
+    "No clause assumes a capability docs/HANDOFF.md records as open"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read the current record and its comments in full. Read real bytes for every citation. Read-only."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

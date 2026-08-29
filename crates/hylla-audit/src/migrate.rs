@@ -6,9 +6,10 @@
 //! build fails loudly ([`AuditError::UnsupportedSchemaVersion`]) rather than
 //! being read through stale column assumptions.
 //!
-//! Three versions today: v1 (all four tables) + v2 (adds the `pct` fraction CHECK
+//! Four versions today: v1 (all four tables) + v2 (adds the `pct` fraction CHECK
 //! to `contributions`, [`DDL_V2`]) + v3 (adds `workflow_admissions`, the spawn
-//! lineage record, [`DDL_V3`]). Each future change appends a `DDL_V{n}` step
+//! lineage record, [`DDL_V3`]) + v4 (pins each admission's graph scope,
+//! [`DDL_V4`]). Each future change appends a `DDL_V{n}` step
 //! keyed on the pre-step version in [`migrate`] and bumps [`SCHEMA_VERSION`];
 //! every shipped `DDL_V*` block is FROZEN once released — later reshapes are new
 //! steps, never edits to an old block.
@@ -18,7 +19,7 @@ use libsql::Connection;
 use crate::AuditError;
 
 /// The schema version this build produces. Bumped once per shipped migration.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// The v1 DDL (all four audit tables) applied as one `execute_batch`. The
 /// `user_version` stamp is a SEPARATE `execute_batch` issued after the DDL —
@@ -162,6 +163,54 @@ CREATE TABLE IF NOT EXISTS workflow_admissions (
 );
 "#;
 
+/// v4: pins the GRAPH SCOPE a capability was minted for — `artifact_id`,
+/// `branch`, `snapshot`, all `NOT NULL`. A nullable scope column would let a
+/// capability exist with no scope, and an admit-time comparison against a null
+/// scope is a comparison that always passes; NOT NULL is what makes a capability
+/// structurally unable to reach outside its grant. `branch` mirrors
+/// `ArtifactRef`'s mandatory-non-empty contract (HYLLA §1) — emptiness is
+/// refused at the write boundary, which the schema cannot express.
+///
+/// SQLite cannot `ADD COLUMN ... NOT NULL` without a default, so the columns
+/// land by table REBUILD in one explicit `BEGIN`/`COMMIT`, like [`DDL_V2`]: a
+/// crash mid-rebuild rolls back to intact v3 and the step re-runs whole.
+///
+/// PRE-EXISTING ROWS ARE REFUSED, NOT BACKFILLED. A v3 admission carries no
+/// scope and there is no defensible default — a `'main'` branch or a sentinel
+/// artifact would fabricate authority nobody granted. The copy therefore selects
+/// NULL into the three columns, so any surviving row trips `NOT NULL` fail-loud
+/// ([`AuditError::Backend`]) and the whole migration rolls back with the v3 table
+/// intact. An empty table copies zero rows and upgrades cleanly.
+///
+/// No `UNIQUE` index on `capability_hash`: collision is representable on disk and
+/// [`crate::AdmissionLineage::Ambiguous`] is the reader's refusal for it.
+///
+/// FROZEN once released, like [`DDL_V1`].
+const DDL_V4: &str = r#"
+BEGIN;
+CREATE TABLE workflow_admissions_rebuilt (
+    workflow_run_id        TEXT PRIMARY KEY NOT NULL,
+    root_workflow_run_id   TEXT NOT NULL,
+    parent_workflow_run_id TEXT,
+    parent_agent_run_id    TEXT,
+    depth                  INTEGER NOT NULL,
+    definition_ancestry    TEXT NOT NULL CHECK (json_valid(definition_ancestry)),
+    capability_hash        TEXT NOT NULL,
+    created_ms             INTEGER NOT NULL,
+    artifact_id            TEXT NOT NULL,
+    branch                 TEXT NOT NULL,
+    snapshot               INTEGER NOT NULL
+);
+INSERT INTO workflow_admissions_rebuilt
+    SELECT workflow_run_id, root_workflow_run_id, parent_workflow_run_id,
+           parent_agent_run_id, depth, definition_ancestry, capability_hash,
+           created_ms, NULL, NULL, NULL
+    FROM workflow_admissions;
+DROP TABLE workflow_admissions;
+ALTER TABLE workflow_admissions_rebuilt RENAME TO workflow_admissions;
+COMMIT;
+"#;
+
 /// Reads the current `PRAGMA user_version` (0 on a fresh file).
 async fn user_version(conn: &Connection) -> Result<i64, AuditError> {
     let mut rows = conn.query("PRAGMA user_version", ()).await?;
@@ -208,7 +257,10 @@ pub(crate) async fn migrate(conn: &Connection) -> Result<(), AuditError> {
                 // Additive CREATE-IF-NOT-EXISTS — self-idempotent, no guard needed.
                 conn.execute_batch(DDL_V3).await?;
             }
-            // Unreachable while SCHEMA_VERSION == 3: every gap has a step above.
+            3 => {
+                conn.execute_batch(DDL_V4).await?;
+            }
+            // Unreachable while SCHEMA_VERSION == 4: every gap has a step above.
             other => {
                 return Err(AuditError::CorruptRow(format!(
                     "no migration step from schema version {other}"
@@ -247,25 +299,133 @@ mod tests {
         row.get::<i64>(0).expect("i64")
     }
 
+    /// Seeds a real v3 file (schema + stamp) so the v3 -> v4 step is exercised
+    /// against the shape that actually shipped, never a hand-modelled one.
+    async fn seed_v3(conn: &Connection) {
+        conn.execute_batch(DDL_V1).await.expect("v1");
+        conn.execute_batch(DDL_V2).await.expect("v2");
+        conn.execute_batch(DDL_V3).await.expect("v3");
+        conn.execute_batch("PRAGMA user_version = 3")
+            .await
+            .expect("stamp");
+    }
+
     /// A fresh file lands on the current schema, and the new lineage table is
     /// real (queryable), not merely stamped.
     #[tokio::test]
-    async fn fresh_file_opens_at_user_version_3_with_workflow_admissions() {
+    async fn fresh_file_opens_at_user_version_4_with_workflow_admissions() {
         let dir = tempfile::tempdir().expect("tempdir");
         let conn = file_conn(dir.path()).await;
         migrate(&conn).await.expect("migrate");
-        assert_eq!(scalar_i64(&conn, "PRAGMA user_version").await, 3);
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version").await, 4);
         assert_eq!(
             scalar_i64(&conn, "SELECT count(*) FROM workflow_admissions").await,
             0
         );
     }
 
-    /// The v2 -> v3 upgrade is ADDITIVE: a real v2 file's existing `runs` rows
-    /// survive byte-identical. A migration that reshapes data silently is the
+    /// The three scope columns exist and are declared NOT NULL. A nullable scope
+    /// makes an admit-time comparison vacuous, so the declaration itself is the
+    /// invariant — read off `table_info`, not inferred from an INSERT.
+    #[tokio::test]
+    async fn v4_scope_columns_exist_and_are_declared_not_null() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = file_conn(dir.path()).await;
+        migrate(&conn).await.expect("migrate");
+        for column in ["artifact_id", "branch", "snapshot"] {
+            let notnull = scalar_i64(
+                &conn,
+                &format!(
+                    "SELECT \"notnull\" FROM pragma_table_info('workflow_admissions') \
+                     WHERE name = '{column}'"
+                ),
+            )
+            .await;
+            assert_eq!(notnull, 1, "{column} must be NOT NULL");
+        }
+    }
+
+    /// The DATABASE refuses a scope-less admission — not a Rust-side check that a
+    /// raw writer could route around.
+    #[tokio::test]
+    async fn insert_omitting_any_scope_column_is_refused() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = file_conn(dir.path()).await;
+        migrate(&conn).await.expect("migrate");
+        let full = [
+            ("artifact_id", "'art'"),
+            ("branch", "'main'"),
+            ("snapshot", "7"),
+        ];
+        for omitted in ["artifact_id", "branch", "snapshot"] {
+            let kept: Vec<_> = full.iter().filter(|(n, _)| *n != omitted).collect();
+            let names: Vec<&str> = kept.iter().map(|(n, _)| *n).collect();
+            let values: Vec<&str> = kept.iter().map(|(_, v)| *v).collect();
+            conn.execute_batch(&format!(
+                "INSERT INTO workflow_admissions (workflow_run_id, root_workflow_run_id, \
+                 depth, definition_ancestry, capability_hash, created_ms, {}) \
+                 VALUES ('w-{omitted}','w-{omitted}',0,'[]','h',1,{})",
+                names.join(", "),
+                values.join(", ")
+            ))
+            .await
+            .expect_err("a row missing a scope column is not a scoped capability");
+        }
+        assert_eq!(
+            scalar_i64(&conn, "SELECT count(*) FROM workflow_admissions").await,
+            0
+        );
+    }
+
+    /// A v3 admission carries no scope and none can be invented, so the step
+    /// REFUSES rather than backfilling authority nobody granted — and the v3 row
+    /// survives the rollback intact.
+    #[tokio::test]
+    async fn pre_v4_admission_row_refuses_to_migrate_and_survives() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = file_conn(dir.path()).await;
+        seed_v3(&conn).await;
+        conn.execute_batch(
+            "INSERT INTO workflow_admissions VALUES ('w1','w1',NULL,NULL,0,'[\"d\"]','h',9)",
+        )
+        .await
+        .expect("seed v3 admission");
+
+        migrate(&conn)
+            .await
+            .expect_err("scope-less row cannot migrate");
+
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version").await, 3);
+        assert_eq!(
+            scalar_i64(&conn, "SELECT count(*) FROM workflow_admissions").await,
+            1
+        );
+        assert_eq!(
+            scalar_i64(
+                &conn,
+                "SELECT count(*) FROM pragma_table_info('workflow_admissions')"
+            )
+            .await,
+            8
+        );
+    }
+
+    /// An EMPTY v3 admissions table upgrades cleanly: the refusal is about rows
+    /// that cannot be scoped, never about the step itself.
+    #[tokio::test]
+    async fn empty_v3_admissions_table_upgrades_to_4() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = file_conn(dir.path()).await;
+        seed_v3(&conn).await;
+        migrate(&conn).await.expect("upgrade");
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version").await, 4);
+    }
+
+    /// A real v2 file's existing `runs` rows survive byte-identical across every
+    /// later step. A migration that reshapes unrelated data silently is the
     /// failure this locks out.
     #[tokio::test]
-    async fn real_v2_file_upgrades_to_3_preserving_runs_rows() {
+    async fn real_v2_file_upgrades_preserving_runs_rows() {
         let dir = tempfile::tempdir().expect("tempdir");
         let conn = file_conn(dir.path()).await;
         conn.execute_batch(DDL_V1).await.expect("v1");
@@ -281,7 +441,7 @@ mod tests {
 
         migrate(&conn).await.expect("upgrade");
 
-        assert_eq!(scalar_i64(&conn, "PRAGMA user_version").await, 3);
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version").await, 4);
         let mut rows = conn
             .query("SELECT * FROM runs", ())
             .await
@@ -312,12 +472,13 @@ mod tests {
         let conn = file_conn(dir.path()).await;
         migrate(&conn).await.expect("first");
         migrate(&conn).await.expect("second");
-        // Un-stamp to force the v3 step to re-execute against its own table.
+        // Un-stamp to force the v3 and v4 steps to re-execute against their own
+        // tables — the exact state a crash between a step and its stamp leaves.
         conn.execute_batch("PRAGMA user_version = 2")
             .await
             .expect("rewind");
-        migrate(&conn).await.expect("replayed v3 step");
-        assert_eq!(scalar_i64(&conn, "PRAGMA user_version").await, 3);
+        migrate(&conn).await.expect("replayed v3 and v4 steps");
+        assert_eq!(scalar_i64(&conn, "PRAGMA user_version").await, 4);
     }
 
     /// `depth` is STORED DATA with NO compiled-in ceiling (HYLLA §1), and
@@ -328,7 +489,8 @@ mod tests {
         let conn = file_conn(dir.path()).await;
         migrate(&conn).await.expect("migrate");
         conn.execute_batch(
-            "INSERT INTO workflow_admissions VALUES ('w1','w0',NULL,NULL,4096,'[\"d\"]','h',7)",
+            "INSERT INTO workflow_admissions \
+             VALUES ('w1','w0',NULL,NULL,4096,'[\"d\"]','h',7,'art','main',1)",
         )
         .await
         .expect("deep lineage is accepted, not capped");
@@ -337,7 +499,8 @@ mod tests {
             4096
         );
         conn.execute_batch(
-            "INSERT INTO workflow_admissions VALUES ('w2','w0',NULL,NULL,1,'not-json','h',7)",
+            "INSERT INTO workflow_admissions \
+             VALUES ('w2','w0',NULL,NULL,1,'not-json','h',7,'art','main',1)",
         )
         .await
         .expect_err("malformed ancestry rejected at the storage layer");

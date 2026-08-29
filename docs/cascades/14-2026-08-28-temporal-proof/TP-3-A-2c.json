@@ -10,8 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "TP-3-A-2b",
-    "TP-2-A-9"
+    "TP-2-A-9",
+    "TP-3-A-2b"
   ],
   "paths": [
     "crates/hylla-ingest/src/retraction/apply.rs",

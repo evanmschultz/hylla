@@ -1,0 +1,45 @@
+{
+  "id": "MD-20-r2",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a length refusal must be readable as a length refusal",
+  "objective": "ConfigError::InvalidProviderKeyEnvVar carries only `provider`, so the three distinct reasons EnvVarName::parse refuses a name -- reserved HYLLA_ prefix, over MAX_LEN, outside [A-Z_][A-Z0-9_]* -- all render the same sentence listing every rule. An operator reading it cannot tell which one they broke. Carry a discriminant set at the single construction site (providers.rs:116-124) and render the reason that actually fired. The discriminant is a closed enum, never a free string, and it must NEVER carry the rejected value -- that is the whole point of the type. BLOCKED ON MD-17a-r2: that droplet is editing the same construction site and this one must build on its final shape, not race it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-17a-r2"
+  ],
+  "paths": [
+    "crates/hylla-config/src/providers.rs",
+    "crates/hylla-config/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "Three tests, one per refusal reason, each asserting the rendered Display names THAT reason and not the other two.",
+    "Every one of the three also asserts the rejected string appears in none of Display, alternate Display, Debug, alternate Debug -- the discriminant must not become a leak channel.",
+    "The MD-22 derived-ceiling assertion at lib.rs:379 still passes, and the ceiling is still DERIVED from EnvVarName::MAX_LEN rather than a literal.",
+    "cargo nextest run -p hylla-config and -p hylla-settings both green."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 45,
+    "test_loc": 90,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-config, -p hylla-settings. FALSIFIER, must be RUN and go RED: collapse the discriminant to a single value and show all three reason tests cannot simultaneously pass."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

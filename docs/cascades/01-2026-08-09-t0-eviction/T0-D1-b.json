@@ -7,7 +7,7 @@
   "lens": null,
   "title": "UNION-of-arms eviction predicate in the libsql adapter",
   "objective": "Replace the single SELECT at crates/hylla-storage-libsql/src/apply.rs:1611-1618 with a UNION of four arms built from the T0-D1-a helper, preserving the live file_path arm VERBATIM as the first subquery. T0-P1 refuted the single-statement OR form on plan shape: it plans as SCAN nodes at 28 AND at 20028 rows post-ANALYZE, degrading the LIVE indexed lookup, while UNION returns the identical row set with four indexed SEARCHes.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "T0-D1-a",
@@ -50,7 +50,35 @@
       "ts": "2026-08-12",
       "author": "planner",
       "body": "UNKNOWNS, recorded here because node.py exposes no unknowns writer. 1. UNION WALL-CLOCK IS UNMEASURED - T0-P1 measured plan shape only, and DL-228 carries this forward explicitly. Capture a wall-clock figure for the eviction step and report it, do not claim parity. 2. Whether a real hylla.db ever acquires sqlite_stat1 rows is UNESTABLISHED, since Hylla appears never to run ANALYZE in-product. That decides whether the refuted SCAN plan is reachable in production at all. Report the finding either way rather than assuming the post-ANALYZE case is hypothetical. 3. The working-band behaviour is whatever T0-D1-W ruled - do not re-derive it here. CONTEXT BLOCKS, anchor_state existing: crates/hylla-storage-libsql/src/apply.rs:1608-1618 primary, the loop and the live predicate. crates/hylla-storage-libsql/src/apply.rs:1629 primary, reject_working_clobber. crates/hylla-storage-libsql/src/schema.rs:88-96 primary, the nodes primary key plus idx_nodes_identity and idx_nodes_open_by_file - the two indexes the four arms must ride. crates/hylla-test-support/src/contract.rs:5179-5216 primary, the OR-extend-only constraint. Evidence to read before starting: docs/evidence/T0_P1_RANGE_PREDICATE.txt, 263 lines, all three phases."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "FIVE ARMS, NOT THE PROBE'S FOUR, and the builder was right to add the fifth. T0-P1's SQL omitted the exact content-anchor arm; the helper emits it and T0-D1-a's own report explains why it must not be optimised away -- dropping it would make the helper's contract depend on an unverified property of a producer in another crate. So the shipped predicate carries it even though it is expected to match zero rows today.\n\nTHE TWO-DIRECTION FALSIFIER IS THE EVIDENCE THAT MATTERS. Widening the lower bound produced \"code.File at src/a.rs extends the evicted prefix but is NOT under it -- must stay open\", reproduced three times out of three. Narrowing produced \"registry.SlotAnchor at src/a/#function-0 must be closed by the eviction\". Both directions of the hazard are now measured on one fixture, which is what the brief demanded: an eviction predicate that is too wide silently closes a neighbour's rows and one that is too narrow silently spares the row it meant to close, and neither announces itself. The neighbour set is properly adversarial -- src/a.rs, src/ab, src/ab/#function-0, docs/g.markdown, and two foreign-scope ids -- and the readback deliberately queries EVERY scope so a cross-scope leak cannot be filtered out by the assertion itself.\n\nTHREE UNKNOWNS ANSWERED, one of them load-bearing for the whole plan-shape argument. NO PRODUCTION PATH RUNS ANALYZE OR PRAGMA OPTIMIZE: the only execution anywhere is inside a test module. So the SCAN plan T0-P1 refuted, and the 20k post-ANALYZE plan shift reported below, are reachable in production only if an operator runs ANALYZE out of band. Measured eviction at 20002 rows post-ANALYZE was 2.49 ms, reported as a single sample with no parity claim against the old predicate, which is the honest framing.\n\nPLAN-SHIFT FINDING, not a blocker and correctly not treated as one: at 20k post-ANALYZE the live locator arm loses its file_path term and becomes a branch-prefix seek, and the two range arms move onto the primary-key autoindex. Every arm is still a SEARCH, so acceptance clause 3 holds as written, but the live arm's plan is not identical to today's in that one state. Worth knowing before anyone enables ANALYZE.\n\nOWED, and correctly surfaced rather than worked around: validation-plan item 2 and acceptance clause 7 could not run. T0-P0's legs are not a runnable artifact in the tree -- only their output survives under docs/evidence -- and standing up a probe harness needs a file outside the declared paths. That is a droplet, not a shortcut.\n\nUNEXPLAINED ANOMALY, reported rather than buried: the first falsifier run failed a DIFFERENT assertion than the three identical runs after it, and dumping the open-id set under the same falsified predicate showed the content anchor was in fact closed. Both messages are valid falsifier signals and the divergence is unreproduced. No mechanism offered, which is the right posture for an unreproduced observation."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "Four hunks in evict_paths: the import, the hoisted SQL, the artifact binding and the match. 217 inserted lines of which roughly 160 are tests.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 55,
+        "test_loc": 160,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 40,
+          "measured": 55
+        },
+        "test_loc": {
+          "recorded": 130,
+          "measured": 160
+        }
+      }
+    }
+  ]
 }

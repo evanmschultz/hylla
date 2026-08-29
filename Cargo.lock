@@ -2366,6 +2366,7 @@ dependencies = [
  "pretty_assertions",
  "serde",
  "serde_json",
+ "shlex 2.0.1",
  "tempfile",
  "tokio",
  "tracing",

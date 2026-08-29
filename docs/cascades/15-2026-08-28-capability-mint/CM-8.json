@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Give MCP-cannot-mint an oracle that can fail",
   "objective": "BOTH LENSES REFUTED CM-5's sixth clause independently. It asserts that MCP cannot reach the mint, and nothing grades it: the only parity test is pre-existing, unselected by the node's filter, and asserts router-registry AGREEMENT rather than tool membership - so it would stay green if a mint were added to both sides. The property is TRUE today and structurally so, since hylla-mcp has no dependency edge on hylla-runtime. True-and-unguarded is not the clause as written, and DL-186 rests unforgeability on the tool allowlist, which makes this the boundary rather than a nicety.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "CM-6"
@@ -39,6 +39,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29",
+      "author": "orchestrator",
+      "body": "BYTE-VERIFIED, AND THE HONEST HALF IS THE VALUABLE ONE. The falsifier was EXECUTED: a mint-shaped ToolSpec chained into the iterated inventory made the test fire with the offending wire name in the message, then reverted to green. That is the accept-versus-control pair the old clause lacked entirely. On the crate-graph half the builder did what clause 4 asked and what I half-expected nobody to do - it SAID SO rather than substituting a grep. Naming hylla_runtime in a test is a COMPILE error, not a failing assertion, and a compile error is not an oracle a test run can grade; the limitation is written into the test's own doc so a later reader does not believe the crate graph is guarded here. A permanent control arm keeps the assertions from going vacuous. Both arms of the advertised surface are covered - the registry's 37 entries including planned, and the router's visible tools - and the parity test's inadequacy is stated rather than reused. 468 of 468 green."
+    }
+  ],
   "outcome": null
 }

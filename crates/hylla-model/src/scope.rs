@@ -9,9 +9,13 @@
 //! scope. Making `Scope` a real enum makes that mistake unrepresentable at
 //! the type level (`docs/archive/RUST_REWRITE_EVALUATION.md` "CHANGE" list).
 
+use std::ops::Range;
+
+use camino::Utf8Path;
 use serde::{Deserialize, Serialize};
 
 use crate::artifact::ArtifactRef;
+use crate::ids::{NodeId, NodeIdBuilder};
 
 /// Where a node/edge lives: bound to one artifact, or shared corpus-wide.
 ///
@@ -50,6 +54,68 @@ pub enum Scope {
 #[must_use]
 pub fn corpus_concept_namespace() -> ArtifactRef {
     ArtifactRef::new("__corpus__", "concepts").expect("static valid ArtifactRef")
+}
+
+/// The id bounds an eviction of one relative path retires under one artifact.
+///
+/// Ranges are half-open (`start` inclusive, `end` exclusive) over raw id
+/// strings. Typed, never a SQL fragment: this leaf data crate stays ignorant of
+/// the adapter's dialect, so the adapter binds these as parameters.
+///
+/// Two id families, because a path's rows are rooted twice. Primary ids nest
+/// the path directly under the artifact; content-anchor ids nest it under a
+/// distinct `#content:` root, so one family's bounds can never reach the other's
+/// rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvictIdBounds {
+    /// The path's own primary id.
+    pub exact_primary: NodeId,
+    /// Ids nested under [`Self::exact_primary`].
+    pub primary_children: Range<String>,
+    /// The path's own content-anchor id.
+    pub exact_content_anchor: NodeId,
+    /// Ids nested under [`Self::exact_content_anchor`].
+    pub content_anchor_children: Range<String>,
+}
+
+/// Composes the four [`EvictIdBounds`] arms for `rel_path` under `artifact`.
+///
+/// **Single source of truth:** the ONLY place the primary and content-anchor
+/// prefix families are paired. Id construction and the eviction predicate must
+/// agree byte for byte, and a second hand-concatenated bound elsewhere would let
+/// them drift back into a stringly contract.
+///
+/// Eviction reaches rows a locator-keyed close cannot: locator-less ids carry no
+/// `file_path` to match on, and that set spans both families.
+///
+/// Bound bytes are LOAD-BEARING. Lower bound is prefix-plus-`/`; upper is
+/// prefix-plus-`0`, the byte immediately above `/`. Together they select exactly
+/// the `/`-children. A bare-prefix lower bound instead cross-hits a sibling that
+/// merely extends the prefix — `src/a.rs` under an eviction of `src/a` — because
+/// `.` and every other legal path byte below `0` sorts under `/`.
+#[must_use]
+pub fn evict_id_bounds(artifact: &ArtifactRef, rel_path: &Utf8Path) -> EvictIdBounds {
+    const CHILD_SEP: char = '/';
+    const ABOVE_CHILD_SEP: char = '0';
+
+    let child_range = |id: &NodeId| {
+        let base = id.as_str();
+        format!("{base}{CHILD_SEP}")..format!("{base}{ABOVE_CHILD_SEP}")
+    };
+
+    let exact_primary = NodeIdBuilder::new(artifact)
+        .segment(rel_path.as_str())
+        .build();
+    let exact_content_anchor = NodeIdBuilder::new(artifact)
+        .segment(format!("#content:{rel_path}"))
+        .build();
+
+    EvictIdBounds {
+        primary_children: child_range(&exact_primary),
+        content_anchor_children: child_range(&exact_content_anchor),
+        exact_primary,
+        exact_content_anchor,
+    }
 }
 
 impl Scope {
@@ -97,6 +163,130 @@ mod tests {
         assert_eq!(ns.artifact_id.as_str(), "__corpus__");
         assert_eq!(ns.branch.as_str(), "concepts");
         assert_eq!(ns.to_string(), "__corpus__@concepts");
+    }
+
+    fn art() -> ArtifactRef {
+        ArtifactRef::new("github.com/me/foo", "main").unwrap()
+    }
+
+    fn bounds(rel: &str) -> EvictIdBounds {
+        evict_id_bounds(&art(), Utf8Path::new(rel))
+    }
+
+    fn holds(range: &Range<String>, id: &str) -> bool {
+        range.contains(&id.to_string())
+    }
+
+    #[test]
+    fn four_arms_pair_both_prefix_families() {
+        let b = bounds("src/a");
+        assert_eq!(b.exact_primary.as_str(), "github.com/me/foo@main/src/a");
+        assert_eq!(
+            b.primary_children,
+            "github.com/me/foo@main/src/a/".to_string()
+                .."github.com/me/foo@main/src/a0".to_string()
+        );
+        assert_eq!(
+            b.exact_content_anchor.as_str(),
+            "github.com/me/foo@main/#content:src/a"
+        );
+        assert_eq!(
+            b.content_anchor_children,
+            "github.com/me/foo@main/#content:src/a/".to_string()
+                .."github.com/me/foo@main/#content:src/a0".to_string()
+        );
+    }
+
+    #[test]
+    fn child_range_excludes_the_sibling_that_extends_the_prefix() {
+        let b = bounds("src/a");
+        assert!(!holds(
+            &b.primary_children,
+            "github.com/me/foo@main/src/a.rs"
+        ));
+        assert!(!holds(
+            &b.primary_children,
+            "github.com/me/foo@main/src/a.rs/thing"
+        ));
+        assert!(!holds(
+            &b.content_anchor_children,
+            "github.com/me/foo@main/#content:src/a.rs/function_item:ef46db3751d8e999:0"
+        ));
+        assert_ne!(b.exact_primary.as_str(), "github.com/me/foo@main/src/a.rs");
+        assert!(holds(
+            &b.primary_children,
+            "github.com/me/foo@main/src/a/mod.rs"
+        ));
+    }
+
+    #[test]
+    fn child_range_is_half_open_at_both_ends() {
+        let b = bounds("src/a");
+        let r = b.primary_children.clone();
+        assert!(holds(&r, &r.start));
+        assert!(!holds(&r, &r.end));
+        assert!(holds(&r, &format!("{}\u{0}", r.start)));
+        let below_start = format!("{}.", b.exact_primary.as_str());
+        assert!(!holds(&r, &below_start));
+        let at_upper_byte = format!("{}0", b.exact_primary.as_str());
+        assert!(!holds(&r, &at_upper_byte));
+        assert!(!holds(&r, &format!("{}1", b.exact_primary.as_str())));
+    }
+
+    #[test]
+    fn single_segment_path_brackets_its_own_children_only() {
+        let b = bounds("a");
+        assert_eq!(b.exact_primary.as_str(), "github.com/me/foo@main/a");
+        assert!(holds(&b.primary_children, "github.com/me/foo@main/a/b"));
+        assert!(!holds(&b.primary_children, "github.com/me/foo@main/ab"));
+        assert!(!holds(&b.primary_children, "github.com/me/foo@main/b"));
+    }
+
+    #[test]
+    fn empty_path_bounds_cannot_widen_to_the_artifact_root() {
+        let b = bounds("");
+        let root = NodeIdBuilder::new(&art()).build();
+        assert!(!holds(&b.primary_children, root.as_str()));
+        assert!(!holds(&b.primary_children, "github.com/me/foo@main/src/a"));
+        assert!(!holds(&b.content_anchor_children, root.as_str()));
+        assert!(b.primary_children.start > format!("{}/", root.as_str()));
+    }
+
+    #[test]
+    fn node_id_builder_compositions_bracket_inside_and_outside() {
+        let a = art();
+        let b = bounds("src/a");
+
+        let root = NodeIdBuilder::new(&a).build();
+        assert_ne!(root, b.exact_primary);
+        assert!(!holds(&b.primary_children, root.as_str()));
+
+        let own = NodeIdBuilder::new(&a).segment("src/a").build();
+        assert_eq!(own, b.exact_primary);
+        let sibling = NodeIdBuilder::new(&a).segment("src/b").build();
+        assert_ne!(sibling, b.exact_primary);
+        assert!(!holds(&b.primary_children, sibling.as_str()));
+
+        let child = NodeIdBuilder::new(&a)
+            .segment("src/a")
+            .segment("foo")
+            .build();
+        assert!(holds(&b.primary_children, child.as_str()));
+        let sibling_child = NodeIdBuilder::new(&a)
+            .segment("src/b")
+            .segment("foo")
+            .build();
+        assert!(!holds(&b.primary_children, sibling_child.as_str()));
+
+        let anchor_child = NodeIdBuilder::new(&a)
+            .segment("#content:src/a/function_item:ef46db3751d8e999:0")
+            .build();
+        assert!(holds(&b.content_anchor_children, anchor_child.as_str()));
+        let sibling_anchor = NodeIdBuilder::new(&a)
+            .segment("#content:src/b/function_item:ef46db3751d8e999:0")
+            .build();
+        assert!(!holds(&b.content_anchor_children, sibling_anchor.as_str()));
+        assert!(!holds(&b.primary_children, anchor_child.as_str()));
     }
 
     #[test]

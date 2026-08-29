@@ -105,7 +105,7 @@ pub async fn abandon(
     args: AbandonArgs,
     json: bool,
 ) -> anyhow::Result<()> {
-    let (dirs, embedding_dim) = common::resolve_dirs_and_embedding_dim(config_path)?;
+    let (dirs, _cascade, embedding_dim) = common::resolve_dirs_and_embedding_dim(config_path)?;
     let storage =
         common::open_corpus_storage_at_dim(&dirs.corpus_db, embedding_dim.as_ref()).await?;
     let artifact = ArtifactRef::new(args.artifact_id, args.branch)
@@ -239,7 +239,7 @@ pub async fn run(
     // (dimension-FIRST): a missing/invalid `models.embed_content.embedding_dim`
     // fails loud here, before any corpus file exists, and the blob root below
     // reuses this exact resolved set rather than rebuilding a second cascade.
-    let (dirs, embedding_dim) = common::resolve_dirs_and_embedding_dim(config_path)?;
+    let (dirs, cascade, embedding_dim) = common::resolve_dirs_and_embedding_dim(config_path)?;
     let storage =
         common::open_corpus_storage_at_dim(&dirs.corpus_db, embedding_dim.as_ref()).await?;
     let artifact = ArtifactRef::new(args.artifact_id, args.branch)
@@ -256,18 +256,27 @@ pub async fn run(
 
     let doc_loader = resolve_doc_loader(config_path)?;
     let pipeline = IngestPipeline::<_, PdfiumDocLoader, _>::new(storage.clone(), doc_loader, blobs);
-    // Content embeddings attach ONLY when `models.embed_content` is configured,
-    // at the SAME width storage was just opened at (the runtime re-checks it) —
-    // the corpus and the vectors can never disagree. Unconfigured resolves to
-    // `None` and defers to the pipeline guard, the single enforcement point: an
-    // ingest carrying eligible content is REJECTED there, named by eligible-node
-    // count, and only a contentless one publishes. Anything else wrong with a
-    // PRESENT config fails loud here, before a byte is written.
-    let pipeline =
-        match common::resolve_content_embedding_runtime(config_path, embedding_dim.as_ref())? {
-            Some(runtime) => pipeline.with_content_embedding(runtime),
-            None => pipeline,
-        };
+    // The SHARED resolver every other host calls, against the SAME cascade the
+    // corpus width came from — so `hylla ingest` cannot answer a declaration
+    // question differently from `serve`, the devserver or Tauri.
+    //
+    // ABSENCE STAYS THE PIPELINE GUARD'S CALL, unlike `serve`, which refuses a
+    // widthless corpus outright: a long-lived server must hold a runtime for
+    // every FUTURE ingest, while this one-shot ingest already knows its own
+    // corpus, and only the guard knows whether THIS walk carries eligible
+    // content. Refusing here would reject the contentless ingest DL-161
+    // explicitly permits; deferring keeps the eligible-node-count reject
+    // (`IngestError::MissingEmbeddingDeclaration`) as the single enforcement
+    // point. Anything wrong with a PRESENT declaration still fails loud here,
+    // before a byte is written.
+    let pipeline = match embedding_dim.as_ref() {
+        Some(corpus_dim) => {
+            let runtime = hylla_ingest::resolve_content_embedding_runtime(&cascade, corpus_dim)
+                .context("resolve the content-embedding runtime this ingest writes through")?;
+            pipeline.with_content_embedding(runtime)
+        }
+        None => pipeline,
+    };
     // Dirty-tree default-reject flows through the pipeline (ratified): a dirty
     // work tree without `--allow-dirty` errors BEFORE any write, so
     // `record_release_mapping` below never runs and no provenance-lying mapping
@@ -655,6 +664,93 @@ mod tests {
             "expected real non-zero node count"
         );
         assert!(report.doi_bind_error.is_none(), "no --doi given");
+    }
+
+    /// A one-Rust-file repo — real bage parsing, real eligible content — plus a
+    /// `hylla.toml` carrying `declaration` verbatim. Returns the config path the
+    /// `run` calls below drive.
+    fn repo_and_config(
+        repo_dir: &tempfile::TempDir,
+        config_dir: &tempfile::TempDir,
+        declaration: &str,
+    ) -> (camino::Utf8PathBuf, camino::Utf8PathBuf) {
+        std::fs::write(
+            repo_dir.path().join("lib.rs"),
+            "pub fn greet() -> &'static str {\n    \"hello\"\n}\n",
+        )
+        .unwrap();
+        let config_path =
+            camino::Utf8PathBuf::from_path_buf(config_dir.path().join("hylla.toml")).unwrap();
+        std::fs::write(
+            &config_path,
+            format!(
+                "data_dir = {:?}\n[storage]\ndb_path = \":memory:\"\n{declaration}",
+                config_dir.path().to_str().unwrap()
+            ),
+        )
+        .unwrap();
+        let repo = camino::Utf8PathBuf::from_path_buf(repo_dir.path().to_path_buf()).unwrap();
+        (repo, config_path)
+    }
+
+    fn ingest_args(repo: camino::Utf8PathBuf, artifact_id: &str) -> IngestArgs {
+        IngestArgs {
+            repo,
+            artifact_id: artifact_id.to_string(),
+            branch: "main".to_string(),
+            release_version: None,
+            release_label: None,
+            allow_dirty: false,
+            doi: None,
+        }
+    }
+
+    /// EMBEDDINGS REQUIRED at the CLI ingest surface (DL-161), asserted on the
+    /// OUTCOME both ways: an UNDECLARED walk carrying eligible content is
+    /// REFUSED with the typed eligible-count reject and publishes nothing, while
+    /// the DECLARED control over the identical repo really embeds.
+    ///
+    /// The control is the load-bearing half — a resolver that refused
+    /// unconditionally would satisfy the reject arm alone.
+    #[tokio::test]
+    async fn undeclared_cli_ingest_is_refused_while_the_declared_control_embeds() {
+        let undeclared_repo = tempfile::tempdir().unwrap();
+        let undeclared_config = tempfile::tempdir().unwrap();
+        let (repo, config_path) = repo_and_config(&undeclared_repo, &undeclared_config, "");
+        let error = run(
+            Some(&config_path),
+            ingest_args(repo, "github.com/hylla-io/cli-undeclared-fixture"),
+        )
+        .await
+        .expect_err("an undeclared ingest carrying eligible content must be refused");
+        let typed = error
+            .downcast_ref::<hylla_ingest::IngestError<hylla_doc::DocLoadError>>()
+            .unwrap_or_else(|| panic!("expected a typed IngestError, got {error:#}"));
+        assert!(
+            matches!(
+                typed,
+                hylla_ingest::IngestError::MissingEmbeddingDeclaration { eligible_nodes }
+                    if *eligible_nodes > 0
+            ),
+            "expected MissingEmbeddingDeclaration naming a real eligible count, got {typed:?}"
+        );
+
+        let declared_repo = tempfile::tempdir().unwrap();
+        let declared_config = tempfile::tempdir().unwrap();
+        let (repo, config_path) =
+            repo_and_config(&declared_repo, &declared_config, &embed_declaration());
+        let report = run(
+            Some(&config_path),
+            ingest_args(repo, "github.com/hylla-io/cli-declared-fixture"),
+        )
+        .await
+        .expect("a declared ingest over the identical repo must publish");
+        let embedded = report
+            .ingest
+            .embedding
+            .embedded()
+            .expect("a declared ingest reports a completed embedding pass, never vectorless");
+        assert!(embedded > 0, "the declared control embedded nothing");
     }
 
     /// The load-bearing live-wiring proof: with `doc.pdfium_lib_path` set

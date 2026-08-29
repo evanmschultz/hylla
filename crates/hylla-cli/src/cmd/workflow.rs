@@ -7,10 +7,10 @@
 //! fusion, no judge, no hook, no taxonomy — appears in this module. A missing
 //! declaration is a fail-loud error, NEVER a compiled-in default.
 //!
-//! Scope note: engine assembly lives in `hylla-runtime` (its `run` module),
-//! which this crate does not yet depend on; wiring the execution leg is a
-//! later droplet. This handler is the declaration-resolution half, and it
-//! returns the resolved [`WorkflowDef`] rather than executing it.
+//! Resolution is separate from execution: this handler returns the resolved
+//! [`WorkflowDef`] and spawns nothing. Engine assembly lives in
+//! `hylla-runtime`, so an undeclared or malformed workflow fails at a read —
+//! before a run dir exists or any authority is spent.
 
 use anyhow::Context;
 use camino::Utf8Path;
@@ -42,10 +42,11 @@ pub struct WorkflowArgs {
     #[arg(long)]
     pub snapshot: i64,
     /// Capability VALUE authorizing the run. MANDATORY and non-empty:
-    /// admission is T1-strict, so a run with no capability has no authority to
-    /// be admitted under, and an empty string would be authority in name only.
+    /// admission admits ONLY on a presented capability — no unauthenticated
+    /// fallback — so a run with no capability has no authority to be admitted
+    /// under, and an empty string would be authority in name only.
     ///
-    /// SECRET-CLASS (D2-α): it is never logged, never persisted, and never
+    /// SECRET-CLASS: it is never logged, never persisted, and never
     /// interpolated into an error message — only a hash of it may ever reach
     /// disk. A value that reaches disk is a breach, so this module reads the
     /// field nowhere.
@@ -143,8 +144,8 @@ mod tests {
         assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
     }
 
-    /// T1-strict admission: omitting `--capability` is a typed clap refusal,
-    /// never an unauthorized run.
+    /// Admission admits only on a presented capability: omitting
+    /// `--capability` is a typed clap refusal, never an unauthorized run.
     #[test]
     fn missing_capability_is_rejected() {
         let err = Harness::try_parse_from([

@@ -1,0 +1,40 @@
+{
+  "id": "TP-2-A-8f-plan-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-8f",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof on the round-three host-wiring segment",
+  "objective": "Grade TP-2-A-8f and its five children. This is ROUND THREE on this segment: TP-2-A-8d failed both lenses on false anchors, and TP-2-A-8e failed because every child asserted a frontier it structurally could not observe -- LiveFeApi's fields are private, the Tauri host erases the concrete type behind a trait object, and the MCP path constructs and consumes its pipeline inline. So the ONE question that matters here is whether the new oracle is real. The planner chose the persisted review_due corpus row as the observable, on the ground that all three hosts already run real ingests in their own suites and no new production surface is needed for testability. TEST THAT CLAIM AGAINST REAL BYTES rather than accepting it. The planner also REJECTED an accessor on the trait as a product method with no product consumer that would still only prove the struct holds a value -- judge that reasoning. Three further things it raised deliberately so a lens would attack them: it INVERTED the ordering on the ground that the previous round's MissingKey premise was false, because a cascade layer is never consulted unless a resolver asks for its key; it added a probe child ahead of the builders because three rounds have now shipped families whose oracle did not exist; and it recorded a sizing dispute on its own second child, four raw changed symbols recorded as two on the scope ruling.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The review_due corpus row is genuinely observable from EACH host's own suite, verified against real bytes rather than asserted",
+    "Every acceptance clause names an outcome a test could contradict, with the refuting observation stated",
+    "The inverted ordering is correct and the blocker graph is acyclic -- the planner warns that repointing rather than dropping the dead edges closes a cycle",
+    "Every context_block anchor_state existing resolves",
+    "Sizing re-derived against DL-143, including the disputed second child",
+    "The probe's outcome would actually re-cut the family if the two declarations produce identical id sets"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read real bytes for every anchor and for the review_due observable. Read-only."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-8f",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

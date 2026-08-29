@@ -222,6 +222,16 @@ pub struct AdmissionRecord {
     pub capability_hash: String,
     /// Admission wall-clock, epoch millis (caller-supplied — no ambient clock).
     pub created_ms: i64,
+    /// Corpus artifact the capability was granted over. REQUIRED, never
+    /// `Option`: an admit-time comparison against an absent scope always
+    /// passes, so a scope-less capability reaches everything.
+    pub artifact_id: String,
+    /// Branch within the artifact. Mirrors `ArtifactRef`'s mandatory-non-empty
+    /// contract (HYLLA §1); emptiness is refused at the write boundary.
+    pub branch: String,
+    /// Snapshot the grant is pinned to. `i64` rather than text so "empty" is
+    /// not representable at all.
+    pub snapshot: i64,
 }
 
 /// Outcome of a lineage lookup keyed by `capability_hash`

@@ -15,9 +15,9 @@
   "acceptance": [
     "SCHEMA_VERSION becomes 4 and the step is keyed on the pre-step version, matching the documented step-wise contract in the module doc.",
     "workflow_admissions gains artifact_id, branch and snapshot, ALL NOT NULL. FALSIFIER: an INSERT omitting any one of them succeeding.",
-    "PRE-EXISTING ROWS ARE HANDLED EXPLICITLY AND THE CHOICE IS STATED IN THE MIGRATION'S OWN rustdoc. A row minted before this migration has no scope, and INVENTING one - defaulting branch to 'main', say - would fabricate authority that was never granted. Refusing to migrate a non-empty table, or migrating to a sentinel that the future verifier must reject, are both defensible; silently defaulting is not. FALSIFIER: a pre-existing row emerging with a plausible scope nobody granted.",
+    "PRE-EXISTING ROWS ARE HANDLED EXPLICITLY . A row minted before this migration has no scope, and INVENTING one - defaulting branch to 'main', say - would fabricate authority that was never granted. Refusing to migrate a non-empty table, or migrating to a sentinel a test can assert is NOT a valid artifact id or branch value - 'rejectable by the future verifier' is not gradeable today, because that verifier is d2-5's A4b and does not exist, are both defensible; silently defaulting is not. FALSIFIER: a pre-existing row emerging with a plausible scope nobody granted.",
     "REOPENING A MIGRATED DB IS A NO-OP, and a db stamped ABOVE 4 still fails loud with the existing unsupported-version error rather than being silently downgraded.",
-    "THE UNIQUE INDEX ON capability_hash IS NOT ADDED HERE. It is d2-5's, it belongs to v5, and it would make AdmissionLineage::Ambiguous unreachable - TS-A1's collision test constructs two rows on one hash by direct insert and would go red. Adding it here would silently break another cascade's shipped contract."
+    "THE UNIQUE INDEX ON capability_hash IS NOT ADDED HERE. It is d2-5's, it belongs to v5, and it would make AdmissionLineage::Ambiguous unreachable - TS-A1's collision test drives the production writer twice on one hash and would go red. Adding it here would silently break another cascade's shipped contract."
   ],
   "context_blocks": [],
   "sizing": {

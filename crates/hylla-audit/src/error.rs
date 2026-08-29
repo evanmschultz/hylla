@@ -154,6 +154,17 @@ pub enum AuditError {
         pct: f64,
     },
 
+    /// An [`crate::AdmissionRecord`] scope column arrived blank. The schema's
+    /// `NOT NULL` cannot see an empty string, and a capability scoped to `""`
+    /// pins nothing — an admit-time comparison against it is vacuous. Refused
+    /// before any write, never stored and never defaulted (HYLLA §1 forbids
+    /// inventing a `'main'` nobody granted).
+    #[error("admission scope column {column} must be non-empty (an empty scope pins nothing)")]
+    EmptyAdmissionScope {
+        /// Which scope column was blank.
+        column: String,
+    },
+
     /// An underlying libsql driver failure (SQL, IO, or a constraint violation
     /// — e.g. a duplicate `run_id` PK on a re-`promote`, or a `pct` CHECK
     /// violation surfaced by the storage-layer defense-in-depth).

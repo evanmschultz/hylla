@@ -62,5 +62,32 @@
       "body": "BYTE-VERIFIED, AND THIS IS THE STRONGEST DISCRIMINATION PROOF IN THE CASCADE. The builder injected the EXACT defeating shape I named in the brief - the cfg!(debug_assertions) wrapper that contains no debug_assert token and is equally compiled out in release - and showed the NEW oracle going red under a release profile with the literal failure pasted, then restored and showed all three overwrite tests green. The old oracle would have passed that mutation, which is precisely why it was worthless. Two things settled empirically rather than assumed, both worth keeping: nextest honours --cargo-profile release here, and the release profile's panic=abort does NOT reach test targets, so should_panic and catch_unwind both work under it. include_str over the file now returns ZERO, so no test in it reads its own bytes. The production guard changed from an assert to an explicit panic with a byte-identical message, so the two pre-existing should_panic locks still match and were not weakened to accommodate the new test. 43 of 43 green. Sizing came in UNDER plan."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29",
+      "by": "build-qa-proof",
+      "basis": "Build-QA proof re-derivation. No new symbol - one modified. Well under.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 5,
+        "test_loc": 35,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 0
+        },
+        "prod_loc": {
+          "recorded": 12,
+          "measured": 5
+        },
+        "test_loc": {
+          "recorded": 45,
+          "measured": 35
+        }
+      }
+    }
+  ]
 }

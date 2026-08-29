@@ -1,0 +1,55 @@
+{
+  "id": "SE-B15",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a record that cites bytes without anchoring them passes the anchor check vacuously",
+  "objective": "The anchor-resolution rules validate anchor_state only INSIDE context_blocks entries. A node with an EMPTY context_blocks array therefore has nothing to validate and passes silently, however many concrete file:line and symbol citations its objective and acceptance carry. Measured across the whole tree: six cascades have ZERO nodes carrying anchor_state, including temporal-proof at 0 of 361 and mcp-vector at 0 of 213. The anchor check has never run on most of the tree. This is not hypothetical -- it is the mechanism behind concrete false anchors already found by an external lens, where a cited line resolved to a non-production fallback whose own rustdoc says production does not go through it. Close the vacuum: a build or plan node whose objective or acceptance cites a path, a file:line, or a code symbol MUST carry a context_block anchoring it, and a node that cites and anchors nothing FAILS.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B14"
+  ],
+  "paths": [
+    ".claude/skills/cascade/check_nodes.py",
+    ".claude/skills/cascade/check_nodes_test.py"
+  ],
+  "crates": [],
+  "acceptance": [
+    "A node citing a file:line in objective or acceptance with an empty context_blocks FAILS, with a problem string naming the citation it could not find an anchor for.",
+    "A node citing nothing concrete still PASSES -- an ancestor stating an outcome in prose is not required to anchor anything, and firing on it would make the rule unusable.",
+    "The rule reports, per cascade directory, how many nodes it newly fires on, so the backlog is measurable rather than a wall of identical failures.",
+    "Every existing rule in the file still passes its own test.",
+    "The full-tree sweep is run and its per-directory before/after counts are reported."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 40,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py. Then run check_nodes.py against EVERY directory under docs/cascades/ and report per-directory counts. EXPECT A LARGE NUMBER OF NEW FIRINGS -- that is the finding, not a bug in the rule. Investigate a sample of them to confirm they are real unanchored citations rather than a parser artefact, and say how many you sampled. Do NOT edit any cascade record to make the rule pass."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "PREMISE CORRECTED BEFORE THIS EVER DISPATCHED, and the correction is why it must not be built as originally written. I framed this as a checker gap -- a node with empty context_blocks passing the anchor rules vacuously. That was true but was not the cause. The cause is that node.py could not WRITE the field at all: it was hardcoded to an empty list at create and absent from the settable set. A checker rule demanding anchors would therefore have failed essentially every node in the tree while offering no way to satisfy it, which is worse than the vacuum it replaced. The tool is now fixed -- create takes a repeatable --context-block and an anchor subcommand adds or replaces blocks afterwards, with anchor_state constrained to existing or new and a missing ref refused. So this droplet is now VIABLE and its acceptance stands, with one addition: it must report the per-directory backlog rather than merely firing, because the existing corpus of unanchored nodes is large and a wall of identical failures would make the checker unusable during the backfill. Sequence it AFTER SE-B14, which is editing the same file now."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "PREMISE CORRECTED BEFORE THIS EVER DISPATCHED, and the correction is why it must not be built as originally written. I framed this as a checker gap -- a node with empty context_blocks passing the anchor rules vacuously. That was true but was not the cause. The cause is that node.py could not WRITE the field at all: it was hardcoded to an empty list at create and absent from the settable set. A checker rule demanding anchors would therefore have failed essentially every node in the tree while offering no way to satisfy it, which is worse than the vacuum it replaced. The tool is now fixed -- create takes a repeatable --context-block and an anchor subcommand adds or replaces blocks afterwards, with anchor_state constrained to existing or new and a missing ref refused. So this droplet is now VIABLE and its acceptance stands, with one addition: it must report the per-directory backlog rather than merely firing, because the existing corpus of unanchored nodes is large and a wall of identical failures would make the checker unusable during the backfill. Sequence it AFTER SE-B14, which is editing the same file now."
+    }
+  ],
+  "outcome": null
+}

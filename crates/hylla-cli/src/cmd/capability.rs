@@ -26,6 +26,16 @@ pub struct MintArgs {
     /// empty key is a credential nothing can be attributed to.
     #[arg(value_parser = NonEmptyStringValueParser::new())]
     pub workflow_id: String,
+    /// Corpus artifact the capability is granted over. Hylla infers NO default
+    /// (HYLLA §1): a guessed scope grants authority nobody declared.
+    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+    pub artifact_id: String,
+    /// Branch within the artifact — mandatory non-empty, like `ArtifactRef`.
+    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+    pub branch: String,
+    /// Snapshot the grant is pinned to.
+    #[arg(long)]
+    pub snapshot: i64,
 }
 
 /// Mints a ROOT capability for `args.workflow_id`, durably records its LINEAGE in
@@ -39,6 +49,9 @@ pub struct MintArgs {
 ///
 /// ONE admission row per workflow id: a second mint is a loud
 /// `AuditError::RunAlreadyExists`, never a silent second credential for one run.
+///
+/// The scope comes from the operator and nowhere else — no `main` fallback, no git-HEAD
+/// inference — so the grant can never be wider than what was typed.
 ///
 /// # Errors
 /// Data-dir resolution, audit-db open, a system clock before the Unix epoch, or an
@@ -61,9 +74,17 @@ pub async fn run(config_path: Option<&Utf8Path>, args: MintArgs) -> anyhow::Resu
             .as_millis(),
     )
     .context("epoch-millis timestamp overflows i64")?;
-    let minted = mint_and_record_root(&audit, &args.workflow_id, &args.workflow_id, created_ms)
-        .await
-        .with_context(|| format!("record root admission for workflow {}", args.workflow_id))?;
+    let minted = mint_and_record_root(
+        &audit,
+        &args.workflow_id,
+        &args.workflow_id,
+        &args.artifact_id,
+        &args.branch,
+        args.snapshot,
+        created_ms,
+    )
+    .await
+    .with_context(|| format!("record root admission for workflow {}", args.workflow_id))?;
     println!("{}", minted.token);
     Ok(minted.token)
 }
@@ -98,6 +119,13 @@ mod tests {
         })
     }
 
+    /// The MINT's own contribution to a rendering. Sandbox paths are machine-supplied
+    /// text and reach the chain through the path-interpolating arms, so a uuid inside
+    /// one is not a leak and scanning it makes the oracle depend on the tempdir name.
+    fn mint_contribution(rendered: &str, sandbox: &std::path::Path) -> String {
+        rendered.replace(sandbox.to_str().unwrap(), "<sandbox>")
+    }
+
     /// Pins `data_dir` into the sandbox so the audit db never lands in the platform
     /// app_data_dir.
     fn pinned_config(dir: &std::path::Path) -> camino::Utf8PathBuf {
@@ -114,16 +142,85 @@ mod tests {
         path
     }
 
+    /// The scope flags every case below shares, so a refusal is attributable to the
+    /// workflow id alone.
+    const SCOPE: [&str; 6] = [
+        "--artifact-id",
+        "art",
+        "--branch",
+        "main",
+        "--snapshot",
+        "1",
+    ];
+
+    /// A full mint argv from [`SCOPE`] with ONE edit: `None` drops the flag and its
+    /// value, `Some` substitutes the value.
+    fn mint_argv(edited: &str, value: Option<&'static str>) -> Vec<&'static str> {
+        let mut argv = vec!["hylla-capability-mint", "wf1"];
+        for pair in SCOPE.chunks(2) {
+            let (flag, original) = (pair[0], pair[1]);
+            if flag != edited {
+                argv.extend([flag, original]);
+            } else if let Some(substitute) = value {
+                argv.extend([flag, substitute]);
+            }
+        }
+        argv
+    }
+
+    /// THE NO-DEFAULT LOCK, and the reason this droplet exists. Every scope flag
+    /// omitted in turn is a MISSING argument, so no `default_value`, no git-HEAD
+    /// read and no compiled constant can ever hand the mint a scope the operator
+    /// did not type.
+    #[test]
+    fn capability_mint_refuses_to_supply_a_scope_the_operator_did_not_name() {
+        for omitted in ["--artifact-id", "--branch", "--snapshot"] {
+            let err = Harness::try_parse_from(mint_argv(omitted, None))
+                .err()
+                .unwrap_or_else(|| panic!("{omitted} was defaulted rather than demanded"));
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "{omitted}"
+            );
+        }
+    }
+
+    /// Present-but-empty is a DISTINCT outcome from absent: an empty artifact or
+    /// branch names no scope at all, and `ArtifactRef` refuses it downstream.
+    #[test]
+    fn capability_mint_rejects_an_empty_scope_value() {
+        for emptied in ["--artifact-id", "--branch"] {
+            let err = Harness::try_parse_from(mint_argv(emptied, Some("")))
+                .err()
+                .unwrap_or_else(|| panic!("an empty {emptied} must be rejected"));
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::InvalidValue,
+                "{emptied}"
+            );
+        }
+    }
+
+    /// The snapshot is `i64`, so an unparsable pin fails at the ARGUMENT layer —
+    /// never coerced to zero, which would silently pin the grant to the empty graph.
+    #[test]
+    fn capability_mint_rejects_a_non_numeric_snapshot() {
+        let err = Harness::try_parse_from(mint_argv("--snapshot", Some("HEAD")))
+            .expect_err("a non-numeric snapshot must be rejected");
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+    }
+
     #[test]
     fn capability_mint_requires_a_workflow_id() {
-        let err = Harness::try_parse_from(["hylla-capability-mint"])
+        let err = Harness::try_parse_from(["hylla-capability-mint"].into_iter().chain(SCOPE))
             .expect_err("an absent workflow id must be rejected");
         assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
     }
 
     #[test]
     fn capability_mint_rejects_an_empty_workflow_id() {
-        let err = Harness::try_parse_from(["hylla-capability-mint", ""])
+        let err = Harness::try_parse_from(["hylla-capability-mint", ""].into_iter().chain(SCOPE))
             .expect_err("an empty workflow id must be rejected");
         assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
     }
@@ -138,6 +235,9 @@ mod tests {
             Some(&config),
             MintArgs {
                 workflow_id: "wf1".to_owned(),
+                artifact_id: "art".to_owned(),
+                branch: "main".to_owned(),
+                snapshot: 1,
             },
         )
         .await
@@ -153,6 +253,11 @@ mod tests {
         {
             AdmissionLineage::Unique(record) => {
                 assert_eq!(record.workflow_run_id, "wf1");
+                // Stored scope IS the typed scope: a grant recorded against another
+                // artifact, branch or snapshot is authority nobody granted.
+                assert_eq!(record.artifact_id, "art");
+                assert_eq!(record.branch, "main");
+                assert_eq!(record.snapshot, 1);
                 assert!(
                     !record.capability_hash.contains(&token),
                     "the stored digest is not the token"
@@ -193,6 +298,9 @@ mod tests {
         let config = pinned_config(dir.path());
         let args = || MintArgs {
             workflow_id: "wf-dup".to_owned(),
+            artifact_id: "art".to_owned(),
+            branch: "main".to_owned(),
+            snapshot: 1,
         };
         let first = run(Some(&config), args()).await.expect("first mint");
         let err = run(Some(&config), args())
@@ -205,13 +313,57 @@ mod tests {
             format!("{err:?}"),
             format!("{err:#?}"),
         ] {
-            // Non-vacuity: the chain really did render, so the two absence
+            let scoped = mint_contribution(&rendered, dir.path());
+            // Non-vacuity: both renderings really did render, so the absence
             // assertions below are scanning text and not an empty string.
             assert!(rendered.contains("wf-dup"), "real cause: {rendered}");
+            assert!(scoped.contains("wf-dup"), "real cause: {scoped}");
             assert!(!rendered.contains(&first), "a token leaked: {rendered}");
             assert!(
-                !holds_a_uuid(&rendered),
-                "a uuid-shaped value leaked: {rendered}"
+                !holds_a_uuid(&scoped),
+                "a uuid-shaped value leaked: {scoped}"
+            );
+        }
+    }
+
+    /// Locks the scoping the leak oracle depends on: the uuid scan must measure the
+    /// MINT, never the machine. The path-interpolating arm renders a data dir whose
+    /// own name is a uuid, which an unscoped scan would report as a leak.
+    #[tokio::test]
+    async fn capability_mint_uuid_scan_measures_the_mint_not_the_sandbox_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sandbox = tmp.path().join("11111111-2222-4333-8444-555555555555");
+        // An audit db that is a DIRECTORY: the parent create succeeds and the open
+        // fails, which is the arm that interpolates the resolved path.
+        std::fs::create_dir_all(sandbox.join("state").join("audit.db")).unwrap();
+        let config = pinned_config(&sandbox);
+        let err = run(
+            Some(&config),
+            MintArgs {
+                workflow_id: "wf-open".to_owned(),
+                artifact_id: "art".to_owned(),
+                branch: "main".to_owned(),
+                snapshot: 1,
+            },
+        )
+        .await
+        .expect_err("opening an audit db over a directory fails loud");
+
+        for rendered in [
+            format!("{err}"),
+            format!("{err:#}"),
+            format!("{err:?}"),
+            format!("{err:#?}"),
+        ] {
+            assert!(rendered.contains("audit db"), "real cause: {rendered}");
+            assert!(
+                holds_a_uuid(&rendered),
+                "the sandbox uuid must reach the chain or this locks nothing: {rendered}"
+            );
+            let scoped = mint_contribution(&rendered, &sandbox);
+            assert!(
+                !holds_a_uuid(&scoped),
+                "a uuid-shaped value leaked: {scoped}"
             );
         }
     }

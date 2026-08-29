@@ -1,8 +1,12 @@
-//! Admission: will Hylla accept this declaration, and with what authority.
+//! Root admission: mint the capability a run carries, and record its lineage.
 //!
-//! Owns the pre-run gate — declared lagom policy loaded via `lagom_config::load` (NEVER raw
-//! `toml`, which fail-opens a sealed allowlist), trust check, and refusal when a declared
-//! guarantee is unenforceable on the target adapter. Enforces the declaration; states none.
+//! [`capability_hash`] is the ONE digest mint and admit share. [`mint_root_admission`] builds a
+//! [`MintedCapability`] with no store and no clock; [`mint_and_record_root`] persists the lineage
+//! row first, so a live capability is always attributable.
+//!
+//! NOT BUILT HERE, and nothing on this path substitutes for it: the pre-run authority gate —
+//! declared-policy load, trust check, refusal when a declared guarantee is unenforceable on the
+//! target adapter. Minting a capability decides nothing about whether a run may proceed.
 
 use hylla_audit::{AdmissionRecord, AuditDb, AuditError};
 use sha2::{Digest, Sha256};
@@ -46,9 +50,15 @@ pub struct MintedCapability {
 ///
 /// **Capabilities are REUSABLE as shipped: nothing here marks one consumed.** A caller needing
 /// single-use must add that itself.
+///
+/// The graph scope is REQUIRED, never inferred: a capability minted without one is a capability
+/// an admit-time comparison can never narrow.
 pub fn mint_root_admission(
     workflow_run_id: &str,
     definition_id: &str,
+    artifact_id: &str,
+    branch: &str,
+    snapshot: i64,
     created_ms: i64,
 ) -> MintedCapability {
     let token = Uuid::new_v4().to_string();
@@ -64,6 +74,9 @@ pub fn mint_root_admission(
             definition_ancestry: ancestry,
             capability_hash: capability_hash(token.as_bytes()),
             created_ms,
+            artifact_id: artifact_id.to_string(),
+            branch: branch.to_string(),
+            snapshot,
         },
         token,
     }
@@ -79,14 +92,25 @@ pub fn mint_root_admission(
 ///
 /// # Errors
 /// [`AuditError::RunAlreadyExists`] when `workflow_run_id` is already admitted — the durable row
-/// is left untouched and NO capability is issued; backend failures otherwise.
+/// is left untouched and NO capability is issued; [`AuditError::EmptyAdmissionScope`] on a blank
+/// `artifact_id` or `branch`, refused before any write; backend failures otherwise.
 pub async fn mint_and_record_root(
     audit: &AuditDb,
     workflow_run_id: &str,
     definition_id: &str,
+    artifact_id: &str,
+    branch: &str,
+    snapshot: i64,
     created_ms: i64,
 ) -> Result<MintedCapability, AuditError> {
-    let minted = mint_root_admission(workflow_run_id, definition_id, created_ms);
+    let minted = mint_root_admission(
+        workflow_run_id,
+        definition_id,
+        artifact_id,
+        branch,
+        snapshot,
+        created_ms,
+    );
     audit.record_admission(&minted.record).await?;
     Ok(minted)
 }
@@ -108,7 +132,7 @@ mod tests {
 
     /// Every column the admission INSERT writes, as its stored text. A spot check would pass a
     /// token parked in whichever column the checker forgot.
-    fn all_eight_columns(record: &AdmissionRecord) -> Vec<(&'static str, String)> {
+    fn all_eleven_columns(record: &AdmissionRecord) -> Vec<(&'static str, String)> {
         vec![
             ("workflow_run_id", record.workflow_run_id.clone()),
             ("root_workflow_run_id", record.root_workflow_run_id.clone()),
@@ -124,6 +148,9 @@ mod tests {
             ("definition_ancestry", record.definition_ancestry.clone()),
             ("capability_hash", record.capability_hash.clone()),
             ("created_ms", record.created_ms.to_string()),
+            ("artifact_id", record.artifact_id.clone()),
+            ("branch", record.branch.clone()),
+            ("snapshot", record.snapshot.to_string()),
         ]
     }
 
@@ -141,9 +168,17 @@ mod tests {
     #[tokio::test]
     async fn mint_and_record_round_trips_by_capability_hash() {
         let (dir, db) = on_disk().await;
-        let minted = mint_and_record_root(&db, "wf-run-disk-1", "def-a", 1_700_000_000_000)
-            .await
-            .expect("mint and record");
+        let minted = mint_and_record_root(
+            &db,
+            "wf-run-disk-1",
+            "def-a",
+            "art-1",
+            "feature/x",
+            17,
+            1_700_000_000_000,
+        )
+        .await
+        .expect("mint and record");
         drop(db);
 
         let reopened = AuditDb::open(dir.path().join("audit.db").to_str().expect("utf8"))
@@ -151,17 +186,43 @@ mod tests {
             .expect("reopen");
         let stored = read_back(&reopened, &minted).await;
         assert_eq!(stored.workflow_run_id, "wf-run-disk-1");
+        assert_eq!(stored.artifact_id, "art-1");
+        assert_eq!(stored.branch, "feature/x");
+        assert_eq!(stored.snapshot, 17);
         assert_eq!(stored, minted.record);
+    }
+
+    /// A blank scope is refused by the writer and NOTHING is issued — a token whose
+    /// admission never committed would be a credential with no grant behind it.
+    #[tokio::test]
+    async fn mint_and_record_refuses_a_blank_scope_and_issues_nothing() {
+        let (_dir, db) = on_disk().await;
+        // `MintedCapability` holds the secret and deliberately has no `Debug`, so the
+        // Ok arm is destructured rather than unwrapped.
+        let err = match mint_and_record_root(&db, "wf-blank", "def-a", "art-1", "  ", 1, 0).await {
+            Err(err) => err,
+            Ok(_) => panic!("a blank branch is not a scope"),
+        };
+        assert!(
+            matches!(err, hylla_audit::AuditError::EmptyAdmissionScope { ref column } if column == "branch"),
+            "got {err:?}"
+        );
+        assert_eq!(
+            db.admission_by_capability_hash(&capability_hash(b"unused"))
+                .await
+                .expect("lookup"),
+            AdmissionLineage::Absent
+        );
     }
 
     #[tokio::test]
     async fn mint_and_record_persists_no_column_containing_the_token() {
         let (_dir, db) = on_disk().await;
-        let minted = mint_and_record_root(&db, "wf-run-disk-2", "def-a", 42)
+        let minted = mint_and_record_root(&db, "wf-run-disk-2", "def-a", "art-1", "main", 3, 42)
             .await
             .expect("mint and record");
         let stored = read_back(&db, &minted).await;
-        for (column, value) in all_eight_columns(&stored) {
+        for (column, value) in all_eleven_columns(&stored) {
             assert!(
                 !value.contains(&minted.token),
                 "{column} leaked the capability token"
@@ -176,10 +237,10 @@ mod tests {
     #[tokio::test]
     async fn mint_and_record_twice_for_one_definition_yields_distinct_run_ids() {
         let (_dir, db) = on_disk().await;
-        let first = mint_and_record_root(&db, "wf-run-disk-3a", "def-shared", 1)
+        let first = mint_and_record_root(&db, "wf-run-disk-3a", "def-shared", "art", "main", 1, 1)
             .await
             .expect("first admission");
-        let second = mint_and_record_root(&db, "wf-run-disk-3b", "def-shared", 2)
+        let second = mint_and_record_root(&db, "wf-run-disk-3b", "def-shared", "art", "main", 1, 2)
             .await
             .expect("second admission");
 
@@ -253,19 +314,22 @@ mod tests {
 
     #[test]
     fn mint_root_admission_is_a_root() {
-        let minted = mint_root_admission("wf-run-1", "def-a", 1_700_000_000_000);
+        let minted = mint_root_admission("wf-run-1", "def-a", "art", "main", 5, 1_700_000_000_000);
         assert_eq!(minted.record.root_workflow_run_id, "wf-run-1");
         assert_eq!(minted.record.workflow_run_id, "wf-run-1");
         assert_eq!(minted.record.parent_workflow_run_id, None);
         assert_eq!(minted.record.parent_agent_run_id, None);
         assert_eq!(minted.record.depth, 0);
         assert_eq!(minted.record.created_ms, 1_700_000_000_000);
+        assert_eq!(minted.record.artifact_id, "art");
+        assert_eq!(minted.record.branch, "main");
+        assert_eq!(minted.record.snapshot, 5);
     }
 
     #[test]
     fn mint_root_admission_ancestry_round_trips_through_hostile_ids() {
         let hostile = r#"def-"a\b"#;
-        let minted = mint_root_admission("wf-run-2", hostile, 0);
+        let minted = mint_root_admission("wf-run-2", hostile, "art", "main", 1, 0);
         let ancestry: Vec<String> = serde_json::from_str(&minted.record.definition_ancestry)
             .expect("ancestry must be valid JSON");
         assert_eq!(ancestry, vec![hostile.to_string()]);
@@ -273,7 +337,7 @@ mod tests {
 
     #[test]
     fn mint_root_admission_stores_the_hash_of_the_returned_token() {
-        let minted = mint_root_admission("wf-run-3", "def-a", 0);
+        let minted = mint_root_admission("wf-run-3", "def-a", "art", "main", 1, 0);
         assert_eq!(
             minted.record.capability_hash,
             capability_hash(minted.token.as_bytes())
@@ -282,8 +346,8 @@ mod tests {
 
     #[test]
     fn mint_root_admission_token_is_not_the_run_id_and_never_repeats() {
-        let first = mint_root_admission("wf-run-4", "def-a", 0);
-        let second = mint_root_admission("wf-run-4", "def-a", 0);
+        let first = mint_root_admission("wf-run-4", "def-a", "art", "main", 1, 0);
+        let second = mint_root_admission("wf-run-4", "def-a", "art", "main", 1, 0);
         assert_ne!(first.token, "wf-run-4");
         assert_ne!(first.token, second.token);
         assert_ne!(first.record.capability_hash, second.record.capability_hash);

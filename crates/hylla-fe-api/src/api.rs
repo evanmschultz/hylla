@@ -1331,6 +1331,122 @@ mod tests {
         );
     }
 
+    /// Every upper-bounded arm — `At`, `Before`, `AtOrBefore` — decays from the
+    /// snapshot the CALLER pinned, at more than one pin. One arm at one literal
+    /// bound leaves the other two free to fall through to HEAD, and a constant
+    /// origin free to pass, both of which re-rank a fixed historical read.
+    #[tokio::test]
+    async fn every_upper_bounded_arm_decays_from_its_own_query_bound() {
+        async fn case(make: fn(Snapshot) -> hylla_model::SnapshotPredicate, bound_at: i64) {
+            let storage = store().await;
+            let api = LiveFeApi::new(storage.clone());
+            let artifact = artifact();
+            let scope = Scope::Artifact(artifact.clone());
+            // Committed band + open windows: the inequality arms read
+            // committed-only and select on `version_start`.
+            let mut hot = node(&artifact, "hot.rs", "code.Function", "fearmterm");
+            hot.version = SnapshotWindow::open(Snapshot::committed(1).unwrap());
+            let mut cold = node(&artifact, "cold.rs", "code.Function", "fearmterm");
+            cold.version = SnapshotWindow::open(Snapshot::committed(1).unwrap());
+            storage
+                .apply(ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![hot.clone(), cold.clone()],
+                    edges: Vec::new(),
+                })
+                .await
+                .expect("apply");
+            for _ in 0..3 {
+                storage
+                    .record_activation(&[hot.core.id.clone()], Snapshot::committed(1).unwrap())
+                    .await
+                    .expect("record_activation");
+            }
+            // Edge-only advance past every bound: HEAD moves without disturbing
+            // the FTS corpus statistics that decide pre-blend relevance.
+            storage
+                .apply(ChangeSet {
+                    scope: scope.clone(),
+                    evict_file_paths: Vec::new(),
+                    nodes: Vec::new(),
+                    edges: vec![hylla_model::Edge {
+                        from: hot.core.id.clone(),
+                        to: cold.core.id.clone(),
+                        edge_family: hylla_model::EdgeFamily::DependsOn,
+                        relation_kind: Some("calls".into()),
+                        scope: scope.clone(),
+                        algo_provenance: "tree-sitter@0.1.0".into(),
+                        confidence: 0.9,
+                        confidence_tier: hylla_model::ConfidenceTier::Extracted,
+                        veracity: None,
+                        version: SnapshotWindow::open(Snapshot::committed(20).unwrap()),
+                    }],
+                })
+                .await
+                .expect("apply edge");
+            let head = storage
+                .graph_head(Some(scope.clone()))
+                .await
+                .expect("graph_head");
+
+            let bound = Snapshot::committed(bound_at).unwrap();
+            let pred = make(bound);
+            let query = || SearchQuery {
+                query: "fearmterm".to_string(),
+                scope: Some(scope.clone()),
+                snapshot: Some(pred),
+                ..Default::default()
+            };
+            let ranked = |page: &Page<SearchHit>| {
+                page.items
+                    .iter()
+                    .map(|hit| (hit.id.clone(), hit.score))
+                    .collect::<Vec<_>>()
+            };
+
+            let fe = api.search(query()).await.expect("fe search");
+            assert_eq!(fe.items.len(), 2, "{pred:?} must select both fixture rows");
+
+            let at_bound =
+                hylla_search::search_weighted(storage.as_ref(), query(), &api.weights, bound)
+                    .await
+                    .expect("bound-origin search");
+            assert_eq!(
+                ranked(&fe),
+                ranked(&at_bound),
+                "{pred:?} must decay from its own bound"
+            );
+
+            // Control: the origin is observable at all. Without it a constant
+            // origin would satisfy the equality above.
+            let at_head = hylla_search::search_weighted(
+                storage.as_ref(),
+                query(),
+                &api.weights,
+                Snapshot::new(head.max_snapshot),
+            )
+            .await
+            .expect("head-origin search");
+            assert_ne!(
+                ranked(&at_bound),
+                ranked(&at_head),
+                "fixture must separate bound from HEAD origin for {pred:?}"
+            );
+        }
+
+        let arms: [fn(Snapshot) -> hylla_model::SnapshotPredicate; 3] = [
+            hylla_model::SnapshotPredicate::At,
+            hylla_model::SnapshotPredicate::Before,
+            hylla_model::SnapshotPredicate::AtOrBefore,
+        ];
+        for bound_at in [2, 7] {
+            for make in arms {
+                case(make, bound_at).await;
+            }
+        }
+    }
+
     /// The FE ranks on the HOST's resolved weights, not only the shipped
     /// defaults: with `veracity_weight = 0.0` declared, veracity is ignored
     /// here exactly as it is on the MCP leg over the same corpus.

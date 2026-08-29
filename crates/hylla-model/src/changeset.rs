@@ -14,6 +14,7 @@ use camino::Utf8PathBuf;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::ModelError;
 use crate::edge::{Edge, EdgeError};
 use crate::node::{Node, NodeError, validate_all};
 use crate::scope::Scope;
@@ -28,6 +29,12 @@ pub enum ChangeSetError {
     /// An edge in the batch failed its own validation.
     #[error("changeset edge invalid: {0}")]
     Edge(#[from] EdgeError),
+    /// The batch's own routing scope ref failed validation. Distinct from the
+    /// per-item scope errors nested under [`Self::Node`]/[`Self::Edge`]: an
+    /// empty nodes+edges batch reaches no item at all, so only this variant can
+    /// carry the fault.
+    #[error("changeset scope invalid: {0}")]
+    InvalidScope(ModelError),
 }
 
 /// One atomic write batch: the ONLY unit `Storage::apply` accepts.
@@ -54,8 +61,8 @@ pub struct ChangeSet {
 }
 
 impl ChangeSet {
-    /// Validates every node and edge in the batch, stopping at the first
-    /// failure.
+    /// Validates the batch scope, then every node and edge, stopping at the
+    /// first failure.
     ///
     /// A storage adapter's `apply()` must call this BEFORE performing any
     /// write: because validation never mutates storage, a failure here
@@ -63,10 +70,18 @@ impl ChangeSet {
     /// all-or-nothing contract this type exists to express (see
     /// [`validate_all`]).
     ///
+    /// Scope goes FIRST because it is the key the adapter routes the whole
+    /// batch by: an unroutable batch is invalid whatever its contents, and
+    /// item validation cannot substitute — a batch with no nodes and no edges
+    /// has nothing else to check.
+    ///
     /// # Errors
-    /// Returns the first [`ChangeSetError`] encountered, node validation
-    /// checked before edge validation.
+    /// Returns the first [`ChangeSetError`] encountered: scope, then nodes,
+    /// then edges.
     pub fn validate(&self) -> Result<(), ChangeSetError> {
+        if let Scope::Artifact(a) = &self.scope {
+            a.validate().map_err(ChangeSetError::InvalidScope)?;
+        }
         validate_all(self.nodes.iter())?;
         validate_all(self.edges.iter())?;
         Ok(())
@@ -172,6 +187,64 @@ mod tests {
         let mut cs = empty_changeset();
         cs.evict_file_paths.push(Utf8PathBuf::from("src/old.rs"));
         assert_eq!(cs.evict_file_paths.len(), 1);
+    }
+
+    #[test]
+    fn empty_batch_with_serde_control_char_scope_is_rejected() {
+        // EMPTY nodes+edges is the point: item validation has nothing to walk,
+        // so only a scope check can catch a hostile routing key.
+        let cs: ChangeSet = serde_json::from_str(
+            "{\"scope\":{\"Artifact\":{\"artifact_id\":\"a\\u0000b\",\"branch\":\"main\"}},\
+             \"evict_file_paths\":[],\"nodes\":[],\"edges\":[]}",
+        )
+        .expect("parses");
+        assert!(cs.nodes.is_empty() && cs.edges.is_empty());
+        assert_eq!(
+            cs.validate().unwrap_err(),
+            ChangeSetError::InvalidScope(ModelError::ControlCharacter {
+                field: "artifact_id"
+            })
+        );
+    }
+
+    #[test]
+    fn empty_batch_with_struct_literal_control_char_scope_is_rejected() {
+        let mut cs = empty_changeset();
+        cs.scope = Scope::Artifact(ArtifactRef {
+            artifact_id: SmolStr::from("github.com/me/foo"),
+            branch: SmolStr::from("ma\u{7f}in"),
+        });
+        assert_eq!(
+            cs.validate().unwrap_err(),
+            ChangeSetError::InvalidScope(ModelError::ControlCharacter { field: "branch" })
+        );
+    }
+
+    #[test]
+    fn empty_batch_with_valid_scope_still_validates() {
+        // Control: the scope gate must not degrade into "reject empty batches".
+        let cs = empty_changeset();
+        assert!(cs.nodes.is_empty() && cs.edges.is_empty());
+        assert!(cs.validate().is_ok());
+    }
+
+    #[test]
+    fn scope_fault_outranks_node_fault() {
+        let mut cs = empty_changeset();
+        cs.scope = Scope::Artifact(ArtifactRef {
+            artifact_id: SmolStr::from("a\u{1b}b"),
+            branch: SmolStr::from("main"),
+        });
+        let mut bad = node("b");
+        bad.core.name = SmolStr::default();
+        cs.nodes.push(bad);
+
+        assert_eq!(
+            cs.validate().unwrap_err(),
+            ChangeSetError::InvalidScope(ModelError::ControlCharacter {
+                field: "artifact_id"
+            })
+        );
     }
 
     #[test]

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Audit schema v4 rebuilds the admission table with a scope",
   "objective": "The migration only. SCHEMA_VERSION is 3 today (crates/hylla-audit/src/migrate.rs:21) and every step is keyed on the pre-step version, so this is one step from 3 to 4. SQLite cannot add a NOT NULL column without a default, so this REBUILDS the table rather than altering it - which is also the shape the existing v11 settings migration uses, so there is a house pattern to follow rather than invent.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "CM-6"
@@ -21,13 +21,13 @@
   "acceptance": [
     "SCHEMA_VERSION becomes 4 and the step is keyed on the pre-step version, matching the documented step-wise contract in the module doc.",
     "workflow_admissions gains artifact_id, branch and snapshot, ALL NOT NULL. FALSIFIER: an INSERT omitting any one of them succeeding.",
-    "PRE-EXISTING ROWS ARE HANDLED EXPLICITLY AND THE CHOICE IS STATED IN THE MIGRATION'S OWN rustdoc. A row minted before this migration has no scope, and INVENTING one - defaulting branch to 'main', say - would fabricate authority that was never granted. Refusing to migrate a non-empty table, or migrating to a sentinel that the future verifier must reject, are both defensible; silently defaulting is not. FALSIFIER: a pre-existing row emerging with a plausible scope nobody granted.",
+    "PRE-EXISTING ROWS ARE HANDLED EXPLICITLY . A row minted before this migration has no scope, and INVENTING one - defaulting branch to 'main', say - would fabricate authority that was never granted. Refusing to migrate a non-empty table, or migrating to a sentinel a test can assert is NOT a valid artifact id or branch value - 'rejectable by the future verifier' is not gradeable today, because that verifier is d2-5's A4b and does not exist, are both defensible; silently defaulting is not. FALSIFIER: a pre-existing row emerging with a plausible scope nobody granted.",
     "REOPENING A MIGRATED DB IS A NO-OP, and a db stamped ABOVE 4 still fails loud with the existing unsupported-version error rather than being silently downgraded.",
-    "THE UNIQUE INDEX ON capability_hash IS NOT ADDED HERE. It is d2-5's, it belongs to v5, and it would make AdmissionLineage::Ambiguous unreachable - TS-A1's collision test constructs two rows on one hash by direct insert and would go red. Adding it here would silently break another cascade's shipped contract."
+    "THE UNIQUE INDEX ON capability_hash IS NOT ADDED HERE. It is d2-5's, it belongs to v5, and it would make AdmissionLineage::Ambiguous unreachable - TS-A1's collision test drives the production writer twice on one hash and would go red. Adding it here would silently break another cascade's shipped contract."
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 0,
+    "prod_symbols": 1,
     "prod_loc": 55,
     "test_loc": 70,
     "prod_files": 1
@@ -40,6 +40,40 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-29",
+      "author": "orchestrator",
+      "body": "TWO CORRECTIONS FROM THE PROOF LENS. prod_symbols was 0 and the migration adds const DDL_V4, so it is 1 - still far under the hard cap, and wrong is wrong. And my pre-existing-rows clause offered 'a sentinel the future verifier must reject' as an acceptable outcome, which cannot be graded today because that verifier is d2-5's A4b and does not exist; reworded to a sentinel a test can assert is not a valid artifact id or branch. The doc-presence conjunct is gone - the falsifier already carries the weight."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "The pre-existing-row decision is the right one and the record should carry its reasoning: a v3 admission was minted with no scope, so any value invented at migration time fabricates authority nobody granted. The guard is the database's own NOT NULL inside the rebuild transaction, not an assumption that the table is empty -- nothing guarantees emptiness, and the empty case is locked separately so a refusal cannot be mistaken for a broken step. The second falsifier is the one that matters: backfilling branch main made a v3 row emerge scoped to a branch nobody granted, which is literally the forbidden outcome. DECLARED RED HANDED FORWARD: hylla-audit has 7 failures, five because record_admission still inserts the eight v3 columns and two stale hard-coded version literals in lib.rs. All are inside CM-7-2's paths and CM-7-2 is dispatched. The two literals are NOT named in CM-7-2's acceptance and its dispatch brief adds them explicitly, because a literal 3 where SCHEMA_VERSION belongs will simply rot again at v5."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "One new DDL_V4 constant plus its step-loop arm and the SCHEMA_VERSION bump, all in migrate.rs.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 45,
+        "test_loc": 130,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 55,
+          "measured": 45
+        },
+        "test_loc": {
+          "recorded": 70,
+          "measured": 130
+        }
+      }
+    }
+  ]
 }

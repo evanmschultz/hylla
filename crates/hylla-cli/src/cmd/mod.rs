@@ -383,7 +383,7 @@ mod tests {
     /// tree. A Rust trait-method spelling cannot parse, so a regression to one
     /// fails here rather than at an operator's terminal.
     #[test]
-    fn payload_version_refusal_remedy_parses_as_a_real_subcommand() {
+    fn remedy_referent_parses_as_a_real_subcommand() {
         let artifact =
             hylla_model::ArtifactRef::new("github.com/me/foo", "dev").expect("valid artifact");
         let rendered = hylla_storage::StorageError::IngestPayloadVersionUnsupported {
@@ -412,6 +412,61 @@ mod tests {
         }
     }
 
+    /// The CLI is the referent the remedy names, so the door's spelling is
+    /// asserted HERE as well as at the port. Oracle is the SHELL's own
+    /// tokenization, never the rendered bytes: each hostile value must arrive
+    /// as ONE argv element carrying its original bytes, and clap must bind that
+    /// element unchanged. A quoting STRATEGY is not the contract, so an upstream
+    /// change of quote style must not read as a break.
+    #[test]
+    fn remedy_referent_quotes_a_hostile_key() {
+        let artifact = hylla_model::ArtifactRef {
+            artifact_id: "github.com/me/foo bar;touch pwned".into(),
+            branch: "de'v\"$(id)`id`".into(),
+        };
+        let remedy = hylla_storage::error::abandon_ingest_remedy(&artifact, 3_000_000);
+        let tokens = shlex::split(&remedy).expect("remedy is shell-parseable");
+        // An empty split would satisfy every token assertion below vacuously.
+        assert!(!tokens.is_empty(), "remedy split to nothing: {remedy:?}");
+        assert_eq!(
+            tokens,
+            vec![
+                "hylla".to_owned(),
+                "ingest".to_owned(),
+                "abandon".to_owned(),
+                "--artifact-id".to_owned(),
+                artifact.artifact_id.to_string(),
+                "--branch".to_owned(),
+                artifact.branch.to_string(),
+                "--candidate".to_owned(),
+                "3000000".to_owned(),
+            ]
+        );
+        match Cli::parse_from(&tokens).command {
+            Commands::Ingest {
+                action: ingest::IngestAction::Abandon(args),
+            } => {
+                assert_eq!(args.artifact_id, artifact.artifact_id);
+                assert_eq!(args.branch, artifact.branch);
+                assert_eq!(args.candidate, 3_000_000);
+            }
+            other => panic!("remedy must parse as ingest abandon, got {other:?}"),
+        }
+    }
+
+    /// A control byte cannot be quoted, so the operator gets no command to
+    /// paste — never one whose bytes the pty acts on.
+    #[test]
+    fn remedy_referent_renders_no_command_for_a_control_byte_key() {
+        let artifact = hylla_model::ArtifactRef {
+            artifact_id: "github.com/me/foo".into(),
+            branch: "ma\nin".into(),
+        };
+        let remedy = hylla_storage::error::abandon_ingest_remedy(&artifact, 3_000_000);
+        assert!(!remedy.contains("hylla"), "rendered a command: {remedy:?}");
+        assert!(Cli::try_parse_from(remedy.split_whitespace()).is_err());
+    }
+
     /// Through the REAL command tree, not the `Args`-flatten harness
     /// `cmd::capability`'s own tests must use: a handler nothing dispatches is
     /// not a surface. `debug_assert` runs HERE so the filter that selects this
@@ -419,10 +474,30 @@ mod tests {
     #[test]
     fn capability_subcommand_parses_through_the_real_tree() {
         Cli::command().debug_assert();
-        match Cli::parse_from(["hylla", "capability", "mint", "wf1"]).command {
+        match Cli::parse_from([
+            "hylla",
+            "capability",
+            "mint",
+            "wf1",
+            "--artifact-id",
+            "github.com/me/foo",
+            "--branch",
+            "release",
+            "--snapshot",
+            "7",
+        ])
+        .command
+        {
             Commands::Capability {
                 action: CapabilityAction::Mint(args),
-            } => assert_eq!(args.workflow_id, "wf1"),
+            } => {
+                assert_eq!(args.workflow_id, "wf1");
+                // The scope reaches the handler UNALTERED: a branch that shifted in
+                // transit would grant authority over one the operator never typed.
+                assert_eq!(args.artifact_id, "github.com/me/foo");
+                assert_eq!(args.branch, "release");
+                assert_eq!(args.snapshot, 7);
+            }
             other => panic!("expected Capability/Mint, got {other:?}"),
         }
     }
@@ -431,8 +506,19 @@ mod tests {
     /// rejection, never a credential nothing can be attributed to.
     #[test]
     fn capability_subcommand_rejects_an_empty_workflow_id() {
-        let err = Cli::try_parse_from(["hylla", "capability", "mint", ""])
-            .expect_err("an empty workflow id must be rejected");
+        let err = Cli::try_parse_from([
+            "hylla",
+            "capability",
+            "mint",
+            "",
+            "--artifact-id",
+            "art",
+            "--branch",
+            "main",
+            "--snapshot",
+            "1",
+        ])
+        .expect_err("an empty workflow id must be rejected");
         assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
     }
 

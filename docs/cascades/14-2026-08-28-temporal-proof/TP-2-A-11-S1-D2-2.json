@@ -47,6 +47,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "SOL FALSIFICATION VERDICT: REFUTED. three acceptance clauses grade call placement or implementation provenance rather than any outcome a test could contradict; a symbol count cannot prove call provenance. Orchestrator has byte-verified Sol's structural claim that these records carry NO anchor_state metadata at all, which is why their citations were never checked. The seal does NOT lift on this node. Holding the DL-212 transition until the proof lens returns -- one lens is not a ruling."
+    }
+  ],
   "outcome": null
 }

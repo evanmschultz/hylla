@@ -7,7 +7,7 @@
   "lens": null,
   "title": "A length rejection renders a reason that is not the real one",
   "objective": "crates/hylla-config/src/lib.rs:353 renders InvalidProviderKeyEnvVar as 'expected [A-Z_][A-Z0-9_]* outside the reserved HYLLA_ config prefix'. That text is now incomplete: parse also refuses on length, so a name rejected for being 96 bytes long is told its CHARACTER CLASS is wrong. An operator reading it will re-check a charset that was never the problem, and the one signal that would tell them what happened - the length ceiling - is absent. A refusal that names the wrong cause is worse than a terse one.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-17a"
@@ -39,5 +39,28 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "The derived-ceiling format attribute is production. Orchestrator byte-verified crates/hylla-config/src/lib.rs:355 and the test at :379.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 8,
+        "test_loc": 45,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 4,
+          "measured": 8
+        },
+        "test_loc": {
+          "recorded": 25,
+          "measured": 45
+        }
+      }
+    }
+  ]
 }

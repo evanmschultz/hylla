@@ -45,6 +45,11 @@
       "ts": "2026-08-29",
       "author": "orchestrator",
       "body": "THE SECURITY HOLE IS CLOSED, AND BOTH LOAD-BEARING CLAUSES ARE PROVEN THE WAY THEY WERE WRITTEN TO BE. The refusal clause does not stop at an error return - the test READS THE TABLE BACK through libsql's own engine with a count and gets zero, which is the difference between a rejection and a partial upsert that returned Err after writing. The drift clause is asserted as an OUTCOME over a ten-case table spanning the bound, both sides of MAX_LEN, the character class, the empty string and the reserved prefix: harness_upsert's accept-or-reject decision must equal the validator's for every case, so a divergent second copy fails and so does a future edit that moves one rule and not the other. The guard fires from BOTH write paths - the upsert and the default-profile seeding loop - which is a site I had not named and the builder found. rg for EnvVarName across the crate returns the import and the ONE call, so no second copy of the rule exists. Audit stream: 31 calls, graphify first, six Edits across the two declared paths, zero git mutations, zero out-of-scope. 117 of 117 green. PLAN DEFECT the builder caught and I own: the record's validation_plan filter would have matched NEITHER new test; it ran the full package instead, which is what I should have written."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "REFUTED by Sol falsification over the landed droplet, byte-verified by the orchestrator against real bytes. Finding: DDL_V11's INSERT copies api_key_env_var out of the v10 table with no EnvVarName check, so a pre-existing pasted secret migrates forward unexamined (migrate.rs:361-365). Orchestrator byte-verified. What shipped here stands and is not reverted; the gap it left open is owned by MD-17b-r2, which supersedes this node's completion claim. Evidence: scratchpad/solN.jsonl, last agent_message."
     }
   ],
   "outcome": null

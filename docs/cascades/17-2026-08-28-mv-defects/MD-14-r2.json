@@ -1,0 +1,55 @@
+{
+  "id": "MD-14-r2",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "one embeddings declaration for e2e, not two",
+  "objective": "app/tests/e2e/README.md:69 tells a reader the e2e embeddings declaration lives in the Rust helper, while app/playwright.config.ts:81 builds its own TypeScript embeddingsDeclarationEnv and hands it to the devserver at :158. Two independent declarations of one thing drift, and this one is load-bearing: the devserver REFUSES to start without models.embed_content, so a drift here reads as a startup timeout. Resolve it in ONE direction and make the doc match the bytes. Prefer making the config the single source and correcting the README over duplicating prose. Do not add a compiled-in default embedding route to paper over it -- HYLLA.md section 1 forbids it and the refusal is the wanted behaviour.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "app/tests/e2e/README.md",
+    "app/playwright.config.ts"
+  ],
+  "crates": [],
+  "acceptance": [
+    "Exactly one place in app/ constructs the models.embed_content declaration the devserver receives, verified by rg over app/tests/e2e and app/playwright.config.ts.",
+    "README.md names that exact file and symbol, and every path and line the README cites resolves against real bytes.",
+    "The README still states WHY startup refuses without the declaration.",
+    "app/playwright.config.ts still passes its declaration to the devserver webServer entry -- the config's behaviour is unchanged, only its single-source status."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "rg for the declaration construction across app/, showing one site. Re-read every path cited in the rewritten README and confirm it exists. This droplet is doc and config only; do NOT run the Playwright tier."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "Doc-only; app/playwright.config.ts needed no edit because it already was the single source. Orchestrator byte-verified the README rewrite and the untouched config.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 0,
+        "prod_files": 0
+      },
+      "drift": {}
+    }
+  ]
+}

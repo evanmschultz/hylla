@@ -26,12 +26,32 @@ use crate::traits::{IngestCheckpointState, IngestDigest};
 /// second variant can drift from. Flag names track
 /// `hylla ingest abandon`; renaming either without the other is the defect this
 /// closes.
+///
+/// Both key fields are ingest INPUT, so the operator's paste is an execution
+/// surface: each renders POSIX-quoted, one argv element per value, metacharacters
+/// inert. Control bytes admit no quoting at all — a pty consumes them as it
+/// receives them — so a key holding one renders NO command rather than a
+/// command that runs something else.
 #[must_use]
 pub fn abandon_ingest_remedy(artifact: &ArtifactRef, candidate: i64) -> String {
-    format!(
-        "hylla ingest abandon --artifact-id {} --branch {} --candidate {candidate}",
-        artifact.artifact_id, artifact.branch
-    )
+    let pasteable = |value: &str| {
+        if value.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            return None;
+        }
+        shlex::try_quote(value).ok().map(|q| q.into_owned())
+    };
+    match (
+        pasteable(&artifact.artifact_id),
+        pasteable(&artifact.branch),
+    ) {
+        (Some(artifact_id), Some(branch)) => format!(
+            "hylla ingest abandon --artifact-id {artifact_id} --branch {branch} \
+             --candidate {candidate}"
+        ),
+        _ => "none available: this artifact key holds control bytes, which no shell quoting \
+              renders inert"
+            .to_owned(),
+    }
 }
 
 /// Construction error for an [`IngestDigest`].
@@ -905,6 +925,80 @@ mod tests {
             StorageError::SnapshotVersionConflict { artifact: a, snapshot }
                 if a == artifact && snapshot == 2_000_000
         ));
+    }
+
+    /// The port `Display` is one of two renderers of the remedy, and the
+    /// operator pastes what it prints. Oracle is the SHELL's own tokenization:
+    /// nine tokens, each hostile value arriving whole and inert.
+    #[test]
+    fn remedy_quoting_keeps_a_hostile_key_to_one_argv_element_each() {
+        let artifact = ArtifactRef {
+            artifact_id: "github.com/me/foo bar;touch pwned".into(),
+            branch: "de'v\"$(id)`id`".into(),
+        };
+        let rendered = StorageError::IngestPayloadVersionUnsupported {
+            artifact: artifact.clone(),
+            candidate: 3_000_000,
+            found: 9,
+            expected: 1,
+        }
+        .to_string();
+        let (_, remedy) = rendered
+            .rsplit_once("remedy: ")
+            .expect("refusal renders a remedy");
+        let tokens = shlex::split(remedy).expect("remedy is shell-parseable");
+        assert_eq!(
+            tokens,
+            vec![
+                "hylla".to_owned(),
+                "ingest".to_owned(),
+                "abandon".to_owned(),
+                "--artifact-id".to_owned(),
+                artifact.artifact_id.to_string(),
+                "--branch".to_owned(),
+                artifact.branch.to_string(),
+                "--candidate".to_owned(),
+                "3000000".to_owned(),
+            ]
+        );
+    }
+
+    /// A control byte survives no quoting scheme, so the only safe render is
+    /// no command: nothing a terminal could execute may reach the operator.
+    #[test]
+    fn remedy_quoting_refuses_to_render_a_command_for_a_control_byte_key() {
+        for artifact in [
+            ArtifactRef {
+                artifact_id: "github.com/me/foo\u{0}bar".into(),
+                branch: "main".into(),
+            },
+            ArtifactRef {
+                artifact_id: "github.com/me/foo".into(),
+                branch: "ma\nin".into(),
+            },
+            ArtifactRef {
+                artifact_id: "github.com/me/foo".into(),
+                branch: "ma\u{7f}in".into(),
+            },
+        ] {
+            let remedy = abandon_ingest_remedy(&artifact, 3_000_000);
+            assert!(!remedy.contains("hylla"), "rendered a command: {remedy:?}");
+            assert!(
+                !remedy.bytes().any(|b| b < 0x20 || b == 0x7f),
+                "control byte reached the rendered string: {remedy:?}"
+            );
+        }
+    }
+
+    /// A key needing no quoting must stay byte-identical, or every consumer
+    /// matching on the remedy text breaks.
+    #[test]
+    fn remedy_quoting_leaves_an_ordinary_key_unchanged() {
+        let artifact = ArtifactRef::new("github.com/me/foo", "dev").unwrap();
+        assert_eq!(
+            abandon_ingest_remedy(&artifact, 3_000_000),
+            "hylla ingest abandon --artifact-id github.com/me/foo --branch dev --candidate 3000000"
+        );
     }
 
     #[test]

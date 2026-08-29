@@ -1,0 +1,96 @@
+{
+  "id": "TP-2-A-8f",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "Three hosts carry the declared frontier, proved on corpus rows",
+  "objective": "ROUND THREE, AND THE CUT TURNS ON ONE ANSWER. 8e failed because every child asserted a value it structurally cannot observe. THE SEAM I CHOSE IS NOT A NEW SYMBOL. It is the CORPUS ROW. The frontier exists for exactly one purpose -- to decide WHICH containment or import ancestors get review_due set true on a re-ingest -- and review_due is a persisted node field readable off the same real libsql the host was built over. All three hosts already run real ingests against real storage in their own suites: crates/hylla-fe-api/src/api.rs:1596, app/src-tauri/src/hylla.rs:734, and thirteen run_ingest sites in crates/hylla-mcp/src/tools/ingest.rs. So the observable already exists and NO accessor, NO trait method and NO returning constructor needs to be minted to reach it. I REJECTED all three of the options offered. An accessor on LiveFeApi is unreachable through the Arc dyn FeApi erasure at app/src-tauri/src/hylla.rs:328. Putting it on the FeApi trait adds a product method with no product consumer purely so a test can look, and still proves only that the struct holds a value rather than that the value reaches the pipeline. A returning constructor in MCP is what 8e-1 was refuted for -- it proves the extraction, not the injection. THE PRICE, STATED PLAINLY: a corpus row is observable only once something CONSUMES the frontier, so every host node here is ordered behind TP-2-A-11-S1-D2, the pipeline call site, which is itself behind the writer TP-2-A-8. That inverts the order 8e assumed. THE INVERSION IS SAFE AND THE PREMISE FOR THE OLD ORDER WAS FALSE. 8e ordered hosts early because it believed TP-2-A-6 would make every FE startup a loud MissingKey. It will not. TP-2-A-5 and TP-2-A-6 mint a NEW module crates/hylla-config/src/invalidation.rs with its OWN resolver, and a cascade layer is never consulted unless a resolver asks for its key. Byte-verified: crates/hylla-fe-api/src/bin/devserver.rs:481-484 and app/src-tauri/src/hylla.rs:215-226 are read only by resolve_addr, resolve_weights_config, resolve_optional_embedding_dim and resolve_data_dirs. Nothing breaks until a host itself calls the frontier resolver, which is what these children do. THE FE CASCADE DEFAULTS QUESTION IS DECIDED HERE: yes, each FE host pushes the defaults layer TP-2-A-5 mints, IMPORTED not redefined, positioned before its file and env layers so a user declaration still wins. THE MCP HOST DECLARATION IN serve.rs STAYS WITH TP-2-B-3 and is not absorbed. crates/hylla-mcp/src/lib.rs:410 default_weights is a NON-production fallback whose own rustdoc at :406-408 says production does not go through it, and it is cited here only as the thing NOT to copy.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TP-SEAL",
+    "TP-2-A-8c",
+    "TP-2-A-5",
+    "TP-2-A-6",
+    "TP-2-A-11-S1-D2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A1 EVERY host clause in this family asserts on a CORPUS ROW or a PROCESS OUTCOME, never on a field of the type the test just built. REFUTING OBSERVATION: any child acceptance clause whose only oracle is reading a value back off the object the test constructed one line earlier.",
+    "A2 The DECLARED frontier changes which ancestors carry review_due after a re-ingest, on each of the three hosts independently. REFUTING OBSERVATION: a host where the marked ancestor set is byte-identical under the shipped default and under a widened declaration -- the declaration did not reach the writer.",
+    "A3 The probe TP-2-A-8f-1 EXECUTES and produces a differing marked set before any host droplet dispatches. REFUTING OBSERVATION: a host droplet dispatched while the probe is unexecuted, or executed and reporting no difference. This clause exists because rounds one through three each shipped a family whose oracle turned out not to exist, and a probe is the only thing that finds that out before four builders write against it.",
+    "A4 Each FE cascade gains the frontier defaults layer BEFORE its file and env layers, importing the const TP-2-A-5 mints. REFUTING OBSERVATION: the defaults text appearing as a literal anywhere under crates/hylla-fe-api or app/src-tauri, or a user frontier declaration losing to the defaults layer.",
+    "A5 A MALFORMED frontier declaration refuses the host process through the Result it already returns. REFUTING OBSERVATION: an out-of-domain relation name that nonetheless yields a started devserver from live_api or a built state from build_state_from.",
+    "A6 NO cross-host agreement assertion is made, and the residual is NAMED rather than papered over. app/src-tauri is workspace-excluded at Cargo.toml:5 so no single suite can observe all three hosts. 8e relocated this guarantee onto a defaults-literal search and was refuted because that search cannot see a host-local PARSER. The replacement is detectable: no host resolves the frontier key by any route other than the single resolver TP-2-A-6 mints. REFUTING OBSERVATION: a cascade resolve call naming the frontier key, or any second frontier-resolving function, inside crates/hylla-fe-api or app/src-tauri."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:304",
+      "anchor_state": "existing",
+      "kind": "type",
+      "label": "LiveFeApi all fields private -- why no accessor seam"
+    },
+    {
+      "ref": "app/src-tauri/src/hylla.rs:328",
+      "anchor_state": "existing",
+      "kind": "erasure",
+      "label": "Arc dyn FeApi erases the concrete type"
+    },
+    {
+      "ref": "crates/hylla-mcp/src/lib.rs:410",
+      "anchor_state": "existing",
+      "kind": "fallback",
+      "label": "default_weights is NOT a production host cascade"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:698",
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "ingest_inner -- the one core every host entry point funnels through"
+    },
+    {
+      "ref": "Cargo.toml:5",
+      "anchor_state": "existing",
+      "kind": "manifest",
+      "label": "app/src-tauri excluded from the workspace"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "planner",
+      "body": "SCHEDULING, DECIDED ON THE COMMAND NOT THE FILE LIST. Five children, four suites. TP-2-A-8f-1 runs -p hylla-fe-api and everything else is behind it, so it is serial by construction. After it: TP-2-A-8f-2 runs -p hylla-fe-api and TP-2-A-8f-5 runs -p hylla-mcp -- different crates, different files, different suites, the one genuinely concurrent pair. TP-2-A-8f-3 runs -p hylla-fe-api --features devserver, which is the SAME suite as TP-2-A-8f-2 and therefore NOT parallel with it: ordered behind, and it also depends on the builder that droplet mints. TP-2-A-8f-4 runs off the app/src-tauri manifest in the standing /private/tmp/hylla-gate-tauri dir, sharing no suite and no target dir with anything, ordered behind TP-2-A-8f-2 for the builder dependency only -- so TP-2-A-8f-3 and TP-2-A-8f-4 may run concurrently. NO COMMAND IN THIS FAMILY USES cargo check AS A GRADE, and TP-2-A-8f-3 carries --features devserver because a bare -p hylla-fe-api skips all sixteen of that bin tests."
+    },
+    {
+      "ts": "2026-08-29T00:00:01Z",
+      "author": "planner",
+      "body": "EDGES ONLY THE ORCHESTRATOR CAN PLACE, AND ONE OF THEM IS A DELETION THAT MUST NOT BECOME A REPOINT. 1. TP-2-A-8 carries blocked_by on the dead TP-2-A-8e and TP-2-A-8e-2. Those entries must be DROPPED, not repointed onto the 8f family. The writer does not need the FE hosts -- it needs TP-2-A-8c, which delivers the frontier into the pipeline, and that edge already exists. Repointing them onto 8f closes a CYCLE, because every 8f child is ordered behind TP-2-A-11-S1-D2 which is behind TP-2-A-8. This is the single most load-bearing instruction in the re-plan. 2. TP-3-D2d carries blocked_by on the dead TP-2-A-8d-1 and TP-2-A-8d-2. Those must also be DROPPED rather than repointed: TP-3-D2d writes crates/hylla-fe-api/src/api.rs, crates/hylla-mcp/src/tools/ingest.rs and app/src-tauri/src/hylla.rs, which are exactly the three files this family writes, and the shared-file order now runs the OTHER way -- the migration lands first and 8f writes onto migrated bytes. That direction is carried on my nodes, where TP-2-A-8f-1 is blocked_by TP-3-D2d, so nothing is owed on TP-3-D2d itself. 3. TP-3-A-2c writes crates/hylla-fe-api/src/api.rs and 8e asked for an edge FROM it TO 8e-2. That edge is no longer needed in that direction either: TP-2-A-8f-1 is blocked_by TP-3-A-2c, so the api.rs order is carried here. 4. Nothing else in this cascade writes crates/hylla-fe-api/src/bin/devserver.rs -- the only other record naming it is the failed TP-2-A-8d-2 -- so TP-2-A-8f-3 needs no further ordering. NET: the 8f family requires ZERO new edges on foreign records and TWO deletions of edges that already point at dead nodes."
+    },
+    {
+      "ts": "2026-08-29T00:00:02Z",
+      "author": "planner",
+      "body": "TWO FORKS I WILL NOT SILENTLY PICK. FORK ONE, cross-segment and real: TP-2-B-2 rules that the HyllaServer frontier field is an Option with a TYPED REFUSAL when unset, and its objective explains that as the correct fail-loud for the GDD COMMIT path until TP-2-B-3 wires serve.rs. The INGEST hop in TP-2-A-8f-5 needs the opposite -- a non-refusing read -- because thirteen existing run_ingest test sites construct servers with no frontier and TP-2-A-8c already ruled that a frontier-less pipeline stores None rather than refusing. If TP-2-B-2 exposes ONLY the refusing accessor, TP-2-A-8f-5 is blocked and I have written its acceptance to say so rather than to let a builder invent a compiled default or redden thirteen tests. The clean resolution is that TP-2-B-2 expose the raw Option alongside the refusing accessor, but that is TP-2-B territory and orch owns it. FORK TWO, mine and already ruled but stated so plan-QA can attack it: TP-2-A-8f-2 keeps the field-plus-initialiser-plus-builder cluster IN THE SAME DROPLET as the ingest_start hop. The raw count of changed top-level symbols there is FOUR -- the struct, new, the builder, ingest_start -- and I recorded prod_symbols as 2 because the first three are one decision propagated mechanically across three sites. The reason not to split is not budget arithmetic: split apart, the first half asserts only that a struct holds a value, which is the exact unfalsifiable shape that killed 8e. If plan-QA rules the split anyway, the honest consequence is that the field droplet has no acceptance clause at all and must be merged back or absorbed into TP-2-A-8f-3."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "THE SEAM CHOICE IS ACCEPTED AND IT IS BETTER THAN ANY OPTION I OFFERED. I proposed an accessor on the struct, an accessor on the trait, or a returning constructor. The planner rejected all three with reasons and found that the observable ALREADY EXISTS: review_due is a persisted node field, it is the frontier's only purpose, and all three hosts already run real ingests against real libsql in their own suites. So no new production surface is needed for testability at all. Its rejection of the trait accessor is the sharpest point -- a product method with no product consumer, added purely so a test can look, which would STILL only prove the struct holds a value rather than that the value reaches the pipeline. That is precisely the defect that killed the previous round, and adding a surface to observe it would have dressed the defect up rather than removed it. The precedent it cites is real and I have byte-verified the shape: the existing devserver weights test cannot read a field, because the bin is a separate crate, so it runs a real behavioural call and asserts on the outcome. IT ALSO REFUTED MY ORDERING PREMISE. I carried forward that omitting the FE frontier defaults layer would make every startup a loud failure. False: a cascade layer is never consulted unless a resolver asks for its key, the frontier resolver is a NEW module, and the existing host cascades are read only by the four resolvers that exist today. The ordering is inverted accordingly. AND IT ADDED A PROBE I DID NOT ASK FOR, correctly: three rounds have now shipped a family whose oracle turned out not to exist, so the probe executes the two-declaration comparison in the cheapest crate first and a zero difference is a REPORTED OUTCOME that re-cuts the family, not a probe failure. Its self-declared sizing dispute is left standing for the lenses to attack, which is the right place for it."
+    }
+  ],
+  "outcome": null
+}

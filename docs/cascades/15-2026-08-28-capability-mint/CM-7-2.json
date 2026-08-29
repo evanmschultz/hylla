@@ -6,8 +6,8 @@
   "kind": "build",
   "lens": null,
   "title": "Mint pins the scope it was granted for",
-  "objective": "The record type and the writer. AdmissionRecord gains three fields and record_admission persists them; the eight-column secret lock becomes an eleven-column one. Separated from the CLI arguments so the storage shape lands before anything asks an operator to supply it.",
-  "status": "pending",
+  "objective": "The record type and the writer. AdmissionRecord gains three fields and record_admission persists them; the eight-column secret lock becomes an eleven-column one. Separated from the CLI arguments so the storage shape lands before anything asks an operator to supply it. FOUR PRODUCTION FILES, one over the usual droplet guidance and at the RISKY cap: the fourth is the mint call site, which cannot be deferred because a signature change with an unupdated caller ships a red workspace. That is not a hypothetical here - this cascade shipped exactly that break an hour ago when a new error variant left a devserver match non-exhaustive.",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "CM-7-1",
@@ -15,8 +15,9 @@
     "CM-9"
   ],
   "paths": [
-    "crates/hylla-audit/src/model.rs",
     "crates/hylla-audit/src/lib.rs",
+    "crates/hylla-audit/src/model.rs",
+    "crates/hylla-cli/src/cmd/capability.rs",
     "crates/hylla-runtime/src/admission.rs"
   ],
   "crates": [
@@ -27,14 +28,15 @@
     "AdmissionRecord carries artifact_id, branch and snapshot, and record_admission persists all three. Round-trip by capability hash returns them unchanged.",
     "THE SECRET LOCK GROWS WITH THE TABLE: the enumeration asserts ELEVEN columns contain no token, not the original eight. A lock that enumerates a stale column list is the exact shape of check that passes while the thing it guards changed underneath it.",
     "EMPTY IS REFUSED. An empty artifact_id, branch or snapshot is a typed error at the write boundary, never stored - HYLLA section 1 makes ArtifactRef's branch mandatory non-empty and a scope column that can hold an empty string is not a scope.",
-    "Comparison at admit is STILL out of scope. Nothing here reads these columns back for an authority decision, and the rustdoc says so plainly rather than leaving a reader to assume otherwise."
+    "THE WORKSPACE COMPILES AT EVERY POINT. mint_root_admission gains three parameters and its only production caller is the mint CLI, so this droplet updates that call site rather than leaving a red hylla-cli for its successor. FALSIFIER, and it is the one that actually bit this cascade already: cargo check --workspace --all-targets --all-features red at the end of this droplet.",
+    "ONE typed error variant carries the empty-column refusal with a `column` field, NOT three variants. Three would cross DL-143's symbol bar on a node already at four production files."
   ],
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 2,
-    "prod_loc": 60,
+    "prod_loc": 70,
     "test_loc": 90,
-    "prod_files": 3
+    "prod_files": 4
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-audit -p hylla-runtime -E 'test(admission)'"
@@ -44,6 +46,22 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29",
+      "author": "orchestrator",
+      "body": "MAJOR, AND THE CASCADE HAD ALREADY DEMONSTRATED IT. The lens found that mint_root_admission's signature change breaks its only production caller - the mint CLI, which was CM-7-3's file and not in CM-7-2's paths - so CM-7-2 would have landed a red hylla-cli that its own validation plan could not see. That is not theoretical: an hour ago MD-17b added an error variant and left a devserver match non-exhaustive, and the workspace went red in a COMMIT. Added the call site to paths, which takes this to four production files - at the RISKY cap and justified in the objective - and added a clause making a green workspace an explicit acceptance outcome. Also capped the error variant at ONE with a column field, because three would cross the symbol bar."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "SCOPE IS NOW REQUIRED BY THE TYPE, which is the property that mattered: an admit-time comparison against an absent scope is a comparison that always passes, so an Option here would have defeated the whole exercise. The second falsifier is the one worth keeping -- rather than dropping a column, where the database's own NOT NULL catches it, the builder kept the column and wrote a literal branch name instead of the record's. NOT NULL cannot see that, and the fixture deliberately uses a branch name no default would guess, so the fabricated value showed up in the diff. That is exactly the failure this line of work exists to prevent, tested at the only layer that can see it. The CLI argument widening was FORCED, not chosen: the acceptance demanded a green workspace compile and the only honest source for a scope at the mint call site is an operator-supplied argument. RULING ON THE SIZING QUESTION IT RAISED, because it is fair and recurring: DL-143's symbol budget counts SCOPE, not every symbol a change touches. A field added to one struct that forces signature updates at its call sites is ONE decision mechanically propagated, not eight decisions. Report BLOCKED-OVERSIZE for several independent decisions, never for a wide mechanical propagation."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "SCOPE IS NOW REQUIRED BY THE TYPE, which is the property that mattered: an admit-time comparison against an absent scope is a comparison that always passes, so an Option here would have defeated the whole exercise. The second falsifier is the one worth keeping -- rather than dropping a column, where the database's own NOT NULL catches it, the builder kept the column and wrote a literal branch name instead of the record's. NOT NULL cannot see that, and the fixture deliberately uses a branch name no default would guess, so the fabricated value showed up in the diff. That is exactly the failure this line of work exists to prevent, tested at the only layer that can see it. The CLI argument widening was FORCED, not chosen: the acceptance demanded a green workspace compile and the only honest source for a scope at the mint call site is an operator-supplied argument. RULING ON THE SIZING QUESTION IT RAISED, because it is fair and recurring: DL-143's symbol budget counts SCOPE, not every symbol a change touches. A field added to one struct that forces signature updates at its call sites is ONE decision mechanically propagated, not eight decisions. Report BLOCKED-OVERSIZE for several independent decisions, never for a wide mechanical propagation."
+    }
+  ],
   "outcome": null
 }

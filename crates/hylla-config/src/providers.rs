@@ -94,14 +94,17 @@ impl EnvVarName {
     /// harness profiles), so spawn-time injection reaches
     /// [`resolve_secret_from_env`] without minting a second env reader.
     ///
-    /// `declared_by` labels the offending declaration in the refusal. The
-    /// rejected string is NEVER rendered: an operator may have pasted the
-    /// secret VALUE where its NAME belongs.
+    /// The rejected `name` is NEVER rendered: an operator may have pasted the
+    /// secret VALUE where its NAME belongs. `declared_by` labels WHERE that
+    /// declaration lives and is admitted into the refusal only through
+    /// [`Self::declaration_label`], so neither argument can carry a long
+    /// opaque value into a rendering.
     ///
-    /// RESIDUAL: a SHORT name-shaped secret still passes. Nothing here reads
-    /// the environment or the credential, so a 20-byte uppercase token is
-    /// indistinguishable from a variable name; no validator can close that.
-    /// [`Self::MAX_LEN`] narrows the window, it does not shut it.
+    /// RESIDUAL: a SHORT name-shaped secret still passes, in EITHER argument.
+    /// Nothing here reads the environment or the credential, so a 20-byte
+    /// uppercase token is indistinguishable from a variable name; no validator
+    /// can close that. [`Self::MAX_LEN`] narrows the window, it does not shut
+    /// it.
     ///
     /// # Errors
     /// [`ConfigError::InvalidProviderKeyEnvVar`] when `name` is outside
@@ -119,10 +122,30 @@ impl EnvVarName {
             || !bytes.all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
         {
             return Err(ConfigError::InvalidProviderKeyEnvVar {
-                provider: declared_by.to_owned(),
+                provider: Self::declaration_label(declared_by),
             });
         }
         Ok(Self(name))
+    }
+
+    /// Renderable stand-in for a caller-supplied declaration-site label.
+    ///
+    /// The label is a second door onto the hazard the rejected NAME is held
+    /// back from: a caller passing the pasted credential to BOTH arguments
+    /// would otherwise print it. Declaration sites are terse identifiers, so a
+    /// label outside that domain is replaced WHOLESALE — trimming would leak a
+    /// prefix of whatever was passed.
+    fn declaration_label(declared_by: &str) -> String {
+        let is_identifier = !declared_by.is_empty()
+            && declared_by.len() <= Self::MAX_LEN
+            && declared_by
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+        if is_identifier {
+            declared_by.to_owned()
+        } else {
+            "<undisclosed>".to_owned()
+        }
     }
 
     /// The validated variable name.
@@ -714,6 +737,55 @@ mod tests {
             !rendered.contains(&pasted),
             "a rejected string may be a pasted secret: {rendered}"
         );
+    }
+
+    /// The declaration LABEL is caller-supplied, so it is a second route into
+    /// the refusal text. A caller handing the same pasted credential to both
+    /// arguments must not turn the refusal into an exfiltration channel.
+    #[test]
+    fn env_var_name_refusal_leaks_neither_argument_when_both_are_the_credential() {
+        let credential = "sk-proj-4TZQ9m2XvB7pLcN1RdKfW0Ejy6HuAsG8ItMoPqVxYnZb3wCr5S";
+        let credential = format!("{credential}kJ7dQ2x1Uh");
+        assert_eq!(
+            credential.len(),
+            68,
+            "the falsifier is a 68-byte opaque credential"
+        );
+
+        let err = EnvVarName::parse(&credential, credential.clone())
+            .expect_err("a 68-byte credential is not a canonical variable name");
+
+        for rendered in [
+            format!("{err}"),
+            format!("{err:#}"),
+            format!("{err:?}"),
+            format!("{err:#?}"),
+        ] {
+            assert!(
+                !rendered.contains(&credential),
+                "neither argument may reach a rendering: {rendered}"
+            );
+        }
+    }
+
+    /// The scan above is only evidence if the rendering it scans actually
+    /// carries a label, so an ordinary declaration site must survive verbatim.
+    #[test]
+    fn env_var_name_refusal_still_names_an_ordinary_declaration_site() {
+        let err = EnvVarName::parse("claude_code", "not a name".to_owned())
+            .expect_err("a spaced lowercase string is not a canonical variable name");
+
+        for rendered in [
+            format!("{err}"),
+            format!("{err:#}"),
+            format!("{err:?}"),
+            format!("{err:#?}"),
+        ] {
+            assert!(
+                rendered.contains("claude_code"),
+                "an identifier-shaped label reaches the operator: {rendered}"
+            );
+        }
     }
 
     /// The bound is a boundary, so both sides of it are locked; and the

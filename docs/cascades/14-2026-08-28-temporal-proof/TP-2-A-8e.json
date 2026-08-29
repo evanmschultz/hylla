@@ -1,0 +1,74 @@
+{
+  "id": "TP-2-A-8e",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A",
+  "structural_type": "segment",
+  "kind": "plan",
+  "lens": null,
+  "title": "The FE hosts resolve the frontier, and MCP carries it into its pipeline",
+  "objective": "SCOPE STATED NARROWLY BECAUSE THE WIDER CLAIM IS FALSE. TP-2-A-8b puts the frontier defaults layer in the shared CLI cascade at crates/hylla-cli/src/cmd/common.rs:69-80, and MCP resolves through THAT cascade -- crates/hylla-cli/src/cmd/serve.rs:136,156,172-173 is the MCP host. MCP is therefore NOT frontier-less by the time this segment runs, and the MCP host wiring in serve.rs is owned by TP-2-B-3, which is ordered after this segment. THIS SEGMENT DOES NOT COVER THE MCP HOST DECLARATION. It covers exactly two things. First, the server-field-to-pipeline hop inside MCP that has no owner, at crates/hylla-mcp/src/tools/ingest.rs:640-641. Second, the whole leg for the two FE hosts, whose cascades at crates/hylla-fe-api/src/bin/devserver.rs:481-484 and app/src-tauri/src/hylla.rs:215-226 carry no frontier layer and would fail-loud MissingKey at every startup once the resolver ships. SEGMENT ACCEPTANCE, since node.py writes that array only at create time and this record was created without it -- orch may recreate the node to move these into the field. A1: each FE host resolves the frontier from its OWN cascade and injects it, and each host suite holds a test that FAILS when a declaration differing from the shipped default is ranked as the default. A2: each FE cascade gains the frontier defaults layer BEFORE its file and env layers, falsified by a host with no frontier declaration failing to start. A3: no host defines a second frontier defaults constant -- the hylla-config one TP-2-A-5 mints is imported, falsified by that defaults value appearing textually in more than one crate. A4: no host expects or unwraps its resolution, falsified by a malformed frontier declaration starting a host instead of refusing it. A5: the field TP-2-B-2 mints on HyllaServer in crates/hylla-mcp/src/lib.rs is the ONE frontier state on that server and the pipeline hop reads THAT field, falsified by a second frontier field or a second resolution inside hylla-mcp. A6: NO cross-host agreement assertion is made -- app/src-tauri is workspace-excluded so no single suite can observe all three hosts, and the old clause asserting it could never be run. Agreement rests on there being one resolver in hylla-config and no host-local parsing, which A3 makes falsifiable.",
+  "status": "failed",
+  "risky": true,
+  "blocked_by": [
+    "TP-SEAL",
+    "TP-2-A-8c",
+    "TP-2-A-5"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A1: each FE host resolves the frontier from its OWN cascade and injects it, and each host suite holds a test that FAILS when a declaration differing from the shipped default is ranked as the default",
+    "A2: each FE cascade gains the frontier defaults layer BEFORE its file and env layers, falsified by a host with no frontier declaration failing to start",
+    "A3: no host defines a second frontier defaults constant -- the hylla-config one TP-2-A-5 mints is imported, falsified by that defaults value appearing textually in more than one crate",
+    "A4: no host expects or unwraps its resolution, falsified by a malformed frontier declaration starting a host instead of refusing it",
+    "A5: the field TP-2-B-2 mints on HyllaServer in crates/hylla-mcp/src/lib.rs is the ONE frontier state on that server and the pipeline hop reads THAT field, falsified by a second frontier field or a second resolution inside hylla-mcp",
+    "A6: NO cross-host agreement assertion is made -- app/src-tauri is workspace-excluded so no single suite can observe all three hosts, and the old clause asserting it could never be run. Agreement rests on there being one resolver in hylla-config and no host-local parsing, which A3 makes falsifiable"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "planner",
+      "body": "FOUR EDGES THIS SEGMENT CANNOT WRITE, BECAUSE THEY BELONG ON NODES A PLANNER MAY NOT EDIT. Orch must place them or the shared-file hazard the failed TP-2-A-8d was refuted for survives the re-plan. 1. TP-3-A-2c writes crates/hylla-fe-api/src/api.rs and needs blocked_by TP-2-A-8e-2. The edge must point THAT way, not the reverse -- TP-2-A-8 is blocked_by TP-2-A-9, TP-2-A-9 by TP-3-A-2b and TP-2-A-8b, and TP-3-A-2c by TP-2-A-9, so ordering TP-2-A-8e-2 behind TP-3-A-2c while TP-2-A-8 waits on this segment closes a cycle. The old TP-2-A-8d-2 sat before TP-2-A-8 in the same lane, so this direction preserves the order already in the graph. 2. TP-3-D2d writes all three of crates/hylla-fe-api/src/api.rs, crates/hylla-mcp/src/tools/ingest.rs and app/src-tauri/src/hylla.rs, and currently carries blocked_by on the dead TP-2-A-8d-1 and TP-2-A-8d-2. Those two entries must be repointed to TP-2-A-8e-1, TP-2-A-8e-2 and TP-2-A-8e-4. 3. TP-2-A-8 carries blocked_by TP-2-A-8d and TP-2-A-8d-2, both dead. They repoint to TP-2-A-8e and TP-2-A-8e-2. 4. Nothing else in this cascade writes crates/hylla-fe-api/src/bin/devserver.rs -- the only other record naming it is the failed TP-2-A-8d-2 -- so TP-2-A-8e-3 needs no further ordering."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "planner",
+      "body": "SCHEDULING. Four suites, three of them disjoint. TP-2-A-8e-1 runs -p hylla-mcp, TP-2-A-8e-2 and TP-2-A-8e-3 both run -p hylla-fe-api and are therefore NOT parallel work -- TP-2-A-8e-3 is ordered behind TP-2-A-8e-2, which it also depends on for the builder. TP-2-A-8e-4 runs off the app/src-tauri manifest in /private/tmp/hylla-gate-tauri and shares no suite with any of them, ordered behind TP-2-A-8e-2 for the same builder dependency only. The one genuinely concurrent pair is TP-2-A-8e-1 with TP-2-A-8e-2: different crates, different files, different suites. NO COMMAND IN THIS SEGMENT USES cargo check AS A GRADE. The failed TP-2-A-8d-2 graded the Tauri host with cargo check --all-targets, which compiles test targets and never runs them -- HYLLA.md section 2.1 names that exact false green and TP-3-D2d already encodes the fix. Every host here has a runnable oracle in its own suite."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "TWO REPAIRS BY THE ORCHESTRATOR, both to defects in the tooling rather than in the plan. First, this node's acceptance array was empty: acceptance is create-only, the planner's first create carried all six clauses and was rejected by the command classifier over a semicolon, and its retry dropped them. The six clauses survived as A1 through A6 inside the objective and have been lifted back into the array verbatim. Second, and far more important, the planner reported that context_blocks was STRUCTURALLY UNREACHABLE -- node.py hardcoded it to an empty list at create and excluded it from the settable set, so the only sanctioned write path could not express the anchor metadata the method requires. I byte-verified that and fixed the tool: create now takes a repeatable --context-block, and a new anchor subcommand adds or REPLACES blocks after the fact, because anchors are discovered rather than known up front. Re-anchoring one ref replaces it rather than appending, so a node can never assert two states for one symbol. THIS EXPLAINS THE WHOLE CLASS: six cascades carry zero anchors not because planners skipped the field but because they could not write it, and that is why this segment's predecessor shipped citing two compiled fallbacks as production hosts. The planner's own disagreement on the injection seam is ACCEPTED -- it chose a returning seam over deferring to the consumer, on the ground that deferring leaves the MCP child with no refutable clause of its own, which is the exact defect both lenses were hunting."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "TWO REPAIRS BY THE ORCHESTRATOR, both to defects in the tooling rather than in the plan. First, this node's acceptance array was empty: acceptance is create-only, the planner's first create carried all six clauses and was rejected by the command classifier over a semicolon, and its retry dropped them. The six clauses survived as A1 through A6 inside the objective and have been lifted back into the array verbatim. Second, and far more important, the planner reported that context_blocks was STRUCTURALLY UNREACHABLE -- node.py hardcoded it to an empty list at create and excluded it from the settable set, so the only sanctioned write path could not express the anchor metadata the method requires. I byte-verified that and fixed the tool: create now takes a repeatable --context-block, and a new anchor subcommand adds or REPLACES blocks after the fact, because anchors are discovered rather than known up front. Re-anchoring one ref replaces it rather than appending, so a node can never assert two states for one symbol. THIS EXPLAINS THE WHOLE CLASS: six cascades carry zero anchors not because planners skipped the field but because they could not write it, and that is why this segment's predecessor shipped citing two compiled fallbacks as production hosts. The planner's own disagreement on the injection seam is ACCEPTED -- it chose a returning seam over deferring to the consumer, on the ground that deferring leaves the MCP child with no refutable clause of its own, which is the exact defect both lenses were hunting."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "THE HOST BOUNDARY IS HONEST AND COMPLETE, byte-verified by the proof lens rather than taken from the planner: three ingest hosts exist, the MCP one is genuinely owned by TP-2-B-3 with its paths naming serve.rs, and the other two plus the shared FE state and the intra-MCP hop are the four children. Nothing orphaned, nothing double-owned. The predecessor's false anchor is confirmed false at the byte level -- the cited function's own rustdoc says production does not go through it. All four requested blocker edges are placed. Two findings, both mine and both now fixed: the seal still carried six blockers onto the DEAD 8d plan-QA twins, which I missed when repointing the build-QA ones and which the checker could not catch because those files still exist on disk; and the segment's own context_blocks is empty. Worth recording that clause A6 is the strongest in the family -- it REFUSES a cross-host agreement assertion on the byte-verified ground that one host is workspace-excluded and no single suite can observe all three, then relocates the guarantee onto a clause that IS falsifiable by text search. Declining to assert something unprovable is better engineering than asserting it weakly, and it is the exact false-green the predecessor shipped."
+    }
+  ],
+  "outcome": {
+    "verdict": "REFUTED by the falsification lens. clause A6 declines a cross-host agreement assertion and relocates the guarantee onto A3, but A3 only detects the defaults VALUE appearing textually in more than one crate -- it cannot detect a host-local parser or a second resolver, which is the actual divergence risk.",
+    "evidence": [
+      "ROOT CAUSE, byte-verified by the orchestrator and shared by all four children: THERE IS NO OBSERVABLE SEAM FOR THE INJECTED FRONTIER. crates/hylla-fe-api/src/api.rs:304-308 declares LiveFeApi with every field PRIVATE -- storage, content_embedding, weights, and any frontier added beside them -- so nothing outside the crate can read it. app/src-tauri/src/hylla.rs:328 then erases the concrete type entirely behind an Arc<dyn FeApi>, so the Tauri host cannot reach it even in principle. And crates/hylla-mcp/src/tools/ingest.rs:643 constructs and consumes its pipeline inline, so a test on an extracted returning seam proves the SEAM works while production may keep its old disconnected construction. Each child therefore asserts a value it structurally cannot observe, which is the mechanism-versus-outcome defect at its purest: the clauses are not merely weak, they are unfalsifiable by construction. The proof lens passed five of these six on anchors, sizing and composition, all of which genuinely hold -- the anchors resolve exactly and the host boundary is complete. But a record can be perfectly anchored and correctly sized and still assert something no test can contradict, and that is what the second lens found. One lens refuting IS the verdict (DL-212). Superseded by the 8f family, which must establish the observability seam FIRST and order every host behind it."
+    ],
+    "ts": "2026-08-29T00:00:00Z"
+  }
+}

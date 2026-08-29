@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: MD-14",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: DOCUMENTATION CONTRADICTS SHIPPED CONFIG, and the doc trains an operator to do setup the harness already does. app/tests/e2e/README.md:1-5, anchor_state existing, says Playwright's webServer starts Vite only and that a Rust devserver on 127.0.0.1:4952 is started out-of-band by the operator. app/playwright.config.ts:106-117, anchor_state existing, says the harness starts its own embeddings fixture, Rust devserver on 4952 and Vite on 1420, so the tier gates with no operator setup. HYLLA.md section 2.1 has already been corrected to the three-process reality. The README has not. FIX. Rewrite the README's opening so it states the shipped behaviour. Keep the embeddings-declaration section at :7-29, anchor_state existing, which remains true and is the load-bearing half, because Hylla ships no default embedding route and the devserver refuses to start undeclared. HYLLA.md section 8 governs prose too. State what is TRUE NOW. No correction narrative, no was-X-now-Y, no dated provenance. DOCS ONLY. No Rust, no TypeScript, no cargo. Rides with the next code wave rather than triggering a gate of its own.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-14"
@@ -34,5 +34,11 @@
   "target_id": "MD-14",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Proof lens, covered in the same pass. The three webServer entries are named and cited, the port and override claims point at the files that define them, and the embeddings section survived intact."
+    ],
+    "ts": "2026-08-29"
+  }
 }

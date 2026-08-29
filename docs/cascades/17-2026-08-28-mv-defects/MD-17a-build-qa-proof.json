@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: MD-17a",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: hylla-config's EnvVarName::parse accepts [A-Z_][A-Z0-9_]* with NO length bound, so a pasted secret that happens to be uppercase alphanumeric passes as a NAME. This half lands the bound and the honest documentation, in the crate that owns the rule, and can be graded alone.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-17a"
@@ -34,5 +34,11 @@
   "target_id": "MD-17a",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Proof lens, executed. 129 of 129 green in the full package, not the record's two-test filter. The bound is judged HONEST rather than merely present: the character class already kills mixed-case and hyphenated keys, so length adds the uppercase-alphanumeric band, and a 20-character access-key-shaped value still parses - which is exactly what the rustdoc and the residual test say. The residual is ASSERTED, not just documented. env-guard green."
+    ],
+    "ts": "2026-08-29"
+  }
 }

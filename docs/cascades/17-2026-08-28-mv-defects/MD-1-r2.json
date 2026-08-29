@@ -1,0 +1,68 @@
+{
+  "id": "MD-1-r2",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the CLI remedy oracle must split like a shell, not match a string",
+  "objective": "MD-1 made abandon_ingest_remedy shell-safe and proved it port-side with a real shlex::split oracle asserting each hostile value arrives as ONE argv element. The CLI-side assertion could not do the same because hylla-cli had no shlex, so remedy_referent_quotes_a_hostile_key at crates/hylla-cli/src/cmd/mod.rs:420 shipped as an exact-string lock on the quoted render. That is the weaker instrument: it passes whenever the expectation and the renderer drift together, and it encodes shlex's current quoting STRATEGY as if it were the contract, so a strategy change upstream reads as a test failure. shlex is now a hylla-cli dev-dependency (Cargo.toml). Convert the assertion to the token oracle.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-cli/src/cmd/mod.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "remedy_referent_quotes_a_hostile_key splits the rendered remedy with shlex::split and asserts the exact token vector, with each hostile value -- space, semicolon, single quote, double quote, command substitution, backticks -- arriving as ONE whole token.",
+    "The test asserts a NON-EMPTY split, so a None or empty result fails rather than vacuously passing.",
+    "No expectation in the test hard-codes shlex's choice between single and double quoting; the assertion is about tokens, not bytes.",
+    "remedy_referent_renders_no_command_for_a_control_byte_key at :435 and remedy_referent_parses_as_a_real_subcommand at :386 keep passing unchanged.",
+    "cargo nextest run -p hylla-cli green."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 40,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-cli. FALSIFIER, must be RUN and go RED: revert abandon_ingest_remedy's try_quote to a raw interpolation and show the converted test fails on token COUNT, which is the property the exact-string lock could not measure."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "The conversion is right and it went beyond its clauses in the one direction that adds evidence rather than scope: the test now shell-splits the remedy AND feeds the resulting token vector through the real clap tree. A token vector alone proves the SHELL splits correctly; the parse proves the CLI -- which is the referent this test exists for -- binds those exact bytes as its argument values. That is the property an exact-string lock could never reach.\n\nTHE TWO-STAGE FALSIFIER IS THE PART WORTH KEEPING, and the builder was honest about why one stage was not enough. Stage A reverted the renderer to a full raw interpolation, and the test failed on the VACUITY GUARD rather than on token count, because the hostile branch key carries an unbalanced quote and the split returns nothing at all. That closes the empty-result hole but does not demonstrate the count property the droplet names. Stage B isolated it by raw-interpolating only one of the two values and leaving the other quoted, so the render stayed parseable and the failure was purely arity -- eleven tokens against nine, with the injected command fragment visible as three separate elements where one belonged. A builder satisfied with stage A would have reported a green falsifier that proved the wrong thing.\n\nRED IN THIS FILE, NOT THIS DROPLET'S: capability_subcommand_parses_through_the_real_tree fails because a concurrent sibling widened `capability mint` to require artifact, branch and snapshot arguments and did not update this caller. That is CM-7-2's scope pinning work landing, and CM-7-2 is still in flight; if it does not fix the caller, that is its defect to answer for and not this one's. The builder correctly declined to touch a test it did not own and reported it instead."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "Test-only as planned; the shlex dev-dependency was the orchestrator's manifest edit, not the builder's.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 45,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 40,
+          "measured": 45
+        }
+      }
+    }
+  ]
+}

@@ -9,6 +9,7 @@
 //! fail-loud when unset). Other crates (`hylla-concept`, `hylla-enrich`)
 //! depend on only through the traits, never this module directly.
 
+pub mod batch;
 pub mod bounded;
 pub mod fallback;
 pub mod fence;
@@ -18,6 +19,7 @@ pub mod prompts;
 pub mod token_counter;
 pub mod traits;
 
+pub use batch::{BatchLimits, plan_batches};
 pub use bounded::BoundedEmbedder;
 pub use fallback::{
     FallbackAction, FallbackEvent, FallbackField, FallbackMatrixError, FallbackPolicy,

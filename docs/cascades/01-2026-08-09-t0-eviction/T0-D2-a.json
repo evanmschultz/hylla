@@ -7,7 +7,7 @@
   "lens": null,
   "title": "INGEST_DEFAULTS_TOML plus resolve_file_root_kinds in hylla-config",
   "objective": "The declaration half of FK-2 arm i. A new crates/hylla-config/src/ingest.rs ships INGEST_DEFAULTS_TOML declaring ingest.file_root_kinds plus a fail-loud provenance-tracked resolver, mirroring PDF_GATE_DEFAULTS_TOML at crates/hylla-config/src/pdf_gate.rs:38 and resolve_pdf_gate_caps at crates/hylla-config/src/pdf_gate.rs:108. Wiring into production cascades is T0-D2-d1 and T0-D2-d2 - this droplet ships the definition and the resolver only, and is NOT acceptable on its own as evidence that anything reads them.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "T0-FORK"
@@ -43,6 +43,35 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "Two things worth keeping. The default set was byte-verified at the MINT sites rather than taken from the brief, and the exclusions were verified non-path-named -- doc.Page is named by index and registry.SlotAnchor by stable slug, so neither is a file root. And the restoration proof is honestly partial by construction: ingest.rs is untracked, so it can never appear in a git diff, and the green full-crate run is the actual evidence for that file. Nothing production reads resolve_file_root_kinds yet; that is T0-D2-d1/d2 and the record says so."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "New ingest.rs holding INGEST_DEFAULTS_TOML and resolve_file_root_kinds, plus three small lib.rs hunks. Orchestrator byte-verified the file exists and the crate is green at 139 tests.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 60,
+        "test_loc": 120,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 45,
+          "measured": 60
+        },
+        "test_loc": {
+          "recorded": 100,
+          "measured": 120
+        }
+      }
+    }
+  ]
 }

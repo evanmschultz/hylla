@@ -277,6 +277,24 @@ vector_refusals! {
     Kind("kind") => "top-k retrieval carries no kind predicate; filtering after the fact would silently shrink k",
 }
 
+/// First predicate `params` carries that vector retrieval cannot honour, in
+/// [`VectorRefusal::ALL`] declaration order.
+///
+/// Exhaustive match, not a hand-kept list: a variant added to the macro without
+/// a matching wire predicate fails to compile rather than becoming a refusal
+/// nothing ever raises.
+fn refused_vector_filter(params: &SearchParams) -> Option<VectorRefusal> {
+    VectorRefusal::ALL
+        .iter()
+        .copied()
+        .find(|refusal| match refusal {
+            VectorRefusal::Fields { .. } => !params.fields.is_empty(),
+            VectorRefusal::Imports { .. } => params.imports.is_some(),
+            VectorRefusal::Language { .. } => params.language.is_some(),
+            VectorRefusal::Kind { .. } => params.kind.is_some(),
+        })
+}
+
 /// Wire params for `hylla_search`.
 ///
 /// `deny_unknown_fields`: an extra/misspelled param (e.g. a caller sending
@@ -384,7 +402,8 @@ impl HyllaServer {
                        over persisted embeddings instead (one query, never a blend of both) and \
                        requires `mode.k`. Vector mode fails loud, never falling back to keyword, \
                        on a corpus with no embeddings, a historical pin, a `version_range`, or a \
-                       `cursor`."
+                       `cursor`. It also refuses, rather than discards, every retrieval \
+                       predicate top-k cannot carry: `fields`, `imports`, `language`, `kind`."
     )]
     async fn hylla_search_tool(
         &self,
@@ -400,6 +419,16 @@ impl HyllaServer {
 
 impl HyllaServer {
     async fn run_search(&self, params: SearchParams) -> Result<SearchOutput, ToolError> {
+        // FIRST, ahead of authority resolution and of the query embed: both cost
+        // the caller real work, and a refusal charged for is a refund, not a
+        // refusal.
+        if params.mode.is_some()
+            && let Some(refusal) = refused_vector_filter(&params)
+        {
+            return Err(ToolError::VectorModeUnsupported {
+                detail: format!("`{}` — {}", refusal.param(), refusal.why()),
+            });
+        }
         // Authority mandatory: the read is pinned to ONE artifact+branch at a
         // concrete snapshot BEFORE any storage touch — `bounded.at` (the
         // resolved pin) flows into `SearchQuery.snapshot`, and the bound
@@ -911,6 +940,150 @@ mod tests {
         assert_eq!(whys.len(), total, "duplicated reason: {whys:?}");
     }
 
+    /// Model identity for the refusal observers' embedder.
+    const PANIC_MODEL: &str = "hylla-mcp-vector-refusal-observer";
+
+    /// Embedder observer: reaching it at all is the defect, so it cannot return.
+    struct PanicEmbedder;
+
+    #[async_trait::async_trait]
+    impl hylla_llm::Embedder for PanicEmbedder {
+        async fn embed(&self, _inputs: &[&str]) -> Result<Vec<Vec<f32>>, hylla_llm::LlmError> {
+            panic!("refusal must fire before any embedding call");
+        }
+
+        fn model_id(&self) -> &str {
+            PANIC_MODEL
+        }
+    }
+
+    /// Two observers, two subsystems. The embedder cannot be called; `schema`
+    /// false leaves the corpus with no tables, so ANY storage read fails loud
+    /// instead of being unobservable. Both halves are armed by the control
+    /// tests below.
+    async fn observed_server(schema: bool) -> HyllaServer {
+        let storage = LibsqlStorage::open_in_memory().await.expect("open");
+        if schema {
+            storage.ensure_schema().await.expect("ensure_schema");
+            storage
+                .ensure_search_schema()
+                .await
+                .expect("ensure_search_schema");
+            let artifact = artifact();
+            storage
+                .apply(ChangeSet {
+                    scope: Scope::Artifact(artifact.clone()),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![node(&artifact, "obs.rs", "code.Function", "observerprobe")],
+                    edges: Vec::new(),
+                })
+                .await
+                .expect("apply");
+        }
+        let runtime = hylla_ingest::embedding::ContentEmbeddingRuntime::new(
+            hylla_llm::BoundedEmbedder::from_untimed_for_tests(Arc::new(PanicEmbedder)),
+            hylla_llm::GuardConfig {
+                max_input_tokens: 8_192,
+                margin: 0,
+            },
+            hylla_llm::TokenCounter::resolve(hylla_llm::CL100K_BASE).expect("wired tokenizer"),
+            PANIC_MODEL,
+            crate::testing::dimension(),
+            hylla_llm::FallbackPolicy::Reject,
+        )
+        .expect("observer runtime values are self-consistent");
+        HyllaServer::with_gdd_wal(
+            ScopeBinding::unrestricted(),
+            Arc::new(storage),
+            std::env::temp_dir().join(format!("hylla-vector-refusal-wal-{}", uuid::Uuid::new_v4())),
+            runtime,
+        )
+    }
+
+    /// Vector-mode params carrying exactly one refused predicate, applied by
+    /// `mutate` so each caller names its own wire param.
+    async fn vector_refusal_error(mutate: impl FnOnce(&mut SearchParams)) -> ToolError {
+        let mut params = SearchParams {
+            mode: Some(VectorMode { k: 4 }),
+            ..params_at("refusalprobe", &artifact(), "@LATEST")
+        };
+        mutate(&mut params);
+        observed_server(false)
+            .await
+            .run_search(params)
+            .await
+            .expect_err("a discarded predicate must be refused, never dropped")
+    }
+
+    /// The refusal names the offending param and its own reason — the reason is
+    /// unique per variant, so this pins WHICH variant fired, not just that one did.
+    fn assert_refused_by(err: &ToolError, expected: VectorRefusal) {
+        match err {
+            ToolError::VectorModeUnsupported { detail } => {
+                assert!(detail.contains(expected.param()), "{detail}");
+                assert!(detail.contains(expected.why()), "{detail}");
+            }
+            other => panic!("expected a typed vector refusal, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn vector_refusal_fields_is_typed_and_precedes_all_work() {
+        let err = vector_refusal_error(|p| p.fields = vec!["name".into()]).await;
+        assert_refused_by(&err, VectorRefusal::Fields { param: "fields" });
+    }
+
+    #[tokio::test]
+    async fn vector_refusal_imports_is_typed_and_precedes_all_work() {
+        let err = vector_refusal_error(|p| p.imports = Some("serde".into())).await;
+        assert_refused_by(&err, VectorRefusal::Imports { param: "imports" });
+    }
+
+    #[tokio::test]
+    async fn vector_refusal_language_is_typed_and_precedes_all_work() {
+        let err = vector_refusal_error(|p| p.language = Some("rust".into())).await;
+        assert_refused_by(&err, VectorRefusal::Language { param: "language" });
+    }
+
+    #[tokio::test]
+    async fn vector_refusal_kind_is_typed_and_precedes_all_work() {
+        let err = vector_refusal_error(|p| p.kind = Some("code.Function".into())).await;
+        assert_refused_by(&err, VectorRefusal::Kind { param: "kind" });
+    }
+
+    /// Arms the STORAGE observer: with no refused predicate the identical call
+    /// reaches the schema-less corpus and fails there. Without this the four
+    /// tests above could pass over a storage nothing ever touched.
+    #[tokio::test]
+    async fn vector_refusal_storage_observer_is_armed() {
+        let err = observed_server(false)
+            .await
+            .run_search(SearchParams {
+                mode: Some(VectorMode { k: 4 }),
+                ..params_at("refusalprobe", &artifact(), "@LATEST")
+            })
+            .await
+            .expect_err("an unfiltered vector call must reach the unusable storage");
+        assert!(
+            !matches!(err, ToolError::VectorModeUnsupported { .. }),
+            "the storage read never happened, so the observer proves nothing: {err:?}"
+        );
+    }
+
+    /// Arms the EMBEDDER observer: with a usable corpus and no refused
+    /// predicate, the same call does reach the embedder.
+    #[tokio::test]
+    #[should_panic(expected = "before any embedding call")]
+    async fn vector_refusal_embedder_observer_is_armed() {
+        let _ = observed_server(true)
+            .await
+            .run_search(SearchParams {
+                mode: Some(VectorMode { k: 4 }),
+                ..params_at("observerprobe", &artifact(), "@LATEST")
+            })
+            .await;
+    }
+
     /// An agent reads the description INSTEAD of this source, so it is locked
     /// to the contract it advertises rather than to itself: every retrieval
     /// knob it names must be a real schema property, and the registry summary
@@ -939,6 +1112,72 @@ mod tests {
             summary.contains("mode") && description.contains("mode"),
             "summary and description must agree `mode` selects vector: {summary}"
         );
+    }
+
+    /// The description an MCP client is actually served, read back off the
+    /// router rather than off the source string.
+    fn routed_search_description() -> String {
+        HyllaServer::search_tool_router()
+            .list_all()
+            .iter()
+            .find(|t| t.name == "hylla_search")
+            .and_then(|t| t.description.clone())
+            .expect("hylla_search is routed and described")
+            .to_string()
+    }
+
+    /// Asserts the served description names `refusal`'s param — what a caller
+    /// can observe before spending a call on a predicate that is refused. The
+    /// per-variant REASON is not asserted here: it reaches the caller through
+    /// the typed error, and duplicating four sentences into the string every
+    /// agent loads would buy staleness, not clarity.
+    fn assert_description_names(refusal: VectorRefusal) {
+        let description = routed_search_description();
+        assert!(
+            description.contains(refusal.param()),
+            "`{}` is refused but unadvertised: {description}",
+            refusal.param()
+        );
+    }
+
+    #[test]
+    fn description_advertises_the_fields_refusal() {
+        assert_description_names(VectorRefusal::Fields { param: "fields" });
+    }
+
+    #[test]
+    fn description_advertises_the_imports_refusal() {
+        assert_description_names(VectorRefusal::Imports { param: "imports" });
+    }
+
+    #[test]
+    fn description_advertises_the_language_refusal() {
+        assert_description_names(VectorRefusal::Language { param: "language" });
+    }
+
+    #[test]
+    fn description_advertises_the_kind_refusal() {
+        assert_description_names(VectorRefusal::Kind { param: "kind" });
+    }
+
+    /// `#[tool(description = ...)]` takes a literal (rmcp-macros parses it as a
+    /// `String`), so the advertised set cannot be rendered from the inventory —
+    /// this is what makes a variant added without a description fail instead.
+    #[test]
+    fn description_advertises_every_inventoried_refusal() {
+        for refusal in VectorRefusal::ALL {
+            assert_description_names(*refusal);
+        }
+    }
+
+    /// The refusals the vector arm raises WITHOUT an inventory entry — each one
+    /// is bespoke in `run_search`, so only this keeps the advertised set total.
+    #[test]
+    fn description_still_advertises_the_head_only_refusals() {
+        let description = routed_search_description();
+        for named in ["no embeddings", "historical pin", "version_range", "cursor"] {
+            assert!(description.contains(named), "{named}: {description}");
+        }
     }
 
     /// `mode` selects the vector path; the typed refusal on a vector-less

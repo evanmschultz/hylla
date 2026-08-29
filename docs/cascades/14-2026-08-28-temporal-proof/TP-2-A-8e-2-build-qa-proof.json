@@ -1,0 +1,39 @@
+{
+  "id": "TP-2-A-8e-2-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-8e-2",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof on TP-2-A-8e-2",
+  "objective": "Grade the DELIVERED diff for TP-2-A-8e-2 against its own record, on real bytes and real test output rather than the builder's account of either. This family replaces a segment both lenses failed on FALSE ANCHORS, so re-derive every file:line the record and the report cite -- a citation that does not resolve is a finding regardless of whether the code is right. Re-derive the sizing independently: measured sizing has drifted on most nodes checked in this tree, routinely by two to three times, and the builder does not author the authoritative number. Confirm each falsifier was actually EXECUTED and went red, that production bytes were restored afterwards, and that the restoration was proven rather than asserted. A falsifier that would fail for a reason other than the property it claims to test has proven nothing.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every acceptance clause of the target is met, or the miss is named",
+    "Every cited file:line resolves against real bytes",
+    "Sizing re-derived independently and compared against DL-143",
+    "Each falsifier's literal red output is present and its restoration proven",
+    "No production change outside the target's declared paths"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-run the target's own validation command. Read the real diff. Read-only on git."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-8e-2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

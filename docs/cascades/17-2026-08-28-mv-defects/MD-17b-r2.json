@@ -1,0 +1,71 @@
+{
+  "id": "MD-17b-r2",
+  "cascade": "mv-defects",
+  "parent": "MD-17",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the v10 to v11 migration must not carry a pasted secret forward",
+  "objective": "MD-17b sealed the two LIVE doors -- harness_upsert and seed_default_harness_profiles -- and left the third open. DDL_V11's INSERT (migrate.rs:361-365) selects api_key_env_var straight out of the v10 table with no EnvVarName::parse, so a settings.db that already holds a pasted credential in that column migrates it into the rebuilt table unexamined. Validate every api_key_env_var the rebuild carries. FAIL LOUD is the rule (HYLLA.md section 1): a migration that finds an invalid name must abort the whole transaction with a typed error naming the PROFILE, never the rejected value, and must leave the database on v10 rather than half-rebuilt. Do NOT silently drop, blank, or quarantine the column -- a silent repair of a credential leak is the failure mode this project exists to refuse.",
+  "status": "complete",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-settings/src/migrate.rs",
+    "crates/hylla-settings/src/error.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "A test seeds a real on-disk v10 settings.db whose harness_profiles row carries a 68-byte pasted credential in api_key_env_var, runs the migration, and asserts: the migration returns a typed error; the error rendering contains the profile name and NOT the credential; and a reopened connection reports the schema version still 10 with harness_profiles_v11 absent.",
+    "A control test seeds a v10 db whose api_key_env_var is a valid name (and a second row where it is NULL) and asserts the migration completes to version 11 with both values intact -- so the guard cannot be satisfied by refusing everything.",
+    "cargo nextest run -p hylla-settings green."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 55,
+    "test_loc": 110,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-settings. FALSIFIER, must be RUN and go RED: delete the new validation and show the pasted-credential test fails. Second FALSIFIER, must be RUN and go RED: make the validation reject unconditionally and show the control test fails."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "GATE CONSEQUENCE OF THIS DROPLET, found and fixed. The variant added here, together with its sibling from MD-17a-r2, inflated SettingsError to 152 bytes -- 24 for the name plus 120 for the ConfigError payload -- and because SettingsError is the error type of nearly every fallible function in hylla-settings, that tripped clippy result_large_err 179 times across FIVE crates under -D warnings. Not only hylla-settings: hylla-mcp inherited it through GddToolError, which both wraps SettingsError with from and embeds it in a second variant, and hylla-workflow, hylla-fe-api's devserver and hylla-runtime followed.\n\nFIXED BY BOXING THE SOURCE, measured rather than guessed. A temporary size probe established that the oversized payload is the ConfigError at 120 bytes and not the name at 24, which clippy independently corroborated by naming the byte count. Boxing took the enum to 72 bytes and cleared all 179. The new largest variant is now an unrelated one at 72, so this is the floor -- shrinking further would mean boxing something else, not these.\n\nTWO THINGS THAT MAKE THE FIX SAFE RATHER THAN MERELY GREEN. The error CHAIN was verified rather than assumed: thiserror at the pinned version picks up a boxed source field, and std forwards Display and source through the box, locked by an executed test instead of by inspection. And the SECURITY PROPERTY these variants exist for was re-locked -- no test previously covered it at the error layer, so one was added that builds both variants from a real refusal of a 68-byte pasted credential and asserts the rejected string appears in none of Display, alternate Display, Debug, alternate Debug, nor in any of the four on the source, while the declaration label does appear. Boxing a payload and silently altering a rendering would have been the worst available outcome here; it is now the thing most tested.\n\nNeither field was removed and no allow was added. Removing a field would have shrunk the variant while destroying the two facts an operator needs: which declaration to fix, and why it was refused."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "New SettingsError variant plus reject_stored_key_var_names and its call site. Orchestrator byte-verified crates/hylla-settings/src/error.rs:173 and migrate.rs:561,632. DDL_V11 untouched, which is stronger than editing it: the refusal lands pre-transaction.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 50,
+        "test_loc": 115,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 55,
+          "measured": 50
+        },
+        "test_loc": {
+          "recorded": 110,
+          "measured": 115
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,64 @@
+{
+  "id": "TP-2-A-8e-3",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-8e",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The devserver host declares and resolves its frontier",
+  "objective": "First of the two FE hosts. Its cascade at crates/hylla-fe-api/src/bin/devserver.rs:481-484 folds DEFAULT_ADDR_TOML with WEIGHTS_DEFAULTS_TOML and nothing else, so once the resolver makes a missing frontier key a typed error this process cannot start at all without a frontier defaults layer. live_api at :121-132 is the testable seam that already proves the weights half -- the test at :1630 asserts a declared weight reaches ranking rather than the compiled default, and the frontier claim takes exactly that shape.",
+  "status": "failed",
+  "risky": true,
+  "blocked_by": [
+    "TP-SEAL",
+    "TP-2-A-8e-2",
+    "TP-2-A-6"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/bin/devserver.rs"
+  ],
+  "crates": [
+    "hylla-fe-api",
+    "hylla-config"
+  ],
+  "acceptance": [
+    "A devserver cascade carrying a frontier declaration that DIFFERS from the shipped default produces a LiveFeApi carrying the declared value. FALSIFIER: the shipped default surviving into the FE surface while a declaration was present -- the exact shape of live_api_ranks_on_the_declared_weights_not_the_shipped_defaults at crates/hylla-fe-api/src/bin/devserver.rs:1630.",
+    "A cascade with NO frontier declaration still starts, on the shipped defaults layer. FALSIFIER: a MissingKey refusal on an undeclared frontier. The frontier defaults layer folds in alongside WEIGHTS_DEFAULTS_TOML at :481-484, before the env layer, so a declaration still wins.",
+    "The defaults text is IMPORTED from hylla-config where TP-2-A-5 mints it. FALSIFIER: a frontier defaults string literal anywhere in hylla-fe-api.",
+    "A malformed frontier declaration fails the process, question-mark propagated through live_api's existing Result. FALSIFIER: an out-of-domain relation name that starts a server. No expect and no unwrap -- the weights defaults at :482 are expect-free at this site for the same reason."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 14,
+    "test_loc": 45,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --features devserver review_frontier"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "planner",
+      "body": "ANCHOR LEDGER, re-derived against real bytes this session. context_blocks is unreachable through node.py -- hardcoded empty at node.py:99, and set refuses the field. EXISTING: crates/hylla-fe-api/src/bin/devserver.rs:108-111 resolve_addr. :121-132 live_api, which resolves weights off the injected cascade and returns Result -- the seam this droplet extends. :481-484 Cascade::standard folding DEFAULT_ADDR_TOML with WEIGHTS_DEFAULTS_TOML, the ONLY defaults this process has. :491 open_corpus_storage. :494 resolve_content_embedding_runtime. :496-497 live_api then with_content_embedding, the injection site. :1630-1659 live_api_ranks_on_the_declared_weights_not_the_shipped_defaults, the runnable precedent this droplet's oracle copies. crates/hylla-fe-api/Cargo.toml:37-49 the devserver feature and the bin required-features, which is why the validation command carries --features devserver. NEW: the frontier defaults const and resolver TP-2-A-5 and TP-2-A-6 mint in hylla-config. LiveFeApi::with_review_frontier from TP-2-A-8e-2."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "THE ANCHOR LEDGER'S JUSTIFICATION IS NOW STALE AND MUST NOT BE READ AS CURRENT. It states that context_blocks is unreachable through node.py because the field is hardcoded empty at create and refused by set. That WAS true when this record was written and is FALSE now: node.py takes a repeatable --context-block at create, validates anchor_state against existing or new, refuses a block with no ref, and carries an anchor subcommand that adds or REPLACES blocks afterwards. The prose ledger in this record stays valid as content -- its anchors were re-derived and resolve -- but it is no longer the only option, and a reader must not conclude from it that the structured field cannot be filled. This is the correction-beside-the-claim class these records exist to hunt, so it is fixed by saying so here rather than by leaving the ledger to be read as a current constraint."
+    }
+  ],
+  "outcome": {
+    "verdict": "REFUTED by the falsification lens. the devserver cannot observe a private LiveFeApi field and is not ordered behind any behavioural assertion that would expose it.",
+    "evidence": [
+      "ROOT CAUSE, byte-verified by the orchestrator and shared by all four children: THERE IS NO OBSERVABLE SEAM FOR THE INJECTED FRONTIER. crates/hylla-fe-api/src/api.rs:304-308 declares LiveFeApi with every field PRIVATE -- storage, content_embedding, weights, and any frontier added beside them -- so nothing outside the crate can read it. app/src-tauri/src/hylla.rs:328 then erases the concrete type entirely behind an Arc<dyn FeApi>, so the Tauri host cannot reach it even in principle. And crates/hylla-mcp/src/tools/ingest.rs:643 constructs and consumes its pipeline inline, so a test on an extracted returning seam proves the SEAM works while production may keep its old disconnected construction. Each child therefore asserts a value it structurally cannot observe, which is the mechanism-versus-outcome defect at its purest: the clauses are not merely weak, they are unfalsifiable by construction. The proof lens passed five of these six on anchors, sizing and composition, all of which genuinely hold -- the anchors resolve exactly and the host boundary is complete. But a record can be perfectly anchored and correctly sized and still assert something no test can contradict, and that is what the second lens found. One lens refuting IS the verdict (DL-212). Superseded by the 8f family, which must establish the observability seam FIRST and order every host behind it."
+    ],
+    "ts": "2026-08-29T00:00:00Z"
+  }
+}

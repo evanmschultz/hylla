@@ -24,6 +24,7 @@
 
 use std::collections::BTreeSet;
 
+use hylla_config::EnvVarName;
 use libsql::{Connection, TransactionBehavior, Value};
 use serde_json::Value as JsonValue;
 
@@ -543,6 +544,40 @@ async fn checkpoint_truncate(conn: &Connection) -> Result<(), SettingsError> {
     Ok(())
 }
 
+/// Refuses the v11 rebuild when a stored `api_key_env_var` is not a canonical
+/// variable NAME, through the SAME [`EnvVarName::parse`] the write doors and the
+/// config cascade use — one definition, so a row that could not be WRITTEN today
+/// cannot be MIGRATED forward either.
+///
+/// Runs BEFORE any DDL: the transaction never opens, so the file stays on v10
+/// with no staging residue and the operator can correct the row and re-run.
+/// Repairing the column here — dropping, blanking, quarantining — would silence
+/// exactly the credential leak this refusal exists to surface.
+///
+/// # Errors
+/// Driver failures, or [`SettingsError::StoredApiKeyEnvVarInvalid`] naming the
+/// first offending row. The stored string is never read into the error: it may
+/// BE the secret.
+async fn reject_stored_key_var_names(conn: &Connection) -> Result<(), SettingsError> {
+    let mut rows = conn
+        .query(
+            "SELECT prefix, api_key_env_var FROM harness_profiles \
+             WHERE api_key_env_var IS NOT NULL ORDER BY prefix",
+            (),
+        )
+        .await?;
+    while let Some(row) = rows.next().await? {
+        let (prefix, declared): (String, String) = (row.get(0)?, row.get(1)?);
+        if let Err(source) = EnvVarName::parse(&prefix, declared) {
+            return Err(SettingsError::StoredApiKeyEnvVarInvalid {
+                name: prefix,
+                source: Box::new(source),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Rebuilds `harness_profiles` into the v11 shape: `name` PK + ONE `argv`
 /// (`[cmd] ++ args`, DL-178 — never a whitespace split of `headless_cmd`, the
 /// shell-splitting `hylla-harness/src/profile.rs` forbids).
@@ -594,6 +629,7 @@ async fn collapse_profiles_to_argv(conn: &Connection) -> Result<(), SettingsErro
         }
         return Ok(());
     }
+    reject_stored_key_var_names(conn).await?;
     let mut diverged: Vec<String> = Vec::new();
     let mut rows = conn
         .query(
@@ -1910,6 +1946,90 @@ mod tests {
         )
         .await
         .expect("seed v10 profile");
+    }
+
+    /// Seeds one v10-shaped row carrying `api_key_env_var` verbatim.
+    async fn seed_v10_key_var(conn: &Connection, prefix: &str, key_var: Option<&str>) {
+        conn.execute(
+            "INSERT INTO harness_profiles (prefix, cmd, headless_cmd, args, cwd, config_dir, \
+             mcp_seed, output_mode, timeout_ms, api_auth_mode, api_key_env_var, api_base_url, \
+             updated_at) VALUES (?1, 'claude', 'claude', '[\"-p\"]', NULL, '/cfg', NULL, 'json', \
+             120000, 'api_key', ?2, NULL, '2020-01-01T00:00:00Z')",
+            [
+                Value::Text(prefix.to_string()),
+                key_var.map_or(Value::Null, |k| Value::Text(k.to_string())),
+            ],
+        )
+        .await
+        .expect("seed v10 key_var row");
+    }
+
+    /// One row's `api_key_env_var` by v11 PK.
+    async fn read_key_var(conn: &Connection, name: &str) -> Option<String> {
+        let mut rows = conn
+            .query(
+                "SELECT api_key_env_var FROM harness_profiles WHERE name = ?1",
+                [Value::Text(name.to_string())],
+            )
+            .await
+            .expect("query key_var");
+        rows.next()
+            .await
+            .expect("next")
+            .expect("row present")
+            .get::<Option<String>>(0)
+            .expect("key_var")
+    }
+
+    /// MD-17b-r2: a v10 row whose `api_key_env_var` holds a PASTED CREDENTIAL
+    /// must not migrate forward. The rebuild refuses naming the ROW, the
+    /// credential appears nowhere in the rendering, and the file stays on v10
+    /// with no staging table — never a silent drop or blank of the column.
+    #[tokio::test]
+    async fn v11_refuses_a_pasted_credential_in_api_key_env_var() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = v10_file_conn(&dir).await;
+        let pasted = format!("sk-proj-{}", "aB3xQ7".repeat(10));
+        assert_eq!(pasted.len(), 68, "fixture must exceed EnvVarName::MAX_LEN");
+        seed_v10_key_var(&conn, "leaky", Some(&pasted)).await;
+
+        let err = migrate(&conn).await.expect_err("must refuse");
+        let msg = format!("{err}");
+
+        assert!(
+            matches!(err, SettingsError::StoredApiKeyEnvVarInvalid { .. }),
+            "untyped refusal: {msg}"
+        );
+        assert!(msg.contains("leaky"), "offending row unnamed: {msg}");
+        assert!(
+            !msg.contains(&pasted),
+            "CREDENTIAL LEAKED into error: {msg}"
+        );
+        assert_eq!(user_version(&conn).await.expect("uv"), 10, "no stamp");
+        assert_eq!(profile_column_list(&conn).await, V10_COLUMNS);
+        assert!(
+            !table_present(&conn, "harness_profiles_v11").await,
+            "orphan staging table left behind"
+        );
+    }
+
+    /// The CONTROL: a guard that refuses everything satisfies the refusal test
+    /// and fails here. A valid NAME and a NULL both migrate to v11 intact.
+    #[tokio::test]
+    async fn v11_carries_valid_and_null_api_key_env_var_forward() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = v10_file_conn(&dir).await;
+        seed_v10_key_var(&conn, "named", Some("ANTHROPIC_API_KEY")).await;
+        seed_v10_key_var(&conn, "unset", None).await;
+
+        migrate(&conn).await.expect("valid names must migrate");
+
+        assert_eq!(user_version(&conn).await.expect("uv"), 11);
+        assert_eq!(
+            read_key_var(&conn, "named").await.as_deref(),
+            Some("ANTHROPIC_API_KEY")
+        );
+        assert_eq!(read_key_var(&conn, "unset").await, None);
     }
 
     /// Comma-joined `harness_profiles` column names, in `table_info` order.

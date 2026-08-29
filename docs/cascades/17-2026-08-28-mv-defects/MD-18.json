@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The temporal-bound test covers one arm of three",
   "objective": "TEST-ONLY. The FE search decay-origin change matches THREE temporal arms - At, Before and AtOrBefore - and exactly one is exercised, at a single hard-coded bound. A cross-family lens measured that hard-coding the literal 2, or regressing the Before arm entirely, keeps the suite green. The existing assert_ne control is genuine and non-vacuous; the gap is COVERAGE of the parameter space, which is a different question and the one nobody asked.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "MD-SEAL",
@@ -45,7 +45,31 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "ORCHESTRATOR RULING - THIS CLASS OF FINDING IS DECLINED, AND HERE IS WHY. The lens now refutes any clause requiring an EXISTING assertion to survive unmodified, calling it an editing or record-keeping duty rather than an observable outcome. I disagree, and the disagreement is specific rather than a matter of taste. A test's PRESENCE is CURRENT STATE, not edit history: whether a named assertion exists and fails when its path breaks is observable right now, by breaking that path. The clause is not asking how the author behaved; it is asking that a guard still guards. And the protection is load-bearing here - the cheapest way to make a failing assertion pass is to weaken or delete it, which is the single most common way a green suite stops meaning anything. The cascade methodology already requires invalidated tests to be RE-DERIVED and UPDATED, never deleted; refuting the clause that enforces that would set the lens against the method it is applying. WHERE THE LENS IS RIGHT AND I HAVE ACTED: a clause asking the author to EXPLAIN their edits, or to STATE which assertion now covers which path, does grade a duty and those are gone. What remains is the observable: the assertion count does not fall, and each pre-existing failure path still has a guard that fails when broken. Round 7 refuted clauses this same lens supported in rounds 4, 5 and 6 without the clauses changing, which is itself evidence the reading has drifted rather than the records having degraded."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "A concurrent agent observed every_upper_bounded_arm_decays_from_its_own_query_bound FAIL once and PASS on an identical re-run over unchanged bytes. A test that does both on the same bytes decides nothing, and this one is the sole guard on two of the three temporal arms, so the flake is load-bearing rather than cosmetic. Not reproduced by the orchestrator yet. Owned by MD-18-r2."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "Test-only. Orchestrator byte-verified the new test at crates/hylla-fe-api/src/api.rs:1339 beside the pre-existing one at :1228.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 116,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 90,
+          "measured": 116
+        }
+      }
+    }
+  ]
 }

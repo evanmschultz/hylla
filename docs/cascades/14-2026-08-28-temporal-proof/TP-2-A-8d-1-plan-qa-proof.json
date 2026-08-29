@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Plan-QA proof: TP-2-A-8d-1",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: MCP builds its own declaration cascade in the server module and constructs the pipeline in the ingest tool - two files, one host. Under a missing-key-is-a-typed-error resolver it cannot resolve a frontier at all today, so its consumer would read None across the entire MCP surface.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -30,5 +30,11 @@
   "target_id": "TP-2-A-8d-1",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "DEAD WITH ITS TARGET. The 8d family failed both lenses and is superseded by 8e.",
+    "evidence": [
+      "This twin grades a contract that no longer exists. The 8e family carries its own plan-QA pair, written against the replacement record."
+    ],
+    "ts": "2026-08-29T00:00:00Z"
+  }
 }

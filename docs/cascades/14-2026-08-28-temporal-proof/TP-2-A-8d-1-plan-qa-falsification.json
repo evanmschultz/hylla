@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Plan-QA falsification: TP-2-A-8d-1",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: MCP builds its own declaration cascade in the server module and constructs the pipeline in the ingest tool - two files, one host. Under a missing-key-is-a-typed-error resolver it cannot resolve a frontier at all today, so its consumer would read None across the entire MCP surface.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -30,5 +30,11 @@
   "target_id": "TP-2-A-8d-1",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "DEAD WITH ITS TARGET. The 8d family failed both lenses and is superseded by 8e.",
+    "evidence": [
+      "This twin grades a contract that no longer exists. The 8e family carries its own plan-QA pair, written against the replacement record."
+    ],
+    "ts": "2026-08-29T00:00:00Z"
+  }
 }

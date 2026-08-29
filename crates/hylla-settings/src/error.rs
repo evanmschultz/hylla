@@ -152,13 +152,36 @@ pub enum SettingsError {
     /// signal separating a name from a pasted credential, so the write is
     /// refused before serialization rather than storing a possible secret.
     /// The rejected string is NEVER carried here — it may BE the secret.
+    /// Boxed: `SettingsError` is the `Err` of every fallible call in this crate,
+    /// so an inline `ConfigError` would widen every `Result` in the crate and its
+    /// dependents.
     #[error("harness profile {name:?} declares an invalid api_key_env_var: {source}")]
     InvalidApiKeyEnvVar {
         /// The offending profile's name (v11 PK).
         name: String,
         /// The shared validator's refusal, naming the declaration only.
         #[source]
-        source: hylla_config::ConfigError,
+        source: Box<hylla_config::ConfigError>,
+    },
+
+    /// A schema migration found an `api_key_env_var` already stored in
+    /// `harness_profiles` that is not a canonical variable NAME. The write
+    /// doors validate every NEW declaration, so such a row predates them and may
+    /// BE a pasted credential; carrying it into the rebuilt table would launder
+    /// a secret forward unexamined. The whole migration aborts with ZERO
+    /// mutation instead — a silent drop, blank, or quarantine would repair a
+    /// credential leak without telling the operator it happened.
+    /// Only the row's NAME is carried; the rejected string never is.
+    /// Boxed for the same reason as [`SettingsError::InvalidApiKeyEnvVar`].
+    #[error(
+        "settings.db migration refused: harness_profiles row {name:?} holds an invalid api_key_env_var: {source}"
+    )]
+    StoredApiKeyEnvVarInvalid {
+        /// The offending row's `prefix` (v10 PK).
+        name: String,
+        /// The shared validator's refusal, naming the row only.
+        #[source]
+        source: Box<hylla_config::ConfigError>,
     },
 
     /// `PRAGMA secure_delete=ON` was issued but read back as something other
@@ -197,5 +220,57 @@ impl SettingsError {
     /// on the read path.
     pub(crate) fn time_parse(e: time::error::Parse) -> Self {
         Self::CorruptRow(format!("failed to parse stored timestamp: {e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SettingsError;
+    use std::error::Error;
+
+    /// The two api-key refusals exist to reject a pasted credential written
+    /// where a variable NAME belongs, so the rejected string may BE the secret
+    /// and must survive NO rendering — including the `source()` chain a caller
+    /// walks and prints. Every formatter a caller can reach is locked, because
+    /// `Debug` and alternate `Debug` expose struct fields the `#[error]`
+    /// template never mentions.
+    #[test]
+    fn api_key_refusals_render_the_declaration_and_never_the_rejected_string() {
+        let pasted = "SK7QP2ZM9X4TVB8CNH3GLW6RYD1EJF5AU0KOI2PS9TXQ4MZV7BND8CGH3RLW6YEJ1F5A";
+        let refusal = || {
+            Box::new(
+                hylla_config::EnvVarName::parse("omp", pasted.to_owned())
+                    .expect_err("fixture must be refused"),
+            )
+        };
+
+        for (label, err) in [
+            (
+                "InvalidApiKeyEnvVar",
+                SettingsError::InvalidApiKeyEnvVar {
+                    name: "omp".to_owned(),
+                    source: refusal(),
+                },
+            ),
+            (
+                "StoredApiKeyEnvVarInvalid",
+                SettingsError::StoredApiKeyEnvVarInvalid {
+                    name: "omp".to_owned(),
+                    source: refusal(),
+                },
+            ),
+        ] {
+            let chain = err.source().expect("source chain must survive boxing");
+            let renderings =
+                format!("{err}|{err:#}|{err:?}|{err:#?}|{chain}|{chain:#}|{chain:?}|{chain:#?}");
+            assert!(
+                !renderings.contains(pasted),
+                "{label} leaked the rejected string: {renderings}"
+            );
+            assert!(
+                renderings.contains("omp"),
+                "{label} failed to name the declaration: {renderings}"
+            );
+        }
     }
 }

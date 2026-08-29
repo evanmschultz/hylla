@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: MD-1a",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: THE PARSE BOUNDARY, which is where HYLLA section 3 puts typed input validation. ArtifactRef::new at crates/hylla-model/src/artifact.rs:39-49 (anchor_state existing) validates NON-EMPTY ONLY, so a control character or a nul reaches every downstream surface including the pasteable remedy. shlex cannot escape 0x00-0x1f or 0x7f and upstream calls that SEVERE for a pty destination, so quoting alone leaves the band open - rejecting at construction is what closes it, and it closes it for every consumer at once rather than one renderer at a time.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-1a"
@@ -37,5 +37,11 @@
   "target_id": "MD-1a",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Proof lens. All three entry routes confirmed tested SEPARATELY - constructor, public struct literal, and real serde_json deserialization with escaped control bytes. The no-seal reasoning is ACCEPTED: validate() is the write-path mirror Edge::validate already calls, so the three routes converge on one guard, and the residual - a caller who never calls validate() still holds a bad ref - is unchanged from the pre-existing empty-field class, so no NEW hole. Test LOC ran 1.6x the plan at about 111."
+    ],
+    "ts": "2026-08-29"
+  }
 }

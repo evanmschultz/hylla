@@ -14,7 +14,8 @@
     "TP-2-A-11-S1-D2-1b"
   ],
   "paths": [
-    "crates/hylla-ingest/src/pipeline.rs"
+    "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs"
   ],
   "crates": [
     "hylla-ingest"
@@ -28,10 +29,10 @@
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 1,
-    "prod_loc": 4,
-    "test_loc": 75,
-    "prod_files": 1
+    "prod_symbols": 2,
+    "prod_loc": 6,
+    "test_loc": 40,
+    "prod_files": 2
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(undetectable_document_roots_reach_the_report)'"
@@ -41,6 +42,17 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "SOL FALSIFICATION VERDICT: REFUTED. its sole declared path cannot reach assemble_report, so the parent's clauses necessarily observe an empty report; sizing omits that file and symbol. Orchestrator has byte-verified Sol's structural claim that these records carry NO anchor_state metadata at all, which is why their citations were never checked. The seal does NOT lift on this node. Holding the DL-212 transition until the proof lens returns -- one lens is not a ruling."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "REPAIRED, not re-planned. BOTH lenses independently found the same blocking defect: the declared paths excluded crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs, which is where assemble_report constructs the report by exhaustive literal. A sibling initialises that field directly to an empty vector and another explicitly defers the read-through to this node, so with only pipeline.rs in scope a builder honouring its paths could not make this node's clauses reachable -- they would necessarily observe an empty report. The record was not buildable as written. Paths now carry both files and sizing is corrected from 1 symbol / 1 file to 2 / 2, which remains inside DL-143. No acceptance clause changed: the clauses were right and the scope was wrong."
+    }
+  ],
   "outcome": null
 }

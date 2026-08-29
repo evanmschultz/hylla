@@ -1,0 +1,70 @@
+{
+  "id": "TP-2-A-8e-4",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-8e",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The Tauri shell host declares and resolves its frontier",
+  "objective": "Second FE host, and a SEPARATE droplet from the devserver because app/src-tauri is excluded from the workspace at root Cargo.toml:5 -- its suite runs off a different manifest and a different gate dir, so the two hosts share neither a file nor a test command. Its cascade is build_cascade at app/src-tauri/src/hylla.rs:215-226, which pushes WEIGHTS_DEFAULTS_TOML then Layer::from_env and says in its own rustdoc that without the shipped weights layer every startup would be a loud MissingKey. The frontier is the same case, and build_state_from at :260-334 is the cascade-injected testable seam.",
+  "status": "failed",
+  "risky": true,
+  "blocked_by": [
+    "TP-SEAL",
+    "TP-2-A-8e-2",
+    "TP-2-A-6"
+  ],
+  "paths": [
+    "app/src-tauri/src/hylla.rs"
+  ],
+  "crates": [
+    "hylla-fe-api",
+    "hylla-config"
+  ],
+  "acceptance": [
+    "build_state_from given a cascade whose frontier declaration DIFFERS from the shipped default produces a state whose FE surface carries the declared value. FALSIFIER: the shipped default surviving while a declaration was present.",
+    "build_cascade with no frontier key in the environment still starts the shell. FALSIFIER: a MissingKey refusal at startup. The frontier defaults layer is pushed alongside the weights layer at app/src-tauri/src/hylla.rs:220-223, before Layer::from_env at :224, so HYLLA_ overrides still win.",
+    "The five injected-cascade tests keep passing. They all route through the explicit_cascade helper at app/src-tauri/src/hylla.rs:487-494, which pushes WEIGHTS_DEFAULTS_TOML and would otherwise MissingKey on the new required key. FALSIFIER: any of build_state_from_configures_the_injected_width_before_schema, build_state_from_missing_width_fails_before_creating_any_path, build_state_from_unresolvable_route_still_launches or build_state_from_absent_model_opens_vectorless reddening. Re-derive the site list from real bytes before editing -- counts in this cascade have disagreed repeatedly.",
+    "The defaults text is IMPORTED from hylla-config. FALSIFIER: a frontier defaults string literal in app/src-tauri.",
+    "A malformed frontier declaration fails build_state_from through its existing Result. FALSIFIER: an out-of-domain relation name that builds a state. Note the deliberate asymmetry with the embedding route at :316-327, which is CARRIED rather than fatal because an unrelated terminal and editor shell must still launch -- a frontier is a startup-time policy the shell has no degraded mode for, so it refuses."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 14,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "planner",
+      "body": "ANCHOR LEDGER, re-derived against real bytes this session. context_blocks is unreachable through node.py -- hardcoded empty at node.py:99, and set refuses the field. EXISTING: app/src-tauri/src/hylla.rs:215-226 build_cascade, pushing WEIGHTS_DEFAULTS_TOML at :220-223 then Layer::from_env at :224, with rustdoc at :217-219 stating that without the shipped weights layer every startup would be a loud MissingKey -- the exact argument that decides the frontier defaults question here. :243-247 build_state_with. :260-334 build_state_from, the cascade-injected seam. :308-315 the weights resolve-and-inject. :316-327 the embedding resolve-and-inject, deliberately CARRIED rather than fatal per its rustdoc at :300-303. :341-352 seed_and_capture_donor. :487-494 explicit_cascade, the test helper the five injected-cascade tests share, at call sites :547, :554, :579, :615, :656 and :679. NEW: the frontier defaults const and resolver TP-2-A-5 and TP-2-A-6 mint in hylla-config. LiveFeApi::with_review_frontier from TP-2-A-8e-2."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "THE ANCHOR LEDGER'S JUSTIFICATION IS NOW STALE AND MUST NOT BE READ AS CURRENT. It states that context_blocks is unreachable through node.py because the field is hardcoded empty at create and refused by set. That WAS true when this record was written and is FALSE now: node.py takes a repeatable --context-block at create, validates anchor_state against existing or new, refuses a block with no ref, and carries an anchor subcommand that adds or REPLACES blocks afterwards. The prose ledger in this record stays valid as content -- its anchors were re-derived and resolve -- but it is no longer the only option, and a reader must not conclude from it that the structured field cannot be filled. This is the correction-beside-the-claim class these records exist to hunt, so it is fixed by saying so here rather than by leaving the ledger to be read as a current constraint."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "COUNT DEFECT, low severity, fix at build time: acceptance clause 3 says FIVE injected-cascade tests keep passing and then names FOUR. Re-derivation found four tests across five call sites, one test calling the helper twice, and the ledger's own site list claims six with one having no real counterpart. The five almost certainly came from miscounting sites as tests. Mitigated but not excused by the clause's own instruction to re-derive the site list from real bytes before editing -- a builder that obeys it lands correctly. Also noted: the validation plan runs the whole suite with no NAMED new test while clause 1 requires one. That is the inverted vacuous-green risk, so nothing is silently skipped, but the new test should be named as its three siblings are."
+    }
+  ],
+  "outcome": {
+    "verdict": "REFUTED by the falsification lens. the Tauri state erases LiveFeApi behind Arc<dyn FeApi>, so the frontier is unreachable from that host, and the record separately miscounts its injected-cascade tests.",
+    "evidence": [
+      "ROOT CAUSE, byte-verified by the orchestrator and shared by all four children: THERE IS NO OBSERVABLE SEAM FOR THE INJECTED FRONTIER. crates/hylla-fe-api/src/api.rs:304-308 declares LiveFeApi with every field PRIVATE -- storage, content_embedding, weights, and any frontier added beside them -- so nothing outside the crate can read it. app/src-tauri/src/hylla.rs:328 then erases the concrete type entirely behind an Arc<dyn FeApi>, so the Tauri host cannot reach it even in principle. And crates/hylla-mcp/src/tools/ingest.rs:643 constructs and consumes its pipeline inline, so a test on an extracted returning seam proves the SEAM works while production may keep its old disconnected construction. Each child therefore asserts a value it structurally cannot observe, which is the mechanism-versus-outcome defect at its purest: the clauses are not merely weak, they are unfalsifiable by construction. The proof lens passed five of these six on anchors, sizing and composition, all of which genuinely hold -- the anchors resolve exactly and the host boundary is complete. But a record can be perfectly anchored and correctly sized and still assert something no test can contradict, and that is what the second lens found. One lens refuting IS the verdict (DL-212). Superseded by the 8f family, which must establish the observability seam FIRST and order every host behind it."
+    ],
+    "ts": "2026-08-29T00:00:00Z"
+  }
+}

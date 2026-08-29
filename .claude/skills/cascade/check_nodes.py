@@ -174,6 +174,11 @@ for nid, n in sorted(nodes.items()):
     for bid, b in sorted(nodes.items()):
         if b.get("kind") != "build" or b.get("structural_type") != "droplet":
             continue
+        # A `failed` droplet is terminal and will never produce a diff, so there is no QA for the
+        # closeout to race. Demanding its twins forces an edge onto a node that can never start,
+        # which the dead-blocker rule then refuses — the two together make the tree unsatisfiable.
+        if b.get("status") == "failed":
+            continue
         for lens in ("proof", "falsification"):
             want = f"{bid}-build-qa-{lens}"
             if want not in blockers:
@@ -239,16 +244,31 @@ seals = []
 for nid, n in nodes.items():
     if n.get("structural_type") != "confluence" or n.get("kind") != "seal":
         continue
+    # Counted HERE, before any edge check can `continue` past it. Counting at the bottom meant a
+    # seal with a missing-twin problem was ALSO reported as not existing — one cause, two errors,
+    # and the second one flatly false. A node's identity as the barrier does not depend on whether
+    # its edges are complete yet.
+    seals.append(nid)
     # A seal waits on the CURRENT round, never a superseded one. A refuting twin ends `failed`
     # and is terminal (DL-212), so keeping it as a blocker would make the seal unliftable — but
     # dropping it unconditionally would let a refutation be discarded rather than answered. The
     # discharge is a REPLACEMENT rerun: `X` superseded by `X-r2`, `X-rN` by `X-r(N+1)`.
     # Status does not decide this. A twin replaced before it ever ran is dead, not running, and a
     # rerun minted against a corrected contract supersedes whatever came before it either way.
-    superseded = {t for t in plan_twins
-                  if (f"{t}-r2" in nodes
-                      or re.sub(r"-r(\d+)$", lambda m: f"-r{int(m.group(1)) + 1}", t) in nodes)}
-    missing = plan_twins - superseded - set(n.get("blocked_by") or [])
+    # `re.sub` returns its input UNCHANGED when the pattern does not match, so testing the
+    # substitution result against `nodes` asked "does this twin exist" for every UNSUFFIXED twin —
+    # trivially true, which classified the whole population as superseded and left the barrier
+    # inert. The successor id must be derived only where a round suffix is actually present.
+    def _successor(twin: str) -> str:
+        m = re.search(r"-r(\d+)$", twin)
+        return f"{twin[:m.start()]}-r{int(m.group(1)) + 1}" if m else f"{twin}-r2"
+
+    superseded = {t for t in plan_twins if _successor(t) in nodes}
+    # A twin that is ITSELF terminal graded a contract that no longer exists, so it will never run
+    # and the seal cannot wait on it. Demanding the edge forces the seal to block on an unstartable
+    # node, which the dead-blocker rule then refuses — together they make the tree unsatisfiable.
+    dead = {t for t in plan_twins if nodes.get(t, {}).get("status") == "failed"}
+    missing = plan_twins - superseded - dead - set(n.get("blocked_by") or [])
     if missing:
         problems.append(f"{nid}: seal must be blocked_by EVERY plan-QA twin in its cascade — "
                         f"missing {sorted(missing)}. A partial seal opens while a lens is still "
@@ -264,7 +284,6 @@ for nid, n in nodes.items():
             problems.append(
                 f"{nid}: seal is COMPLETE while {len(still_open)} blocker(s) are not — "
                 f"{still_open[:6]}. Reopen it; a lifted seal releases every builder behind it")
-    seals.append(nid)
 if len(seals) != 1:
     problems.append(f"cascade has {len(seals)} seal nodes, exactly one required: a "
                     f"structural_type 'confluence' of kind 'seal' blocked_by every plan-QA twin. "
@@ -622,6 +641,29 @@ for nid, n in nodes.items():
                                 f"{cb['anchor_text']!r}, but those lines say {got!r} — the ref "
                                 f"resolves and is in range while pointing at code it does not "
                                 f"describe. RE-DERIVE the line, or correct the anchor_text")
+
+# A CONTEXT BLOCK IS A POINTER. With no usable `ref` there is no location to resolve, so every
+# check above skips it and the block reaches the end of validation with NOTHING reported — not even
+# the missing key. Measured: a block carrying an anchor_text and no ref at all certified GREEN, as
+# did one whose ref was three spaces. Unverifiable by construction is worse than wrong: the author
+# reads the green as their anchor being enforced.
+#
+# anchor_state 'new' names bytes the node will CREATE, so an anchor_text on it can never be
+# compared against anything. The pair is contradictory rather than merely unused, and the same
+# probe found it silent too.
+for nid, n in nodes.items():
+    for cb in n.get("context_blocks") or []:
+        ref = cb.get("ref")
+        if not isinstance(ref, str) or not ref.strip():
+            problems.append(
+                f"{nid}: context_block has no usable ref (got {ref!r}) — nothing resolves it to a "
+                f"location, so every anchor check skips it silently. Give it 'path' or "
+                f"'path:start-end', or drop the block")
+        if cb.get("anchor_state") == "new" and "anchor_text" in cb:
+            problems.append(
+                f"{nid}: context_block ref={ref!r} is anchor_state 'new' yet carries anchor_text — "
+                f"a not-yet-written symbol has no bytes to match, so the field is never compared. "
+                f"Drop anchor_text, or set anchor_state 'existing' if those lines already exist")
 
 # A SPLIT VERDICT IS NOT A PASS. Measured: two oracles were closed with proof SUPPORTED and
 # falsification REFUTED on the same contract, and an executed mutant later proved both defective —

@@ -19,6 +19,7 @@
 pub mod cascade;
 pub mod data_dir;
 pub mod git_identity;
+pub mod ingest;
 pub mod layers;
 pub mod models;
 pub mod pdf_gate;
@@ -30,6 +31,7 @@ pub mod weights;
 pub use cascade::Cascade;
 pub use data_dir::{DataDirs, HYLLA_APP_ID, PathProvenance, ResolvedPath, resolve_data_dirs};
 pub use git_identity::{COMMIT_EMAIL_KEY, COMMIT_NAME_KEY, GitIdentity, resolve_git_identity};
+pub use ingest::{INGEST_DEFAULTS_TOML, resolve_file_root_kinds};
 pub use layers::{Layer, PinnedLeaf};
 pub use models::{
     AlgoModelSetting, FallbackPolicy, ModelEntry, ReasoningEffort, resolve_algo_model,
@@ -129,6 +131,17 @@ pub enum ConfigError {
          got {value}, there is no `0 = unlimited`)"
     )]
     InvalidCap { key: String, value: i64 },
+
+    /// A declared inventory list resolved to an EMPTY array. An empty
+    /// inventory matches nothing, so every consumer reads it as "no entries
+    /// apply" — indistinguishable from an absent limit (§1.1.22 NO SILENT
+    /// CAPS). Disabling an inventory must be an explicit code change, never a
+    /// stray empty list in a config file.
+    #[error(
+        "config key `{key}` resolved to an empty list; an empty inventory silently \
+         matches nothing (no `[] = disabled`)"
+    )]
+    EmptyInventory { key: String },
 
     /// A weighted-graph tuning parameter (blend weight, UCB coefficient, or
     /// activation decay half-life/floor) resolved to a value outside its
@@ -350,7 +363,9 @@ pub enum ConfigError {
     /// typed-error storage nor `Debug`/`Display` may retain it.
     #[error(
         "provider `{provider}` key_env_var is not a canonical environment-variable name \
-         (expected [A-Z_][A-Z0-9_]* outside the reserved HYLLA_ config prefix)"
+         (expected [A-Z_][A-Z0-9_]*, at most {max} bytes, outside the reserved HYLLA_ \
+         config prefix)",
+        max = providers::EnvVarName::MAX_LEN
     )]
     InvalidProviderKeyEnvVar { provider: String },
 
@@ -364,4 +379,45 @@ pub enum ConfigError {
          (its value is never logged, stored, or placed in an error)"
     )]
     SecretEnvVarUnset { var: String },
+}
+
+#[cfg(test)]
+mod error_render_tests {
+    use super::*;
+
+    /// A name refused for LENGTH used to be told its character class was wrong, so
+    /// the ceiling must reach the operator — and it must come FROM the constant, or
+    /// raising `MAX_LEN` silently starts quoting a number that no longer applies.
+    #[test]
+    fn length_refusal_names_the_derived_ceiling_and_never_the_rejected_name() {
+        let name = "A".repeat(providers::EnvVarName::MAX_LEN + 32);
+        let err = providers::EnvVarName::parse("claude_code", name.clone())
+            .expect_err("a name past the ceiling is refused");
+
+        for rendered in [
+            format!("{err}"),
+            format!("{err:#}"),
+            format!("{err:?}"),
+            format!("{err:#?}"),
+        ] {
+            assert!(
+                rendered.contains("claude_code"),
+                "the declaration must be named: {rendered}"
+            );
+            assert!(
+                !rendered.contains(&name),
+                "the rejected string may be the secret: {rendered}"
+            );
+        }
+
+        let display = format!("{err}");
+        assert!(
+            display.contains(&providers::EnvVarName::MAX_LEN.to_string()),
+            "the ceiling must be readable: {display}"
+        );
+        assert!(
+            display.contains("bytes"),
+            "the ceiling must read as a length, not a bare number: {display}"
+        );
+    }
 }

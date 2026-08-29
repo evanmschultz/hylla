@@ -791,12 +791,24 @@ impl AuditDb {
     ///
     /// # Errors
     /// [`AuditError::EmptyRunId`] on a blank `workflow_run_id`;
+    /// [`AuditError::EmptyAdmissionScope`] on a blank `artifact_id` or `branch`
+    /// (`snapshot` is `i64`, so blankness is unrepresentable);
     /// [`AuditError::RunAlreadyExists`] when that run identity is already admitted
     /// (the durable row is left untouched); backend failures otherwise, including
     /// the column's `json_valid(definition_ancestry)` CHECK.
     pub async fn record_admission(&self, admission: &AdmissionRecord) -> Result<(), AuditError> {
         if admission.workflow_run_id.trim().is_empty() {
             return Err(AuditError::EmptyRunId);
+        }
+        for (column, value) in [
+            ("artifact_id", &admission.artifact_id),
+            ("branch", &admission.branch),
+        ] {
+            if value.trim().is_empty() {
+                return Err(AuditError::EmptyAdmissionScope {
+                    column: column.to_owned(),
+                });
+            }
         }
         let conn = self.acquire().await?;
         let tx = conn
@@ -818,8 +830,9 @@ impl AuditDb {
         tx.execute(
             "INSERT INTO workflow_admissions (
                 workflow_run_id, root_workflow_run_id, parent_workflow_run_id,
-                parent_agent_run_id, depth, definition_ancestry, capability_hash, created_ms
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                parent_agent_run_id, depth, definition_ancestry, capability_hash, created_ms,
+                artifact_id, branch, snapshot
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 admission.workflow_run_id.clone(),
                 admission.root_workflow_run_id.clone(),
@@ -829,6 +842,9 @@ impl AuditDb {
                 admission.definition_ancestry.clone(),
                 admission.capability_hash.clone(),
                 admission.created_ms,
+                admission.artifact_id.clone(),
+                admission.branch.clone(),
+                admission.snapshot,
             ],
         )
         .await?;
@@ -855,7 +871,8 @@ impl AuditDb {
         let mut rows = conn
             .query(
                 "SELECT workflow_run_id, root_workflow_run_id, parent_workflow_run_id, \
-                 parent_agent_run_id, depth, definition_ancestry, capability_hash, created_ms \
+                 parent_agent_run_id, depth, definition_ancestry, capability_hash, created_ms, \
+                 artifact_id, branch, snapshot \
                  FROM workflow_admissions WHERE capability_hash = ?1 ORDER BY workflow_run_id",
                 [text(capability_hash)],
             )
@@ -871,6 +888,9 @@ impl AuditDb {
                 definition_ancestry: row.get(5)?,
                 capability_hash: row.get(6)?,
                 created_ms: row.get(7)?,
+                artifact_id: row.get(8)?,
+                branch: row.get(9)?,
+                snapshot: row.get(10)?,
             });
         }
         if found.len() > 1 {
@@ -2172,13 +2192,16 @@ mod tests {
         let err = crate::migrate::migrate(mem.conn())
             .await
             .expect_err("reject");
-        assert!(matches!(
-            err,
-            AuditError::UnsupportedSchemaVersion {
-                found: 999,
-                supported: 3
-            }
-        ));
+        assert!(
+            matches!(
+                err,
+                AuditError::UnsupportedSchemaVersion {
+                    found: 999,
+                    supported
+                } if supported == SCHEMA_VERSION
+            ),
+            "got {err:?}"
+        );
     }
 
     /// AC1: an out-of-range `pct` (a percent-scaled leak, negative, or NaN /
@@ -2343,7 +2366,7 @@ mod tests {
         let mut rows = conn.query("PRAGMA user_version", ()).await.expect("ver");
         assert_eq!(
             rows.next().await.unwrap().unwrap().get::<i64>(0).unwrap(),
-            3,
+            SCHEMA_VERSION,
             "migrated past v2 to the current SCHEMA_VERSION"
         );
         let mut rows = conn
@@ -2373,7 +2396,8 @@ mod tests {
         let mut rows = conn
             .query(
                 "SELECT workflow_run_id, root_workflow_run_id, parent_workflow_run_id, \
-                 parent_agent_run_id, depth, definition_ancestry, capability_hash, created_ms \
+                 parent_agent_run_id, depth, definition_ancestry, capability_hash, created_ms, \
+                 artifact_id, branch, snapshot \
                  FROM workflow_admissions WHERE workflow_run_id = ?1",
                 [id],
             )
@@ -2389,6 +2413,9 @@ mod tests {
             definition_ancestry: row.get(5).expect("ancestry"),
             capability_hash: row.get(6).expect("hash"),
             created_ms: row.get(7).expect("created"),
+            artifact_id: row.get(8).expect("artifact"),
+            branch: row.get(9).expect("branch"),
+            snapshot: row.get(10).expect("snapshot"),
         })
     }
 
@@ -2402,6 +2429,9 @@ mod tests {
             definition_ancestry: r#"["def-root","def-child"]"#.to_owned(),
             capability_hash: "xxh64:abc123".to_owned(),
             created_ms: 1_700_000_000_000,
+            artifact_id: "art-1".to_owned(),
+            branch: "feature/scoped".to_owned(),
+            snapshot: 17,
         }
     }
 
@@ -2433,6 +2463,34 @@ mod tests {
         let row = rows.next().await.expect("rows").expect("row");
         assert_eq!(row.get::<i64>(0).expect("len"), 2);
         assert_eq!(row.get::<String>(1).expect("first"), "def-root");
+    }
+
+    /// A blank scope column is refused BEFORE any write. `NOT NULL` cannot see
+    /// `""`, so the boundary check is the only thing standing between a stored
+    /// capability and a vacuous admit-time comparison.
+    #[tokio::test]
+    async fn blank_scope_column_is_refused_with_zero_rows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = file_db(&dir).await;
+        for (column, mutate) in [
+            ("artifact_id", 0usize),
+            ("branch", 1usize),
+            // Whitespace is blank: a scope of " " pins nothing a comparison can use.
+            ("artifact_id", 2usize),
+        ] {
+            let mut rec = admission("wf-blank", 0);
+            match mutate {
+                0 => rec.artifact_id = String::new(),
+                1 => rec.branch = String::new(),
+                _ => rec.artifact_id = "   ".to_owned(),
+            }
+            let err = db.record_admission(&rec).await.expect_err("blank scope");
+            assert!(
+                matches!(err, AuditError::EmptyAdmissionScope { column: ref c } if c == column),
+                "expected {column} refusal, got {err:?}"
+            );
+        }
+        assert!(admission_row(&db, "wf-blank").await.is_none());
     }
 
     /// A replayed `workflow_run_id` is typed-rejected AND leaves the durable row

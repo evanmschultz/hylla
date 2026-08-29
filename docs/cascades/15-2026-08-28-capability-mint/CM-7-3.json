@@ -7,13 +7,14 @@
   "lens": null,
   "title": "The mint CLI takes the scope and refuses to guess it",
   "objective": "The operator-facing half. `workflow run` already requires artifact-id, branch and snapshot, so mint taking the same three is the shape that lets one printed line feed one run.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "CM-7-2"
   ],
   "paths": [
-    "crates/hylla-cli/src/cmd/capability.rs"
+    "crates/hylla-cli/src/cmd/capability.rs",
+    "crates/hylla-cli/src/cmd/mod.rs"
   ],
   "crates": [
     "hylla-cli"
@@ -22,7 +23,8 @@
     "`capability mint` REQUIRES artifact-id, branch and snapshot. Absent is a typed missing-argument error and empty is a typed invalid-value error - two distinct outcomes, as the existing workflow-id handling already does.",
     "HYLLA CHOOSES NO DEFAULT. No fallback to 'main', no inference from git HEAD, no compiled constant. FALSIFIER: a mint that succeeds with any of the three unsupplied.",
     "The printed line still feeds `workflow run --capability` VERBATIM, and the scope the operator passed to mint is the scope stored. FALSIFIER: mint accepting one branch and storing another.",
-    "The token still enters no Report path and no tracing call, and no rendering of any error carries it. The existing error-chain oracle must be EXTENDED to the new failure modes rather than left grading only the duplicate-mint path."
+    "The token still enters no Report path and no tracing call, and no rendering of any error carries it. EACH NEW FAILURE MODE renders with no token and no uuid-shaped substring, in all four renderings. That is the outcome; which oracle carries it is the builder's.",
+    "THE TWO EXISTING WIRED-TREE TESTS ARE UPDATED, NOT DELETED. Adding three required args breaks capability_subcommand_parses_through_the_real_tree and capability_subcommand_rejects_an_empty_workflow_id, both in cmd/mod.rs. FALSIFIER: either test missing from the tree at the end of this droplet."
   ],
   "context_blocks": [],
   "sizing": {
@@ -32,13 +34,55 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(capability_mint)'"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(capability)'"
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-29",
+      "author": "orchestrator",
+      "body": "MAJOR: MY PATHS AND MY FILTER WERE BOTH BLIND TO THE TESTS THIS DROPLET BREAKS. Adding three required args to MintArgs reddens two wired-tree tests in cmd/mod.rs, a file that was not in paths, and the filter test(capability_mint) matches NEITHER of them - so a builder would have hit a compile error in a file it was not allowed to touch, graded by a command that could not see it. Path added, filter widened to test(capability). Separately, 'the oracle must be EXTENDED' names a duty; rewritten to the outcome."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "THE NO-DEFAULT LOCK IS THE DELIVERABLE and it is built the right way: each scope argument omitted in turn must be a missing-argument refusal, so the test goes red if anyone later adds a default value, a git-HEAD read, or a compiled constant. The falsifier proves it discriminates -- adding a default to one flag failed exactly one test while the other twelve stayed green, which is the whole point. A default is invisible to every test except the one written to catch it. Two clauses beyond the record also landed: an empty scope VALUE is a distinct refusal from an absent one, and a non-numeric snapshot is refused rather than coerced to zero, which would have silently pinned a grant to the empty graph. And the mint-then-read-back assertion now checks the STORED scope against the real on-disk audit database, closing the case where mint accepts one branch and stores another -- previously unasserted on either side."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "Zero production LOC: CM-7-2 had already landed the production half, forced by its own green-workspace acceptance. The record's 1 symbol / 45 LOC is stale in the harmless direction.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 120,
+        "prod_files": 0
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 0
+        },
+        "prod_loc": {
+          "recorded": 45,
+          "measured": 0
+        },
+        "test_loc": {
+          "recorded": 70,
+          "measured": 120
+        },
+        "prod_files": {
+          "recorded": 1,
+          "measured": 0
+        }
+      }
+    }
+  ]
 }

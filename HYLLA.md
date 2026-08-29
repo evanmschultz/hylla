@@ -364,7 +364,17 @@ else
 fi
 ```
 
-**THE WORKSPACE GATE IS BLIND TO TWO SURFACES, AND BOTH HAVE SHIPPED BREAKS BEHIND A GREEN RUN.**
+**A PER-CRATE COMMAND IS BLIND TO THE DEVSERVER BIN, AND THAT HAS BROKEN THE BUILD TWICE.**
+`crates/hylla-fe-api/Cargo.toml:47-49` gates it `required-features = ["devserver"]`, so
+`cargo check -p hylla-fe-api --all-targets` compiles CLEAN without it and
+`cargo nextest run -p hylla-fe-api` runs 44 tests while skipping all 16 of its own. Only
+`--all-features` builds it: 60 tests. It also holds the workspace's ONLY exhaustive `match` over
+`SettingsError` (`devserver.rs:623`) — every other reference is rustdoc or a single-arm test. So a
+droplet adding a `SettingsError` variant validates `-p hylla-settings`, sees green, and lands E0004
+on whoever next runs `--all-features`. **Any droplet adding an enum variant to a crate the devserver
+consumes MUST run `cargo check --workspace --all-targets --all-features` before reporting green.**
+
+**THE WORKSPACE GATE IS BLIND TO TWO FURTHER SURFACES, AND BOTH HAVE SHIPPED BREAKS BEHIND A GREEN RUN.**
 `app/src-tauri` is EXCLUDED from the workspace (`Cargo.toml:5`), and Playwright is not a Cargo
 target at all. A `LiveFeApi::new` arity change breaks the first; a devserver that refuses to start
 without a declaration breaks the second — and `--workspace --all-features` reports neither.

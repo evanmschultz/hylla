@@ -1,0 +1,90 @@
+{
+  "id": "TP-2-A-8f-2",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-8f",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "LiveFeApi takes a host-resolved frontier and the corpus proves it arrived",
+  "objective": "THE SHARED FE STATE, and the ONE droplet in this family whose oracle is not host-specific. Both FE hosts reach ingest through LiveFeApi at crates/hylla-fe-api/src/api.rs:304-308, whose ingest_start at :526-560 builds its pipeline through code_only_pipeline at :555. The field, its initialiser in new at :313-319, and the builder are ONE decision propagated across three mechanical sites. Resolution stays with the HOST -- the rustdoc at :326-328 already states this contract crate owns no second reading of the cascade, and this droplet adds none. WHY THE CLUSTER AND THE ingest_start HOP SHIP TOGETHER RATHER THAN AS TWO DROPLETS, which is the split 8e-2 offered and plan-QA may want again: a field with no reader is exactly the unobservable thing that sank the previous round. Split apart, the first droplet asserts that a struct holds a value and nothing can contradict it. Together, the only clause either half needs is that a declared frontier changes corpus rows, and that clause is refutable.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-SEAL",
+    "TP-2-A-8f-1"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [
+    "hylla-fe-api",
+    "hylla-ingest",
+    "hylla-config"
+  ],
+  "acceptance": [
+    "A LiveFeApi built with a WIDENED frontier declaration marks a different review_due ancestor set than one built with the shipped containment-only default, read off the real libsql rows after a change-and-reingest through ingest_start. REFUTING OBSERVATION: identical marked sets across the two, which means the value stopped somewhere between the builder and code_only_pipeline at crates/hylla-fe-api/src/api.rs:555.",
+    "A LiveFeApi built with NO frontier still ingests. REFUTING OBSERVATION: any existing api.rs ingest test reddening, or a refusal minted in this crate. TP-2-A-8c ruled the pipeline stores Option and the refusal belongs to the consumer, and the two hosts that supply the declaration do not land until TP-2-A-8f-3 and TP-2-A-8f-4.",
+    "This crate performs NO cascade resolution and defines NO defaults text -- the builder takes the host's already-resolved value the way with_blend_weights at crates/hylla-fe-api/src/api.rs:330-333 does. REFUTING OBSERVATION: a call to any hylla-config resolver, or a frontier defaults literal, anywhere in crates/hylla-fe-api/src.",
+    "A SECOND frontier declaration on one LiveFeApi PANICS, the way with_content_embedding refuses one at crates/hylla-fe-api/src/api.rs:368-370 rather than the way with_blend_weights silently accepts one. REFUTING OBSERVATION: a second call overwriting the first, which loses a policy the host believed installed and silently changes which nodes get re-reviewed. Explicit panic, never an assertion macro, so no profile compiles the refusal out."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:304",
+      "anchor_state": "existing",
+      "kind": "type",
+      "label": "LiveFeApi three fields today"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:313",
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "LiveFeApi::new initialiser site"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:330",
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "with_blend_weights -- the builder shape precedent"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:362",
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "with_content_embedding -- the second-declaration panic precedent at :368-370"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:555",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "code_only_pipeline call inside ingest_start"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:33",
+      "anchor_state": "existing",
+      "kind": "fallback",
+      "label": "SEARCH_BLEND_WEIGHTS is a FALLBACK LazyLock -- not a host cascade"
+    },
+    {
+      "ref": "LiveFeApi::with_review_frontier",
+      "anchor_state": "new",
+      "kind": "fn",
+      "label": "the builder this droplet mints"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 24,
+    "test_loc": 130,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api -E test(review_frontier)"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

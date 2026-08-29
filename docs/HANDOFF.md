@@ -605,9 +605,14 @@ form exits 2 with `unrecognized subcommand`. `IngestArgs` sits under an `ingest 
   `SplitDeferred`). Only `reject` is reachable, and reject leaves the node with no vector.
 - **`split_prose` (`hylla-doc/src/split.rs:86`) has ZERO callers**; its own docstring falsely claims
   ingest consumes it today.
-- **Every MCP ingest publishes vector-less** — `mcp/tools/ingest.rs:457` never calls
-  `with_content_embedding`. The CLI is the only production caller, and it bypasses the DL-161 resolver
-  via a duplicate local copy (`cmd/common.rs:277`) that returns `Ok(None)`.
+- **TWO implementations of `resolve_content_embedding_runtime` exist and `hylla ingest` is wired to
+  the weaker one.** CANONICAL = `hylla-ingest/src/content_runtime.rs:239`: typed
+  `ContentRuntimeError`, `corpus_dim: &Resolved<NonZeroU32>` REQUIRED so it can never answer
+  "no runtime" — used by `hylla serve` (`cmd/serve.rs:145`), the devserver
+  (`hylla-fe-api/src/bin/devserver.rs:494`) and Tauri (`app/src-tauri/src/hylla.rs:318`).
+  DUPLICATE = `hylla-cli/src/cmd/common.rs:277`: `anyhow`, `Option` width in, `Ok(None)` out when
+  the width is absent (`:281-283`), and it builds a SECOND cascade (`:284`) — the width divergence
+  the canonical exists to kill. Its only production caller is `cmd/ingest.rs:267`.
 - **`review_due` has ZERO production writers** — nothing ever marks a summary stale, so the
   accumulating-summary model of DL-217 has no implementation on any path. GDD edit carries the
   pre-edit summary forward (`reingest.rs` `existing.clone()`); full ingest wipes every summary to NULL.
@@ -1089,7 +1094,15 @@ SHIPPED: **J** (`BoundedEmbedder` newtype — an unbounded client has NO type-le
 re-export — DL-163: Tauri reaches the seam through it, NEVER a new `app/src-tauri` dep, and
 `rg 'hylla-ingest' app/src-tauri/Cargo.toml` must stay ZERO) · **F4-a1** (the three-state
 `IngestSummary.embedded` receipt).
-**REMAINING: B, C, D, F2, F3, F4, H, Z** — all planned, none dispatched. **⚠ The F4 SUB-node ids
+**REMAINING: B, D, F2, F3, F4, H, Z** — all planned, none dispatched.
+**C IS PART-LANDED, AND THE UNLANDED HALF IS STILL A BLOCKER.** LANDED: the ingest-path reject
+(`hylla-ingest/src/pipeline.rs:1125-1129`, `IngestError::MissingEmbeddingDeclaration` on eligible
+content, before any write) and `hylla serve`'s refusal of an undeclared corpus width before it
+serves a byte (`hylla-cli/src/cmd/serve.rs:141-146`, `ContentRuntimeError::CorpusWidthUnresolved`).
+NOT LANDED — the UNIVERSAL-CLI half: `resolve_embed_content_dim` still returns `Option`
+(`hylla-cli/src/cmd/common.rs:218-230`), `open_storage` discards the width (`:455-459`), and
+`hylla skill` (`skill.rs:196`) and retraction (`retraction.rs:298`) both run undeclared.
+**⚠ The F4 SUB-node ids
 (`F4-a1`/`F4-a2`/`F4-P`/`F4-b`) come from the F4 sub-planner's output, and only `F4-b` was written
 back into `docs/cascades/emb2.md`. The other three are UNRESOLVABLE from the plan of record — a
 reader cannot locate them.** Re-derive F4's decomposition before dispatching it, or write the
@@ -1127,19 +1140,28 @@ oracle valid.
 **⚠ DL-193 CHANGES WHAT DEMO B NEEDS — read GENERATION ARCHITECTURE above before scoping papers.**
 D2.5 is the critical path for summaries, concepts AND fusion at once.
 
-- **CLI with NO declaration still returns vector-less SUCCESS** — EMB2-C makes it a rejection.
-  **DEV-RULED: the reject is UNIVERSAL across `hylla-cli`, not ingest-only.** It lands in
-  `resolve_embed_content_dim` (`common.rs:218`), which feeds `open_storage` and is reached by
-  `serve.rs:132`, `skill.rs:196` AND `retraction.rs:298`. **COST accepted deliberately: a user with an
-  existing VECTOR-LESS corpus can no longer run `hylla skill`, `hylla serve`, or retraction until they
-  declare an embedding model.** Bonus: `build_server` then Errs before `serve_stdio` for free,
-  pre-satisfying half of EMB2-D.
-- **MCP ingest and Tauri/devserver still never attach a runtime.** MCP builds a bare pipeline
-  (`hylla-mcp/src/tools/ingest.rs:457`); FE `code_only_pipeline` (`hylla-fe-api/src/api.rs:409`) fixes
-  `content_embedding: None` — **now the ONE remaining production `content_embedding: None`, at
-  `pipeline.rs:496`.** `code_only.rs:79`'s `None` is the **DOC LOADER**, NOT the runtime; an
-  acceptance grep written against the false two-site pre-state reads as already-satisfied and catches
-  nothing.
+- **`hylla skill` and retraction with NO declaration still return vector-less SUCCESS** —
+  `hylla ingest` rejects (`pipeline.rs:1125-1129`) and `hylla serve` rejects (`serve.rs:141-146`).
+  **DEV-RULED AND STILL OWED: the reject is UNIVERSAL across `hylla-cli`, not ingest-only.** It
+  lands in `resolve_embed_content_dim` (`common.rs:218`), which today returns `Option` and is
+  reached both by `open_corpus_with_cascade` (`common.rs:444`, serving `serve.rs:136`) and by
+  `open_storage` (`common.rs:455`), which drops the width for `skill.rs:196` AND `retraction.rs:298`.
+  **COST accepted deliberately: a user with an existing VECTOR-LESS corpus can no longer run
+  `hylla skill`, `hylla serve`, or retraction until they declare an embedding model.** `serve`
+  already Errs before `serve_stdio` (`serve.rs:141-146`), which is half of EMB2-D.
+- **MCP, devserver and Tauri all attach a runtime.** MCP holds it as a NON-optional server field
+  (`hylla-mcp/src/lib.rs:333`) that the constructor REQUIRES (`:472-477`) and clones onto every
+  ingest pipeline (`tools/ingest.rs:640-641`), so a server that cannot resolve one never builds.
+  `code_only_pipeline` takes `content_embedding` as a REQUIRED parameter
+  (`hylla-ingest/src/code_only.rs:85-93`) — a code-only host cannot express the omission implicitly;
+  the devserver passes a resolved runtime (`hylla-fe-api/src/bin/devserver.rs:494-497`) and Tauri
+  passes the resolve RESULT including its error (`app/src-tauri/src/hylla.rs:316-327`), which
+  `LiveFeApi` keeps distinct from `NotDeclared` and refuses before any write (`fe-api/src/api.rs:531-537`).
+  **The ONE remaining production `content_embedding: None` is the builder default in
+  `IngestPipeline::from_shared` (`hylla-ingest/src/pipeline.rs:515`)**, and the pipeline guard
+  (`pipeline.rs:1125-1129`) converts it to `IngestError::MissingEmbeddingDeclaration` whenever the
+  built ChangeSet carries eligible content. `code_only.rs:89`'s `None` is the **DOC LOADER**, NOT the
+  runtime — an acceptance grep that counts it reads as already-satisfied and catches nothing.
 - **The concept path cannot authenticate:** `hylla-mcp/src/tools/concepts.rs:766-767` constructs an
   AUTHLESS `OpenAiCompat::new` for both embedder and chat.
 - **openai-compat timeouts — the adapter HAS the capability; the defect is narrow.**
@@ -1407,11 +1429,36 @@ item 7 (`compiled policy → definitions`).
   `after` to page past hit 20.**
 - **`Storage` ships 19 mutating methods.** Any claim of "three entrypoints, one write unit" is
   false; see `HYLLA.md` §1's two-band write contract for which are general and which are narrow.
-- **Exactly ONE production `with_content_embedding` call exists**
-  (`hylla-cli/src/cmd/ingest.rs:191`). CONFIGURED CLI ingest embeds — proven. **CLI ingest with NO
-  embedding declaration still returns vector-less SUCCESS**, and MCP + `hylla-fe-api` / Tauri /
-  devserver never attach a runtime at all and return success DTOs that OMIT the vector-less receipt.
-  This contradicts DL-161 and is a named blocker.
+- **FIVE production `with_content_embedding` sites, TWO distinct methods.**
+  `IngestPipeline::with_content_embedding` (`hylla-ingest/src/pipeline.rs:524`) is called from
+  `hylla-cli/src/cmd/ingest.rs:268`, `hylla-ingest/src/code_only.rs:91` and
+  `hylla-mcp/src/tools/ingest.rs:641`. `LiveFeApi::with_content_embedding`
+  (`hylla-fe-api/src/api.rs:362`) is called from `hylla-fe-api/src/bin/devserver.rs:497` and
+  `app/src-tauri/src/hylla.rs:324`. A one-site grep expectation reads as unsatisfied and proves
+  nothing.
+- **An undeclared ingest is REJECTED before any node write, on every ingest surface.**
+  `IngestError::MissingEmbeddingDeclaration` (`hylla-ingest/src/pipeline.rs:278`) is raised in
+  `ingest_inner` at `:1125-1130`, after the ChangeSet is built and before storage; all five public
+  entrypoints funnel there (`:552`, `:579`, `:612`, `:643`, `:679`). CLI ingest resolves `None` and
+  defers to that guard (`hylla-cli/src/cmd/ingest.rs:266-270`). FE / Tauri / devserver reach it
+  through `code_only_pipeline` (`hylla-fe-api/src/api.rs:531-556`). MCP cannot express the omission:
+  `HyllaServer.content_embedding` is a non-`Option` `ContentEmbeddingRuntime` field
+  (`hylla-mcp/src/lib.rs:333`) and a required ctor parameter (`:476`). Executed proof:
+  `cargo nextest run -p hylla-ingest -E 'test(vectorless_eligible)'` → 3 passed, incl.
+  `vectorless_eligible_content_is_rejected_with_zero_nodes_published` (`pipeline.rs:2637`), which
+  asserts exact `eligible_nodes == 2` and zero committed rows.
+- **The vector-less receipt IS on the success DTOs.** FE: `IngestSummary.embedded`
+  (`hylla-fe-api/src/dto.rs:370`), three-state, `None` = no configured pass. MCP:
+  `IngestOutput.content_embedded` (`hylla-mcp/src/tools/ingest.rs:522`), set from
+  `IngestReport::embedding.embedded()` (`:576`). FE additionally branches typed:
+  `FeError::MissingEmbeddingDeclaration` (`dto.rs:105`) and `UnresolvableContentEmbedding`
+  (`dto.rs:143`, mint sealed to `ingest_start`, `api.rs:534-536`).
+- **STILL A BLOCKER: the reject is NOT universal across `hylla-cli`.** The dev ruling above puts it
+  in `resolve_embed_content_dim` (`hylla-cli/src/cmd/common.rs:218`), which returns `Ok(None)` on
+  absence (`:229`) and only logs a diagnostic (`:227`). `serve` rejects on its own, locally, in
+  `build_server` (`hylla-cli/src/cmd/serve.rs:141-143`, `ContentRuntimeError::CorpusWidthUnresolved`)
+  — not through that resolver. `skill` (`cmd/skill.rs:196`) and `retraction` (`cmd/retraction.rs:298`)
+  still open and run against a vector-less corpus via `common::open_storage` (`common.rs:455-459`).
 - **ALL THREE crash-recovery legs are MET.** Enrichment's was long recorded as owed on the strength
   of `rg -ni 'crash|restart|resume|recover' crates/hylla-enrich/` → ZERO. **That grep is true and
   proves nothing.** Completion is a PERSISTED NODE FIELD, not a side store: `submit.rs:176` writes it

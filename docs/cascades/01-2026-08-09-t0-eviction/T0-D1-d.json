@@ -1,0 +1,75 @@
+{
+  "id": "T0-D1-d",
+  "cascade": "t0-eviction",
+  "parent": "T0-D1",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "shipping the bounds helper spelled the content-anchor prefix a second time",
+  "objective": "T0-D1-a shipped evict_id_bounds in hylla-model and in doing so made the content-anchor prefix literal exist TWICE: once where the ingest builder formats a content anchor, and once in the new helper that must bracket exactly those ids. Two literals required to agree byte-for-byte are the drift that single-sourcing work exists to prevent, so on its own measure that droplet currently leaves the tree worse. Make hylla-model the one source and have the builder consume it. T0-D1-a's survey also named two further duplicated derivations of the FILE node id -- the builder composes the same id twice and one site's own docstring already admits it mirrors the other. Converge those as well if the budget holds; if it does not, do the prefix and REPORT the rest rather than half-converting, because a half-converted duplication is harder to spot than an honest one. Also re-export EvictIdBounds and evict_id_bounds from hylla-model's lib.rs, which fell outside T0-D1-a's declared paths.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [
+    "T0-D1-a"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/builder/code.rs",
+    "crates/hylla-model/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-ingest",
+    "hylla-model"
+  ],
+  "acceptance": [
+    "The content-anchor prefix literal appears EXACTLY ONCE across crates/, verified by rg.",
+    "The builder's emitted content-anchor ids fall inside the bounds evict_id_bounds computes for their file, asserted by composing a real id THROUGH the builder and checking containment -- never by comparing two constants to each other, which passes even when both are wrong together.",
+    "EvictIdBounds and evict_id_bounds are reachable without naming the scope module.",
+    "hylla-model, hylla-ingest and hylla-storage-libsql suites all green."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 30,
+    "test_loc": 50,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "rg the prefix literal across crates/, expect exactly one hit. Three suites green, pinned to CARGO_TARGET_DIR=/private/tmp/hylla-gate. FALSIFIER, must be RUN and go RED: change the prefix in hylla-model ONLY and show the builder-composed containment test fails. That is what proves the two sites are genuinely joined rather than coincidentally equal."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "MY PRESCRIBED FALSIFIER WAS WRONG AND THE BUILDER WAS RIGHT TO REPLACE IT. I asked it to change the prefix in hylla-model only and show the containment test go red. It ran that, and the test stayed GREEN -- which is the CORRECT consequence of a perfect join: once minting and bounds derive from one expression they move together, so no containment assertion can ever disagree. My falsifier was only satisfiable while the defect still existed, which makes it useless as a proof that the defect is gone. The builder ran the divergence form instead: mutate the model AND restore the builder's old private spelling, reproducing the drift the droplet removes, and that went red with the escaping id printed against both arms. The two results together are the real proof -- the mutation demonstrably reaches the bounds, the oracle is sensitive to disagreement, and with delegation the sites cannot disagree. It also wrote and then DELETED a test asserting the two expressions are equal, correctly identifying that as the banned constant-versus-constant tautology once delegation lands. THE FILE-ID DUPLICATION IS LEFT STANDING, deliberately and correctly: converging it would touch a third production symbol against a budget of two, and rather than self-authorize past DL-143 for a one-liner it took the branch the brief named. It also assessed the residual risk honestly -- both spellings route through the shared id builder, so no unique literal can drift there, only the segment list. That is a materially smaller hazard than the prefix one just closed."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "One delegation line plus an import in code.rs, one widened re-export in lib.rs.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 8,
+        "test_loc": 90,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 30,
+          "measured": 8
+        },
+        "test_loc": {
+          "recorded": 50,
+          "measured": 90
+        }
+      }
+    }
+  ]
+}

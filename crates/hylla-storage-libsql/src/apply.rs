@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hylla_model::{
     ApplyReport, ChangeSet, ConfidenceTier, Edge, EdgeFamily, Enrichment, EnrichmentStatus,
-    Locator, Node, NodeId, Scope, Snapshot, SnapshotWindow,
+    Locator, Node, NodeId, Scope, Snapshot, SnapshotWindow, scope::evict_id_bounds,
 };
 use hylla_storage::traits::InitializeContentExpected;
 use hylla_storage::{CasExpectation, CasIntent, VeracityAnchor};
@@ -1605,17 +1605,57 @@ async fn evict_paths(
         readded_open.iter().map(|id| (*id).to_string()).collect()
     };
 
+    // Locator equality alone cannot see the locator-less kinds under an evicted
+    // path — their `file_path` is NULL — so the id families reach them instead.
+    // UNION of independent arms, never one OR'd predicate: the OR form plans as
+    // a full SCAN once statistics exist, degrading the locator lookup this leg
+    // has always relied on, while each UNION arm rides an index.
+    const OPEN_IN_SCOPE: &str = "SELECT node_id, version_start FROM nodes
+                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
+                   AND version_end IS NULL";
+    let locator_sql = format!("{OPEN_IN_SCOPE} AND file_path = ?4");
+    let union_sql = format!(
+        "{locator_sql}
+         UNION {OPEN_IN_SCOPE} AND node_id = ?5
+         UNION {OPEN_IN_SCOPE} AND node_id >= ?6 AND node_id < ?7
+         UNION {OPEN_IN_SCOPE} AND node_id = ?8
+         UNION {OPEN_IN_SCOPE} AND node_id >= ?9 AND node_id < ?10"
+    );
+    // Corpus scope carries no artifact id root, so no path-derived bounds exist
+    // for it and it keeps the locator arm alone.
+    let evict_artifact = cs.scope.artifact();
+
     for path in &cs.evict_file_paths {
         // Drain the open rows under the path FIRST (no reentrant statement on
         // `tx` while a query cursor is live), then close each individually.
-        let mut rows = tx
-            .query(
-                "SELECT node_id, version_start FROM nodes
-                 WHERE scope_kind = ?1 AND artifact_id = ?2 AND branch = ?3
-                   AND file_path = ?4 AND version_end IS NULL",
-                (scope_kind, artifact_id, branch, path.as_str()),
-            )
-            .await?;
+        let mut rows = match evict_artifact {
+            None => {
+                tx.query(
+                    locator_sql.as_str(),
+                    (scope_kind, artifact_id, branch, path.as_str()),
+                )
+                .await?
+            }
+            Some(artifact) => {
+                let bounds = evict_id_bounds(artifact, path);
+                tx.query(
+                    union_sql.as_str(),
+                    (
+                        scope_kind,
+                        artifact_id,
+                        branch,
+                        path.as_str(),
+                        bounds.exact_primary.as_str(),
+                        bounds.primary_children.start.as_str(),
+                        bounds.primary_children.end.as_str(),
+                        bounds.exact_content_anchor.as_str(),
+                        bounds.content_anchor_children.start.as_str(),
+                        bounds.content_anchor_children.end.as_str(),
+                    ),
+                )
+                .await?
+            }
+        };
         let mut open: Vec<(String, i64)> = Vec::new();
         while let Some(row) = rows.next().await? {
             open.push((row.get(0)?, row.get(1)?));
@@ -7046,6 +7086,176 @@ mod tests {
             .expect("count query");
         let open: i64 = rows.next().await.unwrap().unwrap().get(0).unwrap();
         assert_eq!(open, 1, "the live working edge must remain open (rollback)");
+    }
+
+    /// A locator-less node of an arbitrary kind — the shape a `file_path` key
+    /// structurally cannot select.
+    fn kinded_node(artifact: &ArtifactRef, segment: &str, kind: &str, version: i64) -> Node {
+        Node {
+            core: NodeCore {
+                id: NodeIdBuilder::new(artifact).segment(segment).build(),
+                scope: Scope::Artifact(artifact.clone()),
+                kind: kind.into(),
+                name: segment.into(),
+                locator: None,
+                content: None,
+                veracity: None,
+                embedding_rejected: false,
+            },
+            version: SnapshotWindow::open(Snapshot::new(version)),
+            enrichment: None,
+        }
+    }
+
+    /// Every still-open node id across EVERY scope, so a foreign-scope leak is
+    /// visible rather than filtered out by the assertion itself.
+    async fn open_node_ids(storage: &LibsqlStorage) -> BTreeSet<String> {
+        let mut rows = storage
+            .conn
+            .query("SELECT node_id FROM nodes WHERE version_end IS NULL", ())
+            .await
+            .expect("open node query");
+        let mut ids = BTreeSet::new();
+        while let Some(row) = rows.next().await.expect("open node row") {
+            ids.insert(row.get::<String>(0).expect("node_id"));
+        }
+        ids
+    }
+
+    /// The eviction predicate must be exact in BOTH directions: too wide and it
+    /// silently closes a neighbour, too narrow and it silently spares the row it
+    /// exists to close. Neither miss announces itself, so both are asserted on
+    /// ONE fixture.
+    ///
+    /// Closes: all six in-mechanism locator-less kinds under the evicted paths,
+    /// reachable only through the id arms. Spares: `src/a.rs` and `src/ab`,
+    /// which merely EXTEND the evicted prefix, plus the same path under another
+    /// branch and another artifact.
+    #[tokio::test]
+    async fn eviction_closes_locatorless_kinds_and_spares_prefix_neighbours() {
+        let storage = store().await;
+        let main = artifact();
+        let dev = ArtifactRef::new("github.com/me/foo", "dev").unwrap();
+        let other = ArtifactRef::new("github.com/me/bar", "main").unwrap();
+        let v1 = Snapshot::committed(1).unwrap().value();
+        let v2 = Snapshot::committed(2).unwrap().value();
+
+        let retired = [
+            ("src/a", "code.File"),
+            ("src/a/#function-0", "registry.SlotAnchor"),
+            ("#content:src/a/function:d34db33f:0", "registry.SlotAnchor"),
+            ("docs/g.md", "doc.File"),
+            ("papers/p.pdf", "doc.Doc"),
+            ("papers/p.pdf/0", "doc.Page"),
+            ("papers/p.pdf/0/chunk-0", "doc.Chunk"),
+        ];
+        let spared = [
+            ("src/a.rs", "code.File"),
+            ("src/ab", "code.File"),
+            ("src/ab/#function-0", "registry.SlotAnchor"),
+            ("#content:src/ab/function:beefbeef:0", "registry.SlotAnchor"),
+            ("docs/g.markdown", "doc.File"),
+        ];
+        let seed_nodes: Vec<Node> = retired
+            .iter()
+            .chain(spared.iter())
+            .map(|(segment, kind)| kinded_node(&main, segment, kind, v1))
+            .collect();
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(main.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: seed_nodes,
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed main-branch rows");
+        for foreign in [&dev, &other] {
+            storage
+                .apply(ChangeSet {
+                    scope: Scope::Artifact(foreign.clone()),
+                    evict_file_paths: Vec::new(),
+                    nodes: vec![kinded_node(foreign, "src/a", "code.File", v1)],
+                    edges: Vec::new(),
+                })
+                .await
+                .expect("seed foreign-scope row");
+        }
+
+        storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(main.clone()),
+                evict_file_paths: vec!["src/a".into(), "docs/g.md".into(), "papers/p.pdf".into()],
+                nodes: vec![plain_node("post", v2)],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("eviction applies");
+
+        let open = open_node_ids(&storage).await;
+        for (segment, kind) in retired {
+            let id = NodeIdBuilder::new(&main).segment(segment).build();
+            assert!(
+                !open.contains(id.as_str()),
+                "{kind} at {segment} must be closed by the eviction"
+            );
+        }
+        for (segment, kind) in spared {
+            let id = NodeIdBuilder::new(&main).segment(segment).build();
+            assert!(
+                open.contains(id.as_str()),
+                "{kind} at {segment} extends the evicted prefix but is NOT under it — must stay open"
+            );
+        }
+        for foreign in [&dev, &other] {
+            let id = NodeIdBuilder::new(foreign).segment("src/a").build();
+            assert!(
+                open.contains(id.as_str()),
+                "{id} differs in branch or artifact — must stay open"
+            );
+        }
+    }
+
+    /// DL-232 ACCEPT-THE-TRIP: the id arms now reach a locator-less `code.File`
+    /// that a live GDD session holds in the working band, so an eviction over
+    /// that path trips [`reject_working_clobber`] where it previously could not.
+    /// Wanted: fail loud, typed, zero mutation — quietly evicting the committed
+    /// base out from under an in-flight edit is the corruption this leg fixes.
+    #[tokio::test]
+    async fn eviction_over_a_live_working_locatorless_file_node_is_rejected() {
+        let storage = store().await;
+        let main = artifact();
+        let working = Snapshot::committed(1).unwrap().value() + 5;
+        let live = kinded_node(&main, "src/a", "code.File", working);
+        storage
+            .seed_raw(ChangeSet {
+                scope: Scope::Artifact(main.clone()),
+                evict_file_paths: Vec::new(),
+                nodes: vec![live.clone()],
+                edges: Vec::new(),
+            })
+            .await
+            .expect("seed live working file node raw");
+
+        let err = storage
+            .apply(ChangeSet {
+                scope: Scope::Artifact(main.clone()),
+                evict_file_paths: vec!["src/a".into()],
+                nodes: vec![plain_node("post", Snapshot::committed(2).unwrap().value())],
+                edges: Vec::new(),
+            })
+            .await
+            .expect_err("eviction over a live GDD working row must be rejected");
+        assert!(
+            matches!(&err, LibsqlError::CasDrift { id, .. } if *id == live.core.id),
+            "typed CasDrift naming the offending path's node, got {err:?}"
+        );
+        assert!(
+            open_node_ids(&storage)
+                .await
+                .contains(live.core.id.as_str()),
+            "fail-loud means ZERO mutation — the working row stays open"
+        );
     }
 
     // ---- E4C-1B1E unit A: atomic enrichment-submit CAS ----------------------

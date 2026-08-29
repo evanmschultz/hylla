@@ -23,8 +23,10 @@ declared in `crates/hylla-fe-api/src/bin/devserver.rs`; the harness overrides ne
 
 ## The devserver refuses to start without an embeddings declaration
 
-The harness passes its own declaration to the devserver; the exports below are the
-equivalent for a devserver run by hand against a real route.
+The harness declaration is `embeddingsDeclarationEnv` in `app/playwright.config.ts`,
+handed to the `webServer` entry that runs the devserver — the only place the harness
+devserver's route is declared. The exports below are the equivalent for a devserver run
+by hand against a real route.
 
 Hylla chooses no provider, model, dimension, cap, or fallback. `models.embed_content`
 plus the `[providers.<name>]` table it routes to are resolved at startup; any absent
@@ -66,5 +68,8 @@ missing its largest node.
 `--db <path>` and `--settings-db <path>` persist the corpus and settings across
 restarts; without them both are in-memory and every restart needs re-seeding.
 
-The in-test declaration lives in `hylla_test_support::embed_content_declaration`,
-routed to a loopback echo endpoint so nothing in CI needs a key or a network.
+`settings-models.spec.ts` is the one spec that does not use the harness devserver: it
+builds and spawns its own backend per worker, against its own loopback fixture, so it
+declares its own route with its own width and cap. Rust-side tests get theirs from
+`hylla_test_support::embed_content_declaration`, which emits TOML rather than `HYLLA_`
+env leaves and never reaches this harness.

@@ -1,0 +1,77 @@
+{
+  "id": "MD-1a-r2",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "ChangeSet::validate must validate its own scope",
+  "objective": "MD-1a put a control-character refusal on ArtifactRef and proved all three entry routes. ChangeSet::validate (changeset.rs:69-73) walks self.nodes and self.edges and never touches self.scope, so a ChangeSet deserialized with a control-character ArtifactRef in its scope passes validation -- and with an empty nodes and edges batch there is nothing else to catch it. The batch scope is the routing key an adapter validates the whole batch against (changeset.rs:33-37), which is exactly why it must be checked. Validate the scope, and order it FIRST: a batch whose routing key is invalid is invalid regardless of its contents.",
+  "status": "complete",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-model/src/changeset.rs"
+  ],
+  "crates": [
+    "hylla-model"
+  ],
+  "acceptance": [
+    "A test builds a ChangeSet with EMPTY nodes and edges whose scope carries a control-character ArtifactRef built by serde, and asserts validate() returns an error -- the empty batch is the point, since a populated one could pass for the wrong reason.",
+    "A second test covers the struct-literal route to the same scope.",
+    "A control test asserts an empty ChangeSet with a VALID scope still validates Ok, so the check cannot be satisfied by refusing empty batches.",
+    "The scope check runs before node and edge validation, asserted by a batch that is invalid in BOTH scope and nodes returning the scope error.",
+    "cargo nextest run -p hylla-model green."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 25,
+    "test_loc": 90,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-model, and -p hylla-storage-libsql for the adapter contract suite. FALSIFIER, must be RUN and go RED: delete the scope validation and show the empty-batch test fails. Second FALSIFIER, must be RUN and go RED: move the scope check after node validation and show the ordering test fails."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "BLOCKED at the scope boundary, correctly. The production change is complete and all four test clauses pass: scope validates first, both entry routes to a control-character scope are refused on an EMPTY batch, a valid empty batch still validates, and the scope fault outranks a simultaneous node fault. Both falsifiers ran RED and were restored. What it cannot close alone is the validation plan's second suite: two assertions in the shared contract suite encode the OLD attribution and now fail, because they feed the same bad ref as both the batch scope and the item scope, so the scope error correctly wins where they expect the node error. That file is outside this droplet's paths, and no implementation confined to changeset.rs can satisfy both the ordering clause and the stale expectation. A separate dispatch owns the contract suite; this node unblocks when that lands and the second suite runs green. The builder also verified the other six InvalidScope assertions are narrow typed ops that never reach ChangeSet::validate, bounding the blast radius at exactly two."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "UNBLOCKED and complete. The two stale contract assertions were corrected in a separate dispatch confined to the shared contract suite, and both suites are green: hylla-storage-libsql 384 passed 0 failed, up from 382 passed 2 failed because the two previously-failing tests now pass; hylla-model 193 passed 0 failed. The correcting agent judged BOTH assertions on merits rather than mechanically, and its argument is worth keeping: a ChangeSet is single-scope by construction, so a node or edge bearing the bad ArtifactRef necessarily routes the whole batch by that same ref. There is no reachable construction where the item guard fires and the batch guard does not, which makes InvalidScope the only correct attribution for this input class rather than merely what the port now happens to return."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "One new ChangeSetError variant plus the scope check at the head of validate. Orchestrator byte-verified crates/hylla-model/src/changeset.rs:31-36 and :76-95.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 24,
+        "test_loc": 57,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 25,
+          "measured": 24
+        },
+        "test_loc": {
+          "recorded": 90,
+          "measured": 57
+        }
+      }
+    }
+  ]
+}

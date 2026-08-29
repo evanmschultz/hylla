@@ -45,6 +45,11 @@
       "ts": "2026-08-29",
       "author": "orchestrator",
       "body": "BYTE-VERIFIED. Audit stream: 13 calls, graphify first, three Edits to the one declared path, zero git mutations, zero out-of-scope. MAX_LEN is 64 at providers.rs:91 with the rationale stated as WHY - roughly twice the realistic name ceiling, so an unusual genuine declaration still parses and a pasted key does not. The residual is ASSERTED rather than merely documented: a second test accepts a short name-shaped secret, which is the honest shape for a hole that cannot be closed by inspection. The four-rendering leak assertion covers Display, alternate, Debug and alternate Debug. I ran the FULL package rather than the record's filter - 129 tests, 129 passed - because the builder correctly flagged that the filter misses two pre-existing tests exercising the same parse it changed."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "REFUTED by Sol falsification over the landed droplet, byte-verified by the orchestrator against real bytes. Finding: declared_by is stored unchecked, so a caller passing the rejected value as the label echoes it through every rendering (providers.rs:122). Orchestrator byte-verified providers.rs:110-126. What shipped here stands and is not reverted; the gap it left open is owned by MD-17a-r2, which supersedes this node's completion claim. Evidence: scratchpad/solN.jsonl, last agent_message."
     }
   ],
   "outcome": null

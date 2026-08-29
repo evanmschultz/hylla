@@ -13,10 +13,11 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every scope has either a green proof or an executed RED probe with captured output - never an untested assertion.",
+    "Every scope has either a green proof or an executed RED probe with captured output - never an untested assertion. A scope that was NOT ATTEMPTED counts as neither, and is named as unattempted under the clause below rather than being absorbed into the RED column. An unattempted leg reported as RED reads as a measured failure when it is in fact an absence, and that is the more dangerous of the two.",
     "The corpus is reproducible from source with asserted hashes, and refuses to run if it resolves to the G12 dogfood root or the versioned FE3b fixture.",
     "INV-217 summary invalidation has a production writer and the ready feed re-offers a review_due node.",
-    "Every temporal leg carries a RECORDED verdict with a machine-checkable evidence id, and every leg that stayed RED is named in that record. Rewriting HANDOFF section 4b's prose is CLOSEOUT work that follows from those verdicts - it is not itself acceptance, because a rewritten paragraph is not something a test can grade."
+    "Every temporal leg carries a RECORDED verdict with a machine-checkable evidence id, and every leg that stayed RED is named in that record. Rewriting HANDOFF section 4b's prose is CLOSEOUT work that follows from those verdicts - it is not itself acceptance, because a rewritten paragraph is not something a test can grade.",
+    "The closeout NAMES, explicitly and by content, the DL-217 half this cascade does not attempt: the SECOND ID - the per-version UUID that must be minted on every node AND every edge, and the cascade whereby a node becomes a NEW version with a NEW uuid when a thing it consumes changes, even though its own source bytes did not. Measured in the CODE, which is where it matters: the string uuid appears in ZERO of crates/hylla-model/src and ZERO of crates/hylla-storage/src. Do not restate that measurement over the cascade RECORDS -- naming the concept in a record puts the string into the corpus being counted, so any such count refutes itself the moment it is written. This cascade delivers the STALENESS half - marking, invalidation, ready-feed re-offer - and does not mint a second id on either the full-ingest or the GDD path. HYLLA.md section 1 requires that id, so the omission is a SEQUENCING decision and never a repeal. The prohibition this clause exists to enforce: no closeout, and no HANDOFF section 4b rewrite following from it, may narrow the carve-out sentence to only the part this cascade closed. Silently dropping the unattempted half from a rewritten paragraph is how a design becomes falsely reported as shipped."
   ],
   "context_blocks": [],
   "sizing": {
@@ -71,6 +72,21 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "F5 folded in as a standing note for every builder in this cascade: the nextest -E filters in validation_plan match TEST FUNCTION NAMES, not file or binary names. A builder whose tests are named otherwise will see the filter select ZERO tests and report a vacuous green. Name the tests to match the filter, or change the filter and say so."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "SOL FALSIFICATION VERDICT: REFUTED. children permit RED evidence while omitting the DL-217 dependent-version and new-UUID cascade on BOTH the full-ingest and GDD paths, so they cannot deliver the stated end-to-end outcome. Orchestrator has byte-verified Sol's structural claim that these records carry NO anchor_state metadata at all, which is why their citations were never checked. The seal does NOT lift on this node. Holding the DL-212 transition until the proof lens returns -- one lens is not a ruling."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "BOTH LENSES FAILED THIS NODE; the record is REPAIRED rather than re-planned, because reading it shows it is more honest than the falsification lens credited. The dev ruling to prove the sound half and record the known-broken half as executed RED is already in the objective, and acceptance clause 3 already requires every leg that STAYED RED to be named. The proof lens found the precise gap and it is narrow: an unattempted leg is not a RED leg, so nothing obliged the closeout to mention the DL-217 second-id half at all. Two clauses now close it. Clause 0 stops an absence being absorbed into the RED column, and a new final clause requires the closeout to name the second-id half by content. Both lenses independently established the measurement behind it: uuid appears in zero of the 380 records and zero of hylla-model and hylla-storage source. The second-id work is SEQUENCED OUT, not repealed -- HYLLA.md section 1 still requires it and it needs its own cascade."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "PLAN-QA PROOF: PASS. The measurement underpinning the repair was re-derived independently and holds -- zero uuid hits in crates/hylla-model/src and zero in crates/hylla-storage/src -- so the repair is aimed correctly rather than at a phantom. Every one of the five clauses now has a named, executable refuter, and clause 0's repair does what it claimed: it forecloses an unattempted leg being absorbed into the RED column, and the new final clause gives that leg a named home. ONE DEFECT FOUND AND FIXED: the new clause asserted the string appears in zero of this cascade's RECORDS, which was self-falsifying, because writing the clause put the string into the corpus it counts -- four hits, all of them records created by this repair. The clause now measures the CODE, which is where the property matters, and explicitly warns against restating the count over records. The operative requirement was never harmed; only the prose was false."
     }
   ],
   "outcome": null

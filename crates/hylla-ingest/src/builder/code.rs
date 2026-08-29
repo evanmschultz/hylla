@@ -45,9 +45,10 @@
 
 use std::collections::{HashMap, HashSet};
 
+use camino::Utf8Path;
 use hylla_model::{
     ArtifactRef, ConfidenceTier, Edge, EdgeFamily, Node, NodeCore, NodeId, NodeIdBuilder, Scope,
-    SlugDeduper, Snapshot, SnapshotWindow,
+    SlugDeduper, Snapshot, SnapshotWindow, evict_id_bounds,
 };
 use thiserror::Error;
 
@@ -425,8 +426,12 @@ fn effective_name(name: &str) -> &str {
 /// regardless of containment nesting, because a parent's chain is always
 /// computed before its children's (`ids::nest` + source-order guarantee: a
 /// parent's index always precedes its children's).
+///
+/// Minted through [`evict_id_bounds`], which owns the content-anchor root
+/// segment: eviction brackets exactly these ids, so a second spelling of that
+/// segment here would let the two drift back into a stringly contract.
 fn content_anchor_id(artifact: &ArtifactRef, chain: &str) -> NodeId {
-    ids::build_id(artifact, &[format!("#content:{chain}")])
+    evict_id_bounds(artifact, Utf8Path::new(chain)).exact_content_anchor
 }
 
 /// One unmatched block's resolved identity within its `(parent, kind)`
@@ -2943,5 +2948,73 @@ mod xfile_tests {
         // An empty span set (a file with no decls) → no FROM decl.
         let none: Vec<(u64, u64, NodeId)> = Vec::new();
         assert_eq!(enclosing_decl(&none, 0, 1), None);
+    }
+}
+
+#[cfg(test)]
+mod content_anchor_bounds_tests {
+    use camino::Utf8Path;
+    use hylla_model::{ArtifactRef, Node, SLOT_ANCHOR_KIND, Scope, Snapshot, evict_id_bounds};
+
+    use super::{CodeBuilder, NodeId};
+    use crate::builder::registry::NodeLookup;
+    use crate::parser::FileParser;
+
+    /// A first-ingest store: every slot resolves `New`, which is the state that
+    /// makes the builder MINT anchors rather than reuse recorded ones.
+    struct FreshStore;
+
+    #[async_trait::async_trait]
+    impl NodeLookup for FreshStore {
+        type Error = std::convert::Infallible;
+
+        async fn lookup(&self, _scope: &Scope, _id: &NodeId) -> Result<Option<Node>, Self::Error> {
+            Ok(None)
+        }
+    }
+
+    /// The join between minting and eviction: ids the builder actually EMITS
+    /// must fall inside the bounds their file evicts under. Asserted on real
+    /// builder output, never by comparing two spellings of the prefix, which
+    /// stays green when both are wrong together.
+    #[tokio::test]
+    async fn emitted_content_anchors_fall_inside_the_evict_bounds_of_their_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Utf8Path::from_path(dir.path()).unwrap().join("anchors.rs");
+        std::fs::write(&path, "fn alpha() {}\nfn beta() {}\n").unwrap();
+        let parsed = FileParser::new().parse_file(&path).unwrap();
+
+        let artifact = ArtifactRef::new("github.com/me/anchors", "main").unwrap();
+        let out = CodeBuilder::new(&FreshStore)
+            .build_file(&artifact, Snapshot::committed(1).unwrap(), &parsed)
+            .await
+            .unwrap();
+
+        let bounds = evict_id_bounds(&artifact, &parsed.file_path);
+        let anchors: Vec<&NodeId> = out
+            .nodes
+            .iter()
+            .filter(|n| n.core.kind == SLOT_ANCHOR_KIND)
+            .map(|n| &n.core.id)
+            .collect();
+        assert_eq!(
+            anchors.len(),
+            4,
+            "two decls, each with an ordinal and a content anchor: {anchors:?}"
+        );
+
+        let mut in_content = 0;
+        for id in anchors {
+            let s = id.as_str().to_string();
+            let content = bounds.content_anchor_children.contains(&s);
+            in_content += usize::from(content);
+            assert!(
+                content || bounds.primary_children.contains(&s),
+                "{id} escapes both eviction arms {:?} / {:?}",
+                bounds.primary_children,
+                bounds.content_anchor_children
+            );
+        }
+        assert_eq!(in_content, 2, "one content anchor per decl");
     }
 }

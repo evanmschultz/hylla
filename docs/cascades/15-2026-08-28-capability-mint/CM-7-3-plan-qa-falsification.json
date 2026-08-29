@@ -16,7 +16,8 @@
     "`capability mint` REQUIRES artifact-id, branch and snapshot. Absent is a typed missing-argument error and empty is a typed invalid-value error - two distinct outcomes, as the existing workflow-id handling already does.",
     "HYLLA CHOOSES NO DEFAULT. No fallback to 'main', no inference from git HEAD, no compiled constant. FALSIFIER: a mint that succeeds with any of the three unsupplied.",
     "The printed line still feeds `workflow run --capability` VERBATIM, and the scope the operator passed to mint is the scope stored. FALSIFIER: mint accepting one branch and storing another.",
-    "The token still enters no Report path and no tracing call, and no rendering of any error carries it. The existing error-chain oracle must be EXTENDED to the new failure modes rather than left grading only the duplicate-mint path."
+    "The token still enters no Report path and no tracing call, and no rendering of any error carries it. EACH NEW FAILURE MODE renders with no token and no uuid-shaped substring, in all four renderings. That is the outcome; which oracle carries it is the builder's.",
+    "THE TWO EXISTING WIRED-TREE TESTS ARE UPDATED, NOT DELETED. Adding three required args breaks capability_subcommand_parses_through_the_real_tree and capability_subcommand_rejects_an_empty_workflow_id, both in cmd/mod.rs. FALSIFIER: either test missing from the tree at the end of this droplet."
   ],
   "context_blocks": [],
   "sizing": {

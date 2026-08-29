@@ -1,0 +1,65 @@
+{
+  "id": "MD-17a-r2",
+  "cascade": "mv-defects",
+  "parent": "MD-17",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the refusal must not echo a label a caller could fill with the secret",
+  "objective": "EnvVarName::parse stores declared_by unchecked into ConfigError::InvalidProviderKeyEnvVar, so parse(&secret, secret.clone()) renders the secret even though the rejected NAME never is. The rustdoc at providers.rs:97-99 claims the rejected string is never rendered, and that claim is only true of one of the two arguments. Close the gap at the type, not by asking callers to behave: the label is a DECLARATION SITE, so bound and charset-check it the same way the name is, or carry it as a non-caller-supplied discriminant. Whatever shape is chosen, a rendering must be unable to contain a long opaque value. The two production call sites pass providers.rs:269 provider.as_str() and harness.rs:332 &profile.name -- neither is a secret today, and neither is what the fix rests on.",
+  "status": "complete",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-config/src/providers.rs"
+  ],
+  "crates": [
+    "hylla-config"
+  ],
+  "acceptance": [
+    "A test constructs a 68-byte opaque credential and passes it as BOTH arguments to EnvVarName::parse, then asserts the credential appears in NONE of Display, alternate Display, Debug, alternate Debug on the returned error.",
+    "A second test proves the assertion is non-vacuous: it renders a REJECTION whose label is an ordinary provider name and asserts that label IS present, so an empty or unrendered scan target fails.",
+    "Both existing production call sites still compile and their crates' suites stay green.",
+    "The providers.rs:97-104 rustdoc states what is actually true of BOTH arguments after the change; the RESIDUAL paragraph is preserved or restated, never dropped."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 20,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "cargo nextest run -p hylla-config and -p hylla-settings, both green. FALSIFIER, must be RUN and go RED: revert the label handling to a raw to_owned() and show the 68-byte-both-arguments test fails."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "One new private symbol, declaration_label, plus a call-site line and a rustdoc restatement. Orchestrator byte-verified crates/hylla-config/src/providers.rs:125 and :138.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 28,
+        "test_loc": 55,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 20,
+          "measured": 28
+        },
+        "test_loc": {
+          "recorded": 60,
+          "measured": 55
+        }
+      }
+    }
+  ]
+}

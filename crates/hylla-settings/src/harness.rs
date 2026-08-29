@@ -332,7 +332,7 @@ fn reject_non_name_key_var(profile: &HarnessProfile) -> Result<(), SettingsError
     EnvVarName::parse(&profile.name, declared).map_err(|source| {
         SettingsError::InvalidApiKeyEnvVar {
             name: profile.name.clone(),
-            source,
+            source: Box::new(source),
         }
     })?;
     Ok(())

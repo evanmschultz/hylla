@@ -46,7 +46,7 @@ pub use release::{
     ReleaseStamp, SemverComponent, Version, VersionInfo, VersionScheme, VersionSchemeParseError,
 };
 pub use report::ApplyReport;
-pub use scope::{Scope, corpus_concept_namespace};
+pub use scope::{EvictIdBounds, Scope, corpus_concept_namespace, evict_id_bounds};
 pub use search_types::{SearchHit, SearchQuery};
 pub use slug::{SlugDeduper, derive_slug};
 pub use snapshot::{Snapshot, SnapshotWindow};

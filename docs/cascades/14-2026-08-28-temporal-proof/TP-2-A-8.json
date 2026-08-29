@@ -10,13 +10,11 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "TP-2-A-7",
     "TP-2-A-3",
-    "TP-SEAL",
     "TP-2-A-3c",
+    "TP-2-A-7",
     "TP-2-A-8c",
-    "TP-2-A-8d",
-    "TP-2-A-8d-2"
+    "TP-SEAL"
   ],
   "paths": [
     "crates/hylla-ingest/src/invalidate.rs"

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Pure aggregate-budget batch planner in hylla-llm",
   "objective": "New module crates/hylla-llm/src/batch.rs holding two production symbols and no I/O: a BatchLimits carrier for the declared aggregate token budget and optional item count, and a pure plan_batches function that partitions a slice of ALREADY-COMPUTED per-item token counts into contiguous index ranges each of whose sum is within the budget. Per-item counts already exist at the only consumer: crates/hylla-llm/src/guard.rs:109 computes count_tokens per input during pre-flight, so the planner never re-tokenizes. Contiguous ranges, never reordering, because crates/hylla-llm/src/guard.rs:104 depends on index-preserving slots. Exported from crates/hylla-llm/src/lib.rs beside the guard exports at crates/hylla-llm/src/lib.rs:27. This node WIRES NOTHING - EB-B4 consumes it.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [
@@ -44,7 +44,40 @@
       "ts": "2026-08-12",
       "author": "planner",
       "body": "DL-227 COMPATIBILITY CHECKED, NO CHANGE NEEDED. Clause 3, a zero budget is a typed loud error and never a silently unlimited batch, is exactly DL-227 part 3. Clause 4, no compiled number in the module, is exactly the DL-227 hardcodes-nothing constraint, and it is satisfied because the concrete integer arrives through BatchLimits from the config layer where EB-B1e places the shipped definition. The DL-227 reporting requirement does NOT land here. plan_batches is pure and does no I/O by design, so the partition REPORT belongs to the caller and is owed on EB-B4. Anchors re-derived and HOLDING. crates/hylla-llm/src/guard.rs:104 is the index-preserving out vector, :109 is the per-item count_tokens call, :110 is the per-item cap comparison, and crates/hylla-llm/src/lib.rs:27 is the guard export site."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "THE DESIGN CALL IS RULED IN THE BUILDER'S FAVOUR, and it surfaced the question instead of deciding it silently, which is what I want. It discharged the zero-budget refusal through the TYPE rather than a runtime Result: a non-zero integer type makes a zero aggregate budget unrepresentable, so neither an infinite loop nor a caller-visible unlimited batch is reachable at all. That is STRONGER than a Result, not a shortcut around one -- an unrepresentable state cannot be reached by a caller who ignores an error, and minting an error type would have been a third production symbol on a droplet sized at two. The refusal is sealed by a compile_fail doctest, which compiles as an EXTERNAL crate and is therefore the correct instrument for a seam lock -- and is invisible to nextest, so it only runs under cargo test --doc. HYLLA.md section 2.1 already carries that step for exactly this reason. TWO OTHER THINGS WORTH KEEPING. The first falsifier exposed a hole in the droplet's own oracle: dropping an unplaceable item did NOT turn the partition table red, because no table row carried an over-budget item. The builder added the missing row so the exact-partition oracle now covers the drop class itself. And the optional item cap is handled as a genuine absence rather than a saturating sentinel, which would have been an attackable literal standing in for no limit."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "GATE CONSEQUENCE, fixed, and the fix is more careful than the lint required. Three clippy errors landed here under -D warnings: a complex-type annotation on the test table, and two single-range-in-vec-init hits on table rows.\n\nThe one-element-array lint is purely SYNTACTIC, and the builder measured two candidate fixes and REFUTED both before shipping a third. A cast to a slice does not compile at all. Hoisting the row to a typed const still fires the lint on the const initializer, type annotation present. The shipped fix changes the expected column to hold start-and-end pairs mapped to ranges in the loop, which keeps every boundary written out literally in the table -- a reader still sees the whole partition per row, which is the entire reason the table exists rather than a generated oracle.\n\nWHAT MATTERED MOST: the row count is unchanged at seven and every row's values are byte-identical, so the drop-class coverage is intact. That row exists because an earlier falsifier proved the table could not see an unplaceable item being silently dropped, and losing it while satisfying a formatting lint would have quietly undone the NO SILENT CAPS proof this droplet was built to give. The production return type also gained a named alias, which is the sanctioned fix for the complex-type lint and reads better than the tuple it replaces.\n\nNo allow was added for any of the three. The compile_fail doctest sealing the zero-budget refusal was re-run and passes -- worth noting because it is invisible to nextest and only executes under cargo test --doc."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "BatchLimits and plan_batches plus two lines of lib.rs wiring.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 70,
+        "test_loc": 120,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 55,
+          "measured": 70
+        },
+        "test_loc": {
+          "recorded": 130,
+          "measured": 120
+        }
+      }
+    }
+  ]
 }

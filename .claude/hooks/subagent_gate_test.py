@@ -152,6 +152,47 @@ CASES = [
     # positive on out-of-repo scratch. Locked as intended, not repaired here.
     ("clobber bar to out-of-repo scratch denies — GREEN/GREEN control",
      "echo x >|/tmp/scratch.txt", PLAN, "DENY"),
+    # --- DANGLING operators. A segment whose redirection has no target cannot
+    # be shown confined, so it must DENY by CLASSIFICATION — not by crashing
+    # into the internal-failure handler, which denies for a cause that is not
+    # the real one. Each asserts the reason names the missing target.
+    ("lone write operator denies as DANGLING", ">", PLAN, "DENY-DANGLING"),
+    ("command ending in a bare > denies as DANGLING",
+     "printf x >", PLAN, "DENY-DANGLING"),
+    ("command ending in a bare >> denies as DANGLING",
+     "cat docs/cascades/x >>", PLAN, "DENY-DANGLING"),
+    ("command ending in a bare >& denies as DANGLING",
+     "echo x >&", PLAN, "DENY-DANGLING"),
+    ("command ending in a bare 2> denies as DANGLING",
+     "echo x 2>", PLAN, "DENY-DANGLING"),
+    ("read-branch <> with no target denies as DANGLING",
+     "printf x <>", PLAN, "DENY-DANGLING"),
+    ("clobber bar with no target denies as DANGLING",
+     "echo x >|", PLAN, "DENY-DANGLING"),
+    # The read family writes nothing, so a dangling one is not a write vector.
+    ("trailing < is a read, not a write — GREEN/GREEN control",
+     "cat <", PLAN, "ALLOW"),
+    ("trailing << is a read, not a write — GREEN/GREEN control",
+     "cat <<", PLAN, "ALLOW"),
+    # --- unterminated quotes: shlex cannot tokenise, so confinement is
+    # unprovable and the segment fails closed.
+    ("unterminated single quote denies",
+     "cat > 'docs/cascades/x", PLAN, "DENY"),
+    ("unterminated double quote denies",
+     'cat > "crates/a.rs', PLAN, "DENY"),
+    ("unterminated quote on a plain read still denies for a confined persona",
+     "rg -n 'fn apply crates/", PLAN, "DENY"),
+    # A trailing separator yields an EMPTY segment, which is skipped: the
+    # surviving segments keep their own verdicts, so nothing fails open.
+    ("trailing && keeps the write verdict",
+     "echo x >crates/a.rs &&", PLAN, "DENY"),
+    ("trailing && on a benign read still allows",
+     "rg -n fn crates/ &&", PLAN, "ALLOW"),
+    # The fix must not be satisfiable by refusing everything.
+    ("well-formed benign read still allows — GREEN/GREEN control",
+     "cat docs/cascades/00-2026-08-09-pdfcaps/notes.txt", PLAN, "ALLOW"),
+    ("well-formed in-scope write still allows — GREEN/GREEN control",
+     "printf x > docs/cascades/00-2026-08-09-pdfcaps/notes.txt", PLAN, "ALLOW"),
     # --- an operator is an operator only in a TOKEN position. shlex erases
     # quoting and glues an operator to the word before it, so both directions
     # were wrong: a quoted argument was refused, and a real write was invisible.
@@ -388,7 +429,13 @@ ESCAPE_LINK.symlink_to(pathlib.Path(ROOT) / "crates", target_is_directory=True)
 try:
     for label, cmd, at, expected in CASES:
         got, reason = run(cmd, at)
-        ok = got == expected
+        if expected == "DENY-DANGLING":
+            # A gate that denies because it crashed is not the same gate as one
+            # that denies because it classified. Pin the classification's own
+            # message so the internal-failure handler cannot satisfy the case.
+            ok = got == "DENY" and "no visible target" in reason
+        else:
+            ok = got == expected
         if not ok:
             fails += 1
         print(f"{'ok  ' if ok else 'FAIL'}  [{expected:5}] {label}")

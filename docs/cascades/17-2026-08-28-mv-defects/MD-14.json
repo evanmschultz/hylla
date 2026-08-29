@@ -52,6 +52,11 @@
       "ts": "2026-08-29",
       "author": "orchestrator",
       "body": "BYTE-VERIFIED AND FALSIFIABLE IN BOTH DIRECTIONS, which is what the clause asked for. The config's webServer array has exactly three entries and the README now names exactly those three, with the ordering rationale mirroring the config's own comment. The port and override claims are cited to the files that DEFINE them - SPEC.md DES-154 and the devserver bin - and the builder confirmed HYLLA_FE_API_ADDR appears in neither of the two files I had originally prescribed, so that half of the correction is itself checkable. The embeddings section survived intact: all ten declaration leaves, the seed-fixture line, and the reason startup refuses without a declaration. No correction narrative anywhere in the hunk."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "REFUTED by Sol falsification over the landed droplet, byte-verified by the orchestrator against real bytes. Finding: app/playwright.config.ts:81 declares embeddingsDeclarationEnv independently of the Rust helper the README names as the single source. Orchestrator byte-verified both sites. What shipped here stands and is not reverted; the gap it left open is owned by MD-14-r2, which supersedes this node's completion claim. Evidence: scratchpad/solN.jsonl, last agent_message."
     }
   ],
   "outcome": null

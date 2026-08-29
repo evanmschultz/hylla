@@ -48,6 +48,16 @@
       "ts": "2026-08-29",
       "author": "orchestrator",
       "body": "SPLIT. Three times I answered a hard-bar finding with an argument that the split is compile-impossible, and the third time the lens said plainly that 'attempt the split and report' is builder activity rather than an acceptance clause. It is right on both counts. I read the bytes instead: the ReceiptSeed literal at pipeline.rs:1262 IS exhaustive, so adding a field to that struct does force an edit there - but that is two symbols, not three, once the assemble_report change moves to D2-3 where the field is actually filled. The coupling I kept citing was real and the conclusion I drew from it was wrong."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "SOL FALSIFICATION VERDICT: REFUTED. children do not carry the seed field into the report; D2-1a sets the report field directly to Vec::new() while D2-1b states assemble_report does not read the seed, so the two create disconnected empty fields rather than a wire. Orchestrator has byte-verified Sol's structural claim that these records carry NO anchor_state metadata at all, which is why their citations were never checked. The seal does NOT lift on this node. Holding the DL-212 transition until the proof lens returns -- one lens is not a ruling."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "TWO OWED CLAUSES, both found by the proof lens and both byte-verified by the orchestrator. (1) WIRE COMPATIBILITY IS UNOWNED. crates/hylla-storage/src/traits.rs:1210 sets INGEST_RECEIPT_PAYLOAD_VERSION to 2, and its own rustdoc at :1205 says it MUST advance whenever the receipt's omission or outcome vocabulary grows -- because the wire enums carry a serde(other) Unknown, so an older reader meeting an unrecognised variant degrades the WHOLE embedding report to Unknown and silently voids every EMBEDDINGS-REQUIRED receipt in it. An undetectable-set field IS an omission-vocabulary growth. No record in this family bumps the version and none puts serde(default) on the seed field, so a pre-existing Applied checkpoint's stored seed decoded by the new binary fails with an untyped serde error instead of the typed version gate that exists for exactly this. Fail-loud either way, but the typed gate is bypassed, and the gate is the thing that turns a silent fail-soft into a loud reject. This node must choose one and say which. (2) Acceptance clause 2 is a RATIONALE, not an outcome -- it states a true fact about existing code that no test result could refute. Replace it with the observable it is gesturing at."
     }
   ],
   "outcome": null

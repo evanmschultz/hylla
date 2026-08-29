@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The over-cap rejection must identify a NODE, not a filename",
   "objective": "LIVE TEST DEFECT IN MAIN, found by build-QA, and it is the EXACT class a sibling droplet was already minted to fix in the utf8 test - the sibling got identity-derived assertions and this one did not. Two defects in one test: it asserts a substring containment on a filename, so a projection naming the FILE node instead of the eligible CONTENT node passes; and its count assertion reads both operands off the same output, so a wrong-but-self-consistent count is undetectable.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MV-SEAL",
@@ -46,6 +46,31 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "The falsifier is the evidence that matters here and it is exactly right. Mutating the production projection so BOTH rejections reported the containing FILE node left both records still containing the filename -- so the old substring assertion accepted them, while the new exact-set assertion caught it on record COUNT. That is the discrimination the droplet was opened to get, and it proves the old test could not tell one node from another within a file. Also worth keeping: the count operand now comes from the fixture rather than from the output under test, so the count can no longer agree with itself."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "Test-only, as planned. Production already emitted canonical node identity; the defect was in the assertion. Orchestrator byte-verified the diff is confined to mod tests.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 45,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 60,
+          "measured": 45
+        }
+      }
+    }
+  ]
 }

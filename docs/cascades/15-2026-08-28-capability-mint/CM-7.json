@@ -16,7 +16,7 @@
   "crates": [],
   "acceptance": [
     "The admission schema carries artifact_id, branch and snapshot, NOT NULL, and mint populates them. Comparison at admit is EXPLICITLY OUT OF SCOPE and belongs to d2-5's A4b - this segment must not claim authority it does not enforce.",
-    "SCHEMA COLLISION RESOLVED, not deferred: this segment takes audit v4. d2-5's unique index on capability_hash becomes v5 AND must first reconcile with AdmissionLineage::Ambiguous, which a unique index makes UNREACHABLE - TS-A1 shipped that arm as a typed refusal for hash collisions and its test constructs the collision by direct insert, so the index would redden it. That interaction is a finding for d2-5, not something this segment decides.",
+    "SCHEMA COLLISION RESOLVED, not deferred: this segment takes audit v4. d2-5's unique index on capability_hash becomes v5 AND must first reconcile with AdmissionLineage::Ambiguous, which a unique index makes UNREACHABLE - TS-A1 shipped that arm as a typed refusal for hash collisions its test drives the PRODUCTION WRITER twice on one hash, so a UNIQUE index would fail at record_admission itself rather than only at the read - the prohibition is stronger than the wording claimed, so the index would redden it. That interaction is a finding for d2-5, not something this segment decides.",
     "The migration is a TABLE REBUILD with the documented step-wise shape, never an ALTER.",
     "Reusable-as-shipped stays TRUE and stays DOCUMENTED. Nothing marks a capability consumed; single-use is not in scope here and must not be implied by the pinning.",
     "Existing rows: the migration must state what it does with them. A pre-existing row has no scope, and inventing one is worse than refusing to migrate."
@@ -59,6 +59,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "V5 PRECONDITION RECORDED FOR d2-5. Its planned UNIQUE INDEX on workflow_admissions(capability_hash) would make AdmissionLineage::Ambiguous UNREACHABLE. TS-A1 shipped that arm deliberately as the zero-one-many refusal and its test constructs the collision by direct insert, so the index would redden a shipped contract in another cascade. The index is not wrong - preventing the collision at write time is better than refusing it at read time - but the arm and its test must be retired in the SAME change, not orphaned by it. CM-7 takes v4; the index takes v5 and owns that reconciliation."
+    },
+    {
+      "ts": "2026-08-29",
+      "author": "orchestrator",
+      "body": "MY 'DIRECT INSERT' CLAIM WAS FALSE, AND THE TRUTH MAKES THE PROHIBITION STRONGER. The collision test calls the production writer record_admission TWICE with distinct run ids and one shared capability_hash - it does not hand-insert rows. So a UNIQUE index would not merely redden a read assertion; it would fail at the WRITER, on the second call. I asserted a mechanism I had not read, and the correction happens to strengthen the clause rather than weaken it, which is luck rather than method."
     }
   ],
   "outcome": null,

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Single-sourced eviction id-bounds helper in hylla-model",
   "objective": "DL-228 condition 2: the FOUR-arm bounds are composed in ONE place in hylla-model, beside corpus_concept_namespace at crates/hylla-model/src/scope.rs:51, so id construction and the SQL predicate cannot drift into a stringly contract. Emits exact primary id, primary child range, exact content-anchor id, content-anchor child range for a given ArtifactRef plus evicted relative path.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "T0-FORK"
@@ -46,7 +46,31 @@
       "ts": "2026-08-12",
       "author": "planner",
       "body": "UNKNOWNS, recorded here because node.py exposes no unknowns writer. 1. Whether an EXACT file-level content-anchor row exists at all is UNVERIFIED. content_anchor_id at crates/hylla-ingest/src/builder/code.rs:428-430 builds one segment of the form hash-content-colon-chain, and T0-P1 observed only child chains such as content-colon-src/a/function. DL-228 mandates four arms regardless. State the finding, do not drop to three. 2. Byte 0x30 as the exclusive upper bound is correct only because every byte below it - dot, dash, space, plus, comma, bang, hash, dollar, percent, ampersand, apostrophe, parens, star - is a legal path character that would otherwise cross-hit. The bound is LOAD-BEARING, not cosmetic. CONTEXT BLOCKS, anchor_state existing: crates/hylla-model/src/scope.rs:36-53 primary, the single-source docstring and corpus_concept_namespace. crates/hylla-model/src/ids.rs:49-77 primary, the three composition primitives. crates/hylla-ingest/src/builder/ids.rs:74-80 supporting, build_id, the sole replay of those three. crates/hylla-ingest/src/builder/code.rs:428-430 primary, content_anchor_id."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "THE SURVEY IS THE MOST VALUABLE THING THIS DROPLET PRODUCED, and it inverts the droplet's own premise. There was no existing id-bounds computation to single-source: eviction today is LOCATOR EQUALITY, not an id range -- the adapter selects on file_path equality with a null version_end. So the helper displaces nothing yet and has zero production callers until the adapter-side droplet lands. WORSE, AND OWED: shipping it made the content-anchor prefix literal appear in a SECOND place. It now exists both here and where the ingest builder formats it, and two literals that must agree byte-for-byte is precisely the drift this droplet was opened to prevent. The follow-on must make the builder source that prefix from hylla-model rather than re-spelling it. Two further compositions duplicate the same derivation and are named in T0-D1-b. Also correctly reported: the exact content-anchor arm is expected to match ZERO rows in the current corpus, because every observed chain is a child -- it is emitted anyway rather than dropped, so the helper's contract does not silently depend on an unverified property of a producer in another crate. That is the right call. And the helper is not re-exported from lib.rs, which is outside its declared paths."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "EvictIdBounds plus evict_id_bounds, 185 inserted lines of which roughly 110 are tests. Pure addition, zero deletions.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 75,
+        "test_loc": 110,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 45,
+          "measured": 75
+        }
+      }
+    }
+  ]
 }

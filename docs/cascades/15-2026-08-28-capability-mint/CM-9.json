@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The admission module doc describes a module that does not exist",
   "objective": "crates/hylla-runtime/src/admission.rs:3-5 asserts, in the present tense, that this module owns a pre-run gate with declared lagom policy loaded via lagom_config::load, a trust check, and refusal when a guarantee is unenforceable on the target adapter. NONE of it is here: rg for lagom over this file returns ONE hit, the doc comment itself, and lagom_config appears only in lib.rs's error enum. The four things the module actually does go unmentioned. THE HAZARD IS SPECIFIC: Hylla ingests this repo and an enrichment agent summarizes this file from its module doc, so the graph learns that hylla-runtime performs a lagom policy load and a trust check on the pre-run path. An agent grounded on that summary reasons about an authority gate that does not exist - confidently wrong about security, which is worse than silent. This is the HYLLA section 8 poisoning hazard reached by a route section 8 does not name: not history narrative, but intended scope stated as current fact.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "CM-6",
@@ -46,6 +46,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "ORDERED BEHIND EVERY OTHER WRITER OF admission.rs. Four droplets now touch that one file - CM-2b, CM-7-2, this node, and the already-landed CM-3 and CM-4 - and the checker caught two unordered pairs of mine in a row as I minted them. The chain is CM-2b then CM-9 then CM-7-2, which puts the comment-only fix between the two test-and-code changes rather than racing either. Worth naming the pattern: I create a node and dispatch in the same breath, so the shared-file check only sees the collision after I have already introduced it. The checker is doing the work my sequencing should."
+    },
+    {
+      "ts": "2026-08-29",
+      "author": "orchestrator",
+      "body": "BYTE-VERIFIED. rg for lagom over admission.rs returns ZERO, so the module no longer claims an authority gate it does not have. The replacement does the thing I most wanted and did not explicitly ask for: it names the unbuilt scope as UNBUILT in its own paragraph - declared-policy load, trust check, refusal on an unenforceable guarantee - and adds the sentence that matters most for a grounded agent, that minting a capability decides NOTHING about whether a run may proceed. That is the honest shape for a module whose neighbours will eventually own the gate. The DL-186 pointer survived, as the clause required. Comment-only diff, plus 8 minus 4, all //! lines, 19 of 19 green."
     }
   ],
   "outcome": null

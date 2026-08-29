@@ -1114,6 +1114,68 @@ mod tests {
         }
     }
 
+    /// Wire names in the admission/capability-mint family. WIDER than anything we
+    /// ship on purpose: a mint spelled a new way must still be caught, and a false
+    /// positive costs one review while a miss costs the allowlist.
+    fn mint_shaped<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+        names
+            .into_iter()
+            .filter(|name| {
+                ["mint", "admission", "capability"]
+                    .iter()
+                    .any(|marker| name.contains(marker))
+            })
+            .collect()
+    }
+
+    /// No MCP tool mints a capability. DL-186: unforgeability rests on the TOOL
+    /// ALLOWLIST — not on the capability digest, not on the audit row. A reader who
+    /// thinks the hash gates something will weaken the allowlist believing the mint
+    /// is protected elsewhere.
+    ///
+    /// ORACLE = the advertised inventory, both arms: `registry::REGISTRY` (the
+    /// committed surface, `planned` entries included) and the live router. The
+    /// crate-graph half — `hylla-mcp` carries no dependency edge on `hylla-runtime`
+    /// — is NOT assertable from here: naming `hylla_runtime` is a compile error,
+    /// not a failing assertion, and a compile error is no oracle. A grep would be
+    /// no oracle either.
+    ///
+    /// Registry↔router PARITY cannot stand in for this: it grades agreement, and a
+    /// mint added to both sides keeps it green.
+    ///
+    /// [`mint_shaped`] carries the control arm — it must NAME a mint when one is
+    /// present, or the two assertions below pass vacuously forever.
+    #[tokio::test]
+    async fn mint_is_not_reachable_through_the_advertised_tool_surface() {
+        assert_eq!(
+            mint_shaped([
+                "hylla_search",
+                "hylla_capability_mint",
+                "hylla_admission_grant"
+            ]),
+            vec!["hylla_capability_mint", "hylla_admission_grant"],
+            "control arm dead: the oracle no longer names a mint-shaped tool"
+        );
+
+        let registered = mint_shaped(crate::registry::REGISTRY.iter().map(|s| s.wire_name));
+        assert!(
+            registered.is_empty(),
+            "mint-shaped tool in the committed surface: {registered:?}"
+        );
+
+        let server = HyllaServer::new(ScopeBinding::unrestricted(), test_storage().await);
+        let routed: Vec<String> = server
+            .visible_router_tools()
+            .into_iter()
+            .map(|t| t.name.to_string())
+            .collect();
+        let callable = mint_shaped(routed.iter().map(String::as_str));
+        assert!(
+            callable.is_empty(),
+            "mint-shaped tool callable through the router: {callable:?}"
+        );
+    }
+
     /// The other half of the tool-identity gate: even a caller that knows a
     /// denied wire name (bypassing `tools/list` entirely) must be turned
     /// away. `ServerHandler::call_tool`'s `RequestContext`/`Peer<RoleServer>`

@@ -37,6 +37,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "M4 CONFIRMED: 01-t0-eviction is listed DO-NOT-START in HANDOFF and is unmigrated to DL-236, so the RED evidence this cascade produces has NO LIVE OWNER on arrival. That does not block recording the RED - it is still the right place for the fix - but the closeout MUST say the receiving cascade is parked and needs DL-236 migration first, rather than implying the defect is routed to active work."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "CROSS-LANE CONTRADICTION, found by the proof lens, and it is between two sibling records rather than against the code -- so one of them is wrong whichever way the underlying carve-out falls. This node declares the c3 deletion EXPECTED RED, on the ground that DL-198 leaves the deleted symbol's nodes and edges open at HEAD forever, and instructs that it be recorded and not fixed. TP-3-D1 runs the SAME three-commit recipe and its acceptance requires each tier to return exactly the graph as of that point, no more and no less, with TP-3 declaring itself PROOF and allowing no RED anywhere. At the c3 point the deleted symbol is, by THIS node's own stated expectation, still open. HANDOFF records that any HEAD query over a corpus that has seen a delete or an edit is unsound until that is fixed. The plan therefore asserts both that c3 is expected-RED and that a query over c3 is exactly right. This must be resolved before the seal lifts: either TP-3-D1's corpus point moves off c3, or its acceptance carries the same named carve-out this node does. Do not resolve it by weakening TP-3-D1 to accept the open rows silently -- that converts a known unsoundness into an unmeasured one."
     }
   ],
   "outcome": null

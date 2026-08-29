@@ -1,0 +1,71 @@
+{
+  "id": "TP-2-A-8f-3",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-8f",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The devserver host declares, resolves and delivers its frontier",
+  "objective": "FIRST OF THE TWO FE HOSTS. Its cascade at crates/hylla-fe-api/src/bin/devserver.rs:481-484 folds DEFAULT_ADDR_TOML with WEIGHTS_DEFAULTS_TOML and nothing else, so this host gains the frontier defaults layer HERE, in the same format string, imported from hylla-config. live_api at :121-132 is where the resolve and the inject go, exactly as it already resolves weights at :122 and injects at :124. THE ORACLE IS THE ONE ITS WEIGHTS SIBLING ALREADY USES AND THAT IS WHY THIS HOST IS TESTABLE AT ALL: live_api_ranks_on_the_declared_weights_not_the_shipped_defaults at :1638-1667 does not read a field off LiveFeApi -- it cannot, the fields are private to the lib crate and this is a bin crate -- it runs the returned api through a real behavioural call and asserts on the OUTCOME. The frontier claim takes that identical shape with ingest_start in place of search and a corpus row in place of a score. Note the suite command carries --features devserver: HYLLA.md section 2.1 records that a bare -p hylla-fe-api runs 44 tests and skips all 16 of this bin, because crates/hylla-fe-api/Cargo.toml:47-49 gates it required-features.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TP-SEAL",
+    "TP-2-A-8f-2"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/bin/devserver.rs"
+  ],
+  "crates": [
+    "hylla-fe-api",
+    "hylla-config"
+  ],
+  "acceptance": [
+    "A devserver cascade carrying a WIDENED frontier declaration yields a LiveFeApi whose real ingest marks a different review_due ancestor set than the same cascade on the shipped default. REFUTING OBSERVATION: identical marked sets, meaning live_api resolved nothing or injected nothing. This is the exact control-versus-declared shape of live_api_ranks_on_the_declared_weights_not_the_shipped_defaults at crates/hylla-fe-api/src/bin/devserver.rs:1638.",
+    "A cascade with NO frontier declaration still starts, on the imported defaults layer folded in beside WEIGHTS_DEFAULTS_TOML at crates/hylla-fe-api/src/bin/devserver.rs:481-484. REFUTING OBSERVATION: a MissingKey refusal from live_api on an undeclared frontier. The layer sits before the file and env layers Cascade::standard appends, so a user declaration still wins.",
+    "A MALFORMED frontier declaration fails live_api through its existing Result, question-mark propagated, no expect and no unwrap. REFUTING OBSERVATION: an out-of-domain relation name that yields an Ok LiveFeApi. The weights resolve at :122 is expect-free at this site for the same reason.",
+    "The defaults text is IMPORTED from hylla-config and the frontier key is resolved ONLY through the resolver TP-2-A-6 mints. REFUTING OBSERVATION: a frontier defaults string literal anywhere in crates/hylla-fe-api, or a cascade resolve call in this bin naming the frontier key directly. The second half is what 8e lacked -- a literal search cannot see a host-local parser, and a direct resolve call is the shape such a parser takes."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:121",
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "live_api -- resolves weights and returns Result, the seam this extends"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:481",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "Cascade::standard folding DEFAULT_ADDR_TOML with WEIGHTS_DEFAULTS_TOML -- the only defaults this process has"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/bin/devserver.rs:1638",
+      "anchor_state": "existing",
+      "kind": "test",
+      "label": "live_api_ranks_on_the_declared_weights_not_the_shipped_defaults -- the behavioural control-vs-declared precedent"
+    },
+    {
+      "ref": "crates/hylla-fe-api/Cargo.toml:47",
+      "anchor_state": "existing",
+      "kind": "manifest",
+      "label": "bin required-features devserver -- why the suite command carries the flag"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 14,
+    "test_loc": 120,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --features devserver -E test(review_frontier)"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

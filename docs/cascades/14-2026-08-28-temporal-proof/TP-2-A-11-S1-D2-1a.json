@@ -42,6 +42,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "SOL FALSIFICATION VERDICT: REFUTED. carries a mechanism-only clause grading edit location, and its claim of one exhaustive in-crate IngestReport literal is false -- there are two, checkpoint_receipt.rs:83 and report.rs:1662. Orchestrator has byte-verified Sol's structural claim that these records carry NO anchor_state metadata at all, which is why their citations were never checked. The seal does NOT lift on this node. Holding the DL-212 transition until the proof lens returns -- one lens is not a ruling."
+    }
+  ],
   "outcome": null
 }

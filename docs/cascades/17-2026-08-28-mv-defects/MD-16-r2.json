@@ -1,0 +1,60 @@
+{
+  "id": "MD-16-r2",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the workflow module rustdoc still narrates development history",
+  "objective": "MD-16 swept this file and left the module rustdoc's fourth paragraph (workflow.rs:10-13) intact. It says engine assembly lives in hylla-runtime 'which this crate does not yet depend on' and that 'wiring the execution leg is a later droplet'. Both are changelog: they describe where the project is in its schedule, not why this module is shaped as it is. HYLLA.md section 8 bans exactly this, and the reason is load-bearing -- Hylla ingests this repo and an agent generates a summary from these bytes. State the CURRENT truth instead: this handler resolves a declaration and returns it; execution is not its concern. Say why that split exists if the code cannot carry it. Name no droplet, no schedule, no 'yet'.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-cli/src/cmd/workflow.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "rg -n 'does not yet",
+    "later droplet",
+    "for now",
+    "will be",
+    "once .* lands' over the file returns ZERO.",
+    "The rustdoc still tells a reader that this handler returns a resolved WorkflowDef rather than executing one -- the fact survives, only the scheduling narration goes.",
+    "The HARDCODE NOTHING paragraph at :5-8 is preserved verbatim.",
+    "cargo nextest run -p hylla-cli green and cargo fmt --check clean."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "rg for the banned phrases over crates/hylla-cli/src/cmd/workflow.rs. cargo nextest run -p hylla-cli. Doc-only; zero production LOC."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "Doc-only, as planned. Orchestrator byte-verified the replacement paragraph at crates/hylla-cli/src/cmd/workflow.rs:10-13 and the untouched HARDCODE NOTHING block at :5-8.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 0,
+        "prod_files": 0
+      },
+      "drift": {}
+    }
+  ]
+}

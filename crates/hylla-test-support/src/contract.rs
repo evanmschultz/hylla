@@ -4177,9 +4177,11 @@ where
 /// guard, previously INVISIBLE to AF8 (an empty `artifact_id` renders a
 /// degenerate `@branch` prefix an id can still sit coherently under). The reject
 /// is the typed [`StorageError::Validation`] carrying
-/// [`NodeError::InvalidScope`] on BOTH backends, ZERO writes. Rides
-/// `ChangeSet::validate` → `NodeCore::validate` → `ArtifactRef::validate`. FAILS
-/// against a pre-fix model whose scope ref was never write-path-validated.
+/// [`ChangeSetError::InvalidScope`] on BOTH backends, ZERO writes: a `ChangeSet`
+/// is single-scope, so a node bearing the bad ref necessarily routes the whole
+/// batch by it and the batch-scope guard is the reachable rejecter. Rides
+/// `ChangeSet::validate` → `ArtifactRef::validate`. FAILS against a model whose
+/// scope ref is never write-path-validated.
 async fn apply_rejects_empty_scope_ref_through_the_port<S, F, Fut>(mk: &F)
 where
     S: Storage,
@@ -4220,9 +4222,7 @@ where
     assert!(
         matches!(
             err,
-            StorageError::Validation(ChangeSetError::Node(NodeError::InvalidScope(
-                ModelError::EmptyArtifactId
-            )))
+            StorageError::Validation(ChangeSetError::InvalidScope(ModelError::EmptyArtifactId))
         ),
         "empty-scope reject must be the typed InvalidScope(EmptyArtifactId), got {err:?}"
     );
@@ -4246,8 +4246,10 @@ where
 /// must reject an EDGE whose declared `Scope::Artifact` ref carries an EMPTY
 /// `artifact_id` (the struct-literal / serde bypass of `ArtifactRef::new`). The
 /// reject is the typed [`StorageError::Validation`] carrying
-/// [`EdgeError::InvalidScope`] on BOTH backends, ZERO writes. Rides
-/// `ChangeSet::validate` → `Edge::validate` → `ArtifactRef::validate`.
+/// [`ChangeSetError::InvalidScope`] on BOTH backends, ZERO writes: the batch
+/// routes by the same single scope the edge declares, and an empty-nodes batch
+/// reaches no item guard at all. Rides `ChangeSet::validate` →
+/// `ArtifactRef::validate`.
 async fn apply_rejects_empty_scope_ref_edge_through_the_port<S, F, Fut>(mk: &F)
 where
     S: Storage,
@@ -4288,9 +4290,7 @@ where
     assert!(
         matches!(
             err,
-            StorageError::Validation(ChangeSetError::Edge(EdgeError::InvalidScope(
-                ModelError::EmptyArtifactId
-            )))
+            StorageError::Validation(ChangeSetError::InvalidScope(ModelError::EmptyArtifactId))
         ),
         "empty edge-scope reject must be the typed InvalidScope(EmptyArtifactId), got {err:?}"
     );

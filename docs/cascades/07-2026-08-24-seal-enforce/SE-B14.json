@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Close the last three silent anchor_text routes",
   "objective": "Three shapes still reach the end of validation with anchor_text uncompared and NOTHING reported, found by an executed probe rather than by reading: anchor_state 'new' carrying an anchor_text, a context_block with an anchor_text and no ref key at all, and a ref that is only whitespace. The second is the worst of the three because the MISSING ref is not reported either - a context_block with no ref is unverifiable by construction and currently passes silently. RE-DERIVE every site; this file has moved four times.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B12"
@@ -40,6 +40,39 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
-  "outcome": null
+  "comments": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "THE SIDE FINDING IS WORTH MORE THAN THE DROPLET, and it was a defect in a rule I wrote. The seal-coverage check classified EVERY unsuffixed plan-QA twin as superseded, because re.sub returns its input UNCHANGED when the pattern does not match -- so testing the substitution result against the node set asked only 'does this twin exist', which is trivially true. The barrier that exists to stop builders dispatching over unrun lenses was inert for the entire non-rerun population. The builder byte-verified it with an executed probe rather than reasoning about it, and routed it up instead of fixing a file it had scoped for something else. I have fixed it: the successor id is now derived only where a round suffix is actually present. Suite 89 of 89. TWO FURTHER ROUTES REPORTED AND NOT BUILT, both correctly out of clause: a whitespace-only or single-character anchor_text still certifies GREEN over any range, which is the same vacuity class as the empty-anchor_text rule already present; and a non-dict context_blocks entry CRASHES the checker with a traceback, which is loud rather than silent but abandons the whole directory with no verdict. Also corrected: the tree holds 18 cascade directories, not the 11 the record claimed. The before-and-after sweep was run back-to-back per directory rather than sequentially, because concurrent agents move the counts -- that methodological care is why its zero-delta result is believable."
+    }
+  ],
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "One rule block, +51/-0 across both files.",
+      "derived": {
+        "prod_symbols": 1,
+        "prod_loc": 23,
+        "test_loc": 28,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 2,
+          "measured": 1
+        },
+        "prod_loc": {
+          "recorded": 25,
+          "measured": 23
+        },
+        "test_loc": {
+          "recorded": 55,
+          "measured": 28
+        }
+      }
+    }
+  ]
 }

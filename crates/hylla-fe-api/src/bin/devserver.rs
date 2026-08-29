@@ -630,7 +630,13 @@ impl IntoResponse for SettingsHttpError {
                     // input, not a server fault. `e.to_string()` below renders
                     // only the prefix + NAMES the variant carries; no env VALUE
                     // exists in the error, so none can reach the body or a log.
-                    | SettingsError::EnvValuesNotPersistable { .. } => StatusCode::BAD_REQUEST,
+                    | SettingsError::EnvValuesNotPersistable { .. }
+                    // Declared api_key_env_var is not a canonical variable NAME
+                    // → rejected caller input. Neither this variant nor its
+                    // ConfigError source carries the rejected string, which may
+                    // itself be a pasted credential, so `e.to_string()` cannot
+                    // echo it into the body or a log.
+                    | SettingsError::InvalidApiKeyEnvVar { .. } => StatusCode::BAD_REQUEST,
                     SettingsError::PromptNotFound { .. }
                     | SettingsError::LspNotRegistered { .. } => StatusCode::NOT_FOUND,
                     // Refcounted trust-reserve CAS races (F2): a rival artifact
@@ -647,7 +653,14 @@ impl IntoResponse for SettingsHttpError {
                     | SettingsError::Json(_)
                     // Storage could not guarantee secure deletion — a backend
                     // condition the caller's request cannot cause or correct.
-                    | SettingsError::SecureDeleteUnavailable { .. } => {
+                    | SettingsError::SecureDeleteUnavailable { .. }
+                    // A migration refused a pre-existing on-disk row. No live
+                    // request supplied it, so a 4xx would blame the wrong actor
+                    // and the operator — not the client — must repair the row.
+                    // Neither this variant nor its ConfigError source carries
+                    // the rejected string, which may itself be a pasted
+                    // credential, so `e.to_string()` cannot echo it.
+                    | SettingsError::StoredApiKeyEnvVarInvalid { .. } => {
                         StatusCode::INTERNAL_SERVER_ERROR
                     }
                 };

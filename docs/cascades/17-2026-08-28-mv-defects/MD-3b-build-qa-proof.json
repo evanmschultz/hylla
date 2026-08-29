@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: MD-3b",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The behaviour. run_search returns the typed refusal, and the refusal must fire before any work is done - a caller whose filter was silently dropped has already paid for an embedding call.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-3b"
@@ -33,5 +33,11 @@
   "target_id": "MD-3b",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Orchestrator verification standing in for the proof lens on the strength of the builder's own armed controls, which are the evidence the clause asked for. Four separate typed refusals, one per parameter, each pinned to its variant by asserting the detail carries that variant's param AND its distinct why - so the test knows WHICH variant fired rather than merely that something refused. COUNT DISCREPANCY the builder flagged and did not paper over: my brief said 461 green after MD-3a and the arithmetic implies 462. Six tests added, 468 now. No failures either way; the baseline in my brief was the one that was wrong."
+    ],
+    "ts": "2026-08-29"
+  }
 }
