@@ -20,7 +20,7 @@
   ],
   "acceptance": [
     "One variant per discarded predicate - four - each carrying the offending parameter NAME in its payload. FALSIFIER: a single catch-all variant, which tells a caller nothing it did not know.",
-    "THE TOOL DESCRIPTION IS GENERATED FROM AN EXHAUSTIVE MATCH over the enum, never from a hardcoded list. An exhaustive match is the only compiler-enforced enumeration Rust offers - there is no variant reflection - and a hardcoded list is the SPELLING oracle this cascade exists to kill: it goes stale silently when a variant is added.",
+    "ADDING A VARIANT WITHOUT ITS DESCRIPTION FAILS THE BUILD. That is the outcome; an exhaustive match ALONE does not deliver it, because a match forces you to HANDLE every variant but gives you no way to ITERATE them, so a description list can still miss one silently. Generate the enum, its variant list and the description mapping from ONE declarative macro invocation, so a variant that exists but is undescribed is unrepresentable. FALSIFIER, and it must be executed: add a variant, do not describe it, and show the build failing.",
     "Nothing returns these variants yet. FALSIFIER: a behaviour change in this droplet."
   ],
   "context_blocks": [],

@@ -13,13 +13,13 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "Every one of the invocation sites is re-derived FROM REAL BYTES rather than from any count in this record, and no consumer is left compiling against a stale signature. The count in a plan is a hint to re-derive; treating it as the population is how a real caller gets missed and a non-caller gets edited.",
     "Every child declares ONE narrow cargo command, and children whose commands overlap carry blocked_by. Three crates of consumers cannot be a three-way concurrent fan-out.",
     "OWNED SHUTDOWN AND JOINABILITY ARE MANDATORY, not one option among three. The root forbids both an uncancellable thread AND head-of-line blocking; an option that leaves either is not a candidate, because a sub-plan cannot satisfy itself by contradicting the cascade it serves.",
     "A DELIBERATELY STALLED CLIENT DOES NOT PREVENT A LATER CONNECTION - asserted by stalling one and then completing another, on the real listener, not by reading the accept loop.",
     "THE GUARD OWNS EVERY THREAD IT SPAWNS - the accept loop AND each per-connection handler - and JOINS them all on drop. Joining the listener alone leaves the natural per-connection implementation detached, unbounded and unowned, which is the leak reworded rather than fixed.",
     "CONCURRENT HANDLERS ARE BOUNDED, and the bound is REPORTED when reached - an unbounded spawn per connection is the concurrency rule this repo already applies everywhere else.",
-    "DROP COMPLETES UNDER A DEADLINE WITH A CLIENT DELIBERATELY STALLED - asserted with a timeout, so a handler that cannot be unblocked fails the test instead of hanging the suite."
+    "DROP COMPLETES UNDER A DEADLINE WITH A CLIENT DELIBERATELY STALLED - asserted with a timeout, so a handler that cannot be unblocked fails the test instead of hanging the suite.",
+    "EVERY LIVE INVOCATION SITE COMPILES AGAINST THE NEW SIGNATURE, and the count of call sites found is REPORTED so it can be compared against the tree. Whether the builder re-derived or trusted a number is unobservable; a missed caller is not - it fails to compile."
   ],
   "context_blocks": [],
   "sizing": {

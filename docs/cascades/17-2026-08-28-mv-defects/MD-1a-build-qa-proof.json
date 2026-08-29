@@ -20,7 +20,8 @@
     "EVERY EXISTING CONSTRUCTION SITE STILL COMPILES AND ITS SUITE PASSES. This is a validity narrowing on a type the whole workspace builds, so the blast radius is the point, not a footnote.",
     "TAB IS REJECTED LIKE EVERY OTHER C0 BYTE, and that rejection is tested. shlex admits tab, which is why leaving the decision open contradicted the clause above it: one clause said reject every byte 0x00 through 0x1f, the next let a builder admit 0x09. An artifact id has no legitimate tab.",
     "BOTH WRITE PATHS REJECT, not just the constructor. artifact.rs documents validate() as the write-path guard mirroring new() precisely because the fields are pub and the type derives Deserialize - so a serde-built ref carrying C0 bytes reaches the write boundary if only new() is hardened. The empty-check already mirrors both; this must too. FALSIFIER: a deserialized ref with a control character passing validate().",
-    "THE WORKSPACE-WIDE CHECK IS ITS OWN VALIDATION ENTRY. A package-scoped run cannot prove every construction site still compiles, and this narrows a type the whole workspace builds - the blast radius IS the risk here."
+    "THE WORKSPACE-WIDE CHECK IS ITS OWN VALIDATION ENTRY. A package-scoped run cannot prove every construction site still compiles, and this narrows a type the whole workspace builds - the blast radius IS the risk here.",
+    "THE REJECTION HOLDS AT EVERY CONSTRUCTION SITE, asserted by constructing an ArtifactRef with a C0 byte through each public constructor and observing a typed refusal. A clause about which command verifies the tree grades the CI recipe, not the code."
   ],
   "context_blocks": [],
   "sizing": {

@@ -51,6 +51,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "THE SEGMENT KEPT THE SINGLE-OBSERVER CLAUSE AFTER BOTH ITS CHILDREN LOST IT. I fixed MD-3 and MD-3b with one string replacement and the segment's own copy was worded differently, so the parent still asked a panicking embedder to prove something about storage while the children asked for two observers. A parent contradicting its children is worse than either being wrong alone."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "MY MECHANISM DOES NOT DO WHAT I SAID IT DOES, AND THE LENS WAS RIGHT TO CATCH IT. I wrote that an exhaustive match is the only compiler-enforced enumeration Rust offers. A match forces you to HANDLE every variant; it gives you no way to ITERATE them, so a description list built beside it can still miss a variant silently - which is the exact staleness the clause exists to prevent. The clause now names the OUTCOME (adding a variant without a description fails the build) and one mechanism that delivers it: generate the enum, its list and its mapping from one macro invocation, so an undescribed variant is unrepresentable. The falsifier must be EXECUTED, not argued."
     }
   ],
   "outcome": null

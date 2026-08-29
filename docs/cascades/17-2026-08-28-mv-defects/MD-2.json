@@ -24,7 +24,7 @@
     "IF AND ONLY IF MD-2a finds the text does NOT reach the caller: a test drives the real tool boundary with a wedged payload-version checkpoint and asserts the pasteable remedy is present in the CALLER-VISIBLE content of the returned CallToolResult.",
     "The returned result is flagged as an error to the caller - assert the is_error discriminant, so a success-shaped result carrying the text still fails.",
     "Every non-payload-version ingest failure keeps its existing protocol-error classification. Assert at least one internal_error case unchanged, so the fix cannot widen into a blanket conversion.",
-    "The four existing assertions at the tool boundary are UPDATED to the new shape rather than deleted, and the record states which one now covers which path."
+    "NO EXISTING ASSERTION IS LOST: the count of assertions at the tool boundary does not fall, and each pre-existing failure path still has one that fails when that path is broken. Observable by breaking each path in turn; a clause asking the author to explain their edits is not."
   ],
   "context_blocks": [],
   "sizing": {
@@ -51,6 +51,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "THE OBJECTIVE STILL ASSERTED THE PREMISE THE ACCEPTANCE HAD ALREADY MADE CONDITIONAL. I rewrote acceptance to name withdrawal as a first-class outcome and left the objective flatly claiming the caller never reads the field. Ninth instance. Objective and acceptance are now the same claim."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "'UPDATE RATHER THAN DELETE, AND STATE WHICH COVERS WHICH' IS A DUTY, NOT AN OUTCOME. Rewritten to what a test can see: the assertion count must not fall and every pre-existing failure path must still have a guard that fails when broken."
     }
   ],
   "outcome": null

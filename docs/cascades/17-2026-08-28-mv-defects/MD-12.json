@@ -62,6 +62,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "THE OBJECTIVE STILL SAID THE DEPENDENCY WAS ABSENT AFTER I ADDED IT - the second time today I have reported a manifest edit as done in a comment and left the objective describing the world before it. A builder reads the objective first and would have stopped at a blocker that no longer exists."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE OBJECTIVE RAISED THE DEPENDENCY AS ABSENT AND THEN ASSERTED IT PRESENT A PARAGRAPH LATER. A reader stops at the first claim. Only the true one survives."
     }
   ],
   "outcome": null

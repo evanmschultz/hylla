@@ -21,7 +21,7 @@
     "hylla-test-support"
   ],
   "acceptance": [
-    "THE TYPESCRIPT READS THE DECLARATION FROM A CONCRETE, NAMED MECHANISM - not 'a generated artifact or equivalent', which names nothing and would let a builder re-spell the literals and call it single-sourced. No generator, artifact or bridge exists today, so the mechanism is part of the deliverable: the Rust emitter writes a JSON artifact that playwright.config.ts imports, OR the config obtains the declaration by invoking the emitter. Pick one, state which, and make it run in the tier's own startup.",
+    "THE TYPESCRIPT READS THE DECLARATION FROM A CONCRETE, NAMED MECHANISM - not 'a generated artifact or equivalent', which names nothing and would let a builder re-spell the literals and call it single-sourced. No generator, artifact or bridge exists today, so the mechanism is part of the deliverable: RULED, so nothing is delegated: the Rust emitter WRITES A JSON ARTIFACT and playwright.config.ts IMPORTS it. Chosen over invoking the emitter from the config because the tier already starts three processes and adding a build-time shell-out to the config would make a Playwright run depend on a cargo build succeeding before Playwright can even parse its own configuration.",
     "A DRIFT CHECK FAILS when the two sides disagree - not a docstring asking a reader not to duplicate, which is what already existed and was defeated across a language boundary where it could not be read. FALSIFIER: changing a leaf in the Rust emitter and the tier still starting with the old value.",
     "NO COMPILED FALLBACK is introduced to make the wiring easier. The devserver must still REFUSE to start with the declaration absent - the CorpusWidthUnresolved control probe must still fire.",
     "THE e2e TIER STILL STARTS UNATTENDED from a cold shell with no api key and no network, graded by running it."
@@ -54,6 +54,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "'A GENERATED ARTIFACT OR EQUIVALENT' NAMED NO MECHANISM, AND NONE EXISTS. That phrasing would be satisfied by re-spelling the literals and asserting they match - the duplication this node exists to remove, wearing a check. The mechanism is now part of the deliverable and the builder must pick one of two named options and say which."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "OFFERING A BUILDER TWO ARCHITECTURES IS EITHER A DECISION I OWE OR A SUB-PLAN, AND IT IS NOT A DROPLET. Ruled: the emitter writes a JSON artifact and the config imports it. Invoking the emitter from the config would make Playwright unable to parse its own configuration until a cargo build succeeded, which is a worse failure mode than a stale artifact a drift check catches."
     }
   ],
   "outcome": null

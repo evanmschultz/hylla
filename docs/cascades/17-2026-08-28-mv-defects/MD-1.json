@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "Shell-safe abandon remedy",
-  "objective": "SECURITY, and it leads because it is the only defect here that can execute code. abandon_ingest_remedy at crates/hylla-storage/src/error.rs:30 (anchor_state existing) interpolates artifact_id and branch raw into a pasteable shell command. Those values arrive from ingest input, which HYLLA section 1 treats as UNTRUSTED: a space splits into extra argv and a metacharacter executes when the operator pastes. TWO renderers consume the fn and both inherit the fix - the port Display at crates/hylla-storage/src/error.rs:238-242 and the adapter Display at crates/hylla-storage-libsql/src/lib.rs:189-195, both anchor_state existing. FIX: quote both interpolated values with shlex::try_quote, which IS the POSIX escaper - shlex 2.0.1 is already pinned at crates/hylla-storage/Cargo.toml:12 and resolved in Cargo.lock via cc, so no manifest edit is owed. NO shell_quote_arg symbol is minted; using the crate is the point. The strengthened referent test likewise uses shlex::split rather than a hand-rolled splitter. REJECTION OF CONTROL CHARACTERS IS NOT THIS DROPLET'S - it belongs at the PARSE BOUNDARY where the value enters, and MD-1a owns it. A Display impl cannot fail loud, so placing it here was unbuildable.",
+  "objective": "SECURITY, and it leads because it is the only defect here that can execute code. abandon_ingest_remedy at crates/hylla-storage/src/error.rs:30 (anchor_state existing) interpolates artifact_id and branch raw into a pasteable shell command. Those values arrive from ingest input, which HYLLA section 1 treats as UNTRUSTED: a space splits into extra argv and a metacharacter executes when the operator pastes. TWO renderers consume the fn and both inherit the fix - the port Display at crates/hylla-storage/src/error.rs:238-242 and the adapter Display at crates/hylla-storage-libsql/src/lib.rs:189-195, both anchor_state existing. FIX: quote both interpolated values with shlex::try_quote, which IS the POSIX escaper - shlex 2.0.1 is already pinned at crates/hylla-storage/Cargo.toml:12 and resolved in Cargo.lock via cc, so no manifest edit is owed. NO shell_quote_arg symbol is minted; using the crate is the point. The strengthened referent test likewise uses shlex::split rather than a hand-rolled splitter. REJECTION OF CONTROL CHARACTERS IS NOT THIS DROPLET'S - it belongs at the PARSE BOUNDARY where the value enters, and MD-1a owns it. A Display impl cannot fail loud, so placing it here was unbuildable.THE CONTRACT IS AN OBSERVABLE, NOT A HELPER. What must hold is that each value renders as exactly one argv element after shell-splitting, with metacharacters inert, and that a C0 control byte produces NO pasteable command at all - shlex cannot escape 0x00-0x1f or 0x7f and upstream calls that SEVERE for a pty destination, so quoting is not available there and the only safe render is none. Which helper achieves the first half is the builder's to choose; a correct alternative must not fail the clause and a wrong implementation calling the right helper must not pass it.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -78,6 +78,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "MY CLAUSE NAMED THE HELPER INSTEAD OF THE RESULT. Prescribing shlex::try_quote and 'errors handled' tells a builder what to call and gives a test nothing to assert - a different correct implementation would fail the clause and a wrong one calling the right helper would pass it. Rewritten to the observable: token count and token contents after shell-splitting the rendered line, and for the control-byte case, that NO pasteable command is produced at all."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE OBJECTIVE STILL NAMED THE HELPER AFTER I REWROTE THE ACCEPTANCE TO NAME THE RESULT. Prescribing a function is a contract a correct alternative fails and a wrong implementation passes. Both fields now state the observable."
     }
   ],
   "outcome": null,

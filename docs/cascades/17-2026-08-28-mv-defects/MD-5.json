@@ -21,9 +21,9 @@
   ],
   "acceptance": [
     "The refusal message is asserted by equality against a full expected string built from the artifact, the candidate, the found version and the expected version as separate values. Deleting the found-version fragment from the port Display must turn this RED. State the observed failure from an actual mutated run, because a QA twin cannot execute a discrimination mutation.",
-    "The expected string is CONSTRUCTED from the same inputs the test fed in, never copied from a captured run of the code under test. An expectation snapshotted from the subject is the same class of defect being fixed here.",
     "The port-versus-adapter equality assertion at ingest_checkpoint.rs:3040-3047 survives unmodified and is named in the report.",
-    "The zero-mutation readback at :3048-3050 and the abandon-reopens leg after :3052 are untouched. This droplet changes the message oracle only."
+    "The zero-mutation readback at :3048-3050 and the abandon-reopens leg after :3052 are untouched. This droplet changes the message oracle only.",
+    "THE EXPECTED STRING IS DERIVED FROM THE FIXTURE AT TEST TIME, never written as a constant. Authorship is unobservable - a pasted literal and a hand-typed one are identical bytes - so the clause demands a derivation the reader can see. FALSIFIER: changing the fixture and the expectation not moving with it."
   ],
   "context_blocks": [],
   "sizing": {
@@ -40,6 +40,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SECOND NODE CARRYING THE UNOBSERVABLE-AUTHORSHIP CLAUSE. I fixed it on MD-7 and did not sweep for siblings, so the identical sentence survived here. Same rewrite: demand a derivation, not an origin."
+    }
+  ],
   "outcome": null
 }
