@@ -1,0 +1,45 @@
+{
+  "id": "TP-2-A-11-S1-D2-3",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-11-S1-D2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Carry the undetectable set into the seed and onto the report",
+  "objective": "D2-1 landed the wire empty; this fills it from the real diff and proves the value survives the two paths that matter. Separate from D2-2 so neither droplet leaves half the diff result unread: D2-2 consumes the changed ids, this consumes the undetectable ones.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-2-A-11-S1-D2-2"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/pipeline.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "The ReceiptSeed literal takes the diff's undetectable set instead of Vec::new(). The seed is built BEFORE the apply, so the value is persisted in the checkpoint - which is what makes the next two clauses reachable at all.",
+    "AN INGEST CONTAINING DOCUMENT ROOTS WITH NO LOCATED DESCENDANT PRODUCES A REPORT NAMING THEM - asserted on the returned IngestReport, EXACTLY those ids, NON-EMPTY, never on a function return value. FALSIFIER: such a run whose report says nothing about them.",
+    "THE FIELD SURVIVES FINALIZATION: stop after apply, retry to finalize, assert the SAME exact ids on the finalized report.",
+    "THE FIELD SURVIVES REPLAY: a third call returning through the finalized-checkpoint decoder yields a report EQUAL to the finalized one, including this field.",
+    "THE SET IS DETERMINISTICALLY ORDERED. It enters the receipt seed, which feeds the write digest, so an order derived from HashMap iteration makes receipts non-reproducible. FALSIFIER: one repo ingested into two fresh stores yielding different orderings."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 4,
+    "test_loc": 75,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(undetectable_document_roots_reach_the_report)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

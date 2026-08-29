@@ -1,0 +1,38 @@
+{
+  "id": "MD-18-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: MD-18",
+  "objective": "Attack to REFUTE. Hunt: a parameter space still spot-checked at one point; an expectation computed from the code under test; a clause no test can fail; an oversize droplet.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-18"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ALL THREE temporal arms are exercised - At, Before and AtOrBefore - each asserting the ranking decays from the QUERY BOUND rather than from live HEAD. FALSIFIER: deleting any one arm from the production match and the suite staying green.",
+    "THE BOUND IS NOT A SINGLE HARD-CODED VALUE. At least two distinct bounds are exercised, so an implementation returning results for one literal snapshot fails. FALSIFIER: replacing the resolved bound with the constant 2 and the suite staying green - run that mutation and report it.",
+    "THE EXISTING assert_ne CONTROL SURVIVES. It is what stops the equality assertion being computed from the function under test; removing it while widening coverage would trade one gap for another.",
+    "ZERO production LOC change. If the arms cannot be covered without touching production code, STOP and report - that would mean the arms are not reachable, which is a larger finding than this droplet."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-18",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -87,6 +87,31 @@
           "measured": 191
         }
       }
+    },
+    {
+      "ts": "2026-08-28",
+      "by": "sol-falsification",
+      "basis": "Sol HIGH re-derivation, superseding the proof lens's 7/109 which itself superseded my 3/90. Over the DL-143 hard cap by any of the three counts. Recorded beside the planner's estimate, never over it; the spread between two independent lenses is itself worth keeping.",
+      "derived": {
+        "prod_symbols": 11,
+        "prod_loc": 186,
+        "test_loc": 191,
+        "prod_files": 3
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 3,
+          "measured": 11
+        },
+        "prod_loc": {
+          "recorded": 90,
+          "measured": 186
+        },
+        "test_loc": {
+          "recorded": 60,
+          "measured": 191
+        }
+      }
     }
   ]
 }

@@ -25,7 +25,8 @@
     "The raw partition Hylla produced is retained as an artifact alongside the CD-2 baseline, so the number can be recomputed by a third party. A recorded figure with no retained partition is not evidence.",
     "The record names the exact declared configuration the run used - algorithm, resolution, edge set, bounds and seed - and the corpus identity, snapshot pin and branch it ran against. A number with no declaration attached cannot be reproduced and fails this clause.",
     "The record states, as measured wall-clock and peak memory over the real corpus, what detection cost at this scale. SPEC DES-140 records that cost and scale claims are currently extrapolated rather than measured at Hylla scale, so this probe is where that gap closes or is explicitly reported as still open.",
-    "Where the two partitions disagree, the record names at least one concrete disagreement and its structural cause, rather than reporting an aggregate alone. An aggregate cannot distinguish a systematic difference in objective from a defect in the projection, and that distinction is the whole point of measuring."
+    "Where the two partitions disagree, the record names at least one concrete disagreement and its structural cause, rather than reporting an aggregate alone. An aggregate cannot distinguish a systematic difference in objective from a defect in the projection, and that distinction is the whole point of measuring.",
+    "THIS PROBE IS NON-GATING BY DESIGN and the root no longer asks otherwise. The root's bar is capability PRESENCE - that a real topological algorithm exists, runs and returns a partition. This node MEASURES a comparison; it does not decide whether the cascade succeeded, and a disagreement recorded here is a finding rather than a failure."
   ],
   "context_blocks": [],
   "sizing": {
@@ -42,6 +43,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "DANGLING CROSS-REFERENCE REPAIRED. This node pointed at the root's fifth acceptance clause after I had REPLACED that clause, so it cited text that no longer existed and still described the comparison as answering to a gate the root had stopped asking for. Non-gating is now stated here rather than inferred from a clause that is gone."
+    }
+  ],
   "outcome": null
 }

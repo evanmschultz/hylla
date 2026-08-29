@@ -32,7 +32,7 @@
   "validation_plan": [],
   "unknowns": [],
   "seams": [],
-  "require_children_complete": false,
+  "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
   "comments": [
@@ -40,6 +40,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "COMPOSITION BROKE IN BOTH DIRECTIONS AND THE SEAL'S OWN CLAUSE CAUGHT IT. Root clause 7 - records carry the scope they shipped - had NO leaf, and MD-14 and MD-15 mapped to no root clause. Clause 7 is also not leaf work: it is a bookkeeping discipline on how I write records, which belongs in the methodology and in my own review, not in a cascade that fixes shipped code. Dropped from the root and replaced by the two clauses the orphaned leaves actually discharge. The irony is recorded rather than smoothed over: a finding in this same review is a live instance of the clause I just removed."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "require_children_complete was FALSE on a cascade root holding fourteen open build droplets, which would have let the root report complete over unfinished children. Set true."
     }
   ],
   "outcome": null,

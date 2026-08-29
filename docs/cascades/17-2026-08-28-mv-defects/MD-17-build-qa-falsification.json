@@ -1,0 +1,38 @@
+{
+  "id": "MD-17-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: MD-17",
+  "objective": "Attack to REFUTE. Hunt: a bound so loose it rejects nothing realistic; the rejected string reaching any rendering; a residual claimed closed; an error naming the offending value.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-17"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A LENGTH BOUND REJECTS THE REALISTIC CASE. Real env var names are short; API keys are long. The bound is a declared constant with a stated rationale, and a name longer than it is a TYPED error. FALSIFIER: a 96-character uppercase alphanumeric string accepted as a name.",
+    "THE TYPED ERROR STILL NAMES ONLY THE DECLARATION, NEVER THE REJECTED STRING. This is the whole point - the rejected string may BE the secret, so echoing it into an error message would leak exactly what the bound exists to stop. FALSIFIER: the rejected string appearing in any rendering of the error, Display, Debug or alternate.",
+    "THE RESIDUAL IS DOCUMENTED IN THE RUSTDOC, plainly: a short name-shaped secret still passes, and no validator can tell it from a name. An undocumented residual reads as a closed hole.",
+    "The clause on TS-C1 that this refutes is REWORDED to what the path achieves - no value is accepted KNOWINGLY, and no value is ever rendered - rather than left claiming a guarantee the code cannot make."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-17",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -59,6 +59,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "CONVERTED TO A SEGMENT: ITS CONTRACT WAS A SUB-PLAN'S WEARING A DROPLET'S KIND. It changes pipeline, receipt and report symbols across four production files, which is over the RISKY cap before a single line is written. This is the SECOND node in this cascade to carry a sub-plan's scope under kind=build, after TP-2-A-8d, and both were caught by the same lens rather than by me - the pattern is that I size a node by how simple its SENTENCE is instead of by how many symbols its sentence implies. Children are owed before anything here dispatches."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR RULING ON THE PLANNER'S BLOCKER - THE PREDICATE ASCENDS. The planner byte-verified that EVERY document root mints locator None (doc.Doc docload.rs:205, doc.File doc.rs:317, doc.Page docload.rs, doc.Chunk chunk.rs) and that doc.Section doc.rs:344-365 is the ONLY located document kind and is NOT a root. Under the predicate as written the changed set is ALWAYS EMPTY on both routes and the undetectable set is every root, so the whole leg would ship a mark that can never fire - a vacuous green, which is the failure the acceptance clauses exist to prevent. The probe flagged this for the pdfium route only; the markdown route has the identical property and nothing measured it. RULED: option (c). A document root is CHANGED exactly when one of its located descendants' file_raw_hash differs from the prior entry. This needs no schema change, uses the one located kind that exists, and matches the semantics - a document's root has no bytes of its own, so its change IS its content's change. file_raw_hash is a WHOLE-FILE hash, so ANY ONE located descendant decides the whole file and the walk is cheap. Option (b), a byte-derived field on the root, is cleaner in principle and is hylla-model schema work the parent already ruled out of budget; it stays available if the ascent proves insufficient. THE HONEST CONSEQUENCE, which is not a defect but the invariant working: a document root with NO located descendant - a PDF yielding only pages and chunks - remains UNDETECTABLE, and that is exactly why the undetectable set must reach the report. Detect where we can, REPORT what we cannot."
     }
   ],
   "outcome": null,

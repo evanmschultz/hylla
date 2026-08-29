@@ -1,0 +1,47 @@
+{
+  "id": "CM-7-2",
+  "cascade": "capability-mint",
+  "parent": "CM-7",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Mint pins the scope it was granted for",
+  "objective": "The record type and the writer. AdmissionRecord gains three fields and record_admission persists them; the eight-column secret lock becomes an eleven-column one. Separated from the CLI arguments so the storage shape lands before anything asks an operator to supply it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "CM-7-1"
+  ],
+  "paths": [
+    "crates/hylla-audit/src/model.rs",
+    "crates/hylla-audit/src/lib.rs",
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-audit",
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "AdmissionRecord carries artifact_id, branch and snapshot, and record_admission persists all three. Round-trip by capability hash returns them unchanged.",
+    "THE SECRET LOCK GROWS WITH THE TABLE: the enumeration asserts ELEVEN columns contain no token, not the original eight. A lock that enumerates a stale column list is the exact shape of check that passes while the thing it guards changed underneath it.",
+    "EMPTY IS REFUSED. An empty artifact_id, branch or snapshot is a typed error at the write boundary, never stored - HYLLA section 1 makes ArtifactRef's branch mandatory non-empty and a scope column that can hold an empty string is not a scope.",
+    "Comparison at admit is STILL out of scope. Nothing here reads these columns back for an authority decision, and the rustdoc says so plainly rather than leaving a reader to assume otherwise."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 60,
+    "test_loc": 90,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-audit -p hylla-runtime -E 'test(admission)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

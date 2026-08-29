@@ -1,0 +1,38 @@
+{
+  "id": "CM-7-2-build-qa-proof",
+  "cascade": "capability-mint",
+  "parent": "CM-7",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "Build-QA proof: CM-7-2",
+  "objective": "Re-derive against real bytes and RUN the validation plan. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The record type and the writer. AdmissionRecord gains three fields and record_admission persists them; the eight-column secret lock becomes an eleven-column one. Separated from the CLI arguments so the storage shape lands before anything asks an operator to supply it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CM-7-2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "AdmissionRecord carries artifact_id, branch and snapshot, and record_admission persists all three. Round-trip by capability hash returns them unchanged.",
+    "THE SECRET LOCK GROWS WITH THE TABLE: the enumeration asserts ELEVEN columns contain no token, not the original eight. A lock that enumerates a stale column list is the exact shape of check that passes while the thing it guards changed underneath it.",
+    "EMPTY IS REFUSED. An empty artifact_id, branch or snapshot is a typed error at the write boundary, never stored - HYLLA section 1 makes ArtifactRef's branch mandatory non-empty and a scope column that can hold an empty string is not a scope.",
+    "Comparison at admit is STILL out of scope. Nothing here reads these columns back for an authority decision, and the rustdoc says so plainly rather than leaving a reader to assume otherwise."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CM-7-2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

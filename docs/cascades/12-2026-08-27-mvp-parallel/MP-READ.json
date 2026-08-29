@@ -70,6 +70,31 @@
           "measured": 114
         }
       }
+    },
+    {
+      "ts": "2026-08-28",
+      "by": "sol-falsification",
+      "basis": "Sol HIGH re-derivation, superseding the proof lens's ~104. Over the DL-143 hard cap on symbols and prod LOC by every count taken. Recorded beside the planner's 3/95, never over it.",
+      "derived": {
+        "prod_symbols": 5,
+        "prod_loc": 150,
+        "test_loc": 114,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 3,
+          "measured": 5
+        },
+        "prod_loc": {
+          "recorded": 95,
+          "measured": 150
+        },
+        "test_loc": {
+          "recorded": 80,
+          "measured": 114
+        }
+      }
     }
   ]
 }

@@ -1,0 +1,42 @@
+{
+  "id": "TS-C1-build-qa-falsification-r2",
+  "cascade": "d25-slice",
+  "parent": "TS",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification rerun: TS-C1",
+  "objective": "Attack to REFUTE the shipped work. Hunt: a vacuous test shape; an acceptance clause no test can fail; a claim in the record the diff does not support; scope the builder exceeded; a validation run that did not cover a crate consuming what changed. TARGET OBJECTIVE: BLOCKER FOUND IN PLANNING, in a crate no prior plan touched. resolve_secret_from_env takes an EnvVarName, whose tuple field is PRIVATE and whose only constructor is a private validator. Existing callers receive one from a cascade-produced provider config, so a NAME read out of settings.db CANNOT become an EnvVarName - and xtask env-guard forbids the std::env::var workaround because hylla-config is the sole permitted env reader. Without this, FORK-3's injection cannot be written at all.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A public fallible constructor turns a declared NAME string into an EnvVarName, applying the SAME validation the private path applies. Do not weaken or duplicate that validation - reuse it.",
+    "An invalid name is REFUSED with a typed error naming the DECLARATION that supplied it - never the rejected string itself, which may be a pasted secret VALUE, never coerced.",
+    "hylla-config remains the sole reader of std::env - this adds a constructor, not a second reader. cargo xtask env-guard must stay green.",
+    "No VALUE is accepted, stored, logged or rendered anywhere on this path."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TS-C1",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol HIGH, and THIS IS THE MOST IMPORTANT FINDING OF THE SESSION. EnvVarName::parse accepts any uppercase-or-underscore-leading ASCII name, so a pasted SECRET VALUE that happens to be name-shaped - SECRET123, or any uppercase alphanumeric API key - is ACCEPTED, STORED and Debug-renderable. That contradicts the clause 'No VALUE accepted, stored, logged or rendered on this path' and lands on the one rule the developer has stated most emphatically: settings.db must never hold an env var VALUE. The proof lens graded this clause SUPPORTED because it verified the path never handles a value BY DESIGN; Sol asked instead whether a value could ENTER through the NAME door, and it can. That is exactly the difference between the two lenses and exactly why one is not a substitute for the other. Routed to MD-17, which must also reword this clause to what the code can actually guarantee."
+    ],
+    "ts": "2026-08-28"
+  }
+}

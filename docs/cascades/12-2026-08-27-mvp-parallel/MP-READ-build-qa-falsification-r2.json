@@ -1,0 +1,42 @@
+{
+  "id": "MP-READ-build-qa-falsification-r2",
+  "cascade": "mvp-parallel",
+  "parent": "MP",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification rerun: MP-READ",
+  "objective": "Attack to REFUTE the shipped work. Hunt: a vacuous test shape; an acceptance clause no test can fail; a claim in the record the diff does not support; scope the builder exceeded; a validation run that did not cover a crate consuming what changed. TARGET OBJECTIVE: BYTE-VERIFIED PRODUCT GAP. The registry ships hylla_gdd_commit, hylla_gdd_abandon and hylla_gdd_resume and there is NO READ TOOL - the full wire-name list carries no region-read and no whole-file-read surface. So HYLLA.md section 1's stated product goal, that agents edit through Hylla's GDD tools and never their built-in file tools, is UNIMPLEMENTABLE: an agent must use its builtin Read to know what to edit. Editing without reading is half a loop.",
+  "status": "failed",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "An agent can read a REGION and a WHOLE FILE through MCP, so the edit loop never requires a builtin file tool. Prove the loop closes: read a region, edit it using what was read, and show the edit apply.",
+    "The read surface honours the SAME authority gating as the write legs - trust, and the lagom-pinned scope. A read tool that escapes the boundary the write tools respect is a security defect, not a convenience.",
+    "Whole-file read must work for a locator-less code.File node, since that is what a whole-file node carries.",
+    "Registry and router stay in bidirectional parity - that pairing is test-locked; keep it green."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MP-READ",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol HIGH. Two findings. (1) The cited SHA lacked BOTH later authority gates - the same temporal-attribution defect the proof lens surfaced independently, so two lenses agree the node did not deliver clause 2 and a later fix did. (2) The DL-143 re-measurement is 5 symbols and 150 code-plus-rustdoc LOC, not the ~104 the proof lens derived and not the 3/95 I recorded. Three numbers from three sources, none of them the record's. Over the hard cap on both axes by every count."
+    ],
+    "ts": "2026-08-28"
+  }
+}

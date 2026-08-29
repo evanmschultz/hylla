@@ -72,6 +72,31 @@
           "measured": 24
         }
       }
+    },
+    {
+      "ts": "2026-08-28",
+      "by": "sol-falsification",
+      "basis": "Sol HIGH re-derivation. Three production symbols is DL-143's hard bar. Mechanical subcommand wiring in this crate cannot cost fewer: the command enum, the action enum and the dispatch arm are one indivisible edit. Recorded as a knowing exception, not as a pass.",
+      "derived": {
+        "prod_symbols": 3,
+        "prod_loc": 24,
+        "test_loc": 24,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 3
+        },
+        "prod_loc": {
+          "recorded": 14,
+          "measured": 24
+        },
+        "test_loc": {
+          "recorded": 20,
+          "measured": 24
+        }
+      }
     }
   ]
 }

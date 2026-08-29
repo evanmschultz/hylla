@@ -1,0 +1,51 @@
+{
+  "id": "TP-2-A-11-S1-D2-2",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-11-S1-D2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Compute the diff pre-apply, mark post-apply gated on newly_applied",
+  "objective": "The placement seam the probe settled, kept whole because its halves can only be graded together: the diff must be bound while the prior-state reader and the candidate set are both live, and the mark must fire after the apply on the flag. Splitting them leaves the carry across the changeset move untested, which IS the join.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TP-2-A-11-S1-D2-1",
+    "TP-2-A-11-S1-D1",
+    "TP-2-A-8",
+    "TP-2-A-8c"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/pipeline.rs"
+  ],
+  "crates": [
+    "hylla-ingest",
+    "hylla-storage"
+  ],
+  "acceptance": [
+    "The diff call sits between the reader construction and the changeset move, reads the prior map through the reader and the candidates through the changeset, and binds the result to a local that OUTLIVES the move. FALSIFIER: a local scoped to end before the apply - it does not compile, which is the point.",
+    "The mark fires AFTER validate_checkpoint_payload and BEFORE the Finalized early return, gated on outcome.newly_applied. Gating on checkpoint-ABSENCE is insufficient and the probe proved it: newly_applied false is reachable even when the earlier read saw no checkpoint.",
+    "FIRST assert the marked set is NON-EMPTY and EXACTLY the expected ancestor ids read back off real on-disk libsql; THEN assert the replay adds no writes and leaves it unchanged. A count-unchanged assertion alone is a DEFECT - it passes with zero marks on both ingests. Enumerate rows or use count(review_due); count(*) is BANNED per DL-192, and there is NO review_due index, so the readback enumerates.",
+    "THE DIGEST-CONFLICT PATH MARKS ZERO, proven as an accept-vs-control PAIR in one test: drive the conflict and assert the marked count is identical to the pre-call enumeration, alongside a control proving the mark is capable of firing on the accepting path. A bare zero is unfalsifiable.",
+    "THE FINALIZE-AND-REPLAY PATH MARKS ZERO, exercised through the existing stop-after-apply seam: stop, retry to finalize, replay. The marked set after all three equals the set after the first.",
+    "ZERO new production symbols on the WRITE path - it calls the writer TP-2-A-8 creates, never a second copy. Observable as an added symbol in the diff rather than as a reviewer's impression.",
+    "ENFORCE-THE-DECLARATION, inherited from TP-2-A-8c which assigned this falsifier to the consumer: when the changed set is NON-EMPTY and the pipeline's frontier is None, ingest returns a TYPED error and marks nothing. It does NOT refuse a frontier-less ingest with nothing to mark - that would redden the existing construction sites 8c exists to keep compiling."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 18,
+    "test_loc": 140,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(document_revision_mark)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -25,8 +25,7 @@
     "The algorithm identity is a resolved config value, so a declaration naming an algorithm the build cannot run is a typed error at resolution time rather than a silent substitution of whichever algorithm was linked. A resolver that accepts any string and picks an implementation by internal preference order fails this clause.",
     "A typo'd key in the community section is a loud parse error rather than a silently ignored stray field, discriminated by a test whose config differs from a passing one only in the spelling of one key.",
     "Every resolved value carries provenance identifying the layer that set it, so an operator can tell a declared resolution from a defaulted one. A resolved struct that returns bare values with no provenance fails this clause.",
-    "NO COMPILED DEFAULT FOR ANY PARTITION-AFFECTING PARAMETER - not the algorithm, not the seed, not the stopping bounds, not the resolution, and not the split or cohesion thresholds the parity floor carries as bare module constants. Each is a resolved declaration and a MISSING one is a TYPED ABSENCE ERROR. Forbidding compiled defaults for resolution alone would leave every other knob arriving through a defaults layer, which is the same violation wearing one fewer name.",
-    "THE NO-INVOCATION ASSERTION BELONGS TO THE CALLER UNIT, not here. This droplet owns the typed resolver and its absence error; proving detection never RUNS without a declaration needs a caller, and this crate has none."
+    "NO COMPILED DEFAULT FOR ANY PARTITION-AFFECTING PARAMETER - not the algorithm, not the seed, not the stopping bounds, not the resolution, and not the split or cohesion thresholds the parity floor carries as bare module constants. Each is a resolved declaration and a MISSING one is a TYPED ABSENCE ERROR. Forbidding compiled defaults for resolution alone would leave every other knob arriving through a defaults layer, which is the same violation wearing one fewer name."
   ],
   "context_blocks": [],
   "sizing": {
@@ -53,6 +52,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "THE CLAUSE HAD NO PLACEABLE SITE. This droplet edits a CONFIG crate; 'detection never runs' is an assertion about the SEARCH path, which this droplet cannot reach and whose test would have to live in a crate outside its paths. A clause a droplet's own tests structurally cannot express is not a weak clause, it is an unenforceable one. Deleted here; the behaviour it wanted belongs to CD-5, which owns the hosts."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SCOPE COMMENTARY REMOVED FROM ACCEPTANCE. My clause explaining that the no-invocation assertion belongs to the caller unit was a note about what this droplet does NOT do - true, useful, and not an oracle. Acceptance is what a test can fail; a sentence delegating work elsewhere can never fail. Deleted here; the delegation is recorded in the comment where it belongs, and CD-5 owns the assertion."
     }
   ],
   "outcome": null,

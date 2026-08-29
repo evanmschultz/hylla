@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "The pure changed-document-root diff",
-  "objective": "PURE, no storage, no LLM - so the predicate is unit-testable without a database. The probe named the oracle: Locator.file_raw_hash inequality between the prior node map and the candidate set.",
+  "objective": "PURE, no storage, no LLM - so the predicate is unit-testable without a database. The oracle is Locator.file_raw_hash inequality between the prior node map and the candidate set, read at the located DESCENDANT and attributed to the document ROOT, because roots carry no locator.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -20,18 +20,19 @@
     "hylla-ingest"
   ],
   "acceptance": [
-    "One pub fn returning the ids whose Locator.file_raw_hash DIFFERS from the prior entry for the same id.",
-    "PRESENCE IN THE CANDIDATE SET IS NOT A CHANGE SIGNAL, and the falsifier is a fixture fact: the probe measured a node carrying an IDENTICAL file_raw_hash across two snapshots that still re-opened at a new version. Such a node MUST be absent from the returned set.",
-    "LOCATOR-LESS NODES ARE REPORTED, NEVER SILENTLY DROPPED. The pdfium route mints doc.Doc with locator None, so it carries no byte-derived field; the fn returns those ids as an explicitly UNDETECTABLE set, and D2 carries that set into the ingest REPORT - an internally returned value nobody surfaces is a silent cap wearing a return type. Omitting them silently is the NO SILENT CAPS violation this clause exists to prevent.",
+    "One pub fn returning the DOCUMENT ROOT ids whose content changed, decided by ASCENT: a root is changed when one of its located descendants' Locator.file_raw_hash differs from the prior entry for that descendant. Roots carry no locator of their own, so a predicate reading the root's own hash returns the empty set on every real input.",
+    "PRESENCE IN THE CANDIDATE SET IS NOT A CHANGE SIGNAL, and the falsifier is a fixture fact: the probe measured a node carrying an IDENTICAL file_raw_hash across two snapshots that still re-opened at a new version. Such a node's root MUST be absent from the returned set.",
+    "A DOCUMENT ROOT WITH NO LOCATED DESCENDANT IS REPORTED AS UNDETECTABLE, never silently dropped. A PDF yielding only pages and chunks has no located descendant at all; the fn returns those root ids as an explicitly UNDETECTABLE set and D2-3 carries it into the ingest REPORT. An internally returned value nobody surfaces is a silent cap wearing a return type.",
     "An empty prior - a first ingest - yields an EMPTY changed set, never everything.",
     "Pure: no storage read, no LLM call. It marks nothing itself.",
-    "A LOCATED NODE IN A CHANGED FILE THAT IS NOT A DOCUMENT ROOT IS ABSENT FROM THE SET. Without this clause the restriction lives only in the function NAME: file_raw_hash is a WHOLE-FILE hash, so returning every located node in a changed file passes every other clause, and the writer would then mark whole code files stale - re-introducing the exact false-positive class TP-2-C-1 exists to kill."
+    "THE RETURNED IDS ARE DOCUMENT ROOTS ONLY - never the located descendants the decision was read from, and never a located node in a changed CODE file. file_raw_hash is a WHOLE-FILE hash, so returning every located node in a changed file passes every other clause and the writer would then mark whole code files stale, re-introducing the exact false-positive class TP-2-C-1 exists to kill.",
+    "BOTH DOCUMENT ROUTES ARE FIXTURED - the markdown route as well as the pdfium one. The blocker that forced this design was missed because only the pdfium route had been measured."
   ],
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 1,
-    "prod_loc": 30,
-    "test_loc": 45,
+    "prod_loc": 45,
+    "test_loc": 70,
     "prod_files": 1
   },
   "validation_plan": [
@@ -47,6 +48,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "SYMBOL COUNT MAY BE 2, NOT 1, and that is fine: returning both a changed set and an explicitly-undetectable set is a named struct plus the fn under section 8's typed-value posture. Recorded as 1; build-QA should read 2 as correct rather than an overrun. Still under the three-symbol hard cap either way."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "ORCHESTRATOR RULING ON THE PLANNER'S BLOCKER - THE PREDICATE ASCENDS. The planner byte-verified that EVERY document root mints locator None (doc.Doc docload.rs:205, doc.File doc.rs:317, doc.Page docload.rs, doc.Chunk chunk.rs) and that doc.Section doc.rs:344-365 is the ONLY located document kind and is NOT a root. Under the predicate as written the changed set is ALWAYS EMPTY on both routes and the undetectable set is every root, so the whole leg would ship a mark that can never fire - a vacuous green, which is the failure the acceptance clauses exist to prevent. The probe flagged this for the pdfium route only; the markdown route has the identical property and nothing measured it. RULED: option (c). A document root is CHANGED exactly when one of its located descendants' file_raw_hash differs from the prior entry. This needs no schema change, uses the one located kind that exists, and matches the semantics - a document's root has no bytes of its own, so its change IS its content's change. file_raw_hash is a WHOLE-FILE hash, so ANY ONE located descendant decides the whole file and the walk is cheap. Option (b), a byte-derived field on the root, is cleaner in principle and is hylla-model schema work the parent already ruled out of budget; it stays available if the ascent proves insufficient. THE HONEST CONSEQUENCE, which is not a defect but the invariant working: a document root with NO located descendant - a PDF yielding only pages and chunks - remains UNDETECTABLE, and that is exactly why the undetectable set must reach the report. Detect where we can, REPORT what we cannot."
     }
   ],
   "outcome": null

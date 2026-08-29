@@ -1,0 +1,35 @@
+{
+  "id": "TP-2-plan-qa-falsification-r8",
+  "cascade": "temporal-proof",
+  "parent": "TP-2",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Plan-QA falsification rerun: TP-2",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: The largest item in the cascade and the one the developer cares most about. Retraction and doc close-reopen are proof and probe. Summary invalidation is BUILD: INV-217 was written into SPEC today because the requirement existed nowhere, and Enrichment.review_due has a field, a column and a fail-loud submit rejection but ZERO production writers - and NO INDEX: schema.rs:330 creates idx_nodes_enrichment_status and nothing else touching this column, so TP-2-A adding one is real work rather than a restatement.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A production writer marks containment ancestors review_due on a veracity transition and on a document revision.",
+    "The ready feed re-offers a review_due node instead of treating it as satisfied.",
+    "The invalidation frontier is a DECLARATION through hylla-config, never a compiled constant."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

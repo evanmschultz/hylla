@@ -1,0 +1,44 @@
+{
+  "id": "MD-19",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The record says removed where the code says rank-suppressed",
+  "objective": "The node claiming the FE stops SURFACING retracted nodes ships a test that explicitly RETURNS the retracted node as the second of two hits, scored zero. Those are different properties: scoring zero is suppression by RANK, not removal from the result set, and a caller reading items[1] gets the retracted node. RULED: rank-suppression is CORRECT and the wording is the defect. HYLLA section 10 and SPEC INV-006 both say a retracted node is SUPPRESSED on both surfaces, and the MCP leg does exactly the same thing - parity is the property, and removal on one leg would BREAK it. So this droplet fixes the claim and locks the parity that makes it true, rather than changing behaviour to match a title.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "MD-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "THE PARITY IS ASSERTED AS PARITY, not inferred from two calls to one function. The existing comparison calls the same ranking helper on both sides, so ids(fe) == ids(mcp) is near-tautological. Grade the FE against the MCP TOOL BOUNDARY, or - if that is not reachable from this crate - state plainly in the test's own doc that the comparison is a ranking-leg check and not a cross-surface one. A weaker honest claim beats a stronger unfalsifiable one.",
+    "A TEST NAMES THE ACTUAL SEMANTICS: the retracted node IS RETURNED and scores exactly zero, and the clean node outranks it. FALSIFIER: an implementation that REMOVES the retracted node passing this test - it must not, because removal is a different contract and would break MCP parity.",
+    "The record's title and acceptance say rank-suppressed rather than not-surfaced. FALSIFIER: any remaining wording implying the node is absent from results.",
+    "ZERO production LOC change. This is a claim defect, not a behaviour defect, and turning it into a behaviour change would break the parity it exists to protect."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 60,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api -E 'test(retracted)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

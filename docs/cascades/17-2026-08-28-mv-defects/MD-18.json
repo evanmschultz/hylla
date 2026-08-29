@@ -1,0 +1,44 @@
+{
+  "id": "MD-18",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The temporal-bound test covers one arm of three",
+  "objective": "TEST-ONLY. The FE search decay-origin change matches THREE temporal arms - At, Before and AtOrBefore - and exactly one is exercised, at a single hard-coded bound. A cross-family lens measured that hard-coding the literal 2, or regressing the Before arm entirely, keeps the suite green. The existing assert_ne control is genuine and non-vacuous; the gap is COVERAGE of the parameter space, which is a different question and the one nobody asked.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "MD-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "ALL THREE temporal arms are exercised - At, Before and AtOrBefore - each asserting the ranking decays from the QUERY BOUND rather than from live HEAD. FALSIFIER: deleting any one arm from the production match and the suite staying green.",
+    "THE BOUND IS NOT A SINGLE HARD-CODED VALUE. At least two distinct bounds are exercised, so an implementation returning results for one literal snapshot fails. FALSIFIER: replacing the resolved bound with the constant 2 and the suite staying green - run that mutation and report it.",
+    "THE EXISTING assert_ne CONTROL SURVIVES. It is what stops the equality assertion being computed from the function under test; removing it while widening coverage would trade one gap for another.",
+    "ZERO production LOC change. If the arms cannot be covered without touching production code, STOP and report - that would mean the arms are not reachable, which is a larger finding than this droplet."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 90,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api -E 'test(bounded_search)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

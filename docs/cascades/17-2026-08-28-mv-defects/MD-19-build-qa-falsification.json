@@ -1,0 +1,38 @@
+{
+  "id": "MD-19-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: MD-19",
+  "objective": "Attack to REFUTE. Hunt: a parameter space still spot-checked at one point; an expectation computed from the code under test; a clause no test can fail; an oversize droplet.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-19"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE PARITY IS ASSERTED AS PARITY, not inferred from two calls to one function. The existing comparison calls the same ranking helper on both sides, so ids(fe) == ids(mcp) is near-tautological. Grade the FE against the MCP TOOL BOUNDARY, or - if that is not reachable from this crate - state plainly in the test's own doc that the comparison is a ranking-leg check and not a cross-surface one. A weaker honest claim beats a stronger unfalsifiable one.",
+    "A TEST NAMES THE ACTUAL SEMANTICS: the retracted node IS RETURNED and scores exactly zero, and the clean node outranks it. FALSIFIER: an implementation that REMOVES the retracted node passing this test - it must not, because removal is a different contract and would break MCP parity.",
+    "The record's title and acceptance say rank-suppressed rather than not-surfaced. FALSIFIER: any remaining wording implying the node is absent from results.",
+    "ZERO production LOC change. This is a claim defect, not a behaviour defect, and turning it into a behaviour change would break the parity it exists to protect."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-19",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

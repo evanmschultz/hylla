@@ -13,7 +13,13 @@
     "CM-7-plan-qa-falsification-r5",
     "CM-7-plan-qa-proof-r2",
     "CM-plan-qa-falsification-r5",
-    "CM-plan-qa-proof-r2"
+    "CM-plan-qa-proof-r2",
+    "CM-7-1-plan-qa-proof",
+    "CM-7-1-plan-qa-falsification",
+    "CM-7-2-plan-qa-proof",
+    "CM-7-2-plan-qa-falsification",
+    "CM-7-3-plan-qa-proof",
+    "CM-7-3-plan-qa-falsification"
   ],
   "paths": [],
   "crates": [],

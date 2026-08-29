@@ -1,0 +1,57 @@
+{
+  "id": "TP-2-A-11-S1-D2-1",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-11-S1-D2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The undetectable-set field, seeded empty, through seed to report",
+  "objective": "Parent clause 8 says the report is assembled from a receipt seed, so a field added to IngestReport alone reads empty on the finalized and replayed paths. This lands the WIRE - field on ReceiptSeed, field on IngestReport, one assembly line - with the pipeline seeding it EMPTY. It depends on neither D1 nor the writer, so the plumbing is not gated behind them. The field cannot be split from its assembly: assemble_report constructs IngestReport by exhaustive literal, so a field with no initializer does not compile.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-SEAL",
+    "TP-3-D2d",
+    "TP-2-A-11-S1-D1"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/report.rs",
+    "crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs",
+    "crates/hylla-ingest/src/pipeline.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "IngestReport (EXISTS, crates/hylla-ingest/src/report.rs:1163) gains pub undetectable_document_roots: Vec<NodeId> carrying serde(default). FALSIFIER: a wire report with the key REMOVED that fails to deserialize, asserted the way ingest_report_serde_round_trips_with_skips already asserts it for embedding.",
+    "ReceiptSeed (EXISTS, crates/hylla-ingest/src/pipeline/checkpoint_receipt.rs:20) gains the same field and assemble_report moves it onto the report. FALSIFIER: a unit test building a seed with TWO named ids and asserting the assembled report's vec equals exactly those two - never a length check.",
+    "Seed through encode_seed and decode_seed to assemble_report preserves both ids IN ORDER.",
+    "The ReceiptSeed literal at crates/hylla-ingest/src/pipeline.rs:1262 initializes the field to Vec::new() and NOTHING ELSE in pipeline.rs changes. FALSIFIER: a diff touching any line outside that literal.",
+    "The one exhaustive in-crate IngestReport literal is updated and the workspace still compiles. The external literals all use ..Default::default() and MUST stay untouched - re-derive that before editing, because touching them would collide with another crate's lane."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 11,
+    "test_loc": 50,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(undetectable_document_roots_seed)'",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -p hylla-mcp -p hylla-fe-api --no-run"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SIZING CORRECTED FROM ONE SYMBOL TO THREE, AND THE ORDER AGAINST D1 ADDED. The planner counted CONCERNS and wrote one; DL-143 counts SYMBOLS and the honest number is three. Separately, D1 and this node both write pipeline.rs and I minted them with nothing between them - the third shared-file miss of mine that a lens caught rather than the checker, because the checker only sees nodes once they exist and I create them and dispatch in the same breath."
+    }
+  ],
+  "outcome": null,
+  "sizing_justification": "THREE TOUCHED SYMBOLS, ZERO NEW ONES, AND THE SPLIT IS COMPILE-IMPOSSIBLE. IngestReport and ReceiptSeed each gain one field and assemble_report gains one line; nothing is created and 11 production lines change. DL-143's >=3 bar is a proxy for SCOPE, and the planner's 'one cohesive concern' framing understated the count rather than the scope - the lens was right to make me write the number. The split is not available: assemble_report constructs IngestReport by EXHAUSTIVE LITERAL, so a field landed on one struct without its initializer does not compile, and a droplet that cannot compile alone is not a droplet. Recorded as a knowing exception with the compile-level reason, never as a passing measurement."
+}
