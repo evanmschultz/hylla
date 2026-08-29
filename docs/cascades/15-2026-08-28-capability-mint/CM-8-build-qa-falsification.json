@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: CM-8",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: BOTH LENSES REFUTED CM-5's sixth clause independently. It asserts that MCP cannot reach the mint, and nothing grades it: the only parity test is pre-existing, unselected by the node's filter, and asserts router-registry AGREEMENT rather than tool membership - so it would stay green if a mint were added to both sides. The property is TRUE today and structurally so, since hylla-mcp has no dependency edge on hylla-runtime. True-and-unguarded is not the clause as written, and DL-186 rests unforgeability on the tool allowlist, which makes this the boundary rather than a nicety.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "CM-8"
@@ -34,5 +34,11 @@
   "target_id": "CM-8",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "SOL HIGH FALSIFICATION, headless codex exec, 143-line JSONL retained. Scope pinning IS the authority model here -- deny-by-name is not a capability boundary -- so these were graded as security claims rather than bookkeeping. REFUTED, and the finding is precise. The test claims 'a mint spelled a new way must still be caught', but its helper mint_shaped at crates/hylla-mcp/src/lib.rs:1120-1128 filters names by substring against exactly three markers -- mint, admission, capability. I re-derived the filter at those bytes myself. A registered and routed tool named hylla_issue_token whose handler calls mint_and_record_root would leave BOTH the registered and callable lists EMPTY and the test GREEN, because the name contains none of the three markers. This is a NAME-SHAPE oracle wearing the label of a capability oracle -- which is the same category error as deny-by-name, the thing this cascade exists to reject. THE SHIPPED BEHAVIOUR IS CLEAN: hylla-mcp declares no hylla-runtime dependency, verified by me at crates/hylla-mcp/Cargo.toml and by the lens through cargo metadata. So nothing is exploitable today; what is refuted is the oracle's ability to keep it that way. The control arm is genuine -- adding hylla_capability_mint really does redden it -- which is exactly why this passed review. CM-10 owns the repair, re-aimed at the dependency edge rather than the name."
+    ],
+    "ts": "2026-08-30T13:40:00Z"
+  }
 }

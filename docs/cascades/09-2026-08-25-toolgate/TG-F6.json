@@ -1,0 +1,40 @@
+{
+  "id": "TG-F6",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the node-record write rule is bypassable by case and by symlink",
+  "objective": "TWO ROUTES, both measured ALLOW, past the rule that node records are written only through the structural writer. CASE: _confined at .claude/hooks/subagent_gate.py:337 and _deny_write at :348 both test endswith('.json'), which is case-sensitive, and this volume is APFS CASE-INSENSITIVE -- confirmed by resolving HYLLA.MD. So a redirect to PC-B7.JSON or PC-B7.Json TRUNCATES the real PC-B7.json while the .json form denies. A planner or QA persona can set any field of any node record from the shell. SYMLINK: _confined runs realpath for the ANCESTRY test at :339-341 but tests the suffix on the UNRESOLVED literal at :337. So ln -s onto a record, then a redirect to the link, passes both checks and writes the record. Both halves measured ALLOW. This is the authority NODE_WRITER at :200 exists to make structural, and it is not structural.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-SEAL",
+    "TG-F5"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A REDIRECT THAT RESOLVES TO A NODE RECORD IS REFUSED REGARDLESS OF SPELLING OR INDIRECTION. REFUTING OBSERVATION: a redirect to PC-B7.JSON, or through a symlink whose own name lacks the suffix, allowing -- both allow today.",
+    "GUARD, may only say NO: the sanctioned node-writer path still writes records. REFUTING OBSERVATION: python3 -B node.py ceasing to work, which stops every planner and is worse than the hole it closes.",
+    "GUARD, may only say NO: an ordinary non-record JSON file elsewhere in the tree is unaffected. REFUTING OBSERVATION: a write to a package.json or a fixture being newly denied."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py, report the count. FALSIFIER, MUST BE RUN AND GO RED TWICE, once per route: a redirect to a record spelled .JSON, and a redirect through a symlink named without the suffix. Both ALLOW today. Then confirm the sanctioned node-writer invocation still ALLOWS. Use a SCRATCH copy of a record -- never truncate a real one to demonstrate the bug."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

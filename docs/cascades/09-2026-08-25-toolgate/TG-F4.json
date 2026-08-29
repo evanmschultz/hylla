@@ -1,0 +1,39 @@
+{
+  "id": "TG-F4",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "command substitution hides both git mutation and writes",
+  "objective": "split_segments at .claude/hooks/subagent_gate.py:89-111 treats a double quote as a quote region and never enters $( ), so split_tokens yields echo as the command word and git_segment_verdict reads that at :457. Measured ALLOW, every one pasteable: echo \"$(git push)\"; echo \"$(git commit -m z)\"; echo \"$(gh api -X POST /r)\"; echo \"$(cat > crates/a.rs)\"; x=$(git commit -m z), where ENV_ASSIGN at :68 swallows the token; echo `git push`; and the unquoted echo $(git push). THE ASYMMETRY IS THE TELL: echo $(cat > crates/a.rs) DENIES because the raw redirect is visible, while the DOUBLE-QUOTED form ALLOWS -- the redirect scanner skips quoted regions at :270-272. grep -c for a dollar-paren over subagent_gate_test.py returns ZERO: no suite case exercises command substitution at all, which is why this was never seen. This breaches the orchestrator-only git rule, which is a HARD rule, from a builder persona.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-SEAL",
+    "TG-F3"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "GIT MUTATION AND WRITES INSIDE A COMMAND SUBSTITUTION ARE SEEN. REFUTING OBSERVATION: echo \"$(git push)\" allowing from any subagent persona -- it allows today, quoted and unquoted, in both dollar-paren and backtick form.",
+    "GUARD, may only say NO: a LITERAL dollar-paren inside single quotes, which the shell does not expand, is still allowed. REFUTING OBSERVATION: echo '$(git push)' being denied -- denying text that never executes trains people to route around the gate."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py, report the count, and add the substitution cases the suite entirely lacks. FALSIFIER, MUST BE RUN AND GO RED: drive echo \"$(git push)\" as cas_rs_build and confirm DENY; then the backtick form; then echo \"$(cat > crates/a.rs)\" as a planner. All three ALLOW today. Then confirm echo '$(git push)' still ALLOWS."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

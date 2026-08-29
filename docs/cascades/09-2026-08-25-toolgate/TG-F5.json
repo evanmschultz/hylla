@@ -1,0 +1,39 @@
+{
+  "id": "TG-F5",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "compound command syntax walks past the git rule",
+  "objective": "git_segment_verdict reads the command word at .claude/hooks/subagent_gate.py:457, and a compound construct puts something else there. Measured ALLOW from cas_rs_build: (git push); { git push; }; if true; then git push; fi; for f in x; do git push; done. The control git push & still DENIES. The opening paren, brace, then and do each become the command word and none of them is git. THESE ARE NOT ADVERSARIAL CONSTRUCTS. A builder writing an ordinary loop over branches trips this by accident, which makes it both a boundary hole and a correctness hazard for honest agents.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-SEAL",
+    "TG-F4"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A GIT MUTATION INSIDE A COMPOUND CONSTRUCT IS SEEN. REFUTING OBSERVATION: any of (git push), { git push; }, an if-then, or a for-do allowing -- all four allow today.",
+    "GUARD, may only say NO: read-only git inside the same constructs is still allowed, since subagents keep unconditional read-only git. REFUTING OBSERVATION: (git status) or a loop over git log being denied."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py, report the count. FALSIFIER, MUST BE RUN AND GO RED FOUR TIMES, once per construct: paren, brace, if-then, for-do. All four ALLOW today, so one red is not enough -- the finding is that the command-word read misses a whole syntactic family. Then confirm (git status) still ALLOWS."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

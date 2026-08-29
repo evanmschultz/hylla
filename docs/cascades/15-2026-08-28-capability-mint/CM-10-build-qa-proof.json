@@ -1,0 +1,37 @@
+{
+  "id": "CM-10-build-qa-proof",
+  "cascade": "capability-mint",
+  "parent": "CM-10",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof for CM-10",
+  "objective": "Grade the replacement of a name-shape oracle with a reachability one, on an authority boundary. The trap to hunt: a 'dependency' assertion that is itself just another string match -- grepping a manifest for a crate name is spelling again, one file over. Confirm the instrument is a real build-graph or compile-time fact. Confirm BOTH falsifiers ran and both went red, since the whole finding was that one spelling stood in for all of them.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The instrument is a reachability fact, not another string match",
+    "Both falsifiers were EXECUTED and both went red",
+    "The original control spelling still reddens"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the suite and report the SELECTED names. FALSIFIER for this twin's own work: add the renamed tool yourself rather than trusting the builder's report of it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CM-10",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

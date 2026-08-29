@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Falsify: find a redirect the new classifier still mis-reads",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Make the redirect parser answer WHICH redirection a token is - file target, fd-duplication, fd-close, device, or a target the segment splitter destroyed - so every later rule keys on a correct classification instead of a regex that only matches tokens starting with a digit or a greater-than sign.",
-  "status": "in_progress",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "TG-R1"
@@ -62,5 +62,11 @@
       "body": "STATUS DELIBERATELY LEFT RE-RUNNABLE, NOT `failed`. node.py refuses a refuting verdict with status complete and directs the author to `failed` - but `failed` is TERMINAL and `outcome` is WRITE-ONCE, so writing it here would permanently seal this twin and, through the seal chain, the cascade. That composed defect is documented in docs/HANDOFF.md and it has FIRED before. The convention from gate-fix applies: an intermediate refutation lives in comments[] and the twin re-runs against TG-R1a's result. This is orchestrator discipline standing in for a tool fix that seal-migrate owns."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "FALLBACK LENS ONLY -- opus, SAME FAMILY as the builder. Sol failed twice on this target, both runs dying in preamble, the second on a sandbox heredoc allocation. THE INDEPENDENT CROSS-FAMILY LENS WAS NOT OBTAINED and this record must not be read as though it was. The lens declared that itself, unprompted. Suite re-run: 148/148. SUPPORTED. The classifier's (kind, target) unpacking holds across every executed form: 2>&1, 1>&2, >&2, 2>&- and the three DEVICES allow; &>, &>>, >&FILE, 2>> and 3> deny; the clobber-bar >| denies as DANGLING, which the clause deliberately preserves."
+    ],
+    "ts": "2026-08-30T14:00:00Z"
+  }
 }

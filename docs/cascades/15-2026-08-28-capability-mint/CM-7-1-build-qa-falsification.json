@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: CM-7-1",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: The migration only. SCHEMA_VERSION is 3 today (crates/hylla-audit/src/migrate.rs:21) and every step is keyed on the pre-step version, so this is one step from 3 to 4. SQLite cannot add a NOT NULL column without a default, so this REBUILDS the table rather than altering it - which is also the shape the existing v11 settings migration uses, so there is a house pattern to follow rather than invent.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CM-7-1"
@@ -35,5 +35,11 @@
   "target_id": "CM-7-1",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SOL HIGH FALSIFICATION, headless codex exec, 143-line JSONL retained. Scope pinning IS the authority model here -- deny-by-name is not a capability boundary -- so these were graded as security claims rather than bookkeeping. SUPPORTED. Legacy rows are REFUSED, not widened, and that is the right call: the v4 copy supplies NULL for all three scope columns while the rebuilt table declares each NOT NULL, so a populated v3 table FAILS the migration rather than emerging with fabricated main/artifact/snapshot authority. The shipped text says so outright -- 'PRE-EXISTING ROWS ARE REFUSED, NOT BACKFILLED'. SCHEMA_VERSION is 4 and the match is correctly keyed on the PRE-step version. ONE VALIDATION GAP, recorded not refuted: the file-backed test reads the surviving row count through the SAME connection rather than dropping and reopening after the failed migration, so durable post-failure readback is unproven. Sandbox denial prevented the lens creating the temp database, so this is UNKNOWN by execution rather than a demonstrated defect."
+    ],
+    "ts": "2026-08-30T13:40:00Z"
+  }
 }

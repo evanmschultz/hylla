@@ -31,7 +31,10 @@ use crate::traits::{IngestCheckpointState, IngestDigest};
 /// surface: each renders POSIX-quoted, one argv element per value, metacharacters
 /// inert. Control bytes admit no quoting at all — a pty consumes them as it
 /// receives them — so a key holding one renders NO command rather than a
-/// command that runs something else.
+/// command that runs something else. The refusal itself is a paste too, so it
+/// carries an unbalanced quote: a shell fed a lexically incomplete line waits
+/// for the close and executes nothing, whereas prose whose first word is a bare
+/// token is a command line the shell will happily try to run.
 #[must_use]
 pub fn abandon_ingest_remedy(artifact: &ArtifactRef, candidate: i64) -> String {
     let pasteable = |value: &str| {
@@ -48,8 +51,8 @@ pub fn abandon_ingest_remedy(artifact: &ArtifactRef, candidate: i64) -> String {
             "hylla ingest abandon --artifact-id {artifact_id} --branch {branch} \
              --candidate {candidate}"
         ),
-        _ => "none available: this artifact key holds control bytes, which no shell quoting \
-              renders inert"
+        _ => "none: this artifact key's control bytes admit no shell quoting, so no command \
+              can be rendered"
             .to_owned(),
     }
 }
@@ -963,8 +966,10 @@ mod tests {
         );
     }
 
-    /// A control byte survives no quoting scheme, so the only safe render is
-    /// no command: nothing a terminal could execute may reach the operator.
+    /// A control byte survives no quoting scheme, so the only safe render is no
+    /// command. The property is UNRUNNABLE, not unbranded: a fallback naming no
+    /// binary of ours is still a shell command if it lexes as one, so the oracle
+    /// is the lexer — an incomplete line has no command for a shell to run.
     #[test]
     fn remedy_quoting_refuses_to_render_a_command_for_a_control_byte_key() {
         for artifact in [
@@ -982,7 +987,10 @@ mod tests {
             },
         ] {
             let remedy = abandon_ingest_remedy(&artifact, 3_000_000);
-            assert!(!remedy.contains("hylla"), "rendered a command: {remedy:?}");
+            assert!(
+                shlex::split(&remedy).is_none(),
+                "fallback lexes as a runnable command line: {remedy:?}"
+            );
             assert!(
                 !remedy.bytes().any(|b| b < 0x20 || b == 0x7f),
                 "control byte reached the rendered string: {remedy:?}"

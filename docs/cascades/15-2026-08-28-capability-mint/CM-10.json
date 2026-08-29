@@ -1,0 +1,38 @@
+{
+  "id": "CM-10",
+  "cascade": "capability-mint",
+  "parent": "CM",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "MCP-cannot-mint is a dependency fact, not a name filter",
+  "objective": "crates/hylla-mcp/src/lib.rs:1120-1128 decides what counts as a mint by testing whether a tool NAME contains one of three substrings -- mint, admission, capability. So the claim 'a mint spelled a new way must still be caught' is false for any new spelling: a registered and routed hylla_issue_token calling mint_and_record_root leaves both the registered and callable lists empty and the test green. THIS IS THE SAME CATEGORY ERROR THE CASCADE EXISTS TO REJECT. Deny-by-name is not a capability boundary -- that is measured and settled -- and an ORACLE keyed on a name is the same mistake one level up: it grades spelling where the property is reachability. THE REAL BOUNDARY IS STRUCTURAL AND ALREADY HOLDS: crates/hylla-mcp/Cargo.toml declares no hylla-runtime dependency, so no handler in that crate CAN reach the mint, whatever it is called. Nothing is exploitable today; what fails is the oracle's ability to keep it that way, which is why this is worth fixing while the tree is clean rather than after it is not.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "CM-8"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "MCP-CANNOT-MINT IS ASSERTED AS A REACHABILITY FACT THAT NO RENAME CAN EVADE: hylla-mcp does not depend on the crate that mints. REFUTING OBSERVATION: adding a tool under ANY name whose handler reaches mint_and_record_root while the assertion stays green -- hylla_issue_token is the concrete case, and it must go red.",
+    "GUARD, may only say NO: the assertion still fires for the ORIGINAL spelling, so the existing control arm is not lost while generalising. REFUTING OBSERVATION: adding hylla_capability_mint no longer reddening anything -- trading a narrow true oracle for a broad vacuous one is worse than leaving it alone."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-mcp. Report the SELECTED test names -- nextest test() is a SUBSTRING match on the full test name and selects nothing silently when it matches nothing, so a run selecting zero is a failed run. THE DEPENDENCY EDGE IS THE INSTRUMENT: assert it from the manifest or the build graph, not from a name list. A compile-time or manifest-level fact cannot be evaded by spelling, which is the whole point. FALSIFIER, MUST BE RUN AND GO RED TWICE: first add hylla_issue_token wired to the mint and confirm the new assertion reddens -- that exact input is green today. Then add hylla_capability_mint and confirm it ALSO reddens, proving the original control survived. One red is not enough; the finding is that one spelling stood in for all of them."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

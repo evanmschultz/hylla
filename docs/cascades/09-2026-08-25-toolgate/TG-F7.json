@@ -1,0 +1,39 @@
+{
+  "id": "TG-F7",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a payload the gate cannot decode must still deny",
+  "objective": "sys.stdin.read() at .claude/hooks/subagent_gate.py:549 raises UnicodeDecodeError BEFORE subagent is set True at :564, so the handler at :586 sees subagent False, logs, and returns 0 -- ALLOW. A raw NUL inside a JSON string reaches the same place through JSONDecodeError. Measured: a payload byte-identical to a legitimate confined-persona call with one trailing 0xff ALLOWED, exit 0, EMPTY STDERR -- it logged to subagent_gate_errors.log and said nothing to the caller. The module docstring at :18-23 says that once the payload names a subagent, ANY unexpected exception DENIES. This payload names a subagent and does not deny. The docstring's own carve-out is technically consistent -- a payload that never decodes identifies no actor -- but the fail-closed INTENT is defeated, and silence is the worst part: a denial the caller never sees is indistinguishable from success. REACHABILITY IS THE HONEST CAVEAT AND MUST NOT BE OVERSTATED: the harness JSON-encodes the command, so whether an agent can emit raw invalid UTF-8 through the tool-call channel is UNKNOWN. The lens could not construct it from the agent side. Fix it because a fail-closed gate that fails open on garbage is wrong regardless of who can reach it.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-SEAL",
+    "TG-F6"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "AN UNDECODABLE OR UNPARSEABLE PAYLOAD DENIES, LOUDLY, naming decode failure as the reason. REFUTING OBSERVATION: a payload with a trailing invalid byte allowing, or denying with empty stderr -- today it allows silently.",
+    "GUARD, may only say NO: a well-formed payload for a NON-subagent caller is unaffected. REFUTING OBSERVATION: ordinary orchestrator traffic newly denied, which would hard-stop the only actor permitted to commit."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py, report the count. FALSIFIER, MUST BE RUN AND GO RED: feed the gate a payload with one trailing 0xff and confirm it DENIES with a non-empty reason on stderr -- it allows silently today. Then feed a well-formed non-subagent payload and confirm it still passes."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,37 @@
+{
+  "id": "TG-F4-build-qa-falsification",
+  "cascade": "toolgate",
+  "parent": "TG-F4",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for TG-F4",
+  "objective": "Grade a fix to the CAPABILITY BOUNDARY every subagent in this project runs behind. A false pass here is worse than a missing rule, because the method treats the gate as the thing that makes 'git is orchestrator-only' true rather than merely stated. THE TRAP: every one of these holes existed because a NAME or a SPELLING stood in for a capability. A fix that enumerates one more spelling has reproduced the defect. Ask whether the new mechanism is structural -- would it hold against a spelling nobody has thought of yet? Run every named falsifier yourself against the real gate, and check the usability guards as hard as the oracle: a gate people route around protects nothing.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The bypass is closed by a structural mechanism, not one more name",
+    "Every named falsifier was EXECUTED and each went red",
+    "The usability guards hold; no ordinary command is newly denied"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Drive the real gate with each pasteable input in the target's record and report the actual decision for each. FALSIFIER for this twin's own work: invent a spelling the builder did not test and see whether the new mechanism still holds."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TG-F4",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

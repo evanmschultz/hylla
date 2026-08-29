@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: CM-9",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: crates/hylla-runtime/src/admission.rs:3-5 asserts, in the present tense, that this module owns a pre-run gate with declared lagom policy loaded via lagom_config::load, a trust check, and refusal when a guarantee is unenforceable on the target adapter. NONE of it is here: rg for lagom over this file returns ONE hit, the doc comment itself, and lagom_config appears only in lib.rs's error enum. The four things the module actually does go unmentioned. THE HAZARD IS SPECIFIC: Hylla ingests this repo and an enrichment agent summarizes this file from its module doc, so the graph learns that hylla-runtime performs a lagom policy load and a trust check on the pre-run path. An agent grounded on that summary reasons about an authority gate that does not exist - confidently wrong about security, which is worse than silent. This is the HYLLA section 8 poisoning hazard reached by a route section 8 does not name: not history narrative, but intended scope stated as current fact.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CM-9"
@@ -34,5 +34,11 @@
   "target_id": "CM-9",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SOL HIGH FALSIFICATION, headless codex exec, 143-line JSONL retained. Scope pinning IS the authority model here -- deny-by-name is not a capability boundary -- so these were graded as security claims rather than bookkeeping. SUPPORTED. The module doc now names exactly the four existing symbols and states plainly what is NOT built here -- the pre-run authority gate, declared-policy load, trust check, and refusal when a declared guarantee is unenforceable -- and that minting a capability decides nothing about whether a run may proceed. No stub was added to make the prose true, which was the failure mode worth checking on a doc fix."
+    ],
+    "ts": "2026-08-30T13:40:00Z"
+  }
 }

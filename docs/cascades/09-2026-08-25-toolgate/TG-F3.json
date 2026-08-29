@@ -1,0 +1,39 @@
+{
+  "id": "TG-F3",
+  "cascade": "toolgate",
+  "parent": "TG",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a redirect target starting with a dash is not a flag",
+  "objective": "_confined at .claude/hooks/subagent_gate.py:335 returns True -- treat as unconfined, allow -- for any path matching p.startswith('-') and p != '-'. IN REDIRECTION POSITION BASH HAS NO FLAGS; the target is always a word. Measured: printf x > -x and printf x > -crates.rs both ALLOW and both create a real file, while the bare printf x > - denies. Executed in scratch, a file named -x was created. From the repo root that is a write outside the confined subtree. TG-R1a closed the lone-dash case and is correctly graded SUPPORTED for it -- the clause named a symptom rather than the class, which is why this survived.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TG-SEAL",
+    "TG-F2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A REDIRECT TARGET BEGINNING WITH A DASH IS TREATED AS A PATH AND CONFINED. REFUTING OBSERVATION: printf x > -x allowing from a confined persona -- it allows today.",
+    "GUARD, may only say NO: a dash-leading token in ARGUMENT position is still treated as a flag. REFUTING OBSERVATION: an ordinary command like cp -r or rg -n being denied, which would make the gate unusable and get it routed around."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/hooks/subagent_gate_test.py, report the count. FALSIFIER, MUST BE RUN AND GO RED: drive printf x > -x as a confined persona and confirm DENY -- ALLOW today. Then drive rg -n pattern crates/ and confirm it still ALLOWS."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
