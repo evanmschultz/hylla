@@ -22,9 +22,7 @@
     "TG-R1a-build-qa-falsification",
     "TG-R1a-build-qa-proof",
     "TG-R1b-build-qa-falsification",
-    "TG-R1b-build-qa-proof",
-    "TG-build-qa-falsification",
-    "TG-build-qa-proof"
+    "TG-R1b-build-qa-proof"
   ],
   "paths": [],
   "crates": [],

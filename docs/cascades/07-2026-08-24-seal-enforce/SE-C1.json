@@ -40,9 +40,7 @@
     "SE-B5b-build-qa-proof",
     "SE-B9-build-qa-falsification",
     "SE-B9-build-qa-proof",
-    "SE-P1",
-    "SE-build-qa-falsification",
-    "SE-build-qa-proof"
+    "SE-P1"
   ],
   "paths": [],
   "crates": [],

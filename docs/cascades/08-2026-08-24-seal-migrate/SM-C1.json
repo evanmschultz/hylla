@@ -22,9 +22,7 @@
     "SM-B3-build-qa-proof",
     "SM-P1a",
     "SM-P1b",
-    "SM-P2",
-    "SM-build-qa-falsification",
-    "SM-build-qa-proof"
+    "SM-P2"
   ],
   "paths": [],
   "crates": [],
