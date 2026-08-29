@@ -174,13 +174,17 @@ pub enum SettingsError {
     /// a secret forward unexamined. The whole migration aborts with ZERO
     /// mutation instead — a silent drop, blank, or quarantine would repair a
     /// credential leak without telling the operator it happened.
-    /// Only the row's NAME is carried; the rejected string never is.
+    /// The rejected string is NEVER carried here — it may BE the secret. That
+    /// covers `name`: one paste can populate the row's PK and its
+    /// `api_key_env_var` alike, so the label is minted through
+    /// [`SettingsError::api_key_refusal_label`] rather than copied.
     /// Boxed for the same reason as [`SettingsError::InvalidApiKeyEnvVar`].
     #[error(
         "settings.db migration refused: harness_profiles row {name:?} holds an invalid api_key_env_var: {source}"
     )]
     StoredApiKeyEnvVarInvalid {
-        /// The offending row's `prefix` (v10 PK).
+        /// The offending row's `prefix` (v10 PK), or the redaction
+        /// [`SettingsError::api_key_refusal_label`] substitutes for it.
         name: String,
         /// The shared validator's refusal, naming the row only.
         #[source]

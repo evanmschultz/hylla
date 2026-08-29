@@ -554,6 +554,11 @@ async fn checkpoint_truncate(conn: &Connection) -> Result<(), SettingsError> {
 /// Repairing the column here — dropping, blanking, quarantining — would silence
 /// exactly the credential leak this refusal exists to surface.
 ///
+/// The row's `prefix` reaches both the validator's declaration-site label and
+/// the refusal, and a v10 row could be written with the same paste in the PK and
+/// the key column alike — so it is minted once through
+/// [`SettingsError::api_key_refusal_label`] and that one value feeds both.
+///
 /// # Errors
 /// Driver failures, or [`SettingsError::StoredApiKeyEnvVarInvalid`] naming the
 /// first offending row. The stored string is never read into the error: it may
@@ -568,9 +573,10 @@ async fn reject_stored_key_var_names(conn: &Connection) -> Result<(), SettingsEr
         .await?;
     while let Some(row) = rows.next().await? {
         let (prefix, declared): (String, String) = (row.get(0)?, row.get(1)?);
-        if let Err(source) = EnvVarName::parse(&prefix, declared) {
+        let label = SettingsError::api_key_refusal_label(&prefix, &declared);
+        if let Err(source) = EnvVarName::parse(&label, declared) {
             return Err(SettingsError::StoredApiKeyEnvVarInvalid {
-                name: prefix,
+                name: label,
                 source: Box::new(source),
             });
         }
@@ -2027,6 +2033,93 @@ mod tests {
             .expect("reopen v10 file");
         let reopened = reopened_db.connect().expect("reopen connect");
         assert_eq!(user_version(&reopened).await.expect("uv"), 10, "no stamp");
+    }
+
+    /// One paste can populate a v10 row's PK and its `api_key_env_var` alike —
+    /// nothing validated either when the row was written, which is why the
+    /// refusal exists. So the argument most likely to BE the credential is the
+    /// one the refusal names, and it must survive NO rendering a caller reaches.
+    #[tokio::test]
+    async fn v11_refusal_redacts_a_row_prefix_that_is_itself_the_credential() {
+        // CHARACTER CLASS, not length: a fixture past MAX_LEN is refused by a
+        // rule that never inspects the prefix, so it would pass while the
+        // prefix leaked.
+        let pasted = format!("sk-proj-{}", "aB3xQ7".repeat(5));
+        assert!(
+            pasted.len() <= EnvVarName::MAX_LEN,
+            "fixture must be refused on character class, not length"
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = v10_file_conn(&dir).await;
+        seed_v10_key_var(&conn, &pasted, Some(&pasted)).await;
+
+        let err = migrate(&conn).await.expect_err("must refuse");
+
+        let mut renderings = format!("{err}|{err:#}|{err:?}|{err:#?}");
+        let mut link: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&err);
+        while let Some(e) = link {
+            renderings.push_str(&format!("|{e}|{e:#}|{e:?}|{e:#?}"));
+            link = e.source();
+        }
+        assert!(
+            !renderings.contains(&pasted),
+            "CREDENTIAL LEAKED into the migration refusal: {renderings}"
+        );
+
+        // Guard: the migration still aborts with ZERO mutation. Redaction must
+        // not become a licence to carry the row forward.
+        assert_eq!(profile_column_list(&conn).await, V10_COLUMNS);
+        assert!(
+            !table_present(&conn, "harness_profiles_v11").await,
+            "orphan staging table left behind"
+        );
+        assert_eq!(
+            read_v10_key_var(&conn, &pasted).await.as_deref(),
+            Some(pasted.as_str()),
+            "row was dropped, blanked or quarantined"
+        );
+        drop(conn);
+        let reopened_db = Builder::new_local(dir.path().join("settings.db"))
+            .build()
+            .await
+            .expect("reopen v10 file");
+        let reopened = reopened_db.connect().expect("reopen connect");
+        assert_eq!(user_version(&reopened).await.expect("uv"), 10, "no stamp");
+    }
+
+    /// Guard: an ORDINARY row prefix is not redacted, so an operator still
+    /// learns which row choked the migration. EQUALITY, not containment — a
+    /// wholesale `<undisclosed>` contains no row name at all.
+    #[tokio::test]
+    async fn v11_refusal_names_an_ordinary_row_prefix_verbatim() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = v10_file_conn(&dir).await;
+        seed_v10_key_var(&conn, "leaky", Some("sk-proj-aB3xQ7aB3xQ7")).await;
+
+        let err = migrate(&conn).await.expect_err("must refuse");
+
+        match err {
+            SettingsError::StoredApiKeyEnvVarInvalid { name, .. } => assert_eq!(name, "leaky"),
+            other => panic!("untyped refusal: {other}"),
+        }
+    }
+
+    /// One row's `api_key_env_var` by v10 PK.
+    async fn read_v10_key_var(conn: &Connection, prefix: &str) -> Option<String> {
+        let mut rows = conn
+            .query(
+                "SELECT api_key_env_var FROM harness_profiles WHERE prefix = ?1",
+                [Value::Text(prefix.to_string())],
+            )
+            .await
+            .expect("query v10 key_var");
+        rows.next()
+            .await
+            .expect("next")
+            .expect("row present")
+            .get::<Option<String>>(0)
+            .expect("key_var")
     }
 
     /// The CONTROL: a guard that refuses everything satisfies the refusal test

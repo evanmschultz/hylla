@@ -1,0 +1,37 @@
+{
+  "id": "D25-S-plan-qa-falsification-r4",
+  "cascade": "d25",
+  "parent": "D25-S",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "plan-QA falsification round 4 for D25-S",
+  "objective": "ROUND 4 on the D25 assembly plan. Read this node's recorded outcome FIRST -- round 3 refuted it and the repairs are IN the record, so grade the REPAIR rather than re-deriving the original finding. Four things were fixed and each is now a claim to test: the per-invocation task_text channel moved from the routes map to step_key, because crates/hylla-harness/src/workflow.rs:268 looks up by agent_type alone and two nodes may share a type; D25-R3d was re-aimed at a DISTINGUISHABLE typed error, because crates/hylla-harness/src/gate.rs:669 already refuses an empty inventory via lagom and the old mutation could not tell the new refusal from the old; the harness-profile decoy rows became a TEST OBLIGATION rather than a false claim about migration; and the production ToolDef producer was promoted from acceptance prose to D25.unknowns with D25-R3e owning it. THE DISCRIMINATING QUESTION for this round: is every oracle the acceptance names actually EXECUTED by the validation plan, and does each guard only say NO?",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every prior finding is settled against real bytes",
+    "Every oracle the acceptance names is confirmed EXECUTED by the plan",
+    "Measured sizing is re-derived and REPORTED; no verdict turns on a count"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run every command the target names and re-derive every anchor. Report the SELECTED test names on any nextest run -- test() is a SUBSTRING match and selects nothing silently when it matches nothing. FALSIFIER for this twin's own work: every finding names the exact bytes or output that makes it true."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-S",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}
