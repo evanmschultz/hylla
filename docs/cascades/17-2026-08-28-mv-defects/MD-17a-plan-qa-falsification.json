@@ -1,0 +1,36 @@
+{
+  "id": "MD-17a-plan-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD-17",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Plan-QA falsification: MD-17a",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: hylla-config's EnvVarName::parse accepts [A-Z_][A-Z0-9_]* with NO length bound, so a pasted secret that happens to be uppercase alphanumeric passes as a NAME. This half lands the bound and the honest documentation, in the crate that owns the rule, and can be graded alone.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A LENGTH BOUND REJECTS THE REALISTIC CASE. Real env var names are short; API keys are long. The bound is a named constant with a stated rationale. FALSIFIER: a 96-character uppercase alphanumeric string accepted as a name.",
+    "THE TYPED ERROR NAMES ONLY THE DECLARATION, NEVER THE REJECTED STRING - the rejected string may BE the secret. FALSIFIER: it appearing in any rendering, Display, Debug or alternate.",
+    "THE RESIDUAL IS DOCUMENTED PLAINLY in the rustdoc: a SHORT name-shaped secret still passes and no validator can tell it from a name. An undocumented residual reads as a closed hole.",
+    "env-guard STAYS GREEN. A validator is not an env read and this droplet must not make it one."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-17a",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

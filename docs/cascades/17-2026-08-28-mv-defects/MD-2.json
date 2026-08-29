@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "MCP ingest refusal reaches the operator as caller-visible content",
-  "objective": "The pasteable abandon remedy is written into a field the caller never reads. crates/hylla-mcp/src/tools/ingest.rs:116-137, anchor_state existing, is impl From IngestToolError for rmcp::ErrorData. At :131-133 the payload-version refusal becomes ErrorData::invalid_params(message, None) and its own doc comment at :108-115 states the intent, that internal_error would swallow the remedy. If MD-2a confirms rmcp 2.1 does not surface protocol-error message text, invalid_params swallows it just as thoroughly. FIX. Return Ok(CallToolResult::error(...)) carrying the rendered refusal as caller-visible content for the payload-version case, keeping the protocol-error path for everything else. CHANGED SYMBOLS. The From impl at :116, anchor_state existing, and the tool handler that consumes it, re-derive its exact site rather than trusting a line here. BLOCKED ON MD-2a because the shape of the fix depends on what that research returns, and a build dispatched before it would be guessing. Serialized behind nothing but MD-2a, but it shares -p hylla-mcp with MD-3, MD-10, MD-11 and MD-15, which is why those four carry blocked_by edges back to this one.",
+  "objective": "The pasteable abandon remedy is rendered into an rmcp protocol-error field, and whether a caller SEES it is the open question this node turns on. A cross-family lens reports that pinned rmcp 2.1 DOES serialize the message back as ServiceError::McpError, which would make the premise false and this node a WITHDRAWAL rather than a build. MD-2a settles it against the pinned crate and this node blocks on it. If the text reaches the caller, converting the channel to Ok(CallToolResult::error(...)) is a preference, not a defect fix, and shipping a behaviour change on a false premise buys nothing. If it does not, the remedy is invisible where it matters most - an operator wedged mid-ingest - and the conversion is owed.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -46,6 +46,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "MY PREMISE MAY ALREADY BE FALSE, AND THE NODE THAT SETTLES IT IS A SIBLING I NEVER ORDERED THIS BEHIND. I wrote that the remedy is written into a field the caller never reads, conditioned on MD-2a confirming it - and then left MD-2 free to dispatch before MD-2a ran. A cross-family lens reports pinned rmcp 2.1 DOES serialize the message back as ServiceError::McpError. I am not taking that on the lens's word either: MD-2a is the verification and MD-2 now blocks on it, with WITHDRAWAL named as a first-class outcome. Shipping a channel change on a false premise would be a behaviour change bought for nothing."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE OBJECTIVE STILL ASSERTED THE PREMISE THE ACCEPTANCE HAD ALREADY MADE CONDITIONAL. I rewrote acceptance to name withdrawal as a first-class outcome and left the objective flatly claiming the caller never reads the field. Ninth instance. Objective and acceptance are now the same claim."
     }
   ],
   "outcome": null

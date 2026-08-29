@@ -1,0 +1,36 @@
+{
+  "id": "MD-17b-plan-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD-17",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Plan-QA falsification: MD-17b",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: THE HALF THAT ACTUALLY CLOSES THE DOOR. hylla-settings/src/harness.rs:177 binds api_key_env_var into the upsert with no validation at all - rg EnvVarName over that crate returns ZERO - so today a value of any length lands in settings.db. hylla-settings now depends on hylla-config, so the boundary calls the SAME validator rather than growing a second copy. Two copies of this rule is the failure mode, not the fix.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A WRITE WHOSE api_key_env_var FAILS VALIDATION IS A TYPED ERROR AND NO ROW IS WRITTEN. FALSIFIER, and this is the one that matters: attempt a 96-character uppercase alphanumeric string, assert the refusal, and READ THE TABLE BACK to confirm nothing landed. An error return is not proof the write did not happen.",
+    "ONE RULE, ONE DEFINITION - the boundary CALLS hylla-config's validator. FALSIFIER: a second validation body in hylla-settings, which is how the two drift apart later.",
+    "THE TYPED ERROR NAMES ONLY THE DECLARATION, NEVER THE REJECTED STRING.",
+    "The rustdoc at the boundary states the residual: a SHORT name-shaped secret still passes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-17b",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

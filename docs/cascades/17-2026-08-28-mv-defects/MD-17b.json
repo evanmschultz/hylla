@@ -1,0 +1,45 @@
+{
+  "id": "MD-17b",
+  "cascade": "mv-defects",
+  "parent": "MD-17",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The persistence boundary refuses what the validator rejects",
+  "objective": "THE HALF THAT ACTUALLY CLOSES THE DOOR. hylla-settings/src/harness.rs:177 binds api_key_env_var into the upsert with no validation at all - rg EnvVarName over that crate returns ZERO - so today a value of any length lands in settings.db. hylla-settings now depends on hylla-config, so the boundary calls the SAME validator rather than growing a second copy. Two copies of this rule is the failure mode, not the fix.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "MD-17a"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-settings/src/error.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "A WRITE WHOSE api_key_env_var FAILS VALIDATION IS A TYPED ERROR AND NO ROW IS WRITTEN. FALSIFIER, and this is the one that matters: attempt a 96-character uppercase alphanumeric string, assert the refusal, and READ THE TABLE BACK to confirm nothing landed. An error return is not proof the write did not happen.",
+    "ONE RULE, ONE DEFINITION - the boundary CALLS hylla-config's validator. FALSIFIER: a second validation body in hylla-settings, which is how the two drift apart later.",
+    "THE TYPED ERROR NAMES ONLY THE DECLARATION, NEVER THE REJECTED STRING.",
+    "The rustdoc at the boundary states the residual: a SHORT name-shaped secret still passes."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 35,
+    "test_loc": 70,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -E 'test(env_var_name)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

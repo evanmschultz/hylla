@@ -27,7 +27,6 @@
     "Every dynamic argument goes through shlex::try_quote, whose QuoteError::Nul arm is HANDLED rather than unwrapped. The free quote and join functions do not exist at 2.x.",
     "TESTED against a space, a single quote, a double quote, a backslash, a dollar-brace, a backtick, a semicolon, a newline, a 0x01, and a nul - each asserted individually, not as one blob.",
     "THE REFERENT TEST IS STRENGTHENED, not merely kept: splitting the rendered remedy on whitespace and feeding it to the clap tree proves the FLAG NAMES for a benign id and proves nothing about a hostile one. It must round-trip an id containing a space.",
-    "THE VALIDATION SEAM IS NAMED, NOT ASSUMED: this droplet quotes, MD-1a rejects control characters at construction, and neither alone closes the band. shlex's own documentation says try_quote CANNOT escape 0x00-0x1f or 0x7f and calls that SEVERE for a pty destination - which is exactly an operator pasting into a terminal.",
     "A TEST NAMED SO THE FILTER SELECTS IT. test(remedy) currently selects ZERO tests in either crate; a droplet whose validation plan runs nothing reports green having proven nothing."
   ],
   "context_blocks": [],
@@ -71,6 +70,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "F3: a THIRD consumer exists at crates/hylla-fe-api/src/api.rs:1600, which MD-6 owns and which carries no ordering edge to this node. Under the quote-in-place shape it needs no edit, which is the reason the shape was chosen; if a builder reaches for a structured-argv return instead, that file changes and prod_files is wrong. Recorded so the choice is visible rather than discovered mid-build."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "A CLAUSE ALREADY TRUE BEFORE THE BUILD CANNOT GRADE THE BUILD. The validation-seam sentence described whose responsibility the seam is - correct, and unfalsifiable, because nothing the droplet does could make it false. Removed. Sixth clause of mine today that stated a responsibility where an oracle was owed."
     }
   ],
   "outcome": null,

@@ -45,6 +45,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "F11: the objective declares an UNKNOWN to settle in build while the unknowns array is empty - the array is what a reader scans. Two facts settled here instead: --cargo-profile EXISTS on nextest, and the release profile does NOT set debug-assertions, so the release oracle is meaningful. Residual worth stating: the release profile sets panic abort, which Cargo ignores for test targets, so the should-panic locks still work."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE OBJECTIVE DELEGATED A QUESTION THAT IS ALREADY ANSWERED. Leaving a settled capability question open invites a builder to re-litigate it and pick a different shape, which is how two droplets end up with two conventions for one thing."
     }
   ],
   "outcome": null

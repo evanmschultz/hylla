@@ -22,7 +22,8 @@
     "THE OPERATOR-FACING DOCS MATCH THE CODE THEY DESCRIBE. An instruction that tells an operator to start a process the harness already starts is a defect on the surface a human reads first.",
     "THE ERGONOMICS TELEMETRY AN ACCEPTANCE CLAUSE ALREADY DEMANDED IS RETAINED AS AN ARTIFACT. A measurement with no retained artifact is not evidence - that clause's own words.",
     "NO SECRET VALUE CAN BE PERSISTED INTO settings.db THROUGH THE ENV VAR NAME DOOR, to the extent inspection allows - validated at the PERSISTENCE boundary, by ONE shared validator, with the irreducible residual documented rather than implied closed.",
-    "A DECLARATION HAS ONE SOURCE. Where a leaf is re-spelled across a language boundary, the duplication is removed or a check FAILS when the two sides disagree."
+    "A DECLARATION HAS ONE SOURCE. Where a leaf is re-spelled across a language boundary, the duplication is removed or a check FAILS when the two sides disagree.",
+    "AGENT-INGESTED DOCSTRINGS MATCH THE CODE THEY DESCRIBE. Distinct from the operator-facing clause above and not covered by it: Hylla INGESTS this repo and enrichment agents summarize from these bytes, so a rustdoc describing a prior state of the code - or a capability the module does not have - teaches the graph something false about the system. An agent grounded on that summary reasons about a surface that is not there."
   ],
   "context_blocks": [],
   "sizing": {
@@ -52,6 +53,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "ROOT CLAUSES 2 AND 5 DID NOT COMPOSE FROM THE CHILDREN, AND TWO CHILDREN MAPPED TO NO ROOT OUTCOME AT ALL. Clause 2 assumed a premise a sibling had not yet verified; clause 5 demanded replacement while a child permitted deletion. MD-17 and MD-21 were minted after the root was written and I never extended it to cover them, so the cascade could have completed every child and still not stated what it delivered. A root that does not compose is not a summary of the work - it is a separate claim standing beside it."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "MD-16 MAPPED TO NO ROOT OUTCOME. The root's only documentation clause is operator-facing and MD-16 fixes agent-INGESTED rustdocs, which is a different hazard with a different victim: not a human misreading an instruction, but the knowledge graph learning a false fact and an agent reasoning from it. Added as its own clause."
     }
   ],
   "outcome": null,

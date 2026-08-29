@@ -20,9 +20,10 @@
     "hylla-fe-api"
   ],
   "acceptance": [
-    "THE NEAR-TAUTOLOGICAL COMPARISON IS REPLACED, never relabelled and never deleted. Calling both sides of a same-function comparison a ranking-leg check documents the weakness without removing it; deleting it drops coverage the root forbids dropping. Grade the FE against the MCP TOOL boundary. FALSIFIER: the same two same-function calls surviving under any name, or the assertion count falling.",
-    "IF THE MCP TOOL BOUNDARY IS GENUINELY UNREACHABLE FROM THIS CRATE, that is a FINDING to report and the droplet returns BLOCKED. It is not licence to keep the weak oracle - a cross-surface claim nothing can test must stop being claimed.",
-    "A TEST NAMES THE ACTUAL SEMANTICS: the retracted node IS RETURNED and scores exactly zero, and the clean node outranks it. FALSIFIER: an implementation that REMOVES the retracted node passing this test - removal is a different contract and would break MCP parity.",
+    "THE NEAR-TAUTOLOGICAL COMPARISON IS REPLACED, never relabelled and never deleted. Both sides currently call the same ranking helper, so the headline equality cannot fail.",
+    "REACHING THE MCP TOOL BOUNDARY IS NOT AVAILABLE FROM THIS CRATE AND THAT IS SETTLED, NOT LEFT TO A BUILDER: hylla-fe-api carries NO hylla-mcp dependency, and adding one to invert the layering for a test would be worse than the weak oracle. So the replacement is a SHARED-CONTRACT assertion instead: assert the FE leg against the same blended-weights contract the MCP leg is separately test-locked against, and state in the test's own doc that this is a shared-helper check, not a cross-surface one.",
+    "THE RECORD STOPS CLAIMING CROSS-SURFACE PARITY. A claim no test in this crate can make is withdrawn rather than documented. FALSIFIER: any surviving wording asserting FE-versus-MCP parity.",
+    "A TEST NAMES THE ACTUAL SEMANTICS: the retracted node IS RETURNED and scores exactly zero, and the clean node outranks it. FALSIFIER: an implementation that REMOVES the retracted node passing this test - removal is a different contract and would break the shared behaviour.",
     "The record's title and acceptance say rank-suppressed rather than not-surfaced.",
     "ZERO production LOC change."
   ],
@@ -51,6 +52,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "'REPLACE OR DELETE' CONTRADICTED THE ROOT, WHICH FORBIDS DELETION. I wrote the either-or to close the relabelling loophole and opened a worse one - dropping the assertion entirely would have satisfied my clause and violated the cascade it serves. Now: replace, and if the MCP boundary is unreachable from this crate, return BLOCKED and stop making the claim."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "I DEMANDED AN ORACLE THE CRATE CANNOT REACH AND CALLED THE ESCAPE HATCH BLOCKED. hylla-fe-api has no hylla-mcp dependency, so 'grade against the MCP tool boundary' was unsatisfiable, and inverting the layering for a test would be a worse defect than the weak oracle it replaces. Settled here rather than delegated: assert the shared blended-weights contract both legs are separately locked against, and WITHDRAW the cross-surface claim instead of documenting it. A claim no test can make should stop being made."
     }
   ],
   "outcome": null

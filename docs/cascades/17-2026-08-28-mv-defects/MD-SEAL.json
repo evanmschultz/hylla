@@ -23,7 +23,13 @@
     "MD-3a-plan-qa-proof",
     "MD-3a-plan-qa-falsification",
     "MD-3b-plan-qa-proof",
-    "MD-3b-plan-qa-falsification"
+    "MD-3b-plan-qa-falsification",
+    "MD-17-plan-qa-proof",
+    "MD-17-plan-qa-falsification",
+    "MD-17a-plan-qa-proof",
+    "MD-17a-plan-qa-falsification",
+    "MD-17b-plan-qa-proof",
+    "MD-17b-plan-qa-falsification"
   ],
   "paths": [],
   "crates": [],

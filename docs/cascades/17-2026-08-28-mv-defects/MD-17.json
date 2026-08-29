@@ -2,8 +2,8 @@
   "id": "MD-17",
   "cascade": "mv-defects",
   "parent": "MD",
-  "structural_type": "droplet",
-  "kind": "build",
+  "structural_type": "segment",
+  "kind": "plan",
   "lens": null,
   "title": "A pasted secret can enter settings.db through the env var NAME door",
   "objective": "A pasted SECRET VALUE can be persisted into settings.db through the env var NAME door. TWO doors, and my first cut named only the second. THE PERSISTENCE DOOR: crates/hylla-settings/src/harness.rs writes api_key_env_var STRAIGHT INTO settings.db at :177 and `rg EnvVarName crates/hylla-settings/src/` returns ZERO - nothing validates it at all, so any string of any length lands. THE RESOLUTION DOOR: hylla-config's EnvVarName::parse accepts any uppercase-or-underscore-leading ASCII name, so a name-shaped value passes there too. A bound confined to providers.rs would reject NOTHING at the door that actually writes the row. IT CANNOT BE FULLY CLOSED - no validator distinguishes a short name-shaped secret from a name - so the deliverable is validation AT THE PERSISTENCE BOUNDARY plus a documented residual. hylla-settings NOW DEPENDS on hylla-config - the orchestrator added the edge, cargo check is green and env-guard still reports hylla-config as the sole std::env reader, so the validator is callable from the persistence boundary today; if the builder judges the edge wrong, the validator moves to a shared leaf rather than being duplicated. TWO COPIES OF THIS RULE IS THE FAILURE MODE, not the fix. SIZING JUSTIFICATION: 60 prod LOC exceeds the 60-line justification bar and stays well under the 100 hard cap. Three production files, inside the RISKY cap of four. The spread is inherent: ONE shared validator means the persistence boundary must call into the crate that owns it and convert its error, so the edit is a validator call, an error variant and a From impl. Duplicating the validator into hylla-settings would fit in one file and is exactly the drift this node exists to prevent.",
@@ -12,15 +12,8 @@
   "blocked_by": [
     "MD-SEAL"
   ],
-  "paths": [
-    "crates/hylla-settings/src/harness.rs",
-    "crates/hylla-settings/src/error.rs",
-    "crates/hylla-config/src/providers.rs"
-  ],
-  "crates": [
-    "hylla-settings",
-    "hylla-config"
-  ],
+  "paths": [],
+  "crates": [],
   "acceptance": [
     "THE PERSISTENCE BOUNDARY VALIDATES. A write of a harness profile whose api_key_env_var fails validation is a TYPED error and NO ROW IS WRITTEN. FALSIFIER, and this is the one that matters: a 96-character uppercase alphanumeric string persisted into settings.db today - assert it is refused, and confirm by reading the table back that nothing landed.",
     "ONE RULE, ONE DEFINITION. The persistence boundary and the resolver agree because they call the SAME validator, not because two copies were written to match. FALSIFIER: two independent validation bodies, which is how they drift apart later.",
@@ -31,18 +24,15 @@
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 2,
-    "prod_loc": 60,
-    "test_loc": 90,
-    "prod_files": 3
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
   },
-  "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -p hylla-config -E 'test(env_var_name)'",
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo xtask env-guard"
-  ],
+  "validation_plan": [],
   "unknowns": [],
   "seams": [],
-  "require_children_complete": false,
+  "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
   "comments": [
@@ -60,6 +50,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "THE OBJECTIVE STILL SAID THE DEPENDENCY WAS ABSENT AFTER I ADDED IT. A builder reading this would have stopped at a blocker that no longer exists, or worse, duplicated the validator to avoid a crate edge that is already there - the exact drift this node was minted to prevent. The manifest carries the edge, cargo check is green, and env-guard still reports hylla-config as the sole std::env reader."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SPLIT, BECAUSE THREE PRODUCTION SYMBOLS IS THE HARD BAR AND THERE IS A REAL CUT HERE. The validator call, the error variant and the From impl are three symbols; unlike the compile-coupled case elsewhere in these cascades, they DO separate - the bound can land in hylla-config on its own and be graded on its own, and the persistence-boundary call is then a second, smaller edit. This is also the better shape for the security work: the half that actually closes the door gets its own droplet and its own lens instead of riding along with a validator change."
     }
   ],
   "outcome": null

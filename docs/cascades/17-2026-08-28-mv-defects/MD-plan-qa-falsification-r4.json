@@ -22,7 +22,8 @@
     "THE OPERATOR-FACING DOCS MATCH THE CODE THEY DESCRIBE. An instruction that tells an operator to start a process the harness already starts is a defect on the surface a human reads first.",
     "THE ERGONOMICS TELEMETRY AN ACCEPTANCE CLAUSE ALREADY DEMANDED IS RETAINED AS AN ARTIFACT. A measurement with no retained artifact is not evidence - that clause's own words.",
     "NO SECRET VALUE CAN BE PERSISTED INTO settings.db THROUGH THE ENV VAR NAME DOOR, to the extent inspection allows - validated at the PERSISTENCE boundary, by ONE shared validator, with the irreducible residual documented rather than implied closed.",
-    "A DECLARATION HAS ONE SOURCE. Where a leaf is re-spelled across a language boundary, the duplication is removed or a check FAILS when the two sides disagree."
+    "A DECLARATION HAS ONE SOURCE. Where a leaf is re-spelled across a language boundary, the duplication is removed or a check FAILS when the two sides disagree.",
+    "AGENT-INGESTED DOCSTRINGS MATCH THE CODE THEY DESCRIBE. Distinct from the operator-facing clause above and not covered by it: Hylla INGESTS this repo and enrichment agents summarize from these bytes, so a rustdoc describing a prior state of the code - or a capability the module does not have - teaches the graph something false about the system. An agent grounded on that summary reasons about a surface that is not there."
   ],
   "context_blocks": [],
   "sizing": {

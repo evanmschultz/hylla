@@ -15,10 +15,10 @@
   "paths": [],
   "crates": [],
   "acceptance": [
-    "THE PLAYWRIGHT CONFIG CONSUMES THE CANONICAL DECLARATION rather than re-spelling it. Every leaf - dimension, cap, margin, encoding, split policy and both timeouts - comes from the Rust emitter, through a generated artifact or an equivalent single source. FALSIFIER: changing a leaf in the Rust emitter and the TypeScript still carrying the old value.",
-    "THE DIVERGENCE IS DETECTED, NOT MERELY DISCOURAGED. A test or a build step FAILS when the two sides disagree. A docstring asking a reader not to duplicate is what already existed, and the duplication happened anyway across a language boundary where the docstring could not be read.",
-    "NO COMPILED FALLBACK IS INTRODUCED to make the wiring easier. The devserver must still REFUSE to start when the declaration is absent - verify the CorpusWidthUnresolved control probe still fires after the change. Hylla ships no default embedding route and this droplet must not become one.",
-    "THE e2e TIER STILL STARTS UNATTENDED from a cold shell with no api key and no network."
+    "THE TYPESCRIPT READS THE DECLARATION FROM A CONCRETE, NAMED MECHANISM - not 'a generated artifact or equivalent', which names nothing and would let a builder re-spell the literals and call it single-sourced. No generator, artifact or bridge exists today, so the mechanism is part of the deliverable: the Rust emitter writes a JSON artifact that playwright.config.ts imports, OR the config obtains the declaration by invoking the emitter. Pick one, state which, and make it run in the tier's own startup.",
+    "A DRIFT CHECK FAILS when the two sides disagree - not a docstring asking a reader not to duplicate, which is what already existed and was defeated across a language boundary where it could not be read. FALSIFIER: changing a leaf in the Rust emitter and the tier still starting with the old value.",
+    "NO COMPILED FALLBACK is introduced to make the wiring easier. The devserver must still REFUSE to start with the declaration absent - the CorpusWidthUnresolved control probe must still fire.",
+    "THE e2e TIER STILL STARTS UNATTENDED from a cold shell with no api key and no network, graded by running it."
   ],
   "context_blocks": [],
   "sizing": {
