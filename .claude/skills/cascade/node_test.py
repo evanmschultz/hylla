@@ -4,11 +4,14 @@ A writer that accepts everything is a file write with extra steps.
 
     python3 -B .claude/skills/cascade/node_test.py
 """
-import json, pathlib, shutil, subprocess, sys, tempfile
+import json, pathlib, shlex, shutil, subprocess, sys, tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 NODE, CHECK = HERE / "node.py", HERE / "check_nodes.py"
+GATE = REPO / ".claude" / "hooks" / "subagent_gate.py"
+# The gate's exemption pins a repo-relative path, so the round-trip must use it.
+NODE_REL = ".claude/skills/cascade/node.py"
 SRC = REPO / "docs" / "cascades" / "00-2026-08-09-pdfcaps"
 
 
@@ -43,6 +46,51 @@ def node(dst, nid):
     return json.loads((dst / f"{nid}.json").read_text())
 
 
+def accusations(dst) -> set:
+    """Every FAIL line the validator emits, or a sentinel if it never finished.
+
+    A set difference is the only way to say 'this problem went and no other came' — the
+    reason a fix is graded is precisely that a graph edit can trade one violation for another.
+    """
+    r = subprocess.run([sys.executable, "-B", str(CHECK), str(dst)],
+                       capture_output=True, text=True)
+    out = (r.stdout + r.stderr).splitlines()
+    if not any(ln.startswith("RESULT:") for ln in out):
+        return {"VALIDATOR DID NOT COMPLETE"}
+    return {ln.strip() for ln in out if "FAIL:" in ln}
+
+
+def baseline() -> set:
+    with tempfile.TemporaryDirectory() as tmp:
+        dst = pathlib.Path(tmp) / "c"
+        shutil.copytree(SRC, dst)
+        return accusations(dst)
+
+
+BASELINE = baseline()
+
+
+def solely_resolved(needle):
+    """Exactly the accusation containing <needle> is gone, and nothing new arrived."""
+    def check(dst):
+        now = accusations(dst)
+        gone = BASELINE - now
+        return not (now - BASELINE) and len(gone) == 1 and needle in gone.pop()
+    return check
+
+
+def untouched_except_blockers(nid):
+    """Every field but blocked_by is byte-identical to the pristine fixture record."""
+    def check(dst):
+        was = json.loads((SRC / f"{nid}.json").read_text())
+        now = node(dst, nid)
+        keys = list(now)
+        was.pop("blocked_by")
+        now.pop("blocked_by")
+        return was == now and keys == list(json.loads((SRC / f"{nid}.json").read_text()))
+    return check
+
+
 def unaccused(dst, nid):
     """The fixture is RED for reasons that predate the new record; only the record is on trial.
 
@@ -54,6 +102,63 @@ def unaccused(dst, nid):
     out = (r.stdout + r.stderr).splitlines()
     ran = any(ln.startswith("RESULT:") for ln in out)
     return ran and not [ln for ln in out if "FAIL:" in ln and nid in ln]
+
+
+# The clause a planner could not write: every character below is a shell operator
+# somewhere, and each one has to arrive in the record unchanged.
+METACHAR_CLAUSE = ("run check_nodes.py; assert exit 0 (not 1) | "
+                   "rg 'acceptance|validation_plan' shows both fields populated")
+METACHAR_STEP = ("python3 -B .claude/skills/cascade/node_test.py; "
+                 "expect exit 0 (not 1) | rg 'FAIL|REFUSE' over the output is empty")
+
+
+def _gate_allows(cmd: str) -> bool:
+    payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+               "agent_id": "t", "agent_type": "cas_rs_plan", "cwd": str(REPO),
+               "tool_input": {"command": cmd}}
+    r = subprocess.run([sys.executable, "-B", str(GATE)], input=json.dumps(payload),
+                       capture_output=True, text=True, cwd=str(REPO))
+    return not (r.stdout or "").strip()
+
+
+def metachar_prose_survives_amendment() -> bool:
+    """THE ORACLE: prose bearing shell operators round-trips, and both fields amend.
+
+    Runs the REAL producer — a command string the gate rules on and a shell then
+    executes — because a direct argv call proves nothing about the two layers that
+    actually ate the clause: a quote-blind gate split, and the shell itself.
+    """
+    label = "metachar prose survives gate + shell + amendment of both fields"
+    with tempfile.TemporaryDirectory() as tmp:
+        dst = pathlib.Path(tmp) / "c"
+        shutil.copytree(SRC, dst)
+        q, nid = shlex.quote, "PC-B12"
+        cmds = [
+            f"python3 -B {NODE_REL} create {q(str(dst))} --id {nid} --cascade pdfcaps"
+            f" --structural-type droplet --kind build --title t --objective o"
+            f" --acceptance {q(METACHAR_CLAUSE)}",
+            f"python3 -B {NODE_REL} replace {q(str(dst))} --id {nid}"
+            f" --field acceptance --value {q(METACHAR_CLAUSE)}",
+            f"python3 -B {NODE_REL} replace {q(str(dst))} --id {nid}"
+            f" --field validation_plan --value {q(METACHAR_STEP)}",
+        ]
+        for cmd in cmds:
+            if not _gate_allows(cmd):
+                print(f"FAIL  [gate  ] {label} — gate denied: {cmd[:110]}")
+                return False
+            r = subprocess.run(cmd, shell=True, cwd=str(REPO),
+                               capture_output=True, text=True)
+            if r.returncode:
+                print(f"FAIL  [write ] {label} — {(r.stdout + r.stderr).strip()[:200]}")
+                return False
+        rec = node(dst, nid)
+        ok = (rec["acceptance"] == [METACHAR_CLAUSE]
+              and rec["validation_plan"] == [METACHAR_STEP])
+        print(f"{'ok  ' if ok else 'FAIL'}  [{'OK':6}] {label}")
+        if not ok:
+            print(f"        acceptance={rec['acceptance']!r}")
+            print(f"        validation_plan={rec['validation_plan']!r}")
+        return ok
 
 
 R = [
@@ -75,6 +180,26 @@ R = [
          "set", "--id", "PC-B1", "--field", "outcome", "--value", "{}"),
     case("blocked_by not settable — has `block`, which checks existence", "REFUSE",
          "set", "--id", "PC-B1", "--field", "blocked_by", "--value", "[]"),
+
+    # --- `replace` rewrites a list WHOLE. Its refusals are what keep the verb from
+    # becoming a general field writer, and what keep an ordering edge on its own verb. ---
+    case("replace refuses blocked_by — an edge moves one at a time", "REFUSE",
+         "replace", "--id", "PC-B1", "--field", "blocked_by", "--value", "PC-B2"),
+    case("replace refuses sizing — planner authors it, QA re-derives it", "REFUSE",
+         "replace", "--id", "PC-B1", "--field", "sizing", "--value", "x"),
+    case("replace refuses status — a scalar belongs to `set`", "REFUSE",
+         "replace", "--id", "PC-B1", "--field", "status", "--value", "complete"),
+    case("replace with no value refuses — emptying is the defect it repairs", "REFUSE",
+         "replace", "--id", "PC-B1", "--field", "acceptance"),
+    case("replace refuses a blank-only value", "REFUSE",
+         "replace", "--id", "PC-B1", "--field", "acceptance", "--value", "   "),
+    case("replace rewrites the whole list, dropping what was there", "OK",
+         "replace", "--id", "PC-B1", "--field", "acceptance",
+         "--value", "only clause now",
+         after=lambda d: node(d, "PC-B1")["acceptance"] == ["only clause now"]),
+    case("replace refuses a backticked value — a shell may have eaten it", "REFUSE",
+         "replace", "--id", "PC-B1", "--field", "acceptance",
+         "--value", f"names {chr(96)}apply{chr(96)} literally"),
 
     # --- comments are append-only BY CONSTRUCTION ---
     case("comment appends and preserves prior entries", "OK",
@@ -104,6 +229,26 @@ R = [
     case("legitimate block accepted", "OK",
          "block", "--id", "PC-B1", "--on", "PC-B2",
          after=lambda d: "PC-B2" in node(d, "PC-B1")["blocked_by"]),
+
+    # --- an ordering edge must be RETRACTABLE. Append-only ordering has no legal move out of
+    # a cycle, and the plan-QA twins whose blockers close it are exactly the nodes that must
+    # shed one before a seal can be admitted (DL-236). ---
+    case("removing a plan-QA twin's blocker resolves THAT problem and adds none", "OK",
+         "unblock", "--id", "PC-plan-qa-proof", "--on", "PC",
+         after=solely_resolved("PC-plan-qa-proof: plan-QA twin must carry NO blocked_by")),
+    case("unblock leaves every other field byte-identical", "OK",
+         "unblock", "--id", "PC-plan-qa-proof", "--on", "PC",
+         after=untouched_except_blockers("PC-plan-qa-proof")),
+    case("unblocking an edge that is not there is REFUSED, never a silent no-op", "REFUSE",
+         "unblock", "--id", "PC-plan-qa-proof", "--on", "PC-B2",
+         out_has="is not blocked_by"),
+    case("unblock on an empty blocked_by is refused too", "REFUSE",
+         "unblock", "--id", "PC-P0", "--on", "PC-B2"),
+    case("unblock removes only the named edge", "OK",
+         "unblock", "--id", "PC-B1", "--on", "PC-B2",
+         pre=("block", "--id", "PC-B1", "--on", "PC-B2"),
+         after=lambda d: node(d, "PC-B1")["blocked_by"] ==
+         json.loads((SRC / "PC-B1.json").read_text())["blocked_by"]),
 
     # --- create ---
     case("create refuses an existing id (no silent overwrite)", "REFUSE",
@@ -159,6 +304,8 @@ R = [
          "droplet", "--kind", "build", "--title", "t",
          "--objective", "o", "--blocked-by", "PC-B1",
          after=lambda d: unaccused(d, "PC-B9")),
+
+    metachar_prose_survives_amendment(),
 ]
 
 print(f"\n{sum(R)}/{len(R)} passed")

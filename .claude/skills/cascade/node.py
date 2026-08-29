@@ -8,9 +8,11 @@ both this and its hook exemption once Hylla writes its own nodes (RM25).
 
     node.py create  <dir> --id X --cascade C --parent P --kind plan --title T --objective O [...]
     node.py set     <dir> --id X --field status --value complete
+    node.py replace <dir> --id X --field acceptance --value "..." [--value "..."]
     node.py comment <dir> --id X --author orchestrator --body "..."
     node.py outcome <dir> --id X --verdict supported --status complete [--evidence E ...]
     node.py block   <dir> --id X --on Y
+    node.py unblock <dir> --id X --on Y
     node.py sizing  <dir> --id X --by build-qa --prod-symbols 4 ... --why "re-derived from the diff"
 """
 import argparse, json, pathlib, re, sys
@@ -31,8 +33,16 @@ LEGAL_NEXT = {
 }
 # Fields `set` may touch. sizing/outcome/comments/blocked_by are absent BY DESIGN:
 # sizing is planner-authored and re-derived by QA (DL-152), outcome has its own
-# transition-checked subcommand, comments is append-only, blocked_by has `block`.
+# transition-checked subcommand, comments is append-only, blocked_by has
+# `block`/`unblock` — an ordering edge is the one thing a whole-list write can
+# silently drop, so each edge moves one at a time under its own verb.
 SETTABLE = {"status", "title", "objective", "risky", "require_children_complete"}
+# List fields `replace` may rewrite WHOLE. They are what grades a droplet, so a
+# create refused mid-draft leaves a record that asserts nothing until they can be
+# repaired — and repair means correcting a wrong clause, which appending cannot do.
+# blocked_by is excluded: an ordering edge is the one thing a whole-list write can
+# silently drop, so it keeps `block`/`unblock`, one edge per verb.
+AMENDABLE = {"acceptance", "validation_plan"}
 SEALING = {"supported", "sealed", "sealed-pre-fork", "supported-pre-fork"}
 
 
@@ -183,6 +193,40 @@ def cmd_set(a):
     save(f, n)
 
 
+def cmd_replace(a):
+    """Rewrite one AMENDABLE list whole, verbatim, never empty.
+
+    REPLACE and not append, named in the verb so no call site can be read the other
+    way — appending cannot retract a wrong clause, and a record graded against a
+    clause its planner disowned is worse than one that grades nothing.
+
+    Emptying is REFUSED: an empty acceptance array is exactly the state this verb
+    exists to repair, so reaching it through the repair path is a defect.
+
+    One `--value` per element, no separator character: a separator with no escape
+    shreds any clause that legitimately contains it, silently, in a record that
+    stays valid JSON.
+    """
+    if a.field not in AMENDABLE:
+        die(f"field {a.field!r} is not replaceable here (replaceable: {sorted(AMENDABLE)}). "
+            f"Scalars use `set`; ordering edges use `block`/`unblock`")
+    vals = [v for v in (a.value or []) if v.strip()]
+    for v in vals:
+        if BACKTICK_RUN.search(v):
+            die("--value contains a backtick pair; a shell may already have eaten "
+                "its contents. Use --value-file.")
+    for path in (a.value_file or []):
+        text = pathlib.Path(path).read_text(encoding="utf-8").rstrip("\n")
+        if text.strip():
+            vals.append(text)
+    if not vals:
+        die(f"`replace --field {a.field}` needs at least one non-empty value — "
+            "an empty list is the state this verb repairs, never one it may write")
+    f, n = load(pathlib.Path(a.dir), a.id)
+    n[a.field] = vals
+    save(f, n)
+
+
 def prose(inline, path, what):
     """Prose that reached us intact, or a hard failure saying which.
 
@@ -297,6 +341,25 @@ def cmd_block(a):
     save(f, n)
 
 
+def cmd_unblock(a):
+    """Drop ONE ordering edge, and refuse when it was never there.
+
+    A blocker that cannot be retracted makes the ordering graph append-only, and an
+    append-only DAG has no legal move out of a cycle: the plan-QA twins that must shed
+    their blockers to admit a seal are exactly the nodes on it.
+
+    Absence is a REFUSAL, never a no-op — a mistyped id would otherwise report OK while
+    the edge it was aimed at survives.
+    """
+    f, n = load(pathlib.Path(a.dir), a.id)
+    blockers = n.get("blocked_by") or []
+    if a.on not in blockers:
+        die(f"{a.id} is not blocked_by {a.on!r} — nothing to remove. "
+            f"Current blocked_by: {blockers}")
+    n["blocked_by"] = [b for b in blockers if b != a.on]
+    save(f, n)
+
+
 p = argparse.ArgumentParser(prog="node.py", description=__doc__)
 sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -347,6 +410,15 @@ s.add_argument("--field", required=True)
 s.add_argument("--value", required=True)
 s.set_defaults(fn=cmd_set)
 
+r = common(sub.add_parser("replace"))
+r.add_argument("--field", required=True,
+               help=f"one of {sorted(AMENDABLE)}; the whole list is rewritten")
+r.add_argument("--value", action="append",
+               help="ONE element; repeat the flag per element. Stored verbatim, never split")
+r.add_argument("--value-file", dest="value_file", action="append",
+               help="ONE element read from a file, so no shell can substitute it")
+r.set_defaults(fn=cmd_replace)
+
 m = common(sub.add_parser("comment"))
 m.add_argument("--author", required=True)
 m.add_argument("--body", default=None)
@@ -376,6 +448,10 @@ z.set_defaults(fn=cmd_sizing)
 b = common(sub.add_parser("block"))
 b.add_argument("--on", required=True)
 b.set_defaults(fn=cmd_block)
+
+u = common(sub.add_parser("unblock"))
+u.add_argument("--on", required=True)
+u.set_defaults(fn=cmd_unblock)
 
 if __name__ == "__main__":
     args = p.parse_args()

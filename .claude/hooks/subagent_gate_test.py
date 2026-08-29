@@ -174,6 +174,33 @@ CASES = [
      "cat <", PLAN, "ALLOW"),
     ("trailing << is a read, not a write — GREEN/GREEN control",
      "cat <<", PLAN, "ALLOW"),
+    # --- a separator inside quotes is DATA. Splitting on it invents a segment no
+    # shell ever runs and leaves an unbalanced fragment, so prose the record must
+    # carry was refused as unparseable.
+    ("semicolon inside a quoted argument is not a separator",
+     'python3 -B .claude/skills/cascade/node.py replace docs/cascades/x --id a '
+     '--field acceptance --value "run f; assert g"', PLAN, "ALLOW"),
+    ("pipe inside a quoted argument is not a separator",
+     'python3 -B .claude/skills/cascade/node.py replace docs/cascades/x --id a '
+     "--field acceptance --value \"rg 'a|b' finds it\"", PLAN, "ALLOW"),
+    ("an UNQUOTED separator still splits — GREEN/GREEN control",
+     "rg -n fn crates/ ; echo x >crates/a.rs", PLAN, "DENY"),
+    ("a quoted separator does not hide a git mutation — GREEN/GREEN control",
+     'git commit -m "a; b"', BUILD, "DENY"),
+    # --- a shell reached through `-c` runs a command string, so it faces the same
+    # verdicts. Quote-awareness would otherwise hand the payload through opaque.
+    ("sh -c hiding git commit denies",
+     "sh -c 'git commit -m x'", BUILD, "DENY"),
+    ("bash -c with a quoted separator hiding git push denies",
+     'bash -c "echo a; git push"', BUILD, "DENY"),
+    ("nested shell -c hiding git push denies",
+     "sh -c \"bash -c 'git push'\"", BUILD, "DENY"),
+    ("wrapped shell -c hiding git commit denies",
+     "env bash -c 'git commit -m z'", BUILD, "DENY"),
+    ("combined short flag -lc is still -c",
+     "zsh -lc 'git push'", BUILD, "DENY"),
+    ("a shell -c running a read still allows — GREEN/GREEN control",
+     "bash -c 'git status'", BUILD, "ALLOW"),
     # --- unterminated quotes: shlex cannot tokenise, so confinement is
     # unprovable and the segment fails closed.
     ("unterminated single quote denies",

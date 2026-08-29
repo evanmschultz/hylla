@@ -65,8 +65,67 @@ GH_MUTATING = re.compile(
     r"workflow\s+(?:run|enable|disable)|secret\s|variable\s+(?:set|delete)|"
     r"label\s+(?:create|delete|edit)|cache\s+delete|auth\s)")
 
-SEPARATORS = re.compile(r"(?:\|\||&&|;|\||\n)")
 ENV_ASSIGN = re.compile(r"^\w+=(?:'[^']*'|\"[^\"]*\"|\S*)$")
+
+# Shells reached through an argument rather than a segment. Their `-c` payload is
+# a command string, so it must face the same verdicts as one.
+SHELL_CMDS = frozenset({"sh", "bash", "zsh", "ksh", "dash", "fish"})
+# Nesting past this cannot be shown safe, so it is refused rather than parsed.
+MAX_SHELL_DEPTH = 4
+
+
+def split_segments(command: str):
+    """Split on separators a shell would ACT on — quoted ones are DATA.
+
+    A quote-blind split invents segments no shell ever sees: it cuts a quoted
+    argument in half and leaves an unbalanced fragment that shlex cannot parse,
+    so the fail-closed branch fires on prose. That refused a cascade record whose
+    acceptance clause contained a semicolon, and the clause is the whole contract.
+
+    Narrowing, not widening: a separator that cannot reach the shell as an
+    operator was never an execution boundary. What a quoted separator CAN hide is
+    a nested shell payload, which `_shell_c_payload` re-enters.
+    """
+    segs, cur, quote, i, n = [], "", "", 0, len(command)
+    while i < n:
+        c = command[i]
+        if quote:
+            cur += c
+            quote = "" if c == quote else quote
+            i += 1
+        elif c == "\\":
+            cur += command[i:i + 2]
+            i += 2
+        elif c in "'\"":
+            quote, cur, i = c, cur + c, i + 1
+        elif command[i:i + 2] in ("||", "&&"):
+            segs.append(cur)
+            cur, i = "", i + 2
+        elif c in ";|\n":
+            segs.append(cur)
+            cur, i = "", i + 1
+        else:
+            cur += c
+            i += 1
+    segs.append(cur)
+    return segs
+
+
+def _shell_c_payload(tokens):
+    """The command string a shell wrapper will itself run, or None.
+
+    Without this, quote-awareness would hand `bash -c "...; git push"` through as
+    one opaque token. It also closes the same hole in the unquoted form, which
+    was measured passing.
+    """
+    i = _effective_cmd_index(tokens)
+    if i >= len(tokens) or os.path.basename(tokens[i]) not in SHELL_CMDS:
+        return None
+    args = tokens[i + 1:]
+    for k, a in enumerate(args):
+        if a.startswith("-") and not a.startswith("--") and "c" in a[1:]:
+            return args[k + 1] if k + 1 < len(args) else None
+    return None
 
 # git global flags that take a value as the NEXT token
 GIT_FLAG_WITH_ARG = frozenset({"-C", "-c", "--git-dir", "--work-tree",
@@ -435,6 +494,44 @@ def git_segment_verdict(tokens) -> str | None:
             "orchestrator with what you needed.")
 
 
+def command_verdict(command: str, write_confined: bool, depth: int = 0) -> str | None:
+    """Deny reason for a whole command string, or None — recursing into shell payloads."""
+    for segment in split_segments(command):
+        segment = segment.strip()
+        if not segment:
+            continue
+        tokens = split_tokens(segment)
+        if tokens is None:
+            if re.search(r"\b(git|gh)\b", segment):
+                return ("unparseable shell segment mentioning git/gh — denied "
+                        "(read-only git for subagents). Simplify the command.")
+            if write_confined:
+                # Fail CLOSED: an unparseable segment from a write-confined
+                # persona cannot be shown to stay inside docs/cascades/.
+                return ("unparseable shell segment — denied for planner/QA "
+                        "personas, whose writes must be provably confined to "
+                        f"{WRITE_ROOT}/ (DL-211). Simplify the command.")
+            continue
+        reason = git_segment_verdict(tokens)
+        if reason:
+            return reason
+        if write_confined:
+            reason = write_segment_verdict(tokens, segment)
+            if reason:
+                return reason
+        payload = _shell_c_payload(tokens)
+        if payload is None:
+            continue
+        if depth >= MAX_SHELL_DEPTH:
+            return (f"nested shell `-c` past depth {MAX_SHELL_DEPTH} — denied, "
+                    "because what it runs cannot be shown permitted. Report "
+                    "BLOCKED to the orchestrator.")
+        reason = command_verdict(payload, write_confined, depth + 1)
+        if reason:
+            return reason
+    return None
+
+
 def main() -> int:
     # The handler below decides on these, so they must be bound whatever
     # raises: an unbound local would escape main() as a traceback on exactly
@@ -484,32 +581,8 @@ def main() -> int:
         mentions_git = re.search(r"\b(git|gh)\b", command)
         if not mentions_git and not write_confined:
             return 0
-        for segment in SEPARATORS.split(command):
-            segment = segment.strip()
-            if not segment:
-                continue
-            tokens = split_tokens(segment)
-            if tokens is None:
-                if re.search(r"\b(git|gh)\b", segment):
-                    return deny("unparseable shell segment mentioning "
-                                "git/gh — denied (read-only git for "
-                                "subagents). Simplify the command.")
-                if write_confined:
-                    # Fail CLOSED: an unparseable segment from a write-confined
-                    # persona cannot be shown to stay inside docs/cascades/.
-                    return deny("unparseable shell segment — denied for "
-                                "planner/QA personas, whose writes must be "
-                                f"provably confined to {WRITE_ROOT}/ "
-                                "(DL-211). Simplify the command.")
-                continue
-            reason = git_segment_verdict(tokens)
-            if reason:
-                return deny(reason)
-            if write_confined:
-                reason = write_segment_verdict(tokens, segment)
-                if reason:
-                    return deny(reason)
-        return 0
+        reason = command_verdict(command, write_confined)
+        return deny(reason) if reason else 0
     except Exception:
         detail = traceback.format_exc()
         logged = False
