@@ -295,6 +295,19 @@ RESULTS = [
          lambda d: edit(d, "PC-plan-qa-proof.json",
                         lambda n: n.__setitem__("kind", "research")),
          needle="PC-plan-qa-proof: kind is 'research', not a QA lens"),
+    # SAME-LENS SUBSTITUTION. Both kinds are QA lenses, so a membership test passes a cascade
+    # graded twice by one family and never by the other — the blind spot two lenses exist to
+    # cover. Measured on a real directory: GREEN, zero problems.
+    case("[NEW] a proof record standing in for the falsification twin", "RED",
+         lambda d: edit(d, "PC-plan-qa-falsification.json",
+                        lambda n: n.__setitem__("kind", "qa-proof")),
+         needle="PC-plan-qa-falsification: kind is 'qa-proof' while its id names the "
+                "falsification lens"),
+    case("[NEW] a falsification record standing in for the proof twin", "RED",
+         lambda d: edit(d, "PC-plan-qa-proof.json",
+                        lambda n: n.__setitem__("kind", "qa-falsification")),
+         needle="PC-plan-qa-proof: kind is 'qa-falsification' while its id names the "
+                "proof lens"),
     # Coverage read off the records present cannot detect a missing record: deleting the
     # twins deletes the seal's duty to block them, and the empty seal passes.
     case("[RB/GA] seal coverage survives its plan-QA twins being deleted", "RED",
@@ -353,6 +366,16 @@ RESULTS = [
     case("[RB/GA] named twin whose kind is not a QA lens", "RED",
          closeout(kind="research"),
          needle="is not conforming — kind is 'research', not a QA lens"),
+    # The build arm reaches records the plan arm never sees: a pending target's twins are read
+    # only through the closeout's coverage, so the substitution has to be refused twice.
+    case("[NEW] named falsification twin carrying the proof kind", "RED",
+         closeout(kind="qa-proof"),
+         needle="'PC-B1-build-qa-falsification' is not conforming — kind is 'qa-proof' "
+                "while its id names the falsification lens"),
+    case("[NEW] named proof twin carrying the falsification kind", "RED",
+         closeout(kind="qa-falsification"),
+         needle="'PC-B1-build-qa-proof' is not conforming — kind is 'qa-falsification' "
+                "while its id names the proof lens"),
 
     # --- §5.5 seams: all three refs required; empty list legal ---
     case("empty seams[] is legal", "GREEN", seams("PC-B1.json", [])),

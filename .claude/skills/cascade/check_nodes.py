@@ -81,6 +81,27 @@ while q:
 if seen != len(nodes):
     problems.append(f"CYCLE: only {seen} of {len(nodes)} nodes topologically ordered")
 
+_TWIN_LENS = re.compile(r"-qa-(proof|falsification)(?:-r\d+)?$")
+
+
+def lens_kind_defect(twin, kind):
+    """-> why <kind> cannot be the lens <twin>'s id names | None.
+
+    MEMBERSHIP IS NOT CORRESPONDENCE. Accepting either lens kind under either derived id
+    lets a proof record occupy the falsification twin's name, so a cascade graded twice by
+    the same family satisfies the rule that exists to get two independent ones — the
+    measured blind spot the twin requirement is built on.
+    """
+    if kind not in ("qa-proof", "qa-falsification"):
+        return f"kind is {kind!r}, not a QA lens"
+    m = _TWIN_LENS.search(twin)
+    if m and kind != f"qa-{m.group(1)}":
+        return (f"kind is {kind!r} while its id names the {m.group(1)} lens — a same-family "
+                f"stand-in occupies the twin's name, leaving the target graded twice by one "
+                f"lens and never by the other")
+    return None
+
+
 def require_twins(nid, phase, why):
     """Assert both QA lenses exist for <nid> at <phase>, targeted and ordered correctly.
 
@@ -91,8 +112,9 @@ def require_twins(nid, phase, why):
     the builders->twins->root->builders cycle. Build-QA runs against work that does not
     exist yet, so its blocker is what stops the lens dispatching before its target builds.
 
-    `kind` is checked alongside id, target and phase: a record that keeps all three and
-    is not a lens still occupies the twin's name, so nothing else can ever be that twin.
+    `kind` is checked alongside id, target and phase, and must MATCH the lens the id
+    names: a record keeping the other three occupies the twin's name whatever it is, so
+    nothing else can ever be that twin.
     """
     for lens in ("proof", "falsification"):
         want = f"{nid}-{phase}-qa-{lens}"
@@ -100,8 +122,9 @@ def require_twins(nid, phase, why):
         if q is None:
             problems.append(f"{nid}: MISSING {phase}-QA twin '{want}' ({why})")
             continue
-        if q.get("kind") not in ("qa-proof", "qa-falsification"):
-            problems.append(f"{want}: kind is {q.get('kind')!r}, not a QA lens")
+        kind_defect = lens_kind_defect(want, q.get("kind"))
+        if kind_defect:
+            problems.append(f"{want}: {kind_defect}")
         if q.get("target_id") != nid:
             problems.append(f"{want}: target_id must be '{nid}', got {q.get('target_id')!r}")
         if q.get("qa_phase") != phase:
@@ -161,8 +184,9 @@ def twin_defect(want, target):
     q = nodes.get(want)
     if q is None:
         return "no such record"
-    if q.get("kind") not in ("qa-proof", "qa-falsification"):
-        return f"kind is {q.get('kind')!r}, not a QA lens"
+    kind_defect = lens_kind_defect(want, q.get("kind"))
+    if kind_defect:
+        return kind_defect
     if q.get("target_id") != target:
         return f"target_id is {q.get('target_id')!r}, not {target!r}"
     if q.get("qa_phase") != "build":

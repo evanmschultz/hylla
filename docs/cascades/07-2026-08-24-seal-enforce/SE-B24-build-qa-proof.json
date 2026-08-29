@@ -1,0 +1,37 @@
+{
+  "id": "SE-B24-build-qa-proof",
+  "cascade": "seal-enforce",
+  "parent": "SE-B24",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof for SE-B24",
+  "objective": "Grade a fix to cycle detection in the cascade validator. The interesting direction is the GUARD, not the oracle: collapsing duplicate blockers is easy, and doing it in a way that also stops detecting genuine cycles is the failure worth hunting. Build a real cycle yourself and confirm it is still caught. Confirm both falsifier directions were run.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A duplicated blocker no longer reports a cycle",
+    "A genuine cycle is still reported",
+    "Both falsifier directions were EXECUTED against a scratch copy"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the suite and the full sweep. FALSIFIER for this twin's own work: construct the real cycle yourself rather than trusting the builder's report of it."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B24",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

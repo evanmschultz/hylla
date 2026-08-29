@@ -1,0 +1,39 @@
+{
+  "id": "SE-B24",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a duplicate blocker must not read as a cycle",
+  "objective": "The Kahn pass miscounts a REPEATED entry in blocked_by. indeg increments once per OCCURRENCE while the drain tests membership once, so the count can never reach zero and the node -- plus everything downstream of it -- is reported as a CYCLE that does not exist. Reproduced by listing one seal twice on each builder in a scratch cascade: 'CYCLE: only 6 of 26 nodes topologically ordered'. WHY IT MATTERS MORE THAN IT LOOKS: blocked_by is the ONLY ordering primitive in the method, records are hand-edited and script-edited constantly, and a duplicate is the single most plausible slip either produces. The diagnosis it yields -- a cycle -- points at the graph's SHAPE, so whoever reads it goes hunting for a circular dependency that is not there. A wrong diagnosis costs more than a missing one. Measured today: ZERO records currently carry a duplicate, so this is latent rather than active, and the fix is cheap while nothing depends on the broken behaviour.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-SEAL",
+    "SE-B23"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A NODE LISTING THE SAME BLOCKER TWICE IS ORDERED NORMALLY AND REPORTS NO CYCLE. REFUTING OBSERVATION: a CYCLE line for a graph that is acyclic once duplicates are collapsed.",
+    "GUARD, may only say NO: a GENUINE cycle is still reported as a cycle. REFUTING OBSERVATION: a real circular blocked_by chain passing -- collapsing duplicates must not collapse the detection, which would turn a loud wrong answer into a silent one."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py, then check_nodes.py over every directory under docs/cascades/ with before/after counts. FALSIFIER, MUST BE RUN AND GO RED: in a SCRATCH COPY, list one blocker twice on several nodes and confirm no CYCLE is reported; that input reports a false CYCLE today. Then, in the same scratch copy, build a REAL two-node cycle and confirm it IS still reported. Both directions, or the fix trades a false positive for a false negative. Never mutate a real cascade record."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
