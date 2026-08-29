@@ -11,7 +11,8 @@
   "risky": true,
   "blocked_by": [
     "D25-R3",
-    "D25-R3d"
+    "D25-R3d",
+    "D25-R3e"
   ],
   "paths": [
     "crates/hylla-runtime/src/compose.rs",

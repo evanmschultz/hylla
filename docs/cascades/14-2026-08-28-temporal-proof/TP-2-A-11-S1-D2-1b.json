@@ -99,6 +99,11 @@
       "ts": "2026-08-29T18:08:00Z",
       "author": "planner",
       "body": "GUARD 3 GAINED AN INSTRUMENT and guard 2 gained the rustdoc conflict it was silently in tension with. Guard 3 forbade any hunk in pipeline.rs outside the ReceiptSeed literal while guards 2 and 4 carried commands and it did not; it now requires git diff -U0 over pipeline.rs to show exactly one hunk whose header falls inside the literal at :1262-1274. AN UNOWNED RUSTDOC CONFLICT, ROUTED TO ORCH RATHER THAN RESOLVED HERE: crates/hylla-storage/src/traits.rs:1205-1209 states the payload version MUST advance whenever the receipt omission vocabulary grows, and this node guard 2 forbids advancing it. The guard holds on the merits - the rustdoc own stated hazard is serde(other) Unknown degradation of the wire ENUMS and a Vec<NodeId> creates no such degradation, while a bump would reject every in-flight checkpoint at validate_checkpoint_payload before any decode - but nothing narrows that rustdoc, so a LATER droplet obeying it would violate this guard. Guard 2 now states the conflict and forbids this droplet from editing crates/hylla-storage. Owed to the orchestrator: a doc-narrowing droplet against traits.rs:1205-1209, or a ruling that the rustdoc scope is the wire enums only."
+    },
+    {
+      "ts": "2026-08-30T06:00:00Z",
+      "author": "orchestrator",
+      "body": "SCOPE CARVE-OUT, ruling on a real conflict the proof lens found. Guard 3 allows exactly ONE hunk in pipeline.rs and guard 4 allows hunks only in the ReceiptSeed region of checkpoint_receipt.rs -- but ReceiptSeed and decode_seed are pub(crate), so the hand-built-old-payload oracle CANNOT live in crates/hylla-ingest/tests/, and checkpoint_receipt.rs carries no #[cfg(test)] module today. Read literally the guards refute a correct droplet. RULED: a NEW #[cfg(test)] module appended at the end of checkpoint_receipt.rs is IN SCOPE and neither guard fires on it. Guards 3 and 4 constrain PRODUCTION hunks only. Everything else about both guards stands -- a second production hunk in pipeline.rs still refutes, and a production hunk outside the ReceiptSeed region still refutes."
     }
   ],
   "outcome": null

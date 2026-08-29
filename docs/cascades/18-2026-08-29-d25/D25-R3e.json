@@ -1,0 +1,38 @@
+{
+  "id": "D25-R3e",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the production tool inventory has a producer, and the runtime only enforces it",
+  "objective": "R3d makes an EMPTY pin list a typed refusal, which is right -- crates/hylla-harness/src/gate.rs:620-623 iterates the supplied slice, so an empty one pins NOTHING and errors nowhere, and verify_authority_pins recompiles from the same slice and confirms the empty set successfully. But that refusal is then IN FORCE for every production path ordered behind it, and nothing produces a real inventory: crates/hylla-runtime/Cargo.toml carries neither hylla-mcp nor rmcp. DL-176 ruled the pin in-process in hylla-runtime; the manifest contradicts the ruling. RULED, consistent with HYLLA \u00a71 -- Hylla enforces declarations, it does not source them: the CALLER supplies the inventory and the resolver takes it as an ARGUMENT, exactly the channel R3b uses for task_text. hylla-cli already carries hylla-mcp (Cargo.toml:29), so the producer is reachable there with no new dependency on hylla-runtime. This keeps the MCP dependency out of the wiring layer and keeps the runtime a pure enforcer.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-R3d"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE RESOLVER TAKES THE TOOL INVENTORY AS AN ARGUMENT AND PINS WHAT IT WAS GIVEN. Two resolutions of one agent_type with different inventories differ in the minted overlay's pin set and are byte-identical everywhere else. REFUTING OBSERVATION: a resolution whose pin set does not depend on the argument, or a hylla-mcp or rmcp entry appearing in crates/hylla-runtime/Cargo.toml.",
+    "GUARD, may only say NO: the runtime SOURCES no tool names of its own. REFUTING OBSERVATION: any tool-name literal added under crates/hylla-runtime/src -- a compiled inventory a user cannot override by declaration violates the first rule even when its VALUE is the one we want."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(routes)'. Report the SELECTED test names -- nextest test() is a SUBSTRING match and silently selects nothing when it matches nothing, so a run selecting zero is a failed run, not a pass. GUARD INSTRUMENT, RUN AND REPORTED: rg for tool-name literals under crates/hylla-runtime/src, and grep crates/hylla-runtime/Cargo.toml for hylla-mcp and rmcp. FALSIFIER, MUST BE RUN AND GO RED: hardcode the inventory inside the resolver, ignoring the argument, and confirm the two-inventory oracle reddens."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

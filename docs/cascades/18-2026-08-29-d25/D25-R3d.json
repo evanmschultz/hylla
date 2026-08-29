@@ -60,6 +60,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T07:00:00Z",
+      "author": "orchestrator",
+      "body": "RULED ON THE ToolDef FORK this node correctly escalated but could not own. The refusal here is RIGHT and stays. What was missing is a producer, and without one this node's refusal is in force for every path ordered behind it -- W2's oracle in particular becomes unreachable in production shape, and a builder would either report BLOCKED or invent a compiled inventory that D25-AUD is chartered to flag. THE CALLER OWNS THE INVENTORY; the resolver takes it as an argument and enforces it. hylla-cli carries hylla-mcp (Cargo.toml:29); hylla-runtime carries neither hylla-mcp nor rmcp, so DL-176's 'in-process in hylla-runtime' cannot be read as 'sourced by hylla-runtime' without a manifest change nobody ruled. New droplet D25-R3e owns it, ordered after this node and before D25-N2a and D25-W2."
+    }
+  ],
   "outcome": null
 }

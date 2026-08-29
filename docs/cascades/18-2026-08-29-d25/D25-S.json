@@ -69,6 +69,12 @@
   "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T07:00:00Z",
+      "author": "orchestrator",
+      "body": "SUPERSESSION RECORDED, which was missing entirely and is why this node reads as decomposed into three dead children. D25-S1 is superseded by D25-S1c, D25-S2 by D25-S2c, D25-S3 by D25-S3c. The failed nodes STAY in position -- the method requires them visible -- but the objective's four-child enumeration describes the round-1 shape, not the live one. SCOPE CORRECTION: this node's paths name crates/hylla-enrich/src and crates/hylla-runtime/src and its validation_plan says the children run -p hylla-enrich, but ALL THREE live children write crates/hylla-cli/src/cmd/enrich.rs and run -p hylla-cli. Parent scope covered no live child. The children's own records are authoritative; this comment is the correction until paths becomes writable."
+    }
+  ],
   "outcome": null
 }

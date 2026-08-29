@@ -58,7 +58,8 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(frontier_declaration_enforced)'. ONE FALSIFIER, MUST BE RUN AND GO RED: remove the refusal and show the test fails on the Ok return rather than on the mark count. THEN, BEFORE REPORTING GREEN, the enum-variant guard HYLLA.md section 2.1 requires: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. SCHEDULING: that workspace command overlaps EVERY other suite in this cascade, so this droplet is NOT concurrent with any sibling and runs on a quiet tree. Re-derived while planning: no exhaustive match over IngestError exists today - crates/hylla-fe-api/src/api.rs:256 and crates/hylla-mcp/src/tools/ingest.rs:125,127 all carry catch-alls - so no E0004 is predicted. The command runs because the rule is a blanket one, not because a break is expected."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(frontier_declaration_enforced)'. ONE FALSIFIER, MUST BE RUN AND GO RED: remove the refusal and show the test fails on the Ok return rather than on the mark count. THEN, BEFORE REPORTING GREEN, the enum-variant guard HYLLA.md section 2.1 requires: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check --workspace --all-targets --all-features. SCHEDULING: that workspace command overlaps EVERY other suite in this cascade, so this droplet is NOT concurrent with any sibling and runs on a quiet tree. Re-derived while planning: no exhaustive match over IngestError exists today - crates/hylla-fe-api/src/api.rs:256 and crates/hylla-mcp/src/tools/ingest.rs:125,127 all carry catch-alls - so no E0004 is predicted. The command runs because the rule is a blanket one, not because a break is expected.",
+    "GUARD INSTRUMENTS, ALL RUN AND REPORTED: (a) guard 2 -- run the EXISTING frontier-less ingest tests unfiltered, cargo nextest run -p hylla-ingest --test-threads=8, and confirm none reddens; the node's own -E filter excludes every one of them, and cargo check compiles without running anything. (b) guard 3 -- the rg for a compiled default, output reported."
   ],
   "unknowns": [],
   "seams": [],
@@ -80,6 +81,16 @@
       "ts": "2026-08-29T18:06:00Z",
       "author": "planner",
       "body": "CLAUSE 1 CLAIMED AN ON-DISK READBACK WITH NO PRECEDENT IN THE CRATE. rg -c open_local over crates/hylla-ingest/src and crates/hylla-ingest/tests returns ZERO; every storage in that suite is open_in_memory across eleven files. The clause now names LibsqlStorage::open_local at crates/hylla-storage-libsql/src/lib.rs:976, names the in-memory trap as a refuting observation, and records that both dependencies already exist - hylla-storage-libsql at crates/hylla-ingest/Cargo.toml:55, tempfile at :57 - so no dep request reaches the orchestrator. This is the same treatment TP-2-A-8f-3 and TP-2-A-8f-4 already carry under 8f clause A7. Guard 4 also gained the instrument it lacked: git diff --stat naming pipeline.rs only, and git status --short showing no new file under crates/hylla-ingest/src."
+    },
+    {
+      "ts": "2026-08-30T06:15:00Z",
+      "author": "orchestrator",
+      "body": "PROOF LENS ROUND 3: SUPPORTED with one MODERATE, now repaired -- guards 2 and 3 carried instruments no listed command executed. Guard 2's targets are real: 92 async fn across six real-ingest test files, every one excluded by the node's -E filter, and cargo check compiles without running any. An unfiltered -p hylla-ingest run plus the guard-3 rg are now in the plan."
+    },
+    {
+      "ts": "2026-08-30T06:15:00Z",
+      "author": "orchestrator",
+      "body": "PROOF LENS ROUND 3: SUPPORTED with one MODERATE, now repaired -- guards 2 and 3 carried instruments no listed command executed. Guard 2's targets are real: 92 async fn across six real-ingest test files, every one excluded by the node's -E filter, and cargo check compiles without running any. An unfiltered -p hylla-ingest run plus the guard-3 rg are now in the plan."
     }
   ],
   "outcome": null

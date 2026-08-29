@@ -58,7 +58,8 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --features devserver -E 'test(review_frontier_malformed)'. The flag is load-bearing: HYLLA.md section 2.1 records that a bare -p hylla-fe-api skips all sixteen of this bin's tests because crates/hylla-fe-api/Cargo.toml:47-49 gates it required-features. ONE FALSIFIER, MUST BE RUN AND GO RED: swallow the resolver error into a fallback and show the refusal test fails on the Ok return. SCHEDULING: this is the SAME suite as TP-2-A-8f-3, so it is serial behind it, never concurrent with it."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --features devserver -E 'test(review_frontier_malformed)'. The flag is load-bearing: HYLLA.md section 2.1 records that a bare -p hylla-fe-api skips all sixteen of this bin's tests because crates/hylla-fe-api/Cargo.toml:47-49 gates it required-features. ONE FALSIFIER, MUST BE RUN AND GO RED: swallow the resolver error into a fallback and show the refusal test fails on the Ok return. SCHEDULING: this is the SAME suite as TP-2-A-8f-3, so it is serial behind it, never concurrent with it.",
+    "GUARD INSTRUMENT, RUN AND REPORTED: guard 3 -- 8f-3's own row-comparison test must be SELECTED and stay green. Name it explicitly in the -E expression rather than relying on a substring that happens to match."
   ],
   "unknowns": [],
   "seams": [],
@@ -75,6 +76,16 @@
       "ts": "2026-08-29T23:45:00Z",
       "author": "orchestrator",
       "body": "PLAN-REVIEW NOTE from the round-2 proof lens; verdict was SUPPORTED. The Result-propagation precedent the guard names is real -- live_api already returns Result and resolves weights with ?. The required-features gating on the devserver bin is confirmed, so the feature flag in the command is load-bearing. The oracle fires before any ingest, so it does not inherit 8f-4's embedding blocker."
+    },
+    {
+      "ts": "2026-08-30T06:15:00Z",
+      "author": "orchestrator",
+      "body": "PROOF LENS ROUND 3: SUPPORTED with one MINOR, repaired -- guard 3's instrument now names 8f-3's row-comparison test explicitly in the -E expression rather than relying on a substring that happens to match."
+    },
+    {
+      "ts": "2026-08-30T06:15:00Z",
+      "author": "orchestrator",
+      "body": "PROOF LENS ROUND 3: SUPPORTED with one MINOR, repaired -- guard 3's instrument now names 8f-3's row-comparison test explicitly in the -E expression rather than relying on a substring that happens to match."
     }
   ],
   "outcome": null

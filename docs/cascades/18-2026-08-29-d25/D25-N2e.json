@@ -54,8 +54,9 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(run)\"",
-    "FALSIFIER, RUN IT AND OBSERVE RED: return a synthesised RunReport without driving Engine::run, keeping the same shape. The audit-row read-back MUST FAIL - it is the only clause a returned struct cannot satisfy. Revert before reporting."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(run::)'",
+    "FALSIFIER, RUN IT AND OBSERVE RED: return a synthesised RunReport without driving Engine::run, keeping the same shape. The audit-row read-back MUST FAIL - it is the only clause a returned struct cannot satisfy. Revert before reporting.",
+    "THE FILTER IS test(run::), NOT test(run), and the distinction is executed: -E 'test(run)' already selects three UNRELATED passing tests today (runtime_error_is_send_sync_static and two admission mint tests) while run.rs does not exist, so a builder who writes no oracle at all gets a PASS. Report the SELECTED names on every run; zero selected is a failed run, not a pass."
   ],
   "unknowns": [],
   "seams": [],

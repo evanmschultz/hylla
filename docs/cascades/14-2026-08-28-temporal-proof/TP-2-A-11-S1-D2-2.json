@@ -83,7 +83,8 @@
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(document_revision_mark)'. THE FILTER MATCHES TEST FUNCTION NAMES, so every test this droplet adds carries the document_revision_mark prefix; prove the selection first with CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest list -p hylla-ingest -E 'test(document_revision_mark)' - an unselected guard is a vacuous green. ONE FALSIFIER, MUST BE RUN AND GO RED: sever the mark call and show the accepting-arm enumeration comes back empty, proving the oracle is sensitive to the WRITE and not to fixture setup. GUARDS are checked, not falsified.",
-    "STORE OPENS ON DISK: LibsqlStorage::open_local against a tempfile::TempDir, never open_in_memory. There is no precedent in this crate - rg -c open_local crates/hylla-ingest/src crates/hylla-ingest/tests returns ZERO - so verify your own test does it rather than copying a sibling."
+    "STORE OPENS ON DISK: LibsqlStorage::open_local against a tempfile::TempDir, never open_in_memory. There is no precedent in this crate - rg -c open_local crates/hylla-ingest/src crates/hylla-ingest/tests returns ZERO - so verify your own test does it rather than copying a sibling.",
+    "GUARD INSTRUMENTS, ALL RUN AND REPORTED: rg over crates/hylla-ingest/src for every function that sets review_due -- guard 6 refutes if any writer other than the named one appears. A guard whose instrument no command runs is not a guard."
   ],
   "unknowns": [],
   "seams": [],

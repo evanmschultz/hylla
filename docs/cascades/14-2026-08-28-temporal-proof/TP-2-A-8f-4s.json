@@ -64,7 +64,8 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast -E 'test(review_frontier_malformed)'. GRADE WITH nextest, NEVER cargo check: HYLLA.md section 2.1 records that cargo check on this manifest compiles the test targets and never runs them, which is the false green the failed 8d-2 shipped. ONE FALSIFIER, MUST BE RUN AND GO RED: swallow the resolver error into a carried variant like the embedding route and show the refusal test fails on the Ok return. SCHEDULING: SAME manifest and SAME suite as TP-2-A-8f-4, so serial behind it; shares no suite and no target dir with any other sibling."
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml --no-fail-fast -E 'test(review_frontier_malformed) + test(unresolvable_route)'. GRADE WITH nextest, NEVER cargo check: HYLLA.md section 2.1 records that cargo check on this manifest compiles the test targets and never runs them, which is the false green the failed 8d-2 shipped. ONE FALSIFIER, MUST BE RUN AND GO RED: swallow the resolver error into a carried variant like the embedding route and show the refusal test fails on the Ok return. SCHEDULING: SAME manifest and SAME suite as TP-2-A-8f-4, so serial behind it; shares no suite and no target dir with any other sibling.",
+    "THE TAURI CRATE IS WORKSPACE-EXCLUDED, so guard 1's test is unreachable from the workspace command: CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo nextest run --manifest-path app/src-tauri/Cargo.toml -E 'test(unresolvable_route)' must SELECT build_state_from_unresolvable_route_still_launches and pass. Report the selected names -- nextest test() is a SUBSTRING match and selects nothing, silently, when nothing matches."
   ],
   "unknowns": [],
   "seams": [],
@@ -81,6 +82,16 @@
       "ts": "2026-08-29T23:45:00Z",
       "author": "orchestrator",
       "body": "PLAN-REVIEW NOTE from the round-2 proof lens; verdict was SUPPORTED. build_state_from already returns Result and already resolves weights with ?, and an existing guard test confirms an unresolvable route still launches the shell -- so the asymmetry the clause relies on is byte-true. Critically, the refusal oracle fires BEFORE any ingest, which is why this node is reachable while its parent 8f-4 is not."
+    },
+    {
+      "ts": "2026-08-30T06:15:00Z",
+      "author": "orchestrator",
+      "body": "PROOF LENS ROUND 3: SUPPORTED with one MODERATE, repaired -- guard 1 named build_state_from_unresolvable_route_still_launches while the only command filtered on test(review_frontier_malformed). nextest test() is a SUBSTRING match, demonstrated by execution, so the guard could never run. The filter is widened AND the workspace-EXCLUDED app/src-tauri run added, because that test is unreachable from the workspace command."
+    },
+    {
+      "ts": "2026-08-30T06:15:00Z",
+      "author": "orchestrator",
+      "body": "PROOF LENS ROUND 3: SUPPORTED with one MODERATE, repaired -- guard 1 named build_state_from_unresolvable_route_still_launches while the only command filtered on test(review_frontier_malformed). nextest test() is a SUBSTRING match, demonstrated by execution, so the guard could never run. The filter is widened AND the workspace-EXCLUDED app/src-tauri run added, because that test is unreachable from the workspace command."
     }
   ],
   "outcome": null

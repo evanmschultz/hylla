@@ -13,7 +13,8 @@
     "D25-W1",
     "D25-N2",
     "D25-SEAL",
-    "D25-N2e"
+    "D25-N2e",
+    "D25-R3e"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/workflow.rs",
