@@ -1,0 +1,39 @@
+{
+  "id": "SE-B21",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a whitespace-only anchor_text certifies nothing and must be rejected",
+  "objective": "check_nodes.py:595 rejects an empty anchor_text with 'if not at:', which is falsy-only. Its own why-comment gives the reason as 'it matches every range, so it enforces nothing' -- and a single space satisfies that reasoning identically while passing. Concrete wrong verdict: a block with anchor_text ' ' measures GREEN and its author believes the line is pinned. The rule is narrower than the rationale it ships with.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B20",
+    "SE-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "AN anchor_text THAT IS EMPTY AFTER STRIPPING IS REJECTED, with a problem naming the block. REFUTING OBSERVATION: a single-space anchor_text measuring GREEN -- it does today.",
+    "GUARD, may only say NO: an anchor_text with real content and incidental surrounding whitespace still binds and is still compared. REFUTING OBSERVATION: a valid padded anchor newly failing."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py, then check_nodes.py over every directory. FALSIFIER, MUST BE RUN AND GO RED: set an anchor_text to a single space in a SCRATCH COPY and confirm it now FAILS; that measured GREEN before."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

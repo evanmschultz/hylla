@@ -1,0 +1,39 @@
+{
+  "id": "SE-B18",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a required list field that is null must fail, not read as empty",
+  "objective": "check_nodes.py:37 asks only 'if k not in n' -- presence, never TYPE. Executed: unknowns null, acceptance null and context_blocks null each measured GREEN. The container-level route is the one SE-B14's hunt missed: :49 reads context_blocks with 'or []', so null, {}, empty string, false and 0 all silently become an empty list and every anchor rule inside is skipped over a node that looks validated. This is the same fail-open family the anchor work closed at entry level, one layer up.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B17",
+    "SE-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A REQUIRED LIST-VALUED FIELD HOLDING null, OR ANY NON-LIST, FAILS with a problem naming the field and the type found. REFUTING OBSERVATION: context_blocks null, unknowns null or acceptance null measuring GREEN -- all three measured GREEN before this droplet.",
+    "GUARD, may only say NO: an ABSENT optional field is untouched, and a present empty list [] still passes. REFUTING OBSERVATION: an empty list newly failing, which would redden the whole tree."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py, then check_nodes.py over every directory with before/after counts. FALSIFIER, MUST BE RUN AND GO RED: set context_blocks to null in a SCRATCH COPY and confirm it now FAILS; that measured GREEN before. Then set it to [] and confirm it still PASSES -- both directions, or the rule is over-broad."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

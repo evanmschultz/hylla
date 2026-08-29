@@ -1,0 +1,37 @@
+{
+  "id": "SE-B10-build-qa-proof-r2",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof round 2 for SE-B10",
+  "objective": "ROUND 2. The prior proof lens called SE-B10 supported; an executed falsification refuted it. check_nodes.py:537 filters on _token_head at the match START only, so a capture whose RIGHT edge is not a token boundary still BINDS and produces a false RED on prose that should be ignored -- B10's own requirement was that such a capture be DISCARDED. The suite has a left-edge case and no right-edge discriminator. SE-B20 owns the repair. Check BOTH directions: the malformed prose must be ignored, and a genuine trailing-punctuation reference must still bind and still be checked. Turning a false RED into a false GREEN would be worse than the defect.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The refuted input no longer produces the wrong verdict",
+    "Every currently-green cascade directory stays green, counts reported",
+    "The reproduction was RUN against a scratch copy, before and after stated"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py and check_nodes.py over every directory under docs/cascades/. Reproduce the refuted input in a SCRATCH COPY -- never a real record -- and report before and after. FALSIFIER for this twin's own work: name the exact input and output making each finding true."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B10",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

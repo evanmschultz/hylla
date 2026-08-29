@@ -1,0 +1,39 @@
+{
+  "id": "SE-B19",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "one malformed record must not abandon the sweep verdictless",
+  "objective": "Only json.loads is guarded, at check_nodes.py:25-27. Everything from :28 to the print at :879-883 is unguarded, so a single malformed record raises and the process exits with NO problems= line and NO RESULT: token -- after every diagnosis has already been computed. Four shapes reach it, three of which the file itself documents as occurring: a top-level JSON null or scalar (:28 n.get), a null entry inside context_blocks (:50 cb.get), blocked_by null (:332 uses n.get(\"blocked_by\", []), the only site not using 'or []', so null yields None and TypeError), and a bare-string acceptance (:868 str + list). On that last one :801-802 says outright that both fields 'arrive as bare strings', but the advisory that handles it is scoped to incomplete build droplets at :793-795 while :866 runs over EVERY node. Exit code is 1, so a caller reading $? fails closed -- but a human, and the suite's own run() helper, read the RESULT: token, and there is none.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B18",
+    "SE-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A MALFORMED RECORD IS REPORTED AS A PROBLEM AND THE SWEEP CONTINUES, still printing problems= and RESULT: RED. REFUTING OBSERVATION: any of the four shapes producing a traceback with no RESULT: line -- all four do so today.",
+    "GUARD, may only say NO: a well-formed tree produces byte-identical output to today. REFUTING OBSERVATION: any change to the problems= or RESULT: line on a clean directory."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py, then check_nodes.py over every directory and confirm every one still prints a RESULT: token. FALSIFIER, MUST BE RUN AND GO RED: feed a SCRATCH COPY each of the four shapes -- top-level null, context_blocks [null], blocked_by null, acceptance as a bare string -- and confirm each is REPORTED and the sweep completes. Every one aborts verdictless today, so a traceback means the rule did not land."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

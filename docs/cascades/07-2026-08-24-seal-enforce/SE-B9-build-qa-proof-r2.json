@@ -1,0 +1,37 @@
+{
+  "id": "SE-B9-build-qa-proof-r2",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof round 2 for SE-B9",
+  "objective": "ROUND 2, and this one matters more than its size suggests. The prior proof lens called SE-B9 supported; an executed falsification refuted it. check_nodes.py:103 tests kind MEMBERSHIP, never CORRESPONDENCE between a twin's derived id and its kind, so setting a falsification twin's kind to qa-proof measured GREEN with zero problems -- TWO PROOF LENSES PASS AS A PAIR. That defeats DL-212 itself. SE-B16 owns the repair. Grade whether it lands, and reproduce the substitution yourself against a scratch copy rather than reading the rule.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The refuted input no longer produces the wrong verdict",
+    "Every currently-green cascade directory stays green, counts reported",
+    "The reproduction was RUN against a scratch copy, before and after stated"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py and check_nodes.py over every directory under docs/cascades/. Reproduce the refuted input in a SCRATCH COPY -- never a real record -- and report before and after. FALSIFIER for this twin's own work: name the exact input and output making each finding true."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B9",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

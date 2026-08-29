@@ -1,0 +1,39 @@
+{
+  "id": "SE-B17",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a QA record whose target does not exist must fail",
+  "objective": "check_nodes.py:44 checks only 'if not n.get(\"target_id\")' -- presence, never resolution against the node set. A required twin mistargeted is caught incidentally, because require_twins compares it with the expected target, but an ADDITIONAL conforming plan-QA record targeting a nonexistent node, with the seal blocking on it, measured GREEN with zero problems. A QA record that grades nothing is worse than a missing one: the seal counts it as coverage.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B16",
+    "SE-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A QA RECORD WHOSE target_id NAMES NO NODE FAILS, and the problem string names the id and the unresolvable target. REFUTING OBSERVATION: an orphan QA record measuring GREEN.",
+    "GUARD, may only say NO: every QA record in the existing tree still resolves. REFUTING OBSERVATION: a currently-green directory newly failing on a target that does exist."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py, then check_nodes.py over every directory with before/after counts. FALSIFIER, MUST BE RUN AND GO RED: add an orphan QA record targeting NO-SUCH-NODE to a SCRATCH COPY and confirm it now FAILS; that input measured GREEN before."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,37 @@
+{
+  "id": "SE-B14-build-qa-falsification-r2",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification round 2 for SE-B14",
+  "objective": "ROUND 2. Read this node's recorded outcome first. SE-B14 closed its three named entry-level anchor_text routes -- both lenses confirmed that -- but its post-implementation hunt was required to find EVERY silent route and missed a CONTAINER-level one: check_nodes.py:49 reads context_blocks with 'or []', so a null value is silently an empty list and every anchor rule inside is skipped over a node that looks validated. Executed evidence: a normalized valid cascade with context_blocks null measured GREEN, zero problems. SE-B18 owns the repair. Grade whether that repair lands, whether the original input can still be reproduced, and whether an empty list [] still passes -- an over-broad rule here reddens the whole tree and is worse than the defect.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "context_blocks null no longer measures GREEN",
+    "An empty list [] still passes, and every green directory stays green",
+    "The reproduction was RUN against a scratch copy, before and after stated"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py and check_nodes.py over every directory under docs/cascades/. Reproduce context_blocks null in a SCRATCH COPY -- never a real record -- and report before and after. FALSIFIER for this twin's own work: name the exact input and output making each finding true."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B14",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

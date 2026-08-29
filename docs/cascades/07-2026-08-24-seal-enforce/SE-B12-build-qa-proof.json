@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: the two silent anchor_text discards now report",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: anchor_text is silently discarded on two paths, so a record can carry an anchor its author believes is enforced while nothing checks it. (1) A whole-file or whole-directory ref continues before the anchor branch is reached. (2) An empty string or a non-string value fails the isinstance guard and falls through. Both are silent; HYLLA.md section 1 forbids silent anything. The checker must REJECT and name the field.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B12"
@@ -36,5 +36,11 @@
   "target_id": "SE-B12",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SOL HIGH FALSIFICATION, build phase, headless codex exec, 88-line JSONL retained. This lens EXECUTED mutations against scratch copies rather than reasoning about them -- the repo tree was verified clean afterwards, zero git mutation. Both silent anchor_text routes are closed at check_nodes.py:626-629 and :589-599, with seven discriminating negative cases. Both lenses agree."
+    ],
+    "ts": "2026-08-30T10:00:00Z"
+  }
 }

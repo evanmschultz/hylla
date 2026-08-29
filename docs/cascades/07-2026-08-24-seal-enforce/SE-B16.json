@@ -1,0 +1,38 @@
+{
+  "id": "SE-B16",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a proof twin must not stand in for a falsification twin",
+  "objective": "check_nodes.py:103 tests kind MEMBERSHIP, 'not in (qa-proof, qa-falsification)', and never CORRESPONDENCE between a twin's DERIVED ID and its kind. Executed by an external lens: setting one twin's kind to qa-proof while leaving its sibling as qa-proof measured GREEN with zero problems. TWO PROOF LENSES THEREFORE PASS AS A PAIR. That is precisely the same-family blind spot the two-lens policy exists to prevent -- measured 2026-08-04, when round 2 of two consecutive Opus passes refuted round 1 and found a false root cause round 1 had passed over. A checker that cannot tell a pair from a duplicate makes the policy unenforceable, and it has been unenforceable for as long as this rule has existed.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A TWIN WHOSE ID ENDS -plan-qa-falsification OR -build-qa-falsification AND WHOSE kind IS qa-proof FAILS, and the problem string names both the id and the mismatched kind. The converse fails equally. REFUTING OBSERVATION: the same-lens substitution measuring GREEN.",
+    "GUARD, may only say NO: a correctly paired proof/falsification set still passes across every cascade directory. REFUTING OBSERVATION: any currently-green pair newly failing."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py, then check_nodes.py over every directory under docs/cascades/ with before/after counts. FALSIFIER, MUST BE RUN AND GO RED: in a SCRATCH COPY of a cascade dir, set a falsification twin's kind to qa-proof and confirm the checker now FAILS it -- that exact input measured GREEN before this droplet, so a green result means the rule did not land. Never mutate a real cascade record."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

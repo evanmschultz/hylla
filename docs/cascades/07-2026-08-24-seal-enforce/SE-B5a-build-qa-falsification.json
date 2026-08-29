@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA (falsification): SE-B5a",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: SE-B5 guards `REPO / name`. TWO other paths reach the filesystem without it: the whole-file context_block branch, and the bare-basename rglob branch that already reads a file outside the repo.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "SE-B5a"
@@ -50,5 +50,11 @@
       "body": "Clause 1 named SE-B8, a DEFERRED droplet that no longer sits in this directory. These twins were cloned from SE-B9's, themselves cloned from SE-B8's, and the target name was never rewritten. Same clone-without-rewriting class as sweeping one directory of a two-directory split. A QA lens following it would have verified nothing."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "SOL HIGH FALSIFICATION, build phase, headless codex exec, 88-line JSONL retained. This lens EXECUTED mutations against scratch copies rather than reasoning about them -- the repo tree was verified clean afterwards, zero git mutation. Whole-file context_block anchors are containment-checked."
+    ],
+    "ts": "2026-08-30T10:00:00Z"
+  }
 }

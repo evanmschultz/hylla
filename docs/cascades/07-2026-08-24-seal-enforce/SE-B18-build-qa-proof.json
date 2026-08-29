@@ -1,0 +1,37 @@
+{
+  "id": "SE-B18-build-qa-proof",
+  "cascade": "seal-enforce",
+  "parent": "SE-B18",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof for SE-B18",
+  "objective": "Grade a repair to the cascade STRUCTURAL VALIDATOR, where a false GREEN is worse than a missing rule because the whole method treats a green checker as evidence. THE DISCRIMINATING QUESTION: does the new rule fire on the exact input that measured GREEN before, and does it leave every currently-green shape green? Run the named falsifier yourself against a SCRATCH COPY -- never a real cascade record -- and report the before and after. A rule that fires on ordinary well-formed records is worse than the defect it fixes, so check the guard direction as hard as the oracle.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The rule fires on the exact input that measured GREEN before",
+    "Every currently-green directory stays green; per-directory counts reported",
+    "The falsifier was RUN against a scratch copy and the before/after stated"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py and check_nodes.py over every directory. FALSIFIER for this twin's own work: name the exact input and output that make each finding true."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B18",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

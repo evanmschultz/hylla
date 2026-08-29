@@ -1,0 +1,40 @@
+{
+  "id": "SE-B22",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "FORMAT.md still tells authors three closed holes are open",
+  "objective": "docs/cascades/FORMAT.md:286-289 states that three shapes 'are NOT rejected yet' -- anchor_state new carrying an anchor_text, a context_block with an anchor_text and no ref key, and a whitespace-only ref -- and tells the reader 'Do not rely on anchor_text in any of those three'. SE-B14 closed all three. The doc that teaches anchoring now actively discourages the feature it documents, and FORMAT.md was outside SE-B14's paths so the builder was right not to touch it -- the miss was the unrouted report. FORMAT.md:269's worked example also cites check_nodes.py:400 with anchor_text 'CB_REF = re.compile'; CB_REF is at :564. A drifted example inside the document teaching people not to drift.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "FORMAT.md STATES WHAT IS TRUE NOW: the three shapes are rejected, and the worked example's citation resolves. REFUTING OBSERVATION: any surviving sentence saying those shapes are not rejected, or an example line number that does not resolve.",
+    "GUARD, may only say NO: no correction narrative. Per HYLLA \u00a78 a doc states what is true NOW -- no 'was X now Y', no dated provenance, no round references. REFUTING OBSERVATION: any such phrasing in the diff.",
+    "GUARD, may only say NO: documentation only. REFUTING OBSERVATION: any hunk outside FORMAT.md."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive every line number the edited passages cite, against real bytes, and report each. git diff -U0 must show hunks in docs/cascades/FORMAT.md and nowhere else. python3 -B .claude/skills/cascade/check_nodes_test.py must stay green -- a doc edit must not change behaviour, and a red suite here means something else was touched.",
+    "FALSIFIER, MUST BE RUN AND GO RED: for EACH of the three shapes the paragraph currently calls unrejected, construct it in a SCRATCH COPY of a cascade dir and confirm the checker REJECTS it. If any one is still accepted, the paragraph was right about that shape and the edit asserting otherwise is the defect. This is what makes the doc edit a claim about behaviour rather than a claim about a commit message."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

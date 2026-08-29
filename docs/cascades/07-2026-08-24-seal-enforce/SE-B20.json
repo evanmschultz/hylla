@@ -1,0 +1,39 @@
+{
+  "id": "SE-B20",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a partial capture at the RIGHT edge must be discarded too",
+  "objective": "check_nodes.py:537 filters matches with _token_head(text, m.start()) -- the LEFT edge only. Executed: a prose line naming SPEC dot md, a colon, a line number far past EOF, and a bare word immediately after it with no separator captures the path and the number, leaves 'junk' uncaptured, and BINDS, producing a false RED on prose that should have been ignored entirely. SE-B10's requirement is that a capture not ending at a valid token boundary be DISCARDED, and only half of it shipped. The suite tests one left-edge partial at check_nodes_test.py:462 and has no right-edge discriminator, which is why this passed review.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "SE-B19",
+    "SE-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A CAPTURE WHOSE RIGHT EDGE IS NOT A TOKEN BOUNDARY IS DISCARDED, so the prose is ignored and the directory stays GREEN. REFUTING OBSERVATION: a prose line naming SPEC dot md, a colon, a line number far past EOF, and a bare word immediately after it with no separator producing RED -- it does today.",
+    "GUARD, may only say NO: a genuine trailing-punctuation ref such as a genuine reference to SPEC dot md line five followed by a full stop still binds and is still checked. REFUTING OBSERVATION: a real citation ceasing to be checked, which would turn a false RED into a false GREEN and make this worse than the defect."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py, then check_nodes.py over every directory with before/after counts. FALSIFIER, MUST BE RUN AND GO RED: revert to the left-edge-only filter and confirm the right-edge case reddens again. Add the right-edge discriminator the suite lacks."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

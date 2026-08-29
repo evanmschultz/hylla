@@ -1,0 +1,37 @@
+{
+  "id": "SE-B9-build-qa-falsification-r2",
+  "cascade": "seal-enforce",
+  "parent": "SE",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification round 2 for SE-B9",
+  "objective": "ROUND 2. The prior round REFUTED this droplet against executed evidence -- read its recorded outcome first rather than re-deriving from scratch. The repair is owned by a NEW droplet, not by an edit here, so grade whether that repair actually lands and whether the original defect can still be reproduced. A checker false GREEN is worse than a missing rule, because the method treats a green checker as evidence.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The originally refuted defect can no longer be reproduced",
+    "The repair droplet's own oracle fires on the input that measured GREEN",
+    "Every currently-green cascade directory stays green"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes_test.py and check_nodes.py over every directory. Reproduce the original defect against a SCRATCH COPY and report before and after. FALSIFIER for this twin's own work: name the exact input and output making each finding true."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "SE-B9",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
