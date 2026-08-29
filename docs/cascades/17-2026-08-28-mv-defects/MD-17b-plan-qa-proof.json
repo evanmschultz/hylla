@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": "proof",
   "title": "Plan-QA proof: MD-17b",
-  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: THE HALF THAT ACTUALLY CLOSES THE DOOR. hylla-settings/src/harness.rs:177 binds api_key_env_var into the upsert with no validation at all - rg EnvVarName over that crate returns ZERO - so today a value of any length lands in settings.db. hylla-settings now depends on hylla-config, so the boundary calls the SAME validator rather than growing a second copy. Two copies of this rule is the failure mode, not the fix.",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: THE HALF THAT ACTUALLY CLOSES THE DOOR. crates/hylla-settings/src/harness.rs:177 binds api_key_env_var into the upsert with no validation at all - rg EnvVarName over that crate returns ZERO - so today a value of any length lands in settings.db. hylla-settings now depends on hylla-config, so the boundary calls the SAME validator rather than growing a second copy. Two copies of this rule is the failure mode, not the fix.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],

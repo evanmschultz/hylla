@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "The persistence boundary refuses what the validator rejects",
-  "objective": "THE HALF THAT ACTUALLY CLOSES THE DOOR. hylla-settings/src/harness.rs:177 binds api_key_env_var into the upsert with no validation at all - rg EnvVarName over that crate returns ZERO - so today a value of any length lands in settings.db. hylla-settings now depends on hylla-config, so the boundary calls the SAME validator rather than growing a second copy. Two copies of this rule is the failure mode, not the fix.",
+  "objective": "THE HALF THAT ACTUALLY CLOSES THE DOOR. crates/hylla-settings/src/harness.rs:177 binds api_key_env_var into the upsert with no validation at all - rg EnvVarName over that crate returns ZERO - so today a value of any length lands in settings.db. hylla-settings now depends on hylla-config, so the boundary calls the SAME validator rather than growing a second copy. Two copies of this rule is the failure mode, not the fix.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
