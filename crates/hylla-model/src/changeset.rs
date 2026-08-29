@@ -39,9 +39,13 @@ pub enum ChangeSetError {
 
 /// One atomic write batch: the ONLY unit `Storage::apply` accepts.
 ///
-/// `scope` is the batch's scope (an artifact snapshot, or corpus for
-/// concept-only batches) — a single `ChangeSet` never mixes scopes, so an
-/// adapter can validate/route the whole batch against one scope key.
+/// `scope` is the batch's routing key (an artifact snapshot, or corpus for
+/// concept-only batches). Fields are `pub` and the type deserializes, so an
+/// item may carry a DIFFERENT `ArtifactRef` than `scope`.
+/// [`ChangeSet::validate`] checks the batch scope FIRST — its fault outranks
+/// item faults — then each item's own scope independently; it never
+/// cross-checks an item's scope against `scope`, so a mixed batch surfaces as
+/// an item fault, not a batch one.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChangeSet {
     /// The scope this batch writes into.
@@ -244,6 +248,28 @@ mod tests {
             ChangeSetError::InvalidScope(ModelError::ControlCharacter {
                 field: "artifact_id"
             })
+        );
+    }
+
+    #[test]
+    fn valid_batch_scope_does_not_shield_a_mixed_item_scope() {
+        // Batch scope passes, so only the ITEM check can catch a node carrying
+        // a different, invalid ArtifactRef — the mixing the type cannot rule
+        // out because its fields are pub.
+        let mut cs = empty_changeset();
+        let mut mixed = node("a");
+        mixed.core.scope = Scope::Artifact(ArtifactRef {
+            artifact_id: SmolStr::from("github.com/me/other"),
+            branch: SmolStr::from("ma\u{7f}in"),
+        });
+        cs.nodes.push(mixed);
+
+        assert!(matches!(cs.scope, Scope::Artifact(ref a) if a.validate().is_ok()));
+        assert_eq!(
+            cs.validate().unwrap_err(),
+            ChangeSetError::Node(NodeError::InvalidScope(ModelError::ControlCharacter {
+                field: "branch"
+            }))
         );
     }
 

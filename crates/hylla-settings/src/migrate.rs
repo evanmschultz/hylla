@@ -2000,17 +2000,33 @@ mod tests {
             matches!(err, SettingsError::StoredApiKeyEnvVarInvalid { .. }),
             "untyped refusal: {msg}"
         );
-        assert!(msg.contains("leaky"), "offending row unnamed: {msg}");
+        // The QUOTED rendering, not containment: a message that omitted the row
+        // field entirely would still contain a short name as a substring of its
+        // own prose.
+        assert!(
+            msg.contains("row \"leaky\""),
+            "offending row unnamed: {msg}"
+        );
         assert!(
             !msg.contains(&pasted),
             "CREDENTIAL LEAKED into error: {msg}"
         );
-        assert_eq!(user_version(&conn).await.expect("uv"), 10, "no stamp");
         assert_eq!(profile_column_list(&conn).await, V10_COLUMNS);
         assert!(
             !table_present(&conn, "harness_profiles_v11").await,
             "orphan staging table left behind"
         );
+
+        // A FRESH observer on the same path: the migrating handle stays bound to
+        // whatever it opened and cannot tell an uncommitted stamp from a
+        // committed one.
+        drop(conn);
+        let reopened_db = Builder::new_local(dir.path().join("settings.db"))
+            .build()
+            .await
+            .expect("reopen v10 file");
+        let reopened = reopened_db.connect().expect("reopen connect");
+        assert_eq!(user_version(&reopened).await.expect("uv"), 10, "no stamp");
     }
 
     /// The CONTROL: a guard that refuses everything satisfies the refusal test
