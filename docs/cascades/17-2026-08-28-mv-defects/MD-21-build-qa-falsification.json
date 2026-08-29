@@ -1,0 +1,38 @@
+{
+  "id": "MD-21-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: MD-21",
+  "objective": "Attack to REFUTE. Hunt: a COMPILED DEFAULT added to make the wiring work; a generated artifact checked in and then hand-edited; a drift check that cannot fail; the e2e tier newly requiring operator setup.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-21"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "THE PLAYWRIGHT CONFIG CONSUMES THE CANONICAL DECLARATION rather than re-spelling it. Every leaf - dimension, cap, margin, encoding, split policy and both timeouts - comes from the Rust emitter, through a generated artifact or an equivalent single source. FALSIFIER: changing a leaf in the Rust emitter and the TypeScript still carrying the old value.",
+    "THE DIVERGENCE IS DETECTED, NOT MERELY DISCOURAGED. A test or a build step FAILS when the two sides disagree. A docstring asking a reader not to duplicate is what already existed, and the duplication happened anyway across a language boundary where the docstring could not be read.",
+    "NO COMPILED FALLBACK IS INTRODUCED to make the wiring easier. The devserver must still REFUSE to start when the declaration is absent - verify the CorpusWidthUnresolved control probe still fires after the change. Hylla ships no default embedding route and this droplet must not become one.",
+    "THE e2e TIER STILL STARTS UNATTENDED from a cold shell with no api key and no network."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-21",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

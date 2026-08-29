@@ -44,5 +44,28 @@
       "e514e17e - two false error banners fixed; before/after Playwright output captured at three breakpoints against a live backend"
     ],
     "ts": "2026-08-28"
-  }
+  },
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "build-qa-proof",
+      "basis": "FE proof lens re-derivation. Prod side accurate and under budget. test_loc was budgeted at 40 and ZERO shipped - the planner budgeted a regression lock nobody wrote, and both passing assertions pre-date this node.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 26,
+        "test_loc": 0,
+        "prod_files": 3
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 60,
+          "measured": 26
+        },
+        "test_loc": {
+          "recorded": 40,
+          "measured": 0
+        }
+      }
+    }
+  ]
 }

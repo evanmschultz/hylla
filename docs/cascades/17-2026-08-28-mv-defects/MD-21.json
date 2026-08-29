@@ -1,0 +1,47 @@
+{
+  "id": "MD-21",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The e2e embedding declaration is re-spelled in TypeScript",
+  "objective": "app/playwright.config.ts re-spells every leaf of the embedding declaration as TS literals instead of consuming hylla_test_support's emitter, whose own docstrings exist specifically to make that divergence unspellable. It is now spelled across a LANGUAGE BOUNDARY, where those docstrings cannot be read and no compiler notices - strictly worse than the case they were written to prevent. A declaration duplicated is a declaration that will drift, and this one gates whether the whole e2e tier can start.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "MD-SEAL",
+    "MD-14"
+  ],
+  "paths": [
+    "app/playwright.config.ts",
+    "crates/hylla-test-support/src/fixtures.rs"
+  ],
+  "crates": [
+    "hylla-test-support"
+  ],
+  "acceptance": [
+    "THE PLAYWRIGHT CONFIG CONSUMES THE CANONICAL DECLARATION rather than re-spelling it. Every leaf - dimension, cap, margin, encoding, split policy and both timeouts - comes from the Rust emitter, through a generated artifact or an equivalent single source. FALSIFIER: changing a leaf in the Rust emitter and the TypeScript still carrying the old value.",
+    "THE DIVERGENCE IS DETECTED, NOT MERELY DISCOURAGED. A test or a build step FAILS when the two sides disagree. A docstring asking a reader not to duplicate is what already existed, and the duplication happened anyway across a language boundary where the docstring could not be read.",
+    "NO COMPILED FALLBACK IS INTRODUCED to make the wiring easier. The devserver must still REFUSE to start when the declaration is absent - verify the CorpusWidthUnresolved control probe still fires after the change. Hylla ships no default embedding route and this droplet must not become one.",
+    "THE e2e TIER STILL STARTS UNATTENDED from a cold shell with no api key and no network."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 40,
+    "test_loc": 40,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "cd app && pnpm exec tsc --noEmit",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-test-support"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

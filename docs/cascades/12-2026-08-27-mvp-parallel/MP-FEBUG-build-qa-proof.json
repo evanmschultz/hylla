@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof: The app shell stops rendering an error banner on first paint",
   "objective": "Re-derive the shipped diff against real bytes. Every acceptance clause must be traceable to something that actually ran, and the recorded evidence must match what the commit contains. TARGET OBJECTIVE: TWO PRODUCT DEFECTS the e2e tier exposed the moment it could run, recorded as DEFERRED AF54. FIRST, at all three breakpoints in a plain browser context the shell renders an alert reading theme authority unavailable, malformed theme authority snapshot - so EVERY user sees an error banner on load. SECOND, desktop only: a timed-out artifacts request leaves an alert that SURVIVES recovery and never clears, which teaches users to ignore error surfaces. Find the real causes; do not silence the alerts.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MP-FEBUG"
@@ -34,5 +34,11 @@
   "target_id": "MP-FEBUG",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "FE proof lens, EXECUTED: 5 passed, 4 skipped, 0 failed at all three breakpoints against the live three-process backend. The zero-alert assertion is unchanged - the commit touches no test file - so the green was not bought by weakening the oracle, and the transport spec asserts the alert APPEARS and then CLEARS, which is what makes the negative non-vacuous. The lens answered the vacuity question literally and the answer is worth keeping: smoke.spec.ts ALONE would still pass if the banner were deleted from the app entirely, because toHaveCount(0) cannot distinguish absence-of-bug from absence-of-feature; the SUITE is non-vacuous only because transport-timeout requires an alert to become visible - and search.spec.ts, the other guard, is currently one of the AF55 failures, so today the live non-vacuity guard is transport-timeout on desktop alone. The negative is also point-in-time: the assertion waits for networkidle, so a banner that renders and self-clears before idle would not be caught. Adequate for THIS defect, which was persistent; inadequate as a general never-on-first-paint lock. RECORD DEFECT: test_loc was budgeted at 40 and ZERO test LOC shipped - both locks are pre-existing assertions. The planner budgeted a regression lock that was never written, and the record's claim of captured before-and-after output at three breakpoints cites no command, no counts and no artifact path."
+    ],
+    "ts": "2026-08-28"
+  }
 }

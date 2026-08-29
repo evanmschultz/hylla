@@ -10,16 +10,14 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "MD-13-plan-qa-falsification-r4",
+    "MD-13-plan-qa-falsification-r5",
     "MD-13-plan-qa-proof-r3",
     "MD-1a-plan-qa-falsification-r3",
     "MD-1a-plan-qa-proof-r2",
     "MD-4-plan-qa-falsification-r2",
     "MD-4-plan-qa-proof-r2",
-    "MD-plan-qa-falsification-r4",
-    "MD-plan-qa-proof-r2",
     "MD-plan-qa-falsification-r5",
-    "MD-13-plan-qa-falsification-r5"
+    "MD-plan-qa-proof-r2"
   ],
   "paths": [],
   "crates": [],
