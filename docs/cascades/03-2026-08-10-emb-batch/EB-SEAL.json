@@ -1,0 +1,43 @@
+{
+  "id": "EB-SEAL",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "retroactive DL-236 seal for emb-batch",
+  "objective": "Minted after the fact. Builders in this cascade were dispatched with no seal node in existence, so this record ORDERS nothing that already happened and PROVES nothing about it. Its only value is that the graph stops asserting a barrier it never had, and the violation stays recorded here rather than being erased by the node existing. The retroactive half covers EB-B3 through EB-B9, which landed unsealed. The LIVE half is real: EB-B1a through EB-B1g and EB-B2 are still pending, and for those this is a barrier rather than a backfill. Blocked on every plan-QA twin of EB, EB-B1 per DL-236.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-plan-qa-proof",
+    "EB-plan-qa-falsification",
+    "EB-B1-plan-qa-proof",
+    "EB-B1-plan-qa-falsification"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "This node is blocked_by EVERY plan-QA twin in the cascade and check_nodes.py reports zero seal-coverage problems here. REFUTING OBSERVATION: any twin absent from blocked_by.",
+    "Every build droplet reaches this node by following blocked_by forward. REFUTING OBSERVATION: check_nodes.py naming any droplet not transitively blocked_by the seal.",
+    "This node is NOT set complete while any blocker is open. REFUTING OBSERVATION: status complete over a pending twin.",
+    "The objective states that droplets landed before this node existed and does NOT claim to have gated them. REFUTING OBSERVATION: any wording implying the seal was in force during those builds."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/03-2026-08-10-emb-batch \u2014 the seal-existence and seal-coverage problems disappear and NO new problem appears. FALSIFIER, MUST BE RUN AND GO RED: remove one plan-QA twin from this node's blocked_by and show the checker reports the partial seal rather than passing."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

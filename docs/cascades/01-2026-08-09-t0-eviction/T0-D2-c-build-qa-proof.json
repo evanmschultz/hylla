@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: T0-D2-c",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: Joins the inventory to the wire. The declaration reaches IngestPipeline in the shape T0-D2-K rules, and the fold at crates/hylla-ingest/src/pipeline.rs:1021-1032 seeds evict_file_paths at :1016 with the vanished list so the eviction lands in the SAME atomic apply as the walked restatement. Consumer-side handling of locator-less rows must already exist, which is why this is blocked on T0-D1.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "T0-D2-c"
@@ -37,6 +37,12 @@
   "require_children_complete": false,
   "target_id": "T0-D2-c",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29T15:00:00Z",
+      "author": "orchestrator",
+      "body": "SUPERSEDED WITHOUT A VERDICT. Its target T0-D2-c was retired by the re-cut, so this twin has nothing left to grade. Closed failed rather than left pending, because a pending twin of a dead target is invisible to the checker and silently makes the closeout unreachable -- measured in the temporal-proof cascade, where ten such edges had to be cut by hand. No verdict is written: none ran."
+    }
+  ],
   "outcome": null
 }

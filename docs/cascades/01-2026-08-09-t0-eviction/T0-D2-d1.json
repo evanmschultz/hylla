@@ -7,10 +7,11 @@
   "lens": null,
   "title": "CLI host wiring, and the proof the definition is actually read",
   "objective": "Pushes INGEST_DEFAULTS_TOML into the ONE shared CLI defaults layer at crates/hylla-cli/src/cmd/common.rs:69-80 and resolves it at the ingest construction site at crates/hylla-cli/src/cmd/ingest.rs:183-193, alongside the existing content-embedding injection. This droplet exists because a definition nobody reads is the DEFAULT failure of this pattern, not the unlucky one - resolve_pdf_gate_caps at crates/hylla-config/src/pdf_gate.rs:108 has zero production callers today.",
-  "status": "pending",
+  "status": "failed",
   "risky": true,
   "blocked_by": [
-    "T0-D2-c"
+    "T0-D2-c",
+    "T0-D2-g"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/common.rs",
@@ -42,6 +43,17 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29",
+      "author": "planner",
+      "body": "SUPERSEDED by T0-D2-f. Fused because the required-constructor-parameter ruling makes host wiring atomic at the compiler; it was split only to satisfy the DL-143 file count that DL-241 repealed. Anchors were stale: build_cascade is at cmd/common.rs:65-76, not :69-80, and the CLI ingest site is cmd/ingest.rs:258, not :183 - and the CLI already holds the resolved cascade at :242. It also missed that there are THREE defaults-layer assembly sites, not one."
+    },
+    {
+      "ts": "2026-08-29T15:00:00Z",
+      "author": "orchestrator",
+      "body": "RETIRED BY THE RE-CUT. Replaced by the T0-D2-e1 through g chain. Both lenses refuted the old decomposition and agreed the SUBSTANCE composes, so this is a re-cut and not a re-think: what was wrong was the shape. The two blocking defects were that T0-D2-c changed a constructor signature whose production callers it did not own -- so it could not build alone, refuted at plan time by DL-241 rule 3 -- and that several children carried three or more clauses each needing its own mutation, which DL-242 makes multiple oracles. Stays visible as failed; a failed node is never deleted to tidy a tree."
+    }
+  ],
   "outcome": null
 }

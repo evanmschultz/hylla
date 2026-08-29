@@ -6,7 +6,7 @@
   "kind": "plan",
   "lens": null,
   "title": "Item 0 - eviction reaches locator-less rows via the FK-1(c) UNION-of-arms predicate",
-  "objective": "Sub-plan, RE-CUT FROM DL-228 at docs/MVP_DECISIONS_LOG.md:7776. Item 0 fails in the storage PREDICATE with a correctly-populated path list - DL-199 leg 2 stranded 171 nodes plus 87 edges WITH the path present. FK-1 is ruled arm c: a NodeId-range predicate ADDITIVE to the file_path equality at crates/hylla-storage-libsql/src/apply.rs:1613, in UNION-of-arms form with FOUR arms exactly - exact primary id, primary child range, exact content-anchor id, content-anchor child range. The bounds helper is single-sourced in hylla-model beside corpus_concept_namespace at crates/hylla-model/src/scope.rs:51. TWO test locks ship. The working-row delta is ruled BEFORE build by T0-D1-W. Ships FIRST because the T0-D2 vanished-file inventory is useless until the consumer can close locator-less rows. Children: T0-D1-W human-verify, T0-D1-a bounds helper, T0-D1-b adapter predicate, T0-D1-c port-level lock.",
+  "objective": "Sub-plan, RE-CUT FROM DL-228 at docs/MVP_DECISIONS_LOG.md:7776. Item 0 fails in the storage PREDICATE with a correctly-populated path list - DL-199 leg 2 stranded 171 nodes plus 87 edges WITH the path present. FK-1 is ruled arm c: a NodeId-range predicate ADDITIVE to the file_path equality at crates/hylla-storage-libsql/src/apply.rs:1613, in UNION-of-arms form with FOUR arms exactly - exact primary id, primary child range, exact content-anchor id, content-anchor child range. The bounds helper is single-sourced in hylla-model beside corpus_concept_namespace at crates/hylla-model/src/scope.rs:51. TWO test locks ship. The working-row delta is ruled BEFORE build by T0-D1-W. Ships FIRST because the T0-D2 vanished-file inventory is useless until the consumer can close locator-less rows. Children: T0-D1-W human-verify, T0-D1-a bounds helper, T0-D1-b adapter predicate, T0-D1-c port-level lock, T0-D1-d content-anchor id join.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -76,6 +76,11 @@
       "ts": "2026-08-12",
       "author": "orchestrator",
       "body": "CONTEXT_BLOCK ANCHORS REPOINTED to the real DL heading lines (DL-227 :7723, DL-228 :7776, DL-231 :7908, DL-232 :7958, DL-233 :7996). Every one of these was written by the ORCHESTRATOR and every one was wrong: :8062 was PAST EOF (file is 8038 lines), :7965 landed inside DL-232's body while labelled DL-228, :8028 landed inside DL-233's body while labelled DL-232, :7727 was a blank line, :7906 was DL-230's falsifiable line. Found by the seal proof lanes, not by the author. ROOT CAUSE WAS A GATE GAP, now closed: check_nodes.py validated that anchor_state was a legal STRING and never RESOLVED context_blocks[].ref, so a past-EOF anchor returned GREEN. The checker's own comment claimed these refs got 'the same bar' as prose refs; the code never implemented it. Resolution is now enforced - whole-file refs by existence, line refs by bounds."
+    },
+    {
+      "ts": "2026-08-29T11:00:00Z",
+      "author": "orchestrator",
+      "body": "ENUMERATION CORRECTED: T0-D1-d was missing from the child list and from the aggregate arithmetic. It was minted after the re-cut and this parent was never reconciled to it, so the record published an aggregate short by exactly one complete child. The aggregate comment stays as written rather than being silently re-summed, because the number it reports is evidence of the omission and rewriting it would erase how the defect was found. The next re-derivation supersedes it. Also recorded: this objective describes FOUR predicate arms additive to a file_path equality, and the shipped predicate is a five-arm UNION with no file_path term in the scope constant -- a re-cut of this parent must state the landed shape rather than the designed one."
     }
   ],
   "outcome": null

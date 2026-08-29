@@ -1,0 +1,37 @@
+{
+  "id": "T0-D2-f-build-qa-falsification",
+  "cascade": "t0-eviction",
+  "parent": "T0-D2",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for T0-D2-f",
+  "objective": "Attack to REFUTE T0-D2-f. The prize finding is a clause that cannot fail, or a second oracle hiding as a guard: a guard can only ever say NO, and anything needing its own mutation is an oracle. Also hunt an expectation computed from the value under test, a mutation that never reaches the assertion it grades, and any claim that the eviction predicate was only OR-EXTENDED when it was in fact narrowed -- crates/hylla-test-support/src/contract.rs:5179-5216 asserts a locator-less node SURVIVES eviction and that must still hold.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every acceptance clause is graded against real bytes with its observable named",
+    "Every cited path, symbol and line is re-derived; drift is named",
+    "The prescribed falsifier was RUN and its literal output is quoted"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-run the named tests. FALSIFIER for this twin's own work: every finding names the exact bytes that make it true, so the finding can itself be refuted."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "T0-D2-f",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification twin for MD-1a-r2",
   "objective": "Attack to REFUTE MD-1a-r2 from the landed bytes. It shipped complete with NO falsification lens in existence -- not unrun, never minted -- and it is one of the nodes in a remediation lane that ran with the falsification side switched off entirely. Hunt: an acceptance clause no test can fail; a duty, a function name, or unobservable provenance standing in for a behaviour; an expectation computed from the value under test; a prescribed mutation that never reaches the assertion it grades; acceptance clauses no SINGLE observable serves; a correction parked in a comment while the sentence it contradicts still stands; a fabricated path or symbol.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MD-1a-r2"
@@ -35,5 +35,11 @@
   "target_id": "MD-1a-r2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "CROSS-FAMILY DISAGREEMENT, and it is the point of running both. The Opus proof lens PASSED all four of these; the Sol falsification lens REFUTED all four. Where they overlap the proof lens graded the same defects LOW or MEDIUM that Sol graded refuting. DL-212 settles it: one lens refuting IS the verdict. THE RECORD ASSERTS AN INVARIANT THE TYPE DOES NOT ENFORCE, and the false claim is MINE. The completion comment says there is NO REACHABLE CONSTRUCTION where the item guard fires and the batch guard does not. Counterexample, verified: every ChangeSet field is public, so a caller can construct or deserialize a valid batch scope alongside a node carrying a DIFFERENT invalid ArtifactRef -- batch validation succeeds, then node validation returns Node(InvalidScope). The landed rustdoc carries the same overreach, claiming a single ChangeSet never mixes scopes. The shipped tests are sound and all four pass; what is wrong is the guarantee the record and the docstring claim around them. Both objective anchors also drifted into rustdoc."
+    ],
+    "ts": "2026-08-29T08:00:00Z"
+  }
 }

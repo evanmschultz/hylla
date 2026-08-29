@@ -7,12 +7,13 @@
   "lens": null,
   "title": "Pipeline injection of the declaration and seeding of evict_file_paths",
   "objective": "Joins the inventory to the wire. The declaration reaches IngestPipeline in the shape T0-D2-K rules, and the fold at crates/hylla-ingest/src/pipeline.rs:1021-1032 seeds evict_file_paths at :1016 with the vanished list so the eviction lands in the SAME atomic apply as the walked restatement. Consumer-side handling of locator-less rows must already exist, which is why this is blocked on T0-D1.",
-  "status": "pending",
+  "status": "failed",
   "risky": true,
   "blocked_by": [
     "T0-D2-b2",
     "T0-D2-K",
-    "T0-D1"
+    "T0-D1",
+    "T0-D2-g"
   ],
   "paths": [
     "crates/hylla-ingest/src/pipeline.rs"
@@ -46,6 +47,17 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29",
+      "author": "planner",
+      "body": "SUPERSEDED by T0-D2-f, which fuses it with d1 and d2, plus T0-D2-g for the reported count. Three defects closed. (1) It could not build alone: DL-233 made the declaration a required constructor parameter, so the instant it landed the CLI (cmd/ingest.rs:258), MCP (tools/ingest.rs:640) and code_only (code_only.rs:89) hosts stopped compiling until d1 and d2 landed - DL-241 rule 3 refuses that. (2) Clauses 4 and 5 named probe legs with no runnable artifact; docs/evidence holds captured TEXT only and no droplet built a harness. T0-P0 is already COMPLETE with leg A and leg C measured CONTROL-RED, so the control exists and needs no re-run; f restates it as an in-repo nextest case run RED on the unmodified tree. The leg-C-on-a-D1-only-tree clause is dropped: D1 union at apply.rs:1613-1623 is already in the tree, so the D1-only tree IS HEAD. (3) Clause 8, the reported vanished count, needed its own mutation and became T0-D2-g."
+    },
+    {
+      "ts": "2026-08-29T15:00:00Z",
+      "author": "orchestrator",
+      "body": "RETIRED BY THE RE-CUT. Replaced by the T0-D2-e1 through g chain. Both lenses refuted the old decomposition and agreed the SUBSTANCE composes, so this is a re-cut and not a re-think: what was wrong was the shape. The two blocking defects were that T0-D2-c changed a constructor signature whose production callers it did not own -- so it could not build alone, refuted at plan time by DL-241 rule 3 -- and that several children carried three or more clauses each needing its own mutation, which DL-242 makes multiple oracles. Stays visible as failed; a failed node is never deleted to tidy a tree."
+    }
+  ],
   "outcome": null
 }

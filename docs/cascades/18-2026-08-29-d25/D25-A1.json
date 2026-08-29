@@ -1,0 +1,75 @@
+{
+  "id": "D25-A1",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A capability nobody minted is refused",
+  "objective": "Add AdmissionError and admit to hylla-runtime::admission. admit hashes the presented token with the already-shipped capability_hash, calls AuditDb::admission_by_capability_hash, and returns the AdmissionRecord ONLY on Unique. Absent and Ambiguous are typed refusals. Scope and ancestry comparison are NOT in this droplet - a Unique lineage is returned unchecked here and D25-A2 and D25-A3 narrow it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "THE ORACLE: admit against a real on-disk audit.db, presented a uuid that was never minted, returns Err of AdmissionError::NotAdmitted. The positive control in the same test mints through mint_and_record_root and admit returns the AdmissionRecord, so the refusal is not vacuous.",
+    "GUARD: a hash bound by two admission rows returns AdmissionError::AmbiguousLineage carrying the colliding workflow_run_ids, never the first row. The AdmissionLineage::Ambiguous arm already exists and must be matched, never collapsed with a wildcard.",
+    "GUARD: no AdmissionError variant has a field able to hold the presented token. Refusal arms are constructed from the workflow id and column names only, so the token is not in scope at construction - checkable by reading the type, not by a mutation.",
+    "GUARD: admit performs NO write. It opens no run row, mints nothing, and takes AuditDb by shared reference."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-runtime/src/admission.rs:23",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "capability_hash - the ONE digest mint and admit share"
+    },
+    {
+      "ref": "crates/hylla-audit/src/lib.rs:866",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "admission_by_capability_hash signature"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/lib.rs:47",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "RuntimeError - the transparent-only enum a new AdmissionError must slot beside"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/admission.rs:124-131",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the on_disk TempDir AuditDb harness the new tests reuse"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 45,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(admit)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-29",
+      "author": "cas_rs_plan",
+      "body": "FALSIFIER OWED IN validation_plan, which node.py cannot amend after create. MUTATION: replace the AdmissionLineage match in admit with a wildcard arm returning Ok on the Unique record and Ok on Absent by fabricating a record. TEST THAT MUST GO RED: the unminted-token case in the admit test. SECOND MUTATION for the ambiguity guard: collapse the Ambiguous arm into the Unique arm by taking the first colliding id. TEST THAT MUST GO RED: the two-rows-one-hash case. Both must be RUN and observed red before this droplet is called done."
+    }
+  ],
+  "outcome": null
+}

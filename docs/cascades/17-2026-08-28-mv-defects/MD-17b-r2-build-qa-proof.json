@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof twin for MD-17b-r2",
   "objective": "Grade MD-17b-r2 against its own acceptance, from the landed bytes. It shipped complete with no proof lens in existence -- the twin was never minted, so this is not a rerun. Re-derive every cited path and line; the record's numbers are claims. Re-derive the measured sizing and REPORT it beside the planner's, but never grade on a count. Name, for each acceptance clause, the concrete observable that fails if the change is reverted; a clause with no such observable is a finding whatever the code does.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-17b-r2"
@@ -35,5 +35,11 @@
   "target_id": "MD-17b-r2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Clauses served by passing tests against a real on-disk libsql file: a 68-byte pasted credential in a v10 api_key_env_var draws a typed StoredApiKeyEnvVarInvalid, the rendering carries the profile name and not the credential across Display, alternate-Display, Debug and alternate-Debug on the error AND its source, and the valid-plus-NULL control still migrates. cargo check --workspace --all-targets --all-features is CLEAN, which is the check that matters here because the devserver holds the only exhaustive match over SettingsError and is feature-gated. Graded clause 1c a LOW; the cross-family lens graded the same gap refuting and supplied the discriminating case this lens did not."
+    ],
+    "ts": "2026-08-29T08:00:00Z"
+  }
 }

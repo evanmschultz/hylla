@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification twin for MD-17b-r2",
   "objective": "Attack to REFUTE MD-17b-r2 from the landed bytes. It shipped complete with NO falsification lens in existence -- not unrun, never minted -- and it is one of the nodes in a remediation lane that ran with the falsification side switched off entirely. Hunt: an acceptance clause no test can fail; a duty, a function name, or unobservable provenance standing in for a behaviour; an expectation computed from the value under test; a prescribed mutation that never reaches the assertion it grades; acceptance clauses no SINGLE observable serves; a correction parked in a comment while the sentence it contradicts still stands; a fabricated path or symbol.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MD-17b-r2"
@@ -35,5 +35,11 @@
   "target_id": "MD-17b-r2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "CROSS-FAMILY DISAGREEMENT, and it is the point of running both. The Opus proof lens PASSED all four of these; the Sol falsification lens REFUTED all four. Where they overlap the proof lens graded the same defects LOW or MEDIUM that Sol graded refuting. DL-212 settles it: one lens refuting IS the verdict. TWO REAL TEST DEFECTS, both verified. Acceptance demands that a REOPENED CONNECTION reports the schema version still 10, and the test never closes or reopens -- it checks the same handle it created. The discriminating case the proof lens did not supply: replace the path with a v11 database while the existing connection stays attached to the old inode, and the shipped assertions pass while the prescribed observer would go RED. Second, the profile-name oracle is a FRAGMENT check, assert msg.contains(leaky), which passes when the profile field is omitted and unrelated text happens to contain unleaky. Pattern-matching the name or its quoted rendering would falsify the defect the clause exists to catch. The guard itself is byte-supported and runs before the transaction; the ORACLES are what fail. Two file-backed tests were blocked by the sandbox denying tempdir and are UNKNOWN rather than failed -- reported as a skip, not a pass."
+    ],
+    "ts": "2026-08-29T08:00:00Z"
+  }
 }

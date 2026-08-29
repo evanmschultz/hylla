@@ -1,0 +1,57 @@
+{
+  "id": "MD-29",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the ChangeSet rustdoc claims an invariant the type does not enforce",
+  "objective": "crates/hylla-model/src/changeset.rs:42 states that a single ChangeSet NEVER MIXES SCOPES. The type does not enforce that and cannot: every field is public, so a caller can construct or deserialize a valid batch scope alongside a node carrying a DIFFERENT ArtifactRef. Batch validation passes, then node validation returns Node(InvalidScope) -- which is correct behaviour and exactly the reachable construction the docstring says does not exist. This matters beyond tidiness because Hylla INGESTS this repo and generates summaries from these bytes, so a false invariant in a docstring becomes a false fact in the graph. State what validate() ACTUALLY guarantees: the batch scope is checked first and its fault outranks item faults, and item scopes are checked independently.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-model/src/changeset.rs"
+  ],
+  "crates": [
+    "hylla-model"
+  ],
+  "acceptance": [
+    "The docstring no longer asserts that a ChangeSet cannot mix scopes, and states the real ordering guarantee instead. REFUTING OBSERVATION: any surviving claim that mixing is unreachable.",
+    "A TEST constructs the counterexample -- valid batch scope, node carrying a different invalid ArtifactRef -- and asserts it yields Node(InvalidScope), pinning the behaviour the docstring now describes. REFUTING OBSERVATION: no such test, which would leave the new wording as unbacked as the old.",
+    "GUARD: the four existing ChangeSet scope tests stay green and untouched.",
+    "GUARD: zero production logic changes -- docstring plus one test only."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-model/src/changeset.rs:42",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "the false invariant"
+    },
+    {
+      "ref": "crates/hylla-model/src/changeset.rs:46",
+      "anchor_state": "existing",
+      "kind": "struct",
+      "label": "public fields are why it is reachable"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 6,
+    "test_loc": 30,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-model. FALSIFIER, MUST BE RUN AND GO RED: change the new test to use the SAME ArtifactRef in batch and node and show it no longer reaches Node(InvalidScope) -- proving the test discriminates on the mixed-scope case rather than passing for an unrelated reason."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

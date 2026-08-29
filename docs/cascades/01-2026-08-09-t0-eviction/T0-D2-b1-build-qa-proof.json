@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: T0-D2-b1",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: First of the two reads DL-228 requires. A new crates/hylla-ingest/src/evict_inventory.rs drains a HEAD NodeQuery filtered to the DECLARED file-root kinds and yields each open row NAME as a relative path. This arm is what covers the paper corpus: every pdf row measured by T0-R2 carries file_path NULL, so any file_path-derived inventory is structurally blind to it. No Storage trait change - crates/hylla-model/src/query.rs:79-95 already supports a HEAD read with a kind filter.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "T0-D2-b1"
@@ -35,6 +35,12 @@
   "require_children_complete": false,
   "target_id": "T0-D2-b1",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29T15:00:00Z",
+      "author": "orchestrator",
+      "body": "SUPERSEDED WITHOUT A VERDICT. Its target T0-D2-b1 was retired by the re-cut, so this twin has nothing left to grade. Closed failed rather than left pending, because a pending twin of a dead target is invisible to the checker and silently makes the closeout unreachable -- measured in the temporal-proof cascade, where ten such edges had to be cut by hand. No verdict is written: none ran."
+    }
+  ],
   "outcome": null
 }

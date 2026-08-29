@@ -7,10 +7,11 @@
   "lens": null,
   "title": "MCP and FE-API host wiring, and the zero-unwired-host lock",
   "objective": "The two remaining PRODUCTION IngestPipeline construction sites: crates/hylla-mcp/src/tools/ingest.rs:456 inside run_ingest, and crates/hylla-ingest/src/code_only.rs:79 reached from crates/hylla-fe-api/src/api.rs:406 through code_only_pipeline at crates/hylla-ingest/src/code_only.rs:78. Whether HyllaServer has any config cascade reachable at run_ingest is UNVERIFIED and must be re-derived - if it does not, this is where Hylla FAILS LOUD rather than defaulting silently.",
-  "status": "pending",
+  "status": "failed",
   "risky": true,
   "blocked_by": [
-    "T0-D2-d1"
+    "T0-D2-d1",
+    "T0-D2-g"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/ingest.rs",
@@ -51,6 +52,16 @@
       "ts": "2026-08-12",
       "author": "planner",
       "body": "UNKNOWNS, recorded here because node.py exposes no unknowns writer. 1. Whether HyllaServer carries any config cascade reachable at run_ingest is UNVERIFIED. crates/hylla-mcp/src/tools/ingest.rs:439 reaches storage through self.storage_arc, and crates/hylla-mcp/src/lib.rs:400 pushes WEIGHTS_DEFAULTS_TOML somewhere in that crate - re-derive whether that cascade is reachable from run_ingest or is a separate construction. If it is not reachable, this droplet FAILS LOUD rather than defaulting, and the cost of making it reachable is routed up, not absorbed. 2. crates/hylla-fe-api/src/api.rs:406 goes through code_only_pipeline, which takes only an Arc of Storage today at crates/hylla-ingest/src/code_only.rs:78 - whether the FE-API layer has a cascade at all is likewise UNVERIFIED. 3. This droplet is at the DL-143 file cap with 3 production files. If re-derivation shows either host needs a cascade plumbed through a fourth file, STOP and report BLOCKED-OVERSIZE rather than building past budget. CONTEXT BLOCKS, anchor_state existing: crates/hylla-mcp/src/tools/ingest.rs:428-458 primary, run_ingest. crates/hylla-ingest/src/code_only.rs:78-79 primary, code_only_pipeline. crates/hylla-fe-api/src/api.rs:406 primary, the FE-API ingest call. crates/hylla-config/src/pdf_gate.rs:108-117 primary, the zero-production-caller resolver this droplet exists to avoid reproducing."
+    },
+    {
+      "ts": "2026-08-29",
+      "author": "planner",
+      "body": "SUPERSEDED by T0-D2-f. Clause 2 was duty-shaped (RE-DERIVED and STATED in the droplet report) and cannot fail; the re-derivation is DONE and recorded in f objective - HyllaServer has NO cascade at run_ingest, it holds an INJECTED declaration supplied as a required parameter of with_gdd_wal (lib.rs:472-495) whose only production caller is cmd/serve.rs:172. Clause 4, the zero-unwired-host enumeration test, is DELETED as redundant: under a required constructor parameter the compiler enumerates the sites exhaustively. Anchors stale by 100-180 lines throughout."
+    },
+    {
+      "ts": "2026-08-29T15:00:00Z",
+      "author": "orchestrator",
+      "body": "RETIRED BY THE RE-CUT. Replaced by the T0-D2-e1 through g chain. Both lenses refuted the old decomposition and agreed the SUBSTANCE composes, so this is a re-cut and not a re-think: what was wrong was the shape. The two blocking defects were that T0-D2-c changed a constructor signature whose production callers it did not own -- so it could not build alone, refuted at plan time by DL-241 rule 3 -- and that several children carried three or more clauses each needing its own mutation, which DL-242 makes multiple oracles. Stays visible as failed; a failed node is never deleted to tidy a tree."
     }
   ],
   "outcome": null

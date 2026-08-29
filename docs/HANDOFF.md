@@ -740,6 +740,50 @@ form exits 2 with `unrecognized subcommand`. `IngestArgs` sits under an `ingest 
 **The `MVP_EXECUTION_PLAN.md` deletion is dev-approved and blocked on the fold — PENDING WORK item 2
 is the single home for that list.**
 
+### THE GDD SUMMARY MODEL — INTENT vs REALITY, verified 2026-08-29
+
+The developer described the intended GDD enrichment model. **Every one of its five claims is
+CONTRADICTED or ABSENT in the shipped binary.** Verified against real bytes with one executed test;
+the lens declared itself the Opus FALLBACK rather than Sol, so a cross-family pass is still owed.
+
+| claim | status | evidence |
+|---|---|---|
+| GDD works on a TEMP COPIED artifact/branch, later collapsed to the real one | **CONTRADICTED** | `hylla-mcp/src/tools/gdd.rs:4257` uses `ArtifactRef::new(&params.artifact_id, &params.branch)` — the live pair. The only "collapse" is a SNAPSHOT-BAND promote (`snapshot.rs:113-133`), same artifact, same branch |
+| GDD accepts a FRESH AGENT summary for edited blocks | **CONTRADICTED** | `hylla-gdd/src/reingest.rs:248` `existing.clone()`; module doc `:20-24` says an edit's structural re-ingest "must never fire the LLM summary/embedding/concept-extraction pipeline … this module has no seam that could even touch it". Test `:1484-1497` PASSES |
+| the summarising agent is NEVER the builder | **NO RULE EXISTS, and it is unenforceable today** | zero hits across SPEC.md, HYLLA.md, MVP_DECISIONS_LOG.md, HANDOFF.md, PLATFORM_VISION.md. `SummarySubmission` is `{node_id, enrichment}` (`hylla-enrich/src/handlers/submit.rs:59-68`) and carries NO agent identity; `Enrichment.algo_provenance` (`hylla-model/src/enrichment.rs:57`) is a free-form caller-supplied string taken as given |
+| embeddings on GDD summaries, optional, in-session | **ABSENT** | every `embed` hit under `hylla-gdd/src` is an `embedding_rejected: false` literal carried forward. No vector is generated anywhere on the GDD path |
+| post-commit ingest cascades staleness upward | **PLANNED, ZERO IN THE BINARY** | `review_due` has NO production writer setting `true`; every production site writes `false`. `SPEC.md:139-140` states INV-217 and says the writer and index do not exist |
+
+**THE TWO THAT ARE ACTIVE DEFECTS, not merely gaps:**
+
+1. **GDD leaves a summary describing bytes that no longer exist, marked NOT DUE FOR REVIEW.** After an
+   edit, `reingest_node` carries the pre-edit `enrichment` forward with `review_due == false`, so the
+   ready feed will never re-offer that node. **Worse than a missing summary**, because a missing one is
+   visibly missing and this one lies. A second, independent blocker sits behind it: the enrichment MCP
+   surface cannot even SEE working-band rows (`hylla-mcp/src/tools/enrich.rs:521`, locked by
+   `context_working_row_never_surfaces` `:1916` and `ready_working_row_never_surfaces` `:2049`), so an
+   in-session agent could not fetch grounding context for its own edit if it tried.
+2. **A full ingest after a GDD commit DESTROYS every summary rather than cascading.** Ingest writes
+   through plain `Storage::apply` (`apply.rs:108`), which does NOT call `graft_open_carryforward` —
+   that graft is wired ONLY to `apply_cas` (`apply.rs:204`, impl `:2060`). Every node gets a new
+   `version_start` with a NULL summary at HEAD. `TP-2-C.json:8-9` names it: "churn, not cascade".
+
+**WHAT `hylla_gdd_commit` ACTUALLY DOES:** trust gate → hash re-verify → git commit →
+`promote_working`. No re-ingest, no cascade, no embedding. `rg "run_ingest|IngestPipeline"` over
+`hylla-mcp/src/tools/gdd.rs` returns ZERO.
+
+**THE ISOLATION INTENT MAY ALREADY BE MET BY A DIFFERENT MECHANISM — do not "fix" this by adding a
+copy before ruling on it.** There is no temp artifact, but the WORKING SNAPSHOT BAND is real
+isolation: working rows are scaled `N*SCALE+seq` and are separate from the committed band, promotion
+is one atomic re-stamp, and abandon deletes the working residue. If the safety property wanted was
+"an in-progress edit cannot corrupt the committed graph", that property EXISTS — it is just not
+spelled as a copy. If the property wanted is something a band cannot give, that needs a dated ruling.
+
+**SEQUENCING:** the planned repairs are `TP-2-A-8` (the writer that walks and marks), `TP-2-A-10`
+(the ready feed re-offers a stale node), `TP-2-A-8f` (carry the declared frontier into the three
+hosts) and `TP-2-C` (stop the wipe). ALL PENDING, all behind `TP-SEAL`, which is DOWN on three split
+plan-QA verdicts. Resolving those three verdicts is the critical path to the entire enrichment leg.
+
 ### THE ORDER OF WORK — ruled DL-207, two lanes IN PARALLEL
 
 **LANE 1 — Tier-0 code starts FIRST and needs no cascade artifact.** Code-plan items 0 and 1
@@ -1260,13 +1304,14 @@ oracle valid.
 **⚠ DL-193 CHANGES WHAT DEMO B NEEDS — read GENERATION ARCHITECTURE above before scoping papers.**
 D2.5 is the critical path for summaries, concepts AND fusion at once.
 
-- **NEEDS A DEVELOPER RULING — a UNIVERSAL CLI reject is claimed here but is NOT RATIFIED and would
-  BREAK DL-161 if built.** This block previously asserted "DEV-RULED: the reject is UNIVERSAL across
-  `hylla-cli`, not ingest-only." **No DL records that ruling** — searched, absent — so it is an
-  unratified claim in a state doc, and HYLLA.md's precedence rule makes
-  `docs/MVP_DECISIONS_LOG.md` the authority on intent. It is left standing here rather than deleted,
-  because only the developer may resolve it.
-  **What was MEASURED against it:** `skill` and `retraction` do NOT bypass anything — `open_storage`
+- **RESOLVED (dev-ruled 2026-08-29): THERE IS NO UNIVERSAL CLI REJECT AND THERE WILL NOT BE ONE.**
+  Enforcement belongs WHERE CONTENT GETS EMBEDDED — ingest today, optionally GDD summaries and kanban
+  items later. Most Hylla actions have nothing to do with embeddings: demanding a declaration before
+  a read command would lock a user out of `hylla skill` over a corpus that is legitimately
+  vector-less. The former "DEV-RULED: the reject is UNIVERSAL across `hylla-cli`" line was never
+  ratified by any DL and is STRUCK.
+  **What was MEASURED, kept because it is the evidence:** `skill` and `retraction` do NOT bypass
+  anything — `open_storage`
   (`common.rs:356-361`) calls `open_corpus_with_cascade` (`:340`) which calls
   `resolve_embed_content_dim` (`:345`). One path, one tolerance; the "second, laxer opener" this
   block described does not exist. `skill` publishes nothing; `retraction` publishes only

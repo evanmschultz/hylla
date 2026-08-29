@@ -10,7 +10,8 @@
   "status": "complete",
   "risky": true,
   "blocked_by": [
-    "T0-FORK"
+    "T0-FORK",
+    "T0-SEAL"
   ],
   "paths": [
     "crates/hylla-model/src/scope.rs"

@@ -50,6 +50,11 @@
       "ts": "2026-08-29T00:00:00Z",
       "author": "orchestrator",
       "body": "UNBLOCKED and complete. The two stale contract assertions were corrected in a separate dispatch confined to the shared contract suite, and both suites are green: hylla-storage-libsql 384 passed 0 failed, up from 382 passed 2 failed because the two previously-failing tests now pass; hylla-model 193 passed 0 failed. The correcting agent judged BOTH assertions on merits rather than mechanically, and its argument is worth keeping: a ChangeSet is single-scope by construction, so a node or edge bearing the bad ArtifactRef necessarily routes the whole batch by that same ref. There is no reachable construction where the item guard fires and the batch guard does not, which makes InvalidScope the only correct attribution for this input class rather than merely what the port now happens to return."
+    },
+    {
+      "ts": "2026-08-29T09:00:00Z",
+      "author": "orchestrator",
+      "body": "MY CLAIM IN THIS RECORD IS FALSE AND I AM WITHDRAWING IT. I wrote that there is NO REACHABLE CONSTRUCTION where the item guard fires and the batch guard does not. There is. Every ChangeSet field is public, so a valid batch scope can sit alongside a node carrying a different invalid ArtifactRef: batch validation passes, node validation then returns Node(InvalidScope). That is correct behaviour and it is precisely the construction I said was unreachable. The landed rustdoc at crates/hylla-model/src/changeset.rs:42 carries the same overreach into production bytes, which is worse than a wrong comment because Hylla ingests this repo and the graph learns the false invariant. MD-29 repairs both. Worth naming how this survived: the proof lens reasoned that the batch-scope check is TOTAL OVER REFS and concluded there was no gap -- true, and a different question from the one I had answered wrongly. Two lenses agreeing on an adjacent true statement is not agreement on the claim."
     }
   ],
   "outcome": null,

@@ -826,6 +826,15 @@ child is incomplete, failed, or blocked. Recursive, not relaxable.
 
 ## 9. Blocker-failure re-QA invariant
 
+**FAILING A NODE IS HALF AN OPERATION. The other half is repointing everything that blocks on it.**
+A `failed` node is TERMINAL, so every node listing it in `blocked_by` can never start — a seal
+blocked on a refuted plan-QA twin is sealed shut rather than lifted. `check_nodes.py` reports this
+(`blocked_by 'X', which is FAILED and therefore terminal`) and names the remedy: block on the
+REPLACEMENT. So a refuting verdict on a plan-QA twin is always THREE writes, never one — record the
+verdict, mint the next round, repoint every blocker onto it. Use `node.py unblock` for the third; it
+exists because there was previously no way to perform it. *Measured twice in one session, in two
+cascades, by the same actor, an hour apart.*
+
 When a node `A` fails, gets edited, and finally completes:
 
 - **Ancestor re-QA (primary).** Every ancestor from `A`'s parent to the cascade root re-runs its

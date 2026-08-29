@@ -10,11 +10,13 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "T0-D1-b"
+    "T0-D1-b",
+    "T0-D1-d"
   ],
   "paths": [
     "crates/hylla-test-support/src/contract.rs",
-    "crates/hylla-test-support/tests/self_test.rs"
+    "crates/hylla-test-support/tests/self_test.rs",
+    "crates/hylla-ingest/src/builder/code.rs"
   ],
   "crates": [
     "hylla-test-support",
@@ -45,6 +47,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29T07:00:00Z",
+      "author": "orchestrator",
+      "body": "SCOPE DEFECT, and it made the droplet unbuildable as written. It declares crate hylla-ingest while owning paths only in hylla-test-support, and hylla-test-support does NOT depend on hylla-ingest -- Cargo.toml:11-21 lists hylla-model and hylla-storage and nothing else, dev-dependencies included. Acceptance clauses 4 and 5 demand an ingest-side test over the builder mint sites, so the test the record requires is impossible in the crate the record names. Adding the ingest builder path is the narrow fix: it makes the declared crate reachable from a path the droplet owns, rather than failing a node whose intent is sound. The alternative considered and rejected was marking this failed and re-minting, which would orphan two existing twins and leave T0-C4 holding blockers on twins of a dead node."
+    }
+  ],
   "outcome": null
 }

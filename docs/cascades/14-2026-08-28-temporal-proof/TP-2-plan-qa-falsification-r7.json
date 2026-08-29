@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Falsification rerun r7: TP-2",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: The largest item in the cascade and the one the developer cares most about. Retraction and doc close-reopen are proof and probe. Summary invalidation is BUILD: INV-217 was written into SPEC today because the requirement existed nowhere, and Enrichment.review_due has a field, a column and a fail-loud submit rejection but ZERO production writers - and NO INDEX: schema.rs:330 creates idx_nodes_enrichment_status and nothing else touching this column, so TP-2-A adding one is real work rather than a restatement.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -30,6 +30,12 @@
   "require_children_complete": false,
   "target_id": "TP-2",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29T10:00:00Z",
+      "author": "orchestrator",
+      "body": "MINTED AND NEVER RUN, closed as superseded WITHOUT a verdict. Writing an outcome here would assert a lens executed and none did. Three rounds stacked pending on this planner at once, which is the same defect as leaving a build-QA twin unrun: a round that exists but never executes reads as coverage from a distance and is coverage from nowhere up close. The highest-numbered round is the one that runs against the CURRENT record, since the earlier rounds would grade text that has since been repaired."
+    }
+  ],
   "outcome": null
 }

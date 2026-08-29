@@ -1,0 +1,61 @@
+{
+  "id": "D25-N",
+  "cascade": "d25",
+  "parent": "D25",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "RUN: the composition site the engine has never had",
+  "objective": "lib.rs line 39 declares pub mod run as EMPTY BRACES and its own docstring names it the assembly of Engine plus WorkflowAgentSpawner plus the audit lifecycle into one entry point. hylla-workflow's Engine has zero production callers and hylla-harness's WorkflowAgentSpawner has zero production callers, so there is no assembly site anywhere. This drop builds it: decode the declared definition, then compose and drive one run.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-P1"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/lib.rs",
+    "crates/hylla-runtime/src/run.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "A declared workflow definition read out of settings.db executes through the real Engine and its agent steps spawn through the real WorkflowAgentSpawner. The proof is a promoted audit row read back, never a returned RunReport alone."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-runtime/src/lib.rs:34-39",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "pub mod run - empty braces, and the docstring naming what it owes"
+    },
+    {
+      "ref": "crates/hylla-settings/src/workflow.rs:26-39",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "WorkflowDef with definition as an opaque Json column"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/def.rs:42",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "WorkflowDefinition - the type that Json must become"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

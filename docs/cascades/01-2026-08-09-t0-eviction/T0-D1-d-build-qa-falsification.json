@@ -1,0 +1,39 @@
+{
+  "id": "T0-D1-d-build-qa-falsification",
+  "cascade": "t0-eviction",
+  "parent": "T0-D1",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for T0-D1-d",
+  "objective": "Attack to REFUTE T0-D1-d's landed diff. This twin was NEVER MINTED, so the droplet closed with no falsification lens in existence. The proof lens has since run and recorded two things worth attacking rather than inheriting: that acceptance clause 1 is FALSE as literally worded -- the content-anchor prefix appears ten times, one production and one rustdoc and eight fixtures -- and that the orchestrator's prescribed falsifier was UNSATISFIABLE because delegation moves both sides of the comparison together. Re-derive both judgements rather than accepting them; a proof lens agreeing with a builder is exactly the same-family blind spot this twin exists for.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "T0-D1-d"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The delegation join is graded on whether a MUTATION can turn the assertion red, not on whether the two expressions read alike",
+    "Acceptance clause 1 is graded AS LITERALLY WORDED, and the gap between literal and intended is named rather than silently read as intended",
+    "The builder's SUBSTITUTED falsifier is attacked for unsatisfiability on its own terms, not accepted because the proof lens endorsed it"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read the landed diff and current bytes. Re-derive every cited line. FALSIFIER for this twin's own work: any finding must name the exact bytes that make it true, so the finding can itself be refuted."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "T0-D1-d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

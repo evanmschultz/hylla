@@ -1,0 +1,58 @@
+{
+  "id": "D25-A",
+  "cascade": "d25",
+  "parent": "D25",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "ADMIT: the fail-closed authority gate hylla workflow run has no way to call",
+  "objective": "hylla capability mint writes an AdmissionRecord carrying artifact_id, branch and snapshot, and hylla workflow run takes a mandatory --capability it never reads. Nothing in the workspace calls AuditDb::admission_by_capability_hash outside hylla-audit's own tests. This drop adds admit to hylla-runtime::admission: hash the presented token, look the lineage up, and REFUSE on absent, ambiguous, scope-mismatched or wrong-workflow. It decides nothing about routes or execution - it only says NO.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "Each child names one refusal it makes observable. The drop is complete when every one of the four refusal classes has a named failing case and admit has a production caller in the D25-W lane."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-runtime/src/admission.rs:7-9",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the module doc naming the pre-run authority gate as NOT BUILT HERE"
+    },
+    {
+      "ref": "crates/hylla-audit/src/lib.rs:866",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "admission_by_capability_hash - the read side DL-187 ruled"
+    },
+    {
+      "ref": "crates/hylla-audit/src/model.rs:245",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "AdmissionLineage - three arms, Ambiguous is a refusal not a result"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(admission)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

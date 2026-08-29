@@ -7,11 +7,9 @@
   "lens": null,
   "title": "Plan-QA falsification \u2014 T0",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Two silent-data-corruption items behind a green CLI. crates/hylla-storage-libsql/src/apply.rs:1613-1616 evicts on AND file_path = param4 AND version_end IS NULL. file_path derives from node.core.locator (crates/hylla-storage-libsql/src/apply.rs:2961-2965), and EIGHT production kinds carry locator None (DL-208 as AMENDED by DL-214). SIX of those are IN MECHANISM here \u2014 code.File, registry.SlotAnchor, doc.File, doc.Doc, doc.Page, doc.Chunk \u2014 so windows never close for them and the CLI exits 0. TWO of the eight ride no evict path at all and are OUT OF SCOPE: deps.Package.<ecosystem> and code.ImportTarget (see unknowns). SIX is the target set; EIGHT is the inventory. ONE family, TWO patches, strictly ordered: item 0 (storage predicate) then item 1 (ingest list construction).",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
-  "blocked_by": [
-    "T0"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -64,5 +62,11 @@
       "body": "RE-OPENED. These carried `failed` verdicts from the four earlier revision rounds, which was correct then. The tree has since changed materially: T0-D1 and T0-D2 were both re-planned from DL-228 into 4 and 7 children, T0-FORK closed, and T0-D1-W / T0-D2-K closed by DL-232 and DL-233. A verdict against the old tree cannot seal the new one. Both must re-run as part of the SECTION 5.5 whole-tree seal before ANY builder dispatches."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "BOTH LENSES REFUTED THIS, independently and on overlapping evidence, which is the strongest signal available here. The root describes PRE-ITEM-0 behaviour as current: it says file_path derives from node.core.locator so windows never close for locator-less kinds, and the shipped five-arm UNION at apply.rs:1613 already closes them by id range. Only DELETION remains broken. A builder trusting this objective could reopen or duplicate work that has landed. Three primary anchors point at UNRELATED bytes rather than moved ones: pipeline.rs:1027 is now cancellation while the fold and push are at :1040 and :1046; apply.rs:1680 is named as the close_incident_edges CALL when the call is :1720; and changeset.rs:42-48 is labelled the FALSE docstring when those lines document scope and the false incident-edge claim starts at :49. A builder following those seams edits cancellation, scope documentation, or close-time selection instead of list construction."
+    ],
+    "ts": "2026-08-29T14:00:00Z"
+  }
 }

@@ -1,0 +1,67 @@
+{
+  "id": "D25-P2",
+  "cascade": "d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "PROBE: can an agent_routes ROW express all eleven AgentRoute fields at all",
+  "objective": "DL-188 ruled a user-declared agent_routes table in settings.db keyed by agent_type, type-checked on load, fail-loud on any missing field. Four of AgentRoute's eleven fields are not scalars and the ruling did not say how they persist: base_policy is a lagom Policy loaded from packaging/lagom TOML, pin_tools is a Vec of live tools/list ToolDefs which DL-176 ruled built IN-PROCESS in hylla-runtime, credentials is NON-serialized with a redacted Debug, and extra_seed_files is rendered bytes. Planning a migration before measuring this risks a column set that cannot hold the type. This probe measures, changes zero production LOC, and reports.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-harness/src/workflow.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "REPORTS, for each of the eleven AgentRoute fields, exactly one of: a scalar column, a reference to a named asset such as a lagom policy file id, an in-process construction per DL-176, or UNRESOLVED needing a ruling. An UNRESOLVED entry is a legitimate outcome and must be named, not rounded to a guess.",
+    "MEASURES whether an api-key route is spawnable today. hylla-settings row_to_profile synthesizes an empty env map, so a declared key NAME does not survive a settings read. Report whether SpawnCredentials can be assembled from a settings row at all, and whether D2-gamma must land before any api-key route exists.",
+    "MEASURES what SpawnCredentials::Subscription actually requires. HANDOFF records it needs an absolute auth_source path present in NEITHER agent_routes NOR HarnessProfile. Report the concrete field and where a value could legally come from.",
+    "Zero production LOC changed. If the probe cannot answer without a production edit, it reports BLOCKED rather than editing."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-harness/src/workflow.rs:88-131",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "AgentRoute, all eleven fields with their own binding constraints in the docstrings"
+    },
+    {
+      "ref": "crates/hylla-harness/src/seed.rs:41",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "SpawnCredentials - non-serialized, redacted Debug"
+    },
+    {
+      "ref": "packaging/lagom/enrichment.toml",
+      "anchor_state": "existing",
+      "kind": "config",
+      "label": "a sealed base policy asset with no spawner consuming it"
+    },
+    {
+      "ref": "crates/hylla-settings/src/harness.rs:364",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "row_to_profile synthesizing an EMPTY env, which is why an api-key route may be unspawnable"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "probe report only - no cargo command, no production edit"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

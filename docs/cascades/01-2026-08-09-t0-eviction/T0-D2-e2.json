@@ -1,0 +1,60 @@
+{
+  "id": "T0-D2-e2",
+  "cascade": "t0-eviction",
+  "parent": "T0-D2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Located-rows arm - the build surfaces the kind read cannot see",
+  "objective": "SUPERSEDES the first half of T0-D2-b2. Second of the two reads DL-228 requires. A DISTINCT read of non-null file_path over open rows at HEAD in the artifact scope recovers the BUILD SURFACES - lockfiles, CI workflows, Dockerfiles - whose node name is a package or workflow identity rather than the walked path, so the kind-read arm structurally cannot see them. Lands in the same crates/hylla-ingest/src/evict_inventory.rs the kind-read arm minted, which is why this is serial on T0-D2-e1 rather than concurrent with it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "T0-D2-e1"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/evict_inventory.rs"
+  ],
+  "crates": [
+    "hylla-ingest",
+    "hylla-model"
+  ],
+  "acceptance": [
+    "ORACLE - ONE named assertion: located_arm_recovers_the_build_surface_root_the_kind_read_misses. One real ingest into real on-disk libsql of a fixture carrying a lockfile and a CI workflow alongside one code file; on that single ingest the located arm CONTAINS the lockfile path while the kind-read arm from T0-D2-e1 does NOT. Both arms are read from the same corpus in the same assertion, so a change that makes either arm wrong turns it red, and neither arm can be shown redundant.",
+    "GUARD: the read is scope-bound to Scope::Artifact, HEAD only, and yields DISTINCT values - a duplicated path from two rows under one file must not appear twice.",
+    "GUARD: cursor-drained with no explicit limit argument.",
+    "GUARD: no new method on the Storage trait and no change to any existing Storage signature.",
+    "GUARD: builds and passes clippy -D warnings alone, with no allow(dead_code)."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-ingest/src/evict_inventory.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the module T0-D2-e1 mints and this droplet extends"
+    },
+    {
+      "ref": "crates/hylla-model/src/query.rs:85-90",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "NodeQuery.file_path - the denormalized indexed column this arm reads"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 45,
+    "test_loc": 90,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E test(evict_inventory)",
+    "FALSIFIER, must be RUN and go RED: make the located arm return the kind-read output instead of its own DISTINCT file_path read. located_arm_recovers_the_build_surface_root_the_kind_read_misses goes RED because the lockfile path is then absent from both arms. Restore, re-run GREEN."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

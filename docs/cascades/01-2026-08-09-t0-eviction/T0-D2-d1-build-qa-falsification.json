@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: T0-D2-d1",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Pushes INGEST_DEFAULTS_TOML into the ONE shared CLI defaults layer at crates/hylla-cli/src/cmd/common.rs:69-80 and resolves it at the ingest construction site at crates/hylla-cli/src/cmd/ingest.rs:183-193, alongside the existing content-embedding injection. This droplet exists because a definition nobody reads is the DEFAULT failure of this pattern, not the unlucky one - resolve_pdf_gate_caps at crates/hylla-config/src/pdf_gate.rs:108 has zero production callers today.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "T0-D2-d1"
@@ -34,6 +34,12 @@
   "require_children_complete": false,
   "target_id": "T0-D2-d1",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29T15:00:00Z",
+      "author": "orchestrator",
+      "body": "SUPERSEDED WITHOUT A VERDICT. Its target T0-D2-d1 was retired by the re-cut, so this twin has nothing left to grade. Closed failed rather than left pending, because a pending twin of a dead target is invisible to the checker and silently makes the closeout unreachable -- measured in the temporal-proof cascade, where ten such edges had to be cut by hand. No verdict is written: none ran."
+    }
+  ],
   "outcome": null
 }

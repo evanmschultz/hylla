@@ -1,0 +1,66 @@
+{
+  "id": "T0-D2-e3",
+  "cascade": "t0-eviction",
+  "parent": "T0-D2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Union of both arms minus the paths this walk still saw, restricted to the walked root",
+  "objective": "SUPERSEDES the second half of T0-D2-b2. Composes the two arms into the vanished list. Signature takes the two arm outputs, the WALKED ROOT, and the set of paths THIS WALK STILL SAW - built plus skipped, never built alone, because a skipped file is present on disk and retiring it would be a false eviction. Restriction to the walked root comes FIRST: an artifact-wide union minus the walked set is FK-1 arm d, which DL-228 killed, and T0-P2 measured 17 nodes of a non-walked sibling subtree surviving OPEN under one shared --artifact-id at docs/evidence/T0_PARTIAL_INGEST_BASELINE.txt. CARRIED UNKNOWN, not assumed away: the stored spelling is the path AS WALKED (crates/hylla-ingest/src/parser.rs:195, crates/hylla-ingest/src/walker.rs:40-42), which is repo-relative under a relative --repo and ABSOLUTE under an absolute one - so the same file ingested twice under different --repo spellings is stored under two different names and the difference would then be wrong. The builder RE-DERIVES the prefix relation against real bytes and reports what it found; a mismatch is escalated, never papered over with a normalisation nobody ruled.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "T0-D2-e2"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/evict_inventory.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "ORACLE - ONE named assertion, a single set equality: vanished_set_equals_expected_over_deletion_non_walked_sibling_and_present_but_unbuilt. Real on-disk libsql seeded by two real ingests under ONE artifact - subtree alpha holding a.rs, gone.rs and a doc route file, and disjoint subtree beta. vanished_paths is then called with the walked root alpha and the still-seen set holding a.rs plus the doc route file. The returned set must equal EXACTLY the one-element set holding gone.rs. That single equality goes red if beta leaks in (the FK-1 arm d failure), if the still-present a.rs is retired, if the present-but-unbuilt doc file is retired, or if a path carried by both arms appears twice.",
+    "GUARD: the walked-root restriction is applied BEFORE the difference, not after. An implementation that differences first and filters second is refused even where this fixture cannot tell them apart.",
+    "GUARD: output ordering is deterministic across runs.",
+    "GUARD: no path outside the walked root can be produced on any input.",
+    "GUARD: builds and passes clippy -D warnings alone, with no allow(dead_code)."
+  ],
+  "context_blocks": [
+    {
+      "ref": "docs/evidence/T0_PARTIAL_INGEST_BASELINE.txt",
+      "anchor_state": "existing",
+      "kind": "doc",
+      "label": "T0-P2 - 17 non-walked beta rows a whole-artifact restatement would destroy"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/walker.rs:39-45",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "WalkedFile.path - relative under a relative root, absolute under an absolute one"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/pipeline.rs:1040-1051",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the fold - Built pushes at 1046, Skipped at 1049 pushes nothing, which is why the still-seen set must be built plus skipped"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 55,
+    "test_loc": 120,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E test(evict_inventory)",
+    "FALSIFIER, must be RUN and go RED: reorder the composition so the difference runs BEFORE the walked-root restriction - the FK-1 arm d shape DL-228 killed. The disjoint beta subtree leaks into the returned set and vanished_set_equals_expected_over_deletion_non_walked_sibling_and_present_but_unbuilt goes RED. Restore, re-run GREEN.",
+    "SECOND FALSIFIER, RUN and RED: pass only the BUILT paths as the still-seen set instead of built plus skipped. The present-but-unbuilt doc file is then retired and the same equality goes RED."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

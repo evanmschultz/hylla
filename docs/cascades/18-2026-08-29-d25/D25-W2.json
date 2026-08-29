@@ -1,0 +1,72 @@
+{
+  "id": "D25-W2",
+  "cascade": "d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "hylla workflow run EXECUTES the declaration it resolved",
+  "objective": "After D25-W1 the handler admits and then still only returns a WorkflowDef - its module doc says resolution is separate from execution and this handler spawns nothing. This droplet replaces the return with a call into the D25-N2 entry point and reports the terminal disposition. It is the LAST wire: after it, hylla-workflow's engine has a production caller for the first time.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-W1",
+    "D25-N2",
+    "D25-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/workflow.rs",
+    "crates/hylla-cli/src/report.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "THE ORACLE: hylla workflow run against a declared single-agent workflow, with a matching minted capability, produces a promoted agent audit row in audit.db that the test READS BACK by the run id the command reported. Exit status alone is not the oracle.",
+    "GUARD: the JSON report carries no capability key and no definition body. report.rs already refuses both and the new report shape must not reintroduce either.",
+    "GUARD: a run whose disposition is Failed is a reported non-zero outcome, not an Err masquerading as infra failure. Engine reserves Err for infra and returns RunStatus::Failed as an Ok, and collapsing the two loses the distinction the engine deliberately maintains.",
+    "REVIEWABILITY, since this is two symbols across two files at 55 production LOC: the whole change is one call-site replacement plus the report shape that call returns. A reviewer reads the handler body top to bottom and the report struct beside it, and the single oracle - a promoted audit row read back - covers both, because the report is what names the run id the read-back uses."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-cli/src/cmd/workflow.rs:10-13",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the module doc stating resolution is separate from execution - the sentence this droplet retires"
+    },
+    {
+      "ref": "crates/hylla-cli/src/report.rs:432",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the existing no-capability-key, no-definition-key report guard"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/engine.rs:431-459",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "RunStatus and RunReport - the Ok-versus-Err split this droplet must preserve"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 55,
+    "test_loc": 75,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(workflow)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-29",
+      "author": "cas_rs_plan",
+      "body": "FALSIFIER OWED IN validation_plan. MUTATION: have the handler return the RunReport without driving the engine, keeping the same reported shape. TEST THAT MUST GO RED: the promoted-agent-audit-row read-back, which is the only clause a returned struct cannot satisfy. SECOND MUTATION for the disposition guard: map RunStatus::Failed onto an Err. TEST THAT MUST GO RED: the failed-run case asserting a reported non-zero outcome rather than an infra error. Both RUN and observed red."
+    }
+  ],
+  "outcome": null
+}

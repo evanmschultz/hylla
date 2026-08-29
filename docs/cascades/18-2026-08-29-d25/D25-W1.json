@@ -1,0 +1,77 @@
+{
+  "id": "D25-W1",
+  "cascade": "d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "hylla workflow run admits BEFORE it reads anything",
+  "objective": "cmd/workflow.rs takes a mandatory non-empty --capability, states in its own docstring that this module reads the field nowhere, and then opens settings.db and resolves the definition. So today an unadmitted caller reaches the settings db. This droplet makes the handler call hylla_runtime::admission::admit first, passing the artifact_id, branch, snapshot and workflow_id it already parses, and return the typed refusal before common::open_settings_db is reached. It does NOT execute anything - execution is D25-W2.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-A3",
+    "D25-SEAL",
+    "D25-N1"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/workflow.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "THE ORACLE: with a real on-disk audit.db and a real settings.db holding a valid declaration under the requested id, invoking the handler with a capability that was never minted returns Err and audit.db's run-row count is UNCHANGED across the call, counted before and after. The same test with a minted capability returns the declaration, so the refusal is not vacuous.",
+    "GUARD: the refusal happens before settings.db is opened. Proved by pointing the settings path at a location that does not exist and asserting the error is still the admission refusal, not a settings-open failure - a handler that admits second reports the wrong cause.",
+    "GUARD: no rendering of the returned anyhow chain contains the presented capability. main.rs renders the whole chain to stderr, so one interpolating with_context is the leak, and the mint module's own docstring already names this exact hazard.",
+    "GUARD: the four values passed to admit come from the parsed args and nowhere else. No default branch, no inferred artifact, no snapshot fallback."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-cli/src/cmd/workflow.rs:44-54",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the mandatory capability arg and the docstring saying this module reads it nowhere"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/workflow.rs:68-85",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the current handler body - ArtifactRef, then open_settings_db, then workflow_get"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/capability.rs:7-10",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the secret-discipline clause naming the anyhow-chain leak this guard repeats"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/capability.rs:59-69",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "how the CLI already resolves and opens the audit db, reused here rather than re-derived"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 35,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(workflow)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-29",
+      "author": "cas_rs_plan",
+      "body": "FALSIFIER OWED IN validation_plan. MUTATION: move the admit call BELOW common::open_settings_db. TEST THAT MUST GO RED: the nonexistent-settings-path case, which must still report the admission refusal and will instead report a settings-open failure. SECOND MUTATION for the zero-delta oracle: have the handler open an audit run row before admitting. TEST THAT MUST GO RED: the before-and-after run-row count assertion. Both RUN and observed red."
+    }
+  ],
+  "outcome": null
+}

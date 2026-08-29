@@ -7,10 +7,11 @@
   "lens": null,
   "title": "Open-rows path arm plus the union and the walked-subtree difference",
   "objective": "Second of the two reads DL-228 requires, plus the composition. Distinct file_path over open rows covers the BUILD SURFACES - lockfiles, workflows, Dockerfiles - whose node name is NOT the path, which the kind-read arm cannot see. The union of both arms, RESTRICTED TO THE WALKED SUBTREE and minus the walked set, is the vanished-file list.",
-  "status": "pending",
+  "status": "failed",
   "risky": true,
   "blocked_by": [
-    "T0-D2-b1"
+    "T0-D2-b1",
+    "T0-D2-g"
   ],
   "paths": [
     "crates/hylla-ingest/src/evict_inventory.rs"
@@ -43,6 +44,17 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29",
+      "author": "planner",
+      "body": "SUPERSEDED by T0-D2-e2 plus T0-D2-e3. It carried four clauses each needing a distinct mutation - the located arm, the walked-root restriction, the T0-P2 baseline, the skipped-file case - and clause 7 was duty-shaped (RE-DERIVED and STATED in the droplet report), which cannot fail. e2 owns the located arm; e3 owns the composition and folds the baseline, the skip case and dedup into ONE set equality; the re-derivation moved to e3 objective as a carried unknown."
+    },
+    {
+      "ts": "2026-08-29T15:00:00Z",
+      "author": "orchestrator",
+      "body": "RETIRED BY THE RE-CUT. Replaced by the T0-D2-e1 through g chain. Both lenses refuted the old decomposition and agreed the SUBSTANCE composes, so this is a re-cut and not a re-think: what was wrong was the shape. The two blocking defects were that T0-D2-c changed a constructor signature whose production callers it did not own -- so it could not build alone, refuted at plan time by DL-241 rule 3 -- and that several children carried three or more clauses each needing its own mutation, which DL-242 makes multiple oracles. Stays visible as failed; a failed node is never deleted to tidy a tree."
+    }
+  ],
   "outcome": null
 }

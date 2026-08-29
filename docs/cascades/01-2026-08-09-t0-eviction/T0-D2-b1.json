@@ -7,10 +7,11 @@
   "lens": null,
   "title": "Kind-read arm of the vanished-file inventory",
   "objective": "First of the two reads DL-228 requires. A new crates/hylla-ingest/src/evict_inventory.rs drains a HEAD NodeQuery filtered to the DECLARED file-root kinds and yields each open row NAME as a relative path. This arm is what covers the paper corpus: every pdf row measured by T0-R2 carries file_path NULL, so any file_path-derived inventory is structurally blind to it. No Storage trait change - crates/hylla-model/src/query.rs:79-95 already supports a HEAD read with a kind filter.",
-  "status": "pending",
+  "status": "failed",
   "risky": true,
   "blocked_by": [
-    "T0-D2-a"
+    "T0-D2-a",
+    "T0-D2-g"
   ],
   "paths": [
     "crates/hylla-ingest/src/evict_inventory.rs",
@@ -48,6 +49,16 @@
       "ts": "2026-08-12",
       "author": "planner",
       "body": "UNKNOWNS, recorded here because node.py exposes no unknowns writer. 1. THERE IS NO INDEX ON kind. crates/hylla-storage-libsql/src/schema.rs:91-96 carries idx_nodes_identity and idx_nodes_open_by_file only, so this HEAD read is O of open rows and DL-228 carries the cost forward as explicitly UNMEASURED. Capture a wall-clock figure at a realistic open-row count and report it. Adding an index is NOT in scope for this droplet - report the number and route it. 2. Whether the kinds filter in NodeQuery at crates/hylla-model/src/query.rs:82-84 is pushed into SQL or applied in Rust must be RE-DERIVED against the adapter before the cost claim is written. CONTEXT BLOCKS, anchor_state existing: crates/hylla-model/src/query.rs:70-95 primary, NodeQuery and the empty-kinds-means-unfiltered convention, which makes an empty declaration read EVERYTHING - the reason T0-D2-a rejects an empty array loudly. crates/hylla-ingest/src/builder/docload.rs:198-213 primary, doc_node, the paper-corpus file root with file_path NULL. anchor_state new: crates/hylla-ingest/src/evict_inventory.rs, this module."
+    },
+    {
+      "ts": "2026-08-29",
+      "author": "planner",
+      "body": "SUPERSEDED by T0-D2-e1 (re-cut under DL-241/DL-242). Clause 5, a zero-match declared kind is REPORTED, carried its own falsifier and was therefore a second oracle; it is folded into e1 whole-value equality. Orchestrator owns retiring this node and its two QA twins."
+    },
+    {
+      "ts": "2026-08-29T15:00:00Z",
+      "author": "orchestrator",
+      "body": "RETIRED BY THE RE-CUT. Replaced by the T0-D2-e1 through g chain. Both lenses refuted the old decomposition and agreed the SUBSTANCE composes, so this is a re-cut and not a re-think: what was wrong was the shape. The two blocking defects were that T0-D2-c changed a constructor signature whose production callers it did not own -- so it could not build alone, refuted at plan time by DL-241 rule 3 -- and that several children carried three or more clauses each needing its own mutation, which DL-242 makes multiple oracles. Stays visible as failed; a failed node is never deleted to tidy a tree."
     }
   ],
   "outcome": null

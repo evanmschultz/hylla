@@ -7,11 +7,9 @@
   "lens": null,
   "title": "Can the T0-D2 re-cut be wrong",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Sub-plan, RE-CUT FROM DL-228 at docs/MVP_DECISIONS_LOG.md:7806. Item 1 fails in ingest LIST CONSTRUCTION and never reaches storage - a path is pushed only from FileWork::Built at crates/hylla-ingest/src/pipeline.rs:1027, so a file that vanished between ingests is never walked and never evicted. FK-2 is ruled arm i in DECLARATION-DRIVEN form: ingest.file_root_kinds supplied via an INGEST_DEFAULTS_TOML definition resolved through the hylla-config cascade, mirroring PDF_GATE_DEFAULTS_TOML at crates/hylla-config/src/pdf_gate.rs:38. The inventory is a UNION of two reads - a kind-read over file roots, which covers the paper corpus, plus DISTINCT file_path over open rows, which covers build surfaces whose name is NOT the path. Strictly SECOND: leg C can only go green because T0-D1 already landed. Children: T0-D2-K human-verify, T0-D2-a config definition, T0-D2-b1 kind-read arm, T0-D2-b2 open-rows arm plus union, T0-D2-c pipeline injection, T0-D2-d1 CLI host wiring, T0-D2-d2 MCP and FE-API host wiring.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
-  "blocked_by": [
-    "T0-D2"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -67,5 +65,11 @@
       "body": "CONTEXT_BLOCK ANCHORS REPOINTED to the real DL heading lines (DL-227 :7723, DL-228 :7776, DL-231 :7908, DL-232 :7958, DL-233 :7996). Every one of these was written by the ORCHESTRATOR and every one was wrong: :8062 was PAST EOF (file is 8038 lines), :7965 landed inside DL-232's body while labelled DL-228, :8028 landed inside DL-233's body while labelled DL-232, :7727 was a blank line, :7906 was DL-230's falsifiable line. Found by the seal proof lanes, not by the author. ROOT CAUSE WAS A GATE GAP, now closed: check_nodes.py validated that anchor_state was a legal STRING and never RESOLVED context_blocks[].ref, so a past-EOF anchor returned GREEN. The checker's own comment claimed these refs got 'the same bar' as prose refs; the code never implemented it. Resolution is now enforced - whole-file refs by existence, line refs by bounds."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "BOTH LENSES REFUTED THIS, independently and on overlapping evidence, which is the strongest signal available here. The proof lens named the blocking pair and this lens corroborates the structural findings around them. T0-D2-c changes a constructor signature whose two production callers it does not own, so it cannot build alone -- a DL-241 rule-3 refutation at plan time. Its clauses 4 and 5 depend on probe legs that exist only as captured text under docs/evidence with no harness and no droplet building one. Four landed droplets in this cascade carry UNRUN falsification twins, so every shipped byte of item 0 has had exactly one lens. The substance composes -- the five children do deliver deletion detection -- which makes this a re-cut rather than a re-think."
+    ],
+    "ts": "2026-08-29T14:00:00Z"
+  }
 }

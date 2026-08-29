@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "plan-QA proof rerun on the repaired TP-2-A contract",
   "objective": "RERUN against the REPAIRED contract. The previous round returned a split verdict: the proof lens stood sealing while the falsification lens refuted the same record, and one lens refuting IS the verdict. The record has since been changed -- the refutation turned on the stated GDD-reingest decision being owned by siblings rather than any child, and on children that explicitly never open or close a window. Grade the CURRENT text, not the previous round's findings, and not the previous round's disagreement. Two things specifically. First, read the node's comment history and check that each recorded correction was made IN the clause it contradicts rather than recorded BESIDE it -- roughly a dozen instances of that defect have been found in this tree and it is the reason a record can say two incompatible things while every individual sentence looks defensible. Second, judge whether the repair actually closes what was refuted, or merely acknowledges it in prose.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -35,5 +35,11 @@
   "target_id": "TP-2-A",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "MY OWN CLAUSE REPAIR CREATED A REQUIREMENT NOTHING DISCHARGED. Clause 6 was rewritten today from a duty into an outcome -- two ingests through the production CLI caller producing DIFFERENT review_due row sets -- and NO CHILD delivers it. The CLI legs 8b, 8c and 9 all assert on the RESOLVER; 8c says so in terms. The two-declaration row comparison exists only in the 8f family, whose hosts are fe-api, devserver, Tauri and MCP, with no CLI among them. So the clause repaired the wording and left the hole it described. TP-2-A-9b now discharges it as the CLI twin of 8f-2r. Upstream cause found and struck: 8c justified its weaker resolver-only oracle by citing DL-143's symbol stop, a rule DL-241 repealed -- a repealed count did not force a split, it forced a WEAKER ORACLE, which is worse. Also fixed: 2r's build-QA twins were parented to TP-2-A while their target sits under TP-2-A-8f, which would have let 8f satisfy require_children_complete without 2r's QA."
+    ],
+    "ts": "2026-08-29T17:00:00Z"
+  }
 }

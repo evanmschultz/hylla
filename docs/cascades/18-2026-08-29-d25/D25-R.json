@@ -1,0 +1,66 @@
+{
+  "id": "D25-R",
+  "cascade": "d25",
+  "parent": "D25",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "ROUTES: the user-declared agent_routes surface an agent step binds from",
+  "objective": "SUB-PLAN - decompose after D25-P2 reports. DL-188 ruled a user-declared agent_routes surface in settings.db keyed by agent_type, type-checked on load, FAIL-LOUD on any missing field, never a default and never a fallback, precisely because deriving each field from an existing surface would make every binding a compiled-in convention that HYLLA.md section 1 forbids. rg over hylla-settings for AgentRoute, base_policy, pin_tools, bind_gdd_identity and extra_seed_files returns ZERO, so this is unbuilt in full. It needs a settings.db migration past SCHEMA_VERSION 11, which DL-179 makes a hazard class of its own, plus a lowering in hylla-runtime from the persisted row to hylla_harness::AgentRoute. Deliberately NOT decomposed here: the column set is not derivable until D25-P2 measures which of the four non-scalar fields can persist at all.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-P2",
+    "D25-N1"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/migrate.rs",
+    "crates/hylla-runtime/src/routes.rs"
+  ],
+  "crates": [
+    "hylla-settings",
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "An agent step whose agent_type has NO declared route fails loud with a typed error naming the agent_type. There is no compiled default route, and deleting the row is what makes the run fail - that deletion is the falsifier the sub-plan must make observable.",
+    "The persisted declaration stores a key NAME and never a key VALUE. A write path that accepts a value is REFUSED before serialization, naming the offending variable only, and the refusal carries a permanent never-ignored on-disk lock.",
+    "The migration is crash-safe to the DL-179 bar: survivor probe, Immediate transaction behavior, and a crash-replay test that goes RED when route rows are lost.",
+    "The sub-planner reports any AgentRoute field D25-P2 marked UNRESOLVED as a FORK for the orchestrator to rule, and does not choose a binding for it."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-harness/src/workflow.rs:81-86",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the AgentRoute docstring that already states a wiring crate resolves everything from settings.db up front"
+    },
+    {
+      "ref": "crates/hylla-settings/src/migrate.rs:34",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "SCHEMA_VERSION 11 - the version a routes table must migrate past"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/routes.rs:52",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "to_harness_profile - the existing half of the lowering, zero production callers"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "sub-plan - each child declares its own narrowest command. Settings-half children run -p hylla-settings and runtime-half children run -p hylla-runtime, and the two halves are ORDERED not parallel because the lowering cannot compile before the row type exists."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

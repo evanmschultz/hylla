@@ -7,11 +7,9 @@
   "lens": null,
   "title": "Plan-QA proof \u2014 T0",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Two silent-data-corruption items behind a green CLI. crates/hylla-storage-libsql/src/apply.rs:1613-1616 evicts on AND file_path = param4 AND version_end IS NULL. file_path derives from node.core.locator (crates/hylla-storage-libsql/src/apply.rs:2961-2965), and EIGHT production kinds carry locator None (DL-208 as AMENDED by DL-214). SIX of those are IN MECHANISM here \u2014 code.File, registry.SlotAnchor, doc.File, doc.Doc, doc.Page, doc.Chunk \u2014 so windows never close for them and the CLI exits 0. TWO of the eight ride no evict path at all and are OUT OF SCOPE: deps.Package.<ecosystem> and code.ImportTarget (see unknowns). SIX is the target set; EIGHT is the inventory. ONE family, TWO patches, strictly ordered: item 0 (storage predicate) then item 1 (ingest list construction).",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
-  "blocked_by": [
-    "T0"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -69,5 +67,11 @@
       "body": "RE-OPENED. These carried `failed` verdicts from the four earlier revision rounds, which was correct then. The tree has since changed materially: T0-D1 and T0-D2 were both re-planned from DL-228 into 4 and 7 children, T0-FORK closed, and T0-D1-W / T0-D2-K closed by DL-232 and DL-233. A verdict against the old tree cannot seal the new one. Both must re-run as part of the SECTION 5.5 whole-tree seal before ANY builder dispatches."
     }
   ],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "STALE CONTEXT THROUGHOUT, and the root cause is that T0-D1-b LANDED and no parent record was reconciled to it. apply.rs:1613-1616 is described as a file_path equality; at HEAD :1613-1615 is const OPEN_IN_SCOPE with no file_path at all and :1617-1623 is a FIVE-arm UNION. Every record still describing the old predicate is describing a state that no longer exists, which is worse than a line-number shift. Two anchors point at the WRONG THING rather than a moved thing: changeset.rs:42-48 is named as the false docstring T0-B0 must correct, but :42-44 is the ChangeSet SCOPE docstring and the false incident-edge claim is at :51-53, so T0-B0 would edit the wrong lines; and HYLLA.md:556 is cited as asserting a citation CORRECT when the hylla-cli row is at :722 and its cmd/ingest.rs:176 is itself now stale at :251. Substance intact, context false."
+    ],
+    "ts": "2026-08-29T11:00:00Z"
+  }
 }

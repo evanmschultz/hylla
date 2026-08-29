@@ -66,14 +66,6 @@
     "TP-2-A-8b-build-qa-proof",
     "TP-2-A-8c-build-qa-falsification",
     "TP-2-A-8c-build-qa-proof",
-    "TP-2-A-8e-1-build-qa-falsification",
-    "TP-2-A-8e-1-build-qa-proof",
-    "TP-2-A-8e-2-build-qa-falsification",
-    "TP-2-A-8e-2-build-qa-proof",
-    "TP-2-A-8e-3-build-qa-falsification",
-    "TP-2-A-8e-3-build-qa-proof",
-    "TP-2-A-8e-4-build-qa-falsification",
-    "TP-2-A-8e-4-build-qa-proof",
     "TP-2-A-9-build-qa-falsification",
     "TP-2-A-9-build-qa-proof",
     "TP-2-B-1-build-qa-falsification",
@@ -130,8 +122,6 @@
     "TP-4-D2-build-qa-proof",
     "TP-5-A1",
     "TP-5-A2",
-    "TP-2-A-8f-2-build-qa-proof",
-    "TP-2-A-8f-2-build-qa-falsification",
     "TP-2-A-8f-3-build-qa-proof",
     "TP-2-A-8f-3-build-qa-falsification",
     "TP-2-A-8f-4-build-qa-proof",
@@ -141,7 +131,9 @@
     "TP-2-A-8f-2r-build-qa-proof",
     "TP-2-A-8f-2r-build-qa-falsification",
     "TP-2-A-8f-2s-build-qa-proof",
-    "TP-2-A-8f-2s-build-qa-falsification"
+    "TP-2-A-8f-2s-build-qa-falsification",
+    "TP-2-A-9b-build-qa-proof",
+    "TP-2-A-9b-build-qa-falsification"
   ],
   "paths": [],
   "crates": [],
@@ -169,6 +161,11 @@
       "ts": "2026-08-29T00:00:00Z",
       "author": "orchestrator",
       "body": "GAP I CREATED, found by the falsification lens. I added an obligation to TP requiring the closeout to name the DL-217 second-id half, and then never propagated it to the closeout node that must actually discharge it. This record required only that every leg which STAYED RED is named -- while TP's own clause 0, which I also wrote, explicitly says an unattempted leg counts as neither green nor RED. The two together meant this node could close GREEN while violating TP, and the obligation would have evaporated exactly where it mattered. That is the silent-narrowing failure the clause was written to prevent, reproduced one node away from the clause. Now stated here, in the acceptance array, with the RED-leg clause explicitly disclaimed as not covering it."
+    },
+    {
+      "ts": "2026-08-29T12:00:00Z",
+      "author": "orchestrator",
+      "body": "TEN DEAD TWIN EDGES REMOVED. This closeout blocked on the build-QA twins of TP-2-A-8e-1 through 8e-4 and of TP-2-A-8f-2 -- five targets that are all FAILED and superseded, by the 8f family and by the 2r/2s re-cut respectively. Their twins remain pending and will never run, because a twin of a dead target has nothing to grade, so the closeout was unreachable and with it TP's clauses 3 and 4. check_nodes.py does not catch this class: it checks whether a BLOCKER is failed, not whether a pending twin's TARGET is failed. That gap is worth a checker rule of its own -- an unreachable closeout is invisible today and it silently voids the cascade's outcome."
     }
   ],
   "outcome": null

@@ -1,0 +1,69 @@
+{
+  "id": "D25-A3",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A capability minted for one workflow cannot run another",
+  "objective": "mint_root_admission stores definition_ancestry as a JSON array holding the definition id, and admit currently ignores it. Without this a token minted to run a read-only report workflow runs a GDD-writing one at the same scope. This droplet decodes the ancestry array and refuses when the requested workflow id is absent from it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-A2"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "THE ORACLE: a capability minted for definition wf-report, presented for wf-gdd-write at the identical artifact, branch and snapshot, returns Err of AdmissionError::DefinitionNotInAncestry. Presenting wf-report returns the record, so the refusal is not vacuous.",
+    "GUARD: the ancestry column is decoded with serde_json, never substring-matched. A test with ancestry holding wf-report-extended asserts that presenting wf-report is REFUSED - a contains check would admit it.",
+    "GUARD: a malformed or non-array ancestry is a typed refusal, not a panic and not an admit. The column carries a json_valid CHECK so it is well-formed JSON, which is not the same as being an array of strings.",
+    "GUARD: the decode error names the workflow_run_id column and carries no row content. serde_json errors embed the offending value by construction, so the source must be dropped or reshaped rather than forwarded - this is the exact DL-169 hazard DL-187 was written around."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-runtime/src/admission.rs:65-66",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "where the ancestry array is minted, a Vec of one definition id"
+    },
+    {
+      "ref": "crates/hylla-audit/src/model.rs:216-218",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "definition_ancestry stored VERBATIM, never parsed at the audit layer"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/admission.rs:330-336",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the hostile-id ancestry round-trip test this droplet extends"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 55,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(admit)'"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-29",
+      "author": "cas_rs_plan",
+      "body": "FALSIFIER OWED IN validation_plan. MUTATION 1: replace the serde_json decode plus membership check with a substring contains on the raw ancestry column. TEST THAT MUST GO RED: the wf-report against wf-report-extended prefix case. MUTATION 2: make the decode failure path return Ok rather than a typed refusal. TEST THAT MUST GO RED: the non-array ancestry case. Both RUN and observed red."
+    }
+  ],
+  "outcome": null
+}

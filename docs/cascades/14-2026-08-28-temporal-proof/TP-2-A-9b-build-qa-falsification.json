@@ -1,0 +1,39 @@
+{
+  "id": "TP-2-A-9b-build-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for TP-2-A-9b",
+  "objective": "Grade TP-2-A-9b against its own acceptance from landed bytes. Its oracle is a PERSISTED ROW comparison; confirm the test reads rows rather than a return value, and that it compares node-id SETS rather than counts.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-2-A-9b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The oracle is graded against persisted rows, not a returned value",
+    "Every guard clause is checked for whether it can only say NO",
+    "The prescribed falsifier was RUN and went RED, with output quoted"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-run the named tests. Re-derive every cited line."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-9b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

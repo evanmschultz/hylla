@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "plan-QA proof rerun on the repaired TP-2 contract",
   "objective": "RERUN against the REPAIRED contract. The previous round returned a split verdict: the proof lens stood sealing while the falsification lens refuted the same record, and one lens refuting IS the verdict. The record has since been changed -- the refutation turned on TP-2-A-11 declaring real editions out of scope while its own objective names a new edition, and on no child delivering the parent's unrestricted document-revision outcome. Grade the CURRENT text, not the previous round's findings, and not the previous round's disagreement. Two things specifically. First, read the node's comment history and check that each recorded correction was made IN the clause it contradicts rather than recorded BESIDE it -- roughly a dozen instances of that defect have been found in this tree and it is the reason a record can say two incompatible things while every individual sentence looks defensible. Second, judge whether the repair actually closes what was refuted, or merely acknowledges it in prose.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -35,5 +35,11 @@
   "target_id": "TP-2",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "THE COMPOSITION GAP IS THE FINDING, and it is the one that matters for the product. TP-2-B marks the containment ANCESTORS of published nodes and TP-2-A-7 deliberately EXCLUDES the seeds, which is correct for an ancestor walk. The consequence nobody covered: the node whose bytes the agent actually edited keeps the pre-edit summary that reingest.rs:248 cloned forward, with review_due false, so the ready feed will never re-offer it. After a GDD commit the ancestors stop being silently stale and THE EDITED NODE DOES NOT. TP-2-C covers the equivalent on the full-ingest path and the GDD-commit path had no equivalent clause anywhere. TP-2-B-5 now carries it. Also verified: the revision leg is genuinely bounded to changed-bytes-at-the-same-path and no live child asserts edition coverage, so that repair holds."
+    ],
+    "ts": "2026-08-29T17:00:00Z"
+  }
 }

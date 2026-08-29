@@ -1,0 +1,72 @@
+{
+  "id": "D25-S",
+  "cascade": "d25",
+  "parent": "D25",
+  "structural_type": "drop",
+  "kind": "plan",
+  "lens": null,
+  "title": "FIRST CONSUMER: a summary produced by a spawned harness agent",
+  "objective": "SUB-PLAN - decompose after D25-W2 lands. DL-193 rules that ALL summary and concept GENERATION runs as spawned harness agents, that ChatModel MUST NOT be the generation path, and that MCP sampling is neither default nor fast path. Today there is no generator at all: cargo tree on hylla-enrich shows neither hylla-llm nor hylla-harness, and rg for AgentSpawner, SpawnRequest and HarnessProfile in that crate returns zero. Hylla ACCEPTS a summary through hylla_submit_summary and the text must come from an agent the user drives by hand. This drop makes Hylla drive it. It is the consumer that proves the assembly layer, and it is what unblocks enrichment, concepts and fusion together.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-W2"
+  ],
+  "paths": [
+    "crates/hylla-enrich/src",
+    "crates/hylla-runtime/src"
+  ],
+  "crates": [
+    "hylla-enrich",
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "A node with no summary is picked off the ready feed, a harness agent is SPAWNED for it, and the node's enrichment field becomes populated in the corpus. The falsifier is the corpus row, read back - a returned string is not evidence a summary landed.",
+    "NO ChatModel call is on the path. The falsifier is a cargo tree showing hylla-enrich still without a hylla-llm generation edge, plus the absence of any ChatModel call in the new path - and DL-193 names exactly that as its own falsifiable clause.",
+    "The route the summary agent runs under is a DECLARED agent_routes row, not a compiled internal constant. DL-193 minimal-set item 2 requires the route surface to cover hylla-INTERNAL agents and HANDOFF records that widening as owed and absent from the prior plan - the sub-planner must confirm D25-R delivered it or raise it as a blocker.",
+    "The agent's task text binds from the prompt registry by node-type and action. DL-193 minimal-set item 4 makes prompt_templates gaining a reader a prerequisite, since ZERO of nineteen PromptKind templates reaches a production model path today and the settings.db table has no reader at all. The sub-planner either includes that reader as a child or reports it BLOCKING.",
+    "The sub-planner reports, and does NOT silently resolve, the two known gaps: document, book and ebook prompt axes do not exist, and the analogy judge still sits on ChatModel. Both are DL-193 minimal-set items outside this drop's summary scope."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-enrich/src/handlers/ready.rs:95",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the ready predicate reading node.enrichment off the committed band"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:127",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "PromptKind - nineteen templates, one production reader, none on a summary path"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:92",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the fail-loud UnknownNodeType arm - no generic fallback, which the summary route must honour"
+    },
+    {
+      "ref": "packaging/lagom/enrichment.toml",
+      "anchor_state": "existing",
+      "kind": "config",
+      "label": "the sealed five-tool enrichment allowlist that has had no spawner to consume it"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "sub-plan - each child declares its own narrowest command. hylla-enrich children run -p hylla-enrich and hylla-runtime children run -p hylla-runtime, and any child touching both is SERIAL against both lanes."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": true,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

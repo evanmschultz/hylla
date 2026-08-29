@@ -1,0 +1,55 @@
+{
+  "id": "D25-AUD",
+  "cascade": "d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "audit",
+  "lens": null,
+  "title": "AUDIT: this cascade compiled nothing in",
+  "objective": "HYLLA.md section 1's first rule is supreme and this cascade is the single largest opportunity in the tree to break it: an assembly layer is exactly where a default concurrency, a default retry, a default route, a default cache directory or a default isolation posture gets written because a value was needed and no declaration existed. hylla-runtime's own crate docs already say every module RESOLVES and ENFORCES a user declaration and none may embed one. This audit reads the landed diff of every D25 node against that rule.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-S"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src",
+    "crates/hylla-cli/src/cmd",
+    "crates/hylla-settings/src"
+  ],
+  "crates": [
+    "hylla-runtime",
+    "hylla-cli",
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "For every constant, default, unwrap_or, unwrap_or_default and unwrap_or_else introduced by this cascade, the audit names either the declaration it resolves from or reports it as a VIOLATION. A value a user cannot override by declaration is a violation even when its value is the one we want.",
+    "Names every place a missing declaration produces something other than a typed fail-loud error surfacing the real cause upward.",
+    "Confirms no workflow, fusion, judge, hook kind, review taxonomy or isolation posture became a compiled match arm anywhere in the landed diff.",
+    "Read-only. Produces findings, never edits."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-runtime/src/lib.rs:17-23",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the crate's own HARDCODE NOTHING clause, which is the audit's rubric"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only audit - no cargo command, no edit"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

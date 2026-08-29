@@ -9,9 +9,7 @@
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: BUILD NOTHING FROM THIS NODE. Its work is delivered by EB-B1a through EB-B1f, on which it is now blocked, and it survives ONLY as the ordering anchor EB-B2, EB-B6 and EB-B8 already point at. WHY IT WAS RE-CUT. DL-227 at docs/MVP_DECISIONS_LOG.md:7723 ruled out the REQUIRED-KEY arm this node implemented. The bound is DECLARED per model at models.{algo_id}.max_batch_tokens, it is NOT a required key, an absent declaration resolves THROUGH a shipped user-editable default DEFINITION to a concrete integer, absence NEVER resolves to unlimited, and no compiled number a user cannot override may exist. THE acceptance ARRAY STILL ON THIS RECORD IS STALE AND CONTRADICTS DL-227, specifically its third clause requiring a typed ConfigError when the key is ABSENT and forbidding any fallback. The planner could not delete it. node.py exposes no update path for list fields and the hook refuses every other write to a node record, so removing that array plus correcting kind from build to plan, structural_type from droplet to drop, and sizing from 2 symbols and 45 prod LOC to zero is ORCHESTRATOR-OWED. SIZING ARITHMETIC that forced the split, re-derived. one droplet would have changed or added ModelEntry, resolve_algo_model, MODEL_ENTRY_LEAF_FIELDS, AlgoModelSetting, validate, to_layer_pairs, a new defaults const, a new resolver and build_cascade, which is nine symbols across four files against a DL-143 ceiling of three symbols and three files.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [
-    "EB-B1"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [

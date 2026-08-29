@@ -1,0 +1,48 @@
+{
+  "id": "D25-SEAL",
+  "cascade": "d25",
+  "parent": "D25",
+  "structural_type": "confluence",
+  "kind": "seal",
+  "lens": null,
+  "title": "Seal: no builder descends until every plan-QA twin has run",
+  "objective": "The planning-to-building barrier for cascade d25. BLOCKED-BY IS INCOMPLETE AS WRITTEN: the planner does not author QA nodes, so the orchestrator must create the plan-QA twins for D25, D25-A, D25-R, D25-N, D25-N2 and D25-S and block this seal on every one of them before any droplet is dispatched.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "D25-A-plan-qa-proof",
+    "D25-A-plan-qa-falsification",
+    "D25-N-plan-qa-proof",
+    "D25-N-plan-qa-falsification",
+    "D25-N2-plan-qa-proof",
+    "D25-N2-plan-qa-falsification",
+    "D25-R-plan-qa-proof",
+    "D25-R-plan-qa-falsification",
+    "D25-S-plan-qa-proof",
+    "D25-S-plan-qa-falsification",
+    "D25-plan-qa-proof",
+    "D25-plan-qa-falsification"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every plan-QA twin in this cascade has run and none refutes. A partial seal opens while a lens is still outstanding."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/18-2026-08-29-d25"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

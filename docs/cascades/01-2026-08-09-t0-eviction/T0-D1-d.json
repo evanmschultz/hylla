@@ -21,7 +21,7 @@
     "hylla-model"
   ],
   "acceptance": [
-    "The content-anchor prefix literal appears EXACTLY ONCE across crates/, verified by rg.",
+    "The content-anchor prefix literal has EXACTLY ONE PRODUCTION SPELLING. Oracle: rg -n '#content:' crates/ --glob '!*test*' over non-test code returns exactly one hit, in crates/hylla-model/src/scope.rs, and the builder DELEGATES to it rather than repeating it. REFUTING OBSERVATION: a second production spelling anywhere, which is the duplication that lets minting and bounds drift apart. Rustdoc mentions and test fixtures are NOT production spellings and do not count -- the earlier wording said EXACTLY ONCE across crates/ and was false at HEAD against ten hits, which made a shipped node fail its own acceptance.",
     "The builder's emitted content-anchor ids fall inside the bounds evict_id_bounds computes for their file, asserted by composing a real id THROUGH the builder and checking containment -- never by comparing two constants to each other, which passes even when both are wrong together.",
     "EvictIdBounds and evict_id_bounds are reachable without naming the scope module.",
     "hylla-model, hylla-ingest and hylla-storage-libsql suites all green."
@@ -34,7 +34,7 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "rg the prefix literal across crates/, expect exactly one hit. Three suites green, pinned to CARGO_TARGET_DIR=/private/tmp/hylla-gate. FALSIFIER, must be RUN and go RED: change the prefix in hylla-model ONLY and show the builder-composed containment test fails. That is what proves the two sites are genuinely joined rather than coincidentally equal."
+    "rg the prefix literal across PRODUCTION code only (crates/ with test globs excluded), expect exactly one hit. Across all of crates/ the count is ten and always was -- rustdoc and fixtures are not production spellings. Three suites green, pinned to CARGO_TARGET_DIR=/private/tmp/hylla-gate. FALSIFIER, must be RUN and go RED: mutate hylla-model's prefix AND restore the builder's old private spelling, reproducing the two-literal pre-fix state, then show the containment assertion FAILS. Mutating hylla-model alone CANNOT work: with delegation, minting and bounds are one expression and move together, so that form is only ever red while the defect still exists. That is what proves the two sites are genuinely joined rather than coincidentally equal."
   ],
   "unknowns": [],
   "seams": [],

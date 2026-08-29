@@ -10,8 +10,9 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "T0-plan-qa-proof",
-    "T0-plan-qa-falsification"
+    "T0-SEAL",
+    "T0-plan-qa-proof-r2",
+    "T0-plan-qa-falsification-r2"
   ],
   "paths": [
     "crates/hylla-model/src/changeset.rs"

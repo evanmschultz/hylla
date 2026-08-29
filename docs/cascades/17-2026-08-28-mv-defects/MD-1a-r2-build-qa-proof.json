@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof twin for MD-1a-r2",
   "objective": "Grade MD-1a-r2 against its own acceptance, from the landed bytes. It shipped complete with no proof lens in existence -- the twin was never minted, so this is not a rerun. Re-derive every cited path and line; the record's numbers are claims. Re-derive the measured sizing and REPORT it beside the planner's, but never grade on a count. Name, for each acceptance clause, the concrete observable that fails if the change is reverted; a clause with no such observable is a finding whatever the code does.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-1a-r2"
@@ -35,5 +35,11 @@
   "target_id": "MD-1a-r2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "All four clauses have a passing named test, all executed: the serde and struct-literal routes both reject a control-char scope on an EMPTY batch, a valid empty batch still validates as the non-vacuity control, and the scope fault outranks a simultaneous node fault. 461 tests green. MISSED, and found by the cross-family lens: the completion comment's claim that there is NO REACHABLE CONSTRUCTION where the item guard fires and the batch guard does not is FALSE. This lens reasoned that the batch-scope check is total over refs and concluded no gap, which is true and not the same question."
+    ],
+    "ts": "2026-08-29T08:00:00Z"
+  }
 }
