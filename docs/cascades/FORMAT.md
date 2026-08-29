@@ -266,7 +266,7 @@ contains it:
 
     {
       "kind": "code",
-      "ref": ".claude/skills/cascade/check_nodes.py:400",
+      "ref": ".claude/skills/cascade/check_nodes.py:564",
       "anchor_state": "existing",
       "anchor_text": "CB_REF = re.compile",
       "label": "the structured-ref pattern"
@@ -279,14 +279,15 @@ Omit it and nothing changes — every record without the field behaves exactly a
 declaration (`def name`, `CONST = `) over a line of body, and a short distinctive substring over a
 whole line — the assertion is `in`, not equality, so trailing edits do not break it.
 
-**Two constraints.**
+**What the checker REJECTS.**
 A `ref` with NO line number takes the whole-file branch, which has no cited line to assert against, so
 an `anchor_text` there is REJECTED — the checker names the id, the ref and the field rather than
 skipping the block. Same for a value that is present but empty or not a string.
-**Three shapes still slip through and are NOT rejected yet:** `anchor_state: "new"` carrying an
-`anchor_text`, a `context_block` with an `anchor_text` and NO `ref` key at all (the missing `ref` is
-not reported either), and a `ref` that is only whitespace. Do not rely on `anchor_text` in any of
-those three.
+`anchor_state: "new"` carrying an `anchor_text` is REJECTED: a not-yet-written symbol has no bytes to
+match, so the pair is contradictory rather than merely unused.
+A `ref` that is absent or only whitespace is REJECTED on the `ref` itself — with no location to
+resolve, every anchor check would skip the block silently and the author would read that GREEN as
+their anchor being enforced.
 The value is matched literally against the file's own bytes, so it is subject to the same quoting rule
 as any other example: keep a `<path>:<line>` out of it, or the checker validates your example as a
 reference.

@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "TL-B3b"
+    "TL-B3b",
+    "TL-SEAL"
   ],
   "paths": [
     "docs/cascades/04-2026-08-24-doc-consol/INCLUSION_FIXTURES.md"

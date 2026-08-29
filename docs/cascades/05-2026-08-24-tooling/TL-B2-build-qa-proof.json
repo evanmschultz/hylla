@@ -7,11 +7,9 @@
   "lens": null,
   "title": "build-QA proof: TL-B2",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Enforce DL-235 so the deadlock cannot regress: a qa-* node's parent must never appear in its own blocked_by.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
-  "blocked_by": [
-    "TL-B2"
-  ],
+  "blocked_by": [],
   "paths": [],
   "crates": [],
   "acceptance": [
@@ -30,5 +28,11 @@
   "target_id": "TL-B2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "superseded",
+    "evidence": [
+      "SUPERSEDED, NEVER RUN. Its target's intent landed as SE-B9 in the seal-enforce cascade, which is separately graded there -- including an executed refutation showing check_nodes.py:103 tests kind membership rather than correspondence, repaired by SE-B16. Running this twin would grade a dead node and manufacture coverage."
+    ],
+    "ts": "2026-08-30T11:10:00Z"
+  }
 }

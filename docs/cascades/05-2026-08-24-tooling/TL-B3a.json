@@ -9,7 +9,9 @@
   "objective": "Author adjudicated fixtures so two independent inventory lanes produce comparable row counts.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "TL-SEAL"
+  ],
   "paths": [
     "docs/cascades/04-2026-08-24-doc-consol/INCLUSION_FIXTURES.md"
   ],

@@ -9,7 +9,9 @@
   "objective": "Replace the gate's compiled WRITE_CONFINED_AGENTS constant with a per-persona declaration the gate loads, type-checks, and enforces - hard-failing when a declaration cannot be honoured.",
   "status": "failed",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "TL-SEAL"
+  ],
   "paths": [
     ".claude/hooks/subagent_gate.py",
     ".claude/hooks/subagent_gate_test.py"
@@ -87,6 +89,11 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "SUPERSEDED IN PLACE. gate-fix's GF-B1 and GF-B2 rewrite `.claude/hooks/subagent_gate.py` and its suite - the same two files this droplet targets - so its acceptance describes code that will not exist. Round 5 found the cross-cascade ordering was recorded ONLY in comments[] while gate-fix's root claimed this node was already superseded: the claim was byte-false and is now true. The replacement declaration droplet is authored after gate-fix closes, against the real post-fix gate."
+    },
+    {
+      "ts": "2026-08-30T11:00:00Z",
+      "author": "orchestrator",
+      "body": "THE SUPERSESSION CLAIM ON THIS NODE IS UNSUPPORTED, and I checked rather than assuming. TL-B1 required agent policy to become a DECLARATION the gate ENFORCES. The nearest candidate is the toolgate cascade, but toolgate shipped something different: mechanism-keyed denial of an enumerated shell write set (TG-R1, TG-R1a, TG-R1b, TG-E1). A grep of .claude/hooks/subagent_gate.py for policy, declaration or DECLAR returns ZERO. So the declaration mechanism DOES NOT EXIST and nothing superseded this node -- the verdict field says superseded and the tree does not support it. The outcome is write-once so the field stands; read it as UNSUPPORTED-SUPERSESSION. WHY IT MATTERS BEYOND BOOKKEEPING: HYLLA \u00a71's first rule is that Hylla hardcodes nothing and enforces declarations. A compiled-in persona allowlist inside a hook is the same shape of violation the product rule forbids, one layer out in our own tooling. TL-B4 (author the per-persona policy declarations) depends on this mechanism and is therefore NOT buildable as written. NOT REVIVED HERE, deliberately: this is cascade tooling, not the product, and the pending chain is product work. Recorded as open so a later session does not read 'superseded' and conclude the declaration shipped."
     }
   ],
   "outcome": {

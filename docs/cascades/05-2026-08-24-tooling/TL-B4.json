@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "TL-B1"
+    "TL-SEAL"
   ],
   "paths": [
     "packaging/agent-policy/"
@@ -61,6 +61,11 @@
       "ts": "2026-08-24",
       "author": "orchestrator",
       "body": "ANCHOR DEFECT, byte-verified 2026-08-24: acceptance cites `FORMAT.md:143` for the builder carve-out. Real bytes: `:143` is 'Fail-open by OMISSION'; the builder carve-out is `:147`. Off by four - the same shift that produced planner trap 2. Re-derive at rebuild."
+    },
+    {
+      "ts": "2026-08-30T11:00:00Z",
+      "author": "orchestrator",
+      "body": "BLOCKED IN SUBSTANCE, not merely in ordering. This node authors per-persona POLICY DECLARATIONS, and the mechanism that would read them does not exist -- see the TL-B1 comment: .claude/hooks/subagent_gate.py contains no policy or declaration surface at all. The dead blocker on TL-B1 is dropped so this cascade is not permanently unclosable, but dropping an ordering edge does not supply a mechanism. Do not dispatch a builder here expecting to write declarations against a reader that is not there."
     }
   ],
   "outcome": null

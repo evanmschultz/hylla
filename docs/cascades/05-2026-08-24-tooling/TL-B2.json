@@ -9,7 +9,9 @@
   "objective": "Enforce DL-235 so the deadlock cannot regress: a qa-* node's parent must never appear in its own blocked_by.",
   "status": "failed",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "TL-SEAL"
+  ],
   "paths": [
     ".claude/skills/cascade/check_nodes.py",
     ".claude/skills/cascade/check_nodes_test.py"
@@ -60,6 +62,11 @@
       "ts": "2026-08-23",
       "author": "orchestrator",
       "body": "SUPERSEDED by GF-B3a. This droplet's acceptance asserted the plan-QA twin blocker requirement survives untouched; DL-236 repeals that edge. Two pending droplets targeting check_nodes.py with opposite acceptance is the shared-file collision section 3.1 rule 3 exists to catch, and it was invisible because the checker validates one directory at a time."
+    },
+    {
+      "ts": "2026-08-30T11:00:00Z",
+      "author": "orchestrator",
+      "body": "SUPERSESSION CONFIRMED AND NAMED, which this record was missing. The QA-sibling invariant landed as SE-B9 in the seal-enforce cascade: require_twins and seal coverage validate twin KIND, at check_nodes.py:103. It landed IMPERFECTLY -- an executed falsification showed :103 tests kind MEMBERSHIP and not CORRESPONDENCE, so two proof twins pass as a proof/falsification pair -- and SE-B16 owns that repair. The intent is genuinely elsewhere, so this node stays failed and superseded rather than being revived."
     }
   ],
   "outcome": {

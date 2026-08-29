@@ -41,7 +41,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T10:40:00Z",
+      "author": "orchestrator",
+      "body": "MV-B6e was SPLIT rather than repaired, and all three successors shipped: MV-B6e-1 (a superseded checkpoint refuses in every state and abandon is idempotent), MV-B6e-2 (the abandon remedy becomes a real operator command), MV-B6e-3 (an operator-actionable ingest refusal stops being classified as something else). The split was right -- the original carried three observables and no single one served the whole acceptance array, which is the DL-241 case. The node stays visible and failed; its own twins can never grade it and are recorded superseded, because a twin whose target is dead supplies no acceptance evidence for anything."
+    }
+  ],
   "outcome": {
     "verdict": "blocked",
     "evidence": [

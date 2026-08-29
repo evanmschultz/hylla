@@ -45,6 +45,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "TWO CITATIONS REPAIRED, AND ONE OF THEM WAS NEVER WRONG. The checker flagged 'hylla-mcp/src/lib.rs:178' as NO SUCH FILE and 'error.rs:173' as ambiguous across four crates. Re-derived: error.rs:173 is exactly right once qualified as crates/hylla-mcp/src/error.rs, and lib.rs does exist - the citation was unqualified, not fabricated, and lib.rs:168 carries only the doc reference. The real gate call sites are tools/gdd.rs:2450, :2591 and :2862. Both defects were a missing crates/ prefix, which is a citation-hygiene failure rather than a hallucination - but an unqualified path in a repo with four error.rs files is unverifiable either way, so the checker was right to refuse it."
+    },
+    {
+      "ts": "2026-08-30T10:40:00Z",
+      "author": "orchestrator",
+      "body": "GR-B1 was SPLIT rather than repaired, and both successors shipped: GR-B1a (hylla lsp registers a language server) and GR-B1b (prove the LSP gate actually lifts, over a real serve session). Registration and proof-of-lift are two seams with two states, so one droplet could not carry both -- the DL-241 case again. The node stays visible and failed; its own twins are recorded superseded because their target is dead."
     }
   ],
   "outcome": null

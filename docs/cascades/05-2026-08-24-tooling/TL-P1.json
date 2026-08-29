@@ -10,7 +10,6 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "TL-B1",
     "TL-B4",
     "TL-B5"
   ],

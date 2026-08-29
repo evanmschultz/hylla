@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "TL-B4"
+    "TL-B4",
+    "TL-SEAL"
   ],
   "paths": [
     ".claude/agents/",

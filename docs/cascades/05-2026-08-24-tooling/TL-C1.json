@@ -10,12 +10,6 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "TL-B1",
-    "TL-B1-build-qa-falsification",
-    "TL-B1-build-qa-proof",
-    "TL-B2",
-    "TL-B2-build-qa-falsification",
-    "TL-B2-build-qa-proof",
     "TL-B3a",
     "TL-B3a-build-qa-falsification",
     "TL-B3a-build-qa-proof",
@@ -34,7 +28,8 @@
     "TL-B6",
     "TL-B6-build-qa-falsification",
     "TL-B6-build-qa-proof",
-    "TL-P1"
+    "TL-P1",
+    "TL-SEAL"
   ],
   "paths": [],
   "crates": [],
@@ -54,6 +49,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T11:20:00Z",
+      "author": "orchestrator",
+      "body": "FOUR DEAD BLOCKERS DROPPED so this closeout can eventually run: the TL-B1 and TL-B2 build-QA twins are terminally superseded and can never grade anything, so ordering behind them made closeout permanently unreachable. Dropping the edges does NOT discharge the work. TL-B1's declaration mechanism does not exist and TL-B4 depends on it -- see the comments on both nodes. TL-SEAL now carries that as an explicit acceptance clause, so closeout cannot pass while it is open."
+    }
+  ],
   "outcome": null
 }
