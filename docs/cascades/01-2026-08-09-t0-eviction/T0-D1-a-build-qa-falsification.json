@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: T0-D1-a",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: DL-228 condition 2: the FOUR-arm bounds are composed in ONE place in hylla-model, beside corpus_concept_namespace at crates/hylla-model/src/scope.rs:51, so id construction and the SQL predicate cannot drift into a stringly contract. Emits exact primary id, primary child range, exact content-anchor id, content-anchor child range for a given ArtifactRef plus evicted relative path.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "T0-D1-a"
@@ -36,5 +36,11 @@
   "target_id": "T0-D1-a",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "THE HEADLINE, and it is the check that mattered most: NO PREDICATE NARROWING. The old set was scope_kind and artifact_id and branch and file_path and version_end IS NULL; the current locator arm preserves every one of those terms and the artifact scope UNIONs four ID arms on top, while corpus scope runs the locator arm alone. UNION dedup cannot drop an old row because the primary key makes the triple unique. The contract survivor evc-ext is locator-less but its id is unrelated to the walked path, so it stays outside every new arm and the full contract binary passed. Range algebra proven independently: node_id carries default BINARY collation, and no byte lies strictly between 0x2F and 0x30, so the half-open range is EXACTLY the prefix set and src/a.rs is spared because '.' is 0x2E. The six-kind scope is right: ImportTarget ids begin import: and deps.Package ids begin deps-package/, both independent of the walked path, and doc.Section carries a real locator. NO SEMANTIC REFUTATION FOUND. Expectations are not derived from the helper under test -- hard-coded exact ids and bounds catch shared-expression drift, and the src/a.rs case fails under a loose lower bound. Ten scope tests passed. Two non-refuting anchor drifts and a sizing drift recorded 45 against 66 measured; counts are telemetry and neither is a verdict."
+    ],
+    "ts": "2026-08-29T18:00:00Z"
+  }
 }

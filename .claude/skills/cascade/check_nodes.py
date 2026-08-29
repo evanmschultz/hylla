@@ -187,12 +187,19 @@ for nid, n in sorted(nodes.items()):
             continue
         for lens in ("proof", "falsification"):
             want = f"{bid}-build-qa-{lens}"
-            if want not in blockers:
+            # A refuted twin is superseded by a rerun of the SAME lens, and the closeout must then
+            # wait on the RERUN — the terminal original can never start, so demanding it is the
+            # dead-blocker trap. Any `-rN` successor satisfies the coverage this rule exists for.
+            held = want if want in blockers else next(
+                (b for b in blockers if re.fullmatch(re.escape(want) + r"-r\d+", b)), None)
+            if held is None:
                 problems.append(f"{nid}: closeout must be blocked_by build-QA twin {want!r} — "
                                 f"EVERY build droplet in the cascade, not merely the build "
                                 f"targets it names, else closeout races the QA it depends on "
-                                f"(DL-236)")
+                                f"(DL-236). A later '-rN' rerun of the same lens also satisfies "
+                                f"this; a refuted original does not, because it can never start")
                 continue
+            want = held
             why = twin_defect(want, bid)
             if why:
                 problems.append(f"{nid}: build-QA twin {want!r} is not conforming — {why}")

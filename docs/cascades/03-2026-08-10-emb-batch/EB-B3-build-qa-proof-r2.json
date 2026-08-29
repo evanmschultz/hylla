@@ -1,0 +1,37 @@
+{
+  "id": "EB-B3-build-qa-proof-r2",
+  "cascade": "emb-batch",
+  "parent": "EB-B3",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof round 2 for EB-B3",
+  "objective": "GRADE THE REPAIRS. Round 1 refuted this droplet on three grounds and the code half is now owned by EB-B3a: saturating_add at batch.rs:64,:74 clamps an overflowing running total so counts [usize::MAX, 1] returned one over-budget range. The RECORD half is repaired here -- clause 1 no longer states an absolute every-range-within-budget property that clause 2's lone-offender exception contradicts, and clause 4 no longer rests on an occurrence claim that is already false at HEAD (compiled zero literals exist at batch.rs:57,:58,:71, none a bound). Sizing telemetry is corrected to the measured 3 symbols and 82 prod LOC the proof twin had already admitted. YOUR QUESTION: does each repaired clause still carry a refuting observation that can FIRE, and is the arithmetic claim now discharged by EB-B3a rather than merely reworded? Do not accept an absolute property whose test weakens it with an OR.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every repaired clause is TRUE at HEAD and still carries a firing refuter",
+    "The arithmetic defect is discharged by a real node, not by rewording",
+    "Recorded sizing matches the measured values"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run every command a clause prescribes. FALSIFIER for this twin's own work: name the exact input, output or bytes that make each finding true, so it can itself be refuted."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

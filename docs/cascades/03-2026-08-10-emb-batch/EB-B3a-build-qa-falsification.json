@@ -1,0 +1,37 @@
+{
+  "id": "EB-B3a-build-qa-falsification",
+  "cascade": "emb-batch",
+  "parent": "EB-B3a",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification for EB-B3a",
+  "objective": "Grade the overflow fix. The defect was that saturating_add clamps an overflowing running total to usize::MAX, which then compares as within a usize::MAX budget, so the planner emitted one range whose true sum exceeded the declared aggregate. Confirm the falsifier row was RUN and went RED before the fix, that ordinary inputs are untouched, and that no new compiled bound entered the module.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The overflow input is split, verified by running the test",
+    "Every previously passing row still passes with the same expected output",
+    "No compiled numeric bound was introduced; every bound still arrives through BatchLimits"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the suite and read the diff. FALSIFIER for this twin's own work: name the exact input and output that makes each finding true, so it can itself be refuted."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "EB-B3a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

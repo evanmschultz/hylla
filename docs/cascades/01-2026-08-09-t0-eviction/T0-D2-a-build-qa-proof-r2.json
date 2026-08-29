@@ -1,0 +1,43 @@
+{
+  "id": "T0-D2-a-build-qa-proof-r2",
+  "cascade": "t0-eviction",
+  "parent": "T0-D2-a",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof round 2 for T0-D2-a",
+  "objective": "GRADE THE REPAIRED CLAUSES AGAINST REAL BYTES. Round 1 stood sealing over three clauses that were false about their own code, and was superseded by a cross-family refutation. Each clause has since been rewritten to claim only what the bytes support, naming the overclaimed half and routing it to a tracked defect (MD-27 for the missing GDD remedy text, MD-28 for the absent declaration-to-producer coupling). Verify each rewrite is TRUE at HEAD, that the routed-away half really is tracked rather than quietly deleted, and that the droplet's remaining claims still compose into Tier-0 eviction closing locator-less rows.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every rewritten clause is TRUE at HEAD, verified by reading the bytes it names",
+    "Every command a clause prescribes is EXECUTED and its output matches the claim",
+    "Each routed-away half resolves to a real tracked node, not a deletion"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read every cited file:line and run every cited command. FALSIFIER for this twin's own work: a clause is only supported once its named observation has been produced, never because the wording reads plausibly -- that is exactly how round 1 missed three."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "T0-D2-a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "BOTH LENSES RAN AND AGREE. Sol carried falsification, Opus carried proof, independently, over the same bytes. THE REPAIRED CLAUSE IS TRUE AND THE DISOWNED CLAIM IS VERIFIED UNREACHABLE BY CONSTRUCTION. The declaration holds exactly code.File, doc.File, doc.Doc; one test pins that vector and another excludes doc.Page, doc.Chunk and registry.SlotAnchor; both ran green. The clause's admission that nothing couples the names to their producers is not merely true but STRUCTURALLY forced: hylla-config has ZERO hylla-* dependencies, so no test in that crate can reach a mint site at all. The values were re-derived independently at the mint sites rather than taken from the record -- code.rs:656, doc.rs:315, docload.rs:203 all use name: file_segment, and the three exclusions use page ordinals, chunk ordinals and a slug. MD-28 exists, is pending, and requires a hylla-ingest test ITERATING the declared inventory rather than a hand-copied list, which is the coupling that was owed. Residual: the clause says 'a test' where there are two."
+    ],
+    "ts": "2026-08-29T19:30:00Z"
+  }
+}

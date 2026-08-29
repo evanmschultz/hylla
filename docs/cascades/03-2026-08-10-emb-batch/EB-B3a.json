@@ -1,0 +1,39 @@
+{
+  "id": "EB-B3a",
+  "cascade": "emb-batch",
+  "parent": "EB",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The aggregate budget holds under overflow",
+  "objective": "SATURATION HIDES AN OVER-BUDGET BATCH. crates/hylla-llm/src/batch.rs:64 and :74 accumulate with saturating_add, so a running total that overflows CLAMPS to usize::MAX and then compares as within a usize::MAX budget. counts [usize::MAX, 1] therefore returns ONE range whose true sum is usize::MAX + 1, with neither item individually oversized. The planner exists to guarantee no request exceeds the declared aggregate; here it silently emits one that does. Nothing consumes plan_batches in production yet, so this ships nothing broken today -- EB-B4 is what would wire it, which makes this the cheapest moment to close it. The fix is checked arithmetic: a total that cannot be represented is not within any budget, so the accumulation must break the batch rather than clamp.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "EB-B3",
+    "EB-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "AN INPUT WHOSE RUNNING TOTAL OVERFLOWS IS SPLIT, NOT CLAMPED. counts [usize::MAX, 1] at budget usize::MAX returns [0..1, 1..2], and the existing exact-partition assertion covers the rest. REFUTING OBSERVATION: that input yielding a single range. This is THE oracle.",
+    "GUARD, may only say NO: no previously passing row of the batch.rs:117 table changes its expected output. Ordinary inputs are unaffected because checked_add and saturating_add agree whenever no overflow occurs."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-llm. FALSIFIER, must be RUN and go RED before the fix and GREEN after: add the [usize::MAX, 1] row to the table expecting two ranges, and watch it fail against the shipped saturating_add. A green suite alone proves nothing here -- the seven existing rows all have budgets no larger than 100 and cannot reach the overflow boundary."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

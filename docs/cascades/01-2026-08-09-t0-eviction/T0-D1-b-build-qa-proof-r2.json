@@ -1,0 +1,43 @@
+{
+  "id": "T0-D1-b-build-qa-proof-r2",
+  "cascade": "t0-eviction",
+  "parent": "T0-D1-b",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof round 2 for T0-D1-b",
+  "objective": "GRADE THE REPAIRED CLAUSES AGAINST REAL BYTES. Round 1 stood sealing over three clauses that were false about their own code, and was superseded by a cross-family refutation. Each clause has since been rewritten to claim only what the bytes support, naming the overclaimed half and routing it to a tracked defect (MD-27 for the missing GDD remedy text, MD-28 for the absent declaration-to-producer coupling). Verify each rewrite is TRUE at HEAD, that the routed-away half really is tracked rather than quietly deleted, and that the droplet's remaining claims still compose into Tier-0 eviction closing locator-less rows.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every rewritten clause is TRUE at HEAD, verified by reading the bytes it names",
+    "Every command a clause prescribes is EXECUTED and its output matches the claim",
+    "Each routed-away half resolves to a real tracked node, not a deletion"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read every cited file:line and run every cited command. FALSIFIER for this twin's own work: a clause is only supported once its named observation has been produced, never because the wording reads plausibly -- that is exactly how round 1 missed three."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "T0-D1-b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "BOTH LENSES RAN AND AGREE. Sol carried falsification, Opus carried proof, independently, over the same bytes. THE REPAIRED CLAUSE IS TRUE AND STILL FALSIFIABLE. The eviction loop calls reject_working_clobber for every selected open row, and the shipped error is LibsqlError::CasDrift carrying the offending node id plus the text naming advance_working/promote_working as the working-band owners. The executed test drives real storage.apply, matches the variant against the live node's actual id, and separately proves ZERO mutation by reading back every open row across every scope -- so it cannot self-satisfy. A refuting observation exists and can fire: apply returning Ok, returning a different variant or id, or leaving the row closed. The routed-away half is genuinely tracked, not deleted: MD-27 exists, is pending behind MD-SEAL, and its acceptance demands the error name BOTH remedies. Residual noted, not blocking: clause 1 cites apply.rs:1613-1615 for a predicate whose file_path term is appended at :1616."
+    ],
+    "ts": "2026-08-29T19:30:00Z"
+  }
+}

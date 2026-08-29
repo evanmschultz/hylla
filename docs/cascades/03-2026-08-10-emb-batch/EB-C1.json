@@ -27,8 +27,6 @@
     "EB-B2",
     "EB-B2-build-qa-falsification",
     "EB-B2-build-qa-proof",
-    "EB-B3-build-qa-falsification",
-    "EB-B3-build-qa-proof",
     "EB-B4",
     "EB-B4-build-qa-falsification",
     "EB-B4-build-qa-proof",
@@ -46,7 +44,11 @@
     "EB-B8-build-qa-proof",
     "EB-B9",
     "EB-B9-build-qa-falsification",
-    "EB-B9-build-qa-proof"
+    "EB-B9-build-qa-proof",
+    "EB-B3a-build-qa-proof",
+    "EB-B3a-build-qa-falsification",
+    "EB-B3-build-qa-proof-r2",
+    "EB-B3-build-qa-falsification-r2"
   ],
   "paths": [
     "docs/evidence/",

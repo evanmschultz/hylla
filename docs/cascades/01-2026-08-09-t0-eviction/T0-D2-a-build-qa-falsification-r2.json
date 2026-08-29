@@ -1,0 +1,43 @@
+{
+  "id": "T0-D2-a-build-qa-falsification-r2",
+  "cascade": "t0-eviction",
+  "parent": "T0-D2-a",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification round 2 for T0-D2-a",
+  "objective": "GRADE THE CLAUSE REPAIRS, not the shipped code -- the code was attacked by a cross-family lens and its central property held: the five-arm UNION at crates/hylla-storage-libsql/src/apply.rs:1613-1623 OR-EXTENDS and narrows nothing, the contract survivor stays spared, and the range algebra is exact under BINARY collation. What was refuted was the RECORD. Each of these three droplets carried an acceptance clause that was false about its own code, and every clause has now been rewritten to claim only what the bytes support, with the overclaimed half named and routed to a tracked defect. YOUR QUESTION: does each rewritten clause still carry a refuting observation that can actually fire, or did the repair buy honesty by making the clause unfalsifiable? That failure mode is live here -- one repair in this cascade replaced a false occurrence count with a BROKEN COMMAND, twice, because --glob '!*test*' filters filenames and cannot see cfg(test) blocks. Re-derive every command a clause prescribes by RUNNING it.",
+  "status": "complete",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every rewritten clause is checked for a refuting observation that can actually fire",
+    "Every command any clause prescribes is EXECUTED, and its real output compared to the claim",
+    "The routed-away half is confirmed to be tracked, not merely deleted from the record"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run each prescribed command against HEAD. FALSIFIER for this twin's own work: any finding must name the bytes or the command output that makes it true, so it can itself be refuted."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "T0-D2-a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "BOTH LENSES RAN AND AGREE. Sol carried falsification, Opus carried proof, independently, over the same bytes. NO REFUTATION. The rewrite claims pinning-by-value and explicitly disclaims producer coupling, and both halves check out. Adding a fourth kind breaks the exact-vector assertion and adding a named exclusion breaks the other, so the clause can still fail. Routing verified: MD-28 is a real pending node whose acceptance covers exactly the dropped claim."
+    ],
+    "ts": "2026-08-29T19:30:00Z"
+  }
+}

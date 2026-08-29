@@ -8582,3 +8582,32 @@ accepted carrying two clauses that each require their own falsifier; a droplet p
 accepted with no written reviewability argument; a plan-QA verdict refuting on a count rather than on
 that argument; a guard clause miscounted as an oracle, or an oracle excused as a guard; a builder
 reporting `BLOCKED` on a count.*
+
+## DL-243 · A GDD summary MUST NOT be authored by the agent that edited the code (dev-ruled 2026-08-29)
+
+**THE RULING, developer's words:** a GDD commit trusts "the agent's summaries on the code blocks that
+got added or updated (which would NEVER be the builder, confirm that)".
+
+**WHY IT IS LOAD-BEARING.** The GDD path deliberately trusts a summary instead of re-deriving it —
+that is what makes piecemeal editing cheap. The trust is only sound if the summarizing agent is a
+SECOND lens. An agent summarizing its own edit reports its INTENT, not the bytes, and the graph then
+carries the author's belief about the code as if it were an observation of the code. Every downstream
+consumer — the embedding, the concept prefilter, the ancestor summaries that accumulate from it —
+inherits that belief. This is the same-family blind spot DL-140 already ruled on for review, applied
+to enrichment: a builder grading its own output is not an independent lens.
+
+**CONFORMANCE: THE RULE DOES NOT EXIST AND CANNOT CURRENTLY BE ENFORCED.** Measured 2026-08-29. No
+rule of this shape appears anywhere in the tree. `SummarySubmission` carries NO agent identity, and
+`algo_provenance` is free-form text a caller may write anything into, so the submission boundary
+cannot distinguish authors at all. Enforcement therefore requires a SCHEMA change before it requires
+a policy check — identity must reach the boundary before the boundary can reject on it.
+
+**WHAT ENFORCEMENT MEANS HERE, given the FIRST rule.** Hylla HARDCODES NOTHING: it does not compile in
+who may summarize. The DECLARATION names the summarizing agent; Hylla ENFORCES that the identity on
+the submission is that agent and is NOT the editing agent, and HARD-FAILS with the real error when it
+is. The default workflow definition ships the two roles distinct; a user may declare otherwise and
+Hylla enforces exactly what they declared and audits it.
+
+*Falsifiable: a `SummarySubmission` accepted with no agent identity; a submission whose author equals
+the editing agent accepted on the GDD path; the summarizing agent chosen by compiled logic rather than
+by declaration; a green conformance claim resting on `algo_provenance` string content.*
