@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "proof rerun r4: TP-2-C",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: DEV-RULED. DL-217 already records this verbatim: every builder mints enrichment None and a full ingest gives every node a new version_start regardless of byte change, so EVERY SUMMARY IS WIPED TO NULL - 'churn, not cascade'. The graft that carries enrichment forward EXISTS and is correct, but is wired only to the CAS path, never to ingest or to the candidate apply. Two consequences, both bad: re-ingesting a repo re-spends every summary token from scratch, and INV-217's document trigger is a no-op because marking a destroyed summary stale does nothing. This is the prerequisite for the whole document-revision leg.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -34,5 +34,12 @@
   "target_id": "TP-2-C",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof final plan lane, opus; 18 of 19 targets byte-verified SUPPORTED, wave-0 derived and build order proven executable",
+      "build order executable; wave-0 = TP-0-D1a, TP-2-A-1, TP-2-A-5, TP-2-C-1, TP-2-C-2, TP-3-A-P1 with zero file overlap"
+    ],
+    "ts": "2026-08-28"
+  }
 }

@@ -46,5 +46,32 @@
       "body": "MY TWO CLAUSES CONTRADICTED EACH OTHER. One mandated rejecting every C0 byte, the next left tab's treatment open because shlex admits it - so a builder could satisfy both by admitting tab and satisfy neither reader. Ruled: tab is rejected. An artifact id has no legitimate tab, and inheriting a quoting library's tolerance into a validity rule is how the looser of two contracts silently wins."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "plan-qa-proof",
+      "basis": "ModelError is defined in crates/hylla-model/src/lib.rs:61, NOT artifact.rs, so the typed control-character variant lands in a SECOND production file the node does not declare. Symbols: new ModelError variant plus the changed validate/new check helper. LOC: variant plus rustdoc plus the C0/DEL scan over both fields.",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 38,
+        "test_loc": 70,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_symbols": {
+          "recorded": 1,
+          "measured": 2
+        },
+        "prod_loc": {
+          "recorded": 35,
+          "measured": 38
+        },
+        "prod_files": {
+          "recorded": 1,
+          "measured": 2
+        }
+      }
+    }
+  ]
 }

@@ -23,7 +23,7 @@
   ],
   "acceptance": [
     "A builder method takes the RESOLVED frontier and stores it as Option; the pipeline chooses no default and names no relation kind of its own. A getter exists so the field is read rather than dead.",
-    "EVERY EXISTING CONSTRUCTION SITE COMPILES UNTOUCHED. Re-derived: 3 production and 20 test sites, 23 total. The builder shape is what makes that true; a constructor-signature change would be a different and larger droplet.",
+    "EVERY EXISTING CONSTRUCTION SITE COMPILES UNTOUCHED. Re-derived: 3 production and 22 non-production sites, 25 total. The builder shape is what makes that true; a constructor-signature change would be a different and larger droplet.",
     "THE CLI RESOLVES THE FRONTIER THROUGH THE SHARED CASCADE and passes it in. Asserted on the RESOLVER, not by reading back a value the test just set - a readback would be the declared-value tautology, and extracting a factory to observe it would mint a third symbol and breach DL-143.",
     "A MALFORMED OR ABSENT DECLARATION ERRORS BEFORE THE PIPELINE IS CONSTRUCTED, in the resolver. This node does NOT assert that a frontier-less pipeline refuses to ingest: nothing consumes the frontier until TP-2-A-11-S1-D2, so the only ways to redden that today are hard-failing 20 test sites plus 2 production hosts this droplet may not edit, or adding a compiled default - the first-rule side door. That falsifier belongs to the consumer.",
     "THE PIPELINE STORES None WITHOUT INVENTING A VALUE, and the rustdoc says a host that forgets its declaration must be unable to express that omission implicitly - the posture code_only.rs already states for the sibling declaration."
@@ -50,5 +50,24 @@
       "body": "MY FALSIFIER WAS UNSATISFIABLE WITHOUT VIOLATING THE RULE IT PROTECTS. I wrote that a frontier-less pipeline ingesting successfully must be RED. Nothing consumes the frontier until the consumer droplet lands, so the only ways to satisfy that clause were hard-failing 20 test sites and 2 production hosts this droplet cannot edit, or adding a compiled default - the exact first-rule side door the node exists to prevent. Moved to the consumer, where it is observable. The CLI clause was the other half: a readback of a value the test just set is the declared-value tautology, and extracting a factory to observe it properly would mint a third symbol and breach DL-143. It now asserts the RESOLVER."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "plan-qa-proof",
+      "basis": "re-derived against with_content_embedding at pipeline.rs 521-527 as the shape precedent, 7 LOC incl rustdoc, plus field plus getter plus CLI resolve and pass in cmd ingest.rs",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 34,
+        "test_loc": 60,
+        "prod_files": 2
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 28,
+          "measured": 34
+        }
+      }
+    }
+  ]
 }

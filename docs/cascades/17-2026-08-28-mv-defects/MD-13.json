@@ -53,5 +53,19 @@
       "body": "TWO CORRECTIONS. The option set contradicted the root: two of three options left the uncancellable accept thread the root forbids, so the sub-plan could have closed green while failing the cascade. Owned shutdown and joinability are now mandatory rather than optional. And the stale ripple figure SURVIVED in clauses I did not touch - I corrected the objective and left 27 call sites across seven files and five crates standing elsewhere, which is the same correct-one-site-miss-the-class defect this session keeps producing. The real figure is 20 invocations across six files in three crates."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "plan-qa-proof",
+      "basis": "Sub-plan, kind=plan. Ships nothing itself. Ripple re-derived independently: spawn_fixture_server crates/hylla-test-support/src/fixture_server.rs:72, spawn_repeating_fixture_server :122, spawn_echo_embeddings_server :167, all returning String, so an owning-guard return changes every call site. Over droplet budget. Own sizing zero is correct.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 0,
+        "prod_files": 0
+      },
+      "drift": {}
+    }
+  ]
 }

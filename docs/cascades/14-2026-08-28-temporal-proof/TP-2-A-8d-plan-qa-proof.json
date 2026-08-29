@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Plan-QA proof: TP-2-A-8d",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Record re-derived sizing with node.py sizing, never in prose. Use rg -n, never rg -r. TARGET OBJECTIVE: THE DECLARATION REACHES ONE HOST OF THREE. TP-2-A-8b adds the frontier layer to the CLI cascade only. MCP builds its own cascade at crates/hylla-mcp/src/lib.rs:413 and fe-api/devserver at crates/hylla-fe-api/src/api.rs:37, each pushing the weights defaults alone - so under a missing-key-is-typed-error resolver neither can resolve a frontier at all, and both construct IngestPipeline in production. A declaration one host of three can satisfy is not a declaration; it is a CLI feature with two silent holes.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -31,5 +31,12 @@
   "target_id": "TP-2-A-8d",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "cas_rs_qa_proof final plan lane, opus; 18 of 19 targets byte-verified SUPPORTED, wave-0 derived and build order proven executable",
+      "declared paths could not deliver the MCP host: the pipeline is constructed in tools/ingest.rs, which the node did not own"
+    ],
+    "ts": "2026-08-28"
+  }
 }

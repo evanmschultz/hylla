@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "proof rerun r5: TP-2-C",
   "objective": "RE-RUN because the TARGET'S CONTRACT CHANGED after round 2 graded it. A twin authored at mint time and never refreshed grades the plan as it was, not as it is - a lens measured four twins still grading a compile-red plan QA had already rejected. Round 2 stays in history; its verdict was about a superseded contract. TARGET OBJECTIVE: DEV-RULED. DL-217 already records this verbatim: every builder mints enrichment None and a full ingest gives every node a new version_start regardless of byte change, so EVERY SUMMARY IS WIPED TO NULL - 'churn, not cascade'. The graft that carries enrichment forward EXISTS and is correct, but is wired only to the CAS path, never to ingest or to the candidate apply. Two consequences, both bad: re-ingesting a repo re-spends every summary token from scratch, and INV-217's document trigger is a no-op because marking a destroyed summary stale does nothing. This is the prerequisite for the whole document-revision leg.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -34,5 +34,12 @@
   "target_id": "TP-2-C",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof final plan lane, opus; 18 of 19 targets byte-verified SUPPORTED, wave-0 derived and build order proven executable",
+      "build order executable; wave-0 = TP-0-D1a, TP-2-A-1, TP-2-A-5, TP-2-C-1, TP-2-C-2, TP-3-A-P1 with zero file overlap"
+    ],
+    "ts": "2026-08-28"
+  }
 }

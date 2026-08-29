@@ -58,5 +58,19 @@
       "body": "THE FORK WAS UNRESOLVABLE BY ARGUMENT AND I LEFT IT AS ONE. Option C accepts-and-documents while the ROOT clause requires test doubles to be unreachable from a production build - so the sub-plan could satisfy itself while contradicting the cascade it belongs to, which is the composition failure the seal exists to catch. RULED: this is an EMPIRICAL question, not a design preference. An accept-versus-control compile from an external consumer answers it. If a downstream crate CAN enable the feature, the root stands and we fix it; if the resolver really does make it structurally absent, then my root clause is overstated and the ROOT is what gets corrected. I am not letting a residual be accepted quietly against a clause I wrote."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "plan-qa-proof",
+      "basis": "Sub-plan, kind=plan. Ships nothing itself. Byte-verified the leg it decomposes spans 3 prod files across 3 crates (hylla-ingest/src/lib.rs:33, hylla-llm/src/bounded.rs:43, hylla-fe-api/src/lib.rs:34) plus 5 manifest consumers, which is over droplet budget and justifies sub-plan status. Own sizing zero is correct.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 0,
+        "prod_files": 0
+      },
+      "drift": {}
+    }
+  ]
 }

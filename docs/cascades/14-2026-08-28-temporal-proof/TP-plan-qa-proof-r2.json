@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "proof rerun r2: TP",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: HYLLA.md section 1 warns that MEASURED CARVE-OUTS (DL-198, DL-199) make the temporal model the DESIGN, not shipped behaviour. This cascade closes that: it BUILDS what is missing and PROVES what exists, against real libsql and real bage, on a reproducible corpus that is neither the G12 dogfood root nor the 270 MB developer-local fixture. Four scopes, all dev-approved: multi-version code close/reopen; document revision plus retraction plus summary invalidation; three-tier filter proof; GDD working-band isolation. Dev ruled: prove the sound half and record the known-broken half as executed RED evidence, leaving its fix to cascade 01-t0-eviction.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -32,5 +32,12 @@
   "target_id": "TP",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof final plan lane, opus; 18 of 19 targets byte-verified SUPPORTED, wave-0 derived and build order proven executable",
+      "build order executable; wave-0 = TP-0-D1a, TP-2-A-1, TP-2-A-5, TP-2-C-1, TP-2-C-2, TP-3-A-P1 with zero file overlap"
+    ],
+    "ts": "2026-08-28"
+  }
 }

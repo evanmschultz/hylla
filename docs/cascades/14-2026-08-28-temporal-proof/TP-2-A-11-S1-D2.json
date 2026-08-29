@@ -50,5 +50,24 @@
       "body": "ORDERED BEHIND TP-3-D2d, caught by the checker the moment I wrote it. Both build crates/hylla-ingest/src/pipeline.rs and I had left them concurrent - the exact shared-file hazard the detector exists for, and the third time today it caught something a human lens missed. D2d migrates the workspace off the old window spelling; this droplet's call site goes in afterwards, onto migrated bytes."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "plan-qa-proof",
+      "basis": "re-derived at pipeline.rs 1287-1317, pre-apply diff binding plus post-apply mark gated on outcome.newly_applied which is a real prod field at hylla-storage traits.rs 1373",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 14,
+        "test_loc": 60,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 12,
+          "measured": 14
+        }
+      }
+    }
+  ]
 }

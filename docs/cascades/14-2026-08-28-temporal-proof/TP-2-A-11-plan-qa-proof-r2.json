@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "proof rerun r2: TP-2-A-11",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: INV-217's SECOND trigger: a paper, book or ebook re-ingested at a NEW EDITION marks its containment ancestors stale. Deliberately NOT a droplet - the hook point is UNLOCATED. The ingest pipeline is very large with five public entry points all funnelling into one inner fn, and 'which nodes changed in this run' is not obviously available where the writer would be called. Pricing that as a droplet would be inferring over a seam nobody has established.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -30,5 +30,12 @@
   "target_id": "TP-2-A-11",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof final plan lane, opus; 18 of 19 targets byte-verified SUPPORTED, wave-0 derived and build order proven executable",
+      "build order executable; wave-0 = TP-0-D1a, TP-2-A-1, TP-2-A-5, TP-2-C-1, TP-2-C-2, TP-3-A-P1 with zero file overlap"
+    ],
+    "ts": "2026-08-28"
+  }
 }

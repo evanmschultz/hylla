@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "proof rerun r4: TP-2-A",
   "objective": "RE-RUN because the TARGET'S CONTRACT CHANGED after round 1 graded it. A twin authored at mint time and never refreshed grades the plan as it was, not as it is - a lens measured four twins still grading a compile-red plan QA had already rejected. Round 1 stays in history; its verdict was about a superseded contract. TARGET OBJECTIVE: MANDATORY SUB-PLAN - over budget by inspection: a new production writer, a change to the ready feed's satisfied predicate, and a declaration surface for the invalidation frontier means at least three symbols across at least two crates. The sub-planner decides the cut.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -36,5 +36,12 @@
   "target_id": "TP-2-A",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof final plan lane, opus; 18 of 19 targets byte-verified SUPPORTED, wave-0 derived and build order proven executable",
+      "build order executable; wave-0 = TP-0-D1a, TP-2-A-1, TP-2-A-5, TP-2-C-1, TP-2-C-2, TP-3-A-P1 with zero file overlap"
+    ],
+    "ts": "2026-08-28"
+  }
 }

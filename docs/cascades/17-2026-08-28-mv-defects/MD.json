@@ -42,5 +42,19 @@
       "body": "COMPOSITION BROKE IN BOTH DIRECTIONS AND THE SEAL'S OWN CLAUSE CAUGHT IT. Root clause 7 - records carry the scope they shipped - had NO leaf, and MD-14 and MD-15 mapped to no root clause. Clause 7 is also not leaf work: it is a bookkeeping discipline on how I write records, which belongs in the methodology and in my own review, not in a cascade that fixes shipped code. Dropped from the root and replaced by the two clauses the orphaned leaves actually discharge. The irony is recorded rather than smoothed over: a finding in this same review is a live instance of the clause I just removed."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "plan-qa-proof",
+      "basis": "Cascade root, kind=plan. Ships nothing itself. Sizing lives on the leaves. Confirmed zero.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 0,
+        "prod_files": 0
+      },
+      "drift": {}
+    }
+  ]
 }

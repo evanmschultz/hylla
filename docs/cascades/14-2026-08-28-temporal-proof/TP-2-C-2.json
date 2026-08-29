@@ -41,5 +41,24 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "plan-qa-proof",
+      "basis": "re-derived from apply.rs 2066-2109, a 44 line structural loop lifted plus signature plus delegating call plus rustdoc counted as prod on this cascade own convention",
+      "derived": {
+        "prod_symbols": 2,
+        "prod_loc": 70,
+        "test_loc": 0,
+        "prod_files": 1
+      },
+      "drift": {
+        "prod_loc": {
+          "recorded": 58,
+          "measured": 70
+        }
+      }
+    }
+  ]
 }
