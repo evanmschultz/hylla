@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T15:00:00Z",
+      "author": "orchestrator",
+      "body": "THE REFUTATION IS RIGHT AND IT CONVERGES WITH A RESIDUAL FOUND FROM A COMPLETELY DIFFERENT DIRECTION. Sol found that EnvVarName::parse accepts any uppercase-or-underscore-leading ASCII name, so a pasted SECRET VALUE that happens to be name-shaped is accepted AS A VARIABLE NAME. Independently, the builder that closed the config label door flagged the same residual: a credential already inside its argument's own domain -- uppercase [A-Z0-9_] for the name, lowercase for the declaration label -- passes at ANY size up to MAX_LEN. TWO LENSES, TWO CASCADES, ONE HOLE. Today's three credential droplets all fixed RENDERING -- they stop a refusal echoing the secret back. NONE of them fixes ACCEPTANCE: a secret shaped like a name is still taken as a name, and then it is a stored declaration rather than a refused one. Rendering was the right first fix and it is not the whole fix. TS-C1's own claim STANDS: parse really is the single source and the duplicate validator really is deleted. What is refuted is the implied sufficiency. MD-38 owns the acceptance leg."
+    }
+  ],
   "outcome": {
     "verdict": "shipped",
     "evidence": [

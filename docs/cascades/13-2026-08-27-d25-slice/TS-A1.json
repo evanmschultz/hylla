@@ -37,7 +37,13 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-30T15:00:00Z",
+      "author": "orchestrator",
+      "body": "RULED ON THE WORDING, AND NAMING A REAL INCONSISTENCY THE LENS UNCOVERED. The refutation is that the clause specified a typed AmbiguousCapability REFUSAL while what ships is Ok(AdmissionLineage::Ambiguous) -- and the lens said itself it judged the RECORD to have lost this rather than the code. I agree on that much: the record is corrected, not the code. BUT THE TREE NOW DISAGREES WITH ITSELF ABOUT WHAT AMBIGUITY IS, and that is worth more than the wording. Here, ambiguous lineage is an Ok variant the caller must match. In the capability-mint cascade, AmbiguousLineage is one of five typed AdmissionError variants -- an ERROR. Both cannot be right, and the difference is not cosmetic: an Ok variant is only fail-loud if every caller matches it exhaustively, while an Err makes that structural. NOT RULED HERE, deliberately: which one wins is a design decision with a live consumer on each side, and picking it inside a wording correction would bury it. Recorded so the D25 admission work, which owns the five typed variants, confronts it rather than inheriting a contradiction."
+    }
+  ],
   "outcome": {
     "verdict": "shipped",
     "evidence": [

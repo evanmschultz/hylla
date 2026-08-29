@@ -53,6 +53,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "THE CHECKER HAD TWO RULES THAT TOGETHER MADE THIS UNSATISFIABLE, AND THE CHECKER WAS THE DEFECT. It demanded an order between this node and GR-B1 because both declare cmd/lsp.rs and cmd/mod.rs, then refused the edge because GR-B1 is FAILED and terminal. Both rules are individually right. A failed droplet never dispatches, so it cannot contend for a file at all - the contention scan now skips terminal nodes. My first fix was to add the edge, which satisfied one rule by breaking the other; the correct fix was upstream in the tool."
+    },
+    {
+      "ts": "2026-08-30T15:00:00Z",
+      "author": "orchestrator",
+      "body": "THE REFUTATION DOES NOT STAND, because it turns on a COUNT. DL-241 and DL-242 repeal the numeric stop outright: measured sizing is REPORTED TELEMETRY and is never a veto, and the planner owes a written reviewability argument rather than a number. A lens that refutes because it re-derived 11 symbols and 186 LOC against a recorded 3 and 90 has found a TELEMETRY DEFECT, not a defect in the work. THE TELEMETRY DEFECT IS REAL AND WORTH RECORDING: three sources produced three different numbers for the same diff -- the record's 3 and 90, the proof lens's 7 and 109, the falsification lens's 11 and 186. That spread is exactly why DL-152 took authorship of the measurement away from the builder, and it says the re-derivation rule is not being applied consistently. Worth fixing in the method; not grounds to reject shipped code. BEHAVIOUR WAS SUPPORTED BY THE PROOF LENS on every clause, with five tests green and the existing settings API consumed unreshaped. GR-B1a stands. If a lens finds a BEHAVIOURAL defect here, that is a different verdict and this comment does not pre-empt it."
     }
   ],
   "outcome": {

@@ -1,0 +1,37 @@
+{
+  "id": "MD-38-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD-38",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof for MD-38",
+  "objective": "Grade the ACCEPTANCE leg of a credential family whose three RENDERING legs already shipped. Two traps. First, over-refusal: a rule that rejects real declared names is an outage and is the likelier failure -- check the guard against the full set Hylla declares, not a hand-picked pair. Second, an over-claimed oracle: no rule separates every secret from every name, so a droplet asserting it does is wrong even if its test passes. The bar is the obvious paste, refused, with a reason. Confirm the falsifier was run and that the refusal does not echo the token.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The obvious credential paste is refused, with a reason",
+    "Every name Hylla declares still parses",
+    "The refusal does not echo the rejected token"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the suites and report the SELECTED names. FALSIFIER for this twin's own work: try a name shape the builder did not test, in both directions."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-38",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,39 @@
+{
+  "id": "MD-38",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a secret shaped like a name is still accepted as one",
+  "objective": "THREE DROPLETS TODAY FIXED RENDERING; THIS IS THE ACCEPTANCE LEG, and two independent lenses in two different cascades converged on it. crates/hylla-config/src/providers.rs EnvVarName::parse accepts any uppercase-or-underscore-leading ASCII name up to MAX_LEN, so a pasted secret that happens to be name-shaped -- SECRET123, or any uppercase alphanumeric token -- is ACCEPTED AS A VARIABLE NAME rather than refused. It then becomes a stored declaration. The label-door fix and the two settings-side fixes all stop a REFUSAL from echoing the secret back. They were the right first move and they do nothing here, because there is no refusal to render: the value was accepted. WHAT MAKES THIS TRACTABLE RATHER THAN A GUESSING GAME: the declared thing is an ENV VAR NAME, and Hylla's own rule is that key NAMES persist while VALUES never do. A name is something the operator can also set in their shell; a secret is not. Look for a property that separates those two populations -- entropy is the obvious idea and the obvious trap, because a high-entropy name is legal and a low-entropy secret exists. Consider instead whether the variable must be RESOLVABLE at declaration time, which a real name usually is and a pasted value never is. BE HONEST ABOUT THE CEILING: no rule separates every secret from every name, and a droplet claiming it does is wrong. The bar is that the OBVIOUS paste is refused and the refusal says why, not that the classifier is perfect.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A CREDENTIAL-SHAPED TOKEN THAT SATISFIES THE CURRENT CHARACTER CLASS IS REFUSED AS A VARIABLE NAME, and the refusal explains what it wanted instead. REFUTING OBSERVATION: an uppercase alphanumeric paste of credential length being ACCEPTED -- it is accepted today.",
+    "GUARD, may only say NO: every env var name Hylla itself declares, and the ordinary shapes an operator writes, are still accepted -- asserted against the real declared set, not a hand-picked pair. REFUTING OBSERVATION: any name currently in use being refused. A rule that rejects real declarations is an outage, and it is the likelier failure here than a missed secret.",
+    "GUARD, may only say NO: the refusal does not echo the rejected token, which is the property the three rendering droplets established. REFUTING OBSERVATION: the token appearing in any rendering or in the source() chain -- do not reopen what was just closed."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-config -p hylla-settings. Report the SELECTED test names -- nextest test() is a SUBSTRING match and selects nothing silently when it matches nothing. IF AN ENUM VARIANT IS ADDED, also run cargo check --workspace --all-targets --all-features: the devserver holds the workspace's only exhaustive match over SettingsError. FALSIFIER, MUST BE RUN AND GO RED: feed the credential-shaped token through the real parse and confirm it is now refused -- it is ACCEPTED today. Then feed the full set of names Hylla declares for itself and confirm every one still parses; a single false refusal there is worse than the hole."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
