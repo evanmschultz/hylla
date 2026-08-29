@@ -1,0 +1,40 @@
+{
+  "id": "MV-D-d-build-qa-proof-r2",
+  "cascade": "mcp-vector",
+  "parent": "MV-D",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "None rerun r2: MV-D-d",
+  "objective": "Confirm each acceptance clause of MV-D-d against PRODUCTION bytes and a re-run of its tests. RE-RUN THE ROW VERIFICATION YOURSELF rather than trusting the captured output, and confirm the k passed to top_k strictly exceeds the expected row count - a k equal to the expected count cannot distinguish a complete set from a truncation. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Declared-value readback and substring containment are both non-locks.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-D-d"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "run_ingest at crates/hylla-mcp/src/tools/ingest.rs:428 calls .with_content_embedding on the pipeline it builds at crates/hylla-mcp/src/tools/ingest.rs:456 BEFORE the .ingest call at crates/hylla-mcp/src/tools/ingest.rs:458.",
+    "rg -n with_content_embedding crates/hylla-mcp/src returns exactly ONE production hit, in crates/hylla-mcp/src/tools/ingest.rs. More than one means a second attachment path was introduced.",
+    "A test asserts the attachment is REAL and not merely present in source - the pipeline run_ingest builds carries the runtime, so an MCP ingest of eligible content cannot publish a wholly vector-less result. Absence of an embedding with no reported rejection is the DL-161 falsifier.",
+    "NO accessor method is added to HyllaServer. The field is read directly, since crates/hylla-mcp/src/tools/ingest.rs:427 is an impl block in the same crate as crates/hylla-mcp/src/lib.rs:282.",
+    "Hylla selects NO provider, model, dimension or timeout: no numeric dimension, model string, provider name or timeout literal is introduced into PRODUCTION code by this droplet.",
+    "app/src-tauri is EXCLUDED from the cargo workspace, so a workspace check cannot see a break there. BYTE-VERIFIED SAFE FOR THIS DROPLET: app/src-tauri/Cargo.toml:65-71 does not depend on hylla-mcp. No public signature changes here in any case."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-D-d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

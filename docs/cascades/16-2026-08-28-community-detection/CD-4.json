@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "CD-1",
-    "CD-3"
+    "CD-3",
+    "CD-SEAL"
   ],
   "paths": [
     "crates/hylla-search/src/analytics/community.rs",

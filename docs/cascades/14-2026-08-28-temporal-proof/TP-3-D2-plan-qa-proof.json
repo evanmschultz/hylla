@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "plan-QA proof: Vector top_k takes a temporal parameter and refuses non-HEAD",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: DEV-RULED. The MCP boundary already refuses a version_range, a cursor and a historical pin with a typed VectorModeUnsupported, so vector search never silently answers a temporal question today. But the refusal lives at ONE caller; the storage signature cannot enforce it, so a future non-MCP caller would silently get HEAD. This pushes the refusal into the signature. Real push-down is a separate cascade per DL-201.",
-  "status": "complete",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -30,9 +30,15 @@
   "require_children_complete": false,
   "target_id": "TP-3-D2",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SUPERSEDED, NOT OVERRULED. Its paired lens REFUTED this same contract, and a refutation IS the verdict - so this sealing result graded a contract that no longer stands. Marked failed as superseded and re-minted, because the corrected contract needs a fresh instrument rather than an inherited pass. Measured: two oracles closed on exactly this split were later proven defective by an executed mutant, and the refuting lens had named the failure first."
+    }
+  ],
   "outcome": {
-    "verdict": "supported",
+    "verdict": "supported (SUPERSEDED by the paired refutation)",
     "evidence": [
       "4 production-visible top_k callers byte-verified at hylla-search/src/vector.rs:34 plus hylla-test-support/src/contract.rs:5095,5132,5145 - every other site sits under cfg test at api.rs:592 pipeline.rs:1775 cli/common.rs:462 mcp/ingest.rs:726 mcp/search.rs:506. D2a-e ordering real, each child inside DL-143, blind-surface tauri check and run both present"
     ],

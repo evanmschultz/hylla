@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof twin for MV-B5j: the release-semantics pin and the 400 body",
   "objective": "Confirm MV-B5j at commit 6669a8ce. The load-bearing claim is that a debug_assert downgrade of the precedence guard survives the whole suite under debug-assertions ON, and that both should_panic locks go red with debug-assertions OFF. RE-EXECUTE both stages yourself rather than trusting the paste. Then judge the FIX: it is a source-form test that slices the setter body out of the file via include_str on itself. Say whether that is the right instrument or a fragile one - it binds to source TEXT, so ask what ordinary refactor would break it and whether the failure message would tell a reader why. Verify the 400 test asserts a DISCRIMINATING substring, given both embedding variants render the sibling's literal.",
-  "status": "complete",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-B5j"
@@ -37,9 +37,15 @@
   "require_children_complete": false,
   "target_id": "MV-B5j",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SUPERSEDED, NOT OVERRULED. Its paired lens REFUTED this same contract, and a refutation IS the verdict - so this sealing result graded a contract that no longer stands. Marked failed as superseded and re-minted, because the corrected contract needs a fresh instrument rather than an inherited pass. Measured: two oracles closed on exactly this split were later proven defective by an executed mutant, and the refuting lens had named the failure first."
+    }
+  ],
   "outcome": {
-    "verdict": "supported",
+    "verdict": "supported (SUPERSEDED by the paired refutation)",
     "evidence": [
       "cas_rs_qa_proof build-QA lane, opus; literal suite output quoted in this node's comments",
       "fe-api 59/59, ingest 341/341, tauri 361/361, xtask doctests exit 0"

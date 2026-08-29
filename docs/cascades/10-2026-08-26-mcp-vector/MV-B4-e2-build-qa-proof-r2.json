@@ -1,0 +1,37 @@
+{
+  "id": "MV-B4-e2-build-qa-proof-r2",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "None rerun r2: MV-B4-e2",
+  "objective": "Confirm each acceptance clause of MV-B4-e2 against PRODUCTION bytes and a re-run of its named tests. Re-derive every line number. Ask FIRST, per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion in scope to go red? A test asserting DECLARED VALUES rather than EXECUTED BEHAVIOUR cannot fail for the reason the code exists. Containment is not a lock.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4-e2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "ARM A ONLY. NO production declared-vectorless builder appears anywhere. EMBEDDINGS REQUIRED is a GRAPH-VALIDITY invariant (DL-161): users declare provider, model and dimension, but NOT that a graph containing eligible content may publish without vectors. A production escape hatch is BLOCKING whatever its ergonomic justification, and the helper must be unreachable from production code.",
+    "THE SITE INVENTORY COMES FROM MV-B4-P0's ENUMERATED TABLE. The inherited estimate is an UPPER BOUND from counting ingest call sites, and the invocation that produced it was INCOMPLETE: IngestPipeline has FIVE public entrypoints and the pattern matched only two, hiding eight sites. Any re-derivation covers all five.",
+    "ZERO PRODUCTION SYMBOLS. If this droplet finds itself changing production code, STOP and report - it means the migration is being used to smuggle a behaviour change."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B4-e2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "proof twin for MV-B5b",
   "objective": "Confirm MV-B5b against real bytes. Verify build_state_from resolves through the fe-api re-exported resolver and NOT a Tauri-local copy; verify the shadowing local EMBED_CONTENT_ALGO is gone and the shared one is used. Verify the app cannot panic on an unresolvable route by tracing every path from init_state through build_state_from - name the code that proves the Err is consumed rather than propagated. Re-run the app-scoped nextest yourself with CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri; a workspace command is NOT evidence because app/src-tauri is workspace-EXCLUDED.",
-  "status": "complete",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-B5b"
@@ -36,9 +36,15 @@
   "require_children_complete": false,
   "target_id": "MV-B5b",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SUPERSEDED, NOT OVERRULED. Its paired lens REFUTED this same contract, and a refutation IS the verdict - so this sealing result graded a contract that no longer stands. Marked failed as superseded and re-minted, because the corrected contract needs a fresh instrument rather than an inherited pass. Measured: two oracles closed on exactly this split were later proven defective by an executed mutant, and the refuting lens had named the failure first."
+    }
+  ],
   "outcome": {
-    "verdict": "supported",
+    "verdict": "supported (SUPERSEDED by the paired refutation)",
     "evidence": [
       "360/360 on the APP-SCOPED gate re-run by the twin; filtered hylla::tests 8/8 incl. graph_head_command_advances_after_a_real_write, the test that was red at 359/360",
       "Resolver reached through the fe-api re-export at hylla.rs:20-22 and :299; rg 'hylla-ingest' app/src-tauri/Cargo.toml re-run by the twin = ZERO. The only new dep is hylla-fe-api with test-doubles under dev-dependencies, feature-gated, not a shipped edge",

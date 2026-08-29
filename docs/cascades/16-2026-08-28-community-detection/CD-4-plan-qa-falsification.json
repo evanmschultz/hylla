@@ -1,0 +1,38 @@
+{
+  "id": "CD-4-plan-qa-falsification",
+  "cascade": "community-detection",
+  "parent": "CD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Plan-QA falsification: CD-4",
+  "objective": "Attack to REFUTE. Hunt: a clause no test can fail; a vacuous shape; a clause grading a SPELLING rather than a semantic; a COMPILED CONSTANT a user cannot override by declaration - the first rule violated by side door, and the likeliest way a new analytic surface goes wrong; a silent cap on iteration, resolution or truncation; a mutation clause on a QA twin rather than a build lane; a fabricated symbol; an over-budget droplet. TARGET OBJECTIVE: Sub-plan. Own the COMPUTATION half: project a graph out of the versioned corpus at a caller-supplied snapshot, run the declared algorithm over it, and return a partition plus the bounds that were actually applied. The file name community.rs is deliberate - SPEC INV-123 at SPEC.md:422 RESERVES that name for genuine topological detection and the 2026-08-09 rename vacated it, so crates/hylla-search/src/analytics/community.rs is anchor_state new and genuinely absent. Existing anchors to re-derive: crates/hylla-search/src/analytics/mod.rs module list and pub use block, crates/hylla-search/src/analytics/concept_group.rs get_concept_group_bounded whose signature takes storage, an Option Scope and an Option SnapshotPredicate and whose loop skips working-band edges, and crates/hylla-search/Cargo.toml which today carries hylla-model, hylla-storage, tokio, futures, serde, serde_json, thiserror and tracing and NO graph-algorithm dependency. The imports edge that DES-140 names as the edge set is minted at crates/hylla-ingest/src/builder/code.rs with relation_kind imports - re-derive the line. TEMPORAL POSTURE: unlike vector top_k, the storage node and edge streams DO push snapshot predicates into SQL, so this surface can and therefore MUST compute AT the pin. The VectorModeUnsupported refusal at crates/hylla-mcp/src/tools/search.rs is precedent for how to refuse, not licence to answer from HEAD - a refusal here would be a design failure, not compliance. TWO FORKS FOR THE SUB-PLANNER TO SURFACE, NOT DECIDE: whether hylla-search takes a dependency on hylla-config for the resolved type or receives a caller-supplied parameter struct, which changes whether a CD-3 change lands under the hylla-search test selection. And whether the partition is recomputed per query or cached, which DES-140 at SPEC.md:449 leaves deliberately open. ORCH ACTION: adding the detection crate to crates/hylla-search/Cargo.toml is a manifest change and builders never edit manifests. Expected shape is a projection builder, a detection entry point, a partition result type and an applied-bounds report across at least two production files, which exceeds DL-143 budget and is why this is a sub-plan.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A partition computed at a pin of snapshot N does not contain any node or edge first opened at N plus 1, discriminated against a fixture where the later band genuinely changes the grouping and not merely the node count.",
+    "Working-band rows never enter the projection, so another GDD session in flight cannot alter another caller's partition. Discriminated by advancing a working row that would merge two communities and observing the committed partition unchanged.",
+    "The result reports which edge set was projected, which algorithm ran, the resolution it ran at, and every bound that was reached, distinguishing a bound that was reached from one that was merely configured. A result that reports a configured bound as applied fails this clause, since a caller cannot then tell a complete partition from a truncated one.",
+    "Detection with no resolution declared fails loud and computes nothing, propagating the CD-3 typed error rather than substituting a value. A run that proceeds on any internally chosen resolution fails this clause even if the value matches the one an operator would have picked.",
+    "The partition is a genuine topological grouping and is falsifiably different from concept-group membership, discriminated on a fixture containing a concept whose expressing members sit in provably different communities and a community whose members express no shared concept. A test asserting only that the two surfaces return different types grades a spelling, not a semantic, and fails this clause.",
+    "Re-running detection twice over an unchanged pinned graph returns the identical grouping, or the surface reports that the configured algorithm is non-deterministic and names the seed it was given. Silent run-to-run drift fails this clause."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "CD-4",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

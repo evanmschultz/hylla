@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: the opener yields the real cascade and breaks nothing",
   "objective": "Confirm each acceptance clause against PRODUCTION bytes. The load-bearing claims are that the lock test passed UNMODIFIED and that open_storage's signature and callers are untouched - verify both by diff and by count, not by reading the report.",
-  "status": "complete",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-D-b"
@@ -48,10 +48,15 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "THREE STALE DOCSTRINGS ROUTED, NOT FIXED HERE. The new docstring names the callers open_storage now serves and omits one that still calls it; a neighbouring docstring claims a path that no longer exists; and the lock test's PROSE and assert message still name the old in-file caller even though the constraint itself is unaffected. HYLLA.md section 8 requires a doc to state what is true NOW. The third is explicitly forbidden to this droplet by its own acceptance, so it goes to the closeout rather than being fixed by a lens. Also corrected: fifteen test callers, not the fourteen the orchestrator recorded."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SUPERSEDED, NOT OVERRULED. Its paired lens REFUTED this same contract, and a refutation IS the verdict - so this sealing result graded a contract that no longer stands. Marked failed as superseded and re-minted, because the corrected contract needs a fresh instrument rather than an inherited pass. Measured: two oracles closed on exactly this split were later proven defective by an executed mutant, and the refuting lens had named the failure first."
     }
   ],
   "outcome": {
-    "verdict": "supported",
+    "verdict": "supported (SUPERSEDED by the paired refutation)",
     "evidence": [
       "Lock test byte-unmodified; production site count unchanged at 3, in-file at 2",
       "open_storage signature byte-identical; 3 production + 15 test callers unedited",

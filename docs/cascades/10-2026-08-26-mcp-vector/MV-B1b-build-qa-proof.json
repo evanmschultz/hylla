@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: the MCP caller can see which node was rejected and why",
   "objective": "Confirm each acceptance clause of MV-B1b against PRODUCTION bytes and a re-run. RE-RUN BOTH MUTATIONS YOURSELF: empty the records, and separately substitute a PLAUSIBLE WRONG reason. The second is the one that matters - it proves the reported reason is TRUE rather than merely present. Verify the rejection is driven by the real pipeline against the declared cap, not constructed. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? A field carrying a confident FALSEHOOD is worse than an absent field.",
-  "status": "complete",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-B1b"
@@ -36,9 +36,15 @@
   "require_children_complete": false,
   "target_id": "MV-B1b",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SUPERSEDED, NOT OVERRULED. Its paired lens REFUTED this same contract, and a refutation IS the verdict - so this sealing result graded a contract that no longer stands. Marked failed as superseded and re-minted, because the corrected contract needs a fresh instrument rather than an inherited pass. Measured: two oracles closed on exactly this split were later proven defective by an executed mutant, and the refuting lens had named the failure first."
+    }
+  ],
   "outcome": {
-    "verdict": "supported",
+    "verdict": "supported (SUPERSEDED by the paired refutation)",
     "evidence": [
       "cas_rs_qa_proof build-QA lane, opus; literal test output quoted in this node's comments",
       "458/458 green under -p hylla-mcp; every acceptance clause traced to file:line"

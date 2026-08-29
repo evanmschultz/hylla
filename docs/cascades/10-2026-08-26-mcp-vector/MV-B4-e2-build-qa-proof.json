@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: the migration of ~57 ingest test sites onto the shared embedding runtime does what its acceptance claims",
   "objective": "Confirm each acceptance clause of MV-B4-e2 against PRODUCTION bytes and a re-run of its named tests. Re-derive every line number. Ask FIRST, per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion in scope to go red? A test asserting DECLARED VALUES rather than EXECUTED BEHAVIOUR cannot fail for the reason the code exists. Containment is not a lock.",
-  "status": "complete",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-B4-e2"
@@ -55,10 +55,15 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "MINOR-2 IS MINE AGAIN - THE SAME BUNDLING THE SOL LENS ALREADY FLAGGED, NOW WITH NUMBERS. hylla-test-support/src/fixtures.rs (+47/-25) and its Cargo.toml (+4) rode in commit 9f8aa2f2 while sitting OUTSIDE MV-B4-e2's declared paths and sizing. Not product code and directly on-objective, but undeclared. Two independent lenses reported my commit hygiene in one day."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SUPERSEDED, NOT OVERRULED. Its paired lens REFUTED this same contract, and a refutation IS the verdict - so this sealing result graded a contract that no longer stands. Marked failed as superseded and re-minted, because the corrected contract needs a fresh instrument rather than an inherited pass. Measured: two oracles closed on exactly this split were later proven defective by an executed mutant, and the refuting lens had named the failure first."
     }
   ],
   "outcome": {
-    "verdict": "supported",
+    "verdict": "supported (SUPERSEDED by the paired refutation)",
     "evidence": [
       "Re-ran -p hylla-ingest 340/340, output pasted",
       "Test-attribute delta = one ADD; removed-assertion set closed at 8, all accounted",

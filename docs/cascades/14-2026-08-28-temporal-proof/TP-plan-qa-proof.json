@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "plan-QA proof: Prove real time-travel end to end on its own corpus",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: HYLLA.md section 1 warns that MEASURED CARVE-OUTS (DL-198, DL-199) make the temporal model the DESIGN, not shipped behaviour. This cascade closes that: it BUILDS what is missing and PROVES what exists, against real libsql and real bage, on a reproducible corpus that is neither the G12 dogfood root nor the 270 MB developer-local fixture. Four scopes, all dev-approved: multi-version code close/reopen; document revision plus retraction plus summary invalidation; three-tier filter proof; GDD working-band isolation. Dev ruled: prove the sound half and record the known-broken half as executed RED evidence, leaving its fix to cascade 01-t0-eviction.",
-  "status": "complete",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -31,9 +31,15 @@
   "require_children_complete": false,
   "target_id": "TP",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SUPERSEDED, NOT OVERRULED. Its paired lens REFUTED this same contract, and a refutation IS the verdict - so this sealing result graded a contract that no longer stands. Marked failed as superseded and re-minted, because the corrected contract needs a fresh instrument rather than an inherited pass. Measured: two oracles closed on exactly this split were later proven defective by an executed mutant, and the refuting lens had named the failure first."
+    }
+  ],
   "outcome": {
-    "verdict": "supported",
+    "verdict": "supported (SUPERSEDED by the paired refutation)",
     "evidence": [
       "Premises byte-verified: SPEC.md:139 INV-217 ships with zero production writer, DL-198/DL-199/DL-201 present in MVP_DECISIONS_LOG, HYLLA.md s1 carve-out bullet present. Four acceptance clauses falsifiable, each maps to a child lane. check_nodes.py GREEN nodes=69 qa_nodes=40 problems=0."
     ],

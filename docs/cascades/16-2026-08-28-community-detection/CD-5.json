@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "CD-4"
+    "CD-4",
+    "CD-SEAL"
   ],
   "paths": [
     "crates/hylla-mcp/src/tools/analytics.rs",

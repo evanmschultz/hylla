@@ -1,0 +1,40 @@
+{
+  "id": "TP-2-A-plan-qa-proof-r3",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof rerun r3: TP-2-A",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: MANDATORY SUB-PLAN - over budget by inspection: a new production writer, a change to the ready feed's satisfied predicate, and a declaration surface for the invalidation frontier means at least three symbols across at least two crates. The sub-planner decides the cut.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "AN ATOMIC SEAM THAT CAN AUTHOR review_due MUST EXIST FIRST. For every intent except EnrichmentSubmit, the CAS path hydrates and OVERWRITES node.enrichment, so setting review_due = true inside a retraction or structural payload is SILENTLY DISCARDED. Without a seam, every later droplet writes a flag that never lands.",
+    "The review_due INDEX must be added - it does not exist. Only enrichment_status is indexed, so a re-offer or frontier predicate over review_due SCANS, against INV-029.",
+    "The writer sets review_due on containment ancestors of a changed or retracted node.",
+    "handlers/ready.rs must treat Some(e) as satisfied only when NOT e.review_due. Sol verified this predicate is sufficient: SCC condensation retains the node, the emission filter removes only ids in the satisfied set, and the MCP filter checks visibility rather than enrichment.",
+    "Do NOT weaken the EnrichmentSubmit rejection. Sol verified it does not block re-review: submit.rs forcibly sets review_due = false before CAS, so a completed re-summarization never trips the guard.",
+    "The frontier is declared through hylla-config. No typed frontier vocabulary exists today, but weights.rs is the reusable shape: defaults TOML plus a typed domain-checked resolve plus a typed out-of-domain error.",
+    "The production caller currently DISCARDS the cascade - hylla-cli open_storage destructures it away and apply_retractions receives no declaration. Caller wiring is in scope, or the declaration cannot reach the writer.",
+    "GDD reingest carries enrichment across UNCHANGED and states it has no seam for this. Decide explicitly what it does; do not leave it implicit."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

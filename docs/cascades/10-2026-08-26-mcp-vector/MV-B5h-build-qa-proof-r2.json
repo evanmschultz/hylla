@@ -1,0 +1,37 @@
+{
+  "id": "MV-B5h-build-qa-proof-r2",
+  "cascade": "mcp-vector",
+  "parent": "MV-B5",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "None rerun r2: MV-B5h",
+  "objective": "Confirm MV-B5h at commit 428ce8a2. THE CENTRAL CLAIM IS A NEGATIVE THE BUILDER ESTABLISHED AGAINST ITS OWN BRIEF: the mutation my acceptance clause prescribed does NOT reach the assertion under test, because a pre-existing typed-cause assert catches it twenty-four lines earlier. Re-establish that yourself. Then verify the substitute mutant - an over-reaching cleanup inside the refusal arm - is killed ONLY by the new neighbour assertion while every pre-existing assertion survives it. You hold no edit tool, so per CASCADE_METHODOLOGY 6.3 you may either request a build-persona re-verification or mark the mutation conclusion SUSPECTED and say so; do NOT reach for a shell write vector.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5h"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The assertion distinguishes a store where THIS ingest published nothing from a store that is simply empty. Seed a second artifact and assert it SURVIVES the refused ingest, alongside the refused artifact's absence.",
+    "MUTATE TO PROVE POWER: remove the Unresolvable early-return so the ingest fails later for a different reason, and show the strengthened assertion goes RED where the current one would pass. Paste it, then revert.",
+    "Do not weaken any other assertion in that test; the typed-cause and Display checks stay as they are."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B5h",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

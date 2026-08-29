@@ -1,0 +1,38 @@
+{
+  "id": "MV-B5j-build-qa-proof-r2",
+  "cascade": "mcp-vector",
+  "parent": "MV-B5",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "None rerun r2: MV-B5j",
+  "objective": "Confirm MV-B5j at commit 6669a8ce. The load-bearing claim is that a debug_assert downgrade of the precedence guard survives the whole suite under debug-assertions ON, and that both should_panic locks go red with debug-assertions OFF. RE-EXECUTE both stages yourself rather than trusting the paste. Then judge the FIX: it is a source-form test that slices the setter body out of the file via include_str on itself. Say whether that is the right instrument or a fragile one - it binds to source TEXT, so ask what ordinary refactor would break it and whether the failure message would tell a reader why. Verify the 400 test asserts a DISCRIMINATING substring, given both embedding variants render the sibling's literal.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5j"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The precedence guard is pinned so a debug_assert downgrade cannot pass silently. EXECUTE the downgrade mutation first and report whether it really survives today - the finding is SUSPECTED and may be wrong; if it does not survive, say so and skip the fix rather than building against a phantom.",
+    "The docstring at crates/hylla-fe-api/src/api.rs:1353-1360 attaches to the item it describes, and const ABSENT gets its own or none. Verify by GENERATED OUTPUT (cargo doc), not by reading the blank line back - that readback is the CASCADE_METHODOLOGY 6.1 declared-value shape.",
+    "The 400 test asserts the wire-visible BODY as well as the status, matching the sibling pattern it was copied from. Mutate the body content to prove the new assertion discriminates.",
+    "SWEEP: is any OTHER docstring in this file attached to the wrong item? The file has produced this defect twice now. Answer with the method used."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B5j",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

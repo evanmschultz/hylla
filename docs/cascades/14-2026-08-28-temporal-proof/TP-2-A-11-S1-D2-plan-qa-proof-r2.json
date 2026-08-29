@@ -1,0 +1,38 @@
+{
+  "id": "TP-2-A-11-S1-D2-plan-qa-proof-r2",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-11-S1-D2",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof rerun r2: TP-2-A-11-S1-D2",
+  "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Use rg -n, never rg -r. TARGET OBJECTIVE: The probe proved BOTH halves of the placement. The set must be computed while the prior map and the candidate set are both live, before cs is moved; the mark must fire after the apply, gated on the flag that distinguishes a real application from a replay.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The diff is called where the prior-state READER and the candidate set are both live. The prior map is MOVED into the reader before the call site, so a builder hunting the original binding by name will not find it there, and the resulting ids are bound to a local that survives the cs move.",
+    "The mark fires POST-apply, GATED ON outcome.newly_applied. A pre-apply mark double-marks: the probe measured the replay path returning a digest conflict carrying a freshly computed digest, which proves the candidate set is rebuilt on that path.",
+    "GATING ON CHECKPOINT-ABSENCE IS INSUFFICIENT AND THE PROBE PROVED IT: newly_applied false is reachable even when the earlier read saw no checkpoint. Only the flag discriminates.",
+    "THE DIGEST-CONFLICT PATH MARKS ZERO.",
+    "IT CALLS THE RETRACTION LANE'S WRITER, NEVER A SECOND COPY - observable as zero new production symbols on the write path, so a duplicate would show up as an added symbol rather than as a reviewer's impression.",
+    "FIRST assert the marked set is NON-EMPTY and EXACTLY the expected ids; THEN assert the replay adds no writes and leaves that set unchanged. Asserting only that a count is unchanged passes with ZERO marks on both ingests, which is the failure it was written to catch."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-11-S1-D2",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

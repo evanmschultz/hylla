@@ -1,0 +1,35 @@
+{
+  "id": "TP-2-plan-qa-proof-r2",
+  "cascade": "temporal-proof",
+  "parent": "TP-2",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof rerun r2: TP-2",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: The largest item in the cascade and the one the developer cares most about. Retraction and doc close-reopen are proof and probe. Summary invalidation is BUILD: INV-217 was written into SPEC today because the requirement existed nowhere, and Enrichment.review_due has a field, a column, an index and a fail-loud submit rejection but ZERO production writers.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A production writer marks containment ancestors review_due on a veracity transition and on a document revision.",
+    "The ready feed re-offers a review_due node instead of treating it as satisfied.",
+    "The invalidation frontier is a DECLARATION through hylla-config, never a compiled constant."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

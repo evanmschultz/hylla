@@ -1,0 +1,42 @@
+{
+  "id": "MV-V-b-build-qa-proof-r2",
+  "cascade": "mcp-vector",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "None rerun r2: MV-V-b",
+  "objective": "Confirm each acceptance clause of MV-V-b against PRODUCTION bytes and a re-run. RE-RUN THE END-TO-END TEST AND THE MUTATION YOURSELF - delete the dispatch branch and watch it go red. Verify the row read uses k strictly GREATER than the expected count and never the external sqlite3 count(*). Verify the new caller is genuinely production by locating the cfg(test) boundary, not by trusting a line number. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? The test embedder returns a CONSTANT vector, so nothing here can distinguish nodes by embedding VALUE.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "hylla_search::vector_search gains at least one PRODUCTION caller, in run_search. Verified by rg -n vector_search over crates and app/src-tauri/src, splitting hits into production and cfg-test and NAMING the cfg-test sites so the absence claim stays falsifiable per DL-200.",
+    "A HISTORICAL VERSION PIN IN VECTOR MODE IS REJECTED, NEVER SILENTLY ANSWERED FROM HEAD. The storage vector capability top_k at crates/hylla-storage/src/traits.rs:2341-2346 takes NO snapshot argument and its rustdoc at crates/hylla-storage/src/traits.rs:2338-2340 declares it HEAD-only, so a pin that does not resolve to HEAD would return HEAD rows while the caller believes it asked for history. THE TEST IS SEMANTIC, NOT SYNTACTIC: resolve the caller pin through the existing resolve_authority at crates/hylla-mcp/src/tools/search.rs:96, resolve a second BoundedRead for the same artifact and branch at the literal pin spelling @LATEST, and reject when the two resolved at predicates differ. Reusing resolve_authority is REQUIRED - the private head_committed at crates/hylla-mcp/src/authority_gate.rs:202 must NOT be duplicated, because a second copy of the working-band collapse rule is exactly the drift this avoids. Falsifiable: a vector-mode search pinned at a snapshot older than HEAD that returns hits instead of erroring. A pin spelled snapshot:N where N IS head must SUCCEED - a syntactic @LATEST-only rule would wrongly refuse every lagom-pinned spawn and is forbidden.",
+    "version_range and cursor are ALSO rejected in vector mode, by the same typed error, naming which combination was unsupported. Reason, not nicety: vector_search returns a plain Vec of SearchHit with no Page, so a carried cursor could only be ignored and a carried range could only be dropped - the silent-input-ignored half of NO SILENT CAPS that deny_unknown_fields exists to prevent. The vector arm therefore reports truncated false and next_cursor none, which is the truth for an unpaged top-k.",
+    "k is REQUIRED and has NO default. The u32 from VectorMode converts through NonZeroU32::new with the EXISTING ToolError ZeroBound variant at crates/hylla-mcp/src/tools/search.rs:55-59 on zero, matching crates/hylla-mcp/src/tools/analytics.rs:297. No clamp, no cap, no fallback k anywhere on the path.",
+    "A vector-less corpus returns the typed SearchError VectorUnavailable from crates/hylla-search/src/vector.rs:33 through ToolError Search, surfaced as a typed MCP error and NEVER an empty hit list. Tested against a REAL libsql store with no configured vector dimension - hylla-storage-libsql is already a dev-dependency at crates/hylla-mcp/Cargo.toml:45 - mirroring the existing case at crates/hylla-search/src/vector.rs:108.",
+    "THE QUERY EMBED IS FAIL-LOUD AND UNCAPPED. The query text is embedded through the server content-embedding runtime MV-D lands, whose embedder accessor returns the port declared at crates/hylla-ingest/src/embedding.rs:594, via Embedder::embed at crates/hylla-llm/src/traits.rs:100 which takes a slice of str and returns a Vec of Vec of f32. An empty or short response is a typed error, never an index panic. THE SPEC section 6.3.2 resummarize-split-reject fallback is NOT applied to a QUERY - it governs content nodes, and resummarizing a user's query would change what was asked. An over-cap query surfaces the provider's typed LlmError unchanged.",
+    "THE KEYWORD PATH IS UNCHANGED. A request with no mode produces byte-identical behaviour to today: same SearchQuery construction at crates/hylla-mcp/src/tools/search.rs:326-335, same search_weighted call, same reinforce. Locked by re-running the existing search tests unmodified.",
+    "Hylla selects NO provider, model, dimension or k the user did not declare. No numeric dimension, model string, provider name or default k literal is introduced by this droplet."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

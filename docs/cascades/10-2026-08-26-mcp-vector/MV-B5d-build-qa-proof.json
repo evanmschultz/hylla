@@ -7,7 +7,7 @@
   "lens": null,
   "title": "proof twin for MV-B5d",
   "objective": "Confirm MV-B5d. RE-RUN the app-scoped nextest yourself and confirm 360/360. Verify the runtime is attached via hylla_fe_api::testing and NOT a hylla-ingest dependency. MOST IMPORTANTLY verify the test proves embeddings LAND rather than that the refusal stopped firing: confirm summary.embedded comes from the real IngestReport, that rows are read back through the REAL index via Storage::vector().top_k, that probe_k is STRICTLY GREATER than expected rows per DL-192, and that the assertion is scope-filtered to the fixture artifact rather than a global tally. Confirm no external sqlite3 count(*) is used anywhere.",
-  "status": "complete",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-B5d"
@@ -36,9 +36,15 @@
   "require_children_complete": false,
   "target_id": "MV-B5d",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SUPERSEDED, NOT OVERRULED. Its paired lens REFUTED this same contract, and a refutation IS the verdict - so this sealing result graded a contract that no longer stands. Marked failed as superseded and re-minted, because the corrected contract needs a fresh instrument rather than an inherited pass. Measured: two oracles closed on exactly this split were later proven defective by an executed mutant, and the refuting lens had named the failure first."
+    }
+  ],
   "outcome": {
-    "verdict": "supported",
+    "verdict": "supported (SUPERSEDED by the paired refutation)",
     "evidence": [
       "361/361 app-scoped tauri gate re-run BY THE TWIN with the named test PASS at index 41. Record said 360/360; later droplets added one test, so the count GREW - drift, not regression",
       "Clause 1 VERIFIED: rg hylla-ingest app/src-tauri/Cargo.toml = ZERO; the seam is fe-api lib.rs:34-35 re-exporting hylla_ingest::testing under cfg(feature), consumed at hylla.rs:357",

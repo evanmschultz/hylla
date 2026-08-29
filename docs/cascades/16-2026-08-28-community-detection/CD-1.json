@@ -9,7 +9,9 @@
   "objective": "SPEC DES-140 at SPEC.md:443-449 names Infomap and the map equation as the objective. Determine whether a Rust implementation is admissible under HYLLA.md section 2, and surface the Infomap-versus-Leiden choice to the developer as an evidenced FORK rather than resolving it. Web search in this planning session found NO dedicated Infomap crate. Only scirs2-graph claims one among many algorithms, and crates.io API calls returned empty output from the sandbox, so version, release date, yank flag, licence and RUSTSEC status are all UNVERIFIED. Leiden has several candidates such as leiden-rs, single-clustering, xgraph and graphrs, and Leiden is ALSO what the parity floor itself runs, so a Leiden choice makes the CD-2 baseline an apples-to-apples comparison while Infomap partitions a flow model and will systematically differ from graphify output. The DES-140 counter-argument is on the record: modularity carries a resolution limit, so a fixed gamma is not a neutral default. Produce a per-candidate ledger and a fork memo. Resolve nothing.",
   "status": "pending",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "CD-SEAL"
+  ],
   "paths": [
     "docs/DEPENDENCIES.md"
   ],

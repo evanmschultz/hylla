@@ -1,0 +1,39 @@
+{
+  "id": "MV-B1b-build-qa-proof-r2",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "None rerun r2: MV-B1b",
+  "objective": "Confirm each acceptance clause of MV-B1b against PRODUCTION bytes and a re-run. RE-RUN BOTH MUTATIONS YOURSELF: empty the records, and separately substitute a PLAUSIBLE WRONG reason. The second is the one that matters - it proves the reported reason is TRUE rather than merely present. Verify the rejection is driven by the real pipeline against the declared cap, not constructed. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? A field carrying a confident FALSEHOOD is worse than an absent field.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B1b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The MCP ingest result carries the per-node rejection REASONS, not just counts. A new wire DTO is EXPECTED here and is the reason this is its own droplet - the receipt's own types are foreign and carry no schema derive.",
+    "A NAMED TEST DRIVES A REAL REJECTION and asserts the caller can identify WHICH node and WHY. The sibling droplet already built a fixture that trips the real cap with twenty thousand distinct numbered words - reuse that rather than inventing another, and do NOT assert a constructed value.",
+    "Assert on the SERIALIZED wire, as the sibling did. A field that exists in Rust but does not survive serialization is not observable by an MCP caller, which is the only caller that matters here.",
+    "STATE PRECISELY what remains unobservable afterwards, if anything. Two droplets in a row have had to correct an over-claim on this invariant; the record must say what is true, not what is nearly true.",
+    "cargo check --workspace --all-targets --all-features is green - the output type is pub and a JsonSchema wire type, and --all-features is load-bearing for the required-features devserver bin."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B1b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,34 @@
+{
+  "id": "TP-1-plan-qa-falsification-r3",
+  "cascade": "temporal-proof",
+  "parent": "TP-1",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "falsification rerun r3: TP-1",
+  "objective": "RE-RUN after correction. Round 1 (TP-1-plan-qa-falsification) REFUTED this target and its findings have been applied; the blocker-failure re-QA invariant requires the lens to run again against the CORRECTED bytes, because a fix is not evidence - the re-run is. Round 1 is terminal per DL-212 and cannot be reopened, so this is a fresh node and round 1's refutation stays visible in history. TARGET OBJECTIVE: PROOF lane plus one probe recording a known RED. Dev ruled the fix for the RED belongs to cascade 01-t0-eviction, not here.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The sound half is proven green against real libsql and real bage.",
+    "The broken half is captured as executed RED output, recorded as evidence, and NOT fixed here."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-1",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

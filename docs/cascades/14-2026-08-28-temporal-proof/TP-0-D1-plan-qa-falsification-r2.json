@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "ROUND 2 \u2014 plan-QA falsification: TemporalGitFixture builds a hash-stable git repo from a recipe",
   "objective": "RE-RUN after correction. Round 1 (TP-0-D1-plan-qa-falsification) REFUTED this target and its findings have been applied; the blocker-failure re-QA invariant requires the lens to run again against the CORRECTED bytes, because a fix is not evidence - the re-run is. Round 1 is terminal per DL-212 and cannot be reopened, so this is a fresh node and round 1's refutation stays visible in history. TARGET OBJECTIVE: A reusable generator that leaves NOTHING to the environment. Reuse the gix dependency already in hylla-ingest rather than shelling out to git, consistent with the V1c-gix ruling at crates/hylla-ingest/src/git.rs.",
-  "status": "complete",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -29,9 +29,15 @@
   "require_children_complete": false,
   "target_id": "TP-0-D1",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SUPERSEDED, NOT OVERRULED. Its paired lens REFUTED this same contract, and a refutation IS the verdict - so this sealing result graded a contract that no longer stands. Marked failed as superseded and re-minted, because the corrected contract needs a fresh instrument rather than an inherited pass. Measured: two oracles closed on exactly this split were later proven defective by an executed mutant, and the refuting lens had named the failure first."
+    }
+  ],
   "outcome": {
-    "verdict": "supported",
+    "verdict": "supported (SUPERSEDED by the paired refutation)",
     "evidence": [
       "Sol round 6, HIGH, cross-family: docs/evidence/TP_R6_SOL_FALSIFICATION.jsonl",
       "Verdict line SUPPORTED in that capture's final agent_message."

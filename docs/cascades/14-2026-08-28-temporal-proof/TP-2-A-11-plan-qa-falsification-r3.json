@@ -1,0 +1,34 @@
+{
+  "id": "TP-2-A-11-plan-qa-falsification-r3",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-11",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "falsification rerun r3: TP-2-A-11",
+  "objective": "RE-RUN after correction. Round 1 (TP-2-A-11-plan-qa-falsification) REFUTED this target and its findings have been applied; the blocker-failure re-QA invariant requires the lens to run again against the CORRECTED bytes, because a fix is not evidence - the re-run is. Round 1 is terminal per DL-212 and cannot be reopened, so this is a fresh node and round 1's refutation stays visible in history. TARGET OBJECTIVE: INV-217's SECOND trigger: a paper, book or ebook re-ingested at a NEW EDITION marks its containment ancestors stale. Deliberately NOT a droplet - the hook point is UNLOCATED. The ingest pipeline is very large with five public entry points all funnelling into one inner fn, and 'which nodes changed in this run' is not obviously available where the writer would be called. Pricing that as a droplet would be inferring over a seam nobody has established.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Its REQUIRED FIRST ACT is a probe that LOCATES the post-candidate-apply site carrying the changed-node set. No droplet is sized until that probe reports.",
+    "Once located, a document re-ingest at a new edition marks containment ancestors stale through the same writer the retraction leg uses - not a second copy."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-11",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

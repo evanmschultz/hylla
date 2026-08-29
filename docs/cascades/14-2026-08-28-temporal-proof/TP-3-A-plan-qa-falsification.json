@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification: Sub-plan: indexed git-hash point lookup",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: MANDATORY SUB-PLAN. snapshot_versions() SELECTs every mapping row for the artifact and the hash walk happens in Rust, even though a partial UNIQUE index on git_hash already exists. A narrow storage method plus its libsql impl plus caller changes plus every impl Storage double is at least three symbols across more than three files.",
-  "status": "complete",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -30,9 +30,15 @@
   "require_children_complete": false,
   "target_id": "TP-3-A",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SUPERSEDED, NOT OVERRULED. Its paired lens REFUTED this same contract, and a refutation IS the verdict - so this sealing result graded a contract that no longer stands. Marked failed as superseded and re-minted, because the corrected contract needs a fresh instrument rather than an inherited pass. Measured: two oracles closed on exactly this split were later proven defective by an executed mutant, and the refuting lens had named the failure first."
+    }
+  ],
   "outcome": {
-    "verdict": "supported",
+    "verdict": "supported (SUPERSEDED by the paired refutation)",
     "evidence": [
       "Sol HIGH, cross-family: partial-index usage confirmed by executed EXPLAIN QUERY PLAN with the = operator; resolve_version_range's full-row fold confirmed necessary; two corrections folded into acceptance (preserve corruption checks, exact = operator)."
     ],

@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "ROUND 2 \u2014 Sub-plan: indexed git-hash point lookup",
   "objective": "RE-RUN because the TARGET'S CONTRACT CHANGED after round 1 graded it. A twin authored at mint time and never refreshed grades the plan as it was, not as it is - a lens measured four twins still grading a compile-red plan QA had already rejected. Round 1 stays in history; its verdict was about a superseded contract. TARGET OBJECTIVE: MANDATORY SUB-PLAN. snapshot_versions() SELECTs every mapping row for the artifact and the hash walk happens in Rust, even though a partial UNIQUE index on git_hash already exists. A narrow storage method plus its libsql impl plus caller changes plus every impl Storage double is at least three symbols across more than three files.",
-  "status": "complete",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -31,9 +31,15 @@
   "require_children_complete": false,
   "target_id": "TP-3-A",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SUPERSEDED, NOT OVERRULED. Its paired lens REFUTED this same contract, and a refutation IS the verdict - so this sealing result graded a contract that no longer stands. Marked failed as superseded and re-minted, because the corrected contract needs a fresh instrument rather than an inherited pass. Measured: two oracles closed on exactly this split were later proven defective by an executed mutant, and the refuting lens had named the failure first."
+    }
+  ],
   "outcome": {
-    "verdict": "supported",
+    "verdict": "supported (SUPERSEDED by the paired refutation)",
     "evidence": [
       "acceptance EXACT-MATCH to TP-3-A. All 4 clauses byte-verified. Clause 1, the partial unique index is real at schema.rs:149-151 with WHERE git_hash IS NOT NULL, and the existing equality form is already used at mapping.rs:251, so the operator argument holds. Clause 2, snapshot_versions at mapping.rs:97-114 selects every row for the artifact and hydrates through hydrate_snapshot_version at mapping.rs:291, which is the hydration the point query must reuse. Clause 3, DefaultOnlyStore is real at traits.rs:2635-2638 so the defaulted-method trap is live, and rg counts 11 impl Storage for sites, 4 production including the declaration and 7 test or fixture, all 11 covered by droplets TP-3-A-1 2 2b 2c 2d 3. Clause 4, resolve_version_range survives untouched and no droplet names it, and no artifact branch scheme version index exists in schema.rs. The only PRODUCTION snapshot_versions caller is authority_gate.rs:340, which TP-3-A-3 owns, so the plan-level path resolve.rs is a harmless superset. Six droplets, max 2 symbols and 35 prod LOC and 2 prod files, all inside DL-143"
     ],

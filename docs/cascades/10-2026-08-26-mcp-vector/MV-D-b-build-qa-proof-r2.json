@@ -1,0 +1,40 @@
+{
+  "id": "MV-D-b-build-qa-proof-r2",
+  "cascade": "mcp-vector",
+  "parent": "MV-D",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "None rerun r2: MV-D-b",
+  "objective": "Confirm each acceptance clause against PRODUCTION bytes. The load-bearing claims are that the lock test passed UNMODIFIED and that open_storage's signature and callers are untouched - verify both by diff and by count, not by reading the report.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-D-b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "crates/hylla-cli/src/cmd/common.rs exposes pub async fn open_corpus_with_cascade returning the opened LibsqlStorage together with the Cascade it was resolved from and the Option Resolved NonZeroU32 width, all derived from exactly ONE build_cascade call.",
+    "open_storage at crates/hylla-cli/src/cmd/common.rs:431 keeps a byte-identical public signature and delegates. rg -n open_storage over crates/hylla-cli/src shows the same three production call sites at crates/hylla-cli/src/cmd/serve.rs, crates/hylla-cli/src/cmd/skill.rs and crates/hylla-cli/src/cmd/retraction.rs, all UNEDITED.",
+    "replacement_opener_has_exactly_two_non_test_callers at crates/hylla-cli/src/cmd/common.rs:864 PASSES UNMODIFIED. Editing that test to accommodate this change is a FAILURE of this droplet, not a fix.",
+    "A new test proves single-cascade agreement: the Cascade returned alongside the storage resolves the SAME width the storage was opened at. Falsifier - two independently built cascades could disagree after a mid-run env edit, which is the exact hazard crates/hylla-ingest/src/content_runtime.rs:206-209 documents.",
+    "Hylla selects NO provider, model, dimension or timeout: no numeric dimension, model string, provider name or timeout literal is introduced into PRODUCTION code by this droplet.",
+    "cargo check --workspace --all-targets --all-features is clean. app/src-tauri is EXCLUDED from the workspace so that check cannot see a break there - BYTE-VERIFIED SAFE HERE because app/src-tauri/Cargo.toml:65-71 does not depend on hylla-cli."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-D-b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

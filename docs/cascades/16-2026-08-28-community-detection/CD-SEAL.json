@@ -10,8 +10,14 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
+    "CD-plan-qa-falsification",
     "CD-plan-qa-proof",
-    "CD-plan-qa-falsification"
+    "CD-3-plan-qa-proof",
+    "CD-3-plan-qa-falsification",
+    "CD-4-plan-qa-proof",
+    "CD-4-plan-qa-falsification",
+    "CD-5-plan-qa-proof",
+    "CD-5-plan-qa-falsification"
   ],
   "paths": [],
   "crates": [],

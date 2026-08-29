@@ -10,14 +10,14 @@
   "status": "complete",
   "risky": true,
   "blocked_by": [
-    "MV-plan-qa-proof",
-    "MV-plan-qa-falsification",
-    "MV-D-plan-qa-proof",
-    "MV-D-plan-qa-falsification",
-    "MV-B4-plan-qa-proof",
     "MV-B4-plan-qa-falsification",
+    "MV-B4-plan-qa-proof",
+    "MV-D-plan-qa-falsification",
+    "MV-D-plan-qa-proof",
+    "MV-V-plan-qa-falsification",
     "MV-V-plan-qa-proof",
-    "MV-V-plan-qa-falsification"
+    "MV-plan-qa-falsification",
+    "MV-plan-qa-proof"
   ],
   "paths": [],
   "crates": [],

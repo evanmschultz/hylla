@@ -1,0 +1,37 @@
+{
+  "id": "TP-2-A-8d-build-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "Build-QA falsification: TP-2-A-8d",
+  "objective": "Attack to REFUTE. Hunt: a clause no test can fail; a vacuous shape; a clause grading a SPELLING; a COMPILED DEFAULT reintroduced to keep a test green; a clause with no placeable site inside the declared paths; an over-budget droplet. TARGET OBJECTIVE: THE DECLARATION REACHES ONE HOST OF THREE. TP-2-A-8b adds the frontier layer to the CLI cascade only. MCP builds its own cascade at crates/hylla-mcp/src/lib.rs:413 and fe-api/devserver at crates/hylla-fe-api/src/api.rs:37, each pushing the weights defaults alone - so under a missing-key-is-typed-error resolver neither can resolve a frontier at all, and both construct IngestPipeline in production. A declaration one host of three can satisfy is not a declaration; it is a CLI feature with two silent holes.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-2-A-8d"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "BOTH remaining production hosts push the frontier defaults layer into their cascade, so all three resolve the same key through the same authority.",
+    "A HOST THAT OMITS THE LAYER FAILS LOUD AT RESOLUTION, never falls back. FALSIFIER: removing the layer from either host and still ingesting successfully.",
+    "The three hosts resolve to the SAME value for the same declaration - asserted across hosts, not per host, because two hosts agreeing with themselves is not agreement."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-8d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

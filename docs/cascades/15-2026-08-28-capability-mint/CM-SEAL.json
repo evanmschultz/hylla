@@ -10,8 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "CM-7-plan-qa-falsification-r3",
-    "CM-7-plan-qa-proof",
+    "CM-7-plan-qa-falsification-r4",
+    "CM-7-plan-qa-proof-r2",
     "CM-plan-qa-falsification-r4",
     "CM-plan-qa-proof-r2"
   ],

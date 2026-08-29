@@ -1,0 +1,40 @@
+{
+  "id": "MV-B4-e4c-build-qa-proof-r2",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "None rerun r2: MV-B4-e4c",
+  "objective": "Confirm each acceptance clause of MV-B4-e4c against real bytes and a re-run. RE-RUN BOTH PROBES YOURSELF - swap the multi-connection test onto the one-shot entry point and watch it refuse on connection two; weaken the route check and watch the 404 arm fail. Verify the ELEVEN existing one-shot callers are untouched in signature AND behaviour, including the non-2xx and malformed-body cases. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? A single-connection test passes against either shape and proves nothing.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B4-e4c"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A multi-connection static-body entry point exists, replaying the CALLER-SUPPLIED bytes verbatim to every connection, and using the shared ERROR reason branch for non-2xx rather than the unconditional OK the duplicate emits.",
+    "THE EXISTING ONE-SHOT ENTRY POINT IS UNCHANGED. Eleven call sites depend on it and some may rely on the port closing after one request. Prefer adding an entry point over changing one. If you believe they should be unified, REPORT that rather than doing it - the blast radius is the reason this is a separate droplet.",
+    "FIX THE FALSE COMMENT at crates/hylla-test-support/src/fixture_server.rs:260-262. It states 'The DELETED guard.rs copy emitted OK'. THAT COPY IS NOT DELETED - it is live at crates/hylla-llm/src/guard.rs:292. A comment asserting a false fact about the tree is worse than a style violation. It also breaks section 8 twice: it describes a prior version of the code and names a decision number as narrative. Re-derive the line numbers. State what the test locks and why, in the present tense, or say nothing.",
+    "std::net plus already-present dependencies only. No mock-HTTP crate, no Cargo.toml edit. The WIRE-fixture boundary holds: replay caller bytes, never synthesize provider-shaped data.",
+    "A test proves MULTIPLE connections each receive the SAME caller-supplied bytes. Make it impossible to pass with a one-shot server - a single-connection test would pass against either.",
+    "FOLDED IN FROM THE MV-B4-e4 FALSIFICATION - same file, and a colliding sibling is what the seal forbids. The fixture DISCARDS the HTTP request line entirely: method, path and model are ignored, so a request to the WRONG PATH or with the WRONG METHOD still succeeds provided its body carries countable input. It therefore proves a loopback dial and JSON arity handling, NOT that the declared embeddings route was exercised. Make the fixture assert the route it claims to serve, and keep the WIRE-fixture boundary - checking method and path is protocol, not provider semantics."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B4-e4c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

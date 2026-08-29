@@ -1,0 +1,39 @@
+{
+  "id": "MV-V-e-build-qa-proof-r2",
+  "cascade": "mcp-vector",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "None rerun r2: MV-V-e",
+  "objective": "Confirm MV-V-e. Verify the oracle at crates/hylla-mcp/src/lib.rs resolves each documented wire name through PRODUCTION registry::find rather than a local list, and that it does NOT reuse the fragile view.rs backtick-pair census. Verify the false 'four' count is gone and carries no replacement count. Verify the gdd module doc now names the module's real eight-tool surface by reading crates/hylla-mcp/src/tools/gdd.rs. Re-run the crate suite. You hold NO EDIT TOOL so you cannot re-run the two discrimination mutations - do not attempt a shell write vector; label any conclusion about them SUSPECTED (CASCADE_METHODOLOGY 6.3).",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-e"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Every hylla_* wire name appearing in a lib.rs module doc is a live REGISTRY entry, enforced by a TEST rather than by this droplet having looked once. That test is the deliverable; the three corrections are its first passing input.",
+    "The test must DISCRIMINATE per CASCADE_METHODOLOGY section 6.1: add a fabricated hylla_notatool to a module doc and show it goes red; remove a real name and show it goes red. Paste both. A test that only counts is not a lock.",
+    "Judge claims (2) and (3) on real bytes and say which you changed and which you left, with the reason. A planned-but-unshipped tool may warrant a caveat rather than a listing; do not manufacture a rewrite to make the record tidy.",
+    "The 'four' count at crates/hylla-mcp/src/lib.rs:29-30 is corrected, or the sentence is restructured so it carries no count at all. A count in prose that nothing checks is the same class as the wire names.",
+    "SAY WHETHER any OTHER unoracled wire-fact prose survives in this crate after your change."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-e",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

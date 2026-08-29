@@ -1,0 +1,38 @@
+{
+  "id": "MV-B5d-build-qa-proof-r2",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "None rerun r2: MV-B5d",
+  "objective": "Confirm MV-B5d. RE-RUN the app-scoped nextest yourself and confirm 360/360. Verify the runtime is attached via hylla_fe_api::testing and NOT a hylla-ingest dependency. MOST IMPORTANTLY verify the test proves embeddings LAND rather than that the refusal stopped firing: confirm summary.embedded comes from the real IngestReport, that rows are read back through the REAL index via Storage::vector().top_k, that probe_k is STRICTLY GREATER than expected rows per DL-192, and that the assertion is scope-filtered to the fixture artifact rather than a global tally. Confirm no external sqlite3 count(*) is used anywhere.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5d"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "hylla::tests::graph_head_command_advances_after_a_real_write PASSES, and the app/-scoped nextest run goes 360/360. Paste literal before and after output.",
+    "The runtime is attached through hylla_fe_api::testing - the fe-api seam - NOT by adding a hylla-ingest dependency. Falsifiable: rg 'hylla-ingest' app/src-tauri/Cargo.toml must stay ZERO.",
+    "THE TEST MUST NOW PROVE EMBEDDINGS ACTUALLY LAND, not merely that ingest stopped refusing. Assert an embedding row exists per eligible content node, read back through the real index. A test that only stops failing proves the refusal was silenced, not that the invariant holds - and that is the section 6.1 vacuous class.",
+    "Do NOT weaken or delete the refusal. The NotDeclared path must still refuse; state which test still covers it."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B5d",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

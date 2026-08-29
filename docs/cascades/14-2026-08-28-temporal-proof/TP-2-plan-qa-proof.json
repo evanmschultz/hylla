@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "plan-QA proof: Document revision, retraction, and summary invalidation",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: The largest item in the cascade and the one the developer cares most about. Retraction and doc close-reopen are proof and probe. Summary invalidation is BUILD: INV-217 was written into SPEC today because the requirement existed nowhere, and Enrichment.review_due has a field, a column, an index and a fail-loud submit rejection but ZERO production writers.",
-  "status": "complete",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -30,9 +30,15 @@
   "require_children_complete": false,
   "target_id": "TP-2",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SUPERSEDED, NOT OVERRULED. Its paired lens REFUTED this same contract, and a refutation IS the verdict - so this sealing result graded a contract that no longer stands. Marked failed as superseded and re-minted, because the corrected contract needs a fresh instrument rather than an inherited pass. Measured: two oracles closed on exactly this split were later proven defective by an executed mutant, and the refuting lens had named the failure first."
+    }
+  ],
   "outcome": {
-    "verdict": "supported",
+    "verdict": "supported (SUPERSEDED by the paired refutation)",
     "evidence": [
       "SPEC.md:139 INV-217 verbatim. enrichment.rs:64 field. schema.rs:83 plus :302 column. apply.rs:1148-1152 CasDrift reject. All 5 review_due=true sites sit past a cfg-test boundary - advance.rs:2237 vs :1475, schema.rs:940 vs :621, apply.rs:3758 vs :3285, checkpoint_digest.rs:1124 vs :697, contract.rs:786 in test-support - so ZERO PRODUCTION writers holds. MEDIUM FINDING: no index on review_due. Only idx_nodes_enrichment_status schema.rs:329-332 exists, keyed on enrichment_status. The and-an-index clause is false, inherited from SPEC.md:139."
     ],

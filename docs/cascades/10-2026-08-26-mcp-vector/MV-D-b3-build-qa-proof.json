@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: a test fixture emitting a complete embedding declaration in hylla-test-support does what its acceptance claims",
   "objective": "Confirm each acceptance clause of MV-D-b3 against PRODUCTION bytes and a re-run of its named tests. Re-derive every line number; this tree moved repeatedly today. THE HOUSE DEFECT, and it has now shipped FOUR times in this repo including once today: a test that asserts DECLARED VALUES rather than EXECUTED BEHAVIOUR, and therefore cannot fail for the reason the code exists. MV-B4-e1's helper test read back a model name, a dimension and a cap, passed, and hid an embedder that could not embed. For every assertion in scope, ask what would have to break for it to go red - and if the answer is 'nothing the droplet is about', say so.",
-  "status": "complete",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-D-b3"
@@ -50,10 +50,15 @@
       "ts": "2026-08-26",
       "author": "orchestrator",
       "body": "THE DECLARED GAP IS REAL AND BOUNDED, verified from the manifest rather than taken on trust: hylla-test-support depends on neither a TOML parser nor hylla-config, so the crate genuinely cannot assert parse-validity, and NO hand-rolled parser was smuggled in - the test uses only substring checks. ON THE HOUSE DEFECT the lens drew the distinction I wanted: this test is PRESENCE-ONLY, but it CAN go red for the reason the fixture exists, because a dropped leaf produces the consumer's typed reject. So it is not the vacuous class that broke the sibling helper - and the base-url guard test IS a real behavioural lock. It also closed planner unknown U9 in passing: the fixture server's URL shape is accepted by the production parser."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SUPERSEDED, NOT OVERRULED. Its paired lens REFUTED this same contract, and a refutation IS the verdict - so this sealing result graded a contract that no longer stands. Marked failed as superseded and re-minted, because the corrected contract needs a fresh instrument rather than an inherited pass. Measured: two oracles closed on exactly this split were later proven defective by an executed mutant, and the refuting lens had named the failure first."
     }
   ],
   "outcome": {
-    "verdict": "supported",
+    "verdict": "supported (SUPERSEDED by the paired refutation)",
     "evidence": [
       "All 12 ContentRuntimeError variants mapped to covering leaves; no gap",
       "auth_mode none + key_env_var is a hard typed reject (providers.rs:213-217), spot-checked",

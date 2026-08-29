@@ -1,0 +1,40 @@
+{
+  "id": "MV-D-b3-build-qa-proof-r2",
+  "cascade": "mcp-vector",
+  "parent": "MV-D",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "None rerun r2: MV-D-b3",
+  "objective": "Confirm each acceptance clause of MV-D-b3 against PRODUCTION bytes and a re-run of its named tests. Re-derive every line number; this tree moved repeatedly today. THE HOUSE DEFECT, and it has now shipped FOUR times in this repo including once today: a test that asserts DECLARED VALUES rather than EXECUTED BEHAVIOUR, and therefore cannot fail for the reason the code exists. MV-B4-e1's helper test read back a model name, a dimension and a cap, passed, and hid an embedder that could not embed. For every assertion in scope, ask what would have to break for it to go red - and if the answer is 'nothing the droplet is about', say so.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-D-b3"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "crates/hylla-test-support/src/fixtures.rs exposes a pub fn taking a base_url and returning the complete models.embed_content TOML declaration plus its provider route, exported from crates/hylla-test-support/src/lib.rs.",
+    "auth_mode is none, so the fixture requires NO environment variable and NO secret. A fixture that names a key env var is a FAILURE of this droplet.",
+    "A test in crates/hylla-test-support asserts the emitted text parses as TOML and contains all eight declared leaves. It CANNOT assert resolution, because hylla-test-support depends on neither hylla-config nor hylla-ingest and adding either is an ORCH dependency decision that this droplet must NOT take.",
+    "crates/hylla-test-support/Cargo.toml is UNCHANGED. Builders never add dependencies - a droplet that needs one reports BLOCKED to orch.",
+    "No fifth EMBED_CONTENT_ALGO definition is introduced. Four already exist, at crates/hylla-ingest/src/content_runtime.rs:31, crates/hylla-cli/src/cmd/common.rs:178, crates/hylla-fe-api/src/bin/devserver.rs:113 and app/src-tauri/src/hylla.rs:243. The fixture spells the table header in its TOML text, which is not a fifth definition.",
+    "cargo check --workspace --all-targets --all-features is clean. This droplet adds a pub item to hylla-test-support, a crate depended on by many others, so --all-features is load-bearing. app/src-tauri is EXCLUDED from the workspace and that check cannot see a break there - byte-verified safe here because app/src-tauri/Cargo.toml:65-71 does not depend on hylla-test-support."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-D-b3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,37 @@
+{
+  "id": "MV-B5b-build-qa-proof-r2",
+  "cascade": "mcp-vector",
+  "parent": "MV",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "None rerun r2: MV-B5b",
+  "objective": "Confirm MV-B5b against real bytes. Verify build_state_from resolves through the fe-api re-exported resolver and NOT a Tauri-local copy; verify the shadowing local EMBED_CONTENT_ALGO is gone and the shared one is used. Verify the app cannot panic on an unresolvable route by tracing every path from init_state through build_state_from - name the code that proves the Err is consumed rather than propagated. Re-run the app-scoped nextest yourself with CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri; a workspace command is NOT evidence because app/src-tauri is workspace-EXCLUDED.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B5b"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Tauri ingest of a fixture containing ELIGIBLE content SUCCEEDS with embeddings, through the SAME shared resolver - no fifth copy of the algo constant, no Tauri-local resolution.",
+    "THE GATE USED IS app/-SCOPED AND IS NAMED IN THE REPORT WITH LITERAL OUTPUT. A workspace check does not compile this crate and is NOT acceptance evidence here. Pin CARGO_TARGET_DIR to the standing Tauri gate dir per HYLLA.md section 11 - never mktemp -d (DL-167).",
+    "RED-BEFORE IS DEMONSTRATED: with MV-B5a landed and this droplet not yet applied, the app/-scoped check FAILS to compile. That red is the whole justification for this node, so it is reported with literal output rather than asserted."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B5b",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

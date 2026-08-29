@@ -1,0 +1,35 @@
+{
+  "id": "TP-0-plan-qa-proof-r3",
+  "cascade": "temporal-proof",
+  "parent": "TP-0",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof rerun r3: TP-0",
+  "objective": "RE-RUN after correction. Round 1 (TP-0-plan-qa-proof) REFUTED this target and its findings have been applied; the blocker-failure re-QA invariant requires the lens to run again against the CORRECTED bytes, because a fix is not evidence - the re-run is. Round 1 is terminal per DL-212 and cannot be reopened, so this is a fresh node and round 1's refutation stays visible in history. TARGET OBJECTIVE: Everything downstream is blocked on this. A temporal proof over a non-reproducible history proves nothing, so the git fixture must predetermine file bytes and modes, parent topology, author and committer identity, timestamps and timezone, and refs, then ASSERT the resulting commit hashes. The corpus must be isolated: an isolated HYLLA_DATA_DIR that refuses to run if it resolves to the G12 dogfood root or the versioned FE3b fixture.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Two builds in two temp dirs produce byte-identical commit hashes, asserted not claimed.",
+    "The corpus refuses to run unless its resolved path is provably neither the dogfood root nor the FE3b fixture.",
+    "A missing embedding declaration makes ingest reject BEFORE mutation (DL-161), asserted as a negative case."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-0",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

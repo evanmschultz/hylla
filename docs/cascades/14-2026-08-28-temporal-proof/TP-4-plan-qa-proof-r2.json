@@ -1,0 +1,35 @@
+{
+  "id": "TP-4-plan-qa-proof-r2",
+  "cascade": "temporal-proof",
+  "parent": "TP-4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof rerun r2: TP-4",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: PROOF ONLY. This is the scope expected to be weakest and it turned out strongest - reads.rs already restricts historical reads to the committed band carefully, with a correlated NOT-EXISTS for the hard cases. One probe on the HEAD-read gap.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Working rows are invisible to every historical committed read, proven through the production path.",
+    "Abandon leaves zero residue.",
+    "Promotion closes pre-session rows at the right snapshot and deletes working residue, both asserted on committed state. ONE-TRANSACTION ATOMICITY IS NOT CLAIMED AS A TEST OUTCOME: TP-4-D2 records in unknowns[] that no reachable post-first-mutation failure can be arranged, so an assertion of 'no intermediate state' would pass without evidence. Atomicity here is construction-only, and the record says so rather than implying otherwise."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-4",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

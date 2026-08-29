@@ -10,7 +10,8 @@
   "status": "pending",
   "risky": false,
   "blocked_by": [
-    "CD-1"
+    "CD-1",
+    "CD-SEAL"
   ],
   "paths": [
     "crates/hylla-config/src/community.rs",

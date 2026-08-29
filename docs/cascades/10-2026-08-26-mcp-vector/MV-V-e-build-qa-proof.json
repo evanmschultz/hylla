@@ -7,7 +7,7 @@
   "lens": null,
   "title": "proof twin for MV-V-e",
   "objective": "Confirm MV-V-e. Verify the oracle at crates/hylla-mcp/src/lib.rs resolves each documented wire name through PRODUCTION registry::find rather than a local list, and that it does NOT reuse the fragile view.rs backtick-pair census. Verify the false 'four' count is gone and carries no replacement count. Verify the gdd module doc now names the module's real eight-tool surface by reading crates/hylla-mcp/src/tools/gdd.rs. Re-run the crate suite. You hold NO EDIT TOOL so you cannot re-run the two discrimination mutations - do not attempt a shell write vector; label any conclusion about them SUSPECTED (CASCADE_METHODOLOGY 6.3).",
-  "status": "complete",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-V-e"
@@ -36,9 +36,15 @@
   "require_children_complete": false,
   "target_id": "MV-V-e",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SUPERSEDED, NOT OVERRULED. Its paired lens REFUTED this same contract, and a refutation IS the verdict - so this sealing result graded a contract that no longer stands. Marked failed as superseded and re-minted, because the corrected contract needs a fresh instrument rather than an inherited pass. Measured: two oracles closed on exactly this split were later proven defective by an executed mutant, and the refuting lens had named the failure first."
+    }
+  ],
   "outcome": {
-    "verdict": "supported",
+    "verdict": "supported (SUPERSEDED by the paired refutation)",
     "evidence": [
       "cas_rs_qa_proof build-QA lane, opus; literal test output quoted in this node's comments",
       "458/458 green under -p hylla-mcp; every acceptance clause traced to file:line"

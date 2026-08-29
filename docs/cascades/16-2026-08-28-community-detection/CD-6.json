@@ -11,7 +11,8 @@
   "risky": false,
   "blocked_by": [
     "CD-2",
-    "CD-5"
+    "CD-5",
+    "CD-SEAL"
   ],
   "paths": [
     "docs/evidence/CD_PARITY_MEASURED.txt"

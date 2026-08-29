@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Proof: the hylla-cli ingest migration changed no test's meaning",
   "objective": "Confirm each acceptance clause of MV-B4-e4 against PRODUCTION bytes and a re-run. ZERO production LOC - re-derive with git diff -U0 and confirm every hunk sits inside mod tests. Then take the harder half: for each migrated site, establish that the assertions still bind the SAME behaviour. A declaration plus a live route was added; confirm that changed only whether the test can RUN, not what it measures. Ask FIRST per CASCADE_METHODOLOGY.md section 6.1: what would have to break for each assertion to go red? Declared-value readback and substring containment are both non-locks.",
-  "status": "complete",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MV-B4-e4"
@@ -35,9 +35,15 @@
   "require_children_complete": false,
   "target_id": "MV-B4-e4",
   "qa_phase": "build",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SUPERSEDED, NOT OVERRULED. Its paired lens REFUTED this same contract, and a refutation IS the verdict - so this sealing result graded a contract that no longer stands. Marked failed as superseded and re-minted, because the corrected contract needs a fresh instrument rather than an inherited pass. Measured: two oracles closed on exactly this split were later proven defective by an executed mutant, and the refuting lens had named the failure first."
+    }
+  ],
   "outcome": {
-    "verdict": "supported",
+    "verdict": "supported (SUPERSEDED by the paired refutation)",
     "evidence": [
       "cas_rs_qa_proof build-QA lane, opus; literal suite output in this node's comments",
       "ingest 341/341, cli 131/131, llm 44/44, fe-api 43/43, test-support+llm 64/64"

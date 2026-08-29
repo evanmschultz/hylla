@@ -1,0 +1,38 @@
+{
+  "id": "TP-2-C-plan-qa-proof-r4",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-C",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "proof rerun r4: TP-2-C",
+  "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: DEV-RULED. DL-217 already records this verbatim: every builder mints enrichment None and a full ingest gives every node a new version_start regardless of byte change, so EVERY SUMMARY IS WIPED TO NULL - 'churn, not cascade'. The graft that carries enrichment forward EXISTS and is correct, but is wired only to the CAS path, never to ingest or to the candidate apply. Two consequences, both bad: re-ingesting a repo re-spends every summary token from scratch, and INV-217's document trigger is a no-op because marking a destroyed summary stale does nothing. This is the prerequisite for the whole document-revision leg.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A structural re-ingest CARRIES FORWARD prior enrichment onto the rows it rewrites, rather than opening them NULL.",
+    "The carry-forward reuses the EXISTING graft rather than a second copy - it is already correct on the CAS path and its subtleties were paid for once.",
+    "A node whose content genuinely changed is carried forward AND marked review_due. Carrying forward without marking would be WORSE than the wipe: a stale summary presented as current, and - because the ready feed's satisfied predicate reads only whether enrichment is present - a node that is never re-offered at all.",
+    "ORDERED BEHIND TP-2-A-10, which makes that predicate consult review_due. This node does NOT own that change and must not duplicate it; without it landing first, this sub-plan would ship a second write-only flag - exactly the DL-217 pathology it exists to end.",
+    "PROVEN by token cost against an INDEPENDENTLY DEFINED expected set: ingest a corpus, summarize it, re-ingest with a known edit, and show the ready feed offers exactly the nodes the FIXTURE says changed - not a set derived from the value under test. THE EXECUTED BASELINE THIS MUST BEAT, measured by TP-2-C-P1 against current bytes: one file changed gives 9 of 9 summaries destroyed with only 2 nodes genuinely changed, 7 wasted; and a re-ingest changing NOTHING still destroys all 9. Beating it means the ready feed offers exactly the nodes an INDEPENDENT fixture says changed - never a set derived from the value under test.",
+    "A LOCATOR SHIFT IS NOT A CONTENT CHANGE. The probe measured a node keeping a byte-identical content hash and losing its summary because content_fingerprint folds the locator span, which moved when a sibling above it grew by two bytes. Any carry-forward predicate that reuses content_fingerprint inherits that false positive."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-C",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

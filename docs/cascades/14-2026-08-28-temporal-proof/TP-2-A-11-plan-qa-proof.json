@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "plan-QA proof: Sub-plan: the document-revision trigger",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: INV-217's SECOND trigger: a paper, book or ebook re-ingested at a NEW EDITION marks its containment ancestors stale. Deliberately NOT a droplet - the hook point is UNLOCATED. The ingest pipeline is very large with five public entry points all funnelling into one inner fn, and 'which nodes changed in this run' is not obviously available where the writer would be called. Pricing that as a droplet would be inferring over a seam nobody has established.",
-  "status": "complete",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -29,9 +29,15 @@
   "require_children_complete": false,
   "target_id": "TP-2-A-11",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SUPERSEDED, NOT OVERRULED. Its paired lens REFUTED this same contract, and a refutation IS the verdict - so this sealing result graded a contract that no longer stands. Marked failed as superseded and re-minted, because the corrected contract needs a fresh instrument rather than an inherited pass. Measured: two oracles closed on exactly this split were later proven defective by an executed mutant, and the refuting lens had named the failure first."
+    }
+  ],
   "outcome": {
-    "verdict": "supported",
+    "verdict": "supported (SUPERSEDED by the paired refutation)",
     "evidence": [
       "Refusal to size is honest not avoidance - re-derived 5 pub async fn ingest entry points at pipeline.rs:543,569,602,633,669 all funnelling into ingest_inner at :698 in a 2813-line file, and rg changed over that file returns only 2 unrelated hits so no changed-node set is named at the hook point. Named first act is a specific locating probe with an explicit no-sizing-until gate"
     ],

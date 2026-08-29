@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "plan-QA proof: GDD working-band interaction",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. TARGET OBJECTIVE: PROOF ONLY. This is the scope expected to be weakest and it turned out strongest - reads.rs already restricts historical reads to the committed band carefully, with a correlated NOT-EXISTS for the hard cases. One probe on the HEAD-read gap.",
-  "status": "complete",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -35,10 +35,15 @@
       "ts": "2026-08-28",
       "author": "qa-proof",
       "body": "RE-RUN. Verdict supported, unchanged. B2 correction byte-verified - push_committed_only guards exactly four inequality arms at reads.rs:695,700,705,710 and is defined at :723, while the committed At arm calls the weaker push_exclude_working_band at reads.rs:684, defined :740, whose docstring at :733-737 states it is less strict. A same-named fn exists at search.rs:345 so the name-the-file instruction is load-bearing. Two mutants cover all five assertions. Abandon reachable via Storage::abandon_working_band with hylla-gdd dev-dep on hylla-storage-libsql at Cargo.toml:27. Node already terminal complete so no outcome write was possible"
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SUPERSEDED, NOT OVERRULED. Its paired lens REFUTED this same contract, and a refutation IS the verdict - so this sealing result graded a contract that no longer stands. Marked failed as superseded and re-minted, because the corrected contract needs a fresh instrument rather than an inherited pass. Measured: two oracles closed on exactly this split were later proven defective by an executed mutant, and the refuting lens had named the failure first."
     }
   ],
   "outcome": {
-    "verdict": "supported",
+    "verdict": "supported (SUPERSEDED by the paired refutation)",
     "evidence": [
       "Premises CONFIRMED. reads.rs:644 pushes only version_end IS NULL for an unbounded predicate, so a HEAD read is NOT committed-band restricted and TP-4-P1 has a real question. The four inequalities each call push_committed_only at reads.rs:695, 700, 705, 710 and the committed At arm carries the correlated NOT EXISTS at reads.rs:672-677 plus push_exclude_working_band at :684. The ready feed filters working rows caller-side at hylla-enrich/src/handlers/ready.rs:89-91. Promotion re-stamps pre-session rows at N+1 times SCALE per promote.rs:18-24 and :328. Findings NON-BLOCKING. MAJOR. TP-4-D2 parent is TP-4-D1, but CASCADE_METHODOLOGY.md:334 says a droplet MUST have zero children, and the ordering is already carried by blocked_by. MINOR. TP-4-D1 discrimination mutation covers only 4 of the 5 listed reads, since the committed At arm is guarded by push_exclude_working_band at reads.rs:740 rather than push_committed_only at :723, so removing push_committed_only leaves the At assertion green."
     ],

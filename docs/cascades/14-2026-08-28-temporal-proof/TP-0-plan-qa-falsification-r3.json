@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "ROUND 3 \u2014 Reproducible temporal corpus and fixture generator",
   "objective": "RE-RUN after correction. Round 2 (TP-0-plan-qa-falsification-r2) REFUTED this target; its findings have been applied and the lens must run again against the CORRECTED bytes. A fix is not evidence - the re-run is. The prior round is terminal per DL-212 and stays visible in history. TARGET OBJECTIVE: Everything downstream is blocked on this. A temporal proof over a non-reproducible history proves nothing, so the git fixture must predetermine file bytes and modes, parent topology, author and committer identity, timestamps and timezone, and refs, then ASSERT the resulting commit hashes. The corpus must be isolated: an isolated HYLLA_DATA_DIR that refuses to run if it resolves to the G12 dogfood root or the versioned FE3b fixture.",
-  "status": "complete",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -30,9 +30,15 @@
   "require_children_complete": false,
   "target_id": "TP-0",
   "qa_phase": "plan",
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "SUPERSEDED, NOT OVERRULED. Its paired lens REFUTED this same contract, and a refutation IS the verdict - so this sealing result graded a contract that no longer stands. Marked failed as superseded and re-minted, because the corrected contract needs a fresh instrument rather than an inherited pass. Measured: two oracles closed on exactly this split were later proven defective by an executed mutant, and the refuting lens had named the failure first."
+    }
+  ],
   "outcome": {
-    "verdict": "supported",
+    "verdict": "supported (SUPERSEDED by the paired refutation)",
     "evidence": [
       "Sol round 6, HIGH, cross-family: docs/evidence/TP_R6_SOL_FALSIFICATION.jsonl",
       "Verdict line SUPPORTED in that capture's final agent_message."

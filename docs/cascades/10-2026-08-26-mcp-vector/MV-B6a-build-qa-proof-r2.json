@@ -1,0 +1,39 @@
+{
+  "id": "MV-B6a-build-qa-proof-r2",
+  "cascade": "mcp-vector",
+  "parent": "MV-B4",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "None rerun r2: MV-B6a",
+  "objective": "Confirm each MV-B6a acceptance clause against real bytes. Re-derive the classifier arm in crates/hylla-model/src/node.rs and prove the NonUtf8Source arm is reachable ONLY for a locator-less node of the code-file kind, never for a node that merely lacks content. Verify the adjacent locator guard was PRE-EXISTING and not a smuggled behaviour change - read the parent commit. Verify INGEST_RECEIPT_PAYLOAD_VERSION was bumped to 2 in crates/hylla-storage/src/traits.rs and say what an OLD binary now does with a NEW checkpoint, naming the serde other Unknown arm it no longer reaches. Re-derive sizing from the real diff.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-B6a"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The non-UTF-8 file's code.File node is classified with a reason that is TRUE of it, observable in the pipeline's own EmbeddingRunReport ineligible population. NoContent must no longer be claimed for a file that has bytes.",
+    "BUMP INGEST_RECEIPT_PAYLOAD_VERSION, and this is not optional. crates/hylla-ingest/src/report.rs:875 and :891 carry #[serde(other)] Unknown, and :1046 returns Ok(Self::unknown()) - so a checkpoint written by a NEW binary and read by an OLD one does not lose one omission, it degrades the ENTIRE report to Unknown and every embedded/rejected/invalid_utf8/ineligible receipt in it silently returns None. That is the invariant's own failure mode reached through its persistence layer, and it is fail-SOFT where HYLLA.md section 1 demands fail-LOUD. Bumping the version makes validate_checkpoint_payload reject the newer payload loudly instead. SAY what you bumped and show the guard that now fires.",
+    "The partition and bounds arithmetic at report.rs must still hold - the new reason stays INSIDE the ineligible population, so eligible_upper_bound and the partition check should not shift. Verify rather than assume; a shifted partition would be a silent accounting break.",
+    "MUTATE: classify the node with the OLD false reason and show the new test goes RED. Paste it, then revert.",
+    "STATE PLAINLY that this half does NOT close the invariant at the MCP surface - an MCP caller still observes nothing until MV-B6b projects it. Four droplets have over-claimed this invariant; do not become the fifth."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-B6a",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

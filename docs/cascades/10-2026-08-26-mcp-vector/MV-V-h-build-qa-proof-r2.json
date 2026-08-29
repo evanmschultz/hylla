@@ -1,0 +1,39 @@
+{
+  "id": "MV-V-h-build-qa-proof-r2",
+  "cascade": "mcp-vector",
+  "parent": "MV-V",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "None rerun r2: MV-V-h",
+  "objective": "Confirm MV-V-h. Independently re-verify the byte-level refutation that carried this droplet: SPEC.md contains no dotted hylla. forms and no section 1.1.3, so the dotted spans were fabricated wire names rather than convention quotes. Verify hylla_shadow_delete as written now matches the wire_name literal in the same array. Verify the error.rs form change kept the CLAIM and altered only the FORM, and that hylla_graph_edit* genuinely covers the bare tool plus the four suffixed legs where hylla_graph_edit_* would not. Verify the two new oracle rules are justified as the builder argues. Re-run the crate suite. You hold NO EDIT TOOL - do not attempt the mutation or the control; label those SUSPECTED per CASCADE_METHODOLOGY 6.3.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MV-V-h"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Rule on each of the five spans and say which you changed and which you left, with the reason. Do not rewrite all five to look thorough - MV-V-g left 11 of 13 headers alone after judging them, and that was correct.",
+    "If any span is a genuine wire-name claim, it becomes visible to an oracle. If it is a SPEC-convention quote or a family shorthand, it says so plainly enough that the next sweep does not re-flag it.",
+    "Extend the oracle to catch the dotted and glob forms, or state precisely why it should not. A filter that cannot see hylla.shadow.delete will miss the next one too.",
+    "MUTATE TO PROVE IT: introduce a fabricated dotted-form name and show the extended oracle goes RED. If you chose not to extend the oracle, mutate to demonstrate the exposure you are accepting instead.",
+    "SAY whether tools/search.rs's backticked bare hylla_model - a CRATE name, not a wire name - would trip your extended filter, and how you excluded it. MV-V-g flagged it as a latent hazard the :: filter cannot see."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MV-V-h",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
