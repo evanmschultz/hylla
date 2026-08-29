@@ -18,7 +18,7 @@ def run(dst, *argv):
     return r.returncode, (r.stdout + r.stderr)
 
 
-def case(label, expect, *argv, after=None, pre=None):
+def case(label, expect, *argv, after=None, pre=None, out_has=None, out_lacks=None):
     with tempfile.TemporaryDirectory() as tmp:
         dst = pathlib.Path(tmp) / "c"
         shutil.copytree(SRC, dst)
@@ -29,7 +29,8 @@ def case(label, expect, *argv, after=None, pre=None):
                 return False
         rc, out = run(dst, *argv)
         got = "REFUSE" if rc else "OK"
-        ok = got == expect
+        ok = (got == expect and (out_has is None or out_has in out)
+              and (out_lacks is None or out_lacks not in out))
         if ok and after:
             ok = after(dst)
         print(f"{'ok  ' if ok else 'FAIL'}  [{expect:6}] {label}")
@@ -115,6 +116,44 @@ R = [
          "create", "--id", "PC-NEW-qa-proof", "--cascade", "pdfcaps",
          "--structural-type", "droplet", "--kind", "qa-proof",
          "--title", "t", "--objective", "o", "--qa-phase", "plan"),
+    # --- SIZE IS TELEMETRY. A count that vetoes stops being a measurement, and the one remedy a
+    # threshold offered produced a half that could not build and a half that could not fail. The
+    # number still buys SCRUTINY, so the smell is printed and the write proceeds. ---
+    case("a size far past every old threshold is RECORDED, not refused", "OK",
+         "sizing", "--id", "PC-B1", "--prod-symbols", "9", "--prod-loc", "480",
+         "--test-loc", "600", "--prod-files", "7", "--by", "build-qa",
+         "--why", "re-derived from the diff", "--ts", "2026-08-29",
+         out_has="SIZE-SMELL prod_symbols 9",
+         after=lambda d: node(d, "PC-B1")["sizing_rederived"][-1]["derived"]
+         ["prod_symbols"] == 9),
+    case("a small size prints no smell", "OK",
+         "sizing", "--id", "PC-B1", "--prod-symbols", "1", "--prod-loc", "20",
+         "--test-loc", "40", "--prod-files", "1", "--by", "build-qa",
+         "--why", "re-derived from the diff", "--ts", "2026-08-29",
+         out_lacks="SIZE-SMELL"),
+    # Drift is the whole reason QA re-derives; the smell must not gate it either way.
+    case("drift is reported beside a smell, never instead of the write", "OK",
+         "sizing", "--id", "PC-B1", "--prod-symbols", "9", "--prod-loc", "480",
+         "--test-loc", "600", "--prod-files", "7", "--by", "build-qa",
+         "--why", "re-derived from the diff", "--ts", "2026-08-29",
+         out_has="DRIFT prod_symbols"),
+
+    # --- a prose field reaches the record VERBATIM. A separator with no escape shreds any clause
+    # that legitimately contains it, and the wreckage is valid JSON: bare fragments that read as
+    # acceptance clauses and assert nothing. Measured on an `rg` alternation and a markdown row. ---
+    case("a pipe-bearing acceptance clause survives as ONE clause", "OK",
+         "create", "--id", "PC-B10", "--cascade", "pdfcaps", "--structural-type",
+         "droplet", "--kind", "build", "--title", "t", "--objective", "o",
+         "--acceptance", "rg -n 'does not yet|for now|will be' over the file returns ZERO.",
+         after=lambda d: node(d, "PC-B10")["acceptance"] ==
+         ["rg -n 'does not yet|for now|will be' over the file returns ZERO."]),
+    case("repeated --acceptance still yields one element per flag", "OK",
+         "create", "--id", "PC-B11", "--cascade", "pdfcaps", "--structural-type",
+         "droplet", "--kind", "build", "--title", "t", "--objective", "o",
+         "--acceptance", "first clause", "--acceptance", "second clause",
+         after=lambda d: node(d, "PC-B11")["acceptance"] ==
+         ["first clause", "second clause"]),
+
     case("create emits a record the VALIDATOR accepts", "OK",
          "create", "--id", "PC-B9", "--cascade", "pdfcaps", "--structural-type",
          "droplet", "--kind", "build", "--title", "t",

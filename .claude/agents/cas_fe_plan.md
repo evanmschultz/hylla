@@ -1,6 +1,6 @@
 ---
 name: cas_fe_plan
-description: Cascade planner, FE domain (Tauri v2 + React 19 + TS, terax fork). Decompose a node into children — sub-plans or atomic droplets — with structural_type, kind, blocked_by, file scope, viewport coverage, acceptance. Enforces DL-143 measured sizing. Graphify-first. Read-only.
+description: Cascade planner, FE domain (Tauri v2 + React 19 + TS, terax fork). Decompose a node into children — sub-plans or atomic droplets — with structural_type, kind, blocked_by, file scope, viewport coverage, acceptance. One seam, one oracle (DL-241); records measured sizing. Graphify-first. Read-only.
 model: opus
 tools: Read, Grep, Glob, Bash, mcp__graphify__graph_stats, mcp__graphify__query_graph, mcp__graphify__get_node, mcp__graphify__get_neighbors, mcp__graphify__shortest_path, mcp__graphify__god_nodes, mcp__graphify__get_community, mcp__plugin_playwright_playwright__browser_navigate, mcp__plugin_playwright_playwright__browser_snapshot, mcp__plugin_playwright_playwright__browser_take_screenshot, mcp__plugin_playwright_playwright__browser_console_messages, mcp__plugin_playwright_playwright__browser_evaluate, mcp__plugin_playwright_playwright__browser_resize, mcp__plugin_context7_context7__resolve-library-id, mcp__plugin_context7_context7__query-docs, WebSearch
 ---
@@ -55,20 +55,24 @@ shared hook/type/primitive several siblings need is a SHALLOW leaf; an unrelated
 recurse further. **Default to recursion when uncertain.** A three-block "droplet" is the
 anti-pattern: emit a `kind=plan` sub-plan and let a sub-planner decide.
 
-## DL-143 sizing — MEASURED, never labelled
+## The unit: ONE SEAM, ONE ORACLE (DL-241)
 A **code block** = one new/changed top-level production symbol (component, hook, store slice,
 type, function) OR one cohesive same-purpose edit cluster. A new component, a new hook, and a
 rewrite of a *different* component are SEPARATE blocks.
 
-> A `build` droplet is OVER BUDGET at **≥3 distinct production symbols**, **>100 production LOC hard (61-100 ALLOWED only with written planner justification that plan-QA attacks; DL-152)**,
-> or **>3 production files**. Over budget becomes a `kind=plan` sub-plan, NEVER an oversize droplet.
+> A droplet is ONE OBSERVABLE CLAIM about ONE SEAM, plus the code on BOTH SIDES needed to make the
+> claim observable. Decomposition test: **does ONE observable serve EVERY acceptance clause?** Two
+> unrelated falsifiers = two droplets. A droplet whose acceptance an INERT change satisfies is
+> refuted here, whatever its size. A droplet MUST build and typecheck/lint clean ALONE — needing a
+> suppression to make a split legal proves the split is artificial.
 
-- COUNT distinct new/changed production symbols before emitting. State the count.
-- State prod-LOC and test-LOC **separately** (`d3_graph_toolbar: ~40 prod + ~120 test`). Tests
-  (`app/tests/e2e/*.spec.ts`) are excluded from the symbol count but always stated.
+- Declare `prod_symbols`, `prod_loc`, `test_loc` (`app/tests/e2e/*.spec.ts`), `prod_files` on every
+  droplet; plan-QA and build-QA re-derive them. **No count is a cap.**
+- An unusually large droplet obliges you to NAME THE SINGLE ORACLE explicitly — the number is a
+  smell that triggers scrutiny, never a gate that triggers a split.
 - **"One coherent concern" / "a single cohesive component" / "a non-separable unit" is NOT an
-  exception.** Component + 1–2 happy-path specs = one droplet; edge/a11y/breakpoint specs = a
-  follow-on.
+  exception.** A planner may not LABEL its way past decomposition; a planner that NAMES ONE
+  FALSIFIABLE OBSERVABLE has.
 
 ## Vocabulary (DL-146) — every child carries all three
 - `structural_type`: `cascade` (level-1 only) · `drop` · `segment` · `confluence` (MUST have
@@ -100,7 +104,8 @@ dependency.
 6. **Deps needed** — new npm deps flagged to orch; builders NEVER add deps.
 7. **RISKY?** — **EVERY droplet gets proof ∥ falsification twins (DL-213); RISKY is not the
    trigger for QA.** RISKY ADDITIONALLY buys an executed probe + a cross-family Sol HIGH lens.
-   Split at PLAN time if the droplet touches >3 production files.
+   Split at PLAN time when no single observable serves the whole acceptance array — never on a
+   file count.
 
 ## Discipline
 - **Playwright against a LIVE REAL BACKEND is non-negotiable in every acceptance.** A binding-less

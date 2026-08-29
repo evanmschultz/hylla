@@ -9,7 +9,9 @@
   "objective": "app/tests/e2e/README.md:69 tells a reader the e2e embeddings declaration lives in the Rust helper, while app/playwright.config.ts:81 builds its own TypeScript embeddingsDeclarationEnv and hands it to the devserver at :158. Two independent declarations of one thing drift, and this one is load-bearing: the devserver REFUSES to start without models.embed_content, so a drift here reads as a startup timeout. Resolve it in ONE direction and make the doc match the bytes. Prefer making the config the single source and correcting the README over duplicating prose. Do not add a compiled-in default embedding route to paper over it -- HYLLA.md section 1 forbids it and the refusal is the wanted behaviour.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MD-SEAL"
+  ],
   "paths": [
     "app/tests/e2e/README.md",
     "app/playwright.config.ts"

@@ -9,7 +9,9 @@
   "objective": "EnvVarName::parse stores declared_by unchecked into ConfigError::InvalidProviderKeyEnvVar, so parse(&secret, secret.clone()) renders the secret even though the rejected NAME never is. The rustdoc at providers.rs:97-99 claims the rejected string is never rendered, and that claim is only true of one of the two arguments. Close the gap at the type, not by asking callers to behave: the label is a DECLARATION SITE, so bound and charset-check it the same way the name is, or carry it as a non-caller-supplied discriminant. Whatever shape is chosen, a rendering must be unable to contain a long opaque value. The two production call sites pass providers.rs:269 provider.as_str() and harness.rs:332 &profile.name -- neither is a secret today, and neither is what the fix rests on.",
   "status": "complete",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "MD-SEAL"
+  ],
   "paths": [
     "crates/hylla-config/src/providers.rs"
   ],

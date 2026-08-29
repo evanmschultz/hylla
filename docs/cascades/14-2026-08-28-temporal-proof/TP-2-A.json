@@ -16,7 +16,6 @@
     "crates/hylla-storage-libsql/src/schema.rs",
     "crates/hylla-ingest/src/retraction/apply.rs",
     "crates/hylla-enrich/src/handlers/ready.rs",
-    "crates/hylla-gdd/src/reingest.rs",
     "crates/hylla-cli/src/cmd/retraction.rs",
     "crates/hylla-config/src"
   ],
@@ -25,7 +24,6 @@
     "hylla-storage-libsql",
     "hylla-ingest",
     "hylla-enrich",
-    "hylla-gdd",
     "hylla-cli",
     "hylla-config",
     "hylla-model"
@@ -37,7 +35,7 @@
     "handlers/ready.rs must treat Some(e) as satisfied only when NOT e.review_due. Sol verified this predicate is sufficient: SCC condensation retains the node, the emission filter removes only ids in the satisfied set, and the MCP filter checks visibility rather than enrichment.",
     "Do NOT weaken the EnrichmentSubmit rejection. Sol verified it does not block re-review: submit.rs forcibly sets review_due = false before CAS, so a completed re-summarization never trips the guard.",
     "The frontier is declared through hylla-config. No typed frontier vocabulary exists today, but weights.rs is the reusable shape: defaults TOML plus a typed domain-checked resolve plus a typed out-of-domain error.",
-    "The production caller currently DISCARDS the cascade - hylla-cli open_storage destructures it away and apply_retractions receives no declaration. Caller wiring is in scope, or the declaration cannot reach the writer.",
+    "The declaration reaches the WRITER through the production CLI caller, demonstrated by an OUTCOME and not by provenance: two ingests of the same corpus under two DIFFERENT declared frontiers produce DIFFERENT sets of review_due rows. Resolver provenance and writer correctness can both be green while the caller misinjects the value between them, and nothing in this cascade currently compares corpus rows across declarations. The previous wording -- caller wiring is in scope, or the declaration cannot reach the writer -- named a duty rather than an observable, and a duty cannot fail.",
     "GDD reingest's treatment of enrichment across UNCHANGED nodes is NOT decided here and is NOT this node's to discharge: it is owned by TP-2-B, which decides the marking, and TP-2-C, which owns carry-forward. This node's obligation is only that it does not silently assume either answer. Falsified by any child of TP-2-A whose acceptance depends on enrichment surviving, or not surviving, a GDD reingest. The previous wording -- decide explicitly, do not leave it implicit -- was unfalsifiable, satisfiable by any recorded sentence, and assigned the decision to a node none of whose descendants can make it."
   ],
   "context_blocks": [],
@@ -58,16 +56,6 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "B1: dropped blocked_by TP-0-D4. Decomposition is PLANNING and needs no corpus. The old edge made this node transitively blocked by TP-SEAL while TP-SEAL's acceptance required this node to be decomposed first - an acceptance-level cycle the acyclic blocker check cannot see."
-    },
-    {
-      "ts": "2026-08-28",
-      "author": "orchestrator",
-      "body": "SOL BLOCKING, and neither Opus lens found it: apply.rs hydrates and overwrites node.enrichment for every CAS intent except EnrichmentSubmit, so a review_due flag set in a retraction or structural payload is silently discarded. The sub-plan as written would have produced a green test and a flag that never persists. Paths widened from 3 to 8 files across 8 crates. Sol sizes this at 6-8 droplets. Sol ALSO corrected my own claim: 'all five review_due=true sites are past a cfg(test) boundary' is FALSE for hylla-test-support/src/contract.rs, which has no cfg boundary at all - it is exempt because the whole crate is test support. And the correct phrasing is that no production PRODUCER constructs review_due=true; a production persistence SINK does exist at apply.rs, so the producer/sink distinction must be stated rather than a bare absence."
-    },
-    {
-      "ts": "2026-08-28",
-      "author": "orchestrator",
-      "body": "SOL BLOCKING, and neither Opus lens found it: apply.rs hydrates and overwrites node.enrichment for every CAS intent except EnrichmentSubmit, so a review_due flag set in a retraction or structural payload is silently discarded. The sub-plan as written would have produced a green test and a flag that never persists. Paths widened from 3 to 8 files across 8 crates. Sol sizes this at 6-8 droplets. Sol ALSO corrected my own claim: 'all five review_due=true sites are past a cfg(test) boundary' is FALSE for hylla-test-support/src/contract.rs, which has no cfg boundary at all - it is exempt because the whole crate is test support. And the correct phrasing is that no production PRODUCER constructs review_due=true; a production persistence SINK does exist at apply.rs, so the producer/sink distinction must be stated rather than a bare absence."
     },
     {
       "ts": "2026-08-28",
@@ -98,6 +86,11 @@
       "ts": "2026-08-29T00:00:00Z",
       "author": "orchestrator",
       "body": "SAME TIMING NOTE: the falsification lens graded the pre-repair text. Its finding -- that the GDD-reingest clause is an unobservable decision duty owned by siblings rather than by any child -- is exactly right and is why clause 7 was rewritten. It now reassigns the decision to the siblings that own it and leaves here only the falsifiable obligation: that no child silently assumes either answer. Re-grade the current text."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "SECOND MECHANISM CLAUSE FOUND IN THE SAME RECORD, after clause 7 was already rewritten for the same defect. The caller-wiring clause said wiring is in scope or the declaration cannot reach the writer -- a duty, with no observable that could contradict it. The falsification lens established the concrete consequence: one child requires only that the CLI resolves the frontier, another tests the writer directly against libsql, and NO clause anywhere compares corpus rows under two different declarations. So resolver provenance and writer correctness can both be green while the production caller misinjects the value between them, and the cascade would report success. The clause now demands the two-declaration row comparison, which is the same oracle shape the 8f re-plan settled on independently -- worth noting, because two lines of reasoning arriving at the same observable is evidence the observable is the right one."
     }
   ],
   "outcome": null

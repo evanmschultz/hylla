@@ -1,0 +1,56 @@
+{
+  "id": "TP-2-A-8f-2s",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-8f",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a second frontier declaration is refused, not silently replaced",
+  "objective": "ONE SEAM: the builder's second-call behaviour. TP-2-A-8f-2r mints with_review_frontier and proves the declared value reaches persisted rows. It does NOT constrain what a SECOND call does, and silent replacement is the dangerous default -- a host believes a policy is installed, a later call overwrites it, and a subsequent ingest re-reviews a set nobody chose. This is a separate droplet rather than a clause on 2r because it needs its OWN mutation to make it fail, which under DL-242 is exactly what makes something a second oracle rather than a guard. Zero new symbols: it adds the refusal to the builder that already exists.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-SEAL",
+    "TP-2-A-8f-2r"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [
+    "hylla-fe-api"
+  ],
+  "acceptance": [
+    "A SECOND CALL PANICS. One with_review_frontier call returns a LiveFeApi that ingests; a second call on the same value panics through an EXPLICIT panic, never an assertion macro a release profile can compile out, mirroring with_content_embedding at crates/hylla-fe-api/src/api.rs:368-370. REFUTING OBSERVATION: a second call that returns rather than panics. This is THE ORACLE.",
+    "GUARD: the single-call path is proven still working by a companion test that does NOT panic. A should_panic test with no passing single-call companion does not satisfy the oracle, because a builder that panics unconditionally would pass it.",
+    "GUARD: TP-2-A-8f-2r's row comparison stays green, untouched. REFUTING OBSERVATION: any edit to the delivery hop or to the row test."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:368",
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "with_content_embedding second-call guard, the shape to mirror"
+    },
+    {
+      "ref": "LiveFeApi::with_review_frontier",
+      "anchor_state": "new",
+      "label": "does not exist at plan time; TP-2-A-8f-2r mints it and this droplet is blocked_by it, so the symbol is new to the TREE even though it is a precondition for this node"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 6,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api -E 'test(review_frontier)'. ONE FALSIFIER, MUST BE RUN AND GO RED: remove the explicit panic from the guard and show the second-call test fails. The companion single-call test is the control and must stay GREEN throughout -- if both go red, the builder is panicking unconditionally and the oracle is not the one claimed."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

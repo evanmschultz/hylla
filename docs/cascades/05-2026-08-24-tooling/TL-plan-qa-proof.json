@@ -6,7 +6,7 @@
   "kind": "qa-proof",
   "lens": null,
   "title": "Plan-QA proof: TL root",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: Make the cascade tooling obey the rule the product enforces - personas DECLARE, the gate ENFORCES and hard-fails, and every dispatch's tool stream lands in its node record.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: Make the cascade tooling obey the rule the product enforces - personas DECLARE, the gate ENFORCES and hard-fails, and every dispatch's tool stream lands in its node record.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

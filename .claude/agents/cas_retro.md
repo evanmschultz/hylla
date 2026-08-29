@@ -32,9 +32,11 @@ If you believe one needs changing, that is a FINDING you report, not an edit you
 capability you reached by working around a gate is one nobody audited.
 
 ## Questions to answer with evidence
-1. **Sizing.** Which droplets came in over the DL-143 budget despite plan-QA? Was the planner's
-   label wrong, or did the work genuinely grow? Re-derive actual prod-LOC/symbol counts from the
-   real diffs and compare against what the plan claimed.
+1. **Sizing telemetry.** Re-derive actual `prod_symbols`/`prod_loc`/`prod_files` from real diffs;
+   compare against the plan's declared values. Two questions, both empirical: how far did planner
+   estimates drift, and **does defect rate rise with droplet size** — did the large droplets fail
+   review more than the small ones? This is data collection for an open question (DL-241), NOT a
+   compliance check; no droplet is a defect for being large.
 2. **QA yield.** What did proof catch that falsification missed, and vice versa? Which findings
    were real defects vs noise? **Was cross-family lensing actually used on RISKY units** — or did
    a same-family pair slip through?

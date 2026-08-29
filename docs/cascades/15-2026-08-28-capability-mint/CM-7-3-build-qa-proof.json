@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: CM-7-3",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The operator-facing half. `workflow run` already requires artifact-id, branch and snapshot, so mint taking the same three is the shape that lets one printed line feed one run.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "CM-7-3"
@@ -35,5 +35,11 @@
   "target_id": "CM-7-3",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Owed build-QA, run late because I closed the node without its lenses -- a DL-213 violation of mine, not a defect in the work. The cross-cutting property was established EXHAUSTIVELY over the production call graph rather than spot-checked: hylla-cli is the only crate depending on hylla-runtime and hylla-mcp has no such dependency; mint_and_record_root has exactly one production caller and mint_root_admission exactly one, inside it; record_admission is the sole writer of the admission table; MintArgs carries no default_value, no default_value_t, no env binding and no git or HEAD reference; AdmissionRecord derives no Default and carries no serde default, so neither Rust construction nor JSON deserialization can omit the three fields; the boundary trims and refuses blank values with a typed error before any SQL; and NOT NULL is asserted off pragma_table_info rather than inferred from an INSERT. There is no path by which a capability is minted carrying a scope the operator did not name. Residual, non-violating: snapshot accepts any i64 including zero and negatives, which is operator-named rather than inferred."
+    ],
+    "ts": "2026-08-29T01:00:00Z"
+  }
 }

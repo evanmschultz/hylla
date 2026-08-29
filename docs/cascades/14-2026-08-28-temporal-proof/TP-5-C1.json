@@ -137,14 +137,19 @@
     "TP-2-A-8f-4-build-qa-proof",
     "TP-2-A-8f-4-build-qa-falsification",
     "TP-2-A-8f-5-build-qa-proof",
-    "TP-2-A-8f-5-build-qa-falsification"
+    "TP-2-A-8f-5-build-qa-falsification",
+    "TP-2-A-8f-2r-build-qa-proof",
+    "TP-2-A-8f-2r-build-qa-falsification",
+    "TP-2-A-8f-2s-build-qa-proof",
+    "TP-2-A-8f-2s-build-qa-falsification"
   ],
   "paths": [],
   "crates": [],
   "acceptance": [
     "Raw artifacts promoted to docs/evidence/.",
     "HANDOFF section 4b carve-out bullets rewritten with measured state.",
-    "Every leg that stayed RED is named, with why, and is not described as closed."
+    "Every leg that stayed RED is named, with why, and is not described as closed.",
+    "The closeout NAMES every leg this cascade did not ATTEMPT, separately from the legs that stayed RED. Specifically and by content: the DL-217 SECOND ID -- the per-version uuid on every node AND every edge, and the cascade whereby a node becomes a new version with a new uuid when something it consumes changes even though its own bytes did not. Measured: zero uuid hits in crates/hylla-model/src and crates/hylla-storage/src. An unattempted leg is not a RED leg, so the RED-leg clause above does NOT cover it and cannot be read as covering it. Falsified by a closeout, or by any HANDOFF section 4b rewrite following from it, whose text does not name the second-id half as unbuilt."
   ],
   "context_blocks": [],
   "sizing": {
@@ -159,6 +164,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "GAP I CREATED, found by the falsification lens. I added an obligation to TP requiring the closeout to name the DL-217 second-id half, and then never propagated it to the closeout node that must actually discharge it. This record required only that every leg which STAYED RED is named -- while TP's own clause 0, which I also wrote, explicitly says an unattempted leg counts as neither green nor RED. The two together meant this node could close GREEN while violating TP, and the obligation would have evaporated exactly where it mattered. That is the silent-narrowing failure the clause was written to prevent, reproduced one node away from the clause. Now stated here, in the acceptance array, with the RED-leg clause explicitly disclaimed as not covering it."
+    }
+  ],
   "outcome": null
 }

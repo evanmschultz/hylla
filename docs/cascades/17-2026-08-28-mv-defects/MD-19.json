@@ -7,7 +7,7 @@
   "lens": null,
   "title": "The record says removed where the code says rank-suppressed",
   "objective": "The node claiming the FE stops SURFACING retracted nodes ships a test that RETURNS the retracted node as the second of two hits, scored zero. Those are different properties: scoring zero is suppression by RANK, not removal, and a caller reading items[1] gets the node. RULED: rank-suppression is CORRECT and the WORDING is the defect - HYLLA section 10 and SPEC INV-006 both say a retracted node is SUPPRESSED, and the MCP leg does the same, so removal on one leg would BREAK the shared behaviour. THIS DROPLET DOES NOT LOCK FE-VERSUS-MCP PARITY AND MUST STOP CLAIMING IT: hylla-fe-api carries no hylla-mcp dependency, so that boundary is unreachable from here, and inverting the layering for a test would be a worse defect than the weak oracle. What it does instead is assert the FE leg against the shared blended-weights contract both legs are separately locked against, and WITHDRAW the cross-surface claim rather than document it.",
-  "status": "pending",
+  "status": "complete",
   "risky": true,
   "blocked_by": [
     "MD-SEAL",
@@ -66,7 +66,31 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "A CLAUSE REQUIRED EDITING A CASCADE RECORD THIS DROPLET'S PATHS DO NOT REACH. Record wording is the ORCHESTRATOR'S to fix and I have fixed it; a build droplet cannot be graded on a file it may not touch."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "IT DELETED A TAUTOLOGY THE DROPLET DID NOT ASK IT TO FIND, and that is worth more than the rename. The old test called search_weighted itself and asserted the result equalled LiveFeApi::search -- which calls that exact helper with those exact weights. The equality could not fail under any mutation, so the test certified nothing while looking like a cross-surface parity check. It is replaced by a blend contract re-derived in the test from the declared weights, with zero activation rows pinning two of the three factors so veracity is the sole differentiator, and with the unweighted search asserted score-identical first to give an honest baseline.\n\nTHE FALSIFIER WAS RE-RUN UNTIL IT FAILED FOR THE RIGHT REASON. Its first attempt made retraction actually remove the node and the test failed on a LENGTH check -- true, but a deletion trivially fails a length check and that tells you nothing about suppression. The builder reordered the assertions so presence is tested before length, re-ran, and got the failure on the named property: a retracted node is rank-suppressed, never dropped from the page. A falsifier that goes red for the wrong reason has proven nothing, and catching that in your own work is the harder half.\n\nTHE DISTINCTION THIS DROPLET EXISTS FOR IS NOW OBSERVABLE: the retracted node is asserted REACHABLE and ranked below its peer, with both scores checked so the ordering cannot be vacuous. An absence assertion would have passed on suppression AND on deletion, which is exactly the confusion the record's word removed was propagating.\n\nScope note carried forward honestly: the per-crate command skips the sixteen devserver-bin tests gated behind a required feature. No production signature or enum changed here so the narrow command genuinely covers this diff, and the wider run is the orchestrator's row -- it was run at the wave gate."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "Test-only; 53 insertions against 41 deletions, all inside mod tests, net a smaller and sharper test.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 53,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 60,
+          "measured": 53
+        }
+      }
+    }
+  ]
 }

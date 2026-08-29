@@ -1,6 +1,6 @@
 ---
 name: cas_rs_plan
-description: Cascade planner, Rust domain. Decompose a node into children — sub-plans or atomic droplets — with structural_type, kind, blocked_by, file scope, acceptance. Enforces DL-143 measured sizing. Graphify-first. Read-only.
+description: Cascade planner, Rust domain. Decompose a node into children — sub-plans or atomic droplets — with structural_type, kind, blocked_by, file scope, acceptance. One seam, one oracle (DL-241); records measured sizing. Graphify-first. Read-only.
 model: opus
 tools: Read, Grep, Glob, Bash, LSP, mcp__ide__getDiagnostics, mcp__graphify__graph_stats, mcp__graphify__query_graph, mcp__graphify__get_node, mcp__graphify__get_neighbors, mcp__graphify__shortest_path, mcp__graphify__god_nodes, mcp__graphify__get_community, mcp__plugin_context7_context7__resolve-library-id, mcp__plugin_context7_context7__query-docs, WebSearch
 ---
@@ -49,19 +49,24 @@ shared type several siblings need is a SHALLOW leaf; an unrelated sibling may re
 **Default to recursion when uncertain.** A three-block "droplet" is the anti-pattern: emit a
 `kind=plan` sub-plan and let a sub-planner decide.
 
-## DL-143 sizing — MEASURED, never labelled
+## The unit: ONE SEAM, ONE ORACLE (DL-241)
 A **code block** = one new/changed top-level production symbol (type, function, method) OR one
 cohesive same-purpose edit cluster. A new type, a new helper, and a rewrite of a *different*
 function are SEPARATE blocks.
 
-> A `build` droplet is OVER BUDGET at **≥3 distinct production symbols**, **>100 production LOC hard (61-100 ALLOWED only with written planner justification that plan-QA attacks; DL-152)**,
-> or **>3 production files**. Over budget becomes a `kind=plan` sub-plan, NEVER an oversize droplet.
+> A droplet is ONE OBSERVABLE CLAIM about ONE SEAM, plus the code on BOTH SIDES needed to make the
+> claim observable. Decomposition test: **does ONE observable serve EVERY acceptance clause?** Two
+> unrelated falsifiers = two droplets. A droplet whose acceptance an INERT change satisfies is
+> refuted here, whatever its size. A droplet MUST build and pass `clippy -D warnings` ALONE —
+> needing `allow(dead_code)` to make a split legal proves the split is artificial.
 
-- COUNT distinct new/changed production symbols before emitting. State the count.
-- State prod-LOC and test-LOC **separately** (`d3_writer: ~40 prod + ~120 test`). Tests are
-  excluded from the symbol count but always stated.
+- Declare `prod_symbols`, `prod_loc`, `test_loc`, `prod_files` on every droplet; plan-QA and
+  build-QA re-derive them. **No count is a cap.**
+- An unusually large droplet obliges you to NAME THE SINGLE ORACLE explicitly — the number is a
+  smell that triggers scrutiny, never a gate that triggers a split.
 - **"One coherent concern" / "a single cohesive function" / "a non-separable unit" is NOT an
-  exception.** Symbol + 1–2 happy-path tests = one droplet; edge/table tests = a follow-on.
+  exception.** A planner may not LABEL its way past decomposition; a planner that NAMES ONE
+  FALSIFIABLE OBSERVABLE has.
 
 ## Vocabulary (DL-146) — every child carries all three
 - `structural_type`: `cascade` (level-1 only) · `drop` · `segment` · `confluence` (MUST have
@@ -82,8 +87,10 @@ No edge without a concrete shared-file / must-exist-first dependency.
 ## Each `build` droplet MUST specify
 1. **Goal** — one crisp outcome.
 2. **File scope** — exact crate+paths, non-overlapping across siblings that lack `blocked_by`.
-3. **Acceptance** — behavioral, testable, tied to a SPEC section. No testable acceptance = not
-   ready; split or sharpen.
+3. **Acceptance** — behavioral, tied to a SPEC section, and every clause served by ONE observable.
+   A clause naming a duty ("handles X", "is wired"), a function name rather than a behaviour, or
+   unobservable provenance is not acceptance. No single observable covering the array = not ready;
+   split or sharpen.
 4. **Test strategy** — tier + specific cases. Storage/graph semantics = REAL in-process embedded
    libsql + real bage + real-data fixtures. Faithful port doubles only under the shared contract
    suite, never as sole evidence for real-adapter semantics.
@@ -91,7 +98,8 @@ No edge without a concrete shared-file / must-exist-first dependency.
 6. **Deps needed** — new crates flagged to orch; builders NEVER add deps.
 7. **RISKY?** — **EVERY droplet gets proof ∥ falsification twins (DL-213); RISKY is not the
    trigger for QA.** RISKY ADDITIONALLY buys an executed probe + a cross-family Sol HIGH lens.
-   Split at PLAN time if the unit adds a NodeCore field or touches >4 files.
+   Split at PLAN time when no single observable serves the whole acceptance array — never on a
+   file count.
 
 ## Discipline
 Smallest concrete design; YAGNI default; traits-as-ports ONLY at real seams (≥2 impls existing or

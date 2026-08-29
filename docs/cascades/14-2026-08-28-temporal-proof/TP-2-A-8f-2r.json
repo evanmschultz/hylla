@@ -1,0 +1,101 @@
+{
+  "id": "TP-2-A-8f-2r",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-8f",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the review frontier declaration reaches the corpus, proven by differing rows",
+  "objective": "ONE SEAM: a host-declared review frontier travelling from the declaration to persisted corpus rows. Four production symbols in one file -- the field on LiveFeApi at crates/hylla-fe-api/src/api.rs:304-308, its initialiser in new at :313-319, the with_review_frontier builder, and the ingest_start hop at :526-560 that applies the value to the pipeline code_only_pipeline returns at :555. They ship together because the seam is not observable until both ends exist. WHY THIS IS ONE DROPLET AND NOT TWO. Split, the carrier half's strongest available clause was that the marked set is IDENTICAL to the no-frontier set -- a negative control -- while the delivery half asserted the sets DIFFER. That is one comparison inverted and spread across two records, which is the signature of a cut made to satisfy a count rather than to isolate a claim. Recombined there is exactly one oracle: two declarations, two different persisted review_due sets. WHY THIS IS NOT THE SHAPE THAT SANK 8e. 8e-2 asserted a struct held a value and nothing could contradict it. Every clause here names a REFUTING OBSERVATION, and the primary one is read off real on-disk libsql rows rather than off a return value or a summary field. The compilation floor is real and worth recording: the field alone does not build, and field plus initialiser leaves the field unread, which clippy -D warnings turns into a gate failure. No smaller unit compiles clean, and silencing the lint to make one is forbidden below.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "TP-SEAL",
+    "TP-2-A-8f-1"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [
+    "hylla-fe-api",
+    "hylla-config",
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "TWO DECLARATIONS PRODUCE DIFFERENT PERSISTED ROWS. A LiveFeApi built with a WIDENED review frontier marks a DIFFERENT review_due ancestor set than one built with the shipped containment-only default, after a change-and-reingest through ingest_start, read off real on-disk libsql rows via the embedding_store helper at crates/hylla-fe-api/src/api.rs:786 and the embedding_api helper at :800. REFUTING OBSERVATION: identical sets, which means the value stopped somewhere between the builder and the code_only_pipeline call at :555. This is THE ORACLE and it is the only one. Every clause below is a GUARD: each can only DISQUALIFY an implementation that already satisfies this comparison, and none of them could be the REASON the droplet is done. No guard below carries its own falsifier.",
+    "THE SETS ARE COMPARED AS NODE ID SETS taken off the corpus, never as counts and never off the returned summary. REFUTING OBSERVATION: an assertion reading IngestSummary fields produced by ingest_summary at crates/hylla-fe-api/src/api.rs:559, or an assertion on a row count. Two different sets can share a count, and DL-192 records that a count on this store is not reliably readable from outside at all.",
+    "THE TEST NAMES THE NODE THAT MOVES. The test names the specific import-reachable ancestor that crosses between the two sets. REFUTING OBSERVATION: a passing test asserting only that the sets differ without naming which node moved, which leaves TP-2-A-8f-3 and TP-2-A-8f-4 nothing reproducible to copy. NOTE FOR THE BUILDER: TP-2-A-8f-1 is the probe that ESTABLISHES which node moves and it has NOT RUN -- status pending, outcome null. Do not treat the moving node as known. If 8f-1 has still not produced an outcome when this dispatches, determining the moving node is part of THIS droplet and must be reported.",
+    "NO FRONTIER STILL INGESTS. A LiveFeApi with no frontier declared ingests, and every existing ingest test in crates/hylla-fe-api/src/api.rs stays green. REFUTING OBSERVATION: any existing test reddening, or a refusal minted in this crate. TP-2-A-8c ruled the pipeline stores an Option and the refusal belongs to the consumer; the two hosts that supply the declaration land at TP-2-A-8f-3 and TP-2-A-8f-4.",
+    "THIS CRATE RESOLVES NOTHING. The builder takes the host's already-resolved value the way with_blend_weights at crates/hylla-fe-api/src/api.rs:330-333 does. REFUTING OBSERVATION: a hylla-config resolver call naming the frontier key, or a frontier defaults literal anywhere under crates/hylla-fe-api/src. The fallback LazyLock at :33-39 is the shape NOT to copy here, because a fallback layer IS a compiled default and Hylla hardcodes nothing.",
+    "NO LINT IS SILENCED AND NO SIGNATURE WIDENS. LiveFeApi::new keeps its one-argument signature and the field is read by production code rather than placated. REFUTING OBSERVATION: an allow dead_code attribute anywhere under crates/hylla-fe-api/src, a pub field on LiveFeApi, a clippy -D warnings failure on the lib target, or any arity change on new. HYLLA.md section 2.1 records that a pub fe-api signature change breaks the workspace-excluded app/src-tauri host, which the workspace gate cannot see, so an arity change lands green here and red on TP-2-A-8f-4."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:304",
+      "anchor_state": "existing"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:313",
+      "anchor_state": "existing"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:330",
+      "anchor_state": "existing"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:368",
+      "anchor_state": "existing"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:526",
+      "anchor_state": "existing"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:555",
+      "anchor_state": "existing"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:786",
+      "anchor_state": "existing"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:800",
+      "anchor_state": "existing"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:1608",
+      "anchor_state": "existing"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/code_only.rs:85",
+      "anchor_state": "existing"
+    },
+    {
+      "ref": "LiveFeApi::with_review_frontier",
+      "anchor_state": "new",
+      "label": "the builder this droplet mints"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 4,
+    "prod_loc": 30,
+    "test_loc": 110,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api -E 'test(review_frontier)'. Then the full crate to prove nothing existing reddened: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api --all-features. ONE FALSIFIER, because there is one oracle. MUST BE RUN AND GO RED: sever the hop -- have ingest_start ignore the installed field and pass the pipeline through unmodified -- and show the two-declaration row comparison FAILS. That proves the oracle is sensitive to DELIVERY rather than to the declaration alone. GUARDS are checked, not falsified, because a guard can only say no: CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo clippy -p hylla-fe-api --all-targets --all-features -- -D warnings must pass with no allow attribute added; rg -n 'allow\\(dead_code\\)' crates/hylla-fe-api/src must return ZERO."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-29T06:00:00Z",
+      "author": "orchestrator",
+      "body": "REFUTED BY THE INDEPENDENT LENS AND RE-CUT, and the refutation was correct. This record asserted 'This is THE oracle; every clause below is the same observable' while carrying a persisted-row comparison AND an independent second-declaration panic -- and its own validation plan demanded TWO separate falsifiers, which is the tell. Asserting unity is not achieving it. That is the anti-label rule the ruling explicitly retained, violated by the ruling's author in the ruling's first application, which is worth more as evidence than any code finding here. The panic moves to TP-2-A-8f-2s. What stays is one oracle plus GUARDS, and the distinction is now written down: a guard can only ever say NO, and a clause carrying its own falsifier is an oracle. Two further corrections from the same lens: the parent was silently changed to TP-2-A with no ruling behind it and is restored to TP-2-A-8f; and the clause claiming TP-2-A-8f-1 RECORDED the moving ancestor was FALSE -- that probe is pending with a null outcome, so the record was asserting a measurement that does not exist. The clause now says so and hands the determination to the builder."
+    }
+  ],
+  "outcome": null
+}

@@ -9,7 +9,9 @@
   "objective": "A verification pass ESTABLISHED, not suspected, that resolve_content_embedding_runtime is defined TWICE. The canonical one in hylla-ingest takes a cascade and a corpus dimension and returns the runtime or a typed error -- it has no Option anywhere and structurally cannot answer 'no runtime'. The duplicate in hylla-cli takes Options, returns Ok(None) when the dimension is absent, and builds a SECOND cascade of its own. The canonical one is used by serve, the devserver and Tauri. The duplicate has exactly one caller: CLI ingest. So the one surface a user most obviously reaches for is the only surface not running the resolver every other surface runs, and the divergence is invisible because both functions share a name. Delete the duplicate and route CLI ingest through the canonical resolver. Where the duplicate returned Ok(None) the caller must instead do what the other hosts do -- and note the ingest pipeline already refuses an undeclared eligible ingest with a typed error, so the absent case does not need a second silent path to express it.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MD-SEAL"
+  ],
   "paths": [
     "crates/hylla-cli/src/cmd/common.rs",
     "crates/hylla-cli/src/cmd/ingest.rs"
@@ -51,7 +53,7 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "rg the definition, expect one. Both crate suites green pinned to CARGO_TARGET_DIR=/private/tmp/hylla-gate. FALSIFIER, must be RUN and go RED: restore the Ok(None) early return on the canonical path and show the undeclared-ingest refusal test fails. Note docs/DEFERRED.md carries a falsifier for this defect phrased as 'returns two definitions', which is currently SATISFIED -- that doc should stop being satisfied when this lands, and saying so is part of the report."
+    "rg the definition, expect one. Both crate suites green pinned to CARGO_TARGET_DIR=/private/tmp/hylla-gate. FALSIFIER, must be RUN and go RED: restore the Ok(None) early return on the canonical path and show the DECLARED-ingest embedding test fails. The refusal arm is NOT the discriminating half -- under the restored degradation it stays green, because a missing declaration still reaches the eligible-content reject downstream. The control arm is what moves. Note docs/DEFERRED.md carries a falsifier for this defect phrased as 'returns two definitions', which is currently SATISFIED -- that doc should stop being satisfied when this lands, and saying so is part of the report."
   ],
   "unknowns": [],
   "seams": [],

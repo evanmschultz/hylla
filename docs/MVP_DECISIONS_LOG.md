@@ -8445,3 +8445,140 @@ the product. Check whether the door exists before deciding to close it.
 *Falsifiable: a superseded checkpoint hydrating in any state; a refusal path that mutates a corpus
 row; an unsupported-version error whose rendered message omits the artifact, either version, or the
 remedy; the refusal shipping in a commit that does not also widen `abandon`.*
+
+## DL-241 · SUPERSEDES DL-143's THRESHOLDS-AS-VETOES — a droplet is ONE SEAM WITH ONE ORACLE; counts become reported telemetry (dev-ruled 2026-08-29)
+
+**What is repealed.** DL-143's numeric thresholds STOP being merge vetoes. A droplet is no longer
+over budget at ≥3 production symbols, >100 production LOC, or >3 production files, and
+plan-QA-falsification no longer fails a plan on a count alone. `BLOCKED-OVERSIZE` as a builder stop
+condition keyed to those numbers is REPEALED.
+
+**What is kept, unchanged.** The MEASUREMENT. Planners still declare `prod_symbols`, `prod_loc`,
+`test_loc`, `prod_files`; plan-QA and build-QA still RE-DERIVE them; the builder still does not
+author its own authoritative size (DL-152 stands entirely). §3.1's `prod_lines` / `fixture_sites`
+split stands. The numbers move from GATE to TELEMETRY — recorded, audited for honesty, never a veto.
+
+**WHY the thresholds went.** They were calibrated for a smaller model's one-shot window and we run
+Opus everywhere (DL-140/DL-148/DL-152). Measured against real outcomes they did not predict quality
+and in one case destroyed it:
+
+- Every droplet that failed review on 2026-08-28/29 failed for a reason the counts cannot see — an
+  acceptance clause naming a duty rather than an observable, a falsifier that could only pass while
+  the defect existed, a premise that was already false. All were WITHIN budget.
+- `CM-7-2` shipped 8 symbols across 5 files, far over, and its central property — no path mints a
+  capability carrying a scope the operator did not name — was verified exhaustively over the
+  production call graph. The work was correct; only the sizing RECORD was wrong.
+- `TP-2-A-8f-2` is the case that forced the ruling. Splitting it to satisfy the symbol count
+  produced a half whose acceptance was "the struct has the field" — unfalsifiable, and verbatim the
+  shape that already refuted the 8e family. A re-planner then MEASURED that no two-symbol subset
+  compiles: the field alone does not build, and field-plus-constructor leaves the field unread and
+  fails `clippy -D warnings` on `dead_code`. **The rule's only remedy produced something that could
+  not build, and its legal form produced something that could not fail.**
+
+**THE UNIT: one seam, one oracle.** A droplet is ONE OBSERVABLE CLAIM about ONE SEAM, plus whatever
+code on BOTH SIDES of that seam is needed to make the claim observable. Bigger than a function,
+smaller than a feature. Three rules replace the counts, and all three are checkable:
+
+1. **ONE ORACLE.** Every acceptance clause is served by the SAME observable. If proving the droplet
+   needs two unrelated things to go red, it is two droplets. plan-QA reads the acceptance array and
+   asks whether one falsifier covers all of it; two unrelated falsifiers = split.
+2. **IT MUST BE ABLE TO FAIL.** A carrier with no reader is NOT a droplet — it absorbs its consumer
+   until something can observe it. A droplet whose acceptance can be satisfied by an inert change is
+   refuted at plan time, whatever its size.
+3. **IT MUST BUILD AND PASS `clippy -D warnings` ALONE.** Objective and cheap. It also forecloses
+   the `allow(dead_code)` crutch by construction: needing to silence a warning to make a split legal
+   proves the split is artificial.
+
+**The counts still bite, differently.** An unusually large droplet obliges the planner to NAME THE
+SINGLE ORACLE EXPLICITLY, and plan-QA attacks whether it is really one. The number is a SMELL that
+triggers scrutiny, never a gate that triggers a split. Recording the numbers stays mandatory so the
+question "does quality degrade past some size" remains empirically answerable — dropping the
+measurement would forfeit that, and this ruling deliberately does not.
+
+**WHAT DL-143's ORIGINAL FAILURE STILL BUYS US.** DL-143 was written against a real event: a planner
+labelled a 340–460-LOC batch "one non-separable unit," QA accepted the label, and the batch landed
+unreviewed. That batch STILL SPLITS under this ruling, because it plainly served many oracles. The
+protection is preserved and relocated — from an arithmetic proxy to the property the proxy was
+standing in for. **`docs/CASCADE_METHODOLOGY.md:263-266` — "one coherent concern" / "a single
+cohesive function" / "a non-separable unit" is NOT an exception — REMAINS IN FORCE as an
+anti-label rule.** It forbids asserting non-separability; it does not forbid a genuinely single
+oracle. The distinction is the whole ruling: a planner may not LABEL its way past decomposition, but
+a planner that NAMES ONE FALSIFIABLE OBSERVABLE has done the work the label was pretending to do.
+
+**Attention, not context, is the real constraint.** The reason duty-shaped acceptance clauses keep
+shipping is not window size — it is that a large diff lets a lens grade the REASONING instead of the
+BYTES. Measured 2026-08-29: a proof lens ENDORSED an orchestrator ruling that the falsification lens
+refuted by reading the written rule. The one-oracle requirement protects against that better than a
+size cap, because it forces a concrete observable into the record BEFORE any code is written.
+
+*Falsifiable: a droplet accepted whose acceptance clauses are served by no single observable; a
+droplet accepted whose acceptance can be satisfied without any behaviour changing; a droplet
+accepted that cannot build or cannot pass clippy on its own; a planner or QA lens failing a plan on
+a count alone; a droplet record that omits the measured counts; a split performed to satisfy a
+threshold this ruling repealed.*
+
+## DL-242 · AMENDS DL-241 — ORACLE vs GUARD, the oracle must LOCALIZE, and review surface is bounded by argument rather than arithmetic (2026-08-29)
+
+DL-241 was refuted in its first application by an independent lens. Three holes, all real, all closed
+here. DL-241 stands except where this entry names otherwise.
+
+**HOLE 1 — "one oracle" was unusable as written, because every droplet has plural checks.** A droplet
+legitimately carries constraints on HOW it is implemented — no `allow(dead_code)`, no arity change on
+a public signature, no compiled default. Read literally, DL-241 made every real droplet a violation.
+
+> **AMENDMENT: distinguish the ORACLE from its GUARDS.**
+> The **ORACLE** is the single observable that proves the droplet DID ITS JOB. There is exactly ONE.
+> **GUARDS** are constraints on HOW the job was done — forbidden implementations, signatures that must
+> not widen, lints that must not be silenced. Guards are legitimately PLURAL and do not count against
+> the one-oracle rule.
+> **THE TEST THAT SEPARATES THEM: a guard can only ever say NO.** If a clause could be the REASON the
+> droplet is considered done, it is an oracle. If it can only disqualify an implementation that
+> otherwise already satisfies the oracle, it is a guard. **A clause carrying its OWN falsifier is an
+> oracle, not a guard** — needing a distinct mutation to make it fail is precisely what a second
+> observable is.
+
+**HOLE 2 — a single observable can be laundered.** "One compiler observable" or "the workspace suite
+passes" can front a thirty-file migration, and DL-241 as written permitted it. Nothing in it bounded
+diff surface, assertion breadth, or reviewer attention.
+
+> **AMENDMENT A — THE ORACLE MUST LOCALIZE.** A passing SUITE is not an oracle. The oracle is a
+> SINGLE NAMED ASSERTION whose failure points AT THIS DROPLET'S CHANGE. "cargo test is green",
+> "it compiles", "the crate's tests pass" name no observable and are refused at plan time.
+> **AMENDMENT B — REVIEW SURFACE IS BOUNDED BY ARGUMENT, NOT ARITHMETIC.** The measured counts stay
+> telemetry and still veto nothing. But past the DL-143 figures — 3 production symbols, 60 production
+> LOC, 3 production files — the planner MUST write an explicit argument that a reviewer can hold the
+> whole change in one pass and see the oracle actually cover it, and **plan-QA ATTACKS that argument
+> on its merits**. Failing the argument is a legitimate refutation; failing the NUMBER is not. This
+> restores what DL-143 was protecting without restoring arithmetic as a veto.
+
+**HOLE 3 — DL-241 asserted something it could not show.** It claimed the historical 340–460-LOC batch
+"plainly served many oracles" and would still split. **WITHDRAWN as unsupported.** The retained record
+of that batch preserves its size and its label and no acceptance array, so the artifact supports
+"large and mislabelled" and NOT "provably splits under one-oracle." The honest statement: the
+one-oracle rule is EXPECTED to split such a batch, and Amendment B is what actually guarantees it,
+because that batch's argument-for-reviewability could not have survived plan-QA.
+
+**THE MEASURED CASE, kept because it is the whole reason this entry exists.** `TP-2-A-8f-2r` was the
+first record written under DL-241, and it VIOLATED DL-241. It asserted "This is THE oracle; every
+clause below is the same observable" while carrying a persisted-row comparison AND an independent
+second-declaration panic — and its own validation plan demanded two separate falsifiers, which is the
+tell the amendment above now makes explicit. **Asserting unity is not achieving it; that is the
+anti-label rule DL-241 retained, violated by the ruling's own author in the ruling's first
+application.** The correct cut is NOT the count-based one that was undone — carrier from delivery, a
+seam with no observable on one side — but the one the amendment finds: DELIVERY from GUARD BEHAVIOUR.
+The frontier reaching the corpus is one droplet; the second-declaration refusal is another, layered on
+the builder the first one mints.
+
+**THE BUILDER STOP, ratified here because DL-241 repealed the old one without granting a new one.**
+Rejection belongs at plan and plan-QA, and a droplet reaching a builder in a refusable state is a
+PLANNER defect. But the builder is the last lens before code exists, so it **STOPS and reports
+`BLOCKED`** — never `BLOCKED-OVERSIZE`, never on a count — when: no single observable serves the
+acceptance array; the acceptance is satisfiable by an INERT change; the oracle is a suite rather than
+a named assertion; or the droplet cannot build and lint clean alone. The flag is the point: it is how
+a planner defect gets found.
+
+*Falsifiable: a droplet accepted whose oracle is a suite rather than a named assertion; a droplet
+accepted carrying two clauses that each require their own falsifier; a droplet past the DL-143 figures
+accepted with no written reviewability argument; a plan-QA verdict refuting on a count rather than on
+that argument; a guard clause miscounted as an oracle, or an oracle excused as a guard; a builder
+reporting `BLOCKED` on a count.*

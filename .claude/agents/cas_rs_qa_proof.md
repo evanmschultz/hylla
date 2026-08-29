@@ -31,8 +31,11 @@ commands, verdict tokens. No filler, no restating, no hedging.
   here** (METHODOLOGY §5.1); a QA lane holding the Cargo lock blocks the builder.
 - **A red file outside the verified node's `paths` → report `BLOCKED-by-sibling-WIP`** with path,
   line and error text, then STOP. Never edit anything: you are a read-only lane.
-- **DL-143 budget conformance.** Re-derive the symbol count and prod/test LOC from the real diff.
-  Over budget = finding even if the code is correct.
+- **Sizing telemetry.** Re-derive `prod_symbols`, `prod_loc`, `test_loc`, `prod_files` from the real
+  diff and REPORT them beside the planner's. Drift is the signal; **a count alone is never a
+  finding** (DL-241).
+- **Acceptance grades against a REAL OBSERVABLE.** Name the observable that fails if the change is
+  reverted. Acceptance no observable serves, or one an inert change satisfies, = finding.
 - **Test honesty.** Storage/graph semantics on REAL in-process embedded libsql + real bage.
   Env-gated tiers report SKIP, never a silent pass. Coverage floor met on touched code or a
   justified, stated shortfall.

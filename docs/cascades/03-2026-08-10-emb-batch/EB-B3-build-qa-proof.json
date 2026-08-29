@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: EB-B3",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: New module crates/hylla-llm/src/batch.rs holding two production symbols and no I/O: a BatchLimits carrier for the declared aggregate token budget and optional item count, and a pure plan_batches function that partitions a slice of ALREADY-COMPUTED per-item token counts into contiguous index ranges each of whose sum is within the budget. Per-item counts already exist at the only consumer: crates/hylla-llm/src/guard.rs:109 computes count_tokens per input during pre-flight, so the planner never re-tokenizes. Contiguous ranges, never reordering, because crates/hylla-llm/src/guard.rs:104 depends on index-preserving slots. Exported from crates/hylla-llm/src/lib.rs beside the guard exports at crates/hylla-llm/src/lib.rs:27. This node WIRES NOTHING - EB-B4 consumes it.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "EB-B3"
@@ -34,5 +34,11 @@
   "target_id": "EB-B3",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Owed build-QA, run late because I closed the node without its lenses -- a DL-213 violation of mine, not a defect in the work. No silent caps, and the drop-catching row is present AND would fire. Split fires only when the open batch is non-empty, so an over-budget item becomes a singleton and never a drop. The oracle is derived from the INPUT rather than the plan -- it walks contiguity and asserts the cursor reaches the end -- so dropping index 1 trips non-contiguity and dropping the tail trips the final check. Zero budget is unrepresentable via NonZeroUsize, sealed by a compile_fail doctest the lens EXECUTED. MINOR x2 on sizing: 82 added production lines against my recorded 70, over the justification bar with none written; and prod_symbols is 3, not 2 -- my re-derivation missed the public BatchPlan alias, which puts the droplet AT the hard threshold."
+    ],
+    "ts": "2026-08-29T01:00:00Z"
+  }
 }

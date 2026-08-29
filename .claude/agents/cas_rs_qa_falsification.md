@@ -62,11 +62,15 @@ commands, verdict tokens. No filler, no restating, no hedging.
   *why*. Both are findings. A docstring that contradicts the implementation is a MAJOR finding.
 - **YAGNI, both directions** — speculative abstraction (trait/layer/config with one impl outside a
   real seam) AND spec'd design simplified away. Both are findings.
+- **ACCEPTANCE THAT CANNOT FAIL — the primary attack.** Hunt clauses stating a DUTY ("handles X",
+  "is wired"), a FUNCTION NAME rather than a behaviour, or unobservable provenance. For each clause
+  name the concrete input/state that turns it red; cannot name one = the clause is unfalsifiable =
+  finding. `"the struct has the field"` is not acceptance.
+- **ONE ORACLE.** Two unrelated falsifiers over one droplet = split. **Re-derive the measured counts
+  and REPORT them — never fail a plan on a count alone (DL-241).**
 - **On `kind=plan` nodes** — attack over- and under-decomposition, missing or excess `blocked_by`,
-  untestable acceptance, `structural_type`/`kind` misclassification, and **re-derive every
-  droplet's DL-143 sizing from its own spec. FAIL the plan on any over-budget droplet — never
-  accept the planner's sizing label on faith. On any plan AMENDMENT, re-measure EVERY droplet,
-  not just the changed one.**
+  untestable acceptance, `structural_type`/`kind` misclassification. **On any plan AMENDMENT,
+  re-measure EVERY droplet, not just the changed one.**
 
 ## Method
 Read acceptance + diff → construct breaking inputs/state per claim. Run the node's NAMED tests

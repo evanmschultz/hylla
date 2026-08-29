@@ -6,25 +6,27 @@
   "kind": "build",
   "lens": null,
   "title": "Two rustdocs overstate what a test harness must do and what a crate does not depend on",
-  "objective": "Two statements survive that a future reader will re-flag, both found while fixing their neighbours. crates/hylla-cli/src/cmd/workflow.rs:10-11 says hylla-runtime is a crate hylla-cli does not yet depend on; the dependency EXISTS - capability.rs:17 imports mint_and_record_root - and the sentence is only defensible if the reader binds 'which' to the empty run module rather than to the crate. An ambiguous antecedent in an agent-ingested docstring is a false fact waiting to be extracted. Separately, crates/hylla-cli/src/cmd/mod.rs:415-417 says the flatten harness is what the capability tests MUST use, while capability.rs already parses the real Cli tree - so the instruction is not true of the code beside it. A THIRD SITE in the same file: crates/hylla-cli/src/cmd/mod.rs:306-308 names a cascade node and describes a prior state in which cmd/workflow.rs was undeclared and never compiled. Cascade references as narrative and prior-state description are the same class.",
+  "objective": "ONE surviving comment states cascade-node narrative and a prior compile state, which HYLLA.md section 8 bans outright: crates/hylla-cli/src/cmd/mod.rs:306-308 reads 'the oracle S7a authored but could not run while cmd/workflow.rs was undeclared (never compiled).' S7a is a cascade node id, and 'was undeclared' describes a state of the code that no longer exists. Hylla INGESTS this repo and agents generate summaries from these bytes, so a comment carrying our changelog teaches the graph our process instead of our system -- that is why the rule is hard rather than stylistic. The comment's LOAD-BEARING half is that the test drives the real command tree; keep that and drop the provenance. Deleting the docstring entirely is correct if the overstatement was all it said.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
     "MD-16",
-    "MD-1"
+    "MD-1",
+    "MD-1-r2",
+    "MD-16-r2",
+    "MD-16-r3"
   ],
   "paths": [
-    "crates/hylla-cli/src/cmd/workflow.rs",
     "crates/hylla-cli/src/cmd/mod.rs"
   ],
   "crates": [
     "hylla-cli"
   ],
   "acceptance": [
-    "NEITHER STATEMENT CAN BE READ AS FALSE. The dependency sentence either names the empty run MODULE unambiguously or drops the dependency claim; the harness sentence describes what the flatten isolates rather than what tests must use. FALSIFIER: a reader binding the pronoun to the crate and getting a false statement.",
-    "Each surviving sentence is verified against the real command tree and the real manifest before it is written.",
-    "WHY, never HOW and never history. No dates, no round numbers, no cascade or DL references as narrative. If a docstring's only content was the overstatement, deleting it is correct.",
-    "ZERO non-comment lines change."
+    "crates/hylla-cli/src/cmd/mod.rs:306-308 no longer names a cascade node id and no longer describes a prior state of the code. REFUTING OBSERVATION: any surviving reference to S7a, to 'was undeclared', or to 'never compiled' in that docstring.",
+    "What survives states WHY the test exists -- that it drives the real command tree rather than an Args-flatten harness -- or the docstring is deleted. REFUTING OBSERVATION: a replacement that narrates what the test DOES, which is the same rule violated from the other side.",
+    "ZERO non-comment lines change. REFUTING OBSERVATION: any diff hunk touching an executable line.",
+    "The two sentences this node originally also targeted are NOT re-edited: crates/hylla-cli/src/cmd/workflow.rs:10-13 and the flatten-harness instruction formerly at crates/hylla-cli/src/cmd/mod.rs:415-417 were already corrected by MD-16-r2 and MD-1-r2 and are verified clean. REFUTING OBSERVATION: a diff touching workflow.rs at all."
   ],
   "context_blocks": [],
   "sizing": {
@@ -34,13 +36,22 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-cli --locked"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-cli --locked",
+    "The oracle is a grep, because the deliverable is prose: rg -n -e 'S7a' -e 'was undeclared' -e 'never compiled' crates/hylla-cli/src/cmd/mod.rs must return ZERO. Use -e for each alternative rather than a single pattern with pipes -- rg -r consumes the next token as a replacement string and has produced false findings here before.",
+    "FALSIFIER, MUST BE RUN AND GO RED: re-insert the token S7a into the docstring under repair and show the grep above returns non-zero. A prose droplet whose only check is a green compile has no oracle at all -- cargo check passes whether or not the comment was ever touched, which is the definition of an inert change satisfying its own acceptance.",
+    "SECOND FALSIFIER, MUST BE RUN AND GO RED: delete the whole docstring rather than repairing it, and show acceptance clause 2 fails -- the surviving text must still say WHY the test drives the real command tree. Deletion is permitted ONLY when the provenance was the docstring's entire content, and here it is not."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29T04:00:00Z",
+      "author": "orchestrator",
+      "body": "RE-SCOPED, because two thirds of this node's reason to exist had already been fixed by its own siblings and nobody noticed. Byte-verified today: crates/hylla-cli/src/cmd/workflow.rs:10-13 now reads 'Engine assembly lives in hylla-runtime' with no 'does not yet' anywhere, and the flatten-harness instruction formerly at crates/hylla-cli/src/cmd/mod.rs:415-417 is gone -- the only surviving mention is at :470 and it says the OPPOSITE, that the test goes through the real command tree. So acceptance clause 0, which demanded that NEITHER STATEMENT CAN BE READ AS FALSE, pointed at two sentences that no longer exist. A builder dispatched against it would have returned BLOCKED or, worse, edited correct prose to satisfy a stale clause. The one real defect survives at crates/hylla-cli/src/cmd/mod.rs:306-308 and the record now names only that. A pending node whose premise its siblings already dissolved is the same class as inferring over a correct document: the answer was in the tree and nobody re-read it."
+    }
+  ],
   "outcome": null
 }

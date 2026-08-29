@@ -1,0 +1,57 @@
+{
+  "id": "MD-26",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a ten-second deadline with sixty milliseconds of margin is a coin flip",
+  "objective": "hylla_serve_tolerates_lagoms_double_initialize_probe waits ten seconds for a spawned serve binary to respond and MEASURES 9.939 seconds when the machine is quiet. Sixty milliseconds of margin is not a deadline, it is a coin flip, and under the parallel cargo load this project runs constantly it reddens. Two independent agents hit it this session and a third diagnosed it precisely by re-running it in isolation; it was green at the wave gate, which is exactly what a load-sensitive threshold looks like. DO NOT SIMPLY RAISE THE NUMBER unless you first establish that the wait is inherent. A ten-second sleep-and-hope is a poll in disguise: prefer making the probe EVENT-DRIVEN, waiting on the condition that actually signals readiness rather than on a clock. If the startup genuinely takes nine-plus seconds, that is itself worth reporting -- it would mean the binary is slow to serve, not that the test is impatient.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-cli/tests/lagom_compat.rs"
+  ],
+  "crates": [
+    "hylla-cli"
+  ],
+  "acceptance": [
+    "The probe no longer depends on a wall-clock threshold that a loaded machine can miss, OR the threshold is raised with a MEASURED justification stating observed startup under load",
+    "The test still FAILS when serve genuinely does not come up -- verified by pointing it at a binary that never binds, because a probe that waits forever is worse than one that times out",
+    "It passes repeatedly under concurrent cargo load, not merely once on a quiet machine",
+    "No sleep is added to make it pass"
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-cli/tests/lagom_compat.rs:112",
+      "anchor_state": "existing",
+      "kind": "deadline",
+      "label": "hylla serve did not respond within 10s Timeout"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 30,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the test repeatedly under deliberate parallel cargo load and report the aggregate. FALSIFIER, must be RUN and go RED: make the spawned binary fail to bind and show the probe still reports failure rather than hanging. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-29T05:00:00Z",
+      "author": "orchestrator",
+      "body": "ORDERED BEHIND MD-SEAL, along with MD-27 and MD-28. All three were minted pending with an EMPTY blocked_by, which made them dispatchable immediately with no barrier at all -- the same DL-236 violation I committed in two other cascades this session, reproduced by hand while creating nodes rather than inherited from an old tree. The eleven other remediation nodes ordered in the same pass are already complete, so for those the edge is retroactive hygiene; for these three it is a live barrier that was genuinely missing."
+    }
+  ],
+  "outcome": null
+}

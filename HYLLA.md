@@ -496,7 +496,7 @@ roles[7]{role,model,notes}:
   qa-falsification,"sol — HIGH on RISKY, MEDIUM routine","SOL OWNS FALSIFICATION, via headless codex exec. Never run falsification on the same family as the builder"
   qa-falsification-FALLBACK,"opus","ONLY when codex exec is unavailable (exit 143 / CODEX_EXHAUSTED). Fallback is the BUILT-IN Agent tool = subscription billing; NEVER claude -p or ANTHROPIC_API_KEY. Using opus as the primary falsification lens on a RISKY unit violates this policy and MUST be declared in the verdict's first line"
   qa-proof,opus,"proof/verification QA stays Opus"
-  builder,"opus LOW thinking","DL-152 (2026-08-07) SUPERSEDES DL-148's sonnet carve-out. Sonnet's OUTPUT was fine; its SELF-MEASUREMENT was not (~30 prod LOC claimed vs 36 actual), and measured sizing is the ENTIRE basis on which a smaller model was authorized — circular. The builder NO LONGER authors the authoritative size: planner sets it, plan-QA and build-QA re-derive it. Builder still MUST STOP and report BLOCKED-OVERSIZE rather than build past DL-143 budget (>=3 symbols / >100 prod LOC hard, >60 needs written justification / >3 prod files); an oversize droplet reaching a builder is a PLANNER/plan-QA defect and the flag is the point"
+  builder,"opus LOW thinking","DL-152 (2026-08-07) SUPERSEDES DL-148's sonnet carve-out. Sonnet's OUTPUT was fine; its SELF-MEASUREMENT was not (~30 prod LOC claimed vs 36 actual). The builder NO LONGER authors the authoritative size: planner sets it, plan-QA and build-QA re-derive it. DL-241/DL-242 REPEAL the numeric BLOCKED-OVERSIZE stop — counts are reported telemetry, never a veto. A droplet is ONE SEAM WITH ONE ORACLE plus its GUARDS; a guard can only say NO, and a clause carrying its own falsifier is a second oracle, so it splits. 'One coherent concern' remains NOT an exception — a planner may not LABEL its way past decomposition. Past the old DL-143 figures the planner OWES a written reviewability argument and plan-QA attacks THAT, never the number. The builder STILL STOPS and reports BLOCKED (DL-242): acceptance no single observable serves, acceptance an INERT change satisfies, an oracle that is a suite rather than a named assertion, or a droplet that cannot build and lint clean alone. Such a droplet reaching a builder is a PLANNER/plan-QA defect and the flag is the point"
   research,opus,"version checks, docs lookup, multi-source comparisons"
   everything-else,opus,"closeout, synthesis, milestone review, doc QA, audits"
 BANNED[1]: "NEVER haiku or luna. Fable retired 2026-08-05. No sonnet carve-out remains (DL-152)"
@@ -526,7 +526,7 @@ BANNED[1]: "NEVER haiku or luna. Fable retired 2026-08-05. No sonnet carve-out r
   governance/docs, config, task records.
 - **Work tracking = the active runtime's native task/plan tools.**
 - For §0-START's PENDING WORK chain, batch bounded units into coherent, materially useful product
-  waves. Each RISKY unit keeps its own ≤4-production-file cap, focused tests, executed probe,
+  waves. Each RISKY unit keeps its own single-oracle bar (DL-241), focused tests, executed probe,
   complete delegate-call audit, independent lenses, bounded commit; Graphify refreshes after
   each code commit. Run ONE full quiet-tree gate, ONE documentation refresh, ONE push, ONE
   exact-SHA hosted CI watch at the end of the coherent code wave. Documentation-only
@@ -568,8 +568,8 @@ BANNED[1]: "NEVER haiku or luna. Fable retired 2026-08-05. No sonnet carve-out r
   server-boundary `audit.db` rows + WF5C inventory/denial evidence. Parent byte-verifies the
   compact audit against real files + state before relying on it.
 - RISKY units require BOTH independent lenses (Opus plan + Sol HIGH falsification) + an executed
-  probe. Byte-verify every external-lens finding before acting. Split at PLAN time if the unit
-  adds a NodeCore field or touches more than four files.
+  probe. Byte-verify every external-lens finding before acting. Split at PLAN time when no single
+  observable serves the whole acceptance array (DL-241) — never on a file or symbol count alone.
 - Research spawns at every tier include tool-call-per-claim / quote-actual / verify-existence /
   block-not-invent / self-audit clauses.
 - MCP/profile ergonomics = acceptance telemetry: record tool count, serialized definition bytes +

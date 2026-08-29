@@ -6,7 +6,7 @@
   "kind": "plan",
   "lens": null,
   "title": "Sub-plan: the document-revision trigger",
-  "objective": "INV-217's SECOND trigger: a paper, book or ebook re-ingested at a NEW EDITION marks its containment ancestors stale. Deliberately NOT a droplet - the hook point is UNLOCATED. The ingest pipeline is very large with five public entry points all funnelling into one inner fn, and 'which nodes changed in this run' is not obviously available where the writer would be called. Pricing that as a droplet would be inferring over a seam nobody has established.",
+  "objective": "INV-217's SECOND trigger, bounded: a paper, book or ebook re-ingested with CHANGED BYTES AT THE SAME PATH marks its containment ancestors stale. A real new EDITION -- a distinct document identity -- is OUT OF SCOPE here and is named unattempted at closeout. Deliberately NOT a droplet - the hook point is UNLOCATED. The ingest pipeline is very large with five public entry points all funnelling into one inner fn, and 'which nodes changed in this run' is not obviously available where the writer would be called. Pricing that as a droplet would be inferring over a seam nobody has established.",
   "status": "pending",
   "risky": true,
   "blocked_by": [],
@@ -50,6 +50,16 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "MY OWN PROBE ALREADY REFUTED THIS WORDING AND I LEFT IT. The acceptance said a re-ingest AT A NEW EDITION marks ancestors stale, while the probe I commissioned reported that edition has no production representation at all - the children correctly implement changed bytes. So the parent promised something no leaf delivers and no surface can express. Narrowed to changed bytes, with real editions recorded as an unbuilt segment rather than quietly implied."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "BLOCKING AT TP-2's CLOSEOUT, BY TP-2's OWN CLAUSE, AND UNSCHEDULED UNTIL NOW. This record's objective opens by asserting the second INV-217 trigger is a paper, book or ebook re-ingested at a NEW EDITION. Its own acceptance says real editions are OUT OF SCOPE, and a comment records the narrowing. So the correction sits BESIDE the sentence it contradicts instead of replacing it -- which is verbatim the defect TP-2's new clause was authored to prohibit, and that clause's refuter names exactly this: any child still asserting edition coverage. The clause catching a real live defect is the clause working, but the defect is real and must be fixed before TP-2's leg closes. THE FIX IS TO REWRITE THE OBJECTIVE'S FIRST SENTENCE, not to add another comment saying the first one is wrong. A record that says two incompatible things is refuted even when one of them is right, and every reader so far has had to reconcile it from a comment three screens down."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "FIXED IN THE SENTENCE, not beside it. Both lenses independently fired on this: the objective asserted the new-edition trigger while the acceptance declared real editions out of scope, and a comment recorded the narrowing three screens away. That is the defect TP-2's clause was authored to catch, and its refuter names it exactly -- any child still asserting edition coverage. The opening sentence now states the bounded trigger it actually delivers and names the edition case as unattempted. Adding a fourth comment saying the first sentence was wrong would have deepened the defect rather than removed it."
     }
   ],
   "outcome": null

@@ -9,7 +9,9 @@
   "objective": "MD-17b sealed the two LIVE doors -- harness_upsert and seed_default_harness_profiles -- and left the third open. DDL_V11's INSERT (migrate.rs:361-365) selects api_key_env_var straight out of the v10 table with no EnvVarName::parse, so a settings.db that already holds a pasted credential in that column migrates it into the rebuilt table unexamined. Validate every api_key_env_var the rebuild carries. FAIL LOUD is the rule (HYLLA.md section 1): a migration that finds an invalid name must abort the whole transaction with a typed error naming the PROFILE, never the rejected value, and must leave the database on v10 rather than half-rebuilt. Do NOT silently drop, blank, or quarantine the column -- a silent repair of a credential leak is the failure mode this project exists to refuse.",
   "status": "complete",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "MD-SEAL"
+  ],
   "paths": [
     "crates/hylla-settings/src/migrate.rs",
     "crates/hylla-settings/src/error.rs"

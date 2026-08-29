@@ -1,0 +1,129 @@
+{
+  "id": "TP-2-A-8f-2b",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-8f",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "LiveFeApi accepts a host frontier and refuses a second declaration",
+  "objective": "THE CARRIER HALF AND ITS OBSERVABLE IS A PANIC RATHER THAN A FIELD READ. With the scope ruling retracted the raw count governs and the raw count of the whole change is four. This droplet takes the three symbols that form the smallest unit that COMPILES CLEAN: the field on LiveFeApi at crates/hylla-fe-api/src/api.rs:304-308 the initialiser in new at :313-319 and the builder. The compiler forces all three together and no argument about coherence is involved. A field with no initialiser does not build. A field no method reads is dead_code which clippy -D warnings turns into a gate failure. The builder is the reader because its second-declaration guard INSPECTS the field exactly as with_content_embedding inspects content_embedding at :368-370. WHY THIS IS NOT THE UNFALSIFIABLE SHAPE THAT SANK 8e. 8e-2 asserted that a struct held a value and nothing could contradict it. This droplet asserts a PROCESS OUTCOME which segment clause A1 admits alongside a corpus row: one call returns an api that ingests and a SECOND call panics. That pair fails if the builder is absent fails if the second call silently overwrites and fails if the guard is an assertion macro a release profile compiles out. It cannot be satisfied by doing nothing. Its second falsifier is worth more than it looks: with the value installed and the delivery hop still absent the marked review_due set MUST be unchanged so a difference here is a RIVAL READER of the frontier inside this crate. The delivery clause itself is TP-2-A-8f-2c and cannot live here because delivery needs the fourth symbol. Resolution stays with the HOST. The rustdoc at :326-328 already states this contract crate owns no second reading of the cascade and this droplet adds none. SIZING IS OVER THE WRITTEN STOP BY EXACTLY THE COMPILATION FLOOR AND THAT IS AN ESCALATION NOT A PLANNER CHOICE. docs/CASCADE_METHODOLOGY.md:249 puts a build droplet over budget at three or more production symbols so the ceiling is two. No two-symbol subset of this change compiles under -D warnings. Field alone does not build. Field plus new is dead_code. Field plus builder does not build. The only escapes are an allow attribute a pub field or a new arity change and clause five plus clause three forbid all three by name because each is worse than the overrun.",
+  "status": "failed",
+  "risky": true,
+  "blocked_by": [
+    "TP-SEAL",
+    "TP-2-A-8f-1"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [
+    "hylla-fe-api",
+    "hylla-config"
+  ],
+  "acceptance": [
+    "ONE with_review_frontier call returns a LiveFeApi that ingests and a SECOND call on the same value PANICS through an explicit panic and never through an assertion macro. REFUTING OBSERVATION: a second call that returns rather than panics which means a policy the host believed installed was replaced in silence and a later ingest re-reviews a set the host never chose. The control half is REQUIRED. A should_panic test with no passing single-call companion proves only that some panic exists. Precedent and exact shape: with_content_embedding at crates/hylla-fe-api/src/api.rs:368-370.",
+    "With the frontier INSTALLED but not yet delivered the review_due ancestor set after a change-and-reingest through ingest_start is byte-identical to the set produced with no frontier installed read off real libsql rows through the embedding_store helper at crates/hylla-fe-api/src/api.rs:786 and the embedding_api helper at :800. REFUTING OBSERVATION: a DIFFERING set which proves a second reader of the frontier already exists somewhere in this crate. TP-2-A-8f-2c inverts this exact comparison once the delivery hop lands so the two clauses together pin the seam from both sides.",
+    "The field is READ inside this droplet by the builder guard so nothing is added to placate the dead_code lint. REFUTING OBSERVATION: an allow dead_code attribute anywhere in crates/hylla-fe-api/src a pub field on LiveFeApi or a clippy -D warnings failure on the lib target. This clause exists because the compilation floor is the entire reason this droplet carries three symbols and a builder who silences the lint instead would have made the split look cheaper than it is.",
+    "This crate resolves NOTHING. The builder takes the host already-resolved value the way with_blend_weights at crates/hylla-fe-api/src/api.rs:330-333 does. REFUTING OBSERVATION: a hylla-config resolver call naming the frontier key or a frontier defaults literal anywhere under crates/hylla-fe-api/src. The fallback LazyLock at :33-39 is the shape NOT to copy for the frontier because a fallback layer is a compiled default by another name.",
+    "LiveFeApi::new keeps its ONE argument signature. REFUTING OBSERVATION: any arity change on new. HYLLA.md section 2.1 records that a pub fe-api signature change breaks the workspace-excluded app/src-tauri host which the workspace gate cannot see so an arity change would land green here and red on TP-2-A-8f-4."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:304",
+      "anchor_state": "existing",
+      "kind": "type",
+      "label": "LiveFeApi three private fields today"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:313",
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "LiveFeApi::new sole constructor and its initialiser site"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:330",
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "with_blend_weights takes an already-resolved host value"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:362",
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "with_content_embedding whose second-declaration panic at :368-370 is the guard shape and the field READ that clears dead_code"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:33",
+      "anchor_state": "existing",
+      "kind": "fallback",
+      "label": "SEARCH_BLEND_WEIGHTS fallback LazyLock is the shape NOT to copy"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:786",
+      "anchor_state": "existing",
+      "kind": "test",
+      "label": "embedding_store helper builds a width-configured real corpus"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:800",
+      "anchor_state": "existing",
+      "kind": "test",
+      "label": "embedding_api helper wires a declared LiveFeApi"
+    },
+    {
+      "ref": "docs/CASCADE_METHODOLOGY.md:249",
+      "anchor_state": "existing",
+      "kind": "rule",
+      "label": "three or more production symbols is over budget - the stop this droplet overruns by the compilation floor"
+    },
+    {
+      "ref": "LiveFeApi::with_review_frontier",
+      "anchor_state": "new",
+      "kind": "fn",
+      "label": "the builder this droplet mints"
+    },
+    {
+      "ref": "hylla-config frontier declaration type",
+      "anchor_state": "new",
+      "kind": "type",
+      "label": "minted by TP-2-A-5 in crates/hylla-config/src/invalidation.rs"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 26,
+    "test_loc": 55,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api -E test(review_frontier_declaration)"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-29T01:01:00Z",
+      "author": "planner",
+      "body": "EDGES ONLY THE ORCHESTRATOR CAN PLACE. TP-2-A-8f-3 and TP-2-A-8f-4 both carry blocked_by TP-2-A-8f-2 which is now superseded. BOTH must repoint to TP-2-A-8f-2c and NOT to this record. They need the builder AND the delivery hop, because each of their acceptance clauses is a widened-versus-default marked-set comparison and that comparison is inert until TP-2-A-8f-2c lands. Repointing either of them here would dispatch a host builder against an oracle that cannot yet differ, which is the exact failure that refuted 8e. TP-2-A-8f-5 is unaffected - it is blocked_by TP-2-A-8f-1 and TP-2-B-2 and touches hylla-mcp only."
+    },
+    {
+      "ts": "2026-08-29T01:02:00Z",
+      "author": "planner",
+      "body": "SCHEDULING DECIDED ON THE COMMAND. This record runs -p hylla-fe-api and so does TP-2-A-8f-2c, so they are NOT a parallel pair and 2c is ordered behind this one. TP-2-A-8f-3 runs the same crate with --features devserver and is ordered behind 2c. Net serial chain on that one suite: 8f-1 then 8f-2b then 8f-2c then 8f-3. TP-2-A-8f-5 on -p hylla-mcp may run concurrently with any of them once 8f-1 and TP-2-B-2 clear. TP-2-A-8f-4 runs off the app/src-tauri manifest in /private/tmp/hylla-gate-tauri and shares no suite with anything so it may run concurrently with TP-2-A-8f-3 once 2c clears. Note that the -E test(review_frontier) filter TP-2-A-8f-3 carries also matches the review_frontier_declaration and review_frontier_delivery tests these two droplets add. That is not a collision because the chain is serial - it is stated so nobody reads a larger test count on 8f-3 as drift."
+    },
+    {
+      "ts": "2026-08-29T01:03:00Z",
+      "author": "planner",
+      "body": "ESCALATION - THREE SYMBOLS IS OVER THE WRITTEN STOP AND NO CONFORMING CUT EXISTS. docs/CASCADE_METHODOLOGY.md:249 puts a build droplet over budget at THREE OR MORE production symbols so the conforming ceiling is two, not three. The orchestrator retraction states the stop as three, which is off by one against the line it cites, and I am not resolving that in my own favour. Measured impossibility for this change: the field alone does not compile because new must initialise it. Field plus new compiles but the field is never read and clippy -D warnings fails on the lib target. Field plus builder does not compile for the same initialiser reason. So the minimum unit that builds clean and passes the gate is three symbols and there is no two-symbol subset at all. The three escapes are each worse than the overrun and my acceptance clauses forbid them by name: an allow dead_code attribute hides the floor and makes the split look cheaper than it is, a pub field on LiveFeApi destroys the privacy the whole 8f seam argument rests on at api.rs:304-308, and a new arity change breaks the workspace-excluded Tauri host that the workspace gate cannot see. DL-143 offers a written-justification escape for production LOC and NONE for symbols, so this needs an orchestrator or developer ruling rather than a planner justification. If the ruling is that the written line governs strictly then this change cannot ship as a field on LiveFeApi at all and the fork is architectural - the frontier would have to reach the pipeline by a route that adds no field, and I found none that is not worse."
+    },
+    {
+      "ts": "2026-08-29T03:00:00Z",
+      "author": "orchestrator",
+      "body": "RECOMBINED INTO TP-2-A-8f-2r, and this pair is the case that produced the ruling. The cut between these two records was made to satisfy a symbol count, and it shows in the acceptance arrays: 8f-2b's row clause asserts the two marked sets are IDENTICAL while 8f-2c's asserts they DIFFER. That is ONE comparison inverted and spread across two nodes. The identical-sets clause was not a finding about the system; it was an artifact of amputating the delivery, and it disappears the moment the halves are joined. A re-planner separately measured that no smaller unit compiles at all -- the field alone does not build, field plus initialiser is unread and fails clippy on dead_code -- so the rule's remedy produced something that could not build while its legal form produced something that could not fail. Both records stay visible as failed; neither is deleted."
+    }
+  ],
+  "outcome": null
+}

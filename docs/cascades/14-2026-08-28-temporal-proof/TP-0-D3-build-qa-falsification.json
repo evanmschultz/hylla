@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "build-QA falsification: temporal_doc_recipe yields two PDF editions plus a retraction",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: The document history the revision, retraction and invalidation proofs run against. PDF only - .epub remains unloadable per DL-202, so an ebook leg would fail for an unrelated reason and muddy the evidence.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: The document history the revision, retraction and invalidation proofs run against. PDF only - .epub remains unloadable per DL-202, so an ebook leg would fail for an unrelated reason and muddy the evidence.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],

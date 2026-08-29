@@ -41,7 +41,7 @@ Create a level-1 `cascade` root, then decompose top-down with `cas_rs_plan` / `c
 **Vocabulary** (`structural_type`, `kind`, `lens`, `multiplicity`): §4.1-4.4.
 **Decomposition rules** (no child cap, default to recursion, the three-block anti-pattern): §1.
 **`blocked_by` is the ONLY ordering primitive**, never nesting: §7.
-**DL-143 measured sizing thresholds**: §3. Over budget → sub-plan, never an oversize droplet.
+**A droplet = ONE SEAM WITH ONE ORACLE; counts are recorded telemetry, never a veto**: §3.
 **The §4.5 child-record field set and the one-file-per-node layout**: `docs/cascades/FORMAT.md`.
 
 Read those there. What you must ACT on here:
@@ -64,7 +64,8 @@ Read those there. What you must ACT on here:
   on one target dir blocks on `.cargo-lock`, so an unordered pair does not run faster, it just waits
   where nobody is looking.
 - **QA re-derives sizing through `node.py sizing`, never in prose.** It appends beside the planner's
-  number and prints `DRIFT` and `OVER-BUDGET` lines. A size reported only in a verdict is invisible
+  number and prints `DRIFT` and `SIZE-SMELL` lines — the latter is not a refusal. A size reported
+  only in a verdict is invisible
   to every tool, and eight measured drifts in one cascade all lived in comments.
 - **Validate before treating a plan as closed:**
   `python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/<id>`.
@@ -210,8 +211,10 @@ record that the independent lens was not obtained.
 
 **Builders run on `opus` with LOW thinking effort (DL-152, supersedes DL-148's sonnet carve-out).**
 The builder does NOT author its own size measurement — the planner sets it, plan-QA and build-QA
-re-derive it. Treat a `BLOCKED — OVERSIZE` report as a **planner/plan-QA defect to fix**, never as
-a builder failure to route around. Re-plan the droplet; do not force it through.
+re-derive it. Treat a builder `BLOCKED` on the one-oracle rules — acceptance no single observable
+serves, acceptance an inert change satisfies, cannot build and pass `clippy -D warnings` alone — as
+a **planner/plan-QA defect to fix**, never as a builder failure to route around. Re-plan the
+droplet; do not force it through.
 
 **Before concluding a model cannot do a job, exhaust flags, settings, and prompt structure**
 (dev-ruled 2026-08-07). Writing off a model without searching the configuration space proves

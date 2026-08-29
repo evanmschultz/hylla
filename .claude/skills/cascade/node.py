@@ -36,11 +36,17 @@ SETTABLE = {"status", "title", "objective", "risky", "require_children_complete"
 SEALING = {"supported", "sealed", "sealed-pre-fork", "supported-pre-fork"}
 
 
-def _split(vals, sep: str = ",") -> list:
-    """Flatten repeated and `sep`-separated list args into one element per item."""
+def _split(vals) -> list:
+    """Flatten repeated and comma-separated PATH-shaped args into one element per item.
+
+    Comma splitting is safe only because these elements are paths and crate names, which
+    the concurrent-write detector compares for EQUALITY — a packed "a.rs,b.rs" never equals
+    a sibling's "b.rs" and the detector goes blind. Prose fields must never be split: a
+    separator with no escape rewrites the author's text.
+    """
     out = []
     for v in vals or []:
-        out.extend(p.strip() for p in v.split(sep) if p.strip())
+        out.extend(p.strip() for p in v.split(",") if p.strip())
     return out
 
 
@@ -123,14 +129,15 @@ def cmd_create(a):
         "structural_type": a.structural_type, "kind": a.kind, "lens": a.lens,
         "title": a.title, "objective": a.objective, "status": "pending",
         "risky": a.risky, "blocked_by": a.blocked_by or [],
-        # ONE path per element. A comma-packed "a.rs,b.rs" never equals a sibling's "b.rs",
-        # so the concurrent-write detector goes blind and the checker reports GREEN over a
-        # genuine hazard. Measured: 15 droplets in one cascade.
         "paths": _split(a.paths), "crates": _split(a.crates),
-        # ONE clause per element, same reason as paths: a pipe-packed clause is one opaque string
-        # to every consumer, so a QA twin minted from a target's clause LIST stops being an exact
-        # copy of the contract it grades. Measured on a seal-gating twin.
-        "acceptance": _split(a.acceptance, "|"),
+        # ONE `--acceptance` FLAG PER CLAUSE, and no separator character at all. A separator with
+        # no escape SHREDS any clause that legitimately contains it: an `rg` alternation and a
+        # markdown table row each exploded into bare fragments that read as acceptance clauses and
+        # assert nothing, in a record that stays valid JSON. The acceptance array is the only thing
+        # standing between a planner and an unfalsifiable droplet, so a writer that silently
+        # rewrites it is worse than one that cannot express a list — and repeated flags already
+        # express the list exactly.
+        "acceptance": [c for c in (a.acceptance or []) if c.strip()],
         "context_blocks": _parse_blocks(getattr(a, "context_block", None)),
         "sizing": {"prod_symbols": a.prod_symbols, "prod_loc": a.prod_loc,
                    "test_loc": a.test_loc, "prod_files": a.prod_files},
@@ -231,6 +238,22 @@ def cmd_outcome(a):
     save(f, n)
 
 
+def _size_smells(a) -> list:
+    """Sizes worth a second look -> human-readable strings.
+
+    Kept as thresholds because a number is where scrutiny is cheapest to trigger, and kept
+    OUT of the exit path because measurement that vetoes stops being measurement.
+    """
+    out = []
+    if a.prod_symbols >= 3:
+        out.append(f"prod_symbols {a.prod_symbols}")
+    if a.prod_loc > 60:
+        out.append(f"prod_loc {a.prod_loc}")
+    if a.prod_files > 3:
+        out.append(f"prod_files {a.prod_files}")
+    return out
+
+
 def cmd_sizing(a):
     """Record a RE-DERIVED size beside the planner's, never over it.
 
@@ -250,23 +273,16 @@ def cmd_sizing(a):
          "derived": derived,
          "drift": {k: {"recorded": c, "measured": m} for k, (c, m) in drift.items()}})
     save(f, n)
-    if drift:
-        for k, (c, m) in sorted(drift.items()):
-            print(f"DRIFT {k}: recorded {c} -> measured {m}")
-        over = []
-        if a.prod_symbols >= 3:
-            over.append(f"prod_symbols {a.prod_symbols} >= 3 (DL-143 hard)")
-        if a.prod_loc > 100:
-            over.append(f"prod_loc {a.prod_loc} > 100 (DL-143 hard)")
-        elif a.prod_loc > 60:
-            over.append(f"prod_loc {a.prod_loc} > 60 (needs written justification)")
-        cap = 4 if n.get("risky") else None
-        if a.prod_files > 3:
-            over.append(f"prod_files {a.prod_files} > 3 (DL-143 hard)")
-        if cap and a.prod_files > cap:
-            over.append(f"prod_files {a.prod_files} > {cap} (RISKY cap, HYLLA §5)")
-        for o in over:
-            print(f"OVER-BUDGET {o}")
+    for k, (c, m) in sorted(drift.items()):
+        print(f"DRIFT {k}: recorded {c} -> measured {m}")
+    # A count is TELEMETRY: it never decides whether the droplet splits. What a large number buys
+    # is SCRUTINY — the planner owes an explicit single oracle and a QA lens attacks whether one
+    # observable really serves the whole acceptance array. Splitting to satisfy an arithmetic
+    # threshold produced a half that could not build and a half that could not fail, which is why
+    # the thresholds survive here only as a place to look.
+    for s in _size_smells(a):
+        print(f"SIZE-SMELL {s} — not a refusal. NAME THE SINGLE ORACLE explicitly; "
+              f"plan-QA attacks whether one falsifier covers every acceptance clause")
 
 
 def cmd_block(a):
@@ -303,7 +319,8 @@ c.add_argument("--risky", action="store_true")
 c.add_argument("--blocked-by", dest="blocked_by", action="append")
 c.add_argument("--paths", action="append")
 c.add_argument("--crates", action="append")
-c.add_argument("--acceptance", action="append")
+c.add_argument("--acceptance", action="append",
+               help="ONE clause; repeat the flag per clause. Stored verbatim, never split")
 c.add_argument("--validation-plan", dest="validation_plan", action="append")
 c.add_argument("--target-id", dest="target_id", default=None)
 c.add_argument("--qa-phase", dest="qa_phase", default=None)

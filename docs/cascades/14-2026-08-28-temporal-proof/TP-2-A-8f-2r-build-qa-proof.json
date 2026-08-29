@@ -1,0 +1,40 @@
+{
+  "id": "TP-2-A-8f-2r-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof twin for the recombined frontier droplet",
+  "objective": "TP-2-A-8f-2r is the FIRST droplet written under the one-seam-one-oracle rule, and it is a RECOMBINATION of two records that were split to satisfy a symbol count now repealed. Grading it is therefore grading the rule as much as the droplet. Verify the landed diff against all seven acceptance clauses from real bytes. The primary oracle is a CORPUS ROW comparison -- two declarations producing different persisted review_due node-id sets, read off real on-disk libsql -- so confirm the test reads rows and not a returned summary, and confirm the compared thing is a NODE ID SET rather than a count. Re-derive the measured sizing and report it beside the recorded four symbols, but do NOT grade on the number.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-2-A-8f-2r"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "All seven acceptance clauses are graded against real bytes, each with the observable named",
+    "The row comparison is confirmed to read persisted libsql rows via the embedding_store and embedding_api helpers, not IngestSummary fields and not a count",
+    "Both prescribed falsifiers were RUN and went RED, and the report quotes their output",
+    "clippy -D warnings passes on the crate with no allow attribute added anywhere under crates/hylla-fe-api/src"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-run the named tests and the clippy invocation. Re-derive every cited line."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-8f-2r",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

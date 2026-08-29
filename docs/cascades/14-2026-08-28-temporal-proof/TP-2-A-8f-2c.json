@@ -1,0 +1,102 @@
+{
+  "id": "TP-2-A-8f-2c",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-8f",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "ingest_start delivers the installed frontier and the corpus proves it arrived",
+  "objective": "THE DELIVERY HALF AND THE ONE THAT OWNS THE SEGMENT ORACLE. One changed production symbol: ingest_start at crates/hylla-fe-api/src/api.rs:526-560 reads the field TP-2-A-8f-2b installed and applies it to the pipeline that code_only_pipeline returns at :555. The value is the hop and nothing else moves. WHY THE SPLIT LINE IS HERE. The carrier and the delivery are four raw symbols together and the written stop at docs/CASCADE_METHODOLOGY.md:249 is two. Every cut that leaves the delivery in the carrier is over by more and every cut that puts fewer than three symbols in the carrier does not compile. So the line falls at the last symbol and this droplet is the smallest possible piece that still carries a corpus-row claim. It is not a leftover. The whole family exists to prove that a DECLARED frontier changes persisted review_due rows and that clause lives here because it becomes observable at exactly this line and not one symbol earlier. THE COMPARISON SHAPE IS THE PROBE SHAPE. TP-2-A-8f-1 records two concrete marked-ancestor id sets and the named fixture ancestor that is reachable through imports and not through containment. This droplet reuses that fixture and that seeding route rather than inventing a second one. If the probe reports zero difference this droplet has no oracle and the whole family re-cuts which is precisely why the probe runs first. DO NOT TOUCH code_only_pipeline. Its signature at crates/hylla-ingest/src/code_only.rs:85-94 belongs to another crate and other callers and TP-2-A-8c already minted the pipeline-side builder this hop calls.",
+  "status": "failed",
+  "risky": true,
+  "blocked_by": [
+    "TP-SEAL",
+    "TP-2-A-8f-2b"
+  ],
+  "paths": [
+    "crates/hylla-fe-api/src/api.rs"
+  ],
+  "crates": [
+    "hylla-fe-api",
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "A LiveFeApi built with a WIDENED frontier declaration marks a DIFFERENT review_due ancestor set than one built with the shipped containment-only default after a change-and-reingest through ingest_start read off real on-disk libsql rows. REFUTING OBSERVATION: identical marked sets which means the value stopped between the builder and the code_only_pipeline call at crates/hylla-fe-api/src/api.rs:555. This inverts the negative control TP-2-A-8f-2b asserts so the pair pins the seam from both sides and neither clause can be satisfied by an inert change.",
+    "The two marked sets are compared as NODE ID SETS taken off the corpus and never as counts and never off the returned summary. REFUTING OBSERVATION: an assertion reading IngestSummary fields produced by ingest_summary at crates/hylla-fe-api/src/api.rs:559 or an assertion on a row count. A count can match across two different sets and DL-192 records that a count on this store is not even reliably readable from outside.",
+    "The named import-reachable ancestor TP-2-A-8f-1 recorded is the node that MOVES between the two sets and the test names it. REFUTING OBSERVATION: a passing test that asserts only that the sets differ without naming which node moved which leaves TP-2-A-8f-3 and TP-2-A-8f-4 nothing reproducible to copy.",
+    "A LiveFeApi with NO frontier still ingests and every existing ingest test in crates/hylla-fe-api/src/api.rs stays green. REFUTING OBSERVATION: any existing test reddening or a refusal minted in this crate. TP-2-A-8c ruled the pipeline stores an Option and the refusal belongs to the consumer and the two hosts that supply the declaration do not land until TP-2-A-8f-3 and TP-2-A-8f-4.",
+    "The hop calls the pipeline builder TP-2-A-8c mints on the value code_only_pipeline returns. REFUTING OBSERVATION: any change to the code_only_pipeline signature at crates/hylla-ingest/src/code_only.rs:85 which is another crate file this droplet does not list and whose other callers it may not fix."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:526",
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "ingest_start - the one changed symbol"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:555",
+      "anchor_state": "existing",
+      "kind": "call",
+      "label": "code_only_pipeline call inside ingest_start - the hop point"
+    },
+    {
+      "ref": "crates/hylla-ingest/src/code_only.rs:85",
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "code_only_pipeline signature - another crate and NOT to be changed"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:1608",
+      "anchor_state": "existing",
+      "kind": "test",
+      "label": "ingest_start_walks_and_parses_a_real_small_rust_fixture - real ingest plus row readback shape to copy"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:786",
+      "anchor_state": "existing",
+      "kind": "test",
+      "label": "embedding_store helper builds a width-configured real corpus"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:800",
+      "anchor_state": "existing",
+      "kind": "test",
+      "label": "embedding_api helper wires a declared LiveFeApi"
+    },
+    {
+      "ref": "crates/hylla-fe-api/src/api.rs:808",
+      "anchor_state": "existing",
+      "kind": "test",
+      "label": "persisted_vector_rows - the read-rows-not-reports precedent with k above the expected count"
+    },
+    {
+      "ref": "IngestPipeline review frontier builder",
+      "anchor_state": "new",
+      "kind": "fn",
+      "label": "minted by TP-2-A-8c on crates/hylla-ingest/src/pipeline.rs"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 8,
+    "test_loc": 110,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-fe-api -E test(review_frontier_delivery)"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [
+    {
+      "ts": "2026-08-29T03:00:00Z",
+      "author": "orchestrator",
+      "body": "RECOMBINED INTO TP-2-A-8f-2r, and this pair is the case that produced the ruling. The cut between these two records was made to satisfy a symbol count, and it shows in the acceptance arrays: 8f-2b's row clause asserts the two marked sets are IDENTICAL while 8f-2c's asserts they DIFFER. That is ONE comparison inverted and spread across two nodes. The identical-sets clause was not a finding about the system; it was an artifact of amputating the delivery, and it disappears the moment the halves are joined. A re-planner separately measured that no smaller unit compiles at all -- the field alone does not build, field plus initialiser is unread and fails clippy on dead_code -- so the rule's remedy produced something that could not build while its legal form produced something that could not fail. Both records stay visible as failed; neither is deleted."
+    }
+  ],
+  "outcome": null
+}

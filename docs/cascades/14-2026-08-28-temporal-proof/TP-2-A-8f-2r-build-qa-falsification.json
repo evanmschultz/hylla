@@ -1,0 +1,39 @@
+{
+  "id": "TP-2-A-8f-2r-build-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for the recombined frontier droplet",
+  "objective": "TP-2-A-8f-2r is the FIRST droplet written under the one-seam-one-oracle rule, and it is a RECOMBINATION of two records that were split to satisfy a symbol count now repealed. Grading it is therefore grading the rule as much as the droplet. ATTACK THE RECOMBINATION ITSELF, not only the code. The strongest available finding is that the orchestrator bundled TWO unrelated claims -- a corpus-row comparison and a double-declaration panic guard -- and called it one seam to justify undoing a split. If those are two oracles, the first droplet written under the new rule VIOLATES the new rule, and that is worth more than any code finding here. Then hunt the usual shapes: an expectation computed from the value under test, a mutation that never reaches the assertion it grades, a clause satisfied by an inert change, a test asserting the sets differ without naming which node moved.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-2-A-8f-2r"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The one-oracle claim is tested explicitly: either ONE observable is shown to serve all seven clauses, or the record is refuted for bundling two",
+    "Each clause is tested for whether anything could make it false, with offending text quoted",
+    "The two falsifiers are checked for whether they could ONLY pass while the defect exists -- the unsatisfiable-falsifier shape that already appeared twice in this cascade"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read the landed diff and the current bytes. Attempt refutation before accepting anything. Report a refuting verdict as refuting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-8f-2r",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

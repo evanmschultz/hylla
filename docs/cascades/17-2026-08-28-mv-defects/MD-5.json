@@ -7,7 +7,7 @@
   "lens": null,
   "title": "Replace the found-version substring oracle with exact-string equality",
   "objective": "VACUOUS ORACLE, replace, never delete and never reword. crates/hylla-storage-libsql/src/ingest_checkpoint.rs:3029-3039, anchor_state existing, inside superseded_finalized_receipt_refuses_then_abandon_reopens_ingest at :2973. It loops four elements through rendered.contains, and one of them is superseded.to_string. superseded is INGEST_RECEIPT_PAYLOAD_VERSION minus one, which renders as a single digit, while the same message carries candidate 1000000. So the found-version clause is satisfied by a digit from an unrelated number and removing the found-version fragment from BOTH renderers keeps this green. Sol proved exactly that. FIX. Assert the WHOLE rendered string by equality against an independently constructed expected message, so no fragment can be satisfied by an accident elsewhere in the text. The two-renderer equality assertion at :3040-3047, anchor_state existing, is correct and stays. NOTE ON SCOPE. This is a test-only change in hylla-storage-libsql. MD-1 changes abandon_ingest_remedy in hylla-storage, which this test renders through, so this record is ordered AFTER MD-1 and its expected string must be re-derived against MD-1's shipped output rather than against today's.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-1",
@@ -50,7 +50,31 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "ORCHESTRATOR RULING - THIS CLASS OF FINDING IS DECLINED, AND HERE IS WHY. The lens now refutes any clause requiring an EXISTING assertion to survive unmodified, calling it an editing or record-keeping duty rather than an observable outcome. I disagree, and the disagreement is specific rather than a matter of taste. A test's PRESENCE is CURRENT STATE, not edit history: whether a named assertion exists and fails when its path breaks is observable right now, by breaking that path. The clause is not asking how the author behaved; it is asking that a guard still guards. And the protection is load-bearing here - the cheapest way to make a failing assertion pass is to weaken or delete it, which is the single most common way a green suite stops meaning anything. The cascade methodology already requires invalidated tests to be RE-DERIVED and UPDATED, never deleted; refuting the clause that enforces that would set the lens against the method it is applying. WHERE THE LENS IS RIGHT AND I HAVE ACTED: a clause asking the author to EXPLAIN their edits, or to STATE which assertion now covers which path, does grade a duty and those are gone. What remains is the observable: the assertion count does not fall, and each pre-existing failure path still has a guard that fails when broken. Round 7 refuted clauses this same lens supported in rounds 4, 5 and 6 without the clauses changing, which is itself evidence the reading has drifted rather than the records having degraded."
+    },
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "author": "orchestrator",
+      "body": "IT MEASURED WHY THE OLD ORACLE WAS VACUOUS INSTEAD OF ASSERTING IT. The payload version is 2, so the superseded version rendered as the single character 1 -- and the same message carries a candidate of 1000000. The found-version check was therefore satisfied by a DIGIT OF AN UNRELATED NUMBER. That is the concrete demonstration the droplet needed and it is far better than a general argument about substrings.\n\nTHE FALSIFIER SEQUENCE IS THE BEST WORK OF THIS WAVE. Its first mutation deleted the found-version clause from the PORT renderer only, and the new oracle went red as expected. It then reinstated the OLD substring loop under the same mutation to prove the old form would have passed -- and found the loop DID pass while the test still went red further down, at the pre-existing port-versus-adapter equality assertion, because only one of the two renderers had been mutated. Rather than accept that as a red and move on, it recognised the discrimination was contaminated: the test failed for a different reason than the one under study. It then mutated BOTH renderers to keep the drift guard satisfied, and got the clean pair -- old loop GREEN with the clause deleted from the product, new oracle RED. Noticing that your own falsifier failed for the wrong reason, and rebuilding it, is the harder half of falsification and most agents do not do it.\n\nIT ALSO PROVED THE EXPECTATION IS DERIVED RATHER THAN HARDCODED, by moving the fixture artifact and branch and showing the expectation moved with it. A rebuilt expected string that happens to be a frozen literal would pass every test above and fail silently on the first fixture change.\n\nAND IT AVOIDED MAKING THE HELPER ITS OWN ORACLE: the remedy clause is spelled in the test's own format rather than fetched from the port helper, so the thing under test is not also the thing measuring it.\n\nSWEEP REPORTED, NOT FIXED, CORRECTLY. Eight further contains sites in this file. It classified them rather than listing them: most assert on a free-form detail string with no independently constructible exact form, which is a weaker case than the one this droplet names. The six detail sites are the closest relatives and an exact form IS derivable for them, but that is an unbounded sweep and outside scope. Naming the distinction is what makes the report actionable."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-29T00:00:00Z",
+      "by": "orchestrator",
+      "basis": "Test-only; 15 insertions against 9 deletions in one test.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 15,
+        "prod_files": 0
+      },
+      "drift": {
+        "test_loc": {
+          "recorded": 40,
+          "measured": 15
+        }
+      }
+    }
+  ]
 }

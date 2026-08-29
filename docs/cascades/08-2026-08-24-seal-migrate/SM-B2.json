@@ -21,9 +21,7 @@
   "acceptance": [
     "`the cascade skill's plan-QA gate step` no longer mandates that plan-QA twins be `blocked_by` the plan. Round 3 found this THIRD false document; the earlier scope named only two and would have shipped a skill contradicting its own checker. RE-DERIVE the line \u2014 this is a hint.",
     "`docs/CASCADE_METHODOLOGY.md:463`'s ordering row `",
-    "ordering",
-    "blocked_by",
-    "[the target]",
+    "ordering | blocked_by | [the target]",
     "` is corrected. THE `:466-472` NARRATIVE IS AMENDED ONLY WHERE IT ASSERTS A PLAN-QA BLOCKER EDGE, and `:474`'s falsifier is UNTOUCHED: that passage is the DL-235 PARENT-cycle narrative, and `MVP_DECISIONS_LOG.md:8205-8206` says DL-236 amends DL-235 with 'its PARENT half stands unchanged'. Rewriting it wholesale would delete a preserved invariant.",
     "THE SEAL NODE IS DEFINED IN `docs/CASCADE_METHODOLOGY.md`, not FORMAT.md. `FORMAT.md:4` states that file adds no rules and carries only storage shape; putting a normative definition there would violate its own charter. FORMAT.md gains the seal's FIELD shape, and its `## Checking` enumeration at `:155-163` is brought current in full - after SE-B1/B2/B3 it is stale on FOUR counts: the plan-twin prohibition, the DL-235 parent invariant, seal identity, and transitive reachability. Only `:160-161` was owned; the rest of that list was owned by nobody.",
     "`docs/cascades/FORMAT.md:161` no longer says plan-QA twins are 'correctly targeted and blocked'.",

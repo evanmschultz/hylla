@@ -73,11 +73,14 @@ def seal_builders(dst):
             f.write_text(json.dumps(n, indent=2))
 
 
-def case(label, expect, mutate, needle=None):
+def case(label, expect, mutate, needle=None, absent=None):
     """Copy the reference cascade, mutate it, assert the verdict.
 
     `needle` pins WHICH rule fired: a RED that any rule can produce proves
-    nothing about the rule the case is named for.
+    nothing about the rule the case is named for. `absent` pins which rule did
+    NOT fire — a RED is not evidence of a single diagnosis, so one cause
+    emitting a second, false problem alongside the true one still reads as a
+    pass without it.
     """
     with tempfile.TemporaryDirectory() as tmp:
         dst = pathlib.Path(tmp) / "c"
@@ -87,7 +90,8 @@ def case(label, expect, mutate, needle=None):
         seal_builders(dst)
         mutate(dst)
         got, out = run(dst)
-        ok = got == expect and (needle is None or needle in out)
+        ok = (got == expect and (needle is None or needle in out)
+              and (absent is None or absent not in out))
         print(f"{'ok  ' if ok else 'FAIL'}  [{expect:5}] {label}")
         if not ok:
             print("        " + out.strip().replace("\n", "\n        "))
@@ -195,6 +199,25 @@ def anchor(name, ref, text=_OMIT):
     return lambda d: edit(d, name, lambda n: n["context_blocks"].append(cb))
 
 
+FALSIFIER = ("FALSIFIER, must be RUN and go RED: revert the guard and show "
+             "the new test fails.")
+
+
+def every_builder(fn):
+    """Apply <fn> to every build droplet — the falsifier rule reads them all."""
+    def mutate(d):
+        for f in sorted(d.glob("*.json")):
+            n = json.loads(f.read_text())
+            if n.get("kind") == "build" and n.get("structural_type") == "droplet":
+                fn(n)
+                f.write_text(json.dumps(n, indent=2))
+    return mutate
+
+
+def acceptance(name, clauses):
+    return lambda d: edit(d, name, lambda n: n.__setitem__("acceptance", clauses))
+
+
 def block(name, **fields):
     """Append a context_block built field by field.
 
@@ -256,6 +279,15 @@ RESULTS = [
          lambda d: edit(d, "SEAL.json",
                         lambda n: n.__setitem__("blocked_by", ["PC-plan-qa-proof"])),
          needle="missing ['PC-plan-qa-falsification']"),
+    # A seal is the barrier whether or not its edges are complete, so an incomplete blocker set
+    # must produce the missing-twin problem ALONE. Counting the seal only after that check could
+    # `continue` past it made one cause emit a second problem asserting the cascade holds no seal
+    # while the seal sits in the directory — false, and it sent a reader hunting a missing record.
+    case("[RB/GA] seal missing a twin is not ALSO reported as no seal", "RED",
+         lambda d: edit(d, "SEAL.json",
+                        lambda n: n.__setitem__("blocked_by", ["PC-plan-qa-proof"])),
+         needle="missing ['PC-plan-qa-falsification']",
+         absent="seal nodes, exactly one required"),
     # A twin keeping its id, target and phase but not its KIND passes as a twin while
     # dropping out of every set keyed on kind — the plan arm of the check `twin_defect`
     # already applies to the build arm.
@@ -547,6 +579,70 @@ RESULTS = [
                          lambda n: n.__setitem__("blocked_by", ["PC-B1"])))),
     case("invalid JSON rejected", "RED",
          lambda d: (d / "PC-B1.json").write_text("{not json")),
+
+    # --- ADVISORIES REPORT AND NEVER GATE. Every case here asserts GREEN alongside its needle:
+    # a rule that could flip the verdict would be a FAIL, and the pair proves it does not. ---
+
+    # IT MUST BE ABLE TO FAIL. The reference cascade's droplets run a suite and name no mutation,
+    # which is the shape an inert change also satisfies.
+    case("[NEW] droplet naming no falsifier is advised, not failed", "GREEN",
+         lambda _d: None, needle="PC-B1: validation_plan names no falsifier"),
+    case("[NEW] a falsifier in validation_plan clears it", "GREEN",
+         every_builder(lambda n: n.__setitem__("validation_plan", [FALSIFIER])),
+         absent="names no falsifier"),
+    # A falsifier bound to the single clause it grades belongs beside that clause. Reading only
+    # validation_plan reported a record carrying two falsifiers as carrying none.
+    case("[NEW] a falsifier in ACCEPTANCE clears it too", "GREEN",
+         every_builder(lambda n: n.__setitem__("acceptance", [FALSIFIER])),
+         absent="names no falsifier"),
+    # `validation_plan` is unreachable through the writer's `set`, so a terminal droplet is
+    # advised of a duty no one can discharge. RED here is the unrelated dead-blocker rule firing
+    # on the twins of the failed node; the needle/absent pair is what this case measures.
+    case("[NEW] a failed droplet is exempt while its siblings are still advised", "RED",
+         lambda d: edit(d, "PC-B1.json", lambda n: n.__setitem__("status", "failed")),
+         needle="PC-B2: validation_plan names no falsifier",
+         absent="PC-B1: validation_plan names no falsifier"),
+
+    # A DUTY-SHAPED CLAUSE CANNOT FAIL. All three needles below are verbatim clauses that shipped
+    # in this tree and were later refuted.
+    case("[NEW] duty clause: work declared in scope", "GREEN",
+         acceptance("PC-B1.json",
+                    ["Caller wiring is in scope, or the declaration cannot reach the writer"]),
+         needle="acceptance clause is DUTY-SHAPED"),
+    case("[NEW] duty clause: provenance in a record", "GREEN",
+         acceptance("PC-B1.json",
+                    ["The artifact path and the producing step must be named in the record "
+                     "before this dispatches"]),
+         needle="acceptance clause is DUTY-SHAPED"),
+    case("[NEW] duty clause: a decision named instead of its result", "GREEN",
+         acceptance("PC-B1.json", ["Single-use is decided explicitly here"]),
+         needle="acceptance clause is DUTY-SHAPED"),
+    case("[NEW] duty clause: an inert carrier", "GREEN",
+         acceptance("PC-B1.json", ["The struct has the field"]),
+         needle="acceptance clause is DUTY-SHAPED"),
+    # The suppressor is what makes the lint readable: a scope note attached to a real claim is
+    # the majority of the phrase's uses, and flagging those buries the clauses that cannot fail.
+    case("[NEW] the same phrase beside an observable is NOT advised", "GREEN",
+         acceptance("PC-B1.json",
+                    ["Caller wiring is in scope: the new test fails when the caller drops it"]),
+         absent="DUTY-SHAPED"),
+    case("[NEW] a clause SETTLING the question is not advised", "GREEN",
+         acceptance("PC-B1.json", ["The shape is not decided explicitly here; TP-2-B owns it"]),
+         absent="DUTY-SHAPED"),
+    case("[NEW] an ordinary outcome clause is not advised", "GREEN",
+         acceptance("PC-B1.json", ["Two ingests under different declarations write "
+                                   "different review_due rows"]),
+         absent="DUTY-SHAPED"),
+
+    # A SHREDDED ARRAY. The run is the fingerprint; one terse clause is legitimate.
+    case("[NEW] three consecutive fragments read as a shredded clause", "GREEN",
+         acceptance("PC-B1.json", ["rg -n 'does not yet", "later droplet", "for now",
+                                   "once .* lands' over the file returns ZERO."]),
+         needle="consecutive acceptance clauses under 25 characters"),
+    case("[NEW] two short clauses are not a shred", "GREEN",
+         acceptance("PC-B1.json", ["Cycle-safe.", "Zero production edits.",
+                                   "The suite is green and the new case is asserted."]),
+         absent="consecutive acceptance clauses"),
 
     # --- a path with no records at all. Two live directories hold their records under
     # superseded/, which the non-recursive glob deliberately skips; the seal rule fired on

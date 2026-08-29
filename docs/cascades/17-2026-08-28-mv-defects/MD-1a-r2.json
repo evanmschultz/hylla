@@ -9,7 +9,9 @@
   "objective": "MD-1a put a control-character refusal on ArtifactRef and proved all three entry routes. ChangeSet::validate (changeset.rs:69-73) walks self.nodes and self.edges and never touches self.scope, so a ChangeSet deserialized with a control-character ArtifactRef in its scope passes validation -- and with an empty nodes and edges batch there is nothing else to catch it. The batch scope is the routing key an adapter validates the whole batch against (changeset.rs:33-37), which is exactly why it must be checked. Validate the scope, and order it FIRST: a batch whose routing key is invalid is invalid regardless of its contents.",
   "status": "complete",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "MD-SEAL"
+  ],
   "paths": [
     "crates/hylla-model/src/changeset.rs"
   ],

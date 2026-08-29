@@ -20,9 +20,11 @@ PROOF = ("Re-derive the target's claims against real bytes. Every cited path, sy
 FALS = ("Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape "
         "(declared-value readback, substring containment, or an expectation derived from the "
         "value under test); a prescribed mutation that never reaches the assertion it grades; a "
-        "clause describing an outcome no test can observe; a fabricated path or symbol; a "
-        "droplet over DL-143 budget; an over-budget justification a sibling node already "
-        "contradicts; a crate whose acceptance names an unreachable surface.")
+        "clause describing an outcome no test can observe; a fabricated path or symbol; "
+        "acceptance clauses no SINGLE observable serves, which is two droplets wearing one id; "
+        "acceptance an INERT change satisfies; a droplet that cannot build and lint clean alone; "
+        "a crate whose acceptance names an unreachable surface. Re-derive the measured counts and "
+        "REPORT them, but never refute on a count alone.")
 
 recs = {json.loads(p.read_text())["id"]: p for p in D.glob("*.json")}
 refreshed = stale = 0

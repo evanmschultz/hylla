@@ -9,7 +9,9 @@
   "objective": "MD-16 swept this file and left the module rustdoc's fourth paragraph (workflow.rs:10-13) intact. It says engine assembly lives in hylla-runtime 'which this crate does not yet depend on' and that 'wiring the execution leg is a later droplet'. Both are changelog: they describe where the project is in its schedule, not why this module is shaped as it is. HYLLA.md section 8 bans exactly this, and the reason is load-bearing -- Hylla ingests this repo and an agent generates a summary from these bytes. State the CURRENT truth instead: this handler resolves a declaration and returns it; execution is not its concern. Say why that split exists if the code cannot carry it. Name no droplet, no schedule, no 'yet'.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MD-SEAL"
+  ],
   "paths": [
     "crates/hylla-cli/src/cmd/workflow.rs"
   ],
@@ -17,11 +19,7 @@
     "hylla-cli"
   ],
   "acceptance": [
-    "rg -n 'does not yet",
-    "later droplet",
-    "for now",
-    "will be",
-    "once .* lands' over the file returns ZERO.",
+    "The banned forward-looking phrasings are absent from the file. Oracle, using -e per alternative because rg -r consumes the next token as a replacement string and has produced false findings here: rg -n -e 'does not yet' -e 'later droplet' -e 'for now' -e 'will be' -e 'once .* lands' over crates/hylla-cli/src/cmd/workflow.rs returns ZERO.",
     "The rustdoc still tells a reader that this handler returns a resolved WorkflowDef rather than executing one -- the fact survives, only the scheduling narration goes.",
     "The HARDCODE NOTHING paragraph at :5-8 is preserved verbatim.",
     "cargo nextest run -p hylla-cli green and cargo fmt --check clean."

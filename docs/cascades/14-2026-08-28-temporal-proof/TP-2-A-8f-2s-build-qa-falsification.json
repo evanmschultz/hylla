@@ -1,0 +1,39 @@
+{
+  "id": "TP-2-A-8f-2s-build-qa-falsification",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-8f",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for the second-declaration refusal",
+  "objective": "Grade TP-2-A-8f-2s. Its oracle is a panic on a second builder call, with a passing single-call companion as the control. The falsification lens must confirm the control actually discriminates: a builder panicking unconditionally would satisfy a should_panic test alone, so the companion is what makes the oracle mean anything.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "TP-2-A-8f-2s"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The panic is an explicit panic and not an assertion macro a release profile removes",
+    "The single-call companion test exists, passes, and would fail if the builder panicked unconditionally",
+    "The prescribed falsifier was RUN and went RED, with output quoted"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-run the named tests. Re-derive every cited line."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-8f-2s",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

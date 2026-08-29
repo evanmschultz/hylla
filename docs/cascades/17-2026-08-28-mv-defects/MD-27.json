@@ -1,0 +1,51 @@
+{
+  "id": "MD-27",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "the refusal DL-232 ruled tells the operator nothing about what to do next",
+  "objective": "DL-232 ruled that an ingest refusing over stranded GDD working rows must fail loud AND state the remedy -- commit or abandon the GDD session, then re-ingest. reject_working_clobber ships the refusal and the zero-mutation guarantee, both test-locked, and omits the remedy entirely. A build-QA lens found this as an UNDISCLOSED miss against a clause claiming the behaviour follows DL-232 EXACTLY. This is small but it is the difference between a fail-loud error and a USEFUL one: DL-234's auto-clean was repealed precisely so a human decides, and a human who is not told the two options cannot decide. Do not invent a third option or imply Hylla can clean up -- it deliberately cannot.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-storage-libsql/src/apply.rs"
+  ],
+  "crates": [
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "The error text names BOTH remedies -- commit the GDD session, or abandon it -- and then re-ingest",
+    "A test asserts the remedy text on the rendered error, not on a constant, so deleting the phrase reddens it",
+    "The typed variant and the zero-mutation guarantee are UNCHANGED: the existing test asserting CasDrift and no mutation still passes untouched",
+    "No auto-clean, no suggestion that Hylla can resolve it -- DL-234 was repealed"
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-storage-libsql/src/apply.rs:637",
+      "anchor_state": "existing",
+      "kind": "fn",
+      "label": "reject_working_clobber emits CasDrift with no remedy"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "test_loc": 35,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "Run the existing stranded-working-rows tests plus the new assertion. FALSIFIER, must be RUN and go RED: delete one of the two remedy words from the message and show the new test fails. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

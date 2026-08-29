@@ -23,52 +23,79 @@ the capability is read NOWHERE, and `crates/hylla-cli/src/cmd/workflow.rs`'s own
 module reads it nowhere. What the mint fixed is that the REQUIRED flag had no way to obtain a real
 credential; the command always ran with any non-empty string. Verification is d2-5's A4b.
 
-**CAPABILITY SCOPE IS PINNED AT MINT, COMPARED AT ADMIT (developer ruling, `docs/MVP_DECISIONS_LOG.md`).**
-The admission row carries no artifact, branch or snapshot, so one token works against any branch.
-`CM-7` is a segment: `CM-7-1` takes audit **schema v4** (`SCHEMA_VERSION` is 3 at
-`crates/hylla-audit/src/migrate.rs:21`), rebuilding `workflow_admissions` with the three columns NOT
-NULL; `CM-7-2` makes mint populate them and grows the secret lock from eight columns to eleven;
-`CM-7-3` makes the CLI require all three and guess none. The column contract is FROZEN once released
-and SQLite cannot add a NOT NULL column without a default, so adding later is a TABLE REBUILD.
-**d2-5's unique index on `capability_hash` takes v5 and must retire `AdmissionLineage::Ambiguous`
-(`crates/hylla-audit/src/lib.rs:877`) in the SAME change** — its test builds the collision by direct
+**CAPABILITY SCOPE IS PINNED AT MINT (developer ruling, `docs/MVP_DECISIONS_LOG.md`).** Audit
+`SCHEMA_VERSION` is **4** (`crates/hylla-audit/src/migrate.rs:22`): `workflow_admissions` carries
+`artifact_id`, `branch`, `snapshot` all NOT NULL by table REBUILD (`DDL_V4`, `migrate.rs:189-212`),
+and a pre-v4 row copies NULL into the three columns so it trips NOT NULL and the whole migration
+rolls back with the v3 table intact — **REFUSED, never backfilled**: no `'main'` branch and no
+sentinel artifact fabricates authority nobody granted. `AdmissionRecord` carries all three as
+REQUIRED fields (`crates/hylla-audit/src/model.rs:225-234`), and `hylla capability mint` requires
+`--artifact-id`/`--branch`/`--snapshot` with no default and no git-HEAD read
+(`crates/hylla-cli/src/cmd/capability.rs:29-38`, `:53-54`).
+**COMPARISON AT ADMIT IS NOT SHIPPED** — the columns are pinned; nothing yet reads them back to
+narrow a run.
+**OWED, v5:** the unique index on `capability_hash` (`DDL_V4` deliberately ships none,
+`migrate.rs:185-186`) and retiring `AdmissionLineage::Ambiguous`
+(`crates/hylla-audit/src/lib.rs:897`) in the SAME change — its test builds the collision by direct
 insert with a hardcoded hash, so the index reddens it. Pinning is defence in depth, not a
 constitutional requirement: DL-186 places unforgeability in the tool allowlist, and the mint is
-CLI-only and unreachable from MCP.
+CLI-only — test-locked unreachable from MCP against BOTH the committed registry and the live router,
+with a control arm that must still NAME a mint-shaped tool (`crates/hylla-mcp/src/lib.rs:1117-1177`).
 
-**🔴 SECURITY, UNFIXED — A PASTED SECRET CAN ENTER `settings.db` THROUGH THE ENV VAR NAME DOOR.**
-`crates/hylla-settings/src/harness.rs:177` binds `api_key_env_var` into the upsert and
-`rg EnvVarName crates/hylla-settings/src/` returns **ZERO** — the persistence door validates nothing,
-so a value of any length lands. `crates/hylla-config/src/providers.rs:95` accepts `[A-Z_][A-Z0-9_]*`
-with no length bound, so a name-shaped secret passes there too. `MD-17` owns it. **It cannot be fully
-closed** — no validator tells a short name-shaped secret from a name — so the deliverable is
-validation AT THE PERSISTENCE BOUNDARY through ONE shared validator, a length bound, an error naming
-only the declaration, and a DOCUMENTED residual. `hylla-settings` depends on `hylla-config` so one
-validator serves both doors; `cargo xtask env-guard` reports `hylla-config` as the sole `std::env`
-reader.
+**THE ENV-VAR-NAME DOOR IS CLOSED AT ALL THREE ENTRANCES, WITH A DOCUMENTED RESIDUAL.** One shared
+validator serves every door: `EnvVarName::parse` (`crates/hylla-config/src/providers.rs:113`)
+enforces `[A-Z_][A-Z0-9_]*`, a 64-byte `MAX_LEN` (`:91`) and the reserved `HYLLA_` prefix, and never
+renders the rejected string — the label argument is admitted only through `declaration_label`
+(`:138`), which replaces a non-identifier WHOLESALE rather than trimming a prefix of it. The
+settings write path refuses through `SettingsError::InvalidApiKeyEnvVar`, and the v10→v11 migration
+refuses a row already on disk through `SettingsError::StoredApiKeyEnvVarInvalid`
+(`crates/hylla-settings/src/error.rs:159`, `:179`) — checked BEFORE any DDL
+(`migrate.rs:561-579`, called at `:632`), so the file stays on v10 with zero staging residue and the
+operator can correct the row and re-run. Both variants box their `ConfigError` source, and
+`api_key_refusals_render_the_declaration_and_never_the_rejected_string` (`error.rs:238`) locks that
+neither renders the rejected string across Display, alternate Display, Debug, alternate Debug, on the
+error AND on its `source()`.
+**RESIDUAL, unclosable:** a SHORT name-shaped secret still passes, in either argument. Nothing here
+reads the environment or the credential, so a 20-byte uppercase token is indistinguishable from a
+variable name. `MAX_LEN` narrows the window; it does not shut it.
 
-**CASCADE STATE — re-derive every count with `check_nodes.py` before acting on it.**
-- `15-2026-08-28-capability-mint` — GREEN at 67 nodes. **The seal is OPEN**: `CM-7`'s three children
-  carry six plan-QA twins that have not run, and no builder behind that barrier may dispatch.
-- `17-2026-08-28-mv-defects` — 20 build droplets against measured defects. Seal NOT passed; lifting
-  it releases all of them. `MD-17` is the security item above.
-- `14-2026-08-28-temporal-proof` — 370 nodes, seal not passed.
-- `13-2026-08-27-d25-slice` — RED: `TS-A1` and `TS-C1` each carry a SPLIT VERDICT. `TS-A1`'s is a
-  wording drift (the shipped `AdmissionLineage::Ambiguous` arm versus the record's older name);
-  `TS-C1`'s is the security finding, which `MD-17` owns.
-- `12-2026-08-27-mvp-parallel` — RED: five falsification refutations. `MP-SCC`'s red-then-green is
-  EXECUTED and preserved at `docs/evidence/MP_SCC_RED_GREEN.txt`; `MP-RANK` and `MP-SEARCH` have
-  remediation droplets (`MD-18`, `MD-19`); `MP-ENRICH` and `MP-READ` are temporal-attribution
-  defects — the properties hold in HEAD and later commits delivered them.
-- `11-2026-08-27-gdd-reach` — RED: `GR-B1a` is over DL-143 budget on the shipped shape. `GR-B1b`'s
-  two literal payloads are at `docs/evidence/GR_B1B_GATE_LIFT_PAYLOADS.txt`.
-- `16-2026-08-28-community-detection` — planning. **No COMMUNITY-detection algorithm exists**: no
-  Louvain, Leiden, modularity, Infomap or SBM anywhere in the tree, baseline
-  `docs/evidence/CGRENAME_BASELINE.txt`. Topological code DOES ship — `crates/hylla-enrich/src/scc.rs:20`
-  uses `petgraph::algo::tarjan_scc` — so never state the absence unqualified.
+**CASCADE STATE — every row below re-derived with
+`python3 -B .claude/skills/cascade/check_nodes.py <dir>`; re-derive again before acting.**
+GREEN: `06-gate-fix`, `08-seal-migrate`. EMPTY: `02-demo-flag`, `04-doc-consol`. Every other
+directory is RED.
+- `15-2026-08-28-capability-mint` — 67 nodes, 10 problems, all the SAME class: `CM-7-1`, `CM-7-2`,
+  `CM-7-3`, `CM-8`, `CM-9` are `complete` while both build-QA twins of each are UNRUN (DL-213). The
+  code shipped ahead of the QA that grades it.
+- `17-2026-08-28-mv-defects` — RED. Eight `-r2`/`-r3`/`MD-24` build droplets are not transitively
+  `blocked_by` `MD-SEAL`, so they may dispatch before planning closes (DL-236); three more cite bare
+  ambiguous paths (`workflow.rs:10`, `migrate.rs:361`, `lib.rs:379`).
+- `14-2026-08-28-temporal-proof` — 417 nodes. **THE SEAL IS DOWN**: `TP`, `TP-2` and `TP-2-A` each
+  carry a SPLIT VERDICT where a proof twin stands sealing while the falsification twin refuted the
+  same contract. **No builder may dispatch behind it.** Rerun twins are wired: on `TP` and `TP-2` the
+  `-r3` proof twin is `pending` and UNRUN while the `-r3` falsification twin has already refuted; on
+  `TP-2-A` both `-r3` twins have run and still split.
+- `13-2026-08-27-d25-slice` — RED: `TS-A1` and `TS-C1` each carry a SPLIT VERDICT at build-QA.
+- `12-2026-08-27-mvp-parallel` — RED: four SPLIT VERDICTS at build-QA (`MP-ENRICH`, `MP-RANK`,
+  `MP-READ`, `MP-SEARCH`). `MP-SCC`'s red-then-green is EXECUTED and preserved at
+  `docs/evidence/MP_SCC_RED_GREEN.txt`; `MP-RANK` and `MP-SEARCH` have remediation droplets
+  (`MD-18`, `MD-19`); `MP-ENRICH` and `MP-READ` are temporal-attribution defects — the properties
+  hold in HEAD.
+- `11-2026-08-27-gdd-reach` — RED: `GR-B1a` carries a SPLIT VERDICT, and both `GR-B1` twins are
+  `blocked_by` a FAILED and therefore terminal `GR-B1` — block on the replacement rerun, never the
+  failed record. `GR-B1b`'s two literal payloads are at
+  `docs/evidence/GR_B1B_GATE_LIFT_PAYLOADS.txt`.
+- `10-2026-08-26-mcp-vector` — RED, 6 problems: four UNRUN build-QA twins (`MV-B1b2`, `MV-V-b2`) and
+  both `MV-B6e` twins blocked on a terminal `failed` record.
+- `16-2026-08-28-community-detection` — RED: `CD` and `CD-3` carry SPLIT VERDICTS at plan-QA.
+  **No COMMUNITY-detection algorithm exists**: no Louvain, Leiden, modularity, Infomap or SBM
+  anywhere in the tree, baseline `docs/evidence/CGRENAME_BASELINE.txt`. Topological code DOES ship —
+  `crates/hylla-enrich/src/scc.rs:20` uses `petgraph::algo::tarjan_scc` — so never state the absence
+  unqualified.
 
-**41 COMMITS AHEAD OF ORIGIN AND THE §2.1 GATE HAS NOT RUN.** Push is standing-authorized only
-BEHIND a passing gate on a quiet tree. Run it before pushing, and name every skipped tier.
+**TREE IS CLEAN AND HEAD IS PUSHED.** Local `origin/main` and HEAD are both `4b1cbe8d`, zero
+unpushed. The §2.1 gate is what gates a push; the slim-sidecar tier reports **SKIP**, never a pass —
+`xtask/src/size.rs:132` prints it as SKIPPED pending the Q4 feature matrix, so no slim measurement
+exists to have passed. The CLI goal is `MAX_CLI_MIB = 38` (`xtask/src/size.rs:35`).
 
 **REPLACE A WHOLE FIELD; NEVER FILTER IT AND NEVER ANNOTATE BESIDE IT.** The dominant defect class in
 these cascades is a correction landing next to the text it contradicts — an objective still
@@ -77,6 +104,45 @@ parent contradicting its own children. **Regenerate every unrun QA twin from its
 step of an edit round**, not at mint time: a twin authored at mint grades the plan as it was.
 
 ### WHAT LANDED, AND THE ONE INVARIANT THAT MOVED
+
+**THE EVICTION KEY REACHES THE LOCATOR-LESS KINDS.** `evict_id_bounds`
+(`crates/hylla-model/src/scope.rs:97`) mints the id families for an evicted path, and
+`crates/hylla-storage-libsql/src/apply.rs:1617-1623` consumes them as a FIVE-ARM UNION — the
+`file_path` equality arm plus four id arms (exact primary, primary-children range, exact
+content-anchor, content-anchor-children range). UNION, never one OR'd predicate: the OR form plans as
+a full SCAN once statistics exist. Measured: **no production path runs `ANALYZE`** — the only
+occurrence is a `hylla-storage-libsql/src/vector.rs` test — so the degraded plan is reachable only out
+of band. Corpus scope carries no artifact-id root, so it keeps the locator arm alone
+(`apply.rs:1624-1626`). This is FK-1 arm (c) per DL-228; `T0-D1-a`, `T0-D1-b`, `T0-D1-d` and
+`T0-D1-W` are `complete` and `T0-D1-c` is not.
+
+**`ChangeSet::validate` VALIDATES ITS OWN SCOPE FIRST** (`crates/hylla-model/src/changeset.rs:81-88`)
+— an `Artifact` scope is checked before any node or edge is. **It still does NOT cross-reference edge
+endpoints against nodes**, so dangling edge targets remain permitted by construction.
+
+**`SettingsError` IS BOXED AT ITS TWO api-key ARMS** (`crates/hylla-settings/src/error.rs:164`,
+`:184`), keeping the crate's `Result` — the `Err` of every fallible call in `hylla-settings` and its
+dependents — under clippy's `result_large_err` budget.
+
+**FK-2's DECLARATION LAYER EXISTS AND NOTHING READS IT YET.** `INGEST_DEFAULTS_TOML` and
+`resolve_file_root_kinds` ship at `crates/hylla-config/src/ingest.rs:18` and `:34`, re-exported at
+`lib.rs:34`. **ZERO production readers** — only the crate's own tests. `T0-D2-a` and `T0-D2-K` are
+`complete`; the rest of `T0-D2` is not.
+
+**A PURE AGGREGATE BATCH PLANNER SHIPS AND NOTHING CALLS IT.** `BatchLimits` + `plan_batches`
+(`crates/hylla-llm/src/batch.rs:35`, `:47`, re-exported `lib.rs:22`) partition per-item token counts
+into contiguous index ranges. `max_batch_tokens` is `NonZeroUsize`, so a zero aggregate budget is
+unrepresentable and the planner can neither loop forever nor degrade to a silently unlimited batch —
+locked by a `compile_fail` doctest, which **nextest does not run** (§2.1's `step doctests` does).
+Production callers: **NONE**. The `hylla-ingest` batch-fatal path measured under `emb-batch` is
+unchanged.
+
+**`.claude/hooks/subagent_gate.py`'s REDIRECT SCANNER NO LONGER CRASHES ON A DANGLING OPERATOR.**
+`_redirections` tests lookahead by TUPLE membership, never substring (`:218-231`): an empty
+end-of-segment slice is `in` every string, so the substring form matched nothing-at-all, walked the
+index past the end and raised. The broad handler turned that into a DENY for any subagent
+(`:513-541`), so the suite stayed green while the scanner it grades was crashing. `TG-R1b` is
+`complete`.
 
 **EMBEDDINGS REQUIRED now reports a truthful reason ON THE WIRE for a non-UTF-8 file.** A non-UTF-8
 source yields TWO nodes — a locator-carrying decl and a locator-less `code.File` — and the file node
@@ -125,11 +191,16 @@ contention is a correctness surface.
 
 ### OWED — THE BURN-DOWN
 
-`mcp-vector`'s twins have all RUN; what it now carries is 23 split verdicts, not unrun work. Still
-unrun: 11 in `seal-enforce`, 3 in `toolgate`, and 13 across `gdd-reach` / `mvp-parallel` / `d25-slice`.
-`check_nodes.py` enforces this, and its rule now reads the OUTCOME rather than `status` — a twin that
-REFUTES correctly ends `failed`, and the old rule called that unrun, which was the loudest possible
-false positive.
+UNRUN build-QA twins, re-derived per directory: **13 in `seal-enforce`** · **5 in `toolgate`**
+(`TG-R1`'s falsification, plus both twins of `TG-R1a` and of `TG-R1b`) · **10 in `capability-mint`**
+(both twins of `CM-7-1`, `CM-7-2`, `CM-7-3`, `CM-8`, `CM-9`) · **4 in `mcp-vector`** (`MV-B1b2`,
+`MV-V-b2`) · **4 in `t0-eviction`** (`T0-D1-a`, `T0-D1-b`) · **2 in `emb-batch`** (`EB-B3`, whose
+planner is described under WHAT LANDED). `gdd-reach`, `mvp-parallel` and
+`d25-slice` carry ZERO unrun twins — what they carry is SPLIT VERDICTS, a different defect with a
+different remedy.
+`check_nodes.py` enforces this, and its rule reads the OUTCOME rather than `status` — a twin that
+REFUTES correctly ends `failed`, and a rule keyed on `status` calls that unrun, which is the loudest
+possible false positive.
 
 **THE BURN-DOWN ITSELF MINTS NO FIX WORK** — a twin finding parks as a record on the node it grades.
 Structurally MISSING twins and the fix droplets a finding earns are a different thing and are minted:
@@ -153,17 +224,17 @@ Run Sol on a genuinely quiet tree, and expect to verify its findings yourself.
 
 ### RUN THESE IN PARALLEL — none blocks the above
 
-- **`seal-enforce` — 11 unrun twins**, plus SE-C1 and the two cascade-root twins.
-- **`toolgate` — 3 unrun twins**, then RESTRUCTURE then build. Live defect: `2>&1`, `>/dev/null` and
+- **`seal-enforce` — 13 unrun twins**, plus SE-C1 and the two cascade-root twins. It also carries six
+  concurrency collisions on `.claude/skills/cascade/check_nodes_test.py` (`SE-B4a` against `SE-B14`,
+  `SE-B15`, `SE-B5`, `SE-B5a`, `SE-B5b`, `SE-B9` — no blocker between them) and five `context_block`
+  anchors resolving in range while pointing at code they do not describe.
+- **`toolgate` — 5 unrun twins**, then RESTRUCTURE then build. Live defect: `2>&1`, `>/dev/null` and
   `>&2` are DENIED for every write-confined persona because `_redirect_target` hands `&1` to a path
   check. **Read DL-238 before planning** — it rules the OS sandbox supersedes the interpreter ban.
 - **The DL-238 sandbox probe — staged and NOT run.** Layered settings at
   `docs/evidence/SANDBOX_CANDIDATE.json`. **PROBE FIRST, then enable** — dev-ruled. The two decisive
   checks: whether `allowWrite` ADDS to or REPLACES the default, and whether a shell write into
   `.claude/` is actually refused.
-- **`TG-R1b`** — `subagent_gate.py` has an `IndexError` that fails **OPEN** for unconfined agents.
-  It is the capability boundary; a boundary that returns ALLOW on an unexpected exception violates
-  HYLLA.md §1 outright.
 
 **DO NOT START, and say so if asked:** `seal-migrate`, `tooling`, `emb-batch`, `t0-eviction`,
 `pdfcaps`. All have open work; none blocks the product goal.
@@ -196,23 +267,21 @@ quote commands that were actually executed.
 superseded or split record MOVES there; it does not disappear, and it is never re-kinded to dodge a
 rule.
 
-**Cascade state, re-derived 2026-08-26** by `python3 -B .claude/skills/cascade/check_nodes.py <dir>`:
+**The PRE-DL-236 directories, problem counts from
+`python3 -B .claude/skills/cascade/check_nodes.py <dir>`.** §0-START's CASCADE STATE block above
+covers everything from `06` onward; these four are the legacy tail.
 
 | directory | problems | state |
 |---|---|---|
-| `06-2026-08-24-gate-fix` | 0 | CLOSED |
-| `07-2026-08-24-seal-enforce` | 0 | all droplets shipped, **closeout owed** |
-| `08-2026-08-24-seal-migrate` | 0 | planned, unbuilt |
-| `09-2026-08-25-toolgate` | 0 | planned, **restructure owed** before build |
 | `04-2026-08-24-doc-consol` | EMPTY | RETIRED — superseded by `docs/consolidation/`, see its README |
 | `02-2026-08-09-demo-flag` | EMPTY | historical, records under `superseded/` |
 | `00-2026-08-09-pdfcaps` | 3 | **unmigrated to DL-236** |
-| `05-2026-08-24-tooling` | 22 | unmigrated to DL-236, plus 2 `failed` build nodes |
-| `01-2026-08-09-t0-eviction` | 27 | unmigrated to DL-236 |
-| `03-2026-08-10-emb-batch` | 35 | unmigrated to DL-236 |
+| `03-2026-08-10-emb-batch` | 7 | unmigrated to DL-236 |
+| `05-2026-08-24-tooling` | 11 | unmigrated to DL-236, plus 2 `failed` build nodes |
+| `01-2026-08-09-t0-eviction` | 18 | unmigrated to DL-236, and part-built — see the T0 block |
 
-**The four RED directories are RED for the SAME reason and it is not rot:** they predate DL-236, so
-they carry plan-QA twins with blockers and no seal node. **Each must be migrated before it resumes,
+**These are RED for the SAME reason and it is not rot:** they predate DL-236, so they carry plan-QA
+twins with blockers and no seal node. **Each must be migrated before it resumes,
 not before it is read.** Do not migrate them speculatively — that is real work on cascades nobody is
 running, and retrofitting a later rule onto a finished plan is how a record stops matching what
 actually happened.
@@ -314,7 +383,10 @@ error — MCP `internal_error(.., None)`, the FE devserver, Tauri, and the CLI's
 
 ### 🔴 UNFIXED SEAL FINDINGS — the 2026-08-12 seal REFUTED both cascades on all four lanes
 
-**NO BUILDER HAS DISPATCHED. The seal held.** Verdicts: emb-batch proof `not supported` (2 BLOCKING,
+**BUILDERS HAVE SINCE DISPATCHED IN BOTH DIRECTORIES** — `EB-B3` in emb-batch, and `T0-D1-a`,
+`T0-D1-b`, `T0-D1-d`, `T0-D1-W`, `T0-D2-a`, `T0-D2-K` in t0-eviction — so these findings grade plans
+that partly shipped. Re-derive each against real bytes before treating it as open. Verdicts:
+emb-batch proof `not supported` (2 BLOCKING,
 8 MAJOR) · emb-batch Sol `refuted (10 VERIFIED)` · t0 proof `not supported` (1 BLOCKING, 4 MAJOR) ·
 t0 Sol `refuted (5 VERIFIED)`. **These findings exist ONLY here — re-derive each before acting.**
 
@@ -343,7 +415,10 @@ RESOLVES `context_blocks[].ref` (whole-file by existence, line refs bounds-check
   own corrected acceptance forbids. A builder reads the objective.
 - **EB-7 (MAJOR)** — `EB-B1` and BOTH its plan-QA twins are scoped to SIX children; SEVEN exist
   (`EB-B1g` would close unverified).
-- **EB-8 (MAJOR)** — sizing FAILs per Sol: `EB-B2` ≥6 symbols (claims 2), `EB-B5` ≥3 (claims 1).
+- **EB-8 (now MINOR, telemetry only)** — sizing DRIFT per Sol: `EB-B2` ≥6 symbols (claims 2),
+  `EB-B5` ≥3 (claims 1). Under DL-241 a count is not a failure; the DRIFT between claimed and
+  measured still is, because an unreliable declaration is what makes the telemetry worthless. Correct
+  the numbers; do not split on them.
 - **EB-9** — `EB-B2` still carries a DL-227-violating clause; mechanically blocked today, becomes
   dispatchable the instant `EB-R1` returns YES. `EB-C1.blocked_by` contains it, so the retire arm
   would dangle an id.
@@ -353,9 +428,13 @@ RESOLVES `context_blocks[].ref` (whole-file by existence, line refs bounds-check
   (`hylla-storage-libsql/src/lib.rs:496-501`) is generic, carries no path and no remedy;
   `T0-D1-b.paths` excludes the error type, and its sizing prices it at zero. Interacts with the
   ruling owed above.
-- **T0-2 (MAJOR)** — `T0-D1-c`: 70 prod LOC exceeds DL-143's 60 threshold with NO written
-  justification; `sizing.prod_files=1` but `paths` lists 2; acceptance #4 needs a `hylla-ingest` file
-  absent from `paths`.
+- **T0-2 (MAJOR, and the LOC half is now void)** — `T0-D1-c`: the 70-prod-LOC overrun is no longer a
+  finding (DL-241); past the old figures the planner owes a written reviewability argument instead,
+  and that argument is what plan-QA attacks. What SURVIVES and still blocks: `sizing.prod_files=1`
+  while `paths` lists 2 — a declaration disagreeing with itself — and acceptance #4 requires a
+  `hylla-ingest` file absent from `paths`, so the droplet cannot be built where it says it will be.
+  `hylla-test-support` does not depend on `hylla-ingest` (`Cargo.toml:11-21`), which is why the
+  ingest-side test it demands is impossible in the crate it names.
 - **T0-3 (MAJOR)** — DL-233's mandated `fixture_sites` statement appears in NO droplet. ~35 test
   construction sites churn; `hylla-mcp/src/tools/skill.rs:1759` is in no node's `paths`, so
   `cargo nextest run -p hylla-mcp` will not compile after `T0-D2-c`.
@@ -377,17 +456,17 @@ grep -cE '\.(rs|ts|tsx)$'` = 0), so no cargo gate is owed for them.
 grew it 27 → 29 → 32 nodes.** The growth was ADJACENT UNOWNED SCOPE, not churn. `SE-B1`/`SE-B2` took
 zero findings in round 3, so the checker half ships first.
 
-**1. `seal-enforce` — 23 nodes, CHECKER RULES ONLY (`check_nodes.py`). SEVEN plan-QA rounds, all
+**1. `seal-enforce` — 54 nodes, CHECKER RULES ONLY (`check_nodes.py`). SEVEN plan-QA rounds, all
 refuted on both lenses; round 8 owed.** Chain: `SE-SEAL` → `SE-B1` (plan-QA blocker becomes a
 PROHIBITION; DL-235 parent invariant; blocker RETAINED for the build phase) → `SE-B2` (seal by
 `structural_type: confluence` AND `kind: seal`, exactly one per root incl. build-less, idempotent
 fixture synthesis) → `SE-B3` (transitive reachability; the Kahn pass is destructive and cannot be
 reused) → `SE-B3a` (closeout coverage) → `SE-B4` (`PROSE_REF`) → `SE-P1` (probe) → `SE-C1`.
-**PREDICTION: FOUR directories GREEN (gate-fix, seal-enforce, seal-migrate, toolgate), FIVE RED** — doc-consol,
-emb-batch, pdfcaps, t0-eviction, tooling. That RED is the WORKLIST, not a regression; no directory may
-be edited to silence it outside `seal-migrate`.
+**TARGET: gate-fix, seal-enforce, seal-migrate and toolgate GREEN.** Two of the four are GREEN today
+(`gate-fix`, `seal-migrate`); `seal-enforce` carries 40 problems and `toolgate` 5. The RED elsewhere
+is the WORKLIST, not a regression; no directory may be edited to silence it outside `seal-migrate`.
 
-**2. `seal-migrate` — 23 nodes, the writer + the documents + the five-directory migration.** Chain:
+**2. `seal-migrate` — 26 nodes, GREEN, the writer + the documents + the five-directory migration.** Chain:
 `SM-SEAL` → {`SM-B1a` → `SM-B1c` → `SM-P1a` → its twins  ‖  `SM-G1`} → `SM-B1b` → {`SM-P1b`, `SM-B2`} → `SM-B3` → `SM-P2` → `SM-C1`. **The `SM-B1a` branch is the AHEAD-OF-GATE one and it runs to COMPLETION without touching `SM-G1`** — round 7 found an earlier shape broke the cycle for dispatch only.
 **`SM-B1a` AND `SM-P1a` SIT AHEAD OF `SM-G1` DELIBERATELY — do not "tidy" them behind it.** `SM-G1`
 requires `seal-enforce` COMPLETE; `SM-B1a` is the recovery for a DEADLOCKED `seal-enforce`; gating it
@@ -404,7 +483,7 @@ compiled constant (`KNOWN_UNCONFINED_AGENTS`), so the gate now hardcodes TWO pol
 `HYLLA.md` §1 permits zero.** Falsifier unchanged: a control persona declaring a non-`docs/cascades`
 root AND multiple roots, changing behaviour with zero code edits.
 
-**4. `doc-consol` — 21 nodes, GREEN, NOT sealed, plan-QA NEVER RUN.** 23 files, 15 lanes. The dev's
+**4. `doc-consol` — RETIRED, zero node records on disk; superseded by `docs/consolidation/`.** 23 files, 15 lanes. The dev's
 original ask. Deliverable unchanged: **a numbered list, one line per claim, `file:line` + one status
 token, EVERY row carrying a disposition slot.** Duplicate detection rests on `DC-C1`'s all-pairs
 pair-ledger, never on `dup_key` collision. Owed-unit-2 is STILL OPEN — `GF-B2` lists `cas_research`,
@@ -471,7 +550,9 @@ closeout` → zero. **TOTAL 50 NEW RECORDS**, plus 5 seals and 16 plan-QA de-blo
 
 ### PLANNER TRAPS MEASURED — read before writing any node record
 
-1. **Count CHANGED symbols, not just NEW ones.** The ≥3 axis admits no justification band.
+1. **Count CHANGED symbols, not just NEW ones** — and RECORD the count; it is telemetry and vetoes
+   nothing (DL-241). What decides decomposition is whether ONE observable serves every acceptance
+   clause. A clause carrying its own falsifier is a second oracle and splits.
 2. **Editing a file invalidates anchors captured before the edit.** The checker bounds-checks against
    EOF and never compares content to label, so GREEN proves nothing here.
 3. **Never assert a defect mechanism you have not traced to its fix.** Measured: a droplet prescribed
@@ -508,8 +589,9 @@ testing. Order a probe upstream of any twin whose acceptance demands executed ou
 
 `DL-234` GDD refusal, supersedes DL-232 · `DL-235` QA twins are SIBLINGS · `DL-236` AMENDS DL-235 —
 twins carry NO blocker, the seal becomes a NODE. `AF36` post-TX1 cleanup-loss · `AF37` write-gate
-residuals (a)–(k). **Dev-ruled 2026-08-24, not yet a DL: node records are exempt from DL-143's prod-file
-cap; `gate-fix` was SPLIT from `seal-enforce` after four refuted rounds.**
+residuals (a)–(k). **The node-record exemption from DL-143's prod-file cap is MOOT — DL-241 repealed
+the cap itself, so there is nothing left to be exempt from. `gate-fix` was SPLIT from `seal-enforce`
+after four refuted rounds.**
 
 **`DL-236` IS ENFORCED.** `check_nodes.py` requires that a plan-QA twin carry NO blocker, and that each
 cascade hold exactly one seal node. `gate-fix` and `seal-enforce` both report **zero** problems.
@@ -517,8 +599,8 @@ Re-derive before acting on any count here: `python3 -B .claude/skills/cascade/ch
 
 **PUSH STATE: re-derive with `git fetch origin` FIRST, then `git rev-list --count origin/main..HEAD`.**
 A count read without fetching is a stale ref — that error produced a false "133 commits unpushed" claim
-in this file. As of 2026-08-24: HEAD `d6f4adfa`, **26 unpushed**, tree clean. Last hosted CI ran on
-`84c1a34a`. Push is consent-gated and has NOT been requested.
+in this file. HEAD `4b1cbe8d`, local `origin/main` at the same commit, **0 unpushed**, tree clean.
+Push is standing-authorized behind a passing §2.1 gate (HYLLA.md §6).
 
 **THE DELETION BAR — unchanged, and the reason `doc-consol` inventories before it folds.**
 **⚠ GIT-TRACKED IS NOT A SUFFICIENT BAR.** Every candidate is already tracked, so tracking proves
@@ -537,13 +619,13 @@ enumeration is **34**, not 33 — which `doc-consol` `acceptance[0]` calls a FAI
 requires the count be reproducible from **the manifest's own enumeration command, and the manifest
 carries none.** Authored, not derived.
 
-### `emb-batch` IS PLANNED AND NOT SEALED — no builder may dispatch
+### `emb-batch` CARRIES NO SEAL NODE — `EB-B3` shipped ahead of one, nothing else may
 
-`docs/cascades/03-2026-08-10-emb-batch/` holds **14 node records**: `EB` root, `EB-B1`…`EB-B9` build, `EB-C1`
-closeout, `EB-FORK` human-verify, `EB-P1` probe, `EB-R1` research.
-**`check_nodes.py` is RED** — `EB-plan-qa-proof` and `EB-plan-qa-falsification` are MISSING, and no
-droplet carries the proof∥falsification twins DL-213 requires. Under DL-212 the seal does not lift
-and nothing builds. **`EB-FORK` is a `human-verify` node blocking `EB-B1`: it needs a developer
+`docs/cascades/03-2026-08-10-emb-batch/` holds **55 node records** — `EB` root, `EB-B1`…`EB-B9` build,
+`EB-C1` closeout, `EB-FORK` human-verify, `EB-P1` probe, `EB-R1` research, plus their QA twins.
+`EB-plan-qa-proof` and `EB-plan-qa-falsification` both EXIST.
+**`check_nodes.py` is RED at 7 problems** and the directory carries NO seal node, so under DL-236
+nothing builds. **`EB-FORK` is a `human-verify` node blocking `EB-B1`: it needs a developer
 ruling before the build lane opens.**
 
 **What is BYTE-VERIFIED:** `hylla-ingest/src/pipeline.rs:1193-1194` collects EVERY prepared input
@@ -586,10 +668,13 @@ only with its corpus scope.
 **FIX DIRECTION FORCED BY THIS:** the aggregate bound must be DECLARABLE and enforced PRE-FLIGHT.
 **Widening `LENGTH_CODES`/markers alone would be wrong** — it would convert a hard fail into
 O(log n) bisect waste AND mis-attribute an aggregate fault to per-item `TooLong`.
+**A PURE PLANNER FOR THAT BOUND NOW EXISTS AND IS UNWIRED** — `hylla-llm/src/batch.rs`, see WHAT
+LANDED. The pipeline still hands `guard_embed` one `Vec`.
 
 **STILL UNMEASURED (do not infer):** the MCP surface (`hylla-mcp/src/tools/ingest.rs:457`) was NOT
-exercised, so whether IT publishes vector-less is unknown · the `common.rs:281-283` `Ok(None)` path
-was not exercised · request COUNT was measured only indirectly (warning classes + a single ~52 s
+exercised, so whether IT publishes vector-less is unknown · `resolve_embed_content_dim`'s `Ok(None)`
+path was not exercised BY THAT PROBE, though it is unit-covered at `hylla-cli/src/cmd/common.rs:464`
+("absence is not an error") · request COUNT was measured only indirectly (warning classes + a single ~52 s
 gap), with no HTTP-level capture · behaviour just over the 300,000 boundary was not probed.
 
 **CLI DRIFT FOUND:** the surface is `hylla ingest repo <path>`, NOT `hylla ingest <path>` — the bare
@@ -605,17 +690,42 @@ form exits 2 with `unrecognized subcommand`. `IngestArgs` sits under an `ingest 
   `SplitDeferred`). Only `reject` is reachable, and reject leaves the node with no vector.
 - **`split_prose` (`hylla-doc/src/split.rs:86`) has ZERO callers**; its own docstring falsely claims
   ingest consumes it today.
-- **TWO implementations of `resolve_content_embedding_runtime` exist and `hylla ingest` is wired to
-  the weaker one.** CANONICAL = `hylla-ingest/src/content_runtime.rs:239`: typed
-  `ContentRuntimeError`, `corpus_dim: &Resolved<NonZeroU32>` REQUIRED so it can never answer
-  "no runtime" — used by `hylla serve` (`cmd/serve.rs:145`), the devserver
-  (`hylla-fe-api/src/bin/devserver.rs:494`) and Tauri (`app/src-tauri/src/hylla.rs:318`).
-  DUPLICATE = `hylla-cli/src/cmd/common.rs:277`: `anyhow`, `Option` width in, `Ok(None)` out when
-  the width is absent (`:281-283`), and it builds a SECOND cascade (`:284`) — the width divergence
-  the canonical exists to kill. Its only production caller is `cmd/ingest.rs:267`.
+- **`resolve_content_embedding_runtime` has exactly ONE definition**
+  (`hylla-ingest/src/content_runtime.rs:239`): typed `ContentRuntimeError`,
+  `corpus_dim: &Resolved<NonZeroU32>` REQUIRED so it can never answer "no runtime". Every host calls
+  it against the SAME cascade the corpus width came from — `hylla ingest`
+  (`hylla-cli/src/cmd/ingest.rs:274`), `hylla serve` (`cmd/serve.rs:145`), the devserver
+  (`hylla-fe-api/src/bin/devserver.rs:494`), `hylla-fe-api/src/api.rs:1829` and Tauri
+  (`app/src-tauri/src/hylla.rs:318`). Absence is a MATCH AT THE CALL SITE
+  (`ingest.rs:272-279`), not a resolver shape: `serve` refuses a widthless corpus outright because a
+  long-lived server must hold a runtime for every FUTURE ingest, while a one-shot ingest defers to
+  the pipeline's eligible-node-count reject (`IngestError::MissingEmbeddingDeclaration`) as the
+  single enforcement point — refusing at the CLI would reject the contentless ingest DL-161
+  explicitly permits.
+- **A UNIVERSAL CLI EMBEDDING REJECT IS AN OPEN FORK — do not build either half until it is ruled.**
+  The evidence below argues it is not required; the ruling request lives in the D2.5 block and is the
+  single place this question is decided. DL-161 binds every
+  surface that PUBLISHES ELIGIBLE CONTENT, and enforcement sits at the eligible-content oracle —
+  `pipeline.rs:1126-1128` `MissingEmbeddingDeclaration`, executed-proof-locked at `pipeline.rs:2637`
+  (reject) and `:2677` (contentless publishes) — plus `serve`'s own pre-serve refusal
+  (`serve.rs:141-143`). `skill` (`skill.rs:196`) is read-only over `GraphSource` and publishes
+  nothing. `retraction` (`retraction.rs:298`) mints only `external.RetractionNotice` with
+  `locator: None, content: None` (`retraction/apply.rs:716-729`), which
+  `NodeCore::embedding_eligibility` (`node.rs:490-506`) classes `Ineligible(NoContent)`; its veracity
+  leg advances existing rows without closing their embedding windows, since those close only on
+  RETIREMENT (`vector.rs:623`) and `guard_veracity_batch` (`apply.rs:999-1003`) rejects any eviction
+  in the batch. **`resolve_embed_content_dim`'s `Ok(None)` is LOAD-BEARING, not a gap:** failing
+  there would reject the contentless ingest DL-161 explicitly permits and would relocate enforcement
+  to a startup oracle that cannot see content. `skill` and `retraction` open through the same
+  `open_corpus_with_cascade` path as everything else — there is no second, laxer opener.
 - **`review_due` has ZERO production writers** — nothing ever marks a summary stale, so the
   accumulating-summary model of DL-217 has no implementation on any path. GDD edit carries the
   pre-edit summary forward (`reingest.rs` `existing.clone()`); full ingest wipes every summary to NULL.
+- **DL-217's SECOND ID IS PLANNED NOWHERE.** A case-insensitive `uuid` grep over
+  `crates/hylla-model/src` and `crates/hylla-storage/src` returns **ZERO**: the per-version UUID that
+  must sit beside the path-derived id on every node AND every edge does not exist, and no cascade
+  owns it. Sequenced out of `14-2026-08-28-temporal-proof` deliberately — **sequenced out is not
+  repealed.**
 - **Edges never close on an endpoint version change** — `close_incident_edges` is gated on file
   eviction only.
 - **Id drift is ONE shared mechanism**, the slot registry — not scattered bugs. Two kinds can carry an
@@ -634,8 +744,9 @@ is the single home for that list.**
 
 **LANE 1 — Tier-0 code starts FIRST and needs no cascade artifact.** Code-plan items 0 and 1
 (DL-199 eviction, DL-198 deletion detection) are live silent corruption with a green CLI. Plan:
-`docs/cascades/01-2026-08-09-t0-eviction/` (node RECORDS; the old `.md` is only a pointer). **NOT SEALED — see the
-T0 block below.**
+`docs/cascades/01-2026-08-09-t0-eviction/` (node RECORDS; the old `.md` is only a pointer). Item 0's
+predicate half shipped; item 1 (deletion detection) has not. **The cascade holds no seal node and
+carries 18 checker problems — see the T0 block below.**
 **Scope per DL-208, which SUPERSEDES DL-199's scope correction. TWO SETS — do not conflate them, a
 builder cannot derive the target set otherwise:**
 - **INVENTORY = EIGHT locator-less kinds** across BOTH pipelines: `code.File`, `registry.SlotAnchor`,
@@ -666,18 +777,25 @@ the legacy 32-node one. `emb2` is likewise owed.
   `crates/hylla-harness/src/seed.rs` as the home, but `xtask/src/env_guard.rs` bans `env::var`
   outside `hylla-config` and `hylla-harness` has NO `hylla-config` dep
   (`crates/hylla-harness/Cargo.toml:3` — "Reads NO std::env"). Also
-  `hylla_config::resolve_secret_from_env` ALREADY EXISTS (`providers.rs:287`), so no new env reader
-  is needed — but `EnvVarName` (`providers.rs:81`) has a private field and no public validated
-  constructor. **Re-home part 1 before building; the dep edge is orchestrator-only.**
+  `hylla_config::resolve_secret_from_env` EXISTS (`providers.rs:287`), so no new env reader is
+  needed, and `EnvVarName::parse` (`providers.rs:113`) is the public validated constructor DL-229
+  called for. **Re-home part 1 before building; the dep edge is orchestrator-only.**
 - **The PROTECTED range is RULED and applied** — `docs/PLATFORM_VISION.md:200-204` (widened from
   `:200-202`; the fusion ruling is at `:202-204`, `:200-201` is the omp ruling).
 - **DL-209 hardened the Sol invocation** and ruled `ta`/`Tillsyn` INSPIRATION-ONLY, never authority.
 
-### T0 IS PLANNED, VALIDATED, AND **NOT SEALED** — no builder may dispatch (2026-08-09)
+### T0 IS PART-BUILT AND STILL CARRIES NO SEAL NODE
 
-`docs/cascades/01-2026-08-09-t0-eviction/` — 33 node records, `check_nodes.py` GREEN. **Both plan-QA lenses
-FAILED it**, so under DL-212 the seal does not lift and NO builder dispatches anywhere in the
-cascade. Both plan-QA records are `pending` with their verdicts in `comments[]` — NOT `failed`. A refuting verdict may not be `complete` (checker-enforced, and correct), but `failed` is TERMINAL and writing it seals the cascade shut. See THE DEADLOCK above.
+`docs/cascades/01-2026-08-09-t0-eviction/` — 54 node records, `check_nodes.py` RED with 18 problems.
+**SHIPPED:** `T0-D1-a`, `T0-D1-b`, `T0-D1-d`, `T0-D1-W`, `T0-D2-a`, `T0-D2-K` are `complete` — the
+FK-1 five-arm UNION predicate and the FK-2 declaration layer, both described under WHAT LANDED.
+**NOT SHIPPED:** `T0-D1-c`, all of `T0-D2-b1`/`b2`/`c`/`d1`/`d2`, `T0-A0`, `T0-B0`, `T0-C3`, `T0-C4`,
+`T0-RETRO`, and both parents `T0-D1`/`T0-D2`.
+**THE STRUCTURAL DEBT IS UNPAID:** the cascade holds **0 seal nodes** where DL-236 requires exactly
+one, its six plan-QA twins still carry `blocked_by` their own targets, `T0-D1-a` and `T0-D1-b` are
+`complete` with both build-QA twins UNRUN, `T0-D1-d` has NO build-QA twins at all, and `T0-D1-c`
+declares crate `hylla-ingest` while owning a path only in `hylla-test-support`, which does not depend
+on it.
 Raw Sol JSONL retained at `docs/evidence/T0_PLAN_SOL_FALSIFICATION.jsonl`.
 
 **Four revision rounds ran; all findings cleared. The recurring defect across all four was ONE class:
@@ -745,8 +863,8 @@ Data corruption outranks absent capability; both outrank ergonomics.
 
 | # | unit | why here |
 |---|---|---|
-| **0** | **Eviction identity (DL-199, scope SUPERSEDED by DL-208)** | Worst of the set. `locator: None` + `file_path = ?4` ⇒ eviction matches zero rows for **every locator-less kind, in BOTH the code and doc pipelines** — `code.File`, `registry.SlotAnchor`, `code.ImportTarget`, `doc.File`, `doc.Doc`, `doc.Page`, `doc.Chunk`, `deps.Package.<ecosystem>` (EIGHT per DL-208 as AMENDED by DL-214). **Not doc-only and not PDF-only; `doc.Section` DOES evict.** Every ordinary PDF edit strands the old graph. Blocks demo B. Fix the eviction KEY, not the locator — `locator: None` is correct per SPEC §6.6 — and only ever OR-EXTEND the predicate: `contract.rs:5179-5216` asserts a locator-less node SURVIVES eviction. |
-| **1** | **Code deletion detection (DL-198)** | `pipeline.rs:1027` push inside the `Built` arm. Same family as #0 and probably the same patch; both are silent corruption with a green CLI. |
+| **0** | **Eviction identity (DL-199, scope SUPERSEDED by DL-208)** | **THE PREDICATE HALF SHIPPED** — `apply.rs:1617-1623` five-arm UNION over `evict_id_bounds`; see WHAT LANDED. The unit is NOT closed: `T0-D1-c` and all of `T0-D2` past `T0-D2-a`/`T0-D2-K` remain. Inventory unchanged: eviction must reach **every locator-less kind, in BOTH the code and doc pipelines** — `code.File`, `registry.SlotAnchor`, `code.ImportTarget`, `doc.File`, `doc.Doc`, `doc.Page`, `doc.Chunk`, `deps.Package.<ecosystem>` (EIGHT per DL-208 as AMENDED by DL-214), of which SIX are the in-mechanism target set. **Not doc-only and not PDF-only; `doc.Section` DOES evict.** Fix the eviction KEY, not the locator — `locator: None` is correct per SPEC §6.6 — and only ever OR-EXTEND the predicate: `contract.rs:5179-5216` asserts a locator-less node SURVIVES eviction. |
+| **1** | **Code deletion detection (DL-198)** | `pipeline.rs:1046` push inside the `Built` arm. Same family as #0 and still open after #0's predicate half; silent corruption with a green CLI. |
 | **2** | **D2.5, RE-SCOPED (DL-204): link the four crates + build an entrypoint + admission + route resolution** | It was framed as "fill the empty `admission`/`run` modules". That is not sufficient — `hylla-cli` links NONE of `hylla-runtime`/`hylla-workflow`/`hylla-harness`/`hylla-audit`, so ~26,888 LOC ships in no binary. **They ARE built and tested (`xtask ci` is `--workspace`) — unreachable, not unproven**, so the code is likely sound and the missing piece is assembly. The `Cargo.toml` edges are trivial; the entrypoint is the work. ONE lever that unblocks the workflow engine, audit WRITES, and the three dead `hylla_audit_*` MCP tools together. **Blocked on the FORK-3 ruling and the plan re-cut.** |
 | **3** | Vector read leg (DL-194) — **a LARGE unit** | The differentiator, and currently write-only. **Do NOT scope the `COUNT`**: DL-201 refuted that by execution — `vector_top_k` ranks globally and filters afterwards, so a scoped `fetch_k` returned 0 hits where the true scoped top-2 is 2. That is a silent undercount, worse than the O(N) scan. Real mechanism = per-scope PARTIAL ANN indexes (executed, works), plus a `kind` column or JOIN, plus a temporal parameter `top_k` does not have. Size it fresh. |
 | **4** | DL-195 raw→semantic kind normalization | Prompt axis matches 3 of 92 kinds. Must ship as a user-editable DEFINITION, fail-loud on undeclared kinds — never a compiled map. |
@@ -762,11 +880,11 @@ their controls are `docs/CASCADE_METHODOLOGY.md` §3.1 and §11.3.
 
 | # | finding | evidence | ruling |
 |---|---|---|---|
-| **1** | **DELETION DETECTION IS BROKEN.** A vanished file's nodes+edges stay `version_end IS NULL` at HEAD **forever**; the CLI reports success. | `pipeline.rs:1021-1032` — `evict_file_paths.push(path)` sits INSIDE the `FileWork::Built` arm, so an unwalked file is never listed; `apply.rs:1608` iterates only that list; **no reconciliation pass exists**. Executed: `rm b.rs` + re-ingest → all 4 nodes still open. 2nd defect: `apply.rs:1613-1616` matches `file_path`, but `code.File`/`registry.SlotAnchor` have it NULL. | **DL-198** |
+| **1** | **DELETION DETECTION IS BROKEN.** A vanished file's nodes+edges stay `version_end IS NULL` at HEAD **forever**; the CLI reports success. | `pipeline.rs:1040-1051` — `evict_file_paths.push(path)` sits INSIDE the `FileWork::Built` arm (`:1046`), so an unwalked file is never listed; `apply.rs:1628` iterates only that list; **no reconciliation pass exists**. Executed: `rm b.rs` + re-ingest → all 4 nodes still open. The SECOND defect of this pair — the eviction predicate missing `file_path IS NULL` kinds — is FIXED by the five-arm UNION (`apply.rs:1617-1623`); this one is not, and the fix does not help a file that is never listed. | **DL-198** |
 | **2** | **EMBEDDINGS ARE WRITE-ONLY.** The differentiator is unshipped. | `vector_search` (`hylla-search/src/vector.rs:27`) — zero PRODUCTION callers; the only callers are its own `#[cfg(test)]` mod. **35** live MCP tools, zero vector/semantic. `LibsqlStorage::search()` is FTS5 only. **Completing EMB2 perfectly still ships zero semantic search.** | **DL-194** |
 | **3** | **NO SUMMARY GENERATOR; the OAuth leg is ORPHANED.** | `cargo tree -p hylla-enrich` → no `hylla-llm`, no `hylla-harness`. MCP sampling absent repo-wide. `cargo tree -i hylla-runtime` → **zero reverse deps**; `admission`/`run` are empty braces. | **DL-193** |
 | **4** | **THE PROMPT AXIS MATCHES 3 OF 92 KINDS, coincidentally.** | bage emits RAW tree-sitter kinds (`inspect.rs:141-188`); `builder/code.rs:695` stores them verbatim. Measured: `DISTINCT recognized=3 unknown=89`, `INSTANCES 573 / 1054144`. 9 of 10 `CodeBlockKind` variants unreachable. `from_bage_kind` has **zero production callers**. | **DL-195** |
-| **5** | **THE CANONICAL EMBEDDING RESOLVER HAS ZERO PRODUCTION CALLERS; the DRIFTED copy is wired.** So the DL-161 fix is dead code and the bug is the product. | canonical `content_runtime.rs:239` (it DOES have test callers — `content_runtime.rs:353-452`, `content_runtime_reexport.rs:28`); the wired one is `hylla-cli/src/cmd/common.rs:277` via `ingest.rs:190`, and it returns `Ok(None)` → vector-less SUCCESS, plus it builds a SECOND cascade (`common.rs:284`) — the exact width-mismatch the canonical exists to kill. `EMBED_CONTENT_ALGO` is declared **4** times (`content_runtime.rs:31` canonical + `hylla.rs:243` + `common.rs:178` + `devserver.rs:112`), so `emb2.md:373`'s "pre-drop baseline: THREE" is stale and the 3→2+1 near-miss it warns about **has already happened**; `emb2.md:32-33` already carries that correction as an amendment. | DL-191 lane D |
+| **5** | **RESOLVED — the canonical embedding resolver is the ONLY one, and every host is wired to it.** | `content_runtime.rs:239` is the sole definition; callers enumerated in MEASURED CODE DEFECTS above. The claimed residue — a CLI-wide reject — is an OPEN FORK, not owed work: `resolve_embed_content_dim` (`common.rs:214`) tolerates absence deliberately, and building the universal form would cost a CLI-reachable behaviour without reddening any test. See the ruling request above. | DL-191 lane D |
 
 ### ALSO BLOCKING, same sweep
 - **The constitution's security posture was FALSE.** §1 said "tight ALLOWLIST (never a denylist)"; both adapters ship `DEFAULT_DENY_TOOLS` (`claude.rs:38,88` unconditional; `omp.rs:60`). **Dev ruled the DENYLIST IS CORRECT AND WANTED for context minimality (DL-197)** — but it must ship as a user-editable DEFINITION, not a compiled constant, and the measured-bypass finding about AUTHORITY still stands.
@@ -1099,9 +1217,11 @@ re-export — DL-163: Tauri reaches the seam through it, NEVER a new `app/src-ta
 (`hylla-ingest/src/pipeline.rs:1125-1129`, `IngestError::MissingEmbeddingDeclaration` on eligible
 content, before any write) and `hylla serve`'s refusal of an undeclared corpus width before it
 serves a byte (`hylla-cli/src/cmd/serve.rs:141-146`, `ContentRuntimeError::CorpusWidthUnresolved`).
-NOT LANDED — the UNIVERSAL-CLI half: `resolve_embed_content_dim` still returns `Option`
-(`hylla-cli/src/cmd/common.rs:218-230`), `open_storage` discards the width (`:455-459`), and
-`hylla skill` (`skill.rs:196`) and retraction (`retraction.rs:298`) both run undeclared.
+NOT LANDED AND CONTESTED — the UNIVERSAL-CLI half: `resolve_embed_content_dim` returns `Option`
+(`hylla-cli/src/cmd/common.rs:214-225`) DELIBERATELY, and `open_storage` (`:356-361`) does NOT
+discard the width — it routes through `open_corpus_with_cascade` (`:340`) to that same resolver.
+Whether the universal half should be built at all is an OPEN FORK; see the ruling request in the
+MEASURED CODE DEFECTS block above before planning against it.
 **⚠ The F4 SUB-node ids
 (`F4-a1`/`F4-a2`/`F4-P`/`F4-b`) come from the F4 sub-planner's output, and only `F4-b` was written
 back into `docs/cascades/emb2.md`. The other three are UNRESOLVABLE from the plan of record — a
@@ -1140,15 +1260,27 @@ oracle valid.
 **⚠ DL-193 CHANGES WHAT DEMO B NEEDS — read GENERATION ARCHITECTURE above before scoping papers.**
 D2.5 is the critical path for summaries, concepts AND fusion at once.
 
-- **`hylla skill` and retraction with NO declaration still return vector-less SUCCESS** —
-  `hylla ingest` rejects (`pipeline.rs:1125-1129`) and `hylla serve` rejects (`serve.rs:141-146`).
-  **DEV-RULED AND STILL OWED: the reject is UNIVERSAL across `hylla-cli`, not ingest-only.** It
-  lands in `resolve_embed_content_dim` (`common.rs:218`), which today returns `Option` and is
-  reached both by `open_corpus_with_cascade` (`common.rs:444`, serving `serve.rs:136`) and by
-  `open_storage` (`common.rs:455`), which drops the width for `skill.rs:196` AND `retraction.rs:298`.
-  **COST accepted deliberately: a user with an existing VECTOR-LESS corpus can no longer run
-  `hylla skill`, `hylla serve`, or retraction until they declare an embedding model.** `serve`
-  already Errs before `serve_stdio` (`serve.rs:141-146`), which is half of EMB2-D.
+- **NEEDS A DEVELOPER RULING — a UNIVERSAL CLI reject is claimed here but is NOT RATIFIED and would
+  BREAK DL-161 if built.** This block previously asserted "DEV-RULED: the reject is UNIVERSAL across
+  `hylla-cli`, not ingest-only." **No DL records that ruling** — searched, absent — so it is an
+  unratified claim in a state doc, and HYLLA.md's precedence rule makes
+  `docs/MVP_DECISIONS_LOG.md` the authority on intent. It is left standing here rather than deleted,
+  because only the developer may resolve it.
+  **What was MEASURED against it:** `skill` and `retraction` do NOT bypass anything — `open_storage`
+  (`common.rs:356-361`) calls `open_corpus_with_cascade` (`:340`) which calls
+  `resolve_embed_content_dim` (`:345`). One path, one tolerance; the "second, laxer opener" this
+  block described does not exist. `skill` publishes nothing; `retraction` publishes only
+  `Ineligible(NoContent)` nodes. And the tolerance is load-bearing: `ingest.rs:262-279` states in
+  production bytes that refusing on absence "would reject the contentless ingest DL-161 explicitly
+  permits," moving enforcement off the only oracle that can see the eligible count
+  (`pipeline.rs:1126-1128`). **A universal reject would NOT redden
+  `vectorless_eligible_free_candidate_publishes_without_vectors` (`pipeline.rs:2677`)** — that test
+  constructs `IngestPipeline::new(..., None, ...)` directly at `:2687` and never reaches CLI
+  resolution, so the library behaviour stays GREEN while becoming unreachable THROUGH the CLI. The
+  cost is a reachability loss no test can see, which is worse than a red test, not better.
+  **THE FORK:** ratify the universal reject and accept that DL-161's contentless carve-out narrows,
+  or ratify that enforcement stays at the eligible-content oracle and strike the universal-reject
+  claim. Do not build either half until one is chosen.
 - **MCP, devserver and Tauri all attach a runtime.** MCP holds it as a NON-optional server field
   (`hylla-mcp/src/lib.rs:333`) that the constructor REQUIRES (`:472-477`) and clones onto every
   ingest pipeline (`tools/ingest.rs:640-641`), so a server that cannot resolve one never builds.
@@ -1453,12 +1585,19 @@ item 7 (`compiled policy → definitions`).
   `IngestReport::embedding.embedded()` (`:576`). FE additionally branches typed:
   `FeError::MissingEmbeddingDeclaration` (`dto.rs:105`) and `UnresolvableContentEmbedding`
   (`dto.rs:143`, mint sealed to `ingest_start`, `api.rs:534-536`).
-- **STILL A BLOCKER: the reject is NOT universal across `hylla-cli`.** The dev ruling above puts it
-  in `resolve_embed_content_dim` (`hylla-cli/src/cmd/common.rs:218`), which returns `Ok(None)` on
-  absence (`:229`) and only logs a diagnostic (`:227`). `serve` rejects on its own, locally, in
-  `build_server` (`hylla-cli/src/cmd/serve.rs:141-143`, `ContentRuntimeError::CorpusWidthUnresolved`)
-  — not through that resolver. `skill` (`cmd/skill.rs:196`) and `retraction` (`cmd/retraction.rs:298`)
-  still open and run against a vector-less corpus via `common::open_storage` (`common.rs:455-459`).
+- **OPEN FORK, not a blocker and not resolved — the reject is not universal across `hylla-cli`, and
+  whether it must become so is the question awaiting a ruling in the D2.5 block.** The evidence here
+  argues DL-161 does not require it. `resolve_embed_content_dim` (`hylla-cli/src/cmd/common.rs:214`) returns `Ok(None)` on
+  absence (`:225`) and logs a diagnostic (`:223`). That tolerance is DELIBERATE and load-bearing:
+  refusing there would reject the contentless ingest DL-161 permits and move enforcement off the
+  eligible-content oracle at `pipeline.rs:1126-1128`. `serve` rejects locally in `build_server`
+  (`cmd/serve.rs:141-143`, `ContentRuntimeError::CorpusWidthUnresolved`) because a long-lived server
+  must hold a runtime for FUTURE ingests before it can know their content. `skill`
+  (`cmd/skill.rs:196`) and `retraction` (`cmd/retraction.rs:298`) reach the corpus through
+  `common::open_storage` (`common.rs:356-361`), which is NOT a bypass — it calls
+  `open_corpus_with_cascade` (`:340`) which calls the same resolver (`:345`). `skill` is read-only
+  over `GraphSource` and publishes nothing; `retraction` mints only contentless nodes. The
+  unratified universal-reject claim is recorded as an open fork above.
 - **ALL THREE crash-recovery legs are MET.** Enrichment's was long recorded as owed on the strength
   of `rg -ni 'crash|restart|resume|recover' crates/hylla-enrich/` → ZERO. **That grep is true and
   proves nothing.** Completion is a PERSISTED NODE FIELD, not a side store: `submit.rs:176` writes it

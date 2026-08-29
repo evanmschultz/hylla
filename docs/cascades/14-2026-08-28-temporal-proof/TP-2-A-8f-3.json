@@ -11,7 +11,7 @@
   "risky": true,
   "blocked_by": [
     "TP-SEAL",
-    "TP-2-A-8f-2"
+    "TP-2-A-8f-2r"
   ],
   "paths": [
     "crates/hylla-fe-api/src/bin/devserver.rs"
@@ -66,6 +66,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29T02:00:00Z",
+      "author": "orchestrator",
+      "body": "REPOINTED from TP-2-A-8f-2 to TP-2-A-8f-2c, the DELIVERY half of the split, and the distinction is the whole point rather than bookkeeping. This node's oracle is a widened-versus-default marked-set comparison, and until the ingest hop lands the two arms are the same set -- so ordered behind the CARRIER it would dispatch a builder against an oracle that cannot differ. That is verbatim the failure that refuted the 8e family: a test whose two arms agree by construction reports green and proves nothing."
+    }
+  ],
   "outcome": null
 }

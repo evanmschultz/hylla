@@ -1,0 +1,39 @@
+{
+  "id": "MD-18-r2-build-qa-falsification",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification twin for MD-18-r2",
+  "objective": "Attack to REFUTE MD-18-r2 from the landed bytes. It shipped complete with NO falsification lens in existence -- not unrun, never minted -- and it is one of the nodes in a remediation lane that ran with the falsification side switched off entirely. Hunt: an acceptance clause no test can fail; a duty, a function name, or unobservable provenance standing in for a behaviour; an expectation computed from the value under test; a prescribed mutation that never reaches the assertion it grades; acceptance clauses no SINGLE observable serves; a correction parked in a comment while the sentence it contradicts still stands; a fabricated path or symbol.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-18-r2"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Each acceptance clause is tested for whether ANYTHING could make it false, and clauses that cannot fail are named with the offending text quoted",
+    "The record is checked for a correction living in a comment beside a sentence that still says the wrong thing",
+    "A refuting finding is reported as refuting; a clean node is reported clean without manufacturing a finding to look thorough"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Read the landed diff and the current bytes. Re-derive every cited line. FALSIFIER for this twin's own work: if a finding is reported, state the exact bytes that make it true, so the finding itself can be refuted by the orchestrator."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-18-r2",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

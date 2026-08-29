@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Build-QA falsification: TP-2-A-11-S1-D2-1a",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: The REPORT side only. IngestReport gains the field and assemble_report initializes it to empty. assemble_report constructs IngestReport by EXHAUSTIVE LITERAL, so its initializer cannot be deferred to a later droplet - a field with no initializer does not compile. The seed side is D2-1b.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: The REPORT side only. IngestReport gains the field and assemble_report initializes it to empty. assemble_report constructs IngestReport by EXHAUSTIVE LITERAL, so its initializer cannot be deferred to a later droplet - a field with no initializer does not compile. The seed side is D2-1b.",
   "status": "pending",
   "risky": false,
   "blocked_by": [

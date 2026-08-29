@@ -9,7 +9,9 @@
   "objective": "MD-1 made abandon_ingest_remedy shell-safe and proved it port-side with a real shlex::split oracle asserting each hostile value arrives as ONE argv element. The CLI-side assertion could not do the same because hylla-cli had no shlex, so remedy_referent_quotes_a_hostile_key at crates/hylla-cli/src/cmd/mod.rs:420 shipped as an exact-string lock on the quoted render. That is the weaker instrument: it passes whenever the expectation and the renderer drift together, and it encodes shlex's current quoting STRATEGY as if it were the contract, so a strategy change upstream reads as a test failure. shlex is now a hylla-cli dev-dependency (Cargo.toml). Convert the assertion to the token oracle.",
   "status": "complete",
   "risky": false,
-  "blocked_by": [],
+  "blocked_by": [
+    "MD-SEAL"
+  ],
   "paths": [
     "crates/hylla-cli/src/cmd/mod.rs"
   ],

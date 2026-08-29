@@ -22,17 +22,18 @@ droplets land first, integration nodes follow once their inputs are green, highe
 deliverables emerge from underneath.
 
 This is not waterfall. Every level has its own QA, every level can fail and trigger a
-wipe-and-replan, and recursion depth is bounded only by atomic sizing.
+wipe-and-replan, and recursion depth is bounded only by where the seams fall — a level stops
+recursing when its children each carry one oracle (§3).
 
 **The two phases are SEALED apart (DL-212):** the whole tree is planned and verified as a tree
 before any building begins. Both phases stay wide internally — see §2.
 
-**No cap on children at any level.** Two children or twenty, whatever the work needs. The only
-hard constraint is atomic-droplet sizing (§3). When work exceeds the budget, the planner emits a
-`kind=plan` sub-plan child instead of an oversize `build` child, and the sub-plan recurses with
-its own planner. **Multi-level decomposition is the norm.** A three-block "droplet" is the
-anti-pattern — emit a sub-plan and let a sub-planner decide whether it is really three blocks or
-two sub-plans of one to two blocks each. **Default to recursion when uncertain.**
+**No cap on children at any level.** Two children or twenty, whatever the work needs. The only hard
+constraint is ONE SEAM, ONE ORACLE (§3). When a unit of work serves more than one observable, the
+planner emits a `kind=plan` sub-plan child instead of a multi-oracle `build` child, and the sub-plan
+recurses with its own planner. **Multi-level decomposition is the norm.** A droplet carrying two
+clauses that each need their own falsifier is the anti-pattern — emit a sub-plan and let a
+sub-planner find where the observables actually separate. **Default to recursion when uncertain.**
 
 **The tree is ASYMMETRIC by design.** Depth is per-branch, never uniform. A shared type or
 helper that several siblings need is emitted as a SHALLOW leaf (often 1–2 blocks), and the deeper
@@ -183,7 +184,7 @@ Per HYLLA.md §3: smallest concrete design; traits-as-ports ONLY at real seams (
 SPEC-planned); fail-loud always. In a wide cascade the specific temptations are: a lane inventing a
 generic abstraction for its single use; a lane adding a compatibility shim instead of a clean break; a
 lane widening a trait to fit its case. **Build-QA falsification attacks exactly these**, and a
-"one coherent concern" label is never an exception to the sizing budget.
+"one coherent concern" label is never a substitute for naming the droplet's one observable.
 
 Note the asymmetry that keeps this honest: **fully-planned spec'd features get their designed structure
 completely** — YAGNI is not licence to under-build a ratified design.
@@ -235,40 +236,46 @@ completely** — YAGNI is not licence to under-build a ratified design.
 - **Refresh graphify after each lane merges** — the next lane's planner reads that map to decide what
   is still independent.
 
-## 3. Atomic sizing is MEASURED, not labelled
+## 3. A droplet is ONE SEAM WITH ONE ORACLE; sizing is MEASURED, never a veto
 
-"Small enough for one shot" is operationalized as a COUNT so planners and plan-QA apply the same
-test instead of trusting a self-assigned label.
+A droplet is ONE OBSERVABLE CLAIM about ONE SEAM, plus whatever code on BOTH SIDES of that seam is
+needed to make the claim observable. Bigger than a function, smaller than a feature. The boundary is
+drawn by what can be TESTED, not by arithmetic (DL-241).
 
-A **code block** is one new/changed top-level production symbol (type, function, method) OR one
-cohesive same-purpose edit cluster. A new type, a new helper, and a rewrite of a *different*
-function are SEPARATE blocks, never folded under one label.
+**THE THREE RULES. All three are checkable; none is a count.**
 
-**Budget (DL-143, tighter than the Go-era doc's 80 LOC):**
+1. **ONE ORACLE.** Every acceptance clause is served by the SAME observable. If proving the droplet
+   needs two unrelated things to go red, it is two droplets. plan-QA reads the acceptance array and
+   asks whether one falsifier covers all of it; two unrelated falsifiers = split.
+2. **IT MUST BE ABLE TO FAIL.** A carrier with no reader is NOT a droplet — it absorbs its consumer
+   until something can observe it. A droplet whose acceptance is satisfiable by an inert change is
+   refuted at plan time, whatever its size. *"The struct has the field" is not an acceptance clause.*
+3. **IT MUST BUILD AND PASS `clippy -D warnings` ALONE.** Needing `allow(dead_code)` to make a split
+   legal proves the split is artificial.
 
-> A `build` droplet is OVER BUDGET at **≥3 distinct production symbols**, **>100 production LOC hard (61-100 ALLOWED only with written planner justification that plan-QA attacks; DL-152)**,
-> or **>3 production files**. Over budget becomes a `kind=plan` sub-plan, never an oversize
-> droplet. Tests are excluded from the symbol count but stated separately.
+**Sizing is still MEASURED — as telemetry, never as a veto (DL-241).** Planners declare
+`prod_symbols`, `prod_loc`, `test_loc`, `prod_files`; plan-QA and build-QA RE-DERIVE them; the
+builder never authors its own authoritative size (DL-152). **No lens fails a plan on a count alone.**
+An unusually large droplet obliges the planner to NAME THE SINGLE ORACLE EXPLICITLY and plan-QA
+attacks whether it is really one — the number is a SMELL that triggers scrutiny, not a gate that
+triggers a split. The measurement stays mandatory so "does quality degrade past some size" remains
+empirically answerable.
 
-**Enforcement is what makes this load-bearing:**
+**"One coherent concern" / "a single cohesive function" / "a non-separable unit" is STILL NOT AN
+EXCEPTION** — as an ANTI-LABEL rule. A planner may not LABEL its way past decomposition. A planner
+that NAMES ONE FALSIFIABLE OBSERVABLE has done the work the label was pretending to do. That
+distinction is the whole of DL-241.
 
-- Before emitting a droplet, the planner COUNTS distinct new/changed production symbols and
-  estimates diff size.
-- **plan-qa-falsification RE-DERIVES the count from the droplet's own spec and FAILS the plan on
-  any over-budget droplet.** It never accepts the planner's sizing label on faith.
-- **On any plan AMENDMENT it re-measures EVERY droplet, not just the changed one** — a sibling's
-  stale budget claim does not survive a plan edit.
-- **plan-qa-proof STATES prod-LOC and test-LOC SEPARATELY** (`d3_writer: ~90 prod + ~120 test ✗
-  SPLIT`) so the estimate is auditable.
-- **"One coherent concern" / "a single cohesive function" / "a non-separable unit" is NOT an
-  exception.** A droplet adding a whole new symbol plus its full test suite is almost always over
-  budget and splits: symbol + 1–2 happy-path tests as one droplet, edge/table tests as a
-  follow-on.
-
-*Why this exists:* twice observed in dogfood — a planner labels a multi-symbol droplet "one
-non-separable unit," QA estimates low and accepts the label. A 340–460-LOC batch and a
-~150-LOC/4-symbol droplet would both have been caught by a discrete symbol count plus a stated
-prod-vs-test breakdown.
+*Why the counts went (DL-143 → DL-241):* they were calibrated for a smaller model's one-shot window
+and we run Opus everywhere. Measured, they did not predict quality — every droplet that failed
+review on 2026-08-28/29 was WITHIN budget and failed on an unfalsifiable clause — and once they
+destroyed it: splitting `TP-2-A-8f-2` to satisfy the symbol count produced a half whose acceptance
+was "the struct has the field," while a re-planner measured that no two-symbol subset compiles at
+all. The rule's only remedy produced something that could not build, and its legal form produced
+something that could not fail. *What DL-143 was written against still holds:* a 340–460-LOC batch
+labelled "one non-separable unit" and accepted on the label. That batch still splits here, because
+it plainly served many oracles — the protection moved from an arithmetic proxy to the property the
+proxy stood in for.
 
 ### 3.1 FOUR ORCHESTRATOR DEFECT SHAPES, each with a rule
 
@@ -281,12 +288,12 @@ was measured 2026-08-12 and is listed last.
    No premise stated bare.**
 2. **COSTED PROSE AND FIXTURES AT ZERO.** Every over-budget droplet cited this cause.
    **RULE — TWO separate numbers, never summed** (Sol rejected the first draft for adding
-   incompatible units): a planner declares **(a) `prod_lines = code + rustdoc`**, the figure DL-143's
-   hard 100 governs, and **(b) `fixture_sites`** = how many EXISTING test locations the change
-   invalidates, produced by a stated `rg` whose exact invocation appears in the droplet. **DL-143 is
-   unchanged** — it still caps PRODUCTION LOC and excludes tests. `fixture_sites` exists so a planner
-   stops pricing a 12-fixture migration at zero, NOT to move the cap. A droplet whose `fixture_sites`
-   dwarfs its `prod_lines` is a re-cut candidate — a judgement, not a threshold.
+   incompatible units): a planner declares **(a) `prod_lines = code + rustdoc`** and
+   **(b) `fixture_sites`** = how many EXISTING test locations the change invalidates, produced by a
+   stated `rg` whose exact invocation appears in the droplet. Both are REPORTED, neither is a cap
+   (DL-241). `fixture_sites` exists so a planner stops pricing a 12-fixture migration at zero. A
+   droplet whose `fixture_sites` dwarfs its `prod_lines` is a re-cut candidate — a judgement, and now
+   explicitly not a threshold.
 3. **REASONED ABOUT CONCEPTS, NOT CALLERS.** (Two backwards cascade edges shipped.)
    **RULE, corrected after Sol showed the first draft contradicted §7: an edge is justified by EITHER
    an enumerated call-site table OR a shared-file collision — and the droplet SAYS WHICH.** The naive
@@ -390,8 +397,9 @@ SEMANTICS: who produces each field, who consumes it, and which invariant it feed
   verify-before-write rule has something to attach to. Anything the node will CREATE is labelled
   `new — not in tree`.
 - **`sizing`** — **the planner sets it; the builder NEVER authors it (DL-152)**; plan-QA and
-  build-QA re-derive it. The planner shows its DL-143 arithmetic per child — a planner that cannot
-  count its children's symbols has not decomposed them.
+  build-QA re-derive it. The planner states the measured counts per child and NAMES the single
+  observable each child is graded by — a planner that cannot name its child's oracle has not
+  decomposed it. The counts are telemetry; the oracle is the test (DL-241).
 - **`unknowns[]`** — §12. Empty is legal; ABSENT is not.
 - **`require_children_complete`** — a planner node cannot close while a child is open.
 
@@ -430,7 +438,8 @@ Silent caps, a fixture modelling an assumed contract, a hand-written port forwar
 code does not honour, an acceptance clause quietly narrowed — a green gate is consistent with every
 one of them. DL-143's "near-zero signal" was measured against defects the oracle already covers.
 
-**DL-143's measured SIZING half is untouched** and still governs §3.
+**DL-143's MEASUREMENT half is untouched** and still governs §3 — the counts are declared,
+re-derived and reported. Its THRESHOLDS are not: no lens fails a plan on a count (DL-241).
 
 ### 5.1 Deterministic gate (no LLM)
 
@@ -752,8 +761,8 @@ mutation this assertion kills that the others survive" over naming one — the b
 control flow, the clause author usually has not.
 
 **QA RECORDS ITS RE-DERIVED SIZE, IT DOES NOT REPORT IT IN PROSE.** `node.py sizing` appends the
-measured value BESIDE the planner's rather than over it, prints every drifting field, and prints an
-`OVER-BUDGET` line for each DL-143 threshold crossed — including the RISKY four-production-file cap.
+measured value BESIDE the planner's rather than over it, prints every drifting field, and flags an
+unusually large droplet as a SMELL that obliges the planner to name its single oracle (DL-241).
 **Appending is the point: the disagreement is the signal.** Measured across one cascade, eight nodes
 had drifted — one recorded 3 production symbols and shipped 5, another declared 4 files and shipped
 7 on a RISKY node. Every one had been narrated in a comment and none was visible to any tool, because
@@ -849,9 +858,11 @@ Two changes DL-148 makes that matter here:
   evidence justifying its use — circular, and the circularity is the defect. Removing the lone
   family-level exception restores DL-148's own principle: **vary THINKING LEVEL, not model family.**
   **The builder no longer authors the authoritative size**; the planner sets it and plan-QA and
-  build-QA re-derive it independently. The builder still MUST refuse and report
-  **`BLOCKED — OVERSIZE`** rather than stretch — an oversize droplet reaching a builder is a
-  planner/plan-QA defect and the flag is how it gets found. Haiku and luna remain banned outright.
+  build-QA re-derive it independently. The builder still MUST refuse and report **`BLOCKED`** rather
+  than stretch, on the rules that carry the weight (DL-241): acceptance no single observable serves,
+  acceptance an INERT change satisfies, or a droplet that cannot build and pass `clippy -D warnings`
+  alone. Such a droplet reaching a builder is a planner/plan-QA defect and the flag is how it gets
+  found. Haiku and luna remain banned outright.
 
 **Isolation deviation, stated honestly (DL-144, AMENDED by DL-155 2026-08-07):** cascade's
 original isolation rule required `claude --bare` bundles with zero inherited context. `cas_*`

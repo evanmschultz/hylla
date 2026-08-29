@@ -12,7 +12,13 @@ REQUIRED = ["id","cascade","structural_type","kind","title","objective","status"
 PLANNER_FIELDS = ["paths","crates","context_blocks","sizing","validation_plan"]
 
 d = pathlib.Path(sys.argv[1])
-nodes, problems = {}, []
+# ADVISORIES are reported and never gate. Both rules below decide a property that is genuinely
+# a judgement — whether a clause names an observable, whether a plan named its falsifier — and a
+# judgement wired to an exit code teaches authors to phrase around the checker instead of fixing
+# the record. Measured on the real corpus before wiring: the falsifier rule fires on 108 of the
+# 112 dispatchable droplets in this tree and the duty lint runs about 70% precision, so either as
+# a FAIL would red most directories at once and stop being read.
+nodes, problems, advisories = {}, [], []
 
 for f in sorted(d.glob("*.json")):
     try:
@@ -49,7 +55,7 @@ for f in sorted(d.glob("*.json")):
 # relates records to each other, so with none present there is nothing for any of them to be about.
 # Reported as EMPTY, never bare GREEN: a typo'd path must not read as a healthy cascade.
 if not nodes:
-    print(f"nodes=0  qa_nodes=0  problems={len(problems)}")
+    print(f"nodes=0  qa_nodes=0  problems={len(problems)}  advisories=0")
     for p in problems: print("  FAIL:", p)
     print("RESULT:", "RED" if problems else f"EMPTY — no node records in {d}")
     sys.exit(1 if problems else 0)
@@ -760,7 +766,106 @@ for nid, n in nodes.items():
 
 problems.extend(check_split_verdicts(nodes))
 
-print(f"nodes={len(nodes)}  qa_nodes={len(qa)}  problems={len(problems)}")
+# IT MUST BE ABLE TO FAIL. The checkable proxy for that rule is that the validation plan NAMES a
+# falsifier required to be RUN and to go RED — a mutation that reintroduces the defect and shows
+# the new test catches it. Without one, the plan proves only that a suite is green, which an inert
+# change also achieves; that is the shape the whole one-oracle rule exists to kill.
+#
+# Scoped to droplets that can still DISPATCH. A complete or failed droplet cannot be re-planned,
+# so flagging it reports a duty nobody can discharge, and `validation_plan` is not reachable
+# through the writer's `set` subcommand — the field can only be authored at create time.
+_FALSIFIER = re.compile(r"\bfalsifier", re.I)
+_GOES_RED = re.compile(r"\bred\b|\bmust fail\b|\bfails?\b", re.I)
+for nid, n in sorted(nodes.items()):
+    if n.get("kind") != "build" or n.get("structural_type") != "droplet":
+        continue
+    if n.get("status") in ("complete", "failed"):
+        continue
+    # BOTH fields, because both placements are correct. A falsifier bound to the one clause it
+    # grades belongs beside that clause; a falsifier for the droplet as a whole belongs in the
+    # plan. Reading only the plan reports a record that carries two falsifiers as carrying none.
+    #
+    # Both fields are LISTS by schema and both are hand-editable, so both arrive as bare strings.
+    # Coerced rather than indexed blind: this scan runs last, and dying here would discard every
+    # verdict the run already computed for a defect in one record's shape.
+    parts = []
+    for field in ("validation_plan", "acceptance"):
+        v = n.get(field) or []
+        parts.extend([v] if isinstance(v, str) else [str(c) for c in v])
+        if isinstance(v, str):
+            advisories.append(
+                f"{nid}: {field} is a bare string, not a list — every consumer that counts or "
+                f"iterates entries reads one opaque blob, and a QA twin minted from it stops "
+                f"being a copy of the contract it grades")
+    plan = " ".join(parts)
+    if not (_FALSIFIER.search(plan) and _GOES_RED.search(plan)):
+        advisories.append(
+            f"{nid}: validation_plan names no falsifier that must be RUN and go RED — a green "
+            f"suite is also what an INERT change produces, so nothing here shows the droplet can "
+            f"fail. Name the mutation that reintroduces the defect and the test it must break")
+
+# A CLAUSE NAMING A DUTY CANNOT FAIL. "X is in scope", "must be named in the record", "decide
+# explicitly" all describe work to perform or provenance to record; none of them is an outcome any
+# run can contradict, and every one of them shipped and was later refuted.
+#
+# The discriminator is the SECOND half: a duty phrase in a clause that ALSO carries an observable —
+# a cited line, an invocation, a stated pass/fail — is usually a scope note attached to a real
+# claim, and suppressing those is what takes this from noise to a signal worth reading.
+_DUTY = [
+    (re.compile(r"\b(?:is|are|stays|remains) in scope\b", re.I), "scope is not an observable"),
+    (re.compile(r"\bmust be named in the\b|\bnamed in the record\b|\bstated in the record\b"
+                r"|\bdocumented in the (?:record|report|brief)\b"
+                r"|\bjustified in the (?:record|report|droplet report)\b", re.I),
+     "provenance in a record is not an outcome"),
+    (re.compile(r"\b(?:decide|decides|decided) explicitly\b|\bexplicitly decide[sd]?\b", re.I),
+     "names a decision, not its result"),
+    (re.compile(r"\bbefore (?:this|it) dispatch(?:es)?\b", re.I), "orders a duty, not a behaviour"),
+    (re.compile(r"\b(?:has|have|carries|carry) the field\b", re.I), "an inert change satisfies it"),
+    (re.compile(r"\bmust (?:document|record|state|explain|justify|note)\b", re.I),
+     "names a duty to perform"),
+]
+_OBSERVABLE = re.compile(
+    r"\.(?:rs|py|toml|json|md|ya?ml):\d|\bcargo \w|\btest\(|\bfails?\b|\bRED\b|\bgreen\b"
+    r"|\breturns?\b|\bmust fail\b", re.I)
+# A clause SETTLING a question reads like one delegating it; the negation is the whole difference.
+_NEGATED = re.compile(r"\b(?:not|never|nor)\s+$", re.I)
+for nid, n in sorted(nodes.items()):
+    for clause in n.get("acceptance") or []:
+        if not isinstance(clause, str) or _OBSERVABLE.search(clause):
+            continue
+        for rx, why in _DUTY:
+            m = rx.search(clause)
+            if not m or _NEGATED.search(clause[max(0, m.start() - 14):m.start()]):
+                continue
+            advisories.append(
+                f"{nid}: acceptance clause is DUTY-SHAPED — {m.group(0)!r}, {why}. No run can "
+                f"contradict it, so it cannot serve as the droplet's oracle. Restate it as an "
+                f"outcome something observes: {clause[:90]!r}")
+            break
+
+# A SHREDDED ACCEPTANCE ARRAY. Splitting a prose field on an unescaped separator explodes one
+# clause into bare fragments that read as clauses and assert nothing, in a record that stays valid
+# JSON — so the checker counts five obligations where the author wrote one. The writer no longer
+# splits, but records are hand-editable, so the detector stays.
+#
+# A RUN is the fingerprint, never a single short clause: "Cycle-safe." and "cargo xtask ci green."
+# are legitimate, and three fragments in a row are not something an author writes.
+for nid, n in sorted(nodes.items()):
+    run_len = 0
+    for clause in (n.get("acceptance") or []) + [None]:
+        if isinstance(clause, str) and len(clause.strip()) < 25:
+            run_len += 1
+            continue
+        if run_len >= 3:
+            advisories.append(
+                f"{nid}: {run_len} consecutive acceptance clauses under 25 characters — the "
+                f"fingerprint of ONE clause split on an unescaped separator. Bare fragments read "
+                f"as obligations and assert nothing; rejoin them into the clause the author wrote")
+        run_len = 0
+
+print(f"nodes={len(nodes)}  qa_nodes={len(qa)}  problems={len(problems)}  "
+      f"advisories={len(advisories)}")
 for p in problems: print("  FAIL:", p)
+for a in advisories: print("  ADVISORY:", a)
 print("RESULT:", "GREEN" if not problems else "RED")
 sys.exit(1 if problems else 0)

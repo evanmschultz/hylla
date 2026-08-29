@@ -6,7 +6,7 @@
   "kind": "qa-falsification",
   "lens": "falsification",
   "title": "Falsification rerun r5: TP-2-A-11-S1",
-  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; a droplet over DL-143 budget. TARGET OBJECTIVE: HONEST DEFERRAL, not a fabricated cut. The probe fixes the call site, the carry-forward prerequisite decides whether there is a call worth making, and the edition question decides the trigger predicate. Any cut emitted now would price three unknowns at zero.",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: HONEST DEFERRAL, not a fabricated cut. The probe fixes the call site, the carry-forward prerequisite decides whether there is a call worth making, and the edition question decides the trigger predicate. Any cut emitted now would price three unknowns at zero.",
   "status": "pending",
   "risky": false,
   "blocked_by": [],

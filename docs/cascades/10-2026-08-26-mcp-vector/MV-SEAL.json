@@ -28,7 +28,9 @@
   ],
   "context_blocks": [],
   "sizing": null,
-  "validation_plan": "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/10-2026-08-26-mcp-vector plus rg over the wire points. Read-only.",
+  "validation_plan": [
+    "python3 -B .claude/skills/cascade/check_nodes.py docs/cascades/10-2026-08-26-mcp-vector plus rg over the wire points. Read-only."
+  ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,

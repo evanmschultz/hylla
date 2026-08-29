@@ -119,8 +119,8 @@ One JSON object per file. Unknown keys are a validation error, not a warning —
 - **`sizing_rederived`** — append-only, written ONLY by `node.py sizing`. QA's measured value lands
   BESIDE the planner's, never over it: the disagreement is the signal a silent overwrite would erase.
   Each entry carries the measuring lens, its basis, the derived block, and a `drift` map naming every
-  field that moved. `node.py sizing` also prints an `OVER-BUDGET` line per DL-143 threshold crossed,
-  including the RISKY four-production-file cap.
+  field that moved. `node.py sizing` also prints a `SIZE-SMELL` line — explicitly not a refusal —
+  when a count is large enough that the planner owes a written reviewability argument (DL-242).
 - **`sizing`** — planner-authored, plan-QA and build-QA re-derive. The builder never writes it
   (DL-152).
 - **`unknowns`** — empty array legal; **key absent is a validation error** (§12).

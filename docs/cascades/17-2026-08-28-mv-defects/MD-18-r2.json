@@ -9,7 +9,9 @@
   "objective": "every_upper_bounded_arm_decays_from_its_own_query_bound (crates/hylla-fe-api/src/api.rs:1339) was observed FAILING once and PASSING on an identical re-run over unchanged bytes. A test that does both on the same bytes decides nothing, and MD-18's own falsifiers showed this is the SOLE guard on the At and Before arms -- the pre-existing test at :1228 covers only AtOrBefore. So the flake silently removes two thirds of the coverage MD-18 was built to add. FIRST REPRODUCE, then diagnose, then fix the CAUSE. The suspected cause is a clock-keyed activation decay, which would make the test a race rather than a measurement; do not assume it -- measure it. A retry, a sleep, a loosened tolerance, or an ignore attribute are all FORBIDDEN remedies: each converts a real nondeterminism into a hidden one. If the decay genuinely depends on wall-clock time, the fix is to make the test inject its instant rather than read one.",
   "status": "complete",
   "risky": true,
-  "blocked_by": [],
+  "blocked_by": [
+    "MD-SEAL"
+  ],
   "paths": [
     "crates/hylla-fe-api/src/api.rs"
   ],

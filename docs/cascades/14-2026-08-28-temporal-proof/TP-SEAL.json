@@ -85,7 +85,7 @@
     "SHARED-CRATE-ONLY, which is Cargo-lock scheduling rather than a file conflict, and must not be confused with the above: TP-1-D1, TP-1-D2 and TP-2-D1 under hylla-ingest.",
     "Every leaf's acceptance composes into the cascade root's outcome.",
     "Seam-deferral hunt: no droplet defers to a node that will not exist. 01-t0-eviction IS parked and unmigrated, so deferrals to it are recorded as parked.",
-    "Every node exceeding DL-143 budget is decomposed, and every over-budget justification has been checked against whether a sibling node in this same cascade already contradicts it.",
+    "Every node whose acceptance no SINGLE observable serves is decomposed. Where a droplet is large enough to owe a written reviewability argument, that argument is attacked on its merits and checked against whether a sibling node in this same cascade already contradicts it. No node is refuted on a count alone.",
     "Every plan-QA twin carries a RECORDED outcome verdict - not merely a record on disk.",
     "Every sub-plan whose children are blockers for anything carries require_children_complete true. A blocker that clears when the RECORD closes rather than when the CHILDREN land is decorative, and this cascade has already shipped that defect twice."
   ],

@@ -44,8 +44,11 @@ commands, verdict tokens. No filler, no restating, no hedging.
   can die in hooks/promises without surfacing; a clean console is NOT an error-free UI. React
   strict-mode double-mounts effects (terax-inherited) — re-mount artifacts ≠ pass.
 - **Fabrication check.** Builder-cited screenshots must exist at the cited paths.
-- **DL-143 budget conformance.** Re-derive the symbol count and prod-LOC / test-LOC from the real
-  diff and state them SEPARATELY in the verdict. Over budget = finding even if the code is correct.
+- **Sizing telemetry.** Re-derive `prod_symbols`, `prod_loc`, `test_loc`, `prod_files` from the real
+  diff and REPORT them beside the planner's. Drift is the signal; **a count alone is never a
+  finding** (DL-241).
+- **Acceptance grades against a REAL OBSERVABLE.** Name the observable that fails if the change is
+  reverted. Acceptance no observable serves, or one an inert change satisfies, = finding.
 - **TS strict / a11y / responsive.** No `any`, no `@ts-ignore`; semantic HTML + ARIA + keyboard
   path + focus-visible + WCAG AA; layout holds at all 3 breakpoints. terax primitive reuse
   (`app/src/components/*`, shadcn ui) honored.

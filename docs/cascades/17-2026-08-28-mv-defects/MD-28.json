@@ -1,0 +1,52 @@
+{
+  "id": "MD-28",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a rustdoc comment is guarding the config-to-mint-site lockstep",
+  "objective": "hylla-config declares which node kinds are named by the walked file path, and the claim that each mint site actually names them that way is guarded by a COMMENT. A build-QA lens confirmed by hand that the three path-named kinds and the three excluded kinds are correct TODAY, and equally confirmed no executable assertion exists -- the shipped test compares the config list to three string literals, which is the config agreeing with itself. hylla-config cannot depend on hylla-ingest, which is why the test was not written; the direction that WORKS is the reverse, because hylla-ingest already depends on hylla-config. Put the lockstep where the mint sites are and read the declaration from there.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-ingest/src/builder/code.rs",
+    "crates/hylla-ingest/src/builder/doc.rs"
+  ],
+  "crates": [
+    "hylla-ingest"
+  ],
+  "acceptance": [
+    "A test in hylla-ingest mints a node of each path-named kind through the REAL builder and asserts its name equals the walked file segment, for every kind the config declares -- ITERATING the declared inventory, never a hand-copied list, so adding a kind to the config without a mint site reddens it",
+    "The excluded kinds are asserted to have names that are NOT the path segment, mint-side",
+    "A rename at a mint site reddens the test: demonstrated, not asserted",
+    "No new production symbol -- this is test-only"
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-config/src/ingest.rs:64",
+      "anchor_state": "existing",
+      "kind": "comment",
+      "label": "mint-site lockstep asserted in rustdoc only"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 45,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "FALSIFIER, must be RUN and go RED: rename one mint site's name expression and show the test fails. Second falsifier: add a kind to the config inventory with no mint site and show the iteration catches it. Pin CARGO_TARGET_DIR=/private/tmp/hylla-gate."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}
