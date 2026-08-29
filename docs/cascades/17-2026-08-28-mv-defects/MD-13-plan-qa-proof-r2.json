@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Plan-QA proof rerun r2: MD-13",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; every acceptance clause must be traceable to something that actually runs. Line numbers in the record are HINTS to re-derive, never facts. Use rg -n, never rg -r \u2014 the latter consumes the next token as a REPLACEMENT string and has produced three false findings. TARGET OBJECTIVE: OVER BUDGET AS A DROPLET AND CARRIES A REAL RIPPLE, so it is a sub-plan. TWO DEFECTS, both in crates/hylla-test-support/src/fixture_server.rs, all anchor_state existing. FIRST, uncancellable detached threads. spawn_fixture_server at :72, spawn_repeating_fixture_server at :122 and spawn_echo_embeddings_server at :167 each spawn a thread at :76, :126 and :171 and return only a String url at :103, :141 and :219. Nothing owns the listener, nothing can stop it, and the accept loops at :127 and :172 run for the life of the process. SECOND, head-of-line blocking. Both multi-connection loops handle one connection to completion inline, and read_request at :18-41 blocks on read_line with no socket timeout, so a single stalled or half-open request blocks every later connection on that port. THE RIPPLE IS THE PROBLEM. Returning an owning guard changes the return type at 20 invocations across six files, byte-verified by rg count. crates/hylla-cli/src/cmd/ingest.rs, crates/hylla-cli/tests/fresh_install_e2e.rs, crates/hylla-cli/tests/search_after_cli_ingest.rs, crates/hylla-llm/src/guard.rs, crates/hylla-llm/src/openai_compat.rs, crates/hylla-test-support/src/fixtures.rs and the module's own tests. That is three crates of test commands, far past a droplet. DESIGN FORK FOR ORCH, do not let a sub-planner pick silently. Option A keeps the String return and fixes only the blocking, by setting read and write timeouts on each accepted stream and handling each connection on its own thread. Narrow, no ripple, but the accept thread still leaks. Option B introduces an owning guard with a Drop shutdown, fixes both defects properly, and pays the full call-site ripple. Option C is A now and B later as its own cascade. ORDERING CONSTRAINT THE SUB-PLANNER INHERITS. If Option B is ruled, every child touching a consumer crate must carry blocked_by against the hylla-test-support child, and consumer children sharing a cargo command must be serialized against each other. Note also that MD-12 may take a dev-dependency on this crate, so coordinate.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -34,5 +34,12 @@
   "target_id": "MD-13",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "cas_rs_qa_proof final plan lane, opus; six findings, all applied before this verdict",
+      "Verdict line for MD-13 in that capture"
+    ],
+    "ts": "2026-08-28"
+  }
 }

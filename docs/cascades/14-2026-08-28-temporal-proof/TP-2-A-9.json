@@ -36,7 +36,8 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(retraction)'|CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(retraction)'"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(retraction)'",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(retraction)'"
   ],
   "unknowns": [],
   "seams": [],
@@ -48,6 +49,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "The planner flagged that this node's 15 mechanical test call-site edits dwarf its 42 production lines, and judged it NOT worth re-cutting because splitting would require a two-entry-point migration leaving a second public surface behind. Accepted."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "PIPE-PACKED VALIDATION SPLIT. Two independent cargo commands were joined by a literal pipe, so the SHELL kept only the LAST command's exit status and a red earlier suite reported green. HYLLA section 2.1 warns about exactly this - never read a gate through a pipeline - and I reproduced it inside the records that grade droplets. Each command is now its own validation_plan entry, which is also what the field is for."
     }
   ],
   "outcome": null

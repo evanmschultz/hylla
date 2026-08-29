@@ -659,6 +659,18 @@ for nid, n in nodes.items():
                 f"there. Add the manifest to paths, or restate against a reachable surface")
 
 qa = [k for k, n in nodes.items() if n.get("kind","").startswith("qa")]
+# A PIPE BETWEEN TWO CARGO COMMANDS IS A FALSE-GREEN MACHINE: the shell keeps only the LAST
+# exit status, so a red earlier suite reports green. HYLLA §2.1 warns never to read a gate
+# through a pipeline; measured, six droplets carried one anyway. A pipe INTO rg/jq/grep is an
+# ordinary filter and is left alone.
+for nid, n in nodes.items():
+    for cmd in n.get("validation_plan") or []:
+        if "|" in cmd and cmd.count("cargo") > 1:
+            problems.append(
+                f"{nid}: validation_plan pipes two cargo commands — the shell keeps only the "
+                f"last exit status, so an earlier red suite reports GREEN. Split into separate "
+                f"validation_plan entries: {cmd[:90]}")
+
 problems.extend(check_split_verdicts(nodes))
 
 print(f"nodes={len(nodes)}  qa_nodes={len(qa)}  problems={len(problems)}")

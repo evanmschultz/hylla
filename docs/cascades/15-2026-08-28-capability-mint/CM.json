@@ -74,5 +74,19 @@
       "body": "F8: MY ROOT COMPOSITION BROKE IN BOTH DIRECTIONS - the same defect I had just fixed on the other cascade's root and did not think to check here. The honest-limit clause had no leaf, and CM-7 discharged no root clause because the root said nothing about scope at all. The seal's own composition clause would have failed on its own cascade. F12 separately: five dependency-flag comments still read as pending work; all six additions are in the manifests already."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "plan-qa-proof",
+      "basis": "Cascade root, kind=plan. Ships nothing itself. Leaf totals re-derived independently: CM-1 18 prod LOC over 2 files, CM-2 30, CM-3 55, CM-4 28, CM-5 60, CM-6 14. Every leaf under the DL-143 100-LOC hard cap and under 4 prod files. Root sizing zero is correct.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 0,
+        "prod_files": 0
+      },
+      "drift": {}
+    }
+  ]
 }

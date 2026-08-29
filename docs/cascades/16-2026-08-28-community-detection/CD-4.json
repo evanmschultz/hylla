@@ -46,5 +46,19 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "plan-qa-proof",
+      "basis": "Sub-plan, kind=plan. Ships nothing itself. Leg re-derived: projection builder, detection entry point, partition result type and applied-bounds report across crates/hylla-search/src/analytics/community.rs (new, confirmed absent) plus mod.rs plus a Cargo.toml manifest addition (orch action, hylla-search today carries NO graph-algorithm dep, verified Cargo.toml:11-19). Over droplet budget. Own zero correct.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 0,
+        "prod_files": 0
+      },
+      "drift": {}
+    }
+  ]
 }

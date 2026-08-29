@@ -13,7 +13,8 @@
     "MD-SEAL"
   ],
   "paths": [
-    "crates/hylla-model/src/artifact.rs"
+    "crates/hylla-model/src/artifact.rs",
+    "crates/hylla-model/src/lib.rs"
   ],
   "crates": [
     "hylla-model"
@@ -22,14 +23,15 @@
     "A control character - 0x00 through 0x1f, or 0x7f - in either artifact_id or branch is a TYPED rejection at construction, naming which field and which byte class, never a silent strip.",
     "A BENIGN ID IS UNAFFECTED - ordinary paths, dots, slashes, hyphens and unicode all still construct. FALSIFIER: a real fixture artifact id from the existing suites failing to construct.",
     "EVERY EXISTING CONSTRUCTION SITE STILL COMPILES AND ITS SUITE PASSES. This is a validity narrowing on a type the whole workspace builds, so the blast radius is the point, not a footnote.",
-    "TAB IS REJECTED LIKE EVERY OTHER C0 BYTE, and that rejection is tested. shlex admits tab, which is why leaving the decision open contradicted the clause above it: one clause said reject every byte 0x00 through 0x1f, the next let a builder admit 0x09. An artifact id has no legitimate tab."
+    "TAB IS REJECTED LIKE EVERY OTHER C0 BYTE, and that rejection is tested. shlex admits tab, which is why leaving the decision open contradicted the clause above it: one clause said reject every byte 0x00 through 0x1f, the next let a builder admit 0x09. An artifact id has no legitimate tab.",
+    "BOTH WRITE PATHS REJECT, not just the constructor. artifact.rs documents validate() as the write-path guard mirroring new() precisely because the fields are pub and the type derives Deserialize - so a serde-built ref carrying C0 bytes reaches the write boundary if only new() is hardened. The empty-check already mirrors both; this must too. FALSIFIER: a deserialized ref with a control character passing validate()."
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 1,
-    "prod_loc": 35,
+    "prod_symbols": 2,
+    "prod_loc": 38,
     "test_loc": 70,
-    "prod_files": 1
+    "prod_files": 2
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-model -E 'test(artifact_ref_rejects)'"
@@ -44,6 +46,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "MY TWO CLAUSES CONTRADICTED EACH OTHER. One mandated rejecting every C0 byte, the next left tab's treatment open because shlex admits it - so a builder could satisfy both by admitting tab and satisfy neither reader. Ruled: tab is rejected. An artifact id has no legitimate tab, and inheriting a quoting library's tolerance into a validity rule is how the looser of two contracts silently wins."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "TWO CORRECTIONS. The typed error variant belongs to ModelError in hylla-model's lib.rs, not artifact.rs - my only declared path - so a builder would have edited an undeclared file, invisible to the concurrent-write detector, or minted a rival error enum. Same class I caught on MD-4 an hour ago. AND the node could be satisfied by hardening new() alone while validate() stayed permissive: the fields are pub and the type derives Deserialize, so a serde-built ref with C0 bytes would sail through the write boundary the rejection exists to guard."
     }
   ],
   "outcome": null,

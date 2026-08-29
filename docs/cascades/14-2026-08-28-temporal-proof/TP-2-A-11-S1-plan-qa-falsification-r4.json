@@ -1,0 +1,36 @@
+{
+  "id": "TP-2-A-11-S1-plan-qa-falsification-r4",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-11-S1",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "falsification rerun r4: TP-2-A-11-S1",
+  "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a vacuous shape (declared-value readback, substring containment, or an expectation derived from the value under test); a prescribed mutation that never reaches the assertion it grades; a fabricated path or symbol; a droplet over DL-143 budget; a capability-absence claim with no accept-vs-control probe. TARGET OBJECTIVE: HONEST DEFERRAL, not a fabricated cut. The probe fixes the call site, the carry-forward prerequisite decides whether there is a call worth making, and the edition question decides the trigger predicate. Any cut emitted now would price three unknowns at zero.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "It calls the retraction lane's writer, NEVER a second copy.",
+    "It marks on first application only, with replay proven neither to double-mark nor to skip.",
+    "The frontier arrives as a resolved declaration, never a compiled constant.",
+    "Mark-stale only: no regeneration, no LLM surface touched."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-11-S1",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

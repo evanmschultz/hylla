@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Plan-QA proof: CD-3",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; line numbers are HINTS. Re-derive DL-143 sizing independently and RECORD it with node.py sizing, never in prose. Use rg -n, never rg -r. TARGET OBJECTIVE: Sub-plan. Own the DECLARATION half of the CD root: the algorithm identity, the resolution, every iteration and truncation bound, the edge-set selection and the determinism seed become resolved config values with recorded provenance, so that no compiled constant a user cannot override governs the partition. hylla-config is the SOLE env and config reader and xtask env-guard enforces that, so this is the only crate where these values may originate. Two existing patterns to re-derive rather than trust: crates/hylla-config/src/weights.rs ships WEIGHTS_DEFAULTS_TOML as a defaults LAYER with resolve_weights_config reading it through a Cascade, and crates/hylla-config/src/thresholds.rs ships ThresholdTable whose get deliberately has no fallback so an unconfigured model is a typed error rather than a guessed constant. The second pattern is the one that binds here: SPEC INV-116 at SPEC.md:397 and DES-140 at SPEC.md:445 both require the resolution parameter to fail loud when ABSENT, which means resolution must NOT appear in any shipped defaults layer, unlike every value weights.rs ships. That asymmetry is the design decision this sub-plan exists to get right, and it is the most likely way to get this cascade wrong. Anchors to re-derive: crates/hylla-config/src/lib.rs module list and pub use block, its ConfigError enum and its MissingKey variant, weights.rs WEIGHTS_DEFAULTS_TOML and resolve_weights_config, thresholds.rs ThresholdTable and its get. All anchor_state existing. crates/hylla-config/src/community.rs is anchor_state new and does not exist. Expected shape exceeds DL-143 budget - a config struct, a resolver function, an algorithm identity type and at least one ConfigError variant across two production files - which is why this is a sub-plan and not a droplet.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -33,5 +33,12 @@
   "target_id": "CD-3",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof final plan lane, opus; all four SUPPORTED; explicit first-rule check confirmed no clause licenses copying graphify's five bare constants",
+      "Verdict line for CD-3 in that capture"
+    ],
+    "ts": "2026-08-28"
+  }
 }

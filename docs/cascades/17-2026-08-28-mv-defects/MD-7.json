@@ -22,7 +22,8 @@
     "The expected persisted-row count is a literal derived from the fixture bytes the test writes, not from summary.embedded. Changing the fixture to carry a different number of eligible content nodes without updating the literal must turn this RED.",
     "summary.embedded is asserted EQUAL to that independent literal as a separate clause, so a report that over-counts or under-counts fails on its own.",
     "The probe_k rule survives. k stays strictly greater than the expected row count per DL-192, and the query still goes through the real vector index with no sqlite3 binary and no count-star.",
-    "The graph_head growth assertions at hylla.rs:781-788 are untouched and still green."
+    "The graph_head growth assertions at hylla.rs:781-788 are untouched and still green.",
+    "THE EXPECTED COUNT IS CONSTRUCTED FROM THE FIXTURE, NEVER COPIED FROM A CAPTURED RUN. The natural shortcut - run ingest once and paste what it reported - satisfies the literal wording while reproducing the derived-oracle defect this node exists to kill. The sibling droplet already carries this sentence; it was missing here."
   ],
   "context_blocks": [],
   "sizing": {

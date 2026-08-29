@@ -15,7 +15,8 @@
     "TP-3-D2d"
   ],
   "paths": [
-    "crates/hylla-ingest/src/pipeline.rs"
+    "crates/hylla-ingest/src/pipeline.rs",
+    "crates/hylla-ingest/src/report.rs"
   ],
   "crates": [
     "hylla-ingest"
@@ -26,14 +27,15 @@
     "GATING ON CHECKPOINT-ABSENCE IS INSUFFICIENT AND THE PROBE PROVED IT: newly_applied false is reachable even when the earlier read saw no checkpoint. Only the flag discriminates.",
     "THE DIGEST-CONFLICT PATH MARKS ZERO.",
     "IT CALLS THE RETRACTION LANE'S WRITER, NEVER A SECOND COPY - observable as zero new production symbols on the write path, so a duplicate would show up as an added symbol rather than as a reviewer's impression.",
-    "FIRST assert the marked set is NON-EMPTY and EXACTLY the expected ids; THEN assert the replay adds no writes and leaves that set unchanged. Asserting only that a count is unchanged passes with ZERO marks on both ingests, which is the failure it was written to catch."
+    "FIRST assert the marked set is NON-EMPTY and EXACTLY the expected ids; THEN assert the replay adds no writes and leaves that set unchanged. Asserting only that a count is unchanged passes with ZERO marks on both ingests, which is the failure it was written to catch.",
+    "THE UNDETECTABLE SET REACHES THE INGEST REPORT, asserted on the REPORT rather than on the function's return value. The locator-less nodes the diff cannot judge are exactly the population NO SILENT CAPS exists for; returning them into a caller that drops them is the silent omission reworded. FALSIFIER: a run with locator-less nodes whose report says nothing about them."
   ],
   "context_blocks": [],
   "sizing": {
-    "prod_symbols": 0,
-    "prod_loc": 12,
-    "test_loc": 60,
-    "prod_files": 1
+    "prod_symbols": 1,
+    "prod_loc": 22,
+    "test_loc": 70,
+    "prod_files": 2
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-ingest -E 'test(review_mark)'"
@@ -48,6 +50,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "ORDERED BEHIND TP-3-D2d, caught by the checker the moment I wrote it. Both build crates/hylla-ingest/src/pipeline.rs and I had left them concurrent - the exact shared-file hazard the detector exists for, and the third time today it caught something a human lens missed. D2d migrates the workspace off the old window spelling; this droplet's call site goes in afterwards, onto migrated bytes."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE RESIDUAL WAS RETURNED AND NEVER REPORTED. D1 hands back an explicitly undetectable set - the locator-less nodes whose byte changes it cannot judge - and nothing carried it anywhere a caller could see. An internal return value nobody surfaces is a silent cap with a return type, which is the invariant this whole leg is built on. report.rs added to paths and the assertion moved onto the report."
     }
   ],
   "outcome": null,

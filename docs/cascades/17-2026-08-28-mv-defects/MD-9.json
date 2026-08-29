@@ -20,10 +20,10 @@
     "hylla-cli"
   ],
   "acceptance": [
-    "The residue's table set is read from sqlite_master and asserted EQUAL to the expected corpus schema set. A residue missing any expected table must turn this RED, proven by a control that opens a bare file and observes the difference.",
     "Every corpus table is asserted rowless, not just nodes. Seeding one row into any one of them must turn this RED. State the observed failure from an actual mutated run, because a QA twin cannot execute a discrimination mutation.",
     "No assertion uses the external sqlite3 binary and none uses count-star or count-rowid on node_embeddings. rg over the changed hunk shows zero of either.",
-    "The typed CorpusWidthUnresolved assertion at serve.rs:508-514 and the settings.db absence assertion at :531-534 survive unmodified."
+    "The typed CorpusWidthUnresolved assertion at serve.rs:508-514 and the settings.db absence assertion at :531-534 survive unmodified.",
+    "ORCH ACTION, FLAGGED BEFORE DISPATCH: hylla-cli carries NO libsql dependency and LibsqlStorage's connection is crate-private, so a raw schema read is not expressible from this node's declared path. The Storage port cannot enumerate embeddings, snapshot mappings or checkpoints, and vector capability is None on a vector-less residue. Either a libsql dev-dependency is added for me, or the clause is re-scoped to what the port CAN observe - a builder must not invent a public accessor to satisfy it."
   ],
   "context_blocks": [],
   "sizing": {

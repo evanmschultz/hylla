@@ -43,5 +43,19 @@
   "target_id": null,
   "qa_phase": null,
   "comments": [],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "plan-qa-proof",
+      "basis": "Sub-plan, kind=plan. Ships nothing itself. Independent estimate of the leg it decomposes: a resolved config struct, an algorithm identity type, a resolver fn and at least one ConfigError variant across crates/hylla-config/src/community.rs (new) and lib.rs, which is 3-plus symbols over 2 prod files and past the DL-143 droplet symbol cap. Sub-plan status justified. Own zero correct.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 0,
+        "prod_files": 0
+      },
+      "drift": {}
+    }
+  ]
 }

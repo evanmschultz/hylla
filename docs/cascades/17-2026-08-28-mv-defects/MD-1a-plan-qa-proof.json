@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Plan-QA proof: MD-1a",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Re-derive DL-143 sizing independently and RECORD it with node.py sizing, never in prose. Line numbers are HINTS. Use rg -n, never rg -r. TARGET OBJECTIVE: THE PARSE BOUNDARY, which is where HYLLA section 3 puts typed input validation. ArtifactRef::new at crates/hylla-model/src/artifact.rs:39-49 (anchor_state existing) validates NON-EMPTY ONLY, so a control character or a nul reaches every downstream surface including the pasteable remedy. shlex cannot escape 0x00-0x1f or 0x7f and upstream calls that SEVERE for a pty destination, so quoting alone leaves the band open - rejecting at construction is what closes it, and it closes it for every consumer at once rather than one renderer at a time.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -32,5 +32,12 @@
   "target_id": "MD-1a",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "cas_rs_qa_proof final plan lane, opus; six findings, all applied before this verdict",
+      "Verdict line for MD-1a in that capture"
+    ],
+    "ts": "2026-08-28"
+  }
 }

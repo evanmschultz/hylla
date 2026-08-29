@@ -50,5 +50,19 @@
       "body": "I NARROWED THE RESIDUAL TO THE BRANCH AND THE ROW CARRIES NONE OF THE THREE. Artifact, branch and snapshot are all absent from the admission table, so an unscoped token is replayable across every one of them. I had reasoned that the run surface taking all three as mandatory arguments bounded the risk - it does the opposite: caller-supplied arguments are exactly what makes them forgeable. Pinning one of three would be the appearance of a boundary, which HYLLA section 1 calls worse than none."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "plan-qa-proof",
+      "basis": "Sub-plan seeking a developer ruling before any droplet is sized. Owns no paths and ships nothing until the ruling lands. Zero is correct and must NOT be filled in before the ruling, since a pinned-scope migration is a workflow_admissions TABLE REBUILD whose size is unknowable until the column set is ruled.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 0,
+        "prod_files": 0
+      },
+      "drift": {}
+    }
+  ]
 }

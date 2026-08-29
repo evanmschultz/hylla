@@ -56,5 +56,19 @@
       "body": "MY CLAUSE WOULD HAVE DESTROYED THE THING IT WAS PROTECTING. I required the researcher lagom policy to name exactly the tools the registry exposes; the researcher profile is an INTENTIONALLY SEALED SUBSET, and equality would have forced every tool into it. What is actually owed is registry-router parity plus an explicit keep-or-drop decision for the new tool."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "plan-qa-proof",
+      "basis": "Sub-plan, kind=plan. Ships nothing itself. Declared paths span 7 production files across hylla-mcp, hylla-fe-api and the TypeScript client, which alone is past the DL-143 4-file RISKY cap and confirms sub-plan status. Own zero correct. Children must each land under 4 prod files.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 0,
+        "prod_files": 0
+      },
+      "drift": {}
+    }
+  ]
 }

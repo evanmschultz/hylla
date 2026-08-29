@@ -39,5 +39,19 @@
       "body": "DECOMPOSITION emitted: CD-1 research, CD-2 probe, CD-3 plan, CD-4 plan, CD-5 plan, CD-6 probe, CD-7 audit. Ordering: CD-1 and CD-2 run concurrently, both Cargo-free. CD-3 after CD-1. CD-4 after CD-3. CD-5 after CD-4. CD-6 after CD-2 and CD-5. CD-7 after CD-3, CD-4 and CD-5. Test selections by design disjoint: hylla-config, then hylla-search, then hylla-mcp and hylla-fe-api, then the hylla-mcp parity run which is ordered rather than parallel precisely because it shares the hylla-mcp selection with a CD-5 child. FORK FOR THE DEVELOPER, not resolved here: SPEC DES-140 names Infomap, and a web search from this session surfaced NO dedicated Infomap Rust crate, only scirs2-graph claiming it among many algorithms, with crates.io API calls returning empty output from this sandbox so every admissibility fact is UNVERIFIED. Leiden by contrast has several candidates AND is what the parity floor itself runs, which makes the CD-2 comparison apples-to-apples. DES-140 argues the other way on the merits: modularity carries a resolution limit so a fixed gamma is not neutral. CD-1 exists to evidence the fork, not to close it. TOOL LIMITATION, reported per protocol: node.py exposes no way to write context_blocks, unknowns or seams, so every anchor and its anchor_state is carried inline in the objective prose of each child instead, with all cited line numbers deliberately stated as hints to re-derive. ORCH ACTIONS flagged: the detection crate dependency on crates/hylla-search/Cargo.toml, any new MCP registry entry with its router impl, lagom policy line and generated tool docs, and the tauri plus e2e blind-surface gate tiers because CD-5 changes a pub fe-api signature. A scratch node CD-TEST.json exists in this directory from probing the writer interface and must be removed by the orchestrator - the hook denies rm on a node record and node.py exposes no delete. check_nodes currently reports RED for missing plan-QA twins on CD-3, CD-4 and CD-5 and for a seal node it does not recognise, all of which are orchestrator-authored per methodology section 4.6 and none of which this planner may write."
     }
   ],
-  "outcome": null
+  "outcome": null,
+  "sizing_rederived": [
+    {
+      "ts": "2026-08-28",
+      "by": "plan-qa-proof",
+      "basis": "Cascade root, kind=plan. Ships nothing itself. Every build leaf sits under CD-3, CD-4 and CD-5, all of which are sub-plans that have not yet emitted droplets, so no leaf sizing exists to total. Root zero is correct.",
+      "derived": {
+        "prod_symbols": 0,
+        "prod_loc": 0,
+        "test_loc": 0,
+        "prod_files": 0
+      },
+      "drift": {}
+    }
+  ]
 }

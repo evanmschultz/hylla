@@ -39,7 +39,8 @@
     "prod_files": 3
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E 'test(mark_review_due)'|CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-storage"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-storage-libsql -E 'test(mark_review_due)'",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo check -p hylla-storage"
   ],
   "unknowns": [
     "Whether patching the enrichment JSON and its projected column can be ONE statement or needs two, and if two, whether a torn column-and-blob pair is reachable. A serializing write lock does NOT prove crash atomicity, and the acceptance as written observes only successful final consistency - it cannot distinguish one atomic statement from two unprotected successful ones. DISCHARGE: either one SQL statement, or a deterministic fault injected after the first mutation proving BOTH representations roll back. A builder reporting 'not reachable' is not evidence."
@@ -63,6 +64,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "SOL: the atomicity question was recorded in a comment while unknowns[] was empty, so nothing gated on it. Moved into unknowns[] with an explicit discharge condition, because an unfalsifiable 'not reachable' is exactly what a comment invites."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "PIPE-PACKED VALIDATION SPLIT. Two independent cargo commands were joined by a literal pipe, so the SHELL kept only the LAST command's exit status and a red earlier suite reported green. HYLLA section 2.1 warns about exactly this - never read a gate through a pipeline - and I reproduced it inside the records that grade droplets. Each command is now its own validation_plan entry, which is also what the field is for."
     }
   ],
   "outcome": null

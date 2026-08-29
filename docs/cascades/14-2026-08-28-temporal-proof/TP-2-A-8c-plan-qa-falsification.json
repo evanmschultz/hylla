@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Plan-QA falsification: TP-2-A-8c",
   "objective": "Attack to REFUTE. Hunt: a clause no test can fail; a vacuous shape; a clause that grades a SPELLING rather than a semantic; a compiled default reintroduced to keep a test green; a droplet over DL-143 budget or over the RISKY four-file cap. TARGET OBJECTIVE: THE DELIVERY PATH THE FRONTIER CLAUSE LACKED. TP-2-A-8b already resolves the frontier through the shared CLI cascade, so the DECLARATION exists; nothing carries it into IngestPipeline, so the writer would read a compiled constant and the first rule would be violated by omission. The shape is the one this pipeline already uses for its other resolved declaration: a builder method taking the resolved value, which leaves every existing construction site compiling untouched.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -32,5 +32,12 @@
   "target_id": "TP-2-A-8c",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Sol final plan round, HIGH, cross-family: docs/evidence/FINAL_TP_SOL.jsonl",
+      "Verdict line for TP-2-A-8c in that capture"
+    ],
+    "ts": "2026-08-28"
+  }
 }

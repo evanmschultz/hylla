@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Plan-QA proof: CD",
   "objective": "Re-derive the target's claims against real bytes. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive. Re-derive DL-143 sizing independently and RECORD it with node.py sizing, never in prose. Use rg -n, never rg -r. TARGET OBJECTIVE: Genuine TOPOLOGICAL community detection - the graphify-parity work DL-173 R2 names as Unit B. It does not exist: zero Louvain, Leiden, modularity, Infomap or SBM code anywhere in the tree. The 2026-08-09 rename of concept_group was a MISNOMER fix and explicitly does NOT satisfy this - a concept group is an embeddings-prefilter-plus-LLM-verdict membership whose members may share NO edges, which is the opposite of a topology-derived community. Developer-ruled MVP, sequenced LAST, and the selection is the CALLER'S at query time, never a compiled default.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -33,5 +33,12 @@
   "target_id": "CD",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "cas_rs_qa_proof final plan lane, opus; all four SUPPORTED; explicit first-rule check confirmed no clause licenses copying graphify's five bare constants",
+      "Verdict line for CD in that capture"
+    ],
+    "ts": "2026-08-28"
+  }
 }

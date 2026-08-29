@@ -14,7 +14,8 @@
   "crates": [],
   "acceptance": [
     "Its REQUIRED FIRST ACT is a probe that LOCATES the post-candidate-apply site carrying the changed-node set. No droplet is sized until that probe reports.",
-    "Once located, a document re-ingest at a new edition marks containment ancestors stale through the same writer the retraction leg uses - not a second copy."
+    "Once located, a document re-ingest whose BYTES CHANGED marks containment ancestors stale through the same writer the retraction leg uses - not a second copy.",
+    "REAL EDITIONS ARE OUT OF SCOPE AND SAID SO. The probe established that 'edition' has NO production discriminator anywhere: the only document identity is a DOI bound to a single root, carrying no edition field, and ids are stable across a rewrite. A re-paginated edition mints NEW ids rather than changed hashes, which is a different diff class entirely. This segment handles CHANGED BYTES AT THE SAME PATH on byte-addressable documents; an edition discriminator needs a declaration surface and is its own segment."
   ],
   "context_blocks": [],
   "sizing": {
@@ -44,6 +45,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "require_children_complete was FALSE on three more sub-plans - TP-2-A-11, TP-2-A-11-S1 and TP-2-B - so each could report complete while its own children stayed pending, and the seal's clause asserting every such node carries it true was simply wrong. This is the same class I diagnosed on one node and then failed to sweep, and it has now recurred often enough that the sweep is the fix, not the individual correction: any node whose children are blockers for anything carries it true, checked mechanically."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "MY OWN PROBE ALREADY REFUTED THIS WORDING AND I LEFT IT. The acceptance said a re-ingest AT A NEW EDITION marks ancestors stale, while the probe I commissioned reported that edition has no production representation at all - the children correctly implement changed bytes. So the parent promised something no leaf delivers and no surface can express. Narrowed to changed bytes, with real editions recorded as an unbuilt segment rather than quietly implied."
     }
   ],
   "outcome": null

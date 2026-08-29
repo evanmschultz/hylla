@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Falsification rerun r2: TP-2-C-2",
   "objective": "Attack to REFUTE. Hunt: a test that cannot fail; a vacuous shape (declared-value readback, substring containment, an expectation derived from the value under test); a mutation that never reaches the assertion it grades; a silent cap; a fabricated symbol; an over-budget droplet. TARGET OBJECTIVE: PURE REFACTOR, zero behaviour change. Lift the structural per-node loop out of the CAS-only graft into a crate-visible fn the ingest path can also reach. The existing graft keeps its enrichment-submit inversion arm and delegates the rest. Without this the ingest path needs a SECOND copy of the graft, which is the divergence this droplet exists to prevent.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -33,5 +33,12 @@
   "target_id": "TP-2-C-2",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Sol final plan round, HIGH, cross-family: docs/evidence/FINAL_TP_SOL.jsonl",
+      "Verdict line for TP-2-C-2 in that capture"
+    ],
+    "ts": "2026-08-28"
+  }
 }

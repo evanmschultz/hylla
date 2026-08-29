@@ -31,7 +31,8 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run --workspace --all-features|CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run --workspace --all-features",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate-tauri cargo check --manifest-path app/src-tauri/Cargo.toml --all-targets"
   ],
   "unknowns": [],
   "seams": [],
@@ -43,6 +44,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "SOL BLOCKER: the default-only test store lives in traits.rs, which the migration slice TP-3-A-2c does not own - so the delete would have left it without the method and compiled red. This droplet owns that file, so it adds that impl itself. The falsifier I wrote was correct and would have caught a planning omission I had already shipped into the plan."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "PIPE-PACKED VALIDATION SPLIT. Two independent cargo commands were joined by a literal pipe, so the SHELL kept only the LAST command's exit status and a red earlier suite reported green. HYLLA section 2.1 warns about exactly this - never read a gate through a pipeline - and I reproduced it inside the records that grade droplets. Each command is now its own validation_plan entry, which is also what the field is for."
     }
   ],
   "outcome": null

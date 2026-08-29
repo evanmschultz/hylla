@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Falsification rerun r4: TP-3-A",
   "objective": "RE-RUN because the TARGET'S CONTRACT CHANGED after round 1 graded it. A twin authored at mint time and never refreshed grades the plan as it was, not as it is - a lens measured four twins still grading a compile-red plan QA had already rejected. Round 1 stays in history; its verdict was about a superseded contract. TARGET OBJECTIVE: MANDATORY SUB-PLAN. snapshot_versions() SELECTs every mapping row for the artifact and the hash walk happens in Rust, even though a partial UNIQUE index on git_hash already exists. A narrow storage method plus its libsql impl plus caller changes plus every impl Storage double is at least three symbols across more than three files.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -32,5 +32,12 @@
   "target_id": "TP-3-A",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "Sol final plan round, HIGH, cross-family: docs/evidence/FINAL_TP_SOL.jsonl",
+      "Verdict line for TP-3-A in that capture"
+    ],
+    "ts": "2026-08-28"
+  }
 }

@@ -26,10 +26,10 @@
     "hylla-fe-api"
   ],
   "acceptance": [
-    "BOTH remaining production hosts push the frontier defaults layer into their cascade, so all three resolve the same key through the same authority.",
     "The three hosts resolve to the SAME value for the same declaration - asserted across hosts, not per host, because two hosts agreeing with themselves is not agreement.",
     "THE MCP CALL SITE PASSES IT. The server holds the resolved frontier as a field and the pipeline construction at crates/hylla-mcp/src/tools/ingest.rs:640 passes it in, exactly as it already does for the sibling declaration. Wiring the field without the call site leaves the MCP pipeline reading None - the silent hole this node exists to close.",
-    "THE HOST PROPAGATES A RESOLUTION ERROR WITH `?`, AND MUST NOT COPY THE WEIGHTS PRECEDENT. Both existing cascades push a compiled defaults TOML and `expect()` it, so they CANNOT fail - mirroring that shape would build the fallback this clause forbids. FALSIFIER: a host that resolves a frontier when none was declared."
+    "THE HOST PROPAGATES A RESOLUTION ERROR WITH `?`, AND MUST NOT COPY THE WEIGHTS PRECEDENT. Both existing cascades push a compiled defaults TOML and `expect()` it, so they CANNOT fail - mirroring that shape would build the fallback this clause forbids. FALSIFIER: a host that resolves a frontier when none was declared.",
+    "EACH HOST RESOLVES THE FRONTIER FROM ITS OWN DECLARATION CASCADE AND INJECTS IT AT CONSTRUCTION. The sites this node touches must be where the host BUILDS ITS CASCADE and where it CONSTRUCTS THE PIPELINE - not the compiled-constant helpers beside them. The two weights helpers push a baked TOML and expect() it; they are the anti-pattern, named here so a builder does not mistake proximity for precedent."
   ],
   "context_blocks": [],
   "sizing": {
