@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "D25-A2"
+    "D25-A2c"
   ],
   "paths": [
     "crates/hylla-runtime/src/admission.rs"
@@ -19,10 +19,10 @@
     "hylla-runtime"
   ],
   "acceptance": [
-    "THE ORACLE: a capability minted for definition wf-report, presented for wf-gdd-write at the identical artifact, branch and snapshot, returns Err of AdmissionError::DefinitionNotInAncestry. Presenting wf-report returns the record, so the refusal is not vacuous.",
-    "GUARD: the ancestry column is decoded with serde_json, never substring-matched. A test with ancestry holding wf-report-extended asserts that presenting wf-report is REFUSED - a contains check would admit it.",
-    "GUARD: a malformed or non-array ancestry is a typed refusal, not a panic and not an admit. The column carries a json_valid CHECK so it is well-formed JSON, which is not the same as being an array of strings.",
-    "GUARD: the decode error names the workflow_run_id column and carries no row content. serde_json errors embed the offending value by construction, so the source must be dropped or reshaped rather than forwarded - this is the exact DL-169 hazard DL-187 was written around."
+    "THE ORACLE: a capability minted for definition wf-report, presented for wf-gdd-write at the identical artifact, branch and snapshot, returns Err of AdmissionError::DefinitionNotInAncestry naming the REQUESTED workflow id. Presenting wf-report returns the record, so the refusal is not vacuous.",
+    "GUARD: the refusal carries no fragment of the stored ancestry column. The requested id came from the caller and is safe to echo; the stored column is row content and is not.",
+    "GUARD: admit still performs NO write on this arm.",
+    "Decode strictness against a prefix collision is D25-A3b and malformed-ancestry handling is D25-A3c. Both carry their own falsifiers, because a substring implementation passes this droplet oracle unharmed."
   ],
   "context_blocks": [
     {
@@ -51,7 +51,8 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(admit)'"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(admit)\"",
+    "FALSIFIER, RUN IT AND OBSERVE RED: make the ancestry check unconditionally return Ok. The wf-gdd-write case MUST FAIL while the wf-report control stays green. Revert before reporting."
   ],
   "unknowns": [],
   "seams": [],

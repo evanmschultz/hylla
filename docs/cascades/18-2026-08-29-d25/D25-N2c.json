@@ -1,0 +1,59 @@
+{
+  "id": "D25-N2c",
+  "cascade": "d25",
+  "parent": "D25-N2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "run_id and hook_seed are supplied per run, and the engine replay contract proves it",
+  "objective": "RunSpec.run_id at crates/hylla-workflow/src/engine.rs:410-412 is the step-cache namespace and the event run_id. RunSpec.hook_seed at crates/hylla-workflow/src/engine.rs:423-428 pins every conditional predicate deterministic clock and rng, and its docstring says EXPLICIT not derived precisely so a run can be byte-replayed by reusing the seed, with a fresh seed forcing a conditional cache miss. Neither is installation policy, so neither belongs in the D25-N2a declaration; both must be caller-supplied arguments to the entry point. A hook_seed written as 0 at the assembly site satisfies a clause that only forbids the seven, which is why this is its own droplet.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-N2b"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/compose.rs"
+  ],
+  "crates": [
+    "hylla-runtime",
+    "hylla-workflow"
+  ],
+  "acceptance": [
+    "THE ORACLE: building a RunSpec through the entry point with the same declaration, the same run_id and the same hook_seed twice yields a conditional cache HIT on the second call, and changing ONLY the hook_seed yields a MISS. That pair is the engine own replay contract and it is observable only if both values reached RunSpec unaltered - a hardcoded seed makes the miss impossible and a derived run_id makes the hit impossible.",
+    "GUARD: both values are required parameters of the entry point signature. Neither has a default, neither is generated inside hylla-runtime, and no call path constructs a RunSpec without them.",
+    "GUARD: the run_id handed in is the one the emitted events carry. Read back from the event log rather than from the returned struct."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-workflow/src/engine.rs:407-429",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "RunSpec - run_id as cache namespace and hook_seed as the explicit replay seed"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/engine.rs:689",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "Engine::run taking the RunSpec this entry point builds"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 30,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(compose)\"",
+    "FALSIFIER, RUN IT AND OBSERVE RED: replace the caller hook_seed with a literal 0 inside the entry point. The changed-seed MISS case MUST FAIL by reporting a hit. Revert before reporting.",
+    "SECOND FALSIFIER, RUN IT AND OBSERVE RED: mint the run_id inside the entry point with a fresh uuid instead of taking it. The same-inputs HIT case MUST FAIL. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -7,7 +7,7 @@
   "lens": null,
   "title": "PROBE: re-measure the Engine plus WorkflowAgentSpawner composition against the CURRENT tree",
   "objective": "DL-171 recorded probe D2.5-P1 composing Engine and WorkflowAgentSpawner end to end with ZERO production LOC changed, verified by a real promoted audit.db row. That measurement predates schema v11, the argv collapse, D2-alpha secret elimination, the capability mint and the admission lineage read. Planning the composition site on a stale measurement is exactly the failure mode HANDOFF warns about. This probe re-runs the composition and reports what the assembly site must SUPPLY that no caller currently supplies.",
-  "status": "pending",
+  "status": "failed",
   "risky": true,
   "blocked_by": [],
   "paths": [
@@ -63,6 +63,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-29",
+      "author": "cas_rs_plan_repair",
+      "body": "SUPERSEDED BY D25-P1B, status set failed because a record cannot be deleted and paths and crates are create-only in node.py. This node oracle - a real Engine::run - is unsatisfiable in the crate it is scoped to. crates/hylla-harness/tests/workflow_spawner_live_binary.rs:16-21 states the blocker verbatim: Engine::new needs an Arc of EventEmitter, EventEmitter::new needs a hylla_settings SettingsDb, hylla-harness carries no hylla-settings dep, so the type is unnameable from that crate tests without a dev-dependency outside builder authority. Grep for Engine::new and Engine::run across crates/hylla-harness/tests returns ZERO - every hit is SpawnEngine. D25-P1B carries the same objective scoped to hylla-runtime, whose manifest already has all four deps."
+    }
+  ],
   "outcome": null
 }

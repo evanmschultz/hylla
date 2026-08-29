@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "D25-A1"
+    "D25-A1b"
   ],
   "paths": [
     "crates/hylla-runtime/src/admission.rs"
@@ -20,9 +20,9 @@
   ],
   "acceptance": [
     "THE ORACLE: a capability minted for artifact art-1, branch main, snapshot 5 and presented for branch dev returns Err of AdmissionError::ScopeMismatch with column equal to branch. The same test presents the matching scope and gets the record back, so the refusal is not vacuous.",
-    "GUARD: all three dimensions are compared. The test table drives artifact_id, branch and snapshot each mismatched in turn and asserts the column named each time, so a comparison that checks only branch goes red.",
-    "GUARD: the error names the COLUMN and never either value. An artifact id or branch name is user content and a rendering that echoes it is the DL-169 class the sibling routes error was written to avoid.",
-    "GUARD: snapshot comparison is EQUALITY, not less-than-or-equal. A grant pinned to snapshot 5 does not admit a run at snapshot 4 or 6 - widening by ordering would be a policy this cascade is not authorized to choose. If a range grant is wanted, that is a ruling, not an implementation."
+    "GUARD: the error names the COLUMN and never either value. An artifact id or branch name is user content and a rendering that echoes it is the DL-169 class the sibling routes error was written to avoid - crates/hylla-runtime/src/routes.rs:134-159 is the never-echo test shape to mirror.",
+    "GUARD: admit gains a requested-scope argument and still performs NO write.",
+    "The artifact_id comparison is D25-A2b and the snapshot comparison is D25-A2c. Each carries its own deletion falsifier, because one mutation that reddens all three would prove the three were never separate assertions."
   ],
   "context_blocks": [
     {
@@ -51,7 +51,8 @@
     "prod_files": 1
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E 'test(admit)'"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(admit)\"",
+    "FALSIFIER, RUN IT AND OBSERVE RED: delete the branch comparison from admit. The branch-mismatch case MUST FAIL while the matching-scope control stays green. Revert before reporting."
   ],
   "unknowns": [],
   "seams": [],

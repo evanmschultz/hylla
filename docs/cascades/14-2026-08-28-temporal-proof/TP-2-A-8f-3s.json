@@ -70,6 +70,11 @@
       "ts": "2026-08-29T12:25:00Z",
       "author": "planner",
       "body": "OWED BY THE ORCHESTRATOR, NOT BY ME: this is a NEW build droplet, so it needs its proof and falsification twins minted and TP-5-C1 blocked_by both (DL-236). A planner does not author its own QA nodes, so check_nodes.py reports two FAILs against TP-5-C1 for this id until orch mints them. That is the only thing standing between this cascade and a green checker."
+    },
+    {
+      "ts": "2026-08-29T23:45:00Z",
+      "author": "orchestrator",
+      "body": "PLAN-REVIEW NOTE from the round-2 proof lens; verdict was SUPPORTED. The Result-propagation precedent the guard names is real -- live_api already returns Result and resolves weights with ?. The required-features gating on the devserver bin is confirmed, so the feature flag in the command is load-bearing. The oracle fires before any ingest, so it does not inherit 8f-4's embedding blocker."
     }
   ],
   "outcome": null

@@ -1,0 +1,37 @@
+{
+  "id": "MD-33-build-qa-proof",
+  "cascade": "mv-defects",
+  "parent": "MD-33",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof for MD-33",
+  "objective": "Grade the refusal-disclosure fix on the secret seam. The defect: a docstring promised the rejected string is NEVER carried, while the profile name field carried it whenever a caller used the credential as the name. Confirm the falsifier was RUN and went RED before the fix, that an ordinary name is still diagnosable, and that docstring and code agree. Check Display, alternate Display, Debug, alternate Debug and the full source() chain -- a fix that closes Display alone is not a fix.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The credential-named-profile case is verified absent from all four renderings and the source chain",
+    "An ordinary profile name still renders, so the refusal stays diagnosable",
+    "The docstring's claim and the code's behaviour are confirmed to agree"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run the suite and read the diff. FALSIFIER for this twin's own work: name the exact rendering and bytes that make each finding true, so it can itself be refuted."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-33",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

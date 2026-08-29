@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: MD-8",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: VACUOUS ORACLE, replace, never delete and never reword. crates/hylla-cli/src/cmd/common.rs:780-815, anchor_state existing, is returned_cascade_re_resolves_the_width_the_corpus_opened_at. It opens the corpus through open_corpus_with_cascade at :439, anchor_state existing, then re-resolves the width off the returned cascade at :803-809. Over an unchanged config file a SECOND independently built cascade resolves the identical width too, so the test passes whether one cascade or two were used. It cannot observe the property it names, which the doc comment at :775-779 states as the whole point of returning the cascade. FIX. Introduce the discrimination that makes the two cases differ. MUTATE THE PINNED CONFIG FILE ON DISK between the open and the re-resolve, then assert the RETURNED cascade still yields the ORIGINAL width and provenance. A rebuilt cascade would read the mutated file and answer differently, so the assertion now separates the two. NO PROCESS ENVIRONMENT IS TOUCHED, the file is inside the test's own tempdir and assert_hermetic_env_unset at :494 stays. THIS NEEDS A DISCRIMINATION MUTATION AND IS THEREFORE SCHEDULED TO THE BUILD LANE. A QA twin cannot execute one. ORDERING. Shares -p hylla-cli with MD-1 and MD-9, so all three are serial on that crate.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-8"
@@ -34,5 +34,11 @@
   "target_id": "MD-8",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "NOT CIRCULAR, and this is the check that mattered: although opened_at is returned by the function under test, the discrimination does not come from it -- Layer::from_file eagerly reads and flattens the file bytes, so the independently rebuilt cascade reads the later literal. Anchors badly stale, ~99 lines, same cause as the proof lens found."
+    ],
+    "ts": "2026-08-29T23:30:00Z"
+  }
 }

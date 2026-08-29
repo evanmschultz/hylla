@@ -1,0 +1,38 @@
+{
+  "id": "TP-2-A-8f-plan-qa-proof-r3",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-8f",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof round 3 for TP-2-A-8f",
+  "objective": "ONE BLOCKING QUESTION, INHERITED FROM ROUND 2. 8f-4's oracle cannot be reached. It requires a real ingest through a state produced by build_state_from, which erases the type behind Arc<dyn FeApi> and resolves its embedding route INTERNALLY from the cascade, leaving no caller-side injection seam. The only in-suite embedder is reachable solely through LiveFeApi::with_content_embedding; the real resolver demands a provider route plus a secret from the environment; and every existing explicit_cascade site in that suite deliberately declares a route that does NOT resolve and asserts so. So a build_state_from state ingesting eligible content REFUSES, and the widened-versus-default comparison never produces a marked set on the Tauri host. Compounding it, the A3 probe runs in hylla-fe-api only, where the injection seam DOES exist, so the probe is structurally incapable of surfacing this. GRADE THE REPAIR. Whatever 8f-4 now proposes must be checked against the constraint that 8f's own objective REJECTS minting production surface for testability, and against the fact that app/src-tauri is workspace-EXCLUDED so its suite runs under a separate manifest and gate dir. An answer that quietly adds an injection seam to build_state_from contradicts the segment; an answer that drops the Tauri host must say so plainly and narrow A2's three-host claim rather than leaving it standing. NOT AT ISSUE, verified in round 2 and not to be re-litigated: the on-disk repair is REAL for 8f-1, 8f-2r, 8f-3 and 8f-5, which now open_local instead of the in-memory helper.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "8f-4's oracle is confirmed REACHABLE, or the host is dropped and A2 narrowed to match",
+    "No repair adds production surface purely for testability, which 8f's objective rejects",
+    "The Tauri suite's workspace exclusion and separate gate dir are accounted for",
+    "Measured sizing is re-derived and REPORTED; no verdict turns on a count"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive the build_state_from chain and every embedder seam it can reach. FALSIFIER for this twin's own work: any finding names the exact bytes that make it true, so it can itself be refuted. If reachability cannot be settled from bytes, say UNKNOWN rather than assuming."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-8f",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}

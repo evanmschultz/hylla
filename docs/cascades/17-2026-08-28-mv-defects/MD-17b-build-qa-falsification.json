@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: MD-17b",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: THE HALF THAT ACTUALLY CLOSES THE DOOR. crates/hylla-settings/src/harness.rs:177 binds api_key_env_var into the upsert with no validation at all - rg EnvVarName over that crate returns ZERO - so today a value of any length lands in settings.db. hylla-settings now depends on hylla-config, so the boundary calls the SAME validator rather than growing a second copy. Two copies of this rule is the failure mode, not the fix.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MD-17b"
@@ -34,5 +34,11 @@
   "target_id": "MD-17b",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "HIGH, A LIVE REFUSAL DISCLOSURE, AND I RE-DERIVED IT MYSELF BEFORE ACCEPTING IT. error.rs:154 claims 'The rejected string is NEVER carried here -- it may BE the secret.' But harness.rs:334 copies the caller-controlled profile.name RAW into SettingsError::InvalidApiKeyEnvVar, and the #[error] format at error.rs:158 renders it as {name:?}. Set BOTH profile.name and api_key_env_var to the same credential: ConfigError sanitizes its own label, then the OUTER error reintroduces the credential through name. Derived Debug exposes it too. Nothing reaches settings.db, because preflight precedes serialization -- the credential reaches the caller and any renderer, and log persistence is UNKNOWN rather than established. The existing test cannot detect it because it uses a benign profile name. Remediation minted as MD-33."
+    ],
+    "ts": "2026-08-29T23:30:00Z"
+  }
 }

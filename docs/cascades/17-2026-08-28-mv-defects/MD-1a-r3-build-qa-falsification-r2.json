@@ -1,0 +1,37 @@
+{
+  "id": "MD-1a-r3-build-qa-falsification-r2",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "qa-falsification",
+  "lens": "falsification",
+  "title": "build-QA falsification round 2 for MD-1a-r3",
+  "objective": "GRADE THE REPAIRS AND THE DISAGREEMENT. The two lenses SPLIT on this node: one stood sealing while the other refuted the same contract, and under DL-212 the refutation is the verdict. Read BOTH recorded evidence blocks before starting -- where they disagree is where the answer is, and in this cascade the disagreements have repeatedly turned on whether an oracle is actually EXECUTED by the droplet's own validation plan rather than merely existing. Re-derive every anchor: six of eight records in one cluster carried stale file:line, three pointing inside string literals. Counts are telemetry, never a veto.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Each disputed claim is settled against real bytes, naming which lens was right",
+    "Every oracle the acceptance names is confirmed EXECUTED by the validation plan",
+    "Every cited path, symbol and line is re-derived"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run every command the target's validation plan names and quote real output; a sandbox denial is reported UNKNOWN, never inferred green. FALSIFIER for this twin's own work: every finding names the exact bytes or output that makes it true."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "MD-1a-r3",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}

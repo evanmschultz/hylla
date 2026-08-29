@@ -1,0 +1,66 @@
+{
+  "id": "D25-R3",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "An agent step with no declared route fails loud, because there is no compiled default route",
+  "objective": "crates/hylla-runtime/src/routes.rs:52 to_harness_profile is the existing half of the lowering and has ZERO production callers. The missing half is RESOLUTION: given an agent_type from a workflow agent step, find the declared row D25-R1 persists and lower it to a hylla_harness AgentRoute, or REFUSE. crates/hylla-harness/src/workflow.rs:81-86 already states that a wiring crate resolves everything from settings.db up front. This droplet is that resolver, and its whole content is that a missing declaration is a typed refusal rather than anything else.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-R2",
+    "D25-N1b"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/routes.rs"
+  ],
+  "crates": [
+    "hylla-runtime",
+    "hylla-settings",
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "THE ORACLE: with a real settings.db holding a declared route for agent_type summarizer, resolving summarizer yields an AgentRoute; DELETING that row and resolving summarizer again returns a typed RuntimeError naming the agent_type. Same database, same call, one row removed - the deletion is the falsifier and the pair is one observation.",
+    "GUARD: the refusal names the agent_type and no row content. An agent_type came from the definition and is safe to echo; a stored route field is not.",
+    "GUARD: no fallback exists anywhere on this path - no default row, no first-row-wins, no seeded builtin. crates/hylla-settings/src/harness.rs:382 default_profiles is a compiled default-profile constructor already present in the tree and MUST NOT be reached from this resolver."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-runtime/src/routes.rs:52",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "to_harness_profile - the existing half of the lowering, zero production callers"
+    },
+    {
+      "ref": "crates/hylla-harness/src/workflow.rs:81-86",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the AgentRoute docstring stating a wiring crate resolves everything from settings.db up front"
+    },
+    {
+      "ref": "crates/hylla-settings/src/harness.rs:382",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "default_profiles - a compiled default-profile constructor this resolver must never reach"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 45,
+    "test_loc": 70,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(routes)\"",
+    "FALSIFIER, RUN IT AND OBSERVE RED: make the resolver fall back to a compiled default AgentRoute when the lookup misses. The deleted-row case MUST FAIL by returning Ok. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,56 @@
+{
+  "id": "D25-R0",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "research",
+  "lens": null,
+  "title": "Fix the agent_routes column set, and name every field that is a FORK rather than a column",
+  "objective": "D25-P2 measures which of the eleven AgentRoute fields at crates/hylla-harness/src/workflow.rs:88-131 can persist at all. This node turns that measurement into the exact DDL column set D25-R1 builds, so no build droplet is left deciding it. Four fields are known non-scalars: base_policy is a lagom Policy loaded from packaging TOML, pin_tools is a Vec of live ToolDefs that DL-176 ruled built IN-PROCESS in hylla-runtime, credentials is non-serialized with a redacted Debug, and extra_seed_files is rendered bytes. task_text is per-invocation rather than per-route and is bound from the prompt registry by D25-S1, which is a classification this node must confirm or refute against the bytes.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-P2"
+  ],
+  "paths": [
+    "crates/hylla-harness/src/workflow.rs"
+  ],
+  "crates": [
+    "hylla-harness"
+  ],
+  "acceptance": [
+    "Produces a column list: for each of the eleven fields, exactly one of a named SQL column with its type and nullability, a reference to a named asset such as a lagom policy file id, an in-process construction per DL-176, per-invocation rather than per-route, or FORK. A FORK entry is escalated to the orchestrator and is EXCLUDED from the D25-R1 column set - it is never rounded to a guess and never given a default.",
+    "States whether SpawnCredentials can be assembled from a settings row at all given that row_to_profile synthesizes an empty env map at crates/hylla-settings/src/harness.rs:388-391, and whether D2-gamma must land before any api-key route can exist.",
+    "Zero production LOC changed. Read-only."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-harness/src/workflow.rs:88-131",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "AgentRoute, all eleven fields with their binding constraints in the docstrings"
+    },
+    {
+      "ref": "crates/hylla-settings/src/harness.rs:388-391",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the empty-env synthesis that may make an api-key route unspawnable"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "read-only research - no cargo command, no edit"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

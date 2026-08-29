@@ -1,0 +1,58 @@
+{
+  "id": "D25-R2",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A route declaring an env VALUE is refused before serialization, and the refusal is locked on disk",
+  "objective": "HYLLA.md section 1 secrets rule: a declared env VALUE MUST be REFUSED, never stored. Key NAMES persist in settings.db and values are supplied at spawn time from the environment. Schema v10 dropped the plaintext env column and crates/hylla-settings/src/harness.rs:388-391 synthesizes an empty env on every read, so harness_profiles is closed - but the agent_routes write path D25-R1 opened is a NEW serialization boundary with no such refusal, and DL-169 records that parse boundaries outside hylla-settings are unaudited. This droplet closes it.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-R1"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/routes.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "THE ORACLE: writing a route whose declaration carries an env entry with a VALUE returns Err before any row reaches the database, the error names the offending VARIABLE NAMES and nothing else, and a read of the table afterwards returns zero rows. The same test writes a route declaring only key NAMES and it persists, so the refusal is not vacuous.",
+    "GUARD: the refusal names variables only - no value, no prefix of a value, no length. A rejected secret rendered in any form is the breach the refusal exists to prevent.",
+    "GUARD: the test is a permanent on-disk lock and is never marked ignore. HYLLA.md section 1 requires the refusal to carry a never-ignored CI lock, so an ignore attribute on this test is itself the defect."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-settings/src/harness.rs:350-352",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the existing never-select-env discipline on harness_profiles this route path must match"
+    },
+    {
+      "ref": "crates/hylla-settings/src/routes.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the agent_routes store module D25-R1 creates"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 40,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -E \"test(routes)\"",
+    "FALSIFIER, RUN IT AND OBSERVE RED: move the value check from before serialization to after the insert, or delete it. The zero-rows-after assertion MUST FAIL. Revert before reporting.",
+    "SECOND FALSIFIER, RUN IT AND OBSERVE RED: interpolate the offending value into the refusal message alongside the variable name. The names-only assertion MUST FAIL. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

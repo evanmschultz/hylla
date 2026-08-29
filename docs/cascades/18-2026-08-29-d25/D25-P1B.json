@@ -1,0 +1,83 @@
+{
+  "id": "D25-P1B",
+  "cascade": "d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "probe",
+  "lens": null,
+  "title": "PROBE: re-measure the Engine plus WorkflowAgentSpawner composition, from the crate that can actually name the types",
+  "objective": "Supersedes D25-P1, which demanded a real Engine::run from hylla-harness. That is unbuildable there: crates/hylla-harness/tests/workflow_spawner_live_binary.rs:16-21 states the blocker verbatim - Engine::new needs an Arc of EventEmitter, EventEmitter::new needs a hylla_settings SettingsDb, and hylla-harness deliberately carries NO hylla-settings dependency, so the type is unnameable from that crate tests without a dev-dependency outside builder authority. Grep for Engine::new and Engine::run across crates/hylla-harness/tests returns ZERO; every hit is SpawnEngine, a different type. hylla-runtime carries all four path deps - workflow, harness, settings, audit - plus tokio and tempfile as dev-deps, so the composition is nameable there with no manifest change. DL-171 recorded probe D2.5-P1 composing the two with ZERO production LOC changed, and that measurement predates schema v11, the argv collapse, the secret elimination, the capability mint and the admission lineage read.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [],
+  "paths": [
+    "crates/hylla-runtime/tests/compose_probe.rs"
+  ],
+  "crates": [
+    "hylla-runtime",
+    "hylla-workflow",
+    "hylla-harness",
+    "hylla-settings",
+    "hylla-audit"
+  ],
+  "acceptance": [
+    "A real agent spawns through WorkflowAgentSpawner driven by a real Engine::run, and the child audit run id returned in AgentOutcome is READ BACK out of audit.db by that id. Reading it back is the oracle - an exit code or a returned struct is not evidence the row exists.",
+    "REPORTS the concrete value each Engine::new and WorkflowAgentSpawner::new argument had to be given, and for each names where a production caller would legally get it: the StepCache base directory, the EventEmitter and its persistence target, the EventEmitter channel capacity, max_concurrency, the RetryPolicy, the SpawnEngine bound, the run-tree base path, RunSpec.run_id and RunSpec.hook_seed. Any argument with no declared source is reported as a FORK, not filled in.",
+    "REPORTS whether the composition still needs ZERO production LOC, and whether it needs any manifest change to crates/hylla-runtime/Cargo.toml. If either answer changed against DL-171 that is the most valuable thing this probe can find, and every symbol that must change is named.",
+    "Zero production LOC changed by the probe itself. If the probe cannot run without a production edit or a dependency addition, it reports BLOCKED rather than editing."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-harness/tests/workflow_spawner_live_binary.rs:16-25",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the dep-boundary blocker stated verbatim - why the Engine wrapper is not instantiated in hylla-harness"
+    },
+    {
+      "ref": "crates/hylla-runtime/Cargo.toml",
+      "anchor_state": "existing",
+      "kind": "config",
+      "label": "the manifest carrying workflow, harness, settings and audit plus tokio and tempfile dev-deps"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/engine.rs:658-677",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "Engine::new - five arguments and the max_concurrency assert"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/engine.rs:689",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "Engine::run taking RunSpec and CancelToken"
+    },
+    {
+      "ref": "crates/hylla-harness/src/workflow.rs:235-247",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "WorkflowAgentSpawner::new - routes, engine, audit, base"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/event.rs:404-415",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "EventEmitter::new - the SettingsDb plus channel capacity that hylla-harness cannot name"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 160,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"binary(compose_probe)\""
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

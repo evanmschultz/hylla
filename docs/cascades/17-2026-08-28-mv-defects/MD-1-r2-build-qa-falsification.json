@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification twin for MD-1-r2",
   "objective": "Attack to REFUTE MD-1-r2 from the landed bytes. It shipped complete with NO falsification lens in existence -- not unrun, never minted -- and it is one of the nodes in a remediation lane that ran with the falsification side switched off entirely. Hunt: an acceptance clause no test can fail; a duty, a function name, or unobservable provenance standing in for a behaviour; an expectation computed from the value under test; a prescribed mutation that never reaches the assertion it grades; acceptance clauses no SINGLE observable serves; a correction parked in a comment while the sentence it contradicts still stands; a fabricated path or symbol.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-1-r2"
@@ -35,5 +35,11 @@
   "target_id": "MD-1-r2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Expectations come from fixture inputs, not renderer output, and a raw interpolation either adds tokens or returns None from shlex::split, tripping the non-vacuity guard. Not satisfiable by an inert change. Cargo legs UNKNOWN -- sandbox denied the gate build lock -- reported rather than inferred green."
+    ],
+    "ts": "2026-08-29T23:30:00Z"
+  }
 }

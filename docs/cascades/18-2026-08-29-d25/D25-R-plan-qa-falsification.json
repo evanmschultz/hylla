@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification twin for D25-R",
   "objective": "Attack to REFUTE D25-R. This cascade assembles the layer that spawns agents, so the highest-value finding is a child that would let something be COMPILED IN -- a default route, a fallback policy, a hardcoded taxonomy -- because HYLLA.md \u00a71 makes hardcodes-nothing supreme and the root's clause 6 exists to guard exactly that. Then hunt the usual shapes: a clause naming a duty rather than an observable; two oracles wearing one id, which under DL-242 is any clause carrying its own falsifier; an oracle that is a SUITE rather than a named assertion, which DL-242 Amendment A refuses verbatim; a leaf set that does not compose; a fabricated or drifted anchor. Note the planner reports SIX droplets whose validation_plan names no mutation-that-goes-RED, with the mutation recorded in a comment instead because the field is create-only -- decide whether that is acceptable or a defect.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -34,5 +34,11 @@
   "target_id": "D25-R",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "DECOMPOSABLE, BUT UNDECOMPOSED, AND THE SEAL IS WAITING ON IT. The acceptance already exposes four distinct child seams needing different observables and mutations: missing-route refusal; secret-VALUE write refusal with its permanent lock; the migration survivor plus transaction plus crash replay; and unresolved-field fork reporting. Those cannot be one builder unit and there are currently no children. CONSEQUENCE: a settings migration, secret discipline and runtime lowering can each be implemented and reviewed independently with nothing forcing them to COMPOSE -- and secret discipline is the one place in this cascade where a silent gap is an exfiltration surface rather than a bug."
+    ],
+    "ts": "2026-08-29T20:00:00Z"
+  }
 }

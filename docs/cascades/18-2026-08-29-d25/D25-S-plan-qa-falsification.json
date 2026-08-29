@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification twin for D25-S",
   "objective": "Attack to REFUTE D25-S. This cascade assembles the layer that spawns agents, so the highest-value finding is a child that would let something be COMPILED IN -- a default route, a fallback policy, a hardcoded taxonomy -- because HYLLA.md \u00a71 makes hardcodes-nothing supreme and the root's clause 6 exists to guard exactly that. Then hunt the usual shapes: a clause naming a duty rather than an observable; two oracles wearing one id, which under DL-242 is any clause carrying its own falsifier; an oracle that is a SUITE rather than a named assertion, which DL-242 Amendment A refuses verbatim; a leaf set that does not compose; a fabricated or drifted anchor. Note the planner reports SIX droplets whose validation_plan names no mutation-that-goes-RED, with the mutation recorded in a comment instead because the field is create-only -- decide whether that is acceptable or a defect.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -34,5 +34,11 @@
   "target_id": "D25-S",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REFUTED, and both lenses agree. See the proof twin for the byte-level refutation of clause 4; the falsification pass adds that D25-S is the branch which defers decomposition until after a BUILDER lands, making it the clearest instance of the seal grading a placeholder."
+    ],
+    "ts": "2026-08-29T20:00:00Z"
+  }
 }

@@ -1,0 +1,65 @@
+{
+  "id": "D25-S0",
+  "cascade": "d25",
+  "parent": "D25-S",
+  "structural_type": "droplet",
+  "kind": "research",
+  "lens": null,
+  "title": "Settle where the summary consumer lives and which manifests change",
+  "objective": "The summary consumer must reach four surfaces that no single crate reaches today: the ready feed and submit path in hylla-enrich, the prompt registry in hylla-llm, the spawn path in hylla-harness, and the corpus Storage. crates/hylla-enrich/Cargo.toml lists only hylla-model and hylla-storage among hylla deps; crates/hylla-runtime/Cargo.toml lists hylla-workflow, hylla-harness, hylla-settings and hylla-audit and neither hylla-llm nor hylla-enrich. Every candidate host needs a manifest edit, and HYLLA.md section 2 puts dependency changes with the orchestrator, never a builder. This node names the host and the exact edits so D25-S1 and D25-S2 dispatch against a settled shape.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-P2"
+  ],
+  "paths": [
+    "crates/hylla-runtime/Cargo.toml",
+    "crates/hylla-enrich/Cargo.toml"
+  ],
+  "crates": [
+    "hylla-runtime",
+    "hylla-enrich"
+  ],
+  "acceptance": [
+    "Names ONE host crate for the summary consumer and, for each of the four surfaces, the exact dependency line that must be added to that crate manifest, or states that the surface is already reachable. Alternatives considered are named with the reason each was rejected, and a genuine tie is escalated as a FORK rather than picked.",
+    "States whether the chosen host creates a dependency CYCLE. hylla-enrich is consumed by hylla-cli and hylla-mcp, so an edge from hylla-enrich into hylla-harness or hylla-runtime is checked against every existing reverse edge before it is proposed.",
+    "Zero production LOC changed and zero manifest lines written. This node reports the edits; the orchestrator makes them."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-enrich/Cargo.toml",
+      "anchor_state": "existing",
+      "kind": "config",
+      "label": "the manifest showing hylla-llm, hylla-harness and hylla-runtime all absent"
+    },
+    {
+      "ref": "crates/hylla-runtime/Cargo.toml",
+      "anchor_state": "existing",
+      "kind": "config",
+      "label": "the manifest showing hylla-llm and hylla-enrich both absent"
+    },
+    {
+      "ref": "crates/hylla-enrich/src/handlers/ready.rs:95",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the ready predicate reading node.enrichment off the committed band"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo tree -p hylla-enrich --depth 2",
+    "read-only research otherwise - no production edit"
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

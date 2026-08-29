@@ -1,0 +1,56 @@
+{
+  "id": "D25-N1b",
+  "cascade": "d25",
+  "parent": "D25-N",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The decode refusal never renders the declaration it refused",
+  "objective": "A workflow definition is an unbounded USER declaration and crates/hylla-cli/src/report.rs:43 already refuses to serialize one for that reason. serde_json errors embed the offending value in their own Display by construction, so a decode refusal that forwards its source as a thiserror chain reprints an arbitrary slice of the declaration into stderr and into any log that renders the chain. D25-N1 makes the refusal typed. This droplet makes it silent about its input.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-N1"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/run.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "THE ORACLE: a definition column containing a recognisable sentinel string is refused, and the FULL rendered error chain - Display plus every source hop - contains neither the sentinel nor any other fragment of the column. A refusal built over a definition without the sentinel is rendered in the same test and still names the workflow id, so the assertion is not passing on an empty string.",
+    "GUARD: the RuntimeError decode variant declares no thiserror source of a serde_json error type. Checkable by reading the enum, and the falsifier below proves the assertion would catch it if it did."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-cli/src/report.rs:43",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the existing ruling that a definition body is an unbounded user declaration and is not serialized"
+    },
+    {
+      "ref": "crates/hylla-settings/src/harness.rs:369-377",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the DL-169 decode-untyped-then-filter pattern already shipped for the same hazard"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(decode)\"",
+    "FALSIFIER, RUN IT AND OBSERVE RED: attach the serde_json error as a thiserror source on the decode variant and render the chain. The sentinel-absence assertion MUST FAIL. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof twin for MD-1-r2",
   "objective": "Grade MD-1-r2 against its own acceptance, from the landed bytes. It shipped complete with no proof lens in existence -- the twin was never minted, so this is not a rerun. Re-derive every cited path and line; the record's numbers are claims. Re-derive the measured sizing and REPORT it beside the planner's, but never grade on a count. Name, for each acceptance clause, the concrete observable that fails if the change is reverted; a clause with no such observable is a finding whatever the code does.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-1-r2"
@@ -35,5 +35,11 @@
   "target_id": "MD-1-r2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Oracle is a token-vector equality after shell-splitting, and an inert change cannot satisfy it. Executed: remedy_referent_quotes_a_hostile_key, _parses_as_a_real_subcommand, _renders_no_command_for_a_control_byte_key all PASS. shlex confirmed a DEV-dependency at hylla-cli/Cargo.toml:57, so the production graph is unchanged. Anchor drift: control-byte test :435 recorded vs :460 measured."
+    ],
+    "ts": "2026-08-29T23:30:00Z"
+  }
 }

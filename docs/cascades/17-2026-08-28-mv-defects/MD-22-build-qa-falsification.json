@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: MD-22",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: crates/hylla-config/src/lib.rs:353 renders InvalidProviderKeyEnvVar as 'expected [A-Z_][A-Z0-9_]* outside the reserved HYLLA_ config prefix'. That text is now incomplete: parse also refuses on length, so a name rejected for being 96 bytes long is told its CHARACTER CLASS is wrong. An operator reading it will re-check a charset that was never the problem, and the one signal that would tell them what happened - the length ceiling - is absent. A refusal that names the wrong cause is worse than a terse one.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MD-22"
@@ -33,5 +33,11 @@
   "target_id": "MD-22",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "VERIFIED HISTORICAL FALSE PASS -- the droplet's shipped test passed while the defect it claimed to close was still live. At the landing commit the error recited every rule in one sentence, yet the test asserted only the ceiling number and the word bytes, so a length refusal remained indistinguishable from a charset refusal. Current production was repaired LATER, by MD-20-r2. The ceiling is fairly derived, so this is not a transcribed-literal finding. Clause 3 carries its own independent constant-change falsifier, making it a second oracle. False anchor: the error renders at lib.rs:365; :353 is now the missing-key-env error."
+    ],
+    "ts": "2026-08-29T23:30:00Z"
+  }
 }

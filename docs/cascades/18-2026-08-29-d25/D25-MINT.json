@@ -1,0 +1,75 @@
+{
+  "id": "D25-MINT",
+  "cascade": "d25",
+  "parent": "D25",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A declared workflow is admissible more than once: the run identity is fresh per run",
+  "objective": "DEVELOPER RULING, encode it and do not re-litigate. crates/hylla-cli/src/cmd/capability.rs:77-84 passes args.workflow_id as BOTH the workflow_run_id and the definition_id, and a second mint for the same workflow id is a loud AuditError::RunAlreadyExists at crates/hylla-audit/src/lib.rs:826. Composed with the snapshot EQUALITY guard of D25-A2c, a declared workflow becomes runnable at exactly one artifact, branch and snapshot PERMANENTLY. The docstring at crates/hylla-cli/src/cmd/capability.rs:50-51 justifies the uniqueness guard as never a silent second credential for ONE RUN, so the guard intent is per-RUN and passing the workflow id as the run id is the slip. RULED: workflow_run_id is a FRESH PER-RUN identity minted where uuid already lives, in hylla-runtime; definition_id stays the workflow id and remains what the ancestry check of D25-A3 reads.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-A3c"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs",
+    "crates/hylla-cli/src/cmd/capability.rs"
+  ],
+  "crates": [
+    "hylla-runtime",
+    "hylla-cli",
+    "hylla-audit"
+  ],
+  "acceptance": [
+    "THE ORACLE: invoking the capability mint handler TWICE for workflow id wf-1 against ONE real on-disk audit.db succeeds both times, returning two DISTINCT tokens bound to two DISTINCT workflow_run_ids, and admit accepts EACH token for wf-1 at the minted scope. On the tree as it stands the second invocation returns AuditError::RunAlreadyExists, so this single observable both refutes the current behaviour and confirms the ruled one.",
+    "GUARD: the definition id in the ancestry array is still the workflow id, unchanged. The ancestry check delivered by D25-A3 keeps refusing a token presented for a different workflow, and its test stays green.",
+    "GUARD: RunAlreadyExists remains reachable on the identity it actually guards - recording the SAME workflow_run_id twice is still a loud refusal, proved by a direct call in the same test. The ruling changes which value is passed, never the uniqueness of the durable row.",
+    "GUARD: hylla-cli gains NO new dependency. The fresh identity is minted in hylla-runtime, whose manifest already carries uuid; crates/hylla-cli/Cargo.toml has no uuid entry and a builder may not add one.",
+    "REVIEWABILITY, since this is two files: the change is one new mint entry point beside mint_and_record_root plus the one call site that stops passing args.workflow_id twice. The single oracle - two successive mints both admitting - spans both, because neither half alone produces it."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-cli/src/cmd/capability.rs:77-84",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the mint call passing args.workflow_id as BOTH run id and definition id - the slip this droplet corrects"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/capability.rs:50-51",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the docstring naming the guard intent as per-RUN"
+    },
+    {
+      "ref": "crates/hylla-audit/src/lib.rs:826",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the RunAlreadyExists refusal that makes a second mint impossible today"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/admission.rs:56-83",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "mint_root_admission taking workflow_run_id as a caller argument, and the uuid draw already present for the token"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 30,
+    "test_loc": 60,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(mint)\"",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E \"test(capability)\"",
+    "FALSIFIER, RUN IT AND OBSERVE RED: restore the call site to pass args.workflow_id as the first argument as well as the second. The two-successive-mints case MUST FAIL with RunAlreadyExists. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

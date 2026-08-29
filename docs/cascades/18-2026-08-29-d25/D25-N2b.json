@@ -1,0 +1,52 @@
+{
+  "id": "D25-N2b",
+  "cascade": "d25",
+  "parent": "D25-N2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A declaration that is present and INVALID reaches a typed error, never the engine panic",
+  "objective": "crates/hylla-workflow/src/engine.rs:669 is a bare assert that max_concurrency is at least 1, deliberately chosen there because a 0 would deadlock every step and the engine treats it as a programmer error. Once max_concurrency comes from a USER DECLARATION it is no longer a programmer error - it is invalid input, and aborting the process on invalid input surfaces no cause upward, which HYLLA.md section 1 forbids. D25-N2a covers the ABSENT declaration. This droplet covers the present-and-invalid one, validating in hylla-runtime so the assert is unreachable from this path.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-N2a"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/compose.rs"
+  ],
+  "crates": [
+    "hylla-runtime",
+    "hylla-workflow"
+  ],
+  "acceptance": [
+    "THE ORACLE: a declaration whose max_concurrency is 0 returns a typed error naming max_concurrency and the declared value bound it violated, and the test asserts Err rather than catching a panic. A declaration whose max_concurrency is 1 passes validation in the same test, so the boundary is exercised on both sides.",
+    "GUARD: validation runs BEFORE Engine::new is called, so crates/hylla-workflow/src/engine.rs:669 is never reached with an out-of-range value. Proved by the Err arriving with no Engine constructed - a panic would abort the test process instead.",
+    "GUARD: the same validation covers the other declared bounds that have a representable invalid value - the SpawnEngine concurrency bound and the event channel capacity, both of which are usize and both of which are meaningless at 0. Each is a case in the same table, refused by the same typed error naming its own field."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-workflow/src/engine.rs:658-677",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "Engine::new and the assert that max_concurrency is at least 1"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 35,
+    "test_loc": 60,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(compose)\"",
+    "FALSIFIER, RUN IT AND OBSERVE RED: delete the max_concurrency range check and let the declared 0 flow into Engine::new. The zero case MUST FAIL - it will abort on the engine assert instead of returning Err, and nextest reports that as a failure. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

@@ -1,0 +1,70 @@
+{
+  "id": "D25-R1",
+  "cascade": "d25",
+  "parent": "D25-R",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The agent_routes table exists and a crash mid-migration never loses a route row",
+  "objective": "DL-188 ruled a user-declared agent_routes surface in settings.db keyed by agent_type. rg over hylla-settings for AgentRoute, base_policy, pin_tools, bind_gdd_identity and extra_seed_files returns ZERO, so it is unbuilt in full. This droplet adds the migration past crates/hylla-settings/src/migrate.rs:34 SCHEMA_VERSION 11 using exactly the column set D25-R0 fixed, and holds it to the DL-179 crash-safety bar. It stores rows and reads them back; the LOWERING into hylla_harness AgentRoute is D25-R3 and the secret refusal is D25-R2.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-R0",
+    "D25-SEAL"
+  ],
+  "paths": [
+    "crates/hylla-settings/src/migrate.rs",
+    "crates/hylla-settings/src/routes.rs",
+    "crates/hylla-settings/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "THE ORACLE: a settings.db opened at SCHEMA_VERSION 11 with pre-existing harness_profiles and prompt_templates rows migrates to the new version, and after the migration EVERY pre-existing row is still readable AND an agent_routes row written before a simulated abort is either wholly present or wholly absent on reopen. The survivor read and the all-or-nothing read are the one observation: the database reopened after the abort.",
+    "GUARD: the migration runs in a transaction opened with IMMEDIATE behavior, so a concurrent writer cannot upgrade a deferred read into a mid-migration write.",
+    "GUARD: every shipped DDL_V block below the new one is byte-unchanged. crates/hylla-settings/src/migrate.rs:22 states a released DDL block is FROZEN.",
+    "GUARD: agent_type is the key and it is NOT NULL with no default. A route row with an absent agent_type is refused by the schema, not silently keyed to an empty string.",
+    "GUARD: any AgentRoute field D25-R0 classified as FORK is absent from this table. A column minted to hold an unruled field is the compiled-in policy HYLLA.md section 1 forbids."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-settings/src/migrate.rs:34",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "SCHEMA_VERSION 11 - the version a routes table must migrate past"
+    },
+    {
+      "ref": "crates/hylla-settings/src/migrate.rs:22",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "every shipped DDL_V block is FROZEN once released"
+    },
+    {
+      "ref": "crates/hylla-settings/src/routes.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the new agent_routes store module"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 3,
+    "prod_loc": 90,
+    "test_loc": 120,
+    "prod_files": 3
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -E \"test(migrate)\"",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -E \"test(routes)\"",
+    "FALSIFIER, RUN IT AND OBSERVE RED: change the migration transaction from IMMEDIATE to DEFERRED and drop the all-or-nothing wrapper around the route insert. The crash-replay case MUST FAIL by reading a partial row on reopen. Revert before reporting.",
+    "SECOND FALSIFIER, RUN IT AND OBSERVE RED: have the new DDL block recreate harness_profiles instead of only adding agent_routes. The survivor read of the pre-existing profile row MUST FAIL. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

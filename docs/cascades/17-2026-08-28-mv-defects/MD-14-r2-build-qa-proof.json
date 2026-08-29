@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof twin for MD-14-r2",
   "objective": "Grade MD-14-r2 against its own acceptance, from the landed bytes. It shipped complete with no proof lens in existence -- the twin was never minted, so this is not a rerun. Re-derive every cited path and line; the record's numbers are claims. Re-derive the measured sizing and REPORT it beside the planner's, but never grade on a count. Name, for each acceptance clause, the concrete observable that fails if the change is reverted; a clause with no such observable is a finding whatever the code does.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-14-r2"
@@ -35,5 +35,11 @@
   "target_id": "MD-14-r2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Doc-only, config untouched, so the devserver's behaviour is unchanged as clause 4 requires. Every cited path resolves and the WHY survives. The second declaration is REAL and correctly DISCLOSED rather than hidden: settings-models.spec.ts spawns its own per-worker devserver with a different width and cap."
+    ],
+    "ts": "2026-08-29T23:30:00Z"
+  }
 }

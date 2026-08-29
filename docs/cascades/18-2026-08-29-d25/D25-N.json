@@ -10,7 +10,7 @@
   "status": "pending",
   "risky": true,
   "blocked_by": [
-    "D25-P1"
+    "D25-P1B"
   ],
   "paths": [
     "crates/hylla-runtime/src/lib.rs",
@@ -52,7 +52,13 @@
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime"
   ],
   "unknowns": [],
-  "seams": [],
+  "seams": [
+    {
+      "producer_ref": "crates/hylla-workflow/src/engine.rs:958",
+      "consumer_ref": "crates/hylla-harness/src/workflow.rs:257",
+      "wire_ref": "crates/hylla-runtime/src/routes.rs:52"
+    }
+  ],
   "require_children_complete": true,
   "target_id": null,
   "qa_phase": null,

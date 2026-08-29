@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification twin for D25",
   "objective": "Attack to REFUTE D25. This cascade assembles the layer that spawns agents, so the highest-value finding is a child that would let something be COMPILED IN -- a default route, a fallback policy, a hardcoded taxonomy -- because HYLLA.md \u00a71 makes hardcodes-nothing supreme and the root's clause 6 exists to guard exactly that. Then hunt the usual shapes: a clause naming a duty rather than an observable; two oracles wearing one id, which under DL-242 is any clause carrying its own falsifier; an oracle that is a SUITE rather than a named assertion, which DL-242 Amendment A refuses verbatim; a leaf set that does not compose; a fabricated or drifted anchor. Note the planner reports SIX droplets whose validation_plan names no mutation-that-goes-RED, with the mutation recorded in a comment instead because the field is create-only -- decide whether that is acceptable or a defect.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -34,5 +34,11 @@
   "target_id": "D25",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "THREE TERMINAL FINDINGS AT THE ROOT. (1) THE SEAL CAN ONLY GRADE EMPTY PLACEHOLDERS. D25-N2, D25-R and D25-S have ZERO children and each defers decomposition -- D25-S explicitly until after W2, a BUILDER, lands. So the seal opens over three undecomposed branches and builders cross the planning barrier before the engine-spawner mapping and the first-consumer work have child-level oracles. (2) D25-P1 IS GREEN FOR CODE THAT DOES NOT DO THE PROBE. Its acceptance demands WorkflowAgentSpawner driven by a real Engine::run; its validation names test(workflow_spawn_live), a file constructing only SpawnEngine and calling spawner.spawn directly, with no hylla_workflow::Engine reference anywhere in it. An INERT P1 satisfies the command, and N2 is then planned from a remeasurement that never measured. (3) D25-AUD CANNOT CATCH WHAT IT AUDITS. It greps constant/default/unwrap_or* and a fixed list of match arms, so SpawnEngine::new(4), RetryPolicy::none() and hook_seed: 0 all pass clean -- compiled policy survives the audit that exists to forbid it."
+    ],
+    "ts": "2026-08-29T20:00:00Z"
+  }
 }

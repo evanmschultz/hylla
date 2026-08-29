@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "build-QA falsification twin for MD-16-r2",
   "objective": "Attack to REFUTE MD-16-r2 from the landed bytes. It shipped complete with NO falsification lens in existence -- not unrun, never minted -- and it is one of the nodes in a remediation lane that ran with the falsification side switched off entirely. Hunt: an acceptance clause no test can fail; a duty, a function name, or unobservable provenance standing in for a behaviour; an expectation computed from the value under test; a prescribed mutation that never reaches the assertion it grades; acceptance clauses no SINGLE observable serves; a correction parked in a comment while the sentence it contradicts still stands; a fabricated path or symbol.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MD-16-r2"
@@ -35,5 +35,11 @@
   "target_id": "MD-16-r2",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "See MD-16-r3's finding: this node's replacement text introduced the claim that engine assembly lives in hylla-runtime, and hylla-runtime's run module is still empty braces. The proof lens rated that a strict improvement over the text it replaced -- which was flatly false about a dependency that does exist -- and it is; but it is a forward-looking placement claim in a rustdoc, and r3's guard then froze it."
+    ],
+    "ts": "2026-08-29T23:30:00Z"
+  }
 }

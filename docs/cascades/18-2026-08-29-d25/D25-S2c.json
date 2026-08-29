@@ -1,0 +1,68 @@
+{
+  "id": "D25-S2c",
+  "cascade": "d25",
+  "parent": "D25-S",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A spawned agent summary lands in the corpus, read back from the committed band",
+  "objective": "crates/hylla-enrich/src/handlers/ready.rs:95 reads node.enrichment off the committed band to decide readiness, and hylla_submit_summary already ACCEPTS a summary - but no code drives an agent to produce one. DL-193 requires the generation to run as a spawned harness agent. With D25-N2e supplying the composition and D25-S1c supplying the task text, this droplet closes the loop: pick an unsummarized node off the ready feed, spawn through the runtime entry point, submit, and prove the corpus changed.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-S1c"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/enrich.rs"
+  ],
+  "crates": [
+    "hylla-cli",
+    "hylla-enrich",
+    "hylla-runtime",
+    "hylla-audit",
+    "hylla-storage-libsql"
+  ],
+  "acceptance": [
+    "THE ORACLE: against a real on-disk libsql corpus holding one node with no summary, driving the consumer once leaves that node enrichment field POPULATED when the node is re-read from the committed band after the write. The corpus row is the evidence; the returned value is not. A second node left out of the feed stays unsummarized in the same test, so the write is targeted rather than blanket.",
+    "GUARD: the text was produced by a SPAWN, evidenced by a durable audit row in a real on-disk audit.db attributable to that run. A ChatModel call mints no agent audit row, so its absence would fail this guard - which is how DL-193 is made observable rather than asserted.",
+    "GUARD: an agent that returns no usable summary leaves the corpus UNCHANGED and surfaces the real error upward. A half-written enrichment is worse than none."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-enrich/src/handlers/ready.rs:95",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the ready predicate reading node.enrichment off the committed band"
+    },
+    {
+      "ref": "crates/hylla-enrich/src/handlers/submit.rs",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the submit path a summary lands through"
+    },
+    {
+      "ref": "crates/hylla-cli/src/cmd/enrich.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the summary consumer D25-S1c started"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 80,
+    "test_loc": 130,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E \"test(enrich)\"",
+    "FALSIFIER, RUN IT AND OBSERVE RED: submit the summary without spawning, using a canned string. The audit-row guard MUST FAIL, because no agent run row exists to attribute it to. Revert before reporting.",
+    "SECOND FALSIFIER, RUN IT AND OBSERVE RED: write the enrichment before checking the agent produced usable output. The empty-output case MUST FAIL by leaving the corpus changed. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

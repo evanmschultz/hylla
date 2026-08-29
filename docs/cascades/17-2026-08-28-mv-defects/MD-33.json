@@ -1,0 +1,39 @@
+{
+  "id": "MD-33",
+  "cascade": "mv-defects",
+  "parent": "MD",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "a refusal must not reintroduce the credential it refused",
+  "objective": "crates/hylla-settings/src/error.rs:154 states 'The rejected string is NEVER carried here -- it may BE the secret.' That guarantee is FALSE by one path: crates/hylla-settings/src/harness.rs:334 copies the caller-controlled profile.name RAW into SettingsError::InvalidApiKeyEnvVar, and the #[error] attribute at crates/hylla-settings/src/error.rs:158 renders it as {name:?}. A caller that sets BOTH profile.name and api_key_env_var to the same credential gets it back: the inner ConfigError sanitizes its own label, and the outer error reintroduces the credential through name. Derived Debug exposes it too. SCOPE HONESTLY: nothing reaches settings.db, because the preflight runs before serialization, and whether a logger persists it is UNKNOWN rather than established. What is established is that a docstring on the secret seam makes an absolute NEVER claim the code does not honour, and the existing test cannot detect it because it uses a benign profile name. Under HYLLA \u00a71 the refusal must name the offending VARIABLES only. TWO REPAIRS ARE POSSIBLE AND THE CHOICE IS THE DROPLET'S: make the rendering safe, or narrow the docstring to what the code actually guarantees. PREFER THE FIRST -- a docstring that documents a leak is not a fix -- but a narrowed claim that is TRUE beats an absolute claim that is false.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [
+    "MD-SEAL"
+  ],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "A PROFILE WHOSE NAME AND api_key_env_var ARE THE SAME CREDENTIAL DOES NOT RENDER IT. The rejected string appears in none of Display, alternate Display, Debug or alternate Debug, nor anywhere in the source() chain. REFUTING OBSERVATION: that credential appearing in any of those four renderings. This is THE oracle, and it must use a credential-shaped name -- the existing test's benign name is exactly why this went unseen.",
+    "GUARD, may only say NO: an ordinary profile name still appears, so the refusal stays diagnosable. A fix that redacts every name makes the error useless to an operator.",
+    "GUARD, may only say NO: the docstring at crates/hylla-settings/src/error.rs:154 and the code agree. If the rendering is made safe the absolute claim stands; if it is not, the claim is narrowed to what holds."
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings. FALSIFIER, MUST BE RUN AND GO RED BEFORE THE FIX: add the credential-named-profile case to the existing api_key_refusals_render_the_declaration_and_never_the_rejected_string test and watch it fail at HEAD. The suite is green today WITH the defect present, so a green run proves nothing until that case exists."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

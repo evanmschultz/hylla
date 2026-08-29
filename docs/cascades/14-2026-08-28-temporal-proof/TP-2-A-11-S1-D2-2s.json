@@ -23,7 +23,7 @@
     "A NON-EMPTY CHANGED SET WITH NO DECLARED FRONTIER RETURNS A TYPED IngestError AND LEAVES review_due UNCHANGED. Assert BOTH halves in one test: the returned error matches the new typed variant by PATTERN, never by string, and the enumerated review_due set is byte-identical to the pre-call enumeration read off real on-disk libsql. REFUTING OBSERVATION: an Ok return, an untyped or stringly error, or any node gaining review_due on that call. THIS IS THE ORACLE.",
     "GUARD: AN EMPTY CHANGED SET WITH NO FRONTIER STILL SUCCEEDS. REFUTING OBSERVATION: any existing frontier-less ingest test in crates/hylla-ingest reddening. TP-2-A-8c ruled the pipeline STORES None rather than refusing; the refusal is conditional on there being something to mark.",
     "GUARD: NO COMPILED DEFAULT FRONTIER IS INTRODUCED anywhere on this path. REFUTING OBSERVATION: a frontier literal or fallback constant in crates/hylla-ingest/src. Inventing one to make the refusal go away is the hardcodes-nothing violation that would look like progress.",
-    "GUARD: THE FILE SCOPE IS crates/hylla-ingest/src/pipeline.rs ONLY. The paths array on this record ALSO names crates/hylla-ingest/src/error.rs; that file DOES NOT EXIST and the entry is a writer defect this clause overrides - IngestError is declared at crates/hylla-ingest/src/pipeline.rs:121. REFUTING OBSERVATION: a new file created under crates/hylla-ingest/src, or any hunk outside pipeline.rs."
+    "GUARD, may only say NO: THE FILE SCOPE IS crates/hylla-ingest/src/pipeline.rs ONLY, and IngestError is declared there at :121 rather than in a separate error module. REFUTING OBSERVATION: a new file created under crates/hylla-ingest/src, or any hunk outside pipeline.rs."
   ],
   "context_blocks": [
     {
@@ -70,26 +70,12 @@
       "ts": "2026-08-29T12:25:00Z",
       "author": "planner",
       "body": "OWED BY THE ORCHESTRATOR, NOT BY ME: this is a NEW build droplet, so it needs its proof and falsification twins minted and TP-5-C1 blocked_by both (DL-236). A planner does not author its own QA nodes, so check_nodes.py reports two FAILs against TP-5-C1 for this id until orch mints them. That is the only thing standing between this cascade and a green checker."
+    },
+    {
+      "ts": "2026-08-29T23:45:00Z",
+      "author": "orchestrator",
+      "body": "PLAN-REVIEW NOTE from the round-2 proof lens; verdict was REFUTED. GUARD 4 DESCRIBED A RECORD STATE THAT NO LONGER EXISTS -- and the stale half was MINE. I removed the non-existent crates/hylla-ingest/src/error.rs from paths but left the guard text asserting paths still names it, so a builder would read a clause claiming a scope entry that is absent and either hunt a phantom file or believe its scope is wider than declared. The sizing_rederived block carried the same stale premise while sizing.prod_files already read 1. REPAIRED SINCE: guard 4 restated to the scope that actually holds, stale block dropped. Everything else in the node is sound -- the oracle is a genuine single one, the three guards say only NO, and the workspace-wide gate step is correctly required even though no E0004 is predicted."
     }
   ],
-  "outcome": null,
-  "sizing_rederived": [
-    {
-      "ts": "2026-08-29T12:05:00Z",
-      "by": "planner",
-      "basis": "prod_files corrected 2 to 1: IngestError is defined at crates/hylla-ingest/src/pipeline.rs:121 and there is no crates/hylla-ingest/src/error.rs. The paths array on this record still carries that non-existent second file and cannot be rewritten by node.py; the binding scope is the guard clause in acceptance.",
-      "derived": {
-        "prod_symbols": 2,
-        "prod_loc": 16,
-        "test_loc": 70,
-        "prod_files": 1
-      },
-      "drift": {
-        "prod_files": {
-          "recorded": 2,
-          "measured": 1
-        }
-      }
-    }
-  ]
+  "outcome": null
 }

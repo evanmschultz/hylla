@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof twin for MD-1a-r3",
   "objective": "Grade MD-1a-r3 against its own acceptance, from the landed bytes. It shipped complete with no proof lens in existence -- the twin was never minted, so this is not a rerun. Re-derive every cited path and line; the record's numbers are claims. Re-derive the measured sizing and REPORT it beside the planner's, but never grade on a count. Name, for each acceptance clause, the concrete observable that fails if the change is reverted; a clause with no such observable is a finding whatever the code does.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-1a-r3"
@@ -35,5 +35,11 @@
   "target_id": "MD-1a-r3",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "ZERO-DIFF OUTCOME IS CORRECT. Six direct exact-variant tests already exist and none constructs a ChangeSet; git log -S places them in a commit long predating this cascade, so the premise the droplet was minted on was false and the record confesses it. 200/200 and 548/548 PASS. Precision note: both re-derived production callers reach Edge::validate; a non-ChangeSet production caller for NodeCore::validate is UNKNOWN, not confirmed."
+    ],
+    "ts": "2026-08-29T23:30:00Z"
+  }
 }

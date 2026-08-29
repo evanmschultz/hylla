@@ -6,7 +6,7 @@
   "kind": "plan",
   "lens": null,
   "title": "ROUTES: the user-declared agent_routes surface an agent step binds from",
-  "objective": "SUB-PLAN - decompose after D25-P2 reports. DL-188 ruled a user-declared agent_routes surface in settings.db keyed by agent_type, type-checked on load, FAIL-LOUD on any missing field, never a default and never a fallback, precisely because deriving each field from an existing surface would make every binding a compiled-in convention that HYLLA.md section 1 forbids. rg over hylla-settings for AgentRoute, base_policy, pin_tools, bind_gdd_identity and extra_seed_files returns ZERO, so this is unbuilt in full. It needs a settings.db migration past SCHEMA_VERSION 11, which DL-179 makes a hazard class of its own, plus a lowering in hylla-runtime from the persisted row to hylla_harness::AgentRoute. Deliberately NOT decomposed here: the column set is not derivable until D25-P2 measures which of the four non-scalar fields can persist at all.",
+  "objective": "DL-188 ruled a user-declared agent_routes surface in settings.db keyed by agent_type, type-checked on load, FAIL-LOUD on any missing field, never a default and never a fallback, precisely because deriving each field from an existing surface would make every binding a compiled-in convention that HYLLA.md section 1 forbids. rg over hylla-settings for AgentRoute, base_policy, pin_tools, bind_gdd_identity and extra_seed_files returns ZERO, so this is unbuilt in full. DECOMPOSED into four children in build order: D25-R0 fixes the column set from the D25-P2 measurement and escalates every unruled field as a FORK; D25-R1 lands the migration past crates/hylla-settings/src/migrate.rs:34 to the DL-179 crash-safety bar; D25-R2 closes the new serialization boundary against a declared env VALUE; D25-R3 adds the resolution half in hylla-runtime beside crates/hylla-runtime/src/routes.rs:52, where a deleted row is the falsifier. The column set was the reason this could not decompose earlier, and D25-R0 is where that dependency is discharged - it is a research node, so it runs before the seal without inverting it.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -22,10 +22,10 @@
     "hylla-runtime"
   ],
   "acceptance": [
-    "An agent step whose agent_type has NO declared route fails loud with a typed error naming the agent_type. There is no compiled default route, and deleting the row is what makes the run fail - that deletion is the falsifier the sub-plan must make observable.",
-    "The persisted declaration stores a key NAME and never a key VALUE. A write path that accepts a value is REFUSED before serialization, naming the offending variable only, and the refusal carries a permanent never-ignored on-disk lock.",
-    "The migration is crash-safe to the DL-179 bar: survivor probe, Immediate transaction behavior, and a crash-replay test that goes RED when route rows are lost.",
-    "The sub-planner reports any AgentRoute field D25-P2 marked UNRESOLVED as a FORK for the orchestrator to rule, and does not choose a binding for it."
+    "An agent step whose agent_type has NO declared route fails loud with a typed error naming the agent_type. There is no compiled default route, and deleting the row is what makes the run fail. Delivered and made observable by D25-R3.",
+    "The persisted declaration stores a key NAME and never a key VALUE. A write path that accepts a value is REFUSED before serialization, naming the offending variables only, and the refusal carries a permanent never-ignored on-disk lock. Delivered by D25-R2.",
+    "The migration is crash-safe to the DL-179 bar: survivor read, IMMEDIATE transaction behavior, and a crash-replay case that goes RED when a route row lands partially. Delivered by D25-R1.",
+    "Every AgentRoute field D25-P2 measured as UNRESOLVED is classified by D25-R0 into a column, a named asset reference, an in-process construction, a per-invocation binding, or a FORK escalated to the orchestrator - and a FORK field is EXCLUDED from the D25-R1 column set rather than given a shape nobody ruled."
   ],
   "context_blocks": [
     {

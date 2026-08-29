@@ -1,0 +1,50 @@
+{
+  "id": "D25-A2b",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A capability minted for one artifact cannot be spent on another",
+  "objective": "AdmissionRecord.artifact_id is REQUIRED and non-Option precisely so an admit-time comparison can narrow it - its own docstring at crates/hylla-audit/src/model.rs:225-228 says an admit-time comparison against an absent scope always passes. D25-A2 compares only branch. This droplet adds the artifact_id comparison to the same ScopeMismatch surface.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-A2"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "THE ORACLE: a capability minted for artifact art-1, branch main, snapshot 5 and presented for artifact art-2 at the identical branch and snapshot returns Err of AdmissionError::ScopeMismatch with column equal to artifact_id. The same test presents art-1 and gets the record back, so the refusal is not vacuous.",
+    "GUARD: the error names the COLUMN and never either artifact id."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-audit/src/model.rs:225-234",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "artifact_id, branch and snapshot on AdmissionRecord and why they are non-optional"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "test_loc": 35,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(admit)\"",
+    "FALSIFIER, RUN IT AND OBSERVE RED: delete the artifact_id comparison. The artifact-mismatch case MUST FAIL while D25-A2 branch-mismatch case stays GREEN. If deleting it also reddens the branch case, the two comparisons were folded into one assertion and the cut is wrong - report BLOCKED. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

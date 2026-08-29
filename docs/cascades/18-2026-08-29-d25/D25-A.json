@@ -6,7 +6,7 @@
   "kind": "plan",
   "lens": null,
   "title": "ADMIT: the fail-closed authority gate hylla workflow run has no way to call",
-  "objective": "hylla capability mint writes an AdmissionRecord carrying artifact_id, branch and snapshot, and hylla workflow run takes a mandatory --capability it never reads. Nothing in the workspace calls AuditDb::admission_by_capability_hash outside hylla-audit's own tests. This drop adds admit to hylla-runtime::admission: hash the presented token, look the lineage up, and REFUSE on absent, ambiguous, scope-mismatched or wrong-workflow. It decides nothing about routes or execution - it only says NO.",
+  "objective": "hylla capability mint writes an AdmissionRecord carrying artifact_id, branch and snapshot, and hylla workflow run takes a mandatory --capability it never reads. AuditDb::admission_by_capability_hash has ZERO PRODUCTION callers: its three call sites, crates/hylla-runtime/src/admission.rs:159, crates/hylla-runtime/src/admission.rs:211 and crates/hylla-cli/src/cmd/capability.rs:250, all sit inside cfg(test) modules. This drop adds admit to hylla-runtime admission: hash the presented token, look the lineage up, and REFUSE on absent, ambiguous, scope-mismatched or wrong-workflow. It decides nothing about routes or execution - it only says NO.",
   "status": "pending",
   "risky": true,
   "blocked_by": [],

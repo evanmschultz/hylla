@@ -1,0 +1,58 @@
+{
+  "id": "D25-A3c",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A malformed ancestry column is a typed refusal, not a panic and not an admit",
+  "objective": "The definition_ancestry column carries a json_valid CHECK, so the stored text is well-formed JSON - which is NOT the same as being an array of strings. A row holding the JSON number 7, or an array holding a number, decodes to Err inside admit. Left unhandled that is an unwrap panic; forwarded raw it is a serde_json error that embeds the offending value by construction, which is the DL-169 exfiltration class. This droplet makes it a typed refusal that names the COLUMN and drops the source.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-A3b"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "THE ORACLE: an admission row whose definition_ancestry is well-formed JSON but not an array of strings returns Err of AdmissionError::AncestryNotDecodable. A well-formed array row in the same test still admits, so the refusal is not vacuous, and the test asserts Err rather than catching a panic.",
+    "GUARD: the refusal names the column definition_ancestry - the column that actually failed to decode, per crates/hylla-audit/src/model.rs:216-218. Naming workflow_run_id, the primary key at crates/hylla-audit/src/model.rs:204, would report a cause that is not the real one and break fail-loud.",
+    "GUARD: the rendered error chain contains no fragment of the stored column. The serde_json error is DROPPED or reshaped, never attached as a thiserror source, because serde_json embeds the offending value in its own Display."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-audit/src/model.rs:216-218",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "definition_ancestry stored VERBATIM with a json_valid CHECK, never parsed at the audit layer"
+    },
+    {
+      "ref": "crates/hylla-audit/src/model.rs:202-204",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "workflow_run_id, the primary key - the column the decode error must NOT name"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 18,
+    "test_loc": 45,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(admit)\"",
+    "FALSIFIER, RUN IT AND OBSERVE RED: attach the serde_json error as a thiserror source on AncestryNotDecodable. The assertion that the rendered chain contains no fragment of the stored column MUST FAIL. Revert before reporting.",
+    "SECOND FALSIFIER, RUN IT AND OBSERVE RED: change the decode failure path to return Ok on the admitted record. The non-array case MUST FAIL. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

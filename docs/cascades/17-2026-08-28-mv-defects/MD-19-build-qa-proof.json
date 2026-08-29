@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: MD-19",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: The node claiming the FE stops SURFACING retracted nodes ships a test that RETURNS the retracted node as the second of two hits, scored zero. Those are different properties: scoring zero is suppression by RANK, not removal, and a caller reading items[1] gets the node. RULED: rank-suppression is CORRECT and the WORDING is the defect - HYLLA section 10 and SPEC INV-006 both say a retracted node is SUPPRESSED, and the MCP leg does the same, so removal on one leg would BREAK the shared behaviour. THIS DROPLET DOES NOT LOCK FE-VERSUS-MCP PARITY AND MUST STOP CLAIMING IT: hylla-fe-api carries no hylla-mcp dependency, so that boundary is unreachable from here, and inverting the layering for a test would be a worse defect than the weak oracle. What it does instead is assert the FE leg against the shared blended-weights contract both legs are separately locked against, and WITHDRAW the cross-surface claim rather than document it.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-19"
@@ -35,5 +35,11 @@
   "target_id": "MD-19",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "The tautology is genuinely gone -- the old equality against the function under test is replaced by a blend RE-DERIVED in the test from declared weights. Presence is asserted BEFORE length, so a removal implementation fails on the named property. Score pinned to 0.0 with non-vacuity guarded, and zero activation rows make veracity the sole differentiator. Hardcodes-nothing clean: the weights resolve through a declared defaults layer and are overridable."
+    ],
+    "ts": "2026-08-29T23:30:00Z"
+  }
 }

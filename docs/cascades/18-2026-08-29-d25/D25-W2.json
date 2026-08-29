@@ -12,7 +12,8 @@
   "blocked_by": [
     "D25-W1",
     "D25-N2",
-    "D25-SEAL"
+    "D25-SEAL",
+    "D25-N2e"
   ],
   "paths": [
     "crates/hylla-cli/src/cmd/workflow.rs",
@@ -54,7 +55,9 @@
     "prod_files": 2
   },
   "validation_plan": [
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E 'test(workflow)'"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E \"test(workflow)\"",
+    "FALSIFIER, RUN IT AND OBSERVE RED: have the handler build and return the RunReport without driving the entry point, keeping the same reported shape. The promoted-agent-audit-row read-back MUST FAIL - it is the only clause a returned struct cannot satisfy. Revert before reporting.",
+    "SECOND FALSIFIER, RUN IT AND OBSERVE RED: map RunStatus::Failed onto an Err. The failed-run case MUST FAIL where it asserts a reported non-zero outcome rather than an infra error. Revert before reporting."
   ],
   "unknowns": [],
   "seams": [],

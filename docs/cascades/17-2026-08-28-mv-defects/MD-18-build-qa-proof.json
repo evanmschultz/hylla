@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: MD-18",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: TEST-ONLY. The FE search decay-origin change matches THREE temporal arms - At, Before and AtOrBefore - and exactly one is exercised, at a single hard-coded bound. A cross-family lens measured that hard-coding the literal 2, or regressing the Before arm entirely, keeps the suite green. The existing assert_ne control is genuine and non-vacuous; the gap is COVERAGE of the parameter space, which is a different question and the one nobody asked.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-18"
@@ -34,5 +34,11 @@
   "target_id": "MD-18",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Deleting any arm drops it to the HEAD branch and the equality fails, so the oracle discriminates BY CONSTRUCTION. 60/60 with --all-features, deliberately, since the per-crate command skips the 16 devserver-bin tests. Sizing EXACT at +116/-0, which independently verifies the zero-prod clause. FLAKE UNREPRODUCED, NOT CLEARED: 40 consecutive isolated runs all PASS and the mechanism is UNKNOWN; not reproduced is not not-flaky, and this test is the sole guard on two of three arms."
+    ],
+    "ts": "2026-08-29T23:30:00Z"
+  }
 }

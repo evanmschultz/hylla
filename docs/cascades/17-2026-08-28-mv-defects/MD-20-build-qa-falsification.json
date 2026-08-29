@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: MD-20",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: CM-P1 measured this against a real machine. capability_mint_error_chain_renders_no_token asserts that NO uuid-shaped substring appears anywhere in the rendered anyhow chain, and that chain interpolates the config path. The probe's own scratchpad directory name contains a uuid, so the assertion hit on the environment rather than on a leak. On any machine whose tempdir carries a uuid the test false-fails - an oracle that depends on the shape of a path is not measuring the property it names. This is a test-robustness defect on a SECRET path, which is exactly where a flaky oracle gets muted and then trusted.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MD-20"
@@ -34,5 +34,11 @@
   "target_id": "MD-20",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "FALSE PREMISE, ADMITTED IN THE RECORD ITSELF. The objective claims the re-mint error chain interpolates the config path so a uuid-bearing path makes the leak test fail. It does not: the re-mint test opens the database successfully and reaches the duplicate-admission error, whose context carries only the workflow id. The path-bearing failure needs the SEPARATE forced-open-error test. The record later concedes the falsifier did NOT reproduce. SECOND ORACLE: secret-absence on the post-mint duplicate arm and environmental-uuid exclusion on the pre-mint open-error arm need different states and live in two named tests -- one can fail while the other stays green. Its own rederived anchors were wrong WHEN WRITTEN, not drifted: helper :104 vs :125, path-arm test :232 vs :333."
+    ],
+    "ts": "2026-08-29T23:30:00Z"
+  }
 }

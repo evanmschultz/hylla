@@ -1,0 +1,67 @@
+{
+  "id": "D25-N2e",
+  "cascade": "d25",
+  "parent": "D25-N2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "One declared workflow runs, and the spawned agent leaves a durable audit row",
+  "objective": "crates/hylla-runtime/src/lib.rs:34-39 declares pub mod run as EMPTY BRACES and its docstring names it the assembly of Engine plus WorkflowAgentSpawner plus the audit lifecycle into one entry point. The engine has zero production callers and WorkflowAgentSpawner has zero production callers, so no assembly site exists anywhere. With D25-N2a through D25-N2d supplying every value, every bound, both run identities and the admission proof, this droplet writes the composition and drives one run to a terminal RunReport.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-N2d"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/run.rs"
+  ],
+  "crates": [
+    "hylla-runtime",
+    "hylla-workflow",
+    "hylla-harness",
+    "hylla-settings",
+    "hylla-audit"
+  ],
+  "acceptance": [
+    "THE ORACLE: a declared single-agent workflow read out of a real settings.db runs through the real Engine and the real WorkflowAgentSpawner, and the child audit run id carried in AgentOutcome is READ BACK out of a real on-disk audit.db by that id. The row is the evidence; a returned RunReport is not.",
+    "GUARD: an Ok RunReport whose status is Failed stays Ok. crates/hylla-workflow/src/engine.rs:431-459 reserves Err for infra failures and returns a failed run as an Ok disposition, and collapsing the two loses a distinction the engine deliberately maintains.",
+    "GUARD: the entry point takes the D25-N2d proof type, the D25-N2a declaration, and the D25-N2c run identities, and constructs none of them itself."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-runtime/src/lib.rs:34-39",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "pub mod run - empty braces and the docstring naming what it owes"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/engine.rs:431-459",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "RunStatus and RunReport - the Ok versus Err split this droplet must preserve"
+    },
+    {
+      "ref": "crates/hylla-harness/src/workflow.rs:224-247",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "WorkflowAgentSpawner and its four constructor arguments"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 80,
+    "test_loc": 120,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(run)\"",
+    "FALSIFIER, RUN IT AND OBSERVE RED: return a synthesised RunReport without driving Engine::run, keeping the same shape. The audit-row read-back MUST FAIL - it is the only clause a returned struct cannot satisfy. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

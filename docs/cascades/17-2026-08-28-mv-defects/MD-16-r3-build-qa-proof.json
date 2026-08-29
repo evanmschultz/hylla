@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "build-QA proof twin for MD-16-r3",
   "objective": "Grade MD-16-r3 against its own acceptance, from the landed bytes. It shipped complete with no proof lens in existence -- the twin was never minted, so this is not a rerun. Re-derive every cited path and line; the record's numbers are claims. Re-derive the measured sizing and REPORT it beside the planner's, but never grade on a count. Name, for each acceptance clause, the concrete observable that fails if the change is reverted; a clause with no such observable is a finding whatever the code does.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-16-r3"
@@ -35,5 +35,11 @@
   "target_id": "MD-16-r3",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Executed rg for the unit tag and T1: rc=1, ZERO hits. Reasons survive in self-resolvable words at :45-47 and :147-148, and the clap provenance comment is preserved VERBATIM against the parent commit. Anchor drift: clap comment :140-142 recorded vs :141-143 measured, from r2's one-line growth."
+    ],
+    "ts": "2026-08-29T23:30:00Z"
+  }
 }

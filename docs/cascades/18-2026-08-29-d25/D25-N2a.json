@@ -1,0 +1,79 @@
+{
+  "id": "D25-N2a",
+  "cascade": "d25",
+  "parent": "D25-N2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "The seven composition policies are DECLARED, and an absent one is named in the refusal",
+  "objective": "Engine::new at crates/hylla-workflow/src/engine.rs:658-677 takes a StepCache, an Arc of EventEmitter, max_concurrency and a RetryPolicy; EventEmitter::new at crates/hylla-workflow/src/event.rs:404-415 takes a SettingsDb and a broadcast channel capacity; WorkflowAgentSpawner::new at crates/hylla-harness/src/workflow.rs:235-247 takes a SpawnEngine and a base path. Nothing in production supplies any of them. This droplet adds ONE declaration type holding all seven and a reader that hard-fails naming the field when a value is absent. It composes nothing - it only reads a declaration and refuses.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-R3"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/compose.rs",
+    "crates/hylla-runtime/src/lib.rs"
+  ],
+  "crates": [
+    "hylla-runtime",
+    "hylla-workflow",
+    "hylla-harness",
+    "hylla-settings"
+  ],
+  "acceptance": [
+    "THE ORACLE: a declaration missing max_concurrency is refused with a typed error naming the field max_concurrency, and the SAME test drives one absent field per case across all seven - step cache base, event persistence target, event channel capacity, max_concurrency, retry policy, spawn engine bound, run tree base - asserting the field NAME each time. A complete declaration in the same test yields all seven values. One table, one relation under test: an absent declaration names itself.",
+    "GUARD: the declaration type derives no Default and no field carries a serde default attribute. A field with either is silently supplied rather than declared, which is the compiled constant HYLLA.md section 1 forbids even when its value is the one we want.",
+    "GUARD: no unwrap_or, unwrap_or_default or unwrap_or_else appears on this path, and no inline literal is passed to any of the seven. A constructor argument written as a bare number is the same violation as a named constant."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-runtime/src/compose.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the new declaration reader module"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/engine.rs:658-677",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "Engine::new - four of the seven"
+    },
+    {
+      "ref": "crates/hylla-workflow/src/event.rs:404-415",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "EventEmitter::new - the persistence target and the broadcast channel capacity whose overflow is RecvError::Lagged"
+    },
+    {
+      "ref": "crates/hylla-harness/src/workflow.rs:235-247",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "WorkflowAgentSpawner::new - the SpawnEngine bound and the run-tree base"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/lib.rs:17-23",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the crate HARDCODE NOTHING clause governing every value listed"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 70,
+    "test_loc": 100,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(compose)\"",
+    "FALSIFIER, RUN IT AND OBSERVE RED: give max_concurrency a serde default of 4. The absent-max_concurrency row MUST FAIL while the other six rows stay green - that asymmetry is what proves the table discriminates per field rather than asserting one shared error. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

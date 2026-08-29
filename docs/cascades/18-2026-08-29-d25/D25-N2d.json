@@ -1,0 +1,60 @@
+{
+  "id": "D25-N2d",
+  "cascade": "d25",
+  "parent": "D25-N2",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Composition is unreachable without a proof that admit produced, not merely an AdmissionRecord",
+  "objective": "Taking an already-admitted AdmissionRecord does NOT order admission before assembly. AdmissionRecord is a pub struct with pub fields at crates/hylla-audit/src/model.rs:202-234, and mint_root_admission at crates/hylla-runtime/src/admission.rs:56-83 hands one back BEFORE any persistence, so any caller can build one by hand and compose with no durable admission row anywhere. This droplet replaces the record argument with an opaque proof type whose only constructor is admit, making the ordering structural instead of conventional.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-N2c"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs",
+    "crates/hylla-runtime/src/compose.rs"
+  ],
+  "crates": [
+    "hylla-runtime",
+    "hylla-audit"
+  ],
+  "acceptance": [
+    "THE ORACLE: a compile_fail doctest, which compiles as an EXTERNAL crate and therefore sees only the public surface, fails to construct the proof type from an AdmissionRecord or from any literal. The companion doctest in the same pair obtains one from admit and composes successfully, so the refusal is not vacuous.",
+    "GUARD: the proof type has no public constructor, no pub fields, and derives neither Default nor Clone-from-parts. Its inner AdmissionRecord is reachable only through an accessor.",
+    "GUARD: admit is the ONLY function in the crate returning it. Every other admission entry point continues to return the bare record, so nothing else can mint authority."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-audit/src/model.rs:202-234",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "AdmissionRecord - pub struct, pub fields, constructible by anyone"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/admission.rs:56-83",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "mint_root_admission returning a record BEFORE any persistence"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 35,
+    "test_loc": 45,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo test --doc -p hylla-runtime",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(admit)\"",
+    "FALSIFIER, RUN IT AND OBSERVE RED: make the proof type single field pub. The compile_fail doctest MUST FAIL, because the snippet it asserts cannot compile now does. This is the one clause nextest cannot grade - nextest does not run doctests, so the cargo test --doc entry above is mandatory and a green nextest alone is not evidence. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

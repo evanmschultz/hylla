@@ -1,0 +1,56 @@
+{
+  "id": "D25-A3b",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Ancestry membership is a decoded array element, never a substring of the column",
+  "objective": "mint_root_admission serialises the ancestry with serde_json (crates/hylla-runtime/src/admission.rs:65-66) and hylla-audit stores the text VERBATIM, never parsing it (crates/hylla-audit/src/model.rs:216-218). A membership test written as a contains on the raw column admits every workflow id that is a PREFIX or infix of a granted one. D25-A3 oracle does not discriminate that. This droplet makes the decode-then-compare the thing under test.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-A3"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "THE ORACLE: an admission whose ancestry array holds exactly the single element wf-report-extended, presented for wf-report, is REFUSED with AdmissionError::DefinitionNotInAncestry. Presenting wf-report-extended against the same row returns the record. A raw contains implementation admits the first case, so this pair is what separates the two implementations.",
+    "GUARD: the comparison is over DECODED string elements, so a JSON-escaped id round-trips - an ancestry holding an id containing a double quote is matched exactly and neither panics nor is truncated."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-runtime/src/admission.rs:65-66",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "where the ancestry array is minted, a Vec of one definition id"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/admission.rs:330-336",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the hostile-id ancestry round-trip test this droplet extends"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 15,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(admit)\"",
+    "FALSIFIER, RUN IT AND OBSERVE RED: replace the serde_json decode plus element comparison with a str contains on the raw ancestry column. The wf-report-against-wf-report-extended case MUST FAIL while D25-A3 wf-gdd-write case stays green. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

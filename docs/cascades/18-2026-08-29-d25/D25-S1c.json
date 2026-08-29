@@ -1,0 +1,75 @@
+{
+  "id": "D25-S1c",
+  "cascade": "d25",
+  "parent": "D25-S",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A summary agent task text comes from the registered template for its node type and action",
+  "objective": "AgentRoute.task_text at crates/hylla-harness/src/workflow.rs:95 is per-invocation, so something must produce it. HYLLA.md section 1 requires per node-TYPE times ACTION registered templates with NO generic fallback, and crates/hylla-llm/src/prompts/mod.rs:92 already implements the fail-loud UnknownNodeType arm. The settings prompt_templates table has readers - crates/hylla-fe-api/src/bin/devserver.rs:990 and app/src-tauri/src/settings_cmds.rs:267 - but both are EDITOR surfaces; nothing binds a template to a spawned agent task text. This droplet is that binding and nothing else. Hosted in hylla-cli because it is the one crate reaching every surface with NO manifest change: hylla-enrich at crates/hylla-cli/Cargo.toml:25, hylla-llm at crates/hylla-cli/Cargo.toml:28, hylla-runtime at crates/hylla-cli/Cargo.toml:34.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-W2",
+    "D25-S0"
+  ],
+  "paths": [
+    "crates/hylla-cli/src/cmd/enrich.rs",
+    "crates/hylla-cli/src/cmd/mod.rs"
+  ],
+  "crates": [
+    "hylla-cli",
+    "hylla-llm",
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "THE ORACLE: for a node of type function with action summarize, the task_text handed to the spawn equals the registered template rendered with the node content fenced, byte for byte against a direct prompts::lookup in the same test. A node of an unregistered type in the same test returns the fail-loud UnknownNodeType error and NO task_text is produced, so the binding is not a passthrough.",
+    "GUARD: there is no generic fallback template and no default action. crates/hylla-llm/src/prompts/mod.rs:92 makes an unknown kind an error and this path must not catch it.",
+    "GUARD: the node content enters through the injection fence, never concatenated into the instruction stream. Corpus content is untrusted per HYLLA.md section 1.",
+    "GUARD: no dependency line is added. Every crate this droplet names is already a direct dependency of hylla-cli; if that turns out to be untrue at build time, report BLOCKED rather than editing a manifest."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-cli/src/cmd/enrich.rs",
+      "anchor_state": "new",
+      "kind": "code",
+      "label": "the new summary-consumer command module"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:92",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the fail-loud UnknownNodeType arm - no generic fallback"
+    },
+    {
+      "ref": "crates/hylla-llm/src/prompts/mod.rs:197",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "lookup, the registry entry point this binding calls"
+    },
+    {
+      "ref": "crates/hylla-harness/src/workflow.rs:95",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "AgentRoute.task_text - the per-invocation field this droplet fills"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 2,
+    "prod_loc": 55,
+    "test_loc": 80,
+    "prod_files": 2
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-cli -E \"test(enrich)\"",
+    "FALSIFIER, RUN IT AND OBSERVE RED: replace the registry lookup with an inline task string. The byte-for-byte comparison against prompts::lookup MUST FAIL. Revert before reporting.",
+    "SECOND FALSIFIER, RUN IT AND OBSERVE RED: catch the UnknownNodeType error and substitute a generic template. The unregistered-type case MUST FAIL by producing a task_text. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

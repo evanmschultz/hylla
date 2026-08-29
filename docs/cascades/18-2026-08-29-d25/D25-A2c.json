@@ -1,0 +1,50 @@
+{
+  "id": "D25-A2c",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "A snapshot grant is pinned to one snapshot, and pinned means equality",
+  "objective": "AdmissionRecord.snapshot is an i64 so that empty is not representable (crates/hylla-audit/src/model.rs:232-234). D25-A2 and D25-A2b compare branch and artifact_id. This droplet adds the third comparison and fixes its RELATION: equality, not an ordering. Widening a grant by less-than-or-equal would be a policy choice, and HYLLA.md section 1 forbids this cascade compiling a policy in - a range grant is a ruling, not an implementation.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-A2b"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "THE ORACLE: a capability minted at snapshot 5 and presented at snapshot 4 returns Err of AdmissionError::ScopeMismatch with column equal to snapshot, AND the same capability presented at snapshot 6 returns the SAME refusal. Presenting snapshot 5 returns the record. One test table, three rows, one relation under test: equality.",
+    "GUARD: the error names the COLUMN and never either snapshot value."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-audit/src/model.rs:232-234",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "snapshot as i64 - empty is not representable"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 12,
+    "test_loc": 40,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(admit)\"",
+    "FALSIFIER, RUN IT AND OBSERVE RED: change the snapshot comparison from equality to requested less-than-or-equal-to granted. The snapshot-4 row MUST FAIL while the snapshot-6 row stays green - that asymmetry is what proves the test discriminates the RELATION and not merely the presence of a comparison. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

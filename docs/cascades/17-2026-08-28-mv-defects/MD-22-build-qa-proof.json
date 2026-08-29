@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: MD-22",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: crates/hylla-config/src/lib.rs:353 renders InvalidProviderKeyEnvVar as 'expected [A-Z_][A-Z0-9_]* outside the reserved HYLLA_ config prefix'. That text is now incomplete: parse also refuses on length, so a name rejected for being 96 bytes long is told its CHARACTER CLASS is wrong. An operator reading it will re-check a charset that was never the problem, and the one signal that would tell them what happened - the length ceiling - is absent. A refusal that names the wrong cause is worse than a terse one.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-22"
@@ -33,5 +33,11 @@
   "target_id": "MD-22",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Ceiling is DERIVED from EnvVarName::MAX_LEN rather than transcribed, byte-verified, and the test demands both the number AND the word bytes so a bare number does not satisfy it. UNENCODED FALSIFIER, noted: clause 3's falsifier -- change MAX_LEN and watch the message quote the old number -- has no executable form, since the test passes equally if the message hardcoded 64 while MAX_LEN stayed 64. Derivation is proven only by reading providers.rs:108."
+    ],
+    "ts": "2026-08-29T23:30:00Z"
+  }
 }

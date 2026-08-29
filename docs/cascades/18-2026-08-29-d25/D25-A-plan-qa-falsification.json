@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification twin for D25-A",
   "objective": "Attack to REFUTE D25-A. This cascade assembles the layer that spawns agents, so the highest-value finding is a child that would let something be COMPILED IN -- a default route, a fallback policy, a hardcoded taxonomy -- because HYLLA.md \u00a71 makes hardcodes-nothing supreme and the root's clause 6 exists to guard exactly that. Then hunt the usual shapes: a clause naming a duty rather than an observable; two oracles wearing one id, which under DL-242 is any clause carrying its own falsifier; an oracle that is a SUITE rather than a named assertion, which DL-242 Amendment A refuses verbatim; a leaf set that does not compose; a fabricated or drifted anchor. Note the planner reports SIX droplets whose validation_plan names no mutation-that-goes-RED, with the mutation recorded in a comment instead because the field is create-only -- decide whether that is acceptable or a defect.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -34,5 +34,11 @@
   "target_id": "D25-A",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "EVERY CHILD CARRIES MORE THAN ONE ORACLE -- these are splits, not guards, and DL-242 is explicit that a clause carrying its own falsifier is an oracle regardless of a GUARD label. A1's intended oracle is unminted-token refusal but it separately requires ambiguity refusal, with its own second mutation and red case. A2's branch oracle is followed by independent all-dimension and snapshot-order behaviour, and its comment demands three separate deletion mutations. A3's wrong-workflow oracle is followed by independently falsifiable substring and malformed-array behaviour with two distinct mutations required. CONSEQUENCE: one admission batch can partially implement absent, ambiguous, scope, ancestry and corruption refusal while a broad test(admit) selector stays green. SEPARATE AND CONCRETE: A3 requires a FALSE diagnostic -- it says the decode error names the workflow_run_id column, but the decoded column is definition_ancestry (hylla-audit/src/model.rs:216-218), so malformed ancestry would be reported as corruption of the wrong column, which is a fail-loud violation, not a wording nit."
+    ],
+    "ts": "2026-08-29T20:00:00Z"
+  }
 }

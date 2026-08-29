@@ -7,7 +7,7 @@
   "lens": "proof",
   "title": "Build-QA proof: MD-8",
   "objective": "Re-derive the target's claims against real bytes and RUN its validation plan. Every cited path, symbol and line must resolve; line numbers are HINTS to re-derive, never facts. Record re-derived sizing with node.py sizing. Use rg -n, never rg -r. TARGET OBJECTIVE: VACUOUS ORACLE, replace, never delete and never reword. crates/hylla-cli/src/cmd/common.rs:780-815, anchor_state existing, is returned_cascade_re_resolves_the_width_the_corpus_opened_at. It opens the corpus through open_corpus_with_cascade at :439, anchor_state existing, then re-resolves the width off the returned cascade at :803-809. Over an unchanged config file a SECOND independently built cascade resolves the identical width too, so the test passes whether one cascade or two were used. It cannot observe the property it names, which the doc comment at :775-779 states as the whole point of returning the cascade. FIX. Introduce the discrimination that makes the two cases differ. MUTATE THE PINNED CONFIG FILE ON DISK between the open and the re-resolve, then assert the RETURNED cascade still yields the ORIGINAL width and provenance. A rebuilt cascade would read the mutated file and answer differently, so the assertion now separates the two. NO PROCESS ENVIRONMENT IS TOUCHED, the file is inside the test's own tempdir and assert_hermetic_env_unset at :494 stays. THIS NEEDS A DISCRIMINATION MUTATION AND IS THEREFORE SCHEDULED TO THE BUILD LANE. A QA twin cannot execute one. ORDERING. Shares -p hylla-cli with MD-1 and MD-9, so all three are serial on that crate.",
-  "status": "pending",
+  "status": "complete",
   "risky": false,
   "blocked_by": [
     "MD-8"
@@ -34,5 +34,11 @@
   "target_id": "MD-8",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "supported",
+    "evidence": [
+      "Oracle discriminates by assert_ne between the returned cascade and a freshly rebuilt one after the config is rewritten mid-test; over an unmutated file the two coincide. Executed PASS. Zero set_var hits; assert_hermetic_env_unset still called. ANCHORS BADLY STALE, whole-record: every cited line is off by 94-99 because blocker MD-24 removed 204 lines from the same file. A builder following them lands ~99 lines away."
+    ],
+    "ts": "2026-08-29T23:30:00Z"
+  }
 }

@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "Build-QA falsification: MD-17a",
   "objective": "Attack to REFUTE. Hunt: an acceptance clause no test can fail; a sentence describing HOW the work should be done standing in for an oracle; an expectation computed from the code under test; a declared-value readback; a spelling check standing in for a semantic one; a correction recorded beside the text it contradicts rather than in it; two droplets writing one file with no blocked_by; acceptance clauses no SINGLE observable serves; acceptance an INERT change satisfies. TARGET OBJECTIVE: hylla-config's EnvVarName::parse accepts [A-Z_][A-Z0-9_]* with NO length bound, so a pasted secret that happens to be uppercase alphanumeric passes as a NAME. This half lands the bound and the honest documentation, in the crate that owns the rule, and can be graded alone.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [
     "MD-17a"
@@ -34,5 +34,11 @@
   "target_id": "MD-17a",
   "qa_phase": "build",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "TWO FINDINGS. (1) A SHIPPED SECRET DISCLOSURE, since closed: at the landing commit EnvVarName::parse stored the declared_by string into a provider field, so parsing a credential against itself placed it in both Display and Debug. Nothing reached settings.db; it reached the returned error and any caller, UI or logger rendering it. Log persistence is INFERRED, not established. The current declaration_label closes the route. (2) COMPILED POLICY: providers.rs:127 is pub const MAX_LEN: usize = 64 and no declaration can override it, which contradicts HYLLA.md:56 -- a compiled constant a user cannot override is a violation even when its VALUE is the one we want. Also a second oracle: the no-leak rendering carries its own falsifier."
+    ],
+    "ts": "2026-08-29T23:30:00Z"
+  }
 }

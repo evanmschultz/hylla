@@ -42,10 +42,22 @@
       "label": "a sealed base policy asset with no spawner consuming it"
     },
     {
+      "ref": "crates/hylla-settings/src/harness.rs:352-364",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "row_to_profile reads ELEVEN columns and env is not one of them"
+    },
+    {
+      "ref": "crates/hylla-settings/src/harness.rs:388-391",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the empty-env synthesis itself - env: BTreeMap::new() - which is why an api-key route may be unspawnable"
+    },
+    {
       "ref": "crates/hylla-settings/src/harness.rs:364",
       "anchor_state": "existing",
       "kind": "code",
-      "label": "row_to_profile synthesizing an EMPTY env, which is why an api-key route may be unspawnable"
+      "label": "end of the row.get column reads - no env column is read here and none exists"
     }
   ],
   "sizing": {

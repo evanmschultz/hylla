@@ -1,0 +1,57 @@
+{
+  "id": "D25-A1b",
+  "cascade": "d25",
+  "parent": "D25-A",
+  "structural_type": "droplet",
+  "kind": "build",
+  "lens": null,
+  "title": "Two admissions on one hash is a refusal that names both, never the first row",
+  "objective": "The capability_hash column carries no UNIQUE constraint and no index, so AdmissionLineage::Ambiguous is representable on disk (crates/hylla-audit/src/model.rs:250-255). D25-A1 leaves that arm refusing generically. This droplet gives it its own typed variant carrying every colliding workflow_run_id, so a caller can say which lineage it meant instead of receiving an arbitrary row as though it were THE capability.",
+  "status": "pending",
+  "risky": true,
+  "blocked_by": [
+    "D25-A1"
+  ],
+  "paths": [
+    "crates/hylla-runtime/src/admission.rs"
+  ],
+  "crates": [
+    "hylla-runtime"
+  ],
+  "acceptance": [
+    "THE ORACLE: two admission rows recorded with the SAME capability_hash and different workflow_run_ids make admit return Err of AdmissionError::AmbiguousLineage whose workflow_run_ids field holds BOTH ids, ascending. A single row for the same hash in the same test returns the record, so the refusal is not vacuous.",
+    "GUARD: the error carries the colliding IDENTITIES and no other row content - no ancestry, no artifact_id, no branch. A workflow run id is a public join key; the rest of the row is not.",
+    "GUARD: admit still performs NO write on this arm."
+  ],
+  "context_blocks": [
+    {
+      "ref": "crates/hylla-audit/src/model.rs:244-256",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "AdmissionLineage - three arms and why Ambiguous is a refusal not a result"
+    },
+    {
+      "ref": "crates/hylla-runtime/src/admission.rs:124-131",
+      "anchor_state": "existing",
+      "kind": "code",
+      "label": "the on_disk TempDir AuditDb harness the new test reuses"
+    }
+  ],
+  "sizing": {
+    "prod_symbols": 1,
+    "prod_loc": 20,
+    "test_loc": 45,
+    "prod_files": 1
+  },
+  "validation_plan": [
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-runtime -E \"test(admit)\"",
+    "FALSIFIER, RUN IT AND OBSERVE RED: collapse the Ambiguous arm into the Unique arm by taking the first colliding id and returning Ok. The two-rows-one-hash case MUST FAIL. Revert before reporting."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": null,
+  "qa_phase": null,
+  "comments": [],
+  "outcome": null
+}

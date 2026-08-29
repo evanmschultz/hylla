@@ -744,6 +744,12 @@ def _crate_deps(crate: str) -> frozenset:
 for nid, n in nodes.items():
     if n.get("kind") != "build" or n.get("structural_type") != "droplet":
         continue
+    # A `failed` droplet is terminal and will never be built, so where its acceptance COULD have
+    # been written is moot. Flagging it pressures deletion of a record the method requires stay
+    # visible in position — and `paths`/`crates` are create-only, so the flag cannot be cleared
+    # any other way. Same reasoning the closeout coverage rule already applies.
+    if n.get("status") == "failed":
+        continue
     owned = {p.split("/")[1] for p in n.get("paths") or []
              if p.startswith("crates/") and len(p.split("/")) > 1}
     if not owned:
