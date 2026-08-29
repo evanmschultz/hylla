@@ -2362,6 +2362,7 @@ dependencies = [
  "hylla-storage-libsql",
  "hylla-test-support",
  "insta",
+ "libsql",
  "pretty_assertions",
  "serde",
  "serde_json",

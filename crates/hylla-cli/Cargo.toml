@@ -49,6 +49,9 @@ pretty_assertions = { workspace = true }
 # `tests/*.rs` — a `#[cfg(test)] mod` inside `src/` is invisible to integration targets, and
 # duplicating it is the copy-paste divergence this drop exists to kill. No new external crate.
 hylla-test-support = { path = "../hylla-test-support" }
+# Residue proofs enumerate every corpus table, and `LibsqlStorage`'s connection is crate-private.
+# Test-only, so the production crate graph is unchanged and the Storage port stays narrow.
+libsql = { workspace = true }
 
 [lints]
 workspace = true
