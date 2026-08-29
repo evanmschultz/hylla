@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification round 2 for D25-S",
   "objective": "GRADE THE REPAIRS. Round 1 refuted all six planners in this cascade, both lenses, and the two lenses converged independently on three of the findings -- an incomplete composition enumeration, a probe that cannot reach the thing it claims to measure, and three branches left undecomposed under a seal that can then only grade placeholders. The repairs are listed in the cascade's node records. YOUR QUESTION: is each repair real against bytes, does each droplet now carry exactly ONE oracle with the rest as guards that can only say NO (DL-241/DL-242), and do the leaves now COMPOSE into a declaration reaching an admitted, executed, audited run? Re-derive every anchor; this cascade's records already carried one 27-line drift inherited from a stale constitution row.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -34,5 +34,11 @@
   "target_id": "D25-S",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REPAIRS CONFIRMED FIRST, because they are real and should not be re-litigated: round 1's central defect -- six droplets whose falsifier sat in a comments field where nothing reads it -- is FIXED, every one now carries the mutation in validation_plan; D25-N1's mutation that could not compile is replaced with one that does, and the record says why; the probe re-scope to hylla-runtime is real and needs NO manifest edit, since hylla-harness re-exports every AgentRoute field type; and the producer anchor correction from engine.rs:960 to :958 is verified -- :958 passes a DECLARED agent_type while :960 and :964 hardcode judge and fusion. AN INTERNAL CONTRADICTION BETWEEN TWO SIBLINGS, and it lands on the first rule. D25-S1c's oracle requires the agent's task text match a direct prompts::lookup BYTE FOR BYTE. That lookup returns a &'static str from the COMPILED PromptKind::ALL, while the user-editable surface is settings.db prompt_templates, whose only readers are editor surfaces. So the summary path would honour a compiled constant and IGNORE the operator's declared row -- and D25-AUD lists 'prompt actions' among the classes it must flag as a VIOLATION. The audit would have to refute its own sibling's oracle. SECOND: hylla-cli carries no hylla-harness dependency at all, so S1c, S2c and S3c cannot name AgentRoute, SpawnCredentials, Policy or UpstreamCommand; their oracles stay expressible over String plus the runtime entry point, but a context_block anchors a hop the host crate cannot reach, and S3c's lagom-loader guard names a crate hylla-cli does not carry. The host-crate ruling itself stands -- this is about what the children may NAME from there."
+    ],
+    "ts": "2026-08-30T02:30:00Z"
+  }
 }

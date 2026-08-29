@@ -7,7 +7,7 @@
   "lens": "falsification",
   "title": "plan-QA falsification round 2 for D25-R",
   "objective": "GRADE THE REPAIRS. Round 1 refuted all six planners in this cascade, both lenses, and the two lenses converged independently on three of the findings -- an incomplete composition enumeration, a probe that cannot reach the thing it claims to measure, and three branches left undecomposed under a seal that can then only grade placeholders. The repairs are listed in the cascade's node records. YOUR QUESTION: is each repair real against bytes, does each droplet now carry exactly ONE oracle with the rest as guards that can only say NO (DL-241/DL-242), and do the leaves now COMPOSE into a declaration reaching an admitted, executed, audited run? Re-derive every anchor; this cascade's records already carried one 27-line drift inherited from a stale constitution row.",
-  "status": "pending",
+  "status": "failed",
   "risky": false,
   "blocked_by": [],
   "paths": [],
@@ -34,5 +34,11 @@
   "target_id": "D25-R",
   "qa_phase": "plan",
   "comments": [],
-  "outcome": null
+  "outcome": {
+    "verdict": "refuted",
+    "evidence": [
+      "REPAIRS CONFIRMED FIRST, because they are real and should not be re-litigated: round 1's central defect -- six droplets whose falsifier sat in a comments field where nothing reads it -- is FIXED, every one now carries the mutation in validation_plan; D25-N1's mutation that could not compile is replaced with one that does, and the record says why; the probe re-scope to hylla-runtime is real and needs NO manifest edit, since hylla-harness re-exports every AgentRoute field type; and the producer anchor correction from engine.rs:960 to :958 is verified -- :958 passes a DECLARED agent_type while :960 and :964 hardcode judge and fusion. TWO CONCRETE DEFECTS IN THE DECOMPOSED CHILDREN. (1) THE 27-LINE DRIFT THIS ROUND EXISTED TO CATCH IS STILL PRESENT: D25-R3 and D25-S3c both cite harness.rs:382 default_profiles; the real symbol is at :409 and the seed site is :253. :382 is a CorruptRow construction inside row_to_profile, so a builder following the anchor lands mid-function and the guard reads as protecting the wrong symbol. The drift is inherited from HYLLA.md \u00a710 and was corrected there today but not in these two nodes. COMPOUNDING: default_profiles is PRIVATE, so 'must never be reached from this resolver' is a cross-crate tautology that cannot fail. (2) AN UNCONSTRUCTIBLE FIELD: pin_tools wants live tools/list ToolDefs, and hylla-runtime carries neither hylla-mcp nor rmcp, so D25-R3 cannot enumerate them. The type is nameable via re-export, so Vec::new() COMPILES -- and an empty pin list silently weakens what lagom validate checks, which is the worst possible failure mode for an authority surface. Same class for extra_seed_files. No droplet owns either."
+    ],
+    "ts": "2026-08-30T02:30:00Z"
+  }
 }

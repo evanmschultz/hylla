@@ -1,0 +1,38 @@
+{
+  "id": "D25-N-plan-qa-proof-r3",
+  "cascade": "d25",
+  "parent": "D25-N",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "plan-QA proof round 3 for D25-N",
+  "objective": "ROUND 3. Rounds 1 and 2 both refuted all six planners, and round 2's findings are NARROW AND NAMED rather than structural -- read the recorded evidence on each node before starting, because the repairs that landed are real and re-litigating them wastes the round. WHAT ROUND 2 LEFT OPEN, and what this round must settle: a per-invocation task_text with no seam anywhere in the leaf set, which blocks the root's own summary outcome; a CancelToken that is a tenth composition input the exhaustive-by-design enumeration never names, so a run could ship externally uncancellable against HYLLA \u00a78; a 27-line anchor drift still standing in two children, whose guard is additionally a cross-crate tautology because the symbol it names is private; pin_tools and extra_seed_files unconstructible from the scoped crate, where an empty Vec COMPILES and silently weakens what lagom validate checks; a parent validation filter that selects none of its children's tests because nextest matches substrings of test NAMES; and a sibling contradiction where the summary oracle binds the COMPILED prompt registry while the audit droplet lists prompt actions as a violation class. GRADE THE REPAIRS AGAINST BYTES. Every anchor is a claim -- re-derive it. Counts are telemetry.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "Each round-2 finding is settled against real bytes, naming what changed",
+    "Every oracle the acceptance names is confirmed EXECUTED by the validation plan",
+    "Every cited path, symbol and line is re-derived",
+    "Measured sizing is re-derived and REPORTED; no verdict turns on a count"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Re-derive every anchor and run every command the target names. FALSIFIER for this twin's own work: every finding names the exact bytes or output that makes it true."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "D25-N",
+  "qa_phase": "plan",
+  "comments": [],
+  "outcome": null
+}
