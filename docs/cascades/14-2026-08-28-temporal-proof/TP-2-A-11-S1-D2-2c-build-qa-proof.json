@@ -1,0 +1,38 @@
+{
+  "id": "TP-2-A-11-S1-D2-2c-build-qa-proof",
+  "cascade": "temporal-proof",
+  "parent": "TP-2-A-11-S1-D2-2c",
+  "structural_type": "droplet",
+  "kind": "qa-proof",
+  "lens": "proof",
+  "title": "build-QA proof for TP-2-A-11-S1-D2-2c",
+  "objective": "Grade the ONE shape that discriminates a misplaced review-due mark, after three review rounds produced two confidently wrong answers about this control flow and a probe settled it by execution. Confirm the test reproduces the CONCURRENT shape and not a sequential one -- a sequential replay measures 1-then-0 for correct and misplaced alike and proves nothing. Confirm the injection point is pinned between ChangeSet build and apply, since injecting earlier yields IngestDigestConflict instead and the test would flake. Confirm the store is on-disk libsql by READING the helper, never inferring it from a sibling. Confirm BOTH falsifiers were run and both went red.",
+  "status": "pending",
+  "risky": false,
+  "blocked_by": [],
+  "paths": [],
+  "crates": [],
+  "acceptance": [
+    "The test reproduces the concurrent shape, not a sequential replay",
+    "The injection point is pinned, and the unpinned variant was shown to flake",
+    "The store is on-disk libsql via open_local, verified by reading the helper",
+    "Both falsifiers were EXECUTED and both went red"
+  ],
+  "context_blocks": [],
+  "sizing": {
+    "prod_symbols": 0,
+    "prod_loc": 0,
+    "test_loc": 0,
+    "prod_files": 0
+  },
+  "validation_plan": [
+    "Run every command the target names and report the SELECTED test names. FALSIFIER for this twin's own work: every finding names the exact bytes or command output making it true."
+  ],
+  "unknowns": [],
+  "seams": [],
+  "require_children_complete": false,
+  "target_id": "TP-2-A-11-S1-D2-2c",
+  "qa_phase": "build",
+  "comments": [],
+  "outcome": null
+}
