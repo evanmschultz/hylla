@@ -4,7 +4,7 @@
 //! `toml`, which fail-opens a sealed allowlist), trust check, and refusal when a declared
 //! guarantee is unenforceable on the target adapter. Enforces the declaration; states none.
 
-use hylla_audit::AdmissionRecord;
+use hylla_audit::{AdmissionRecord, AuditDb, AuditError};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -69,17 +69,156 @@ pub fn mint_root_admission(
     }
 }
 
+/// Mint a root capability and durably record its LINEAGE — the token stays in the return value.
+///
+/// The store never sees the secret: only [`AdmissionRecord::capability_hash`] crosses the
+/// boundary, so audit.db is not a credential store and a lineage dump costs nothing.
+///
+/// Persist-then-hand-out is the ORDER that matters: a child holding a capability whose admission
+/// never committed would run unattributable.
+///
+/// # Errors
+/// [`AuditError::RunAlreadyExists`] when `workflow_run_id` is already admitted — the durable row
+/// is left untouched and NO capability is issued; backend failures otherwise.
+pub async fn mint_and_record_root(
+    audit: &AuditDb,
+    workflow_run_id: &str,
+    definition_id: &str,
+    created_ms: i64,
+) -> Result<MintedCapability, AuditError> {
+    let minted = mint_root_admission(workflow_run_id, definition_id, created_ms);
+    audit.record_admission(&minted.record).await?;
+    Ok(minted)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{capability_hash, mint_root_admission};
+    use super::{MintedCapability, capability_hash, mint_and_record_root, mint_root_admission};
+    use hylla_audit::{AdmissionLineage, AdmissionRecord, AuditDb};
+    use tempfile::TempDir;
+
+    async fn on_disk() -> (TempDir, AuditDb) {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("audit.db");
+        let db = AuditDb::open(path.to_str().expect("utf8 tempdir path"))
+            .await
+            .expect("open on-disk audit db");
+        (dir, db)
+    }
+
+    /// Every column the admission INSERT writes, as its stored text. A spot check would pass a
+    /// token parked in whichever column the checker forgot.
+    fn all_eight_columns(record: &AdmissionRecord) -> Vec<(&'static str, String)> {
+        vec![
+            ("workflow_run_id", record.workflow_run_id.clone()),
+            ("root_workflow_run_id", record.root_workflow_run_id.clone()),
+            (
+                "parent_workflow_run_id",
+                format!("{:?}", record.parent_workflow_run_id),
+            ),
+            (
+                "parent_agent_run_id",
+                format!("{:?}", record.parent_agent_run_id),
+            ),
+            ("depth", record.depth.to_string()),
+            ("definition_ancestry", record.definition_ancestry.clone()),
+            ("capability_hash", record.capability_hash.clone()),
+            ("created_ms", record.created_ms.to_string()),
+        ]
+    }
+
+    async fn read_back(db: &AuditDb, minted: &MintedCapability) -> AdmissionRecord {
+        match db
+            .admission_by_capability_hash(&minted.record.capability_hash)
+            .await
+            .expect("lineage lookup")
+        {
+            AdmissionLineage::Unique(record) => record,
+            other => panic!("expected a unique lineage, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn mint_and_record_round_trips_by_capability_hash() {
+        let (dir, db) = on_disk().await;
+        let minted = mint_and_record_root(&db, "wf-run-disk-1", "def-a", 1_700_000_000_000)
+            .await
+            .expect("mint and record");
+        drop(db);
+
+        let reopened = AuditDb::open(dir.path().join("audit.db").to_str().expect("utf8"))
+            .await
+            .expect("reopen");
+        let stored = read_back(&reopened, &minted).await;
+        assert_eq!(stored.workflow_run_id, "wf-run-disk-1");
+        assert_eq!(stored, minted.record);
+    }
+
+    #[tokio::test]
+    async fn mint_and_record_persists_no_column_containing_the_token() {
+        let (_dir, db) = on_disk().await;
+        let minted = mint_and_record_root(&db, "wf-run-disk-2", "def-a", 42)
+            .await
+            .expect("mint and record");
+        let stored = read_back(&db, &minted).await;
+        for (column, value) in all_eight_columns(&stored) {
+            assert!(
+                !value.contains(&minted.token),
+                "{column} leaked the capability token"
+            );
+        }
+        assert_eq!(
+            stored.capability_hash,
+            capability_hash(minted.token.as_bytes())
+        );
+    }
+
+    #[tokio::test]
+    async fn mint_and_record_twice_for_one_definition_yields_distinct_run_ids() {
+        let (_dir, db) = on_disk().await;
+        let first = mint_and_record_root(&db, "wf-run-disk-3a", "def-shared", 1)
+            .await
+            .expect("first admission");
+        let second = mint_and_record_root(&db, "wf-run-disk-3b", "def-shared", 2)
+            .await
+            .expect("second admission");
+
+        assert_ne!(first.record.workflow_run_id, second.record.workflow_run_id);
+        assert_ne!(first.token, second.token);
+        assert_eq!(
+            read_back(&db, &first).await.workflow_run_id,
+            "wf-run-disk-3a"
+        );
+        assert_eq!(
+            read_back(&db, &second).await.workflow_run_id,
+            "wf-run-disk-3b"
+        );
+    }
 
     const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    /// FIPS 180-2 appendix B.2, the 448-bit two-block message. Transcribed, never computed here:
+    /// an expectation derived from the function under test is not evidence about it.
+    const FIPS_448_BIT_MESSAGE: &[u8] = b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    const FIPS_448_BIT_SHA256: &str =
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1";
 
     #[test]
     fn capability_hash_matches_published_vectors() {
         assert_eq!(capability_hash(b""), EMPTY_SHA256);
         assert_eq!(capability_hash(b"abc"), ABC_SHA256);
+        assert_eq!(capability_hash(FIPS_448_BIT_MESSAGE), FIPS_448_BIT_SHA256);
+    }
+
+    /// A prefix-only hash passes every other clause here. Only a suffix-sensitive one passes this.
+    #[test]
+    fn capability_hash_consumes_the_final_byte() {
+        let mut left = vec![b'p'; 200];
+        let mut right = left.clone();
+        left.push(0x00);
+        right.push(0x01);
+        assert_eq!(left[..200], right[..200]);
+        assert_ne!(capability_hash(&left), capability_hash(&right));
     }
 
     #[test]

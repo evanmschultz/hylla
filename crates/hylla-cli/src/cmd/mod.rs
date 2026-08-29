@@ -17,6 +17,7 @@
 //! `cmd::ingest`'s and `cmd::skill`'s own tests) — `anyhow` layers
 //! human-readable context without erasing them.
 
+pub mod capability;
 pub mod common;
 pub mod config;
 pub mod data;
@@ -90,6 +91,22 @@ pub enum Commands {
         #[command(subcommand)]
         action: WorkflowAction,
     },
+    /// Capability surface: mint the token `workflow run --capability` demands.
+    Capability {
+        /// Which capability action to run.
+        #[command(subcommand)]
+        action: CapabilityAction,
+    },
+}
+
+/// `hylla capability` actions.
+///
+/// CLI-ONLY BY RULING (DL-186): minting stays off MCP and off workflow nodes,
+/// so this tree is the whole surface.
+#[derive(Debug, Subcommand)]
+pub enum CapabilityAction {
+    /// Mints a ROOT capability for a workflow id and prints the bare token.
+    Mint(capability::MintArgs),
 }
 
 /// `hylla workflow` actions.
@@ -161,6 +178,14 @@ pub async fn run(cli: Cli) -> anyhow::Result<Option<Report>> {
                     name: def.name,
                     schema_version: def.schema_version,
                 }))
+            }
+        },
+        Commands::Capability { action } => match action {
+            // The token is DROPPED here: `capability::run` already printed it,
+            // and a `Report` is JSON-serialized, which is the leak.
+            CapabilityAction::Mint(args) => {
+                capability::run(config_path, args).await?;
+                Ok(None)
             }
         },
     }
@@ -385,6 +410,30 @@ mod tests {
             }
             other => panic!("remedy must parse as ingest abandon, got {other:?}"),
         }
+    }
+
+    /// Through the REAL command tree, not the `Args`-flatten harness
+    /// `cmd::capability`'s own tests must use: a handler nothing dispatches is
+    /// not a surface. `debug_assert` runs HERE so the filter that selects this
+    /// test also grades tree well-formedness.
+    #[test]
+    fn capability_subcommand_parses_through_the_real_tree() {
+        Cli::command().debug_assert();
+        match Cli::parse_from(["hylla", "capability", "mint", "wf1"]).command {
+            Commands::Capability {
+                action: CapabilityAction::Mint(args),
+            } => assert_eq!(args.workflow_id, "wf1"),
+            other => panic!("expected Capability/Mint, got {other:?}"),
+        }
+    }
+
+    /// The non-empty parser survives the wiring: an empty id is a typed clap
+    /// rejection, never a credential nothing can be attributed to.
+    #[test]
+    fn capability_subcommand_rejects_an_empty_workflow_id() {
+        let err = Cli::try_parse_from(["hylla", "capability", "mint", ""])
+            .expect_err("an empty workflow id must be rejected");
+        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
     }
 
     #[test]
