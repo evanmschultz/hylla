@@ -151,13 +151,16 @@ pub enum SettingsError {
     /// NAMES only (HYLLA.md §12), and length plus character class is the one
     /// signal separating a name from a pasted credential, so the write is
     /// refused before serialization rather than storing a possible secret.
-    /// The rejected string is NEVER carried here — it may BE the secret.
+    /// The rejected string is NEVER carried here — it may BE the secret. That
+    /// covers `name`: one caller declares both fields, so the label is minted
+    /// through [`SettingsError::api_key_refusal_label`] rather than copied.
     /// Boxed: `SettingsError` is the `Err` of every fallible call in this crate,
     /// so an inline `ConfigError` would widen every `Result` in the crate and its
     /// dependents.
     #[error("harness profile {name:?} declares an invalid api_key_env_var: {source}")]
     InvalidApiKeyEnvVar {
-        /// The offending profile's name (v11 PK).
+        /// The offending profile's name (v11 PK), or the redaction
+        /// [`SettingsError::api_key_refusal_label`] substitutes for it.
         name: String,
         /// The shared validator's refusal, naming the declaration only.
         #[source]
@@ -209,6 +212,24 @@ pub enum SettingsError {
 }
 
 impl SettingsError {
+    /// Label naming the profile behind an api-key refusal, unless rendering it
+    /// would reproduce `rejected`.
+    ///
+    /// One caller declares the profile name and the `api_key_env_var`, and the
+    /// refusal fires precisely because the declaration may BE a credential — so
+    /// the same paste in both fields turns the diagnostic label into the
+    /// disclosure. Substitution is WHOLESALE: a prefix of a credential is still
+    /// credential. An ordinary name is untouched, so the operator still learns
+    /// which profile refused. An empty `rejected` is no secret and is not
+    /// treated as one; every string would otherwise "contain" it.
+    pub(crate) fn api_key_refusal_label(name: &str, rejected: &str) -> String {
+        if !rejected.is_empty() && name.contains(rejected) {
+            "<undisclosed>".to_owned()
+        } else {
+            name.to_owned()
+        }
+    }
+
     /// Wraps a timestamp-format failure as [`SettingsError::CorruptRow`] on the
     /// write path (formatting `now()` to RFC 3339 cannot realistically fail,
     /// but the fallible API is surfaced rather than `unwrap`-panicked).

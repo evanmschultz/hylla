@@ -322,6 +322,12 @@ fn reject_env_values(profile: &HarnessProfile) -> Result<(), SettingsError> {
 /// resolution door cannot decide the same input differently. Called by EVERY
 /// write path, ahead of serialization, so a refused declaration writes nothing.
 ///
+/// The profile NAME reaches both the validator's declaration-site label and the
+/// refusal, and the caller controls it as freely as the declaration — so it is
+/// minted once through [`SettingsError::api_key_refusal_label`] and that one
+/// value feeds both, closing the leg where a credential pasted into both fields
+/// comes back out.
+///
 /// RESIDUAL: a SHORT name-shaped secret still passes. Nothing here reads the
 /// environment or the credential, so a 20-byte uppercase token is
 /// indistinguishable from a variable name; no validator can close that.
@@ -329,12 +335,13 @@ fn reject_non_name_key_var(profile: &HarnessProfile) -> Result<(), SettingsError
     let Some(declared) = profile.api_key_env_var.clone() else {
         return Ok(());
     };
-    EnvVarName::parse(&profile.name, declared).map_err(|source| {
-        SettingsError::InvalidApiKeyEnvVar {
-            name: profile.name.clone(),
+    let label = SettingsError::api_key_refusal_label(&profile.name, &declared);
+    if let Err(source) = EnvVarName::parse(&label, declared) {
+        return Err(SettingsError::InvalidApiKeyEnvVar {
+            name: label,
             source: Box::new(source),
-        }
-    })?;
+        });
+    }
     Ok(())
 }
 
@@ -662,6 +669,38 @@ mod tests {
             .expect("count");
         let row = rows.next().await.expect("next").expect("one row");
         assert_eq!(row.get::<i64>(0).expect("count"), 0, "no row may exist");
+    }
+
+    /// A refusal must not hand back the credential it refused. The profile NAME
+    /// is declared by the same caller as `api_key_env_var`, so a single paste
+    /// reaches both, and every rendering an operator or logger can walk —
+    /// `Display`, `Debug`, their alternates, and the whole `source()` chain —
+    /// must stay clean. The fixture is credential-SHAPED and inside every
+    /// length rule: a benign name cannot detect this leg at all.
+    #[tokio::test]
+    async fn upsert_refuses_a_credential_named_profile_without_echoing_it() {
+        use std::error::Error as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = Utf8PathBuf::from_path_buf(dir.path().join("settings.db")).expect("utf8");
+        let db = SettingsDb::open(&path).await.expect("open");
+        let pasted = "sk-proj-9x4tvb8cnh3glw6ryd1ejf5au0koi2ps".to_owned();
+        assert!(
+            pasted.len() <= EnvVarName::MAX_LEN,
+            "fixture must be refused on character class, not length"
+        );
+        let mut p = sample(&pasted, 90_000);
+        p.env.clear();
+        p.api_key_env_var = Some(pasted.clone());
+
+        let err = db.harness_upsert(&p).await.expect_err("must reject");
+        let chain = err.source().expect("source chain must survive boxing");
+        let renderings =
+            format!("{err}|{err:#}|{err:?}|{err:#?}|{chain}|{chain:#}|{chain:?}|{chain:#?}");
+        assert!(
+            !renderings.contains(&pasted),
+            "the refusal reproduced the rejected string: {renderings}"
+        );
     }
 
     /// The persistence door and the resolution door decide the SAME input the
