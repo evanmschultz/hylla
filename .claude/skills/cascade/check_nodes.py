@@ -4,7 +4,8 @@
 # `python3` a bare shebang may pick off PATH — a checker that dies at import validates nothing.
 from __future__ import annotations
 
-import json, sys, pathlib, re, functools
+import json
+import re, sys, pathlib, re, functools
 
 REQUIRED = ["id","cascade","structural_type","kind","title","objective","status",
             "blocked_by","acceptance","unknowns"]
@@ -597,8 +598,18 @@ def check_split_verdicts(nodes):
         by_target.setdefault((n.get("target_id"), n.get("qa_phase")), []).append(
             (nid, verdict, n.get("status")))
     for (tgt, phase), lenses in sorted(by_target.items()):
-        refuters = sorted(nid for nid, v, _ in lenses if v not in SEALING_VERDICTS)
-        sealers = sorted(nid for nid, v, st in lenses
+        # A refutation is DISCHARGED when a later rerun of the SAME lens seals: the corrected
+        # contract was re-graded by a fresh instrument. Without this, every historical refutation
+        # would pin its target red forever and the rule would punish doing the work.
+        latest = {}
+        for nid, v, st in lenses:
+            base = re.sub(r"-r\d+$", "", nid)
+            rnum = int(m.group(1)) if (m := re.search(r"-r(\d+)$", nid)) else 1
+            if rnum >= latest.get(base, (0, None, None))[0]:
+                latest[base] = (rnum, v, st)
+        current = [(b, v, st) for b, (_, v, st) in latest.items()]
+        refuters = sorted(b for b, v, _ in current if v not in SEALING_VERDICTS)
+        sealers = sorted(b for b, v, st in current
                          if v in SEALING_VERDICTS and st != "failed")
         if refuters and sealers:
             problems.append(
