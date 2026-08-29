@@ -3027,16 +3027,22 @@ mod tests {
                 && expected == INGEST_RECEIPT_PAYLOAD_VERSION
         ));
         // The variant alone is not the contract; the operator reads the message.
+        // WHOLE-STRING equality against a message rebuilt from the fixture: a
+        // fragment oracle passes on a digit belonging to some other number in
+        // the same sentence, so dropping a clause from the renderer stays green.
+        // The remedy is spelled out here rather than called, because the port's
+        // helper cannot be both the subject and the oracle.
+        let subject = artifact();
+        let candidate = c1.value();
+        let expected_message = format!(
+            "unsupported ingest checkpoint payload version for {subject} at candidate \
+             {candidate}: found {superseded}, this build reads \
+             {INGEST_RECEIPT_PAYLOAD_VERSION}; remedy: hylla ingest abandon --artifact-id {} \
+             --branch {} --candidate {candidate}",
+            subject.artifact_id, subject.branch,
+        );
         let rendered = error.to_string();
-        for element in [
-            artifact().artifact_id.as_str(),
-            &superseded.to_string(),
-            &INGEST_RECEIPT_PAYLOAD_VERSION.to_string(),
-            // A RUNNABLE door. A Rust method name satisfies none of this.
-            "hylla ingest abandon --artifact-id",
-        ] {
-            assert!(rendered.contains(element), "{rendered:?} lacks {element:?}");
-        }
+        assert_eq!(rendered, expected_message);
         // TWO crates render this refusal — the port above, the adapter here.
         // Equality, not overlap: the two drifting apart is what left an
         // unrunnable remedy standing after the readable one was fixed.

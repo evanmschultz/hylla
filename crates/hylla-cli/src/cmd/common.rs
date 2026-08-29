@@ -675,9 +675,14 @@ mod tests {
 
     /// Single-cascade agreement: the [`Cascade`] handed back beside the storage
     /// re-resolves the IDENTICAL width — value AND provenance — the corpus index
-    /// was created at. A second, independently built cascade could disagree
-    /// after a mid-run env edit; that divergence is what returning the cascade
-    /// exists to make unrepresentable.
+    /// was created at.
+    ///
+    /// The pinned config file is REWRITTEN to a different width between the open
+    /// and the re-resolve, so returned-cascade and rebuilt-cascade answers
+    /// DIVERGE and the assertion can fail: a host that quietly rebuilt its own
+    /// cascade would read the new width and disagree with the live index. Over an
+    /// unchanged file both answers coincide and nothing is observed. The file
+    /// lives in this test's tempdir; no process env is touched.
     #[tokio::test]
     async fn returned_cascade_re_resolves_the_width_the_corpus_opened_at() {
         assert_hermetic_env_unset();
@@ -701,6 +706,16 @@ mod tests {
             "the live index width is the width handed back"
         );
 
+        let rewritten = write_pinned_config(
+            dir.path(),
+            &db_path,
+            "[models.embed_content]\nmodel = \"openai/text-embedding-3-small\"\nembedding_dim = 16\n",
+        );
+        assert_eq!(
+            rewritten, config,
+            "the same pinned path carries the new width"
+        );
+
         let re_resolved = resolve_embed_content_dim(&cascade)
             .expect("the returned cascade resolves the same key")
             .expect("width is declared in that cascade");
@@ -712,6 +727,21 @@ mod tests {
             re_resolved.provenance,
             Provenance::File(config.clone()),
             "the width came from the pinned --config layer, not the environment"
+        );
+
+        let rebuilt = resolve_embed_content_dim(
+            &build_cascade(Some(&config)).expect("a fresh cascade loads the rewritten file"),
+        )
+        .expect("the rewritten width resolves")
+        .expect("width is declared in the rewritten file");
+        assert_eq!(
+            rebuilt.value,
+            NonZeroU32::new(16).unwrap(),
+            "a rebuilt cascade answers from the rewritten file"
+        );
+        assert_ne!(
+            rebuilt.value, opened_at.value,
+            "the two cascades disagree, so the agreement assertion above is observable"
         );
     }
 

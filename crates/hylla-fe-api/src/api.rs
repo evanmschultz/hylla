@@ -1121,14 +1121,18 @@ mod tests {
         assert!(page.items.iter().any(|hit| hit.id == target.core.id));
     }
 
-    /// One corpus, one answer: a retracted node (`veracity 0.0`) the MCP leg
-    /// suppresses may not outrank a clean one here. Asserted against the MCP
-    /// leg's own ranking call — same storage, same query, same weights, same
-    /// HEAD-resolved recency origin — and against the unweighted
-    /// `hylla_search::search` this path used to make, which cannot tell the two
-    /// apart at all.
+    /// Retraction SUPPRESSES BY RANK — it never removes: a `veracity 0.0` node
+    /// stays in the page and merely scores last, so a caller can still resolve
+    /// it. An absence assertion would pass on removal too, and removal is a
+    /// DIFFERENT contract.
+    ///
+    /// Graded against the declared blend re-derived in the test
+    /// (`score · g(veracity) · r(activation) + ucb`), not against a second
+    /// `search_weighted` call: this leg already calls that helper, so such a
+    /// comparison cannot fail. Shared-helper check on the FE leg alone — the
+    /// MCP leg is locked by its own tests and is not reachable from this crate.
     #[tokio::test]
-    async fn search_ranks_a_retracted_node_exactly_as_the_mcp_leg_does() {
+    async fn search_suppresses_a_retracted_node_by_rank_without_removing_it() {
         let storage = store().await;
         let api = LiveFeApi::new(storage.clone());
         let artifact = artifact();
@@ -1154,41 +1158,10 @@ mod tests {
             scope: Some(scope.clone()),
             ..Default::default()
         };
-        let ids = |page: &Page<SearchHit>| {
-            page.items
-                .iter()
-                .map(|hit| hit.id.clone())
-                .collect::<Vec<_>>()
-        };
-
         let fe = api.search(query()).await.expect("fe search");
-        let head = storage
-            .graph_head(Some(scope.clone()))
-            .await
-            .expect("graph_head");
-        let mcp = hylla_search::search_weighted(
-            storage.as_ref(),
-            query(),
-            &SEARCH_BLEND_WEIGHTS,
-            Snapshot::new(head.max_snapshot),
-        )
-        .await
-        .expect("weighted search");
 
-        assert_eq!(ids(&fe), ids(&mcp), "FE and MCP must rank one corpus alike");
-        assert_eq!(fe.items.len(), 2);
-        assert_eq!(
-            fe.items[0].id, clean.core.id,
-            "the clean node must outrank the retracted (veracity 0) one"
-        );
-        assert_eq!(fe.items[1].id, retracted.core.id);
-        assert_eq!(
-            fe.items[1].score, 0.0,
-            "veracity 0 gates the score to zero, not merely reorders"
-        );
-
-        // The divergence this closes: unweighted, the retracted node keeps the
-        // clean node's score and can be served ahead of it.
+        // The divergence the blend closes: unweighted, the retracted node keeps
+        // the clean node's score and can be served ahead of it.
         let plain = hylla_search::search(storage.as_ref(), query())
             .await
             .expect("plain search");
@@ -1208,7 +1181,9 @@ mod tests {
         );
 
         // Reading the usage signal must never write it: an FE keystroke is not
-        // an agent deliberately pulling context.
+        // an agent deliberately pulling context. Zero rows also pins the blend's
+        // other two factors: usage_count 0 ⇒ decay at its floor, Σusage 0 ⇒ no
+        // UCB bonus, leaving veracity the sole differentiator below.
         let acts = storage
             .activations(&[retracted.core.id.clone(), clean.core.id.clone()])
             .await
@@ -1218,6 +1193,43 @@ mod tests {
             "FE search must not reinforce — recorded {} rows",
             acts.len()
         );
+
+        assert!(
+            fe.items.iter().any(|hit| hit.id == retracted.core.id),
+            "a retracted node is rank-suppressed, never dropped from the page"
+        );
+        assert_eq!(fe.items.len(), 2);
+        assert_eq!(
+            fe.items[0].id, clean.core.id,
+            "the clean node must outrank the retracted (veracity 0) one"
+        );
+        assert_eq!(fe.items[1].id, retracted.core.id);
+
+        let w = &*SEARCH_BLEND_WEIGHTS;
+        let r = (1.0 - w.activation_weight) + w.activation_weight * w.decay_floor;
+        let blended = |base: f32, veracity: Option<f32>| {
+            let g = match veracity {
+                None => 1.0,
+                Some(v) => (1.0 - w.veracity_weight) + w.veracity_weight * v as f64,
+            };
+            base as f64 * g * r
+        };
+        let expected_clean = blended(plain_clean.score, None);
+        assert!(
+            (fe.items[0].score as f64 - expected_clean).abs() <= expected_clean * 1e-6,
+            "clean hit must carry the declared blend: {} vs {expected_clean}",
+            fe.items[0].score
+        );
+        assert!(
+            expected_clean > 0.0,
+            "a corpus scoring zero throughout would make the ordering vacuous"
+        );
+        assert_eq!(
+            fe.items[1].score,
+            blended(plain_retracted.score, Some(0.0)) as f32,
+            "veracity 0 gates the score to zero, not merely reorders"
+        );
+        assert_eq!(fe.items[1].score, 0.0);
     }
 
     /// A fixed historical read is FIXED: its activation recency is measured
