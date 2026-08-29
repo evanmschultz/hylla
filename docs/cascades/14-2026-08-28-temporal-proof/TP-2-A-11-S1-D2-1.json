@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "The undetectable-set field, seeded empty, through seed to report",
-  "objective": "Parent clause 8 says the report is assembled from a receipt seed, so a field added to IngestReport alone reads empty on the finalized and replayed paths. This lands the WIRE - field on ReceiptSeed, field on IngestReport, one assembly line - with the pipeline seeding it EMPTY. It depends on neither D1 nor the writer, so the plumbing is not gated behind them. The field cannot be split from its assembly: assemble_report constructs IngestReport by exhaustive literal, so a field with no initializer does not compile.",
+  "objective": "Parent clause 8 says the report is assembled from a receipt seed, so a field added to IngestReport alone reads empty on the finalized and replayed paths. This lands the WIRE - field on ReceiptSeed, field on IngestReport, one assembly line - with the pipeline seeding it EMPTY. It depends on neither D1 nor the writer, so the plumbing is not gated behind them. The field cannot be split from its assembly: assemble_report constructs IngestReport by exhaustive literal, so a field with no initializer does not compile. SIZING JUSTIFICATION: THREE TOUCHED SYMBOLS, ZERO NEW ONES, AND THE SPLIT IS COMPILE-IMPOSSIBLE. IngestReport and ReceiptSeed each gain one field and assemble_report gains one line; nothing is created and 11 production lines change. DL-143's >=3 bar is a proxy for SCOPE, and the planner's 'one cohesive concern' framing understated the count rather than the scope - the lens was right to make me write the number. The split is not available: assemble_report constructs IngestReport by EXHAUSTIVE LITERAL, so a field landed on one struct without its initializer does not compile, and a droplet that cannot compile alone is not a droplet. Recorded as a knowing exception with the compile-level reason, never as a passing measurement.",
   "status": "pending",
   "risky": false,
   "blocked_by": [
@@ -52,6 +52,5 @@
       "body": "SIZING CORRECTED FROM ONE SYMBOL TO THREE, AND THE ORDER AGAINST D1 ADDED. The planner counted CONCERNS and wrote one; DL-143 counts SYMBOLS and the honest number is three. Separately, D1 and this node both write pipeline.rs and I minted them with nothing between them - the third shared-file miss of mine that a lens caught rather than the checker, because the checker only sees nodes once they exist and I create them and dispatch in the same breath."
     }
   ],
-  "outcome": null,
-  "sizing_justification": "THREE TOUCHED SYMBOLS, ZERO NEW ONES, AND THE SPLIT IS COMPILE-IMPOSSIBLE. IngestReport and ReceiptSeed each gain one field and assemble_report gains one line; nothing is created and 11 production lines change. DL-143's >=3 bar is a proxy for SCOPE, and the planner's 'one cohesive concern' framing understated the count rather than the scope - the lens was right to make me write the number. The split is not available: assemble_report constructs IngestReport by EXHAUSTIVE LITERAL, so a field landed on one struct without its initializer does not compile, and a droplet that cannot compile alone is not a droplet. Recorded as a knowing exception with the compile-level reason, never as a passing measurement."
+  "outcome": null
 }

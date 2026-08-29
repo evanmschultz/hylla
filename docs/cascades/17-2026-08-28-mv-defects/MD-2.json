@@ -20,10 +20,11 @@
     "hylla-mcp"
   ],
   "acceptance": [
-    "A test drives the real tool boundary with a wedged payload-version checkpoint and asserts the pasteable remedy string is present in the CALLER-VISIBLE content of the returned CallToolResult, read out of the content vector, not out of an ErrorData message field.",
-    "The returned result is flagged as an error to the caller. Assert the is_error discriminant, so a success-shaped result carrying the text still fails.",
+    "WITHDRAWAL IS AN ACCEPTABLE OUTCOME AND MUST BE CHECKED FIRST. This node's premise is that rmcp does not surface protocol-error message text to the caller. A cross-family lens reports that pinned rmcp 2.1 DOES serialize and return it as ServiceError::McpError. MD-2a is the node that settles this against the pinned crate. If MD-2a finds the text DOES reach the caller, this node is WITHDRAWN, not built - converting the channel would then be a preference, and shipping a behaviour change on a false premise is worse than shipping nothing.",
+    "IF AND ONLY IF MD-2a finds the text does NOT reach the caller: a test drives the real tool boundary with a wedged payload-version checkpoint and asserts the pasteable remedy is present in the CALLER-VISIBLE content of the returned CallToolResult.",
+    "The returned result is flagged as an error to the caller - assert the is_error discriminant, so a success-shaped result carrying the text still fails.",
     "Every non-payload-version ingest failure keeps its existing protocol-error classification. Assert at least one internal_error case unchanged, so the fix cannot widen into a blanket conversion.",
-    "The four existing assertions at crates/hylla-mcp/src/tools/ingest.rs:792-805, anchor_state existing, are updated to the new shape rather than deleted. State which one now covers which path."
+    "The four existing assertions at the tool boundary are UPDATED to the new shape rather than deleted, and the record states which one now covers which path."
   ],
   "context_blocks": [],
   "sizing": {
@@ -40,6 +41,12 @@
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "MY PREMISE MAY ALREADY BE FALSE, AND THE NODE THAT SETTLES IT IS A SIBLING I NEVER ORDERED THIS BEHIND. I wrote that the remedy is written into a field the caller never reads, conditioned on MD-2a confirming it - and then left MD-2 free to dispatch before MD-2a ran. A cross-family lens reports pinned rmcp 2.1 DOES serialize the message back as ServiceError::McpError. I am not taking that on the lens's word either: MD-2a is the verification and MD-2 now blocks on it, with WITHDRAWAL named as a first-class outcome. Shipping a channel change on a false premise would be a behaviour change bought for nothing."
+    }
+  ],
   "outcome": null
 }

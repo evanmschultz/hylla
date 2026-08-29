@@ -20,10 +20,11 @@
     "hylla-fe-api"
   ],
   "acceptance": [
-    "THE NEAR-TAUTOLOGICAL COMPARISON IS REPLACED OR DELETED, NEVER MERELY RELABELLED. Calling both sides of a same-function comparison a ranking-leg check documents the weakness without removing it, and leaves the record still implying a cross-surface property nothing tests. Either grade the FE against the MCP TOOL boundary, or DELETE the comparison and keep only the assertions that carry weight - the clean node outranks, the retracted node scores exactly zero. FALSIFIER: the same two same-function calls surviving under a new name.",
-    "A TEST NAMES THE ACTUAL SEMANTICS: the retracted node IS RETURNED and scores exactly zero, and the clean node outranks it. FALSIFIER: an implementation that REMOVES the retracted node passing this test - it must not, because removal is a different contract and would break MCP parity.",
-    "The record's title and acceptance say rank-suppressed rather than not-surfaced. FALSIFIER: any remaining wording implying the node is absent from results.",
-    "ZERO production LOC change. This is a claim defect, not a behaviour defect, and turning it into a behaviour change would break the parity it exists to protect."
+    "THE NEAR-TAUTOLOGICAL COMPARISON IS REPLACED, never relabelled and never deleted. Calling both sides of a same-function comparison a ranking-leg check documents the weakness without removing it; deleting it drops coverage the root forbids dropping. Grade the FE against the MCP TOOL boundary. FALSIFIER: the same two same-function calls surviving under any name, or the assertion count falling.",
+    "IF THE MCP TOOL BOUNDARY IS GENUINELY UNREACHABLE FROM THIS CRATE, that is a FINDING to report and the droplet returns BLOCKED. It is not licence to keep the weak oracle - a cross-surface claim nothing can test must stop being claimed.",
+    "A TEST NAMES THE ACTUAL SEMANTICS: the retracted node IS RETURNED and scores exactly zero, and the clean node outranks it. FALSIFIER: an implementation that REMOVES the retracted node passing this test - removal is a different contract and would break MCP parity.",
+    "The record's title and acceptance say rank-suppressed rather than not-surfaced.",
+    "ZERO production LOC change."
   ],
   "context_blocks": [],
   "sizing": {
@@ -45,6 +46,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "MY CLAUSE LEFT A RELABELLING LOOPHOLE. It offered 'or state plainly in the test doc that this is a ranking-leg check', which permits keeping the near-tautological comparison and renaming it. Documenting a weak oracle is not replacing one, and the record would still imply a cross-surface property nothing tests. Now: replace or delete, never relabel."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "'REPLACE OR DELETE' CONTRADICTED THE ROOT, WHICH FORBIDS DELETION. I wrote the either-or to close the relabelling loophole and opened a worse one - dropping the assertion entirely would have satisfied my clause and violated the cascade it serves. Now: replace, and if the MCP boundary is unreachable from this crate, return BLOCKED and stop making the claim."
     }
   ],
   "outcome": null

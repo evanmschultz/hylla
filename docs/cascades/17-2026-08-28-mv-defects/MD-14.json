@@ -30,7 +30,7 @@
     "prod_files": 0
   },
   "validation_plan": [
-    "Docs only. No cargo, no pnpm. Verification is reading app/playwright.config.ts and app/vite.config.ts against the rewritten text."
+    "Docs only. No cargo, no pnpm. Read app/playwright.config.ts for the webServer process list and the ports; read crates/hylla-fe-api/src/bin/devserver.rs and SPEC.md DES-154 for HYLLA_FE_API_ADDR and the pinned default, which appear in NEITHER playwright.config.ts nor vite.config.ts."
   ],
   "unknowns": [],
   "seams": [],
@@ -42,6 +42,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "I PRESCRIBED TWO ORACLE FILES THAT DO NOT CONTAIN THE FACT. HYLLA_FE_API_ADDR appears in neither playwright.config.ts nor vite.config.ts; it lives in the devserver bin and is pinned by SPEC.md DES-154. A clause telling a builder to re-derive a claim from a file where the claim does not occur cannot be satisfied honestly - it can only be satisfied by copying the text I told them not to copy. Corrected to the real sites. Worth carrying: DES-154 exists because the Rust and TypeScript defaults are independently compiled constants with no shared source, which is the same cross-language duplication class as MD-21."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "I FIXED THE ACCEPTANCE AND LEFT THE VALIDATION PLAN NAMING THE SAME TWO WRONG FILES. The dispatchable verification step still told a builder to read playwright.config.ts and vite.config.ts for a variable that occurs in neither. Field-versus-field, again: correcting one field and leaving its neighbour saying the old thing is the single class that has cost the most rounds in these cascades."
     }
   ],
   "outcome": null

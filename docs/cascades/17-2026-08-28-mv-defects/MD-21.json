@@ -35,13 +35,21 @@
   },
   "validation_plan": [
     "cd app && pnpm exec tsc --noEmit",
-    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-test-support"
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-test-support",
+    "cd app && env -u OPENROUTER_API_KEY pnpm test:e2e   # the unattended-start clause is graded HERE and nowhere else; a type-check cannot observe a devserver refusing to boot. Expect the known AF55 failures and report the counts - the clause is about the tier STARTING, not about every spec passing.",
+    "CARGO_TARGET_DIR=/private/tmp/hylla-gate ./target/debug/devserver --seed-fixture   # control probe: with the declaration absent this MUST fail CorpusWidthUnresolved. A green run here means a compiled fallback was introduced."
   ],
   "unknowns": [],
   "seams": [],
   "require_children_complete": false,
   "target_id": null,
   "qa_phase": null,
-  "comments": [],
+  "comments": [
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "NEITHER VALIDATION COMMAND STARTED THE TIER THE CLAUSE IS ABOUT. I asserted that the e2e tier must still start unattended and then prescribed a TypeScript type-check and a Rust unit run, neither of which boots a devserver. The clause named no oracle that could fail. Added the actual tier run and the CorpusWidthUnresolved control probe, which is the one that catches a compiled fallback being slipped in to make the wiring easier."
+    }
+  ],
   "outcome": null
 }

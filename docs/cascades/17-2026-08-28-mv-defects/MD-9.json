@@ -20,11 +20,10 @@
     "hylla-cli"
   ],
   "acceptance": [
-    "Every corpus table is asserted rowless, not just nodes. Seeding one row into any one of them must turn this RED. State the observed failure from an actual mutated run, because a QA twin cannot execute a discrimination mutation.",
-    "No assertion uses the external sqlite3 binary and none uses count-star or count-rowid on node_embeddings. rg over the changed hunk shows zero of either.",
-    "The typed CorpusWidthUnresolved assertion at serve.rs:508-514 and the settings.db absence assertion at :531-534 survive unmodified.",
-    "THE SCHEMA READ GOES THROUGH A TEST-ONLY libsql DEV-DEPENDENCY on hylla-cli. RULED, so no builder has to decide it: hylla-cli has a path dependency on hylla-storage-libsql but no direct libsql, and LibsqlStorage's connection is crate-private, so the raw enumeration is not expressible today. A DEV-dependency is the right instrument - it is test-only, it does not widen the production crate graph, and a dev-dep cycle is legal in cargo even where a normal one would not be. Do NOT widen the Storage port for a test, and do NOT make the connection public.",
-    "ORCHESTRATOR ADDS THE DEV-DEPENDENCY BEFORE DISPATCH. Builders never run cargo add. If it is absent when you start, STOP and report BLOCKED rather than editing a manifest."
+    "Every corpus table is asserted rowless, not just nodes. Seeding one row into ANY one of them must turn this RED, and the observed failure from an actual mutated run is stated - a QA twin cannot execute a discrimination mutation, so the builder owns that evidence.",
+    "No assertion uses the external sqlite3 binary, and none uses count-star or count-rowid on node_embeddings. DL-192 makes those ANALYZE-state dependent, so they are banned rather than merely discouraged.",
+    "The typed CorpusWidthUnresolved assertion and the settings.db absence assertion survive UNMODIFIED. Modifying an existing assertion to accommodate a new one is how a residue proof stops proving anything.",
+    "The schema read goes through the test-only libsql dev-dependency, which is already on hylla-cli. Do NOT widen the Storage port for a test and do NOT make LibsqlStorage's connection public - either would turn a test convenience into a production surface."
   ],
   "context_blocks": [],
   "sizing": {
@@ -46,6 +45,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "MY OWN BLOCKER WAS SITTING IN THE ACCEPTANCE LIST. Clause 4 was an ORCH ACTION note saying the required oracle is not expressible from the declared path - a true and useful observation, and not something a test can pass or fail. Leaving it there made the node permanently unsatisfiable while looking planned. Ruled now: a test-only libsql dev-dependency on hylla-cli, which I add before dispatch. Same class as CD-3's scope commentary and MD-7's authorship clause - three sentences of mine today that described the work instead of grading it."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "I REMOVED ONE ORCHESTRATOR-ACTION CLAUSE AND ADDED ANOTHER IN ITS PLACE. The lens is right: 'ORCHESTRATOR ADDS THE DEV-DEPENDENCY BEFORE DISPATCH' is a note to me, not something a test can pass or fail, so I swapped one non-oracle for a fresher one and reported it as fixed. The dependency is now ADDED - crates/hylla-cli/Cargo.toml carries a test-only libsql dev-dep and cargo check --all-targets is green - so the fact belongs in the objective, not in acceptance."
     }
   ],
   "outcome": null

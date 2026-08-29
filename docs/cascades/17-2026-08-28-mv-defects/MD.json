@@ -14,13 +14,15 @@
   "crates": [],
   "acceptance": [
     "SECURITY, and it leads because it is the only one that can execute code: the pasteable abandon remedy no longer interpolates artifact id and branch into a shell command unescaped. Tested against spaces, quotes and metacharacters, not a prettier format string.",
-    "A caller-actionable error actually REACHES the caller. An MCP remedy written into a protocol-error field rmcp does not surface is not caller-actionable, however carefully spelled.",
+    "A caller-actionable error actually REACHES the caller - OR the claim that it does not is WITHDRAWN against the pinned crate. Either outcome composes; what does not compose is shipping a channel change on an unverified premise.",
     "The vector-mode wire description matches the code: fields, imports, language and kind are either honoured or REPORTED as discarded. A shipped description contradicting the code is a NO SILENT CAPS violation on the surface agents read.",
     "Test doubles are not reachable from a production build through a public cargo feature.",
-    "Every oracle that a lens found vacuous is replaced by one that can fail - not deleted, and not reworded.",
+    "Every oracle a lens found vacuous is REPLACED by one that can fail - not deleted, not reworded, and not swapped for a different unfalsifiable clause. Where replacement turns out to be impossible from the droplet's own crate, the droplet returns BLOCKED and the CLAIM is withdrawn rather than left standing over an oracle nothing grades.",
     "Fixture servers do not leak uncancellable threads, and one stalled request does not block every later connection.",
     "THE OPERATOR-FACING DOCS MATCH THE CODE THEY DESCRIBE. An instruction that tells an operator to start a process the harness already starts is a defect on the surface a human reads first.",
-    "THE ERGONOMICS TELEMETRY AN ACCEPTANCE CLAUSE ALREADY DEMANDED IS RETAINED AS AN ARTIFACT. A measurement with no retained artifact is not evidence - that clause's own words."
+    "THE ERGONOMICS TELEMETRY AN ACCEPTANCE CLAUSE ALREADY DEMANDED IS RETAINED AS AN ARTIFACT. A measurement with no retained artifact is not evidence - that clause's own words.",
+    "NO SECRET VALUE CAN BE PERSISTED INTO settings.db THROUGH THE ENV VAR NAME DOOR, to the extent inspection allows - validated at the PERSISTENCE boundary, by ONE shared validator, with the irreducible residual documented rather than implied closed.",
+    "A DECLARATION HAS ONE SOURCE. Where a leaf is re-spelled across a language boundary, the duplication is removed or a check FAILS when the two sides disagree."
   ],
   "context_blocks": [],
   "sizing": {
@@ -45,6 +47,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "require_children_complete was FALSE on a cascade root holding fourteen open build droplets, which would have let the root report complete over unfinished children. Set true."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "ROOT CLAUSES 2 AND 5 DID NOT COMPOSE FROM THE CHILDREN, AND TWO CHILDREN MAPPED TO NO ROOT OUTCOME AT ALL. Clause 2 assumed a premise a sibling had not yet verified; clause 5 demanded replacement while a child permitted deletion. MD-17 and MD-21 were minted after the root was written and I never extended it to cover them, so the cascade could have completed every child and still not stated what it delivered. A root that does not compose is not a summary of the work - it is a separate claim standing beside it."
     }
   ],
   "outcome": null,

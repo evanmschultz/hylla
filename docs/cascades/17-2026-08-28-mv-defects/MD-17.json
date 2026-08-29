@@ -6,7 +6,7 @@
   "kind": "build",
   "lens": null,
   "title": "A pasted secret can enter settings.db through the env var NAME door",
-  "objective": "A pasted SECRET VALUE can be persisted into settings.db through the env var NAME door. TWO doors, and my first cut named only the second. THE PERSISTENCE DOOR: crates/hylla-settings/src/harness.rs writes api_key_env_var STRAIGHT INTO settings.db at :177 and `rg EnvVarName crates/hylla-settings/src/` returns ZERO - nothing validates it at all, so any string of any length lands. THE RESOLUTION DOOR: hylla-config's EnvVarName::parse accepts any uppercase-or-underscore-leading ASCII name, so a name-shaped value passes there too. A bound confined to providers.rs would reject NOTHING at the door that actually writes the row. IT CANNOT BE FULLY CLOSED - no validator distinguishes a short name-shaped secret from a name - so the deliverable is validation AT THE PERSISTENCE BOUNDARY plus a documented residual. hylla-settings does not depend on hylla-config today and hylla-config does not depend on hylla-settings, so the edge is addable without a cycle; if the builder judges the edge wrong, the validator moves to a shared leaf rather than being duplicated. TWO COPIES OF THIS RULE IS THE FAILURE MODE, not the fix.",
+  "objective": "A pasted SECRET VALUE can be persisted into settings.db through the env var NAME door. TWO doors, and my first cut named only the second. THE PERSISTENCE DOOR: crates/hylla-settings/src/harness.rs writes api_key_env_var STRAIGHT INTO settings.db at :177 and `rg EnvVarName crates/hylla-settings/src/` returns ZERO - nothing validates it at all, so any string of any length lands. THE RESOLUTION DOOR: hylla-config's EnvVarName::parse accepts any uppercase-or-underscore-leading ASCII name, so a name-shaped value passes there too. A bound confined to providers.rs would reject NOTHING at the door that actually writes the row. IT CANNOT BE FULLY CLOSED - no validator distinguishes a short name-shaped secret from a name - so the deliverable is validation AT THE PERSISTENCE BOUNDARY plus a documented residual. hylla-settings does not depend on hylla-config today and hylla-config does not depend on hylla-settings, so the edge is addable without a cycle; if the builder judges the edge wrong, the validator moves to a shared leaf rather than being duplicated. TWO COPIES OF THIS RULE IS THE FAILURE MODE, not the fix. SIZING JUSTIFICATION: 60 prod LOC exceeds the 60-line justification bar and stays well under the 100 hard cap. Three production files, inside the RISKY cap of four. The spread is inherent: ONE shared validator means the persistence boundary must call into the crate that owns it and convert its error, so the edit is a validator call, an error variant and a From impl. Duplicating the validator into hylla-settings would fit in one file and is exactly the drift this node exists to prevent.",
   "status": "pending",
   "risky": true,
   "blocked_by": [
@@ -14,6 +14,7 @@
   ],
   "paths": [
     "crates/hylla-settings/src/harness.rs",
+    "crates/hylla-settings/src/error.rs",
     "crates/hylla-config/src/providers.rs"
   ],
   "crates": [
@@ -31,9 +32,9 @@
   "context_blocks": [],
   "sizing": {
     "prod_symbols": 2,
-    "prod_loc": 45,
-    "test_loc": 80,
-    "prod_files": 2
+    "prod_loc": 60,
+    "test_loc": 90,
+    "prod_files": 3
   },
   "validation_plan": [
     "CARGO_TARGET_DIR=/private/tmp/hylla-gate cargo nextest run -p hylla-settings -p hylla-config -E 'test(env_var_name)'",
@@ -49,6 +50,11 @@
       "ts": "2026-08-28",
       "author": "orchestrator",
       "body": "MY REMEDY WAS IN THE WRONG CRATE, AND THE HOLE IS WIDER THAN I RECORDED.\n\nI scoped this to hylla-config's providers.rs because that is where Sol found the permissive\nvalidator. But hylla-settings/src/harness.rs:177 writes api_key_env_var STRAIGHT INTO settings.db,\nand a ripgrep for EnvVarName across crates/hylla-settings/src returns ZERO. The persistence door\nvalidates NOTHING, so a bound in providers.rs would have rejected nothing where it counts: a\n96-character secret still lands in the table.\n\nByte-verified both facts before rewriting rather than taking the finding's word for it.\n\nThis is the same failure as fixing a field and leaving the objective. I corrected the place the\nfinding POINTED AT rather than the place the value ENTERS."
+    },
+    {
+      "ts": "2026-08-28",
+      "author": "orchestrator",
+      "body": "THE SHARED VALIDATOR CROSSES A CRATE BOUNDARY I HAD NOT DECLARED. Requiring ONE definition and scoping the node to two files was incoherent: hylla-settings carries no hylla-config dependency today, so the call needs a manifest edit AND an error conversion in hylla-settings/src/error.rs, neither of which was in paths. Sizing and file count corrected to three files with a written justification. THE MANIFEST EDIT IS MINE and I add it before dispatch; builders never touch a manifest, and if the dependency is absent when a builder starts, the correct move is BLOCKED, not cargo add."
     }
   ],
   "outcome": null
