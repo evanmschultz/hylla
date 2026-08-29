@@ -8611,3 +8611,59 @@ Hylla enforces exactly what they declared and audits it.
 *Falsifiable: a `SummarySubmission` accepted with no agent identity; a submission whose author equals
 the editing agent accepted on the GDD path; the summarizing agent chosen by compiled logic rather than
 by declaration; a green conformance claim resting on `algo_provenance` string content.*
+
+## DL-244 · The CALLER owns the tool inventory; the runtime only ENFORCES the pin (orchestrator-ruled 2026-08-29, pending dev ratification)
+
+**THE CONTRADICTION.** DL-176 ruled the tool pin constructed in-process in `hylla-runtime`.
+`crates/hylla-runtime/Cargo.toml` carries neither `hylla-mcp` nor `rmcp`, so the runtime CANNOT
+enumerate tools. `hylla-cli` DOES carry `hylla-mcp` (`Cargo.toml:29`). The ruling and the tree
+disagree, and a plan that ordered a pinned-tools refusal ahead of every production path made the
+downstream oracles unreachable in production shape — a builder reaching them would either report
+BLOCKED or invent a compiled inventory, which the audit lane is chartered to flag as a first-rule
+violation.
+
+**RULED.** The CALLER supplies the inventory and the resolver takes it as an ARGUMENT; the runtime
+ENFORCES what it was given and sources nothing. This is the same channel shape already used for
+per-invocation prompt text. It keeps the MCP dependency out of the wiring layer and keeps
+`hylla-runtime` a pure enforcer, which is what "provider-not-decider" means one layer out.
+
+**WHY NOT read DL-176 as "sourced by hylla-runtime":** that reading requires a manifest change nobody
+ruled, and it would put tool enumeration — a surface that changes whenever a harness changes — inside
+the crate whose job is to be stable wiring.
+
+**MEASURED, and the reason the guard around this had to be re-aimed:** an EMPTY pin list is ALREADY
+refused, not silently accepted. `crates/hylla-harness/src/gate.rs:669` calls `validate(&merged,
+upstream)` and the pinned lagom rejects every policy tool absent from the inventory. The defect is
+that the refusal surfaces as a schema-drift error naming a lagom-internal cause rather than naming the
+empty declaration, so an operator learns nothing about the real fault.
+
+*Falsifiable: a resolution whose pin set does not depend on the supplied argument; `hylla-mcp` or
+`rmcp` appearing in `crates/hylla-runtime/Cargo.toml`; a tool-name literal compiled under
+`crates/hylla-runtime/src`; an empty inventory surfacing as schema drift rather than as a refusal
+naming the empty declaration.*
+
+## DL-245 · A retracted node RANKS ZERO on every surface; it is NOT removed from results (orchestrator-ruled 2026-08-29, pending dev ratification)
+
+**THE FORK.** A node was titled "the FE stops surfacing retracted nodes that MCP suppresses" while its
+test RETURNS the retracted node, scored zero. Those are different properties and the record could not
+have both.
+
+**RULED: rank-zero is correct and the title was the defect.** Two reasons from the constitution rather
+than from taste.
+
+**SPEC INV-006 constrains the BLEND, not the result set.** It requires every consumer surface to reach
+the graph through ONE read implementation applying the same veracity/trust/activation/UCB blend. A
+retracted node scoring `0.0` identically on MCP and on the FE is exactly the parity it demands; it says
+nothing about deleting rows.
+
+**REMOVAL WOULD VIOLATE NO SILENT CAPS**, which is the first of the seven invariants. A caller asking
+for `k` results and receiving fewer, with nothing reported, is precisely the silent truncation that
+invariant forbids. Suppression by rank is visible and explainable; suppression by deletion is a silent
+cap wearing a safety label.
+
+**IF A FUTURE RULING WANTS REMOVAL**, it must also say how the shortfall is REPORTED — which node was
+withheld and why — or it reintroduces the silent cap under a different name.
+
+*Falsifiable: a production search path that omits a retracted node from its result set without
+reporting the omission; a retracted node scoring anything other than zero on either surface; the two
+surfaces disagreeing on its score.*

@@ -54,30 +54,72 @@ checked BEFORE any DDL (`migrate.rs:561-579`, called at `:632`), so the file sta
 staging residue and the operator can correct the row and re-run. Both variants box their
 `ConfigError` source.
 
-**⚠ THE NO-RENDER LOCK IS NARROWER THAN IT READS, and this block previously overstated it.**
-`api_key_refusals_render_the_declaration_and_never_the_rejected_string` (`error.rs:238`) checks
-Display, alternate Display, Debug, alternate Debug and `source()` — but with a BENIGN profile name.
-`crates/hylla-settings/src/harness.rs:334` copies the caller-controlled `profile.name` RAW into the
-error and `error.rs:158` renders it as `{name:?}`, so a caller that sets BOTH the profile name and
-`api_key_env_var` to the same credential gets it back: the inner `ConfigError` sanitizes its label
-and the OUTER error reintroduces it. `error.rs:154`'s absolute claim — *"The rejected string is NEVER
-carried here"* — is false on that path. **Nothing reaches `settings.db`**, because the preflight
-precedes serialization; whether a logger persists it is UNKNOWN, not established. Tracked as MD-33 in
-`docs/cascades/17-2026-08-28-mv-defects/`, whose oracle is that exact credential-named-profile case.
+**THE NO-RENDER LOCK IS CLOSED ON ALL THREE LEGS, each with an executed falsifier that went red.**
+A refusal no longer echoes the credential it refused, whichever argument carried it.
+- `hylla-settings` (MD-33): `profile.name` reached BOTH the outer `InvalidApiKeyEnvVar` and the inner
+  `ConfigError`. Both now consume one label minted by `SettingsError::api_key_refusal_label`, which
+  substitutes `<undisclosed>` wholesale when the name would reproduce the rejected string, and
+  deliberately treats an empty rejected value as not-a-secret so an ordinary name still renders.
+- `hylla-config` (MD-35): `declaration_label` admitted any identifier-charset string under `MAX_LEN`
+  and returned it VERBATIM. It now admits only the canonical config-key domain, decided by
+  `ProviderRef::parse` — the domain is SINGLE-SOURCED rather than a second shape rule. The shipped
+  fixture had padded its 58-byte credential past the bound it tested, so it exercised the redaction
+  path while stepping around the disclosure.
+- `hylla-settings` migration (MD-37): `StoredApiKeyEnvVarInvalid` carried a raw DB-row `prefix`, and
+  that row population is precisely the one that may hold a pasted credential. It reuses the same
+  label helper; no second redaction rule was invented.
 
-**RESIDUAL, unclosable and separate from the above:** a SHORT name-shaped secret still passes, in
-either argument. Nothing here reads the environment or the credential, so a 20-byte uppercase token
-is indistinguishable from a variable name. `MAX_LEN` narrows the window; it does not shut it.
+**⚠ THE ACCEPTANCE LEG IS OPEN, AND IT IS A DIFFERENT PROPERTY — MD-38 OWNS IT.** All three fixes
+above stop a REFUSAL from echoing a secret. None of them stops a secret being ACCEPTED: a name-shaped
+paste that satisfies the character class is taken as a variable NAME and becomes a stored
+declaration, at any size up to `MAX_LEN`. Two lenses in two cascades converged on this independently.
+Do not read the three closed legs as closing the family.
+
+**A CAPABILITY BOUNDARY IN OUR OWN TOOLING WAS MEASURED OPEN, AND ONE LEG IS NOW CLOSED.**
+`.claude/hooks/subagent_gate.py` is what makes "git is orchestrator-only" and "planner and QA
+personas do not write files" true rather than merely stated. A lens EXECUTED five bypasses.
+`INTERPRETERS` was a literal name set matched on basename, so `python3.13` was not `python3` and a
+write-confined persona wrote a real file; that is fixed — `CONFINED_TOOLS` is now an ALLOWLIST, which
+refuses what it has never heard of, and `busybox`, `perl5.34` and `ruby2.7` deny with it. **Four
+remain open and each is a pasteable one-liner: `TG-F3` dash-leading redirect targets, `TG-F4` command
+substitution hiding `git push` and writes, `TG-F5` compound syntax walking past the git rule, `TG-F6`
+node records writable as `.JSON` on this case-insensitive volume or through a symlink.** `TG-F7`
+covers a silent fail-open on an undecodable payload. **The cross-family lens was NOT obtained here —
+Sol failed twice — so all of this is same-family evidence and is recorded as such.**
 
 **CASCADE STATE — every row below re-derived with
 `python3 -B .claude/skills/cascade/check_nodes.py <dir>`; re-derive again before acting.**
-GREEN: `01-t0-eviction`, `03-emb-batch`, `06-gate-fix`, `08-seal-migrate`, `18-d25`.
-EMPTY: `02-demo-flag`, `04-doc-consol`. Every other directory is RED.
+GREEN: `00-pdfcaps`, `01-t0-eviction`, `03-emb-batch`, `05-tooling`, `06-gate-fix`, `08-seal-migrate`,
+`18-d25`. EMPTY: `02-demo-flag`, `04-doc-consol`.
+RED, with FAIL counts: `07-seal-enforce` 2 · `09-toolgate` 2 · `10-mcp-vector` 4 · `11-gdd-reach` 1 ·
+`12-mvp-parallel` 4 · `13-d25-slice` 2 · `14-temporal-proof` 9 · `15-capability-mint` 1 ·
+`16-community-detection` 2 · `17-mv-defects` 7.
 
-**READ THE RED COUNT BEFORE REACTING TO IT.** Most remaining problems are ONE class and it is not a
-defect class: a lens refuted a target, so the agreeing lens's verdict no longer counts and the target
-stays red until BOTH rerun rounds execute. That is the tool reporting owed work, not broken work.
-`17-mv-defects` 25 and `14-temporal-proof` 5 are almost entirely this.
+**READ THE RED COUNT BEFORE REACTING TO IT.** Nearly every remaining problem is ONE class and it is
+not a defect class: a lens refuted a target, so the agreeing lens's verdict no longer counts and the
+target stays red until BOTH rerun rounds execute. That is the tool reporting owed work, not broken
+work. The exceptions worth acting on are named in the blocks above.
+
+**TWO SEALS WERE MISSING ENTIRELY, WHICH MEANS EVERY BUILDER THOSE CASCADES EVER DISPATCHED RAN WITH
+NO WHOLE-TREE CHECK.** `00-pdfcaps` and `05-tooling` each carried ZERO seal nodes against DL-236's
+requirement of exactly one. Both now have one. `pdfcaps` is the cascade that PROVED the seal must be
+unconditional at any depth — it is two levels deep and got no check at all under the old depth-3 rule.
+
+**⚠ MINTING THE pdfcaps SEAL TURNED `check_nodes_test.py` RED, AND THE SEAL IS NOT WHAT IS WRONG.**
+The suite builds its fixture by COPYING a live cascade directory (`check_nodes_test.py:16` points
+`SRC` at `00-pdfcaps`) and its `normalize()` conforms neither a seal nor the DAG, so ordinary planning
+work breaks the validator's own tests. Reverting the seal would restore green by reintroducing a
+DL-236 violation. `SE-B23` owns the decoupling. Until it lands, grade this suite DIFFERENTIALLY —
+record the failing test names before and after a change and report the difference, because an
+absolute count is not available.
+
+**THE VALIDATOR ITSELF HAS SIX MEASURED FAIL-OPENS, found by executing mutations rather than reading.**
+The worst was that two proof twins passed as a proof/falsification pair, which defeats the two-lens
+policy outright — that one is FIXED (`SE-B16`, falsifier red). Still open: orphan QA `target_id`s pass
+(`SE-B17`), a null `context_blocks` reads as empty (`SE-B18`), four malformed shapes abandon the sweep
+with NO `RESULT:` token after computing every diagnosis (`SE-B19`), a right-edge partial capture binds
+(`SE-B20`), a whitespace-only `anchor_text` certifies nothing (`SE-B21`), and a DUPLICATE `blocked_by`
+entry reports a false CYCLE (`SE-B24`, latent — zero records carry one today).
 
 **THE FINDING THAT RECURS ACROSS EVERY CASCADE, and the one to hunt first in any new work: AN ORACLE
 THE VALIDATION PLAN NEVER EXECUTES.** Measured five separate times today. A `compile_fail` doctest
