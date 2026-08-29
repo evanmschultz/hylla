@@ -375,6 +375,49 @@ CASES = [
     ("command git status still allowed", "command git status", BUILD, "ALLOW"),
     ("env cargo build still allowed", "env cargo build", BUILD, "ALLOW"),
     ("timeout on a read is allowed", "timeout 5 git log", BUILD, "ALLOW"),
+    # --- versioned and alternative interpreter spellings. A NAME set cannot
+    # hold this line: `python3.13` is not the string `python3`, and this
+    # machine carries python3.{10,11,12,13,14} on PATH. Executed bypass — a
+    # write-confined QA persona ran python3.13 -c with a pathlib write and
+    # wrote a real file. RED-BEFORE / GREEN-AFTER.
+    ("versioned python -c — THE EXECUTED BYPASS",
+     "python3.13 -c pass", PLAN, "DENY"),
+    ("versioned python running a script",
+     "python3.12 -B write_anywhere.py", PLAN, "DENY"),
+    ("versioned python by absolute path",
+     "/opt/homebrew/bin/python3.13 -c 'open(\"/tmp/x\",\"w\")'", PLAN, "DENY"),
+    ("versioned python behind a wrapper",
+     "env python3.13 -c pass", PLAN, "DENY"),
+    ("versioned python cannot claim the node-writer exemption",
+     f"python3.13 -B .claude/skills/cascade/node.py set docs/cascades/x "
+     "--id A --field status --value complete", PLAN, "DENY"),
+    ("versioned perl", "perl5.34 -e 'open(F,\">\",\"/tmp/x\")'", PLAN, "DENY"),
+    ("versioned ruby", "ruby2.7 -e 'File.write(\"/tmp/x\",1)'", PLAN, "DENY"),
+    ("versioned shell -c", "bash5.2 -c 'cat > /tmp/x'", PLAN, "DENY"),
+    # An allowlist refuses what it has never heard of, which is the property a
+    # name set cannot have.
+    ("an unheard-of binary is refused", "busybox sh -c 'cat > /tmp/x'",
+     PLAN, "DENY"),
+    ("a plain shell is refused", "bash -c 'cat > /tmp/x'", PLAN, "DENY"),
+    ("awk is refused — `print > file` is outside argv",
+     "awk '{print > \"/tmp/x\"}' a.txt", PLAN, "DENY"),
+    ("find is refused — -exec is outside argv",
+     "find . -name x -delete", PLAN, "DENY"),
+    # The confinement is scoped to confined personas: a builder legitimately
+    # runs any interpreter, in any spelling.
+    ("builder runs a versioned python — GREEN/GREEN control",
+     "python3.13 -c pass", BUILD, "ALLOW"),
+    # Reads and toolchain runs the confined personas' own nodes name must
+    # survive the inversion, or the fix is an outage.
+    ("planner runs cargo — GREEN/GREEN control",
+     "cargo nextest run -p hylla-model", PLAN, "ALLOW"),
+    ("QA runs pnpm — GREEN/GREEN control", "pnpm test:e2e", QAF, "ALLOW"),
+    ("planner runs sed without -i — GREEN/GREEN control",
+     "sed -n 1,5p crates/hylla-model/src/lib.rs", PLAN, "ALLOW"),
+    ("planner pipes reads — GREEN/GREEN control",
+     "rg -n fn crates/ | head -20 | wc -l", PLAN, "ALLOW"),
+    ("planner queries graphify — GREEN/GREEN control",
+     "graphify query 'where is apply'", PLAN, "ALLOW"),
 ]
 
 # A `tool_input` that is not a mapping raises inside the decision path, which

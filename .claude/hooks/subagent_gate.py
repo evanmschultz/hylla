@@ -140,11 +140,11 @@ GIT_FLAG_WITH_ARG = frozenset({"-C", "-c", "--git-dir", "--work-tree",
 # docs/cascades/.
 #
 # NOT a verb denylist. HYLLA.md §1 records why deny-by-name is not a capability
-# boundary, and a `>`/`tee` blocklist is exactly that. Instead: every mutation
-# must NAME its target and the target must be inside docs/cascades/, and
-# interpreters are refused EXCEPT the one pinned validator path (DL-216) — so
-# an agent cannot author a script that writes elsewhere: authoring it is itself
-# a gated write, and a COPY of the validator fails the realpath equality check.
+# boundary, and a `>`/`tee` blocklist is exactly that. Two allowlists instead:
+# every mutation must NAME its target and the target must be inside
+# docs/cascades/, and the command word itself must be on CONFINED_TOOLS. An
+# agent therefore cannot author a script that writes elsewhere — authoring it is
+# itself a gated write, and running one is refused whatever it is called.
 WRITE_CONFINED_AGENTS = frozenset({
     "cas_rs_plan", "cas_fe_plan",
     "cas_rs_qa_proof", "cas_rs_qa_falsification",
@@ -173,14 +173,34 @@ MUTATING_CMDS = {
     "truncate": "ALL", "chmod": "ALL", "chown": "ALL", "shred": "ALL",
     "dd": "ALL", "patch": "ALL", "tee": "ALL", "unlink": "ALL",
 }
-# Interpreters: refused for these personas, with the single VALIDATOR exemption
-# below. An agent that can run one can write anywhere, so no path check on the
-# interpreter itself is meaningful.
-INTERPRETERS = frozenset({
-    "python", "python3", "node", "deno", "bun", "ruby", "perl", "php",
-    "sh", "bash", "zsh", "ksh", "fish", "osascript", "awk", "xargs", "env",
-    "eval", "source", "cargo-script", "uv", "uvx", "pipx",
-})
+# The command words a write-confined persona may run. An ALLOWLIST because the
+# complement cannot be enumerated: `python3.13` is not the string `python3`,
+# `perl5.34` is not `perl`, and every version bump mints a new spelling that a
+# name denylist has never heard of. Membership means the command's writes are
+# visible in argv or in a redirection `_redirections` resolves, so `_confined`
+# can decide them; anything unlisted — an interpreter under any spelling, a
+# shell, an unknown binary — is refused whether or not it can write, because
+# proving it cannot is the thing that is impossible.
+#
+# `awk` and `find` are absent deliberately: `print > file` and `-exec`/`-delete`
+# put the write outside the argv positions this gate reads.
+#
+# RESIDUAL, not rounded up to confinement: `cargo` and `pnpm` run project code,
+# so they are arbitrary execution. QA lenses re-run the gates, so refusing them
+# makes those nodes unexecutable by the persona the node assigns them to — the
+# same trade the validator exemption records.
+CONFINED_TOOLS = frozenset({
+    "cat", "head", "tail", "wc", "ls", "rg", "grep", "egrep", "fgrep",
+    "diff", "cmp", "sort", "uniq", "cut", "tr", "nl", "column", "fold",
+    "basename", "dirname", "realpath", "readlink", "stat", "file", "du",
+    "df", "tree", "seq", "date", "pwd", "echo", "printf", "true", "false",
+    "test", "jq", "yq", "shasum", "sha256sum", "md5sum", "od", "xxd",
+    "strings", "sed", "which", "hexdump", "sleep",
+    # git verbs are gated separately, by git_segment_verdict.
+    "git", "gh",
+    "graphify", "cargo", "rustc", "rustup", "pnpm",
+    # Their targets are argv positions, path-checked below.
+}) | frozenset(MUTATING_CMDS)
 # In-place editors — mutate without a redirection token.
 INPLACE_EDIT = re.compile(r"(?:^|\s)-i(?:\.\w+)?(?:\s|$)")
 
@@ -361,17 +381,8 @@ def write_segment_verdict(tokens, segment: str) -> str | None:
     cmd = os.path.basename(tokens[i])
     args = tokens[i + 1:]
 
-    if cmd in INTERPRETERS and not _is_validator_run(cmd, args):
-        return (f"`{cmd}` is refused for planner/QA personas: an interpreter "
-                "can write anywhere, so no path check on it is meaningful. "
-                f"Exempt, exactly: `python3 -B {NODE_WRITER} <subcommand> <dir> ...` "
-                f"to write node records, `python3 -B {VALIDATOR} <dir>` to "
-                "validate them, and their suites plus this gate's: "
-                + ", ".join(f"`python3 -B {s}`" for s in EXEMPT_SUITES)
-                + ". Each must be the pinned path — a copy is not exempt. "
-                "Run `node.py --help` for the subcommands. Report BLOCKED to "
-                "the orchestrator if none of these covers what you need.")
-
+    # Redirections first: a segment whose operator has no target is refused for
+    # THAT reason, and a bare operator has no command word to judge.
     for kind, target in _redirections(segment):
         if kind in ("FD-DUP", "FD-CLOSE", "DEVICE"):
             continue  # no repo file is written
@@ -387,7 +398,20 @@ def write_segment_verdict(tokens, segment: str) -> str | None:
             return (_deny_write(target) + " Report BLOCKED with what you "
                     "needed written.")
 
-    if cmd in ("sed", "perl") and INPLACE_EDIT.search(" ".join(args)):
+    if cmd not in CONFINED_TOOLS and not _is_validator_run(cmd, args):
+        return (f"`{cmd}` is not on the planner/QA allowlist, so it is refused. "
+                "Only commands whose writes are visible in argv or in a "
+                "redirection may run; an interpreter cannot be shown to be one, "
+                "under any spelling. Exempt, exactly: "
+                f"`python3 -B {NODE_WRITER} <subcommand> <dir> ...` to write "
+                f"node records, `python3 -B {VALIDATOR} <dir>` to validate "
+                "them, and their suites plus this gate's: "
+                + ", ".join(f"`python3 -B {s}`" for s in EXEMPT_SUITES)
+                + ". Each must be the pinned path — a copy is not exempt. "
+                "Run `node.py --help` for the subcommands. Report BLOCKED to "
+                "the orchestrator if none of these covers what you need.")
+
+    if cmd == "sed" and INPLACE_EDIT.search(" ".join(args)):
         return (f"in-place edit (`{cmd} -i`) denied for planner/QA personas "
                 f"(DL-211). Writes are confined to {WRITE_ROOT}/.")
 
